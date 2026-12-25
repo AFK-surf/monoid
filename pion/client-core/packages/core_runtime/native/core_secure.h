@@ -11,6 +11,8 @@
 //   pion_core_secure_delete(id, key)                   → {}
 //   pion_core_secure_past(id, key)                     → {"sizes":[n, …]} + the values, newest first
 //   pion_core_secure_ask(id, reason)                   → {} once the person said yes
+//   pion_core_secure_ask_strict(id, reason)            → the same, only where the person was really asked and said yes
+//   pion_core_secure_strict_can(id)                    → {} where the person can be asked so, asking nobody
 // or an error (the host's word: user_cancelled, no_device_lock, not_in_front, `secure.get: …`). `keys` are the keys'
 // UTF-8 one after another, each ended by a NUL byte. Each call is answered once, now or later from another thread
 // (what asks the person), into a queue the core's thread takes from (`pion_core_secure_take`) once `mb_core_wake()`
@@ -36,6 +38,10 @@
 
 void mb_core_wake(void);
 
+// `user` of a get or getMany given only once the person was really asked and said yes: where nothing can ask them (no
+// lock or Hello set, no window in front, a Linux desktop), what lets a plain `user` read through refuses it.
+#define CS_USER_STRICT 2
+
 int32_t pion_core_secure_open(const char *dir, int64_t dir_len);
 void pion_core_secure_close(void);
 void pion_core_secure_get(int64_t id, const char *key, int64_t key_len, int32_t user, const char *reason, int64_t reason_len);
@@ -44,6 +50,8 @@ void pion_core_secure_set(int64_t id, const char *key, int64_t key_len, int32_t 
 void pion_core_secure_delete(int64_t id, const char *key, int64_t key_len);
 void pion_core_secure_past(int64_t id, const char *key, int64_t key_len);
 void pion_core_secure_ask(int64_t id, const char *reason, int64_t reason_len);
+void pion_core_secure_ask_strict(int64_t id, const char *reason, int64_t reason_len);
+void pion_core_secure_strict_can(int64_t id);
 void *pion_core_secure_check_user(int64_t *out_len);
 void *pion_core_secure_take(int64_t *out_len);
 void pion_core_secure_free(void *p, int64_t len);

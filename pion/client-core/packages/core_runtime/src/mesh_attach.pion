@@ -595,7 +595,8 @@ fn handle_station_connect_call(sess : RuntimeSession, id : Int64, params : base_
         peer_id: peer_id,
         relays: relays,
       })
-      runtime_attach_mesh_station(sess, target_ws, target_st, peer_id, relays, home_on_relays=true)
+      // (a sign-in taken over whose lock is not written down yet: linked as it is, `open_handover_gate`)
+      if !sess.core.handover_sync_blocked { runtime_attach_mesh_station(sess, target_ws, target_st, peer_id, relays, home_on_relays=true) }
       mode = "mesh"
     }
     None => if attach_loopback_transport(sess) {
@@ -777,6 +778,7 @@ fn refresh_workspace_mesh_credentials(sess : RuntimeSession, ws : String) -> Uni
 
 /// Attach again every station `station.connect` asked for whose workspace the mounted account can read.
 fn reattach_desired_mesh_stations(sess : RuntimeSession) -> Unit {
+  if sess.core.handover_sync_blocked { return }
   let dkeys = sess.desired_mesh_stations.keys()
   for i in 0..<dkeys.length() {
     let st_addr = dkeys[i]

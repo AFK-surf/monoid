@@ -23,42 +23,30 @@ fn Sharing::lend_to(self : Sharing, w : Option[World], profile : String, to : St
   let me = self.rosters.station
   if me == "" || !self.rosters.known { let _ = reply.send(Err(STATIONS_UNKNOWN)); return }
   if !share_allowed_in(p,ws,self.rosters.home) || !self.reach_in(p,to,ws) { let _ = reply.send(Err("the login does not serve the chat's workspace on both stations: it is not lent")); return }
-  // (one shared by a selector goes only where the selector lends it: asked before its share is changed or anything
-  // of its login is sent)
+  // (one shared by a selector goes only where the selector lends it: asked before anything is checked or sent)
   match self.selector_refusal(p,to,ws) { Some(e) => { let _ = reply.send(Err(e)); return }; None => () }
   let share = jget(p,"share")
-  let mut made = false
-  let mut widened = false
-  let body = if jstr(share,"id") == "" {
-    made = true
-    Some(base_codec::json_obj([("on",base_codec::json_bool(true)),("allow",station_common::json_str_arr([me,to]))]))
-  } else if jtrue(share,"allowAuto") {
-    // (one that follows the whitelist and leaves `to` out: `to` let besides, the whitelist still followed)
-    if station_common::str_array_contains(json_strings(self.allow_now(p)),to) { None } else {
-      widened = true
-      let allow = json_strings(jget(share,"allow"))
-      allow.push(to)
-      Some(base_codec::json_obj([("on",base_codec::json_bool(true)),("allowAuto",base_codec::json_bool(true)),("allow",station_common::json_str_arr(allow))]))
+  let needs_share = station_ops::tr_with_product(said_lang(w,self.data),station_ops::stillfail_product(),"station.move.why.accountNeedsShare",[])
+  if jstr(share,"id") == "" {
+    let _ = reply.send(Err(needs_share))
+    return
+  }
+  if jtrue(share,"allowAuto") {
+    if !station_common::str_array_contains(json_strings(self.allow_now(p)),to) {
+      let _ = reply.send(Err(needs_share))
+      return
     }
   } else {
     match jget(share,"allow") {
       Arr(_) if !station_common::str_array_contains(json_strings(jget(share,"allow")),to) => {
-        widened = true
-        let allow = json_strings(jget(share,"allow"))
-        allow.push(to)
-        Some(base_codec::json_obj([("on",base_codec::json_bool(true)),("allow",station_common::json_str_arr(allow))]))
+        let _ = reply.send(Err(needs_share))
+        return
       }
-      _ => None
+      _ => ()
     }
   }
-  match body {
-    Some(b) => {
-      let r = self.share_profile(w,profile,base_codec::json_stringify(b),"a move")
-      if r.status != 200 { let _ = reply.send(Err(refusal_of(r.body))); return }
-    }
-    None => ()
-  }
-  self.lend_send(w,profile,to,ws,made,widened,reply)
+  // Never enable sharing or widen `allow` / `allowAuto` during a move.
+  self.lend_send(w,profile,to,ws,false,false,reply)
 }
 
 // The second half of `lend_to`: the profile read again as it is now (its share made or widened above, or changed by

@@ -40,7 +40,9 @@ export type Metrics = {
   histograms: Partial<Record<Histogram, number[]>>;
 };
 
-export const DIM_LIMITS = { platform: 7, version: 10, via: 12, network: 12, error_source: 8 };
+/** What the apps name an error's source as. The console has a word for each (`core-views.admin.metrics.*`). */
+export const ERRORS = new Set(["native_crash", "watchdog_hang", "memory_runaway", "metric_hang", "ui_hang", "ui_fault", "core_failed", "core_pion_fallback", "update_open"]);
+export const DIM_LIMITS = { platform: 7, version: 10, via: 12, network: 12, error_source: ERRORS.size };
 export type Dimension = keyof typeof DIM_LIMITS;
 export type DimMetrics = {
   samples: number; bytes: number; ms: number; speed?: number[];
@@ -123,7 +125,6 @@ const PLATFORMS = new Map([
   ["browser", "web"], ["win32", "windows"], ["windows", "windows"], ["darwin", "macos"], ["macos", "macos"],
   ["ios", "ios"], ["android", "android"], ["linux", "linux"],
 ]);
-const ERRORS = new Set(["native_crash", "watchdog_hang", "memory_runaway", "metric_hang", "ui_hang", "ui_fault", "core_failed", "core_pion_fallback"]);
 const KINDS = new Set([
   "app.first_page", "app.first_page_ready", "app.fresh", "ui.chat_open", "ui.interaction", "ui.hang_summary", "bar.switch", "chat.send.e2e",
   "client.error", "mesh.connect", "mesh.route", "mesh.race", "mesh.speed",

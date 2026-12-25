@@ -180,6 +180,7 @@ test "wal checkpoint: handover skips backfill on the last actor connection and r
   c1.close()
   c2.close()
   sql_db::set_no_ckpt_on_close_all(false)
+  sql_db::set_brief_refused(false)
   debug_assert(committed is Ok(Some(_)), "committed data")
   debug_assert(wck_size(path) == before && wck_size(path + "-wal") > 32, "last actor left frames in WAL")
   let reader = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }

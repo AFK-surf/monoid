@@ -853,13 +853,13 @@ pub fn notice(
     let t_cb = readops_core::field(t, "created_by")
     match t_cb {
       base_codec::Json::Null => ()
-      _ => refs.push(t_cb)
+      _ => match known.named(t_cb, readops_core::field(t, "created_at"), session=readops_core::field(t, "home")) { Ok(v) => refs.push(v); Err(e) => return Err(e) }
     }
     let tp = match thread_people(db, thread, readops_core::field(t, "surface")) {
       Ok(v) => v
       Err(e) => return Err(e)
     }
-    match tp {
+    match base_codec::json_arr(known.refs_of(thread, tp)?) {
       base_codec::Json::Arr(said) => {
         for i in 0..<said.length() {
           refs.push(said[i])
@@ -874,7 +874,7 @@ pub fn notice(
           let r_cb = readops_core::field(r, "created_by")
           match r_cb {
             base_codec::Json::Null => ()
-            _ => refs.push(r_cb)
+            _ => match known.named(r_cb, readops_core::field(r, "created_at"), session=s) { Ok(v) => refs.push(v); Err(e) => return Err(e) }
           }
         }
         Ok(None) => ()
@@ -989,7 +989,8 @@ fn starter_of(
     base_codec::Json::Null => return Ok(None)
     _ => ()
   }
-  let people = match known.people(base_codec::json_arr([cb])) {
+  let by = known.named(cb, readops_core::field(t, "created_at"), session=readops_core::field(t, "home"))?
+  let people = match known.people(base_codec::json_arr([by])) {
     Ok(ps) => ps
     Err(e) => return Err(e)
   }
@@ -1073,7 +1074,7 @@ pub fn turn_notices(
   ask : base_codec::Json,
 ) -> Result[base_codec::Json, readops_core::ReadError] {
   let args = readops_core::json_val_or_null(ask, "args")
-  let known = readops_core::Known::of(client, data, sep, ask)
+  let known = readops_core::Known::of(db, client, data, sep, ask)
   let key = readops_core::js_text(readops_core::json_val_or_null(args, "key"))
   let since = readops_core::num(readops_core::json_val_or_null(args, "since"))
   let ended = readops_core::json_val_or_null(args, "ended")
@@ -1215,7 +1216,7 @@ pub fn said_notices(
   ask : base_codec::Json,
 ) -> Result[base_codec::Json, readops_core::ReadError] {
   let args = readops_core::json_val_or_null(ask, "args")
-  let known = readops_core::Known::of(client, data, sep, ask)
+  let known = readops_core::Known::of(db, client, data, sep, ask)
   let id = readops_core::json_val_or_null(args, "thread")
   let since = readops_core::num(readops_core::json_val_or_null(args, "since"))
   let entries = match readops_core::json_val(args, "entries") {

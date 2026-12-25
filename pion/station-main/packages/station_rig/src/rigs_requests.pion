@@ -395,6 +395,9 @@ pub fn RigRequests::adopt(
   }
   match self.get(id) {
     Some(existing) => {
+      if existing.ws == ws && existing.rig == rig.id && existing.session == "" && (existing.status is RequestStatus::Ended) {
+        return Err("the grant was already revoked")
+      }
       if existing.ws != ws || existing.session != session || existing.rig != rig.id {
         return Err("grant id belongs to another request")
       }
@@ -713,11 +716,6 @@ pub fn RigRequests::release_by_id(
     }
     _ => None
   }
-}
-
-///| Remove an in-memory record (used to roll back an unpersisted tombstone on SQLite write failure).
-pub fn RigRequests::remove_record(self : RigRequests, id : String) -> Unit {
-  let _ = self.records.remove(id)
 }
 
 ///| Record a released tombstone when `rig.delegate.release` arrives before `rig.delegate.grant`

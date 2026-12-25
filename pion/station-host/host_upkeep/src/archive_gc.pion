@@ -13,7 +13,9 @@ fn archive_matches(t : station_replica::NormalizedS3Target,id : String,binding :
   if binding == "" { id == t.id } else { binding == delete_target_scope(t) }
 }
 
-fn CloudArchive::drain_delete_queue(self : CloudArchive, db : sql_db::Db,limit : Int = 64,recovered : Bool = false) -> Result[Int,String] {
+/// `try_only`: a background round declines a catalog another writer holds rather than queue behind it; what it
+/// declined stays queued as it was (no attempt counted) for the deletion worker or the next round.
+fn CloudArchive::drain_delete_queue(self : CloudArchive, db : sql_db::Db,limit : Int = 64,recovered : Bool = false,try_only : Bool = false) -> Result[Int,String] {
   let most = if limit>512 { 512 } else { limit }
   if most<=0 { return Ok(0) }
   // A migrated receipt has only a target ID. Group it with later deletions
@@ -63,12 +65,13 @@ fn CloudArchive::drain_delete_queue(self : CloudArchive, db : sql_db::Db,limit :
         }
       }
     }
-    let result = self.delete_batch(db,jobs,failed)
+    let result = self.delete_batch(db,jobs,failed,try_only=try_only)
+    let declined = try_only && result == Err(catalog_busy)
     // What a stop cut short is no failure of its target: its rows stay as they are, no attempt counted, and the next
     // process goes on in the same order. The rest is kept whole or, the store stopped already, not at all: a deletion
     // published and still queued is found done when it is tried again.
     let stopped = self.is_stopping()
-    if !stopped || result.is_ok() {
+    if !declined && (!stopped || result.is_ok()) {
       let _ = self.settled(fn() -> Result[Unit,String] {
         // A failed local acknowledgement must keep the rest of its chain too.
         let blocked : Map[String,String] = Map::new()
@@ -101,7 +104,7 @@ fn CloudArchive::drain_delete_queue(self : CloudArchive, db : sql_db::Db,limit :
   Ok(done)
 }
 
-fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[station_store::CloudDeleteItem],failed : Map[Int64,String]) -> Result[Unit,String] {
+fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[station_store::CloudDeleteItem],failed : Map[Int64,String],try_only : Bool = false) -> Result[Unit,String] {
   let first = jobs[0]
   if self.is_stopping() { return Err("Archive cancelled") }
   let targets = self.targets(false)
@@ -120,7 +123,7 @@ fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[s
     if defer_shared && self.has_unverified_recovery(db,t,allow_partial=true)? { return Err("Archive recovery is incomplete") }
     let origin = if first.origin=="" { self.cfg.origin } else { first.origin }
     let stopping = fn() { self.is_stopping() }
-    let cat = with_catalog_write_lock(t,first.ws,origin,stopping,fn() -> Result[Catalog,String] {
+    with_catalog_write_lock(t,first.ws,origin,stopping,fn() -> Result[Unit,String] {
       let cat = self.catalog(db,t,first.ws,origin)?
       self.display=None
       let texts : Map[String,String] = Map::new()
@@ -136,16 +139,11 @@ fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[s
       }
       if ready.length()==0 { return Err(failed.get(first.id).unwrap_or(catalog_bad)) }
       self.mark_archives(db,cat,ready,texts=texts,defer_shared=defer_shared)?
-      Ok(cat)
-    },on_wait=self.cfg.yield_asks)?
-    let now = (self.cfg.now)()
-    if !cat.compaction_due(now,false)? { return Ok(()) }
-    with_catalog_write_lock(t,first.ws,origin,stopping,fn() -> Result[Unit,String] {
-      let next = self.catalog(db,t,first.ws,origin)?
-      next.compact_bundles(now,false)?
-      if next.changed() { next.commit([],now)? }
       Ok(())
-    },on_wait=self.cfg.yield_asks)?
+    },try_only=try_only,on_wait=self.cfg.yield_asks,op="delete_batch")?
+    // The deletion holds once its tombstones are committed. What it leaves dead in bundles shared with archives that
+    // stay is marked pending (`Catalog::pending_work`, `compact_needed_locally`) and compacted once due by the archive
+    // thread's next round (`compact_due`): never under a second hold of the catalog from here.
     return Ok(())
   }
   Err("Archive target unavailable")
@@ -183,7 +181,7 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
         if cat.changed() { cat.commit([],now)? }
         if sweep { record_sweep(db,cat,now)? }
         Ok(())
-      },try_only=!force,on_wait=self.cfg.yield_asks)
+      },try_only=!force,on_wait=self.cfg.yield_asks,op="compact")
       match result { Err(e) => failure=Some(e); Ok(_) => () }
     }
   }

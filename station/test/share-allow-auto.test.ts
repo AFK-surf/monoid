@@ -156,22 +156,19 @@ test("asked by one not heard from, a host started again asks it first: on the wh
   await settle(a, b);
 });
 
-test("a move's lending to a station off the whitelist lets it besides, and undoing it leaves the whitelist followed", async () => {
+test("a move's lending to a station off the whitelist refuses without widening allow or giving it a copy", async () => {
   const world = new World();
   const a = station(world, A, [KEY]);
   const b = station(world, B);
   const c = station(world, C);
   await a.sharing.shareProfile("deepseek", true, null, null, null, true);
   await settle(a, b, c);
-  const lent = await a.sharing.lendTo("deepseek", C);
-  assert.equal(lent.widened, true);
   const share = () => a.config.raw().profiles[0].share;
-  assert.deepEqual({ allow: share().allow, allowAuto: share().allowAuto }, { allow: [C], allowAuto: true });
-  assert.equal(has(c, lent.share), true, "lent its copy at once");
-  await a.sharing.unlend(lent.share, C, lent.made, lent.widened);
+  await assert.rejects(() => a.sharing.lendTo("deepseek", C), /not shared with that station|未共享给目标/);
   assert.deepEqual({ allow: share().allow, allowAuto: share().allowAuto }, { allow: null, allowAuto: true });
   await settle(a, b, c);
-  assert.equal(has(c, lent.share), false, "the move done with it, C is left out again");
+  assert.equal(has(c, share().id), false, "C receives no copy");
+  assert.equal(has(b, share().id), true, "B keeps its whitelist copy");
 });
 
 test("chosen among the workspace's stations again, one that followed the whitelist starts from the stations it made", async () => {

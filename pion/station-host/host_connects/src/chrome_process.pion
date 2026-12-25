@@ -29,6 +29,7 @@ struct ChromeHost {
   known_targets : Map[String,Bool]
   mut popup_seq : Int
   mut last_use_kept : Int64
+  life : ChromeLife
   mut user_idle : Map[String,Int64]
   users : UserBrowserScreens
   views : ScreenViews
@@ -43,13 +44,16 @@ struct ChromeHost {
 }
 
 fn ChromeHost::new(data : String, users : UserBrowserScreens, stopping : host_runtime::CancelToken, views : ScreenViews = ScreenViews::new(), app : String = "") -> ChromeHost {
-  ChromeHost::{data,app,process:None,contexts:Map::new(),login_tabs:Map::new(),pool_browsers:Map::new(),site_auth:None,site_passkeys:Mutex::new(Map::new()),target_watch:None,known_targets:Map::new(),popup_seq:0,last_use_kept:0L,user_idle:Map::new(),users,views,target_meta:Mutex::new(Map::new()),tab_strikes:Mutex::new(Map::new()),tab_bindings:Map::new(),tab_epoch_seq:0L,stopping,accounts:Map::new(),account_seq:0}
+  ChromeHost::{data,app,process:None,contexts:Map::new(),login_tabs:Map::new(),pool_browsers:Map::new(),site_auth:None,site_passkeys:Mutex::new(Map::new()),target_watch:None,known_targets:Map::new(),popup_seq:0,last_use_kept:0L,life:ChromeLife::new(),user_idle:Map::new(),users,views,target_meta:Mutex::new(Map::new()),tab_strikes:Mutex::new(Map::new()),tab_bindings:Map::new(),tab_epoch_seq:0L,stopping,accounts:Map::new(),account_seq:0}
 }
 
 fn ChromeHost::running(self : ChromeHost) -> Option[ChromeProcess] {
   match self.process {
     Some(p) if p.same_process() && !host_runtime::cancelled(p.stop) => Some(p)
-    Some(_) => { self.stop(); None }
+    Some(p) => {
+      if host_runtime::cancelled(p.stop) { self.stop() } else { self.lost(hc_wall_ms()) }
+      None
+    }
     None => None
   }
 }
@@ -62,6 +66,7 @@ fn ChromeHost::release_process(self : ChromeHost, handover : Bool) -> Unit {
   for id in self.pool_browsers.keys() { self.pool_browsers[id].end("cancelled") }
   self.pool_browsers.clear()
   if let Some(process) = self.process {
+    self.keep_use(process)
     host_runtime::cancel(process.stop)
     match process.child {
       Some(child) => {
@@ -79,6 +84,7 @@ fn ChromeHost::release_process(self : ChromeHost, handover : Bool) -> Unit {
   self.target_watch = None
   self.known_targets.clear()
   self.target_meta.with_lock(fn(rows) { rows.clear() })
+  self.life.titles = []
   self.user_idle.clear()
   self.contexts.clear()
   if let Some(auth) = self.site_auth { auth.cancel() }
@@ -235,7 +241,14 @@ fn ChromeHost::ensure(self : ChromeHost, w : World, _s : Scope) -> Result[Chrome
     self.note_use()
     return Ok(p)
   }
+  self.start(w,hc_wall_ms())
+}
+
+/// Started anew, last used at `used`: an ask's now, or the use it had before it died (chrome_life.pion).
+fn ChromeHost::start(self : ChromeHost, w : World, used : Int64) -> Result[ChromeProcess,String] {
+  let stopping = self.stopping
   self.stop()
+  self.life.again_at = 0L
   let config = chrome_browser_setting(self.data)
   let binary = match chrome_binary(w,config) { Some(b) => b; None => return Err("No Chrome browser is available on this station") }
   let headless = chrome_headless(w,config)
@@ -244,10 +257,12 @@ fn ChromeHost::ensure(self : ChromeHost, w : World, _s : Scope) -> Result[Chrome
   let profile = chrome_profile_path(self.data,station_sys::os_name())
   let data = self.data
   let p = chrome_launch(w,data,self.data,relative,profile,binary,chrome_arguments(profile,headless),headless,stopping,fn(p : ChromeProcess, port : Int) -> Result[Unit,String] {
-    p.remember(w,data,port,hc_wall_ms())
+    p.remember(w,data,port,used)
   })?
   self.process = Some(p)
-  self.last_use_kept = hc_wall_ms()
+  self.last_use_kept = used
+  self.life.last_use = used
+  self.life.since = hc_wall_ms()
   Ok(p)
 }
 

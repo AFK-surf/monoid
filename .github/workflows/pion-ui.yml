@@ -1138,6 +1138,8 @@ jobs:
                 # the Pion core place on Windows, where the Hermes core win_core.c kept its, for every variant (pure logic)
                 cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/stillfail_host_win_dir_test.c -o "$rtmp/stillfail_host_win_dir_test"
                 "$rtmp/stillfail_host_win_dir_test"
+                cc -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fsanitize=address,undefined -Ipion/app/native pion/app/packages/stillfail_host/native/handover_local_test.c -o "$rtmp/handover_local_test"
+                "$rtmp/handover_local_test"
                 # the voice input microphone pieces and messages, every platform (speech_pcm.h, pure C)
                 cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/speech_pcm_test.c -lm -o "$rtmp/speech_pcm_test"
                 "$rtmp/speech_pcm_test"
@@ -1816,7 +1818,7 @@ jobs:
                     PION_CAS_TRACE=1 "$PIONC" test --release --json pion/app \
                     -p core -p sfscreens -p sfapp_assets_native -p sfcore -p sfbase \
                     -p app_state -p settings -p sfgraphic -p sfnoel -p sffixture -p sfreplay \
-                    -p sfdesk -p sf_smoke -p sfnoel_threep
+                    -p sfdesk -p sf_smoke -p sfkept -p sfnoel_threep
                   echo "13_core_app: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_app.txt"
                 ) > "$RUNNER_TEMP/test_app.json" 2>&1 &
                 PID_APP=$!
@@ -6979,6 +6981,7 @@ jobs:
                 case "$name" in
                   core_open_sample_test.c) flags=(-ffunction-sections "$native/core_runtime_bridge.c" -Wl,--gc-sections,--wrap=getrusage) ;;
                   core_runtime_offcpu_test.c) flags=(-std=c11 -fsanitize=address,undefined -no-pie) ;;
+                  core_turn_watch_test.c) flags=(-std=gnu11 -fno-omit-frame-pointer -fsanitize=address,undefined) ;;
                   core_runtime_log_test.c) flags=(-std=gnu11) ;;
                   # Each of these runs elsewhere (test file -> workflow, job or step):
                   # core_app_calls_test.c      -> pion-ui.yml, pion-ui-check, sans() sanitizer runs

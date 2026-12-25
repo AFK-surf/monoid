@@ -445,8 +445,8 @@ fn ClientCore::whole_file_attempt(self : ClientCore, a : WholeAttempt, again : B
           self.whole_file_attempt(a, true, bypass_hub=hub_drop[0])
           return
         }
-        if bulk && f.error.code == "timeout" {
-          // (a bulk read cut by its idle time asked once more)
+        if f.error.code == "timeout" {
+          // (a whole-file read cut by its idle time asked once more, onto a healthier way if the first was marked slow)
           self.whole_file_attempt(a, true)
           return
         }

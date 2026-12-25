@@ -1,4 +1,5 @@
 import { CAP_ORG_ONEWAY, CAP_ORG_ONEWAY_CTRL, hasCap, requiresOneway, requiresOnewayCtrl } from "../station-caps";
+import { handleRigRevokePut, rigRevokeBatchFrame } from "../rig-revoke";
 import type { Env } from "../env";
 import { clock, denied, nowSeconds } from "../auth";
 import { header } from "../compat";
@@ -747,16 +748,28 @@ export class DirectorySockets {
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const attachment = ws.deserializeAttachment() as Attachment;
     if (typeof message !== "string" || !("station" in attachment)) return;
-    await this.said(attachment.station, message, (frame) => ws.send(frame));
+    await this.said(attachment.station, message, (frame) => {
+      const latest = ws.deserializeAttachment() as Attachment | null;
+      if (ws.readyState !== WebSocket.OPEN || !latest || !("station" in latest) || latest.dropped) return;
+      try {
+        ws.send(frame);
+      } catch {
+        // Closing already; station retries or syncs on reconnect.
+      }
+    });
   }
 
   /** What a station said (here or on its object), answered with `send`. */
   async said(station: string, message: string, send: (frame: string) => void): Promise<void> {
     let body: {
       type?: unknown;
+      id?: unknown;
       after?: unknown;
       entries?: unknown;
       workspace?: unknown;
+      rig?: unknown;
+      signed?: unknown;
+      chain?: unknown;
       genesis?: unknown;
       root?: unknown;
       sub?: unknown;
@@ -769,6 +782,34 @@ export class DirectorySockets {
       return;
     }
     const all = this.#db.memberships(station);
+    if (body.type === "rig_revoke.put") {
+      if (all.length === 0) return;
+      const ack = await handleRigRevokePut({
+        env: this.#db.env,
+        sender: station,
+        rawBytesLength: new TextEncoder().encode(message).length,
+        parsed: body,
+        authorize: (sender, ws, rig, sub) => this.#host.rigRevokeAuthorize(sender, ws, rig, sub),
+        onStored: (rig, pushFrame) => {
+          for (const ws of this.presence(rig)) {
+            try {
+              ws.send(pushFrame);
+            } catch {
+              // Closing already; rig syncs on reconnect.
+            }
+          }
+        },
+      });
+      send(ack);
+      return;
+    }
+    if (body.type === "rig_revoke.sync") {
+      if (all.length === 0) return;
+      const after = typeof body.after === "number" && Number.isSafeInteger(body.after) && body.after >= 0 ? body.after : 0;
+      const batch = await this.#db.env.STATIONS.getByName(station).rigRevokeSync(after);
+      send(rigRevokeBatchFrame(batch));
+      return;
+    }
     const named = typeof body.workspace === "string" ? body.workspace : null;
     const workspace = named === null ? all[0] : all.includes(named) ? named : undefined;
     if (!workspace) return;

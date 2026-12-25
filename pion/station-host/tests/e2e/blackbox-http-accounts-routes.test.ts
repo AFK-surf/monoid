@@ -526,6 +526,7 @@ const case2 = lane(async () => {
     assert.equal((await ask(joinedAdmin, "PUT", "/profiles/sh-cue", { withheld: ["w2"] }))[0], 409);
     assert.equal(profile("sh-cue").withheld, undefined);
     assert.equal((await view(joinedAdmin, "sh-cue")).serves, true);
+    assert.deepEqual(await ask(homeOwner, "DELETE", "/profiles/sh-cue"), [409, { error: "此 Profile 由其他 station 分享，请在其所在的 station 上修改", errorCode: { key: "station.refused.profile.borrowedDelete" } }]);
     assert.equal((await view(homeOwner, "sh-cue")).serves, true);
     assert.equal((await ask(homeOwner, "PUT", "/profiles/wh", { withheld: ["w1", "w2"] }))[0], 200);
     assert.notEqual(profile("wh").enabled, false);

@@ -15,8 +15,18 @@ import "station_sys"
 fn CloudArchive::recover_receipts(self : CloudArchive, db : sql_db::Db, only_domain : String = "") -> Result[Int, String] {
   if self.recovering { return Ok(0) }
   self.recovering = true
+  let verified : Map[String, Bool] = Map::new()
+  for slot in self.verified_recovery_scopes.keys() { verified.set(slot, true) }
   let res = self.recover_receipts_inner(db, only_domain)
   self.recovering = false
+  // A receipt recovered over an older one of its target queues that archive (`put_cloud_receipt_if`), and a scope
+  // verified now frees the shared deletions held for it: the deletion workers take both.
+  let mut freed = false
+  for slot in self.verified_recovery_scopes.keys() { if !verified.contains(slot) { freed = true } }
+  match res {
+    Ok(n) if n > 0 || freed => (self.wake_deletes)()
+    _ => ()
+  }
   res
 }
 
@@ -471,12 +481,14 @@ fn classify_scan_status(conv : station_store::CloudConversation, receipts : Arra
 
 /// Rounds of `upkeep` while each seals or lets go something (cloud-archive.ts `kick`), so a backlog drains at the
 /// backup's pace rather than a round a kick; the first that moves nothing ends them. `between` runs between rounds (the
-/// archive thread's asks first), each next round at the clock's time.
-fn CloudArchive::drain(self : CloudArchive, db : sql_db::Db, now : Int64, between : () -> Unit) -> Result[Unit, String] {
+/// archive thread's asks first), each next round at the clock's time. `on_round` is told each round that ended.
+fn CloudArchive::drain(self : CloudArchive, db : sql_db::Db, now : Int64, between : () -> Unit,
+  on_round : (CloudUpkeepResult) -> Unit = fn(_) { () }) -> Result[Unit, String] {
   let mut at = now
   let mut round = 0
   while round < CLOUD_DRAIN_ROUNDS_MOST && !self.is_stopping() {
     let done = self.upkeep(db, at)?
+    on_round(done)
     if done.sealed == 0 && done.evicted == 0 && done.returned == 0 { break }
     between()
     let t = (self.cfg.now)()
@@ -574,11 +586,9 @@ fn CloudArchive::compact_due(self : CloudArchive, db : sql_db::Db, now : Int64) 
 /// and evicts due conversations, yielding to interactive asks between steps and stopping immediately on cancel.
 fn CloudArchive::upkeep(self : CloudArchive, db : sql_db::Db, now : Int64) -> Result[CloudUpkeepResult, String] {
   let done = CloudUpkeepResult::{ sealed: 0, evicted: 0, returned: 0 }
+  // (the deletion queue is the deletion workers' alone, `cloud_deletes.pion`: woken as each is queued, they wait on no
+  // round of this and no round waits on them)
   if let Err(e) = self.during("recover",fn() { self.recover_receipts(db) }) { (self.cfg.log_warn)("Archive recovery failed: "+e) }
-  match self.during("deletes",fn() { self.drain_delete_queue(db,recovered=true) }) {
-    Ok(_) => ()
-    Err(e) => (self.cfg.log_warn)("cloud-archive: drain_delete_queue failed: " + e)
-  }
   match self.during("home_again",fn() { self.home_again(db, now) }) {
     Ok(n) => done.returned = n
     Err(e) => (self.cfg.log_warn)("cloud-archive: bringing back what is in another workspace's target failed: " + e)
@@ -636,9 +646,12 @@ fn CloudArchive::upkeep(self : CloudArchive, db : sql_db::Db, now : Int64) -> Re
     Some(at) => evict_every > 0L && now >= at && now - at < evict_every
     None => false
   }
+  // (the rounds held back look on from where the last of them stopped and seal alone; what they pass over that is due
+  // to go waits at `evict_cursor`, where the first round that may again let go goes on)
+  self.evict_ran_out = false
   while more && checked < check_most {
-    let page = catalog_sql(station_store::cloud_archived_sessions(db,self.cursor,through,limit=64))?
-    if page.length()==0 { self.cursor=None; break }
+    let page = catalog_sql(station_store::cloud_archived_sessions(db,self.round_cursor(evict_held),through,limit=64))?
+    if page.length()==0 { self.set_round_cursor(evict_held, None); break }
     let mut batch : Option[Map[String, station_store::CloudScanEntry]] = None
     let anchors : Array[String] = []
     let added : Map[String, Bool] = Map::new()
@@ -658,7 +671,7 @@ fn CloudArchive::upkeep(self : CloudArchive, db : sql_db::Db, now : Int64) -> Re
       if self.is_stopping() { return Ok(done) }
       if checked>=check_most { break }
       let anchor = s.anchor
-      if seen.contains(anchor) { self.cursor=Some(s); continue }
+      if seen.contains(anchor) { self.set_round_cursor(evict_held, Some(s)); continue }
       let entry = match batch { Some(entries) => entries.get(anchor); None => None }
       let status = match entry {
         Some(input) => self.resolve_batched_status(db, input, targets, home, now, days, evict_held)
@@ -672,10 +685,10 @@ fn CloudArchive::upkeep(self : CloudArchive, db : sql_db::Db, now : Int64) -> Re
       // do in its first round.
       // (due to go while no round may let any go: passed over too, so sealing goes on while evictions wait)
       let settled = match status { CloudScan::Settled | CloudScan::Bare => true; CloudScan::Check => evict_held; _ => false }
-      if settled { self.cursor = Some(s); continue }
+      if settled { self.set_round_cursor(evict_held, Some(s)); continue }
       checked = checked + 1
-      before.set(anchor, self.cursor)
-      self.cursor = Some(s)
+      before.set(anchor, self.round_cursor(evict_held))
+      self.set_round_cursor(evict_held, Some(s))
       self.dropped_derived(db, anchor)
       if needs {
         match self.whole_if_stale(db,anchor,now,days) {
@@ -700,15 +713,24 @@ fn CloudArchive::upkeep(self : CloudArchive, db : sql_db::Db, now : Int64) -> Re
   if to_seal > 0 && !self.is_stopping() {
     done.sealed = self.seal_groups(db, seal_anchors, on_busy_only=fn() {
       // With no progress the drain stops. Retry this page on the next wake.
-      if done.evicted == 0 { self.cursor = before.get(seal_anchors[0]).unwrap_or(None) }
+      if done.evicted == 0 { self.set_round_cursor(evict_held, before.get(seal_anchors[0]).unwrap_or(None)) }
     })?
   }
   // (nor where this round's check already took its time)
-  if done.evicted == 0 && !evict_held && self.last_evict_at != Some(now) && !self.is_stopping() && days > 0 && done.sealed > 0 {
+  if done.evicted == 0 && !evict_held && !self.evict_ran_out && !self.is_stopping() && days > 0 && done.sealed > 0 {
     done.evicted = self.evict_round(db, seal_anchors, before, now, days, evict_most)
     if done.evicted > 0 { self.last_evict_at = Some(now) }
   }
   Ok(done)
+}
+
+/// Where a round looks from: one that may let conversations go from `evict_cursor`, one held back from `seal_cursor`.
+fn CloudArchive::round_cursor(self : CloudArchive, held : Bool) -> Option[station_store::CloudCursor] {
+  if held { self.seal_cursor } else { self.evict_cursor }
+}
+
+fn CloudArchive::set_round_cursor(self : CloudArchive, held : Bool, at : Option[station_store::CloudCursor]) -> Unit {
+  if held { self.seal_cursor = at } else { self.evict_cursor = at }
 }
 
 // The authenticated fence fixes the catalog, manifest and preview version. Keep

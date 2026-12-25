@@ -38,7 +38,7 @@ test "backup removal: a wake queues another deletion behind the first request's 
   remove("first")
   debug_assert(DELETE_WAKE.try_recv() is Ok(Some(true)),"first wake")
   let first = live_ok(catalog_sql(station_store::cloud_delete_queue_list(rig.db)))[0]
-  let stalled = CloudArchive::new(CloudArchiveConfig::{..worker.cfg,
+  let stalled = ca_archive(CloudArchiveConfig::{..worker.cfg,
     send:fn(method,url,_,_) {
       debug_assert(method == "GET" && url.ends_with("/fence.enc"),"first request held at the fence")
       remove("second")
@@ -46,7 +46,7 @@ test "backup removal: a wake queues another deletion behind the first request's 
       // (another thread's pass: it waits for the fence the first holds, and stops once seen waiting)
       let t = worker.targets(false)[0]
       let told = host_runtime::CancelToken::new()
-      let queued = CloudArchive::new(CloudArchiveConfig::{..worker.cfg,is_stopping:fn() {
+      let queued = ca_archive(CloudArchiveConfig::{..worker.cfg,is_stopping:fn() {
         if cwl_waiting(t,"ws",CA_ORIGIN) { host_runtime::cancel(told) }
         host_runtime::cancelled(told)
       }})

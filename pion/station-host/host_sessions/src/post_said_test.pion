@@ -1,0 +1,120 @@
+// What chat_post tells its agent beyond where it was posted (post_said.pion): how people answer the card it put up, with
+// the card's ts, and what came in the thread while the post went up.
+
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "sql_db"
+
+let POST_SAID_CLOSED : String = " A message in the chat also closes the card, but may be a clarification rather than an answer."
+
+fn AgentPostFixture::local_post(self : AgentPostFixture, card : String) -> String {
+  let args = "{\"to\":\"CHAT/100.1\",\"text\":\"Which one?\",\"card\":" + card + "}"
+  let out = post_state_at(self.db, self.owner, self.key, app_json(args), true, 2000L)
+  debug_assert(!(prop(out, "isError") is Bool(true)), "posted: " + base_codec::json_stringify(out))
+  match prop(out, "content") { Arr(xs) => field(xs[0], "text"); _ => panic("no words") }
+}
+
+fn AgentPostFixture::card_ts(self : AgentPostFixture, thread : Int) -> String {
+  match self.db.first("SELECT ts FROM entries WHERE thread=?1 AND card IS NOT NULL ORDER BY n DESC LIMIT 1", [base_codec::json_int(thread)]) {
+    Ok(Some(r)) => text_column(r, "ts")
+    _ => panic("no card kept")
+  }
+}
+
+test "chat_post tells its agent how people answer the options it put up, as the card numbers them, and the card's ts" (w : World) {
+  let f = app_fixture(w, "said-options")
+  let one = f.local_post("{\"type\":\"options\",\"options\":[{\"label\":\"By day\",\"recommended\":true},{\"label\":\"By week\"},{\"label\":\"Not now\",\"action\":\"close\"}],\"assignee\":\"lin@example.com\"}")
+  let said = " People can pick, numbered as the card shows them: 1. By week; 2. Not now; 3. By day (recommended); a reply option reaches you as their message quoting this one with the option's label (action=close ends the wait silently: you are told the choice with what you are next handed)." + POST_SAID_CLOSED + " Card message ts: " + f.card_ts(1) + "."
+  debug_assert(one == "Posted to CHAT/100.1." + said, "one choice: " + one)
+  let many = f.local_post("{\"type\":\"options\",\"multiple\":true,\"options\":[{\"label\":\"Web\",\"recommended\":true},{\"label\":\"Phone\"}],\"assignee\":\"lin@example.com\"}")
+  let said = " People can pick one or more, numbered as the card shows them: 1. Web (recommended); 2. Phone; their reply reaches you as their message quoting this one with the chosen option labels." + POST_SAID_CLOSED + " Card message ts: " + f.card_ts(1) + "."
+  debug_assert(many == "Posted to CHAT/100.1." + said, "several: " + many)
+  f.end()
+}
+
+test "chat_post tells its agent how people answer a text card, and nothing of the sort for plain words" (w : World) {
+  let f = app_fixture(w, "said-text")
+  let text = f.local_post("{\"type\":\"text\",\"placeholder\":\"a number\",\"assignee\":\"lin@example.com\"}")
+  let said = " People can write their answer in the card's field; it reaches you as their message quoting this one." + POST_SAID_CLOSED + " Card message ts: " + f.card_ts(1) + "."
+  debug_assert(text == "Posted to CHAT/100.1." + said, "text: " + text)
+  let plain = post_state_at(f.db, f.owner, f.key, app_json("{\"to\":\"CHAT/100.1\",\"text\":\"Done\"}"), true, 2001L)
+  match prop(plain, "content") { Arr(xs) => debug_assert(field(xs[0], "text") == "Posted to CHAT/100.1.", "plain: " + field(xs[0], "text")); _ => panic("no words") }
+  debug_assert(
+    card_post_said(Some("{\"type\":\"login\"}"), "9.1") == " People finish the login from the card (or its link) in their own browser; when it ends you get a station notice and the card closes. Card message ts: 9.1.",
+    "login",
+  )
+  f.end()
+}
+
+// `args` posted to the platform; `after` runs once the post is kept, before the actor answers. What its agent is told.
+fn AgentPostFixture::answered_post(self : AgentPostFixture, w : World, args : String, after : () -> Unit) -> String {
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  let seen : Channel[String] = Channel::new(16)
+  app_with_slack(w, seen, fn() {
+    match try_post_connect_async(w, host_runtime::CancelToken::new(), None, self.db, self.owner.poster(), self.key, Some("ws1"), base_codec::json_int(1), app_json(args), host_http::Pending::waiting(ch)) {
+      Some(None) => ()
+      _ => panic("not sent")
+    }
+  })
+  // (each post of that Slack has one ts: moved, so the next is a message of its own)
+  debug_assert(self.db.run("UPDATE entries SET ts='1701.' || n WHERE thread=2 AND ts='1700.9'", []).is_ok(), "moved")
+  after()
+  while true {
+    match self.owner.box.try_recv() {
+      Ok(Some(Request::PostSaid(said))) => { said.answer(self.db, self.owner); break }
+      Ok(Some(_)) => ()
+      _ => panic("the actor was not asked what came meanwhile")
+    }
+  }
+  match ch.try_recv() { Ok(Some(r)) => r.body; _ => panic("no answer") }
+}
+
+fn AgentPostFixture::came(self : AgentPostFixture, n : Int, given : Bool) -> Unit {
+  debug_assert(
+    self.db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(2,?1,'message','1700.' || (?1+1),'person','lin@example.com','wait',1)", [base_codec::json_int(n)]).is_ok() &&
+    self.db.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(2,?1,?2,?3)", [base_codec::json_int(n), base_codec::json_str(self.key), if given { base_codec::json_int(5) } else { base_codec::json_null() }]).is_ok(),
+    "came",
+  )
+}
+
+test "chat_post tells its agent what came in the platform thread before its post went up that it had not read" (w : World) {
+  let f = app_fixture(w, "said-crossed")
+  let run = hpa_make_run("turn-1", 2L)
+  f.owner.active.set(f.key, run)
+  let args = "{\"to\":\"C777/1700.1\",\"text\":\"Here it is\"}"
+  let quiet = f.answered_post(w, args, fn() { () })
+  debug_assert(quiet.contains("Posted to C777/1700.1.\""), "nothing came: " + quiet)
+  // One given to the turn whose model has not read it, one still waiting, and one after the post.
+  let n = match f.db.first("SELECT MAX(n) AS n FROM entries WHERE thread=2", []) { Ok(Some(r)) => (match sql_db::row_val(r, "n") { Num(d, _) => d.to_int(); _ => 0 }); _ => 0 }
+  f.came(n + 1, true)
+  f.came(n + 2, false)
+  run.mark_unread_deliveries([InputMark::{ letter: false, thread: base_codec::json_int(2), n: base_codec::json_int(n + 1) }])
+  let one_ts = fn(k : Int) -> String { "1700." + (k + 1).to_string() }
+  let crossed = f.answered_post(w, args, fn() { f.came(n + 4, false) })
+  debug_assert(
+    crossed.contains("Posted to C777/1700.1. Before this post went up, messages you had not read yet came in this thread (ts " + one_ts(n + 2) + ", " + one_ts(n + 1) + "): written without seeing your post, they come to you next."),
+    "both named, the later one not: " + crossed,
+  )
+  run.clear_unread()
+  debug_assert(f.db.run("UPDATE deliveries SET delivered_at=6 WHERE n=?1", [base_codec::json_int(n + 2)]).is_ok(), "taken")
+  let one = f.answered_post(w, args, fn() { () })
+  debug_assert(one.contains(" Before this post went up, a message you had not read yet came in this thread (ts " + one_ts(n + 4) + "): written without seeing your post, it comes to you next."), "one: " + one)
+  f.end()
+}
+
+test "chat_post tells its agent of the card it put up in a platform thread" (w : World) {
+  let f = app_fixture(w, "said-platform")
+  f.owner.active.set(f.key, hpa_make_run("turn-1", 2L))
+  let said = f.answered_post(w, "{\"to\":\"C777/1700.1\",\"text\":\"Which one?\",\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}],\"assignee\":\"lin@example.com\"}}", fn() { () })
+  debug_assert(said.contains("numbered as the card shows them: 1. A; 2. B; a reply option") && said.contains(" Card message ts: 1700.9."), "its card: " + said)
+  f.end()
+}
+
+test "a post kept as the station stops is answered as posted" (w : World) {
+  let f = app_fixture(w, "said-stop")
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  refuse_stopping(Request::PostSaid(PostSaid::{ session: f.key, tid: 2L, n: 1L, rid: "1", text: "Posted to C777/1700.1.", done: host_http::Pending::waiting(ch) }), data=f.dir)
+  match ch.try_recv() { Ok(Some(r)) => debug_assert(r.body.contains("Posted to C777/1700.1.") && !r.body.contains("\"isError\":true"), r.body); _ => panic("no answer") }
+  f.end()
+}

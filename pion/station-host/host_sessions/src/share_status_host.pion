@@ -74,7 +74,7 @@ fn cloud_json_for(w_opt : Option[World], data : String) -> Option[base_codec::Js
   }
 }
 
-fn borrowed_host_name(w_opt : Option[World], data : String, id : String) -> String {
+fn borrowed_host_label(w_opt : Option[World], data : String, id : String) -> String {
   let prof = match profile_from_config(w_opt, data, id) { Some(p) => p; None => return "" }
   let share = prop(prof, "share")
   let explicit = field(share, "hostName")
@@ -97,7 +97,13 @@ fn borrowed_host_name(w_opt : Option[World], data : String, id : String) -> Stri
     }
     None => ()
   }
-  host_id
+  ""
+}
+
+fn borrowed_host_name(w_opt : Option[World], data : String, id : String) -> String {
+  let label = borrowed_host_label(w_opt, data, id)
+  if label != "" { return label }
+  match profile_from_config(w_opt, data, id) { Some(p) => field(prop(p, "share"), "host"); None => "" }
 }
 
 fn ProfileDoor::on_ask_host_dropped(self : ProfileDoor, req : PendingHostAsk) -> Unit {
@@ -105,6 +111,7 @@ fn ProfileDoor::on_ask_host_dropped(self : ProfileDoor, req : PendingHostAsk) ->
   let _ = br.lent_gate.rechecking_borrowed.remove(req.id)
   let _ = br.recheck_prior.remove(req.req_id)
   let _ = br.lent_gate.allow_unrestrict.remove(req.req_id)
+  br.orders.forget(req.req_id)
   if br.lent_gate.restricted_asks.contains(req.req_id) {
     let _ = br.lent_gate.restricted_asks.remove(req.req_id)
     let prof_opt = profile_from_config(None, self.data, req.id)
@@ -502,14 +509,14 @@ fn ProfileDoor::recheck_borrowed(self : ProfileDoor, w_opt : Option[World], host
 // Called when a borrowed copy is placed anew after its host bumped share version (`share.changed` / `status_moved`).
 // Clears any local restricted block before asking the host so host recovery restores the borrower (P1-4),
 // while routine background `round()` polling still protects local restriction against older hosts.
-fn ProfileDoor::shared_changed(self : ProfileDoor, db : sql_db::Db, id : String) -> Bool {
+fn ProfileDoor::shared_changed(self : ProfileDoor, db : sql_db::Db, id : String, changed~ : Bool = true) -> Bool {
   self.flush_pending_profile(db, id)
   let (_, stored_q) = status_of(db, id)
   if stored_is_restricted_blocked(stored_q) {
     let _ = db.run_profile_status_profile("UPDATE profile_status SET quota_json=NULL WHERE profile=?1", [base_codec::json_str(id)], id)
     self.login_cooldown.clear(id)
   }
-  self.submit_ask_host_limited(id, false, None, allow_unrestrict=true)
+  self.submit_ask_host_limited(id, false, None, allow_unrestrict=true, changed~)
 }
 
 fn ProfileDoor::round_borrow_failed(self : ProfileDoor) -> Bool {
@@ -707,7 +714,7 @@ fn strip_quota_internal(quota : base_codec::Json) -> base_codec::Json {
     Obj(fs) => {
       let clean : Array[(String, base_codec::Json)] = []
       for kv in fs {
-        if kv.0 != "unanswered" && kv.0 != "recheck" && kv.0 != "signedOut" && kv.0 != "codexRenew" && kv.0 != "retryAfterMs" { clean.push(kv) }
+        if kv.0 != "unanswered" && kv.0 != "recheck" && kv.0 != "signedOut" && kv.0 != "codexRenew" && kv.0 != "loginAnew" && kv.0 != "retryAfterMs" { clean.push(kv) }
       }
       base_codec::json_obj(clean)
     }
@@ -782,19 +789,18 @@ fn Borrowing::drain_placed_statuses(self : Borrowing, w : World, db : sql_db::Db
   if placed.length() == 0 { return }
   self.publish_placed = true
   let now = clock_now_ms(w)
-  let refresh : Array[String] = []
+  let refresh : Array[(String, Bool)] = []
   for item in placed {
-    if !profiles.apply_placed_status(db, item.0, item.1, now) { refresh.push(item.0) }
+    let kept = profiles.apply_placed_status(db, item.0, item.1, now)
+    if !kept { refresh.push((item.0, item.3)) }
+    let o = match owner { Some(o) => o; None => continue }
+    // (none for a copy first placed, Node `profileAdded`; a Codex one whose host is asked first: once it answered)
+    if item.3 && (kept || !codex_copy(profiles.data, item.0)) { profiles.shared_login_changed(w, db, o, item.0) }
     if item.2 {
-      match owner {
-        Some(o) => {
-          let acc_key = resolve_reset_account_key(Some(w), db, o.data, item.0)
-          o.failover.reset_allowance(db, item.0, account_key=acc_key)
-          let _ = allowance_reset_wake_waiting(Some(w), db, o, item.0, account_key=acc_key, on_wake~)
-        }
-        None => ()
-      }
+      let acc_key = resolve_reset_account_key(Some(w), db, o.data, item.0)
+      o.failover.reset_allowance(db, item.0, account_key=acc_key)
+      let _ = allowance_reset_wake_waiting(Some(w), db, o, item.0, account_key=acc_key, on_wake~)
     }
   }
-  for id in refresh { let _ = profiles.shared_changed(db, id) }
+  for one in refresh { let _ = profiles.shared_changed(db, one.0, changed=one.1) }
 }

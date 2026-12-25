@@ -122,7 +122,7 @@ test "backup removal: drain 513 queued deletions in two bounded passes over live
   let db = rig.db
   let send = rig.bucket.send("kept")
   let mut reads = 0
-  let archive = CloudArchive::new(CloudArchiveConfig::{..rig.cloud().cfg,
+  let archive = ca_archive(CloudArchiveConfig::{..rig.cloud().cfg,
     send:fn(method,url,headers,body) {
       if method=="GET" { reads += 1 }
       send(method,url,headers,body)
@@ -409,7 +409,7 @@ test "backup removal: an admin request waits for deletion, retirement and receip
   debug_assert(compact_request(true,"ws","{}",submit).is_ok(), "accepted immediately")
   let count = fn(open_db : sql_db::Db) { live_ok(catalog_sql(open_db.all("SELECT 1 FROM cloud_compactions",[]))).length() }
   let mut asked = false
-  let blocked = CloudArchive::new(CloudArchiveConfig::{ ..archive.cfg,
+  let blocked = ca_archive(CloudArchiveConfig::{ ..archive.cfg,
     send: fn(_method : String, _url : String, _headers : Map[String,String], _body : Bytes) -> Result[station_replica::S3HttpResponse,String] {
       if !asked {
         asked = true
@@ -448,7 +448,7 @@ test "backup removal: an admin request waits for deletion, retirement and receip
   let actor = live_ok(catalog_sql(station_store::Store::open(st.path)))
   let send = rig.bucket.send("kept")
   let mut queued = false
-  let racing = CloudArchive::new(CloudArchiveConfig::{..restarted.cfg,
+  let racing = ca_archive(CloudArchiveConfig::{..restarted.cfg,
     send:fn(method,url,headers,body) {
       let response = send(method,url,headers,body)?
       if !queued && method=="PUT" && url.ends_with("/fence.enc") && response.status==200 {

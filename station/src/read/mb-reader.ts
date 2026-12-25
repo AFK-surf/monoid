@@ -26,6 +26,8 @@ export type Ask = {
   names?: [string, string][]; processes?: [string, string][]; clientKeys?: [string, string][];
   namesDelta?: [string, string | null][]; processesDelta?: [string, string | null][]; clientKeysDelta?: [string, string | null][];
   catalog?: Record<string, unknown>;
+  /// When who has which email changed (`Readers.accountsAt`): one that kept it from before looks again.
+  accountsAt?: number;
 };
 /// A read's answer. `body`: the text as its bytes, as the program gives it (`Said`).
 export type Answer = { id: number; text?: string; body?: Buffer; status?: number; error?: string; errorCode?: unknown; prepareUpJobs?: string; prepareWorkspaceUpJobs?: boolean; etag?: string; sql?: string; readerUs?: unknown; readerCpuUs?: unknown; attachUs?: unknown };

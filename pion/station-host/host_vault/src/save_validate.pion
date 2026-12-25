@@ -6,6 +6,8 @@ import "station_vault"
 // (pre-capture validation before executing local/remote commands) and host_vault
 // (request_save_in_db), aligned with station/src/vault/secrets.ts:2583-2625.
 
+let NO_ONE_TO_KEEP_FOR : String = "No one started this chat: there is no one to keep a secret for; name the person it is for (person)."
+
 pub struct CapturedSave {
   pub secret : String
   pub command : String
@@ -190,6 +192,9 @@ pub fn validate_save_input(
     modes.clear()
     modes.push("proxy")
   }
+  if modes.contains("ssh") != (kind == "ssh_key") {
+    return Err(Refused(400, "an SSH key is given by ssh (or env), and only an SSH key is"))
+  }
   let hosts : Array[String] = []
   let given_hosts : Array[String] = match oauth_hosts {
     Some(hs) => { for h in hs { hosts.push(h) }; [] }
@@ -197,7 +202,7 @@ pub fn validate_save_input(
   }
   for h in given_hosts {
     let lh = jscase::lower(h.trim())
-    if lh == "" { continue }
+    if lh == "" || hosts.contains(lh) { continue }
     if !station_vault::is_valid_vault_host_pattern(lh) {
       return Err(Refused(400, "invalid host pattern: " + h))
     }
@@ -215,7 +220,10 @@ pub fn validate_save_input(
     ""
   }
   if kind == "file" { validate_save_filename(filename)? }
-  Ok(ValidatedSave::{
+  if kind == "file" && !allow_captured && (field(args, "value").to_bytes().length() > FILE_MOST || field(args, "secret").to_bytes().length() > FILE_MOST) {
+    return Err(Refused(400, "The file is more than " + (FILE_MOST / 1024).to_string() + " KB; nothing was kept."))
+  }
+  let v = ValidatedSave::{
     kind,
     name,
     about,
@@ -229,7 +237,26 @@ pub fn validate_save_input(
     command,
     from_path,
     has_direct_value: has_val,
-  })
+  }
+  // (what the rules for an item refuse, refused before a command printing the secret is run: secrets.ts `draft`)
+  match plain_ok(None, v.draft(field(args, "public_key")), "draft") { Some(why) => Err(Refused(400, why)); None => Ok(v) }
+}
+
+// The item it would be, its secret one that says nothing, as the rules for an item read it.
+fn ValidatedSave::draft(self : ValidatedSave, public_key : String) -> base_codec::Json {
+  let shown : Array[(String, base_codec::Json)] = [("name", text(self.name)), ("kind", text(self.kind)), ("modes", strings(self.modes)), ("hosts", strings(self.hosts)), ("about", text(self.about))]
+  if self.env_name != "" { shown.push(("env", text(self.env_name))) }
+  let fields : Array[(String, base_codec::Json)] = match self.kind {
+    "token" => [("value", text("eA=="))]
+    "login" => [("username", text(self.username)), ("password", text("eA=="))]
+    "ssh_key" => [("private_key", text("eA==")), ("public_key", text(public_key))]
+    "browser" => [("cookies", text("eA=="))]
+    _ => if self.filename != "" { [("content", text("eA==")), ("filename", text(self.filename))] } else { [("content", text("eA=="))] }
+  }
+  base_codec::json_obj([
+    ("id", text("i_00000000000000000000000000")), ("owner", text("draft")), ("at", base_codec::json_int(0)), ("kind", text(self.kind)), ("name", text(self.name)),
+    ("notes", text(self.about)), ("fields", base_codec::json_obj(fields)), ("listing", base_codec::json_obj(shown)),
+  ])
 }
 
 pub fn validate_save_args_str(args : base_codec::Json, require_about~ : Bool = true) -> Result[ValidatedSave, String] {

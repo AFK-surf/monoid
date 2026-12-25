@@ -22,7 +22,7 @@ fn rw3_make_handle(data : String) -> CopiesHandle {
   let s3 = S3Backup::{
     drained: Channel::new(1),
     pending: Mutex::new([]), running: Mutex::new([host_runtime::CancelToken::new()]),
-    status: Mutex::new(Map::new()), rtts: Mutex::new(Map::new()), plane: None, wake: Channel::new(1), woken: AtomicInt::new(0), closed: AtomicInt::new(0), history: history, retry_gate: RetryGate::load(data, 0L),
+    status: Mutex::new(Map::new()), plane: None, wake: Channel::new(1), woken: AtomicInt::new(0), closed: AtomicInt::new(0), history: history, retry_gate: RetryGate::load(data, 0L),
   }
   // This fixture starts no S3 worker. Its queue is already drained when Copies stops.
   let _ = s3.drained.send(true)
@@ -91,7 +91,7 @@ test "w3 replica-low-disk: startup probe_disk and live serve_replica refusal pre
   // 1. Startup probe_disk arms disk_at immediately (even before periodic tick) and preserves fail-closed pause.
   let c = Copies::{
     data: missing_data, real: missing_data, plane: inbox, handle: h, stop: h.stop, exports: host_runtime::BoundedChan::new(1),
-    here: RW3_ORIGIN, home: "ws1", known_rosters: true, of: Map::new(), workspaces: ["ws1"],
+    here: RW3_ORIGIN, home: "ws1", known_rosters: true, settled: "", of: Map::new(), workspaces: ["ws1"],
     placed: "", said: "", places_due: false, places_at: -1L, places_tries: 0, disk_at: -1L,
     backup: station_replica::read_backup_config(base_codec::json_null()),
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],

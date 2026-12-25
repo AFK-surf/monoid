@@ -122,7 +122,7 @@ fn s3_close_local_ledger_queue(db : sql_db::Db, limit : Int = 1) -> Array[statio
 
 // The archive with its target out of reach.
 fn s3_close_offline(rig : CaRig) -> CloudArchive {
-  CloudArchive::new(CloudArchiveConfig::{
+  ca_archive(CloudArchiveConfig::{
     ..rig.cloud(include_transcripts=false).cfg,
     send: fn(_ : String, _ : String, _ : Map[String, String], _ : Bytes) -> Result[station_replica::S3HttpResponse, String] { Err("offline") },
   })
@@ -318,7 +318,7 @@ fn s3_close_ledger_case(order : String, finish : String) -> Unit {
       cb_run(db,"CREATE TRIGGER close_test_write_error BEFORE DELETE ON cloud_delete_queue WHEN OLD.id="+second.to_string()+
         " BEGIN SELECT RAISE(ABORT,'second row write failed'); END")
       let mut between_rows = false
-      let fault = CloudArchive::new(CloudArchiveConfig::{ ..archive.cfg, log_warn:fn(why) {
+      let fault = ca_archive(CloudArchiveConfig::{ ..archive.cfg, log_warn:fn(why) {
         debug_assert(why.contains("second row write failed") && s3_close_local_ledger_queue(db)[0].id == second,
           "observe actual first-row dequeue at the second row write")
         debug_assert(wake.try_recv() is Err(_), "worker cannot wake close partway through row settlement")

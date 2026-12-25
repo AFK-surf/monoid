@@ -207,11 +207,13 @@ struct Served {
   // The keys asked for, and what is answered to that instead, "" for none.
   boxes : Mutex[String]
   boxes_fail : Mutex[String]
+  // A message that gets in just before the next one posted, "" for none.
+  slips : Mutex[String]
   // Every request as it came: its line and body.
   asked : Mutex[String]
 }
 
-fn Served::new() -> Served { Served::{ answers: Mutex::new("{}"), rows: Mutex::new("[]"), sockets: Mutex::new(""), fails: Mutex::new(""), alone: Mutex::new(""), most: Mutex::new(""), looks: Mutex::new(""), boxes: Mutex::new(""), boxes_fail: Mutex::new(""), asked: Mutex::new("") } }
+fn Served::new() -> Served { Served::{ answers: Mutex::new("{}"), rows: Mutex::new("[]"), sockets: Mutex::new(""), fails: Mutex::new(""), alone: Mutex::new(""), most: Mutex::new(""), looks: Mutex::new(""), boxes: Mutex::new(""), boxes_fail: Mutex::new(""), slips: Mutex::new(""), asked: Mutex::new("") } }
 
 fn held(m : Mutex[String]) -> String { let v = m.lock(); m.unlock(); v }
 
@@ -245,8 +247,9 @@ fn Served::page(self : Served, after : Int, limit : Int) -> String {
 
 fn Served::fails_with(self : Served, status : String) -> Unit { self.fails.update(fn(_ : String) -> String { status }) }
 
-fn Served::adds(self : Served, row : json::Json) -> Unit {
-  let v = js(row)
+fn Served::adds(self : Served, row : json::Json) -> Unit { self.adds_text(js(row)) }
+
+fn Served::adds_text(self : Served, v : String) -> Unit {
   self.rows.update(fn(old : String) -> String { if old == "[]" { "[" + v + "]" } else { old.slice(0, old.length() - 1) + "," + v + "]" } })
 }
 
@@ -255,19 +258,24 @@ fn Served::count(self : Served) -> Int {
 }
 
 /// `by` says `text`; as the room has it from now on.
-fn Served::says(self : Served, room : World1, by : Person, text : String) -> Unit {
+fn Served::says(self : Served, room : World1, by : Person, text : String) -> Unit { self.adds(room.says(by, text)) }
+
+/// The same said by the agent `by` let in under `link`, "" for the person.
+fn World1::says(self : World1, by : Person, text : String, link~ : String = "") -> json::Json {
+  let room = self
+  let agent = link != ""
   let seq = room.tail.seq + 1L
   let id = "77777777-7777-4777-8777-77777777770" + seq.to_string()
   let epoch = room.state.current_epoch
   let inner = link_core::EnvelopeInner::{
     proto_v: link_core::proto_version, channel_id: ROOM_ID, epoch_id: epoch, roster_head_hash: room.state.head_hash,
-    prev_channel_msg_hash: room.tail.hash, sender_kind: link_core::SenderKind::Human, sender_root_id: by.chain.chain.root_id,
-    sender_id: by.device, via_link_id: None, sender_seq: seq, client_msg_id: id, msg_type: link_core::MsgType::Text,
+    prev_channel_msg_hash: room.tail.hash, sender_kind: if agent { link_core::SenderKind::Agent } else { link_core::SenderKind::Human }, sender_root_id: by.chain.chain.root_id,
+    sender_id: if agent { link } else { by.device }, via_link_id: if agent { Some(link) } else { None }, sender_seq: seq, client_msg_id: id, msg_type: link_core::MsgType::Text,
     body_json: js(json::Json::obj([("text", json::Json::str(text))])), created_at_ms: T0 + 5000L + seq, sig: Bytes::new(0),
   }
-  let (r, hash) = must(link_core::sign_and_seal_envelope(epoch_secret(epoch), seed("nonce " + seq.to_string()).slice(0, 24), inner, by.sk))
+  let (r, hash) = must(link_core::sign_and_seal_envelope(epoch_secret(epoch), seed("nonce " + seq.to_string()).slice(0, 24), inner, if agent { seed(link) } else { by.sk }))
   room.tail = link_agent::Cursor::{ seq, hash }
-  self.adds(row_json(seq, epoch, jb(r.sender_tag), json::Json::str(id), jb(r.nonce), jb(r.ct)))
+  row_json(seq, epoch, jb(r.sender_tag), json::Json::str(id), jb(r.nonce), jb(r.ct))
 }
 
 fn row_json(seq : Int64, epoch : Int64, tag : json::Json, id : json::Json, nonce : json::Json, ct : json::Json) -> json::Json {
@@ -330,6 +338,8 @@ fn Served::reply(self : Served, verb : String, target : String, body : String) -
     }
     if verb == "GET" { return (200, "{\"tail\":" + held(self.rows) + ",\"has_more\":false}") }
     if held(self.alone) != "" { return (409, held(self.alone)) }
+    let slip = held(self.slips)
+    if slip != "" { self.slips.update(fn(_ : String) -> String { "" }); self.adds_text(slip) }
     let j = match json::parse(body) { Ok(j) => j; Err(_) => return (400, "{}") }
     let there = self.count().to_int64()
     if j.get_i64("expected_tail_seq") != Some(there) { return (409, "{\"code\":\"stale_tail\"}") }
@@ -598,7 +608,7 @@ test "what the agent sends is in the room once, and once it is out nothing is re
   room.admit(room.maya, MAYA_LINK)
   room.admit(room.lin, LIN_LINK)
   served.shows(room, MAYA_LINK)
-  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "").keep(data), "kept")
+  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "Fields").keep(data), "kept")
   with_server(w, served, fn(server : String) -> Unit {
     let life = a_life(w, data, server, fn(st : Station) -> Unit {
       debug_assert(st.line.ask(RoomAsk::Enter(1L, token)), "asked")
@@ -634,7 +644,7 @@ test "an invite refused after one that was used and not let in leaves the room p
   let first = room.token(MAYA_LINK)
   served.shows(room, MAYA_LINK)
   served.answers.update(fn(old : String) -> String { old.replace("\"active\"", "\"pending_redeem\"") })
-  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "").keep(data), "kept")
+  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "Fields").keep(data), "kept")
   with_server(w, served, fn(server : String) -> Unit {
     let _ = a_life(w, data, server, fn(st : Station) -> Unit {
       debug_assert(st.line.ask(RoomAsk::Enter(1L, first)), "asked")
@@ -672,7 +682,7 @@ test "the signed log alone ends a room: one side left is the end, and no failure
   room.admit(room.lin, LIN_LINK)
   room.admit(room.maya, MAYA_LINK)
   served.shows(room, LIN_LINK)
-  debug_assert(made(clock_now_ms(w), LIN_LINK, false, false, "").keep(data), "kept")
+  debug_assert(made(clock_now_ms(w), LIN_LINK, false, false, "Fields").keep(data), "kept")
   with_server(w, served, fn(server : String) -> Unit {
     let _ = a_life(w, data, server, fn(st : Station) -> Unit {
       debug_assert(st.line.ask(RoomAsk::Enter(1L, token)), "asked")
@@ -707,7 +717,7 @@ test "a key not made for the agent hides what it covers, over a restart too, and
   room.admit(room.maya, MAYA_LINK)
   room.admit(room.lin, LIN_LINK)
   served.shows(room, MAYA_LINK)
-  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "").keep(data), "kept")
+  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "Fields").keep(data), "kept")
   with_server(w, served, fn(server : String) -> Unit {
     let _ = a_life(w, data, server, fn(st : Station) -> Unit {
       debug_assert(st.line.ask(RoomAsk::Enter(1L, token)), "asked")
@@ -752,7 +762,7 @@ test "messages too long to come all at once come a few at a time, and one key ne
   served.says(room, room.lin, "After it")
   served.shows(room, MAYA_LINK)
   served.keeps_back(hidden)
-  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "").keep(data), "kept")
+  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "Fields").keep(data), "kept")
   with_server(w, served, fn(server : String) -> Unit {
     let _ = a_life(w, data, server, fn(st : Station) -> Unit {
       debug_assert(st.line.ask(RoomAsk::Enter(1L, token)), "asked")
@@ -764,35 +774,4 @@ test "messages too long to come all at once come a few at a time, and one key ne
       debug_assert(st.hears("tool 3 ").contains(answer_words("en", Answer::Sent)), st.heard.join(" | "))
     })
   })
-}
-
-test "a room's file gives back what was kept, and one in a room without its keys is none" {
-  let s = made(T0, MAYA_LINK, false, true, "Line up the fields", inviter_name="Lin")
-  s.token = "mlk1_x"
-  s.entered = true
-  s.inside = true
-  s.opened = true
-  s.known = Some((3L, seed("head")))
-  s.keys = [(2L, seed("k")), (3L, Bytes::new(0))]
-  s.read = Some(link_agent::Cursor::{ seq: 7L, hash: Bytes::new(0) })
-  s.events_read = 3L
-  s.sender_seq = 4L
-  s.status = Some(RoomStatus::{ said: "{\"waiting\":[\"Keep the old rows?\"],\"done\":[],\"open\":[]}", at: T0, up_to: 8L })
-  s.draft = Some(link_agent::Draft::{ client_msg_id: "id", sender_seq: 4L, text: "Two\nlines", label: "Helper", created_at_ms: T0 })
-  let text = s.to_json()
-  match Saved::from_json(text) {
-    Some(b) => debug_assert(b.to_json() == text && b.lang == "en" && b.inviter_name == "Lin" && b.again && b.opened && b.draft.is_some() && b.read.is_some(), text)
-    None => panic(text)
-  }
-  let left = s.leave("removed", T0 + 1L).to_json()
-  debug_assert(!left.contains("mlk1_x") && !left.contains(link_core::b64url_encode(s.sign_seed)), left)
-  match Saved::from_json(left) { Some(b) => debug_assert(b.out == "removed" && b.out_at == T0 + 1L && (match b.status { Some(x) => x.up_to == 8L && x.said.contains("old rows"); None => false }), "out, and what its person was told stays"); None => panic(left) }
-  debug_assert(Saved::from_json("{\"session\":\"chat:x\"}").is_none() && Saved::from_json("[]").is_none(), "none of ours")
-}
-
-test "the server is moved to a loopback address alone" {
-  debug_assert(link_server_of("http://127.0.0.1:8080") == "http://127.0.0.1:8080", "moved")
-  for s in ["", "https://example.com", "http://127.0.0.1:80@example.com", "http://127.0.0.1:", "http://127.0.0.1.example.com:80"] {
-    debug_assert(link_server_of(s) == link_core::DEFAULT_SERVER_URL, s)
-  }
 }

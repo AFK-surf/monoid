@@ -54,6 +54,18 @@ pub fn Kept::take_in(self : Kept, page : link_agent::Page) -> Unit {
 
 pub fn Kept::unread(self : Kept) -> Bool { self.items.length() > self.shown || !same(self.tail, self.held) }
 
+/// The same, leaving out what `quiet` says is nothing to be woken for.
+pub fn Kept::unread_but(self : Kept, quiet : (link_agent::Message) -> Bool) -> Bool {
+  for i in self.shown..<self.items.length() { match self.items[i] { Said(m) if quiet(m) => (); _ => return true } }
+  !same(self.tail, self.held)
+}
+
+/// Whether a person's words are among what is unread.
+pub fn Kept::person_unread(self : Kept) -> Bool {
+  for i in self.shown..<self.items.length() { match self.items[i] { Said(m) if !m.by_agent => return true; _ => () } }
+  false
+}
+
 /// The last message the last reading showed, none once it is taken.
 pub fn Kept::shown_to(self : Kept) -> Option[Int64] {
   if self.shown == 0 { return None }

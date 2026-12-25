@@ -26,6 +26,10 @@ if [ "$1" = "rev-parse" ] && [ "$2" = "--git-dir" ]; then
   printf '%s\\n' "${gitDir}"
   exit 0
 fi
+if [ "$1" = "rev-parse" ] && [ "$2" = "--git-path" ]; then
+  printf '%s/%s\\n' "${gitDir}" "$3"
+  exit 0
+fi
 if [ "$1" = "cat-file" ] && [ "$2" = "-e" ]; then
   exit ${hasPlanBase ? 0 : 1}
 fi
@@ -87,6 +91,29 @@ fi`, { shallow: false, hasPlanBase: false });
     "-c http.lowSpeedLimit=1024 -c http.lowSpeedTime=20 fetch -q --no-tags --depth=1 origin deadbeef1234",
   ]);
   assert.match(r.stderr, /git-history\.sh: git fetch failed \(exit 124\), attempt 1; retrying in 0s/);
+});
+
+test("a fetch stopped at its limit (exit 124) leaves no stale shallow.lock for the retry", (t) => {
+  const f = setupFakeGit(t, `lock="${"$"}(dirname "$0")/.git/shallow.lock"
+if [ -e "$lock" ]; then
+  echo "fatal: Unable to create '$lock': File exists." >&2
+  exit 128
+fi
+if [ "$n" -le 1 ]; then : > "$lock"; exit 124; fi`);
+  const r = run(f.git, ["main"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(readLines(f.log).length, 2);
+  assert.match(r.stderr, /git-history\.sh: git fetch failed \(exit 124\), attempt 1; retrying in 0s/);
+  assert.equal(existsSync(join(f.gitDir, "shallow.lock")), false);
+});
+
+test("a fetch failing otherwise (exit 128) leaves another git's shallow.lock alone", (t) => {
+  const f = setupFakeGit(t, `exit 128`);
+  writeFileSync(join(f.gitDir, "shallow.lock"), "");
+  const r = run(f.git, ["main"]);
+  assert.equal(r.status, 128);
+  assert.equal(readLines(f.log).length, 3);
+  assert.equal(existsSync(join(f.gitDir, "shallow.lock")), true);
 });
 
 test("three failed attempts return the last real exit status", (t) => {

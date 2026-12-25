@@ -833,6 +833,7 @@ fn rch_run_chats_selftest_inner(temp_dir : String) -> Result[Int, String] {
     }
   }
   let known = readops_core::Known::of(
+    db,
     client,
     temp_dir,
     "/",

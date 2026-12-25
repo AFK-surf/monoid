@@ -661,6 +661,18 @@ export class Scheduler {
         refusedWhy.set(k, needCannot(blocked.x, blocked.why) + (blocked.again ? "" : say("orArrive")));
         return;
       }
+      if (sel.withNeeds === true && sel.all !== true) {
+        for (const n of p.needs) {
+          const x = find(n);
+          if (x === undefined || x.state === "there" || this.#modules.get(x.module)!.usableThere?.(x, moveCtx) === true) continue;
+          if (this.#modules.get(x.module)!.canLend?.(x, moveCtx) === true) continue;
+          const noAuto = this.#modules.get(x.module)!.noAutoTake?.(x, moveCtx) ?? null;
+          if (noAuto !== null) {
+            refusedWhy.set(k, needCannot(x, noAuto));
+            return;
+          }
+        }
+      }
       if (sel.withNeeds === true || sel.all === true) {
         for (const n of p.needs) {
           const x = find(n);

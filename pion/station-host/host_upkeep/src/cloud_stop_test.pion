@@ -100,7 +100,7 @@ test "cloud archive stop: what a target answers once stopping says nothing of th
     missing = at
     stopping = false
     let base = rig.cloud()
-    let cloud = CloudArchive::new(CloudArchiveConfig::{
+    let cloud = ca_archive(CloudArchiveConfig::{
       ..base.cfg,
       send: fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
         asked += 1
@@ -208,7 +208,7 @@ test "cloud archive stop: a deletion cut short at any request stays queued as it
     let store = CloudStoreStop::new()
     let mut asked = 0
     let base = rig.cloud(is_stopping=fn() -> Bool { asked > at })
-    let cloud = CloudArchive::new(CloudArchiveConfig::{
+    let cloud = ca_archive(CloudArchiveConfig::{
       ..base.cfg,
       send: fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
         asked += 1
@@ -293,7 +293,7 @@ test "cloud archive stop: an archive published has its receipt, a stop at any re
     let mut asked = 0
     let mut published = 0
     let base = rig.cloud(is_stopping=fn() -> Bool { at >= 0 && asked >= at })
-    let cloud = CloudArchive::new(CloudArchiveConfig::{
+    let cloud = ca_archive(CloudArchiveConfig::{
       ..base.cfg,
       send: fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
         if at >= 0 && asked >= at { return Err("cut short") }
@@ -407,7 +407,7 @@ test "cloud archive stop: a deletion published leaves an archive that reads and 
     let mut asked = 0
     let mut published = 0
     let base = rig.cloud(is_stopping=fn() -> Bool { at >= 0 && asked >= at })
-    let cloud = CloudArchive::new(CloudArchiveConfig::{
+    let cloud = ca_archive(CloudArchiveConfig::{
       ..base.cfg,
       send: fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
         if at >= 0 && asked >= at { return Err("cut short") }

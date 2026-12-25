@@ -777,7 +777,7 @@ pub fn run_local_search_with(
   }
   let can_cache = base_cacheable && fid_ok && ext_matches_fid
   let cache_key = if can_cache { search_again_key(req_typist_str, viewer, ask.query, archived, limit, offset, origin, id) } else { "" }
-  let conn0 = if can_cache { db.conn_token() } else { 0 }
+  let conn0 = if can_cache { db.conn_token() } else { 0L }
   let dv0 = if can_cache && ext0.is_none() { search_db_data_version(db) } else { None }
   let tc0 = if can_cache && ext0.is_none() { db.total_changes() } else { 0L }
   let threads_g0 = if can_cache && (want_chat || want_msg) && !sql_db::search_threads_committing() {

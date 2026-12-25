@@ -69,9 +69,9 @@ pub struct GcStationCaps {
 /// falls back to the zero-temp-B-tree per-thread lookup instead of rebuilding the snapshot.
 pub struct GcWatchesCache {
   mut valid : Bool
-  mut conn_token : Int
+  mut conn_token : Int64
   mut data_version : Int64
-  mut pending_token : Int
+  mut pending_token : Int64
   mut pending_dv : Int64
   mut overflow : Bool
   mut has_ts_map : Bool
@@ -82,9 +82,9 @@ pub struct GcWatchesCache {
 pub fn GcWatchesCache::new() -> GcWatchesCache {
   GcWatchesCache::{
     valid: false,
-    conn_token: -1,
+    conn_token: -1L,
     data_version: -1L,
-    pending_token: -1,
+    pending_token: -1L,
     pending_dv: -1L,
     overflow: false,
     has_ts_map: false,
@@ -95,9 +95,9 @@ pub fn GcWatchesCache::new() -> GcWatchesCache {
 
 pub fn GcWatchesCache::clear(self : GcWatchesCache) -> Unit {
   self.valid = false
-  self.conn_token = -1
+  self.conn_token = -1L
   self.data_version = -1L
-  self.pending_token = -1
+  self.pending_token = -1L
   self.pending_dv = -1L
   self.overflow = false
   self.has_ts_map = false
@@ -259,8 +259,8 @@ pub fn gc_probe_station_caps(db : sql_db::Db) -> Result[GcStationCaps, String] {
 
 pub fn gc_probe_caps_cached(
   station_db : sql_db::Db,
-  cache : Option[(Int, Int64, GcStationCaps)],
-) -> Result[(GcStationCaps, Option[(Int, Int64, GcStationCaps)]), String] {
+  cache : Option[(Int64, Int64, GcStationCaps)],
+) -> Result[(GcStationCaps, Option[(Int64, Int64, GcStationCaps)]), String] {
   let tok = station_db.conn_token()
   let sv = match station_db.schema_version_i64() {
     Ok(v) => v

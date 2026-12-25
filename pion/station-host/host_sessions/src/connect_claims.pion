@@ -159,9 +159,8 @@ fn yield_connects(w : World, data : String, box : host_runtime::Mailbox[Request]
 
 // Queries live Hub active connectors for `ws` (best-effort, bounded timeout) so directory refreshes and
 // claim reconciliations see real-time Hub ownership even when local `remote-connects.json` lags.
-fn hub_active_connectors_in(plane : host_mesh::PlaneInbox, ws : String) -> Array[base_codec::Json] {
-  if ws == "" || !plane.has_hub_connectors() { return [] }
-  let stop = host_runtime::CancelToken::new()
+fn hub_active_connectors_in(plane : host_mesh::PlaneInbox, ws : String, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Array[base_codec::Json] {
+  if ws == "" || host_runtime::cancelled(stop) || !plane.has_hub_connectors() { return [] }
   match plane.connector_ask(stop, ws, "connect.list", base_codec::json_obj([])) {
     Ok(j) => match prop(j, "connects") {
       Arr(rows) => {
@@ -181,13 +180,14 @@ fn hub_active_connectors_in(plane : host_mesh::PlaneInbox, ws : String) -> Array
   }
 }
 
-fn collect_hub_active_guard(plane : host_mesh::PlaneInbox, workspaces : Array[String]) -> (Array[base_codec::Json], Array[String], Array[String]) {
+fn collect_hub_active_guard(plane : host_mesh::PlaneInbox, workspaces : Array[String], stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> (Array[base_codec::Json], Array[String], Array[String]) {
   let rows : Array[base_codec::Json] = []
   let fps : Array[String] = []
   let ids : Array[String] = []
-  if !plane.has_hub_connectors() { return (rows, fps, ids) }
+  if host_runtime::cancelled(stop) || !plane.has_hub_connectors() { return (rows, fps, ids) }
   for ws in workspaces {
-    for row in hub_active_connectors_in(plane, ws) {
+    if host_runtime::cancelled(stop) { break }
+    for row in hub_active_connectors_in(plane, ws, stop=stop) {
       if !hub_row_enabled(row) && !(prop(row, "leaseHeld") is Bool(true)) { continue }
       rows.push(row)
       let fp = field(row, "fingerprint")
@@ -205,11 +205,13 @@ fn directory_soon(moves : Option[MoveHandle]) -> Unit { match moves { Some(m) =>
 
 // The directory brought in line with config.json (an add, an edit, a delete; yields), its changes told.
 fn MoveHandle::refresh_directory(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], allow_readd_removed~ : Bool = false) -> Unit {
+  if self.shutting_down() { return }
   let (here,home) = here_of(plane)
   if here == "" { return }
   let before = match self.get("dirLocal") { Arr(xs) => { let out : Array[String] = []; for x in xs { match x { Str(s) => out.push(s); _ => () } }; Some(out) }; _ => None }
   let wss = host_upkeep::directory_workspaces(w, data, home)
-  let (hub_rows, hub_active_fps, hub_active_ids) = collect_hub_active_guard(plane, wss)
+  let (hub_rows, hub_active_fps, hub_active_ids) = collect_hub_active_guard(plane, wss, stop=self.stop_token)
+  if self.shutting_down() { return }
   // Converge remote-connects.json for any local connect currently active on Hub and trigger
   // ConnectsChanged so live_connects immediately stops any already-running local worker.
   let hub_blocked = reconcile_local_connects_against_live_hub(data, home, hub_rows)
@@ -260,7 +262,7 @@ fn MoveHandle::merge_claims_with(self : MoveHandle, w : World, data : String, pl
   let (won,yields) = host_upkeep::directory_merge_from(w,data,here,home,ws,raw,pusher,fn(s : String) -> Bool { full.contains(s) },settled=settled)?
   if won.length() > 0 {
     self.dir_changed()
-    let hub_rows = hub_active_connectors_in(plane, ws)
+    let hub_rows = hub_active_connectors_in(plane, ws, stop=self.stop_token)
     let _ = reconcile_remote_connects_from_claims(data, here, won, hub_rows, home_ws=home, keep_hub=false)
   }
   // (a connect plugin of `ws` another station holds now, by these claims or by ones taken in before whose drain was not
@@ -434,6 +436,7 @@ fn MoveHandle::retries_due_with(self : MoveHandle, now : Int64, exchange : (Stri
   })
   let mut next = -1L
   for p in peers {
+    if self.shutting_down() { return next }
     let at = match prop(self.get("retry:" + p),"at") { Num(n,_) => n.to_int64(); _ => continue }
     if self.told_whole(p) { self.set("retry:" + p,base_codec::json_null()); continue }
     if at <= now { exchange(p) }
@@ -464,12 +467,14 @@ fn MoveHandle::maybe_note_heard(self : MoveHandle, peer : String, ws : String, m
 // The rosters changed: each full station not told this one's directory as it is now, and not waiting for a retry, asked
 // now (only once this station fenced: `dirLocal`).
 fn MoveHandle::rosters_changed(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request]) -> Unit {
-  if !(self.get("dirLocal") is Arr(_)) { return }
+  if self.shutting_down() || !(self.get("dirLocal") is Arr(_)) { return }
   let (here,home) = here_of(plane)
   if here == "" { return }
   let asked : Array[String] = []
   for ws in host_upkeep::directory_workspaces(w,data,home) {
+    if self.shutting_down() { return }
     for p in full_stations_in(plane,ws) {
+      if self.shutting_down() { return }
       if p == here || asked.contains(p) || !self.exchange_wanted(p) { continue }
       asked.push(p)
       let _ = self.exchange_directory(w,data,plane,box,p,PROBE_MS)

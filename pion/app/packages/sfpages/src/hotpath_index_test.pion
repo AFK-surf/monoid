@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "sfbase"
 import "signals"
 
@@ -88,4 +89,21 @@ test "F87 entry_busy: remove/rename match, failed isolated, root/station isolate
   sig.set(Some(sfpages_parse_json("{\"doing\":[]}")))
   if c.get() { panic("expected not busy after doing clears") }
   files_reset()
+}
+
+///|
+test "entry_busy reads what is under way as an app is told it, a mark with its struct" {
+  files_reset()
+  let mark = codec::Json::String("view 1")
+  let view = core_bus::view_read("doing", "{\"doing\":[{\"call\":\"drive.remove\",\"params\":{\"station\":\"ws/st\",\"root\":\"/r\",\"path\":\"sub/a.txt\"},\"since\":1,\"stage\":\"running\"}]}")
+  if view is Option::None { panic("not a view") }
+  let src = sfbase::made_source(topic=fn(name, _) { if name == "doing" { Some(mark) } else { Option::None } })
+  let at = sfbase::DriveAt::{ station: "ws/st", root: Some("/r"), path: "sub" }
+  let was = sfbase::chats_typed_lookup.v
+  sfbase::chats_typed_lookup.v = fn(v) { if physical_equal(v, mark) { view } else { was(v) } }
+  let busy = entry_busy(src, at, "a.txt")
+  let other = entry_busy(src, at, "b.txt")
+  sfbase::chats_typed_lookup.v = was
+  files_reset()
+  if !busy || other { panic("busy \{busy}, another \{other}") }
 }

@@ -97,7 +97,8 @@ fn S3Client::complete_multipart(self : S3Client, key : String, id : String, part
   let extra : Map[String, String] = Map::new()
   extra.set("content-type", "application/xml")
   extra.set("accept-encoding", "identity")
-  let res = self.request("POST", key, query, sb.to_string().to_bytes(), extra, limit=65536)?
+  // (the parts' list once every part went at the pace: counted, never waiting, `pace_request_body`)
+  let res = self.request("POST", key, query, sb.to_string().to_bytes(), extra, limit=65536, wait=false)?
   if res.status != 200 { return Err(s3_status_error(res.status, res.body)) }
   s3_check_body(res, 65536)?
   if header_get_ci(res.headers, "content-range").is_some() { return Err(S3ErrorKind::ProtocolError("Unexpected S3 completion range")) }

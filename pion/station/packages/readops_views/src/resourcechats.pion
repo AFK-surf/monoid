@@ -18,7 +18,7 @@ pub fn resource_chats(
   ask : base_codec::Json,
 ) -> Result[base_codec::Json, readops_core::ReadError] {
   let args = readops_core::json_val_or_null(ask, "args")
-  let known = readops_core::Known::of(client, data, sep, ask)
+  let known = readops_core::Known::of(db, client, data, sep, ask)
   let viewer = match readops_core::json_val(args, "viewer") {
     Some(v) => {
       match v {

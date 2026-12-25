@@ -13,6 +13,10 @@ pub fn PlaneInbox::has_hub_connectors(self : PlaneInbox) -> Bool {
   self.hub_connectors_available.load() == 1
 }
 
+pub fn PlaneInbox::set_hub_connectors(self : PlaneInbox, available : Bool) -> Unit {
+  self.hub_connectors_available.store(if available { 1 } else { 0 })
+}
+
 pub fn PlaneInbox::connector_ask_to(self : PlaneInbox, ws : String, kind : String, request : base_codec::Json, reply : Reply) -> Bool {
   self.input.send(PlaneMessage::ConnectorAsk(ws, kind, base_codec::json_stringify(request), reply))
 }

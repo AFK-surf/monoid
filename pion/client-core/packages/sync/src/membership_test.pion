@@ -12,6 +12,7 @@
 //    `moved` source-only cleanup, and unified O(1) read gate across all views, aggregates, and direct RPCs.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "protocol"
 import "shell"
@@ -90,6 +91,7 @@ fn mt_expect_ok_json(ev : protocol::CoreEvent, label : String) -> base_codec::Js
 fn mt_expect_val_json(ev : protocol::CoreEvent, label : String) -> base_codec::Json {
   match ev {
     protocol::CoreEvent::Value(_, j, _) => j
+    protocol::CoreEvent::View(_, v) => cst_parse(core_bus::view_text(v).1)
     protocol::CoreEvent::Waiting(_) => panic(label + ": unexpected Waiting")
     protocol::CoreEvent::Err(_, err) => panic(label + ": unexpected Err(" + err.code + ": " + err.message + ")")
     _ => panic(label + ": expected CoreEvent::Value")

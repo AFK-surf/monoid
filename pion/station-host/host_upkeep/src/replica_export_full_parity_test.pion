@@ -212,7 +212,7 @@ test "replica-export-bounded: main-thread write statement count and non-zero vm_
   let inbox = host_mesh::PlaneInbox::new()
   let c = Copies::{
     data: d_with, real: d_with, plane: inbox, handle: handle, stop: handle.stop, exports: host_runtime::BoundedChan::new(1),
-    here: RW3_ORIGIN, home: RW3_HOME, known_rosters: true, of: Map::new(), workspaces: [RW3_HOME],
+    here: RW3_ORIGIN, home: RW3_HOME, known_rosters: true, settled: "", of: Map::new(), workspaces: [RW3_HOME],
     placed: "", said: "", places_due: false, places_at: -1L, places_tries: 0, disk_at: -1L,
     backup: station_replica::read_backup_config(base_codec::json_null()),
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
@@ -480,7 +480,7 @@ test "replica-low-disk: live sender Copies::on_level_error fails over on direct 
   of_map.set(ws, roster)
   let c = Copies::{
     data: data, real: data, plane: inbox, handle: handle, stop: handle.stop, exports: host_runtime::BoundedChan::new(1),
-    here: origin, home: ws, known_rosters: true, of: of_map, workspaces: [ws],
+    here: origin, home: ws, known_rosters: true, settled: "", of: of_map, workspaces: [ws],
     placed: "", said: "", places_due: false, places_at: -1L, places_tries: 0, disk_at: -1L,
     backup: station_replica::read_backup_config(base_codec::json_null()),
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],

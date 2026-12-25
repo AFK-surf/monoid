@@ -7,6 +7,8 @@ extern "C" fn crash_begin(mask : Int, reporting : Int, detail : Int) -> Unit = "
 
 extern "C" fn crash_end() -> Int = "sf_test_crash_end"
 
+extern "C" fn update_reads() -> Int = "sf_test_update_reads"
+
 ///|
 /// Each `client.error` call said, as (source, message).
 fn client_errors(sent : Array[String]) -> Array[(String, String)] {
@@ -44,6 +46,11 @@ fn check_crash_pending(platform : Int, mask : Int, reporting : Int, detail : Int
   if reads != reporting || sent.length() != expected.length() || client_errors(sent) != expected {
     panic("platform=\{platform} mask=\{mask} reads=\{reads} got " + sent.join(" | "))
   }
+  // (taken with reporting off too, or what went wrong meanwhile would be told once it is on again)
+  let taken = update_reads()
+  if taken != (if detail > 0 { 1 } else { 0 }) {
+    panic("platform=\{platform} reporting=\{reporting}: the update record was taken \{taken} times")
+  }
   for wire in sent {
     guard codec::parse_json(wire) is Ok(codec::Json::Object(m)) else { panic("bad call") }
     guard collections::ordered_map_get_mapkey(m, "params") is Some(codec::Json::Object(p)) else { panic("no params") }
@@ -76,6 +83,13 @@ test "crash_pending respects reporting, the crash bit, host details and other pl
     check_crash_pending(platform, 49, 1, 0, [("native_crash", "detected_on_launch")])
     check_crash_pending(platform, 1, 1, 1, [("native_crash", "host detail")])
   }
+}
+
+///|
+test "an update macOS would not open is reported with what the updater kept of it, and not at all where reports are off" {
+  check_crash_pending(3, 0, 1, 2, [("update_open", "outcome=gave_up build=17699")])
+  check_crash_pending(3, 0, 1, 1, [])
+  check_crash_pending(3, 0, 0, 2, [])
 }
 
 ///|

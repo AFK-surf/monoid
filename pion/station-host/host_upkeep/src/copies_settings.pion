@@ -381,18 +381,16 @@ fn s3_target_tried(w : World, target : station_replica::NormalizedS3Target, stop
 // GET /copies/history for workspace `ws` (copies.ts `history`): its records, a station named as the workspace names it,
 // an S3 target as the settings do (its name, else its bucket).
 pub fn CopiesHandle::history_json(self : CopiesHandle, w : World, data : String, ws : String, limit : Int) -> base_codec::Json {
-  let s3 = backup_config(w, data).s3
-  self.history.list(ws,limit,fn(is_s3 : Bool, id : String) -> String {
-    if !is_s3 { return peer_name_in(w,data,ws,id) }
-    for t in s3 { if t.id == id { return if t.name != "" { t.name } else { station_replica::target_namespace(t) } } }
-    id
+  self.history.list(w,ws,limit,fn(is_s3 : Bool, id : String) -> String {
+    if is_s3 { s3_target_name(w,data,ws,id) } else { peer_name_in(w,data,ws,id) }
   })
 }
 
-// What the settings call S3 target `id`: its name, else its bucket, else its id (copies.ts `#s3TargetName`).
-pub fn s3_target_name(w : World, data : String, id : String) -> String {
+// What the settings of `ws` call S3 target `id`: its name, else its bucket; its id where none, or where it is another
+// workspace's, which `ws` does not read (copies.ts `#s3TargetName`).
+pub fn s3_target_name(w : World, data : String, ws : String, id : String) -> String {
   for t in backup_config(w, data).s3 {
-    if t.id == id { return if t.name != "" { t.name } else { station_replica::target_namespace(t) } }
+    if t.id == id && station_replica::reads_ws(t, ws) { return if t.name != "" { t.name } else { station_replica::target_namespace(t) } }
   }
   id
 }

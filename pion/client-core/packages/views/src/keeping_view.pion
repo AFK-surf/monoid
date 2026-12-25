@@ -2,7 +2,7 @@
 // the pages list it (the `downloads` topic's `keeping`, `KeepingShown`), 1:1 with `client/core-ts/src/fill.ts`
 // `shown`: the one coming first, then in the order it comes.
 
-import "base_codec"
+import "core_bus"
 import "i18n"
 
 /// One being brought, as `fill.ts` holds it for the list (`cc_fill.pion` `fill_shown`): a chat's file (`chat`, by its
@@ -23,7 +23,7 @@ pub struct KeepingRow {
   pub state : String
   pub rate : Int64
   pub wanted : Bool
-  pub from : Option[base_codec::Json]
+  pub from : Option[core_bus::TypedKeptFrom]
 }
 
 /// A drive's file's name: the last of its path (`split(/[/\\]/).filter(Boolean).pop() ?? path`).
@@ -48,7 +48,7 @@ fn keeping_last_name(path : String) -> String {
 }
 
 /// One as the list shows it (`KeepingShown`).
-pub fn keeping_shown(r : KeepingRow, lang : String = "zh") -> base_codec::Json {
+pub fn keeping_shown(r : KeepingRow, lang : String = "zh") -> core_bus::TypedKeeping {
   let percent = if r.size > 0L { (r.loaded.to_double() / r.size.to_double() * 100.0).floor().to_int() } else { 0 }
   let total = download_bytes_text(r.size)
   let pt = [("percent", percent.to_string()), ("total", total)]
@@ -71,50 +71,33 @@ pub fn keeping_shown(r : KeepingRow, lang : String = "zh") -> base_codec::Json {
     i18n::tr(lang, "core-logic.keeping.paused", pt)
   }
   let name = if !r.known { r.id } else if r.chat { r.name } else { keeping_last_name(r.path) }
-  let original = match r.from {
-    Some(o) =>
-    match base_codec::json_get(o, "file") {
-      Some(f) =>
-      match base_codec::json_get(f, "name") {
-        Some(base_codec::Json::Str(n)) => n
-        _ => ""
-      }
-      None => ""
-    }
-    None => ""
+  let chat = r.known && r.chat
+  core_bus::TypedKeeping::{
+    id: r.id,
+    station: r.station,
+    key: if chat { Some(r.key) } else { None },
+    root: if r.known && !chat { Some(r.root) } else { None },
+    path: if r.known && !chat { Some(r.path) } else { None },
+    name,
+    title: match r.from {
+      Some(o) if o.file is Some(f) && f.name.length() > 0 => f.name
+      _ => if chat { download_title_of(name) } else { name }
+    },
+    size: r.size,
+    loaded: r.loaded,
+    progress: if r.size > 0L { r.loaded.to_double() / r.size.to_double() } else { 0.0 },
+    state: r.state,
+    rate: if r.rate > 0L { Some(r.rate) } else { None },
+    wanted: r.wanted,
+    from: r.from,
+    status_text,
   }
-  let title = if original.length() > 0 { original } else if r.known && r.chat { download_title_of(name) } else { name }
-  let fields : Array[(String, base_codec::Json)] = [("id", base_codec::json_str(r.id)), ("station", base_codec::json_str(r.station))]
-  if r.known && r.chat {
-    fields.push(("key", base_codec::json_str(r.key)))
-  } else if r.known {
-    fields.push(("root", base_codec::json_str(r.root)))
-    fields.push(("path", base_codec::json_str(r.path)))
-  }
-  fields.push(("name", base_codec::json_str(name)))
-  fields.push(("title", base_codec::json_str(title)))
-  fields.push(("size", base_codec::json_int64(r.size)))
-  fields.push(("loaded", base_codec::json_int64(r.loaded)))
-  fields.push(("progress", base_codec::json_num(if r.size > 0L { r.loaded.to_double() / r.size.to_double() } else { 0.0 })))
-  fields.push(("state", base_codec::json_str(r.state)))
-  if r.rate > 0L {
-    fields.push(("rate", base_codec::json_int64(r.rate)))
-  }
-  if r.wanted {
-    fields.push(("wanted", base_codec::json_bool(true)))
-  }
-  match r.from {
-    Some(o) => fields.push(("from", o))
-    None => ()
-  }
-  fields.push(("statusText", base_codec::json_str(status_text)))
-  base_codec::json_obj(fields)
 }
 
 /// What is being brought as the list shows it: what comes now first (`going`, `yielding`), the rest in their order.
-pub fn project_keeping(rows : Array[KeepingRow], lang : String = "zh") -> Array[base_codec::Json] {
-  let first : Array[base_codec::Json] = []
-  let rest : Array[base_codec::Json] = []
+pub fn project_keeping(rows : Array[KeepingRow], lang : String = "zh") -> Array[core_bus::TypedKeeping] {
+  let first : Array[core_bus::TypedKeeping] = []
+  let rest : Array[core_bus::TypedKeeping] = []
   for i in 0..<rows.length() {
     let shown = keeping_shown(rows[i], lang=lang)
     if rows[i].state == "going" || rows[i].state == "yielding" {

@@ -101,6 +101,31 @@ test "move-member: an admitted attachment write survives disconnect, settles onc
   db.close()
 }
 
+test "a message the store keeps from days ago is answered at the door, nothing of it looked at again; a store that does not read is 503" (w : World) {
+  station_sys::set_world(w)
+  let (dir,db,_,tid) = tc_chat([])
+  let owner = wt_test_owner(dir)
+  debug_assert(owner.once.recover(db, host_shim::wall_ms()).is_none(), "recovered")
+  debug_assert(db.run("INSERT INTO kept_sends(viewer, workspace, thread, key, at, status, headers, body) VALUES(?1, ?2, ?3, 'days', 1000, 200, '{}', '{\"n\":7}')", [base_codec::json_str(move_ask(host_mesh::PlaneInbox::new(),0L,"/").viewer.email), base_codec::json_str("ws1"), sql_db::int64_to_json(tid)]).is_ok(), "kept days ago")
+  let inbox = host_mesh::PlaneInbox::new()
+  let path = "/threads/" + tid.to_string() + "/messages"
+  let before = count_of(db, "SELECT COUNT(*) AS n FROM entries", [])
+  // (its file is gone since: never asked)
+  let body = "{\"text\":\"hello\",\"attachments\":[{\"path\":\"/gone.txt\"}]}"
+  debug_assert(admit_member_write(w, db,owner,move_ask(inbox,1L,path,body=body,idem="days")).is_none(), "answered at the door")
+  debug_assert(move_answer(inbox,1L,200) == "{\"n\":7}", "as it was first")
+  let new = match admit_member_write(w, db,owner,move_ask(inbox,2L,path,idem="new")) { Some(a) => a; None => panic("a new key is served") }
+  new.answer(503,"application/json","{}")
+  let _ = move_answer(inbox,2L,503)
+  debug_assert(db.exec("ALTER TABLE kept_sends RENAME TO kept_away").is_ok(), "a store that does not read")
+  debug_assert(admit_member_write(w, db,owner,move_ask(inbox,3L,path,idem="new")).is_none(), "refused")
+  let _ = move_answer(inbox,3L,503)
+  debug_assert(db.exec("ALTER TABLE kept_away RENAME TO kept_sends").is_ok(), "read again")
+  debug_assert(admit_member_write(w, db,owner,move_ask(inbox,4L,path,idem="new")) is Some(_), "its key was let go: served")
+  debug_assert(count_of(db, "SELECT COUNT(*) AS n FROM entries", []) == before, "nothing written")
+  db.close()
+}
+
 test "move-member: only the actual batch chat, its agents and jobs are read-only; gone survives restart and shown redirects" (w : World) {
   station_sys::set_world(w)
   let (dir,db,key,tid) = tc_chat([])

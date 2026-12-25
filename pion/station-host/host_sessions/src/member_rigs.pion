@@ -604,9 +604,54 @@ fn MemberRig::run(self : MemberRig, devices : Option[host_devices::DevicesServic
                     Ok(_) => {
                       let ob_fields : Array[(String, base_codec::Json)] = [("signed", signed_v)]
                       match prop(op, "chain") { Null => (); c => ob_fields.push(("chain", c)) }
+                      let carry_fields : Array[(String, base_codec::Json)] = [("rig", base_codec::json_str(rig_id)), ("signed", signed_v)]
+                      match prop(op, "chain") { Null => (); c => carry_fields.push(("chain", c)) }
+                      let (heard_holder, _, _, self_id) = match svc.lookup_rig_revoke_carry_hints(ws, rig_id, req_id) {
+                        Ok(h) => h
+                        Err(_) => ("", "", "", "")
+                      }
+                      let peers : Array[String] = []
+                      match base_codec::json_get(roster_j, "stations") {
+                        Some(Arr(sts)) => {
+                          for st in sts {
+                            let sid = field(st, "id")
+                            let is_rig_st = field(st, "mode") == "tasks" || match base_codec::json_get(st, "rig") { None | Some(Null) => false; _ => true }
+                            if sid != "" && sid != self_id && sid != rig_id && !is_rig_st { peers.push(sid) }
+                          }
+                        }
+                        _ => ()
+                      }
+                      let hinted_holder = field(op, "station")
+                      let mut holder = ""
+                      for pid in peers { if pid == heard_holder { holder = pid; break } }
+                      if holder == "" {
+                        for pid in peers { if pid == hinted_holder { holder = pid; break } }
+                      }
                       match svc.rig_outbox_enqueue_and_flush(ws, rig_id, "revoke", base_codec::json_stringify(base_codec::json_obj(ob_fields))) {
-                        Ok(deliv) => reply(200, base_codec::json_stringify(base_codec::json_obj([("delivered", base_codec::json_bool(deliv))])))
                         Err(oe) => said(500, oe)
+                        Ok(deliv) => {
+                          if holder != "" {
+                            match svc.queue_rig_revoke_carry(ws, holder, base_codec::json_stringify(base_codec::json_obj(carry_fields))) {
+                              Ok(_) => reply(200, base_codec::json_stringify(base_codec::json_obj([("delivered", base_codec::json_bool(deliv))])))
+                              Err(ce) => said(500, ce)
+                            }
+                          } else {
+                            if peers.length() > 0 {
+                              let rpc_fields : Array[(String, base_codec::Json)] = [
+                                ("method", base_codec::json_str("rig.revoke.carry")),
+                                ("workspace", base_codec::json_str(ws)),
+                                ("rig", base_codec::json_str(rig_id)),
+                                ("signed", signed_v),
+                              ]
+                              match prop(op, "chain") { Null => (); c => rpc_fields.push(("chain", c)) }
+                              let carry_rpc = base_codec::json_obj(rpc_fields)
+                              for pid in peers {
+                                let _ = p.ask_to(Some(ws), pid, carry_rpc, None, host_mesh::Reply::{ queue: host_mesh::ReplyQueue::new(1), token: 0L, wake: 0L })
+                              }
+                            }
+                            reply(200, base_codec::json_stringify(base_codec::json_obj([("delivered", base_codec::json_bool(deliv))])))
+                          }
+                        }
                       }
                     }
                   }

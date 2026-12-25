@@ -110,14 +110,14 @@ test "sse omissions: a post to a connect's thread hands its thread and session t
   let (tmp, db, key, tid) = tc_chat(["first"])
   let owner = wt_test_owner(tmp)
   let job = soe_post_job(tmp, owner, key, tid, "")
-  notify_connect_post_committed(job, ConnectPostCommitted::{ text: "ok", decl_seq: 0L, progress_seq: 0L, state_recorded: false, tid })
+  notify_connect_post_committed(job, ConnectPostCommitted::{ n: 0L, text: "ok", decl_seq: 0L, progress_seq: 0L, state_recorded: false, tid })
   match owner.box.try_recv() {
     Ok(Some(Request::SharesChanged(raw))) => tc_must(raw == "[" + dpe_session(key) + ",{\"type\":\"thread\",\"id\":" + tid.to_string() + "}]", raw)
     _ => panic("expected the rows handed to the actor")
   }
   // (with a turn: its thread handed on before the state written)
   let turned = soe_post_job(tmp, owner, key, tid, "t1")
-  notify_connect_post_committed(turned, ConnectPostCommitted::{ text: "ok", decl_seq: 0L, progress_seq: 0L, state_recorded: false, tid })
+  notify_connect_post_committed(turned, ConnectPostCommitted::{ n: 0L, text: "ok", decl_seq: 0L, progress_seq: 0L, state_recorded: false, tid })
   match owner.box.try_recv() {
     Ok(Some(Request::SharesChanged(raw))) => tc_must(raw == "[{\"type\":\"thread\",\"id\":" + tid.to_string() + "}]", raw)
     _ => panic("expected the thread handed to the actor")

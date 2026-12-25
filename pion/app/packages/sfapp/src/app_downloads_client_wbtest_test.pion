@@ -48,9 +48,9 @@ fn app_downloads_lifetime(legacy : Bool) -> Unit {
       t.run_for(ui::move_most_ms)
       if !(client.peek_topic("downloads") is Some(s) && physical_equal(s, sub)) { panic("assertion failed at app_downloads_client_wbtest.mbt:45: opening a page must keep the app's original downloads reader") }
       if !(lease_ended(sent, sub.id) == 0) { panic("assert_eq failed at app_downloads_client_wbtest.mbt:46") }
-      client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(sub.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("downloads", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ready-one")), ("state", codec::Json::String("ready")), ("title", codec::Json::String("file.txt"))]))]))])))])))
+      client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(sub.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("downloads", codec::Json::Array([listed("file.txt", "ready", 4.0, 4.0, "")]))])))])))
       t.frame()
-      if !(taken == ["ready-one"]) { panic("assert_eq failed at app_downloads_client_wbtest.mbt:49: the app handles a completed download while a chat is shown") }
+      if !(taken == ["ws1/st1|s-c1|file.txt"]) { panic("assert_eq failed at app_downloads_client_wbtest.mbt:49: the app handles a completed download while a chat is shown") }
       home()
       t.run_for(ui::move_most_ms)
       if !(client.peek_topic("downloads") is Some(s) && physical_equal(s, sub)) { panic("assertion failed at app_downloads_client_wbtest.mbt:52: returning home must keep the app's original downloads reader") }

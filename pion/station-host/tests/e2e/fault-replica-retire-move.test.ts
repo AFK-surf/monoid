@@ -129,7 +129,8 @@ test("a station's retirement previewed as what it holds, its start refused while
   assert.equal(moveFailed(done.last), false, moveResult);
   assert.equal(itemOf(done, "connects", `f1@${a.id}`)?.state, "there", JSON.stringify(done));
   const account = done.modules.find((m: any) => m.id === "accounts")?.items ?? [];
-  assert.deepEqual(account.map((x: any) => [x.label, x.state]), [["Leaving key", "there"]], JSON.stringify(account));
+  // Unshared account moved with no borrowed copy left behind and `mapped_clear` ran once the whole move finished.
+  assert.deepEqual(account, [], JSON.stringify(account));
 
   // the chats there beside its own, their messages and rooms as they were (nested, executable)
   for (const k of [l1.key, l2.key]) assert.equal(handedTo(a.data, k)?.station, b.id, k);
@@ -147,15 +148,15 @@ test("a station's retirement previewed as what it holds, its start refused while
   // their transcripts under the taker's data directory
   for (const sid of [sid1, sid2]) assert.ok(findNamed(b.data, `${sid}.jsonl`).length >= 1, `${sid}'s transcript on the taker`);
 
-  // the account (its host) and the connect on the taker, the station left keeping only a borrowed copy of the account
-  // and no connect: of its home workspace, they move (move/AGENTS.md accounts: a whole move moves a login's host)
+  // the account (its host) and the connect on the taker; an unshared account moves without auto-sharing a copy back
+  // (station/src/move/AGENTS.md accounts: a move never creates or widens sharing)
   const cfgT = readJson(join(b.data, "config.json"));
   const cfgL = readJson(join(a.data, "config.json"));
   const hosted = (cfgT.profiles as any[]).filter((p) => p.access?.key === "sk-ant-leaving-only");
   assert.equal(hosted.length, 1, JSON.stringify(cfgT.profiles));
-  assert.equal(hosted[0].share?.borrowed, undefined, "hosted on the taker now");
+  assert.equal(hosted[0].share, undefined, "unshared account stays unshared on the taker");
   assert.ok((cfgT.profiles as any[]).some((p) => p.id === "tk" && p.access?.key === "sk-ant-taker-only"), "the taker's own account stays");
-  assert.deepEqual((cfgL.profiles as any[]).map((p) => [p.id, p.share?.borrowed, p.share?.host]), [["lk", true, b.id]], "borrowed from the taker on the station left");
+  assert.deepEqual(cfgL.profiles ?? [], [], "no borrowed copy auto-shared back to the station left");
   assert.deepEqual((cfgT.connects as any[]).map((c) => [c.id, c.kind, c.feishu?.appId, c.enabled]), [[`f1@${a.id}`, "feishu", "cli_leaving", true]]);
   assert.deepEqual(cfgL.connects ?? [], [], "the connect gone from the station left");
 

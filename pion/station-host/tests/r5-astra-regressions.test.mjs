@@ -274,7 +274,7 @@ test("P2-3: is_launcher recognizes executable under path containing spaces and d
   const answerPath = join(dataDir, "run", "channel-answer");
   const child = spawn(fakeLauncher, [
     "-e",
-    `const fs=require("fs");process.on("SIGHUP",()=>{fs.writeFileSync(${JSON.stringify(hupMarker)},"1");fs.writeFileSync(${JSON.stringify(answerPath)},"ok\\n");});setInterval(()=>{},1000);process.stdout.write("ready");`,
+    `const fs=require("fs");const ans=${JSON.stringify(answerPath)};process.on("SIGHUP",()=>{fs.writeFileSync(${JSON.stringify(hupMarker)},"1");fs.writeFileSync(ans+".part","ok\\n");fs.renameSync(ans+".part",ans);});setInterval(()=>{},1000);process.stdout.write("ready");`,
   ], { stdio: ["ignore", "pipe", "ignore"] });
   try {
     // A SIGHUP that comes before the handler stands ends the fake launcher: it says when it does.

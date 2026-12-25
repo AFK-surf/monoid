@@ -120,11 +120,11 @@ fn ClaudeIdle::follow(self : ClaudeIdle, w : World, input : RunnerInput, admit :
     match self.scanner.claude_read(self.io.read)? {
       Exited(detail) => {
         self.scanner.flush_ack(self.io.consumed)
-        return Err(if detail != "" { "agent exited (" + detail + ")" } else { "agent exited" })
+        return Err(if detail != "" { AGENT_EXITED + " (" + detail + ")" } else { AGENT_EXITED })
       }
       Disconnected => {
         self.scanner.flush_ack(self.io.consumed)
-        return Err("agent disconnected")
+        return Err(AGENT_LINE_LOST)
       }
       Pause => {
         // After init/status Claude may wait for the queued prompt without

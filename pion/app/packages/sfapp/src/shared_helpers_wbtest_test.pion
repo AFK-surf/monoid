@@ -203,7 +203,7 @@ fn large_about_tester(_tree : Bool, platform : Int, w? : Double, mode? : String,
 ///|
 /// A download as the core lists it.
 fn listed(name : String, state : String, loaded : Double, size : Double, said : String) -> codec::Json {
-  codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1/st1|s-c1|" + name)), ("station", codec::Json::String("ws1/st1")), ("key", codec::Json::String("s-c1")), ("name", codec::Json::String(name)), ("size", codec::Json::Number(size, Option::None)), ("loaded", codec::Json::Number(loaded, Option::None)), ("progress", codec::Json::Number(if size > 0.0 { loaded / size } else { 0.0 }, Option::None)), ("state", codec::Json::String(state)), ("active", (if (state != "failed") { codec::Json::True } else { codec::Json::False })), ("statusText", codec::Json::String(said)), ("startedAt", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))
+  codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1/st1|s-c1|" + name)), ("station", codec::Json::String("ws1/st1")), ("key", codec::Json::String("s-c1")), ("name", codec::Json::String(name)), ("title", codec::Json::String(name)), ("size", codec::Json::Number(size, Option::None)), ("loaded", codec::Json::Number(loaded, Option::None)), ("progress", codec::Json::Number(if size > 0.0 { loaded / size } else { 0.0 }, Option::None)), ("state", codec::Json::String(state)), ("active", (if (state != "failed") { codec::Json::True } else { codec::Json::False })), ("statusText", codec::Json::String(said)), ("startedAt", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))
 }
 
 ///|

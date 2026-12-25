@@ -149,7 +149,7 @@ struct BlockMeta {
 }
 
 struct SidecarColdStage {
-  conn_token : Int
+  conn_token : Int64
   base_meta : SidecarMeta
   mut pending_main_schema_version : Option[String]
   skip_block_reads : Bool
@@ -175,7 +175,7 @@ struct SidecarColdStage {
   mut staged_att_batch_rows : Int
 }
 
-fn SidecarColdStage::new(conn_token : Int, base_meta : SidecarMeta) -> SidecarColdStage {
+fn SidecarColdStage::new(conn_token : Int64, base_meta : SidecarMeta) -> SidecarColdStage {
   SidecarColdStage::{
     conn_token,
     base_meta,
@@ -236,7 +236,7 @@ fn SidecarColdStage::estimated_bytes(self : SidecarColdStage) -> Int {
 }
 
 pub struct SidecarIndexBuilder {
-  mut verified_conn_token : Option[Int]
+  mut verified_conn_token : Option[Int64]
   mut stage : Option[SidecarColdStage]
   pub mut verify_count : Int
   pub mut verify_ms : Int64
@@ -2480,7 +2480,7 @@ pub fn try_verify_sidecar_seal(db_path : String, cur_fid : String) -> Bool {
 }
 
 /// Checks whether a `(sidecar_db)` connection already holds a verified identity or passes seal fast-verify.
-fn SidecarIndexBuilder::try_reuse_verified(self : SidecarIndexBuilder, sidecar_db : sql_db::Db, conn_token : Int) -> Bool {
+fn SidecarIndexBuilder::try_reuse_verified(self : SidecarIndexBuilder, sidecar_db : sql_db::Db, conn_token : Int64) -> Bool {
   match sidecar_db.opened_file_id() {
     Some(fid) if fid != "" => {
       if is_sidecar_suspect(sidecar_db.path(), fid) {

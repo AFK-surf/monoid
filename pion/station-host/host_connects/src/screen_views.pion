@@ -741,7 +741,7 @@ pub fn ScreenViews::people(self : ScreenViews, screen : String) -> Array[(String
   let driving : Array[base_codec::Json] = []
   let rows : Array[base_codec::Json] = []
   self.views.with_lock(fn(views) {
-    for key in views.keys() {
+    for key in views_as_came(views) {
       let active = views[key]
       if active.screen != screen || active.view.ended.load() != 0 { continue }
       let who = active.viewer

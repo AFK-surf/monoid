@@ -327,6 +327,14 @@ fn ca_test_locate(home_dir : String) -> (Array[locate::Source], Array[String]) -
   }
 }
 
+/// An archive of a test's own: what it queues wakes no worker of the process, whose one wake every test of the batch
+/// shares (`DELETE_WAKE`). A test that asks after the wakes sets `wake_deletes` itself.
+fn ca_archive(cfg : CloudArchiveConfig, recover_most : Int = CLOUD_RECOVER_MOST) -> CloudArchive {
+  let cloud = CloudArchive::new(cfg,recover_most=recover_most)
+  cloud.wake_deletes = fn() { }
+  cloud
+}
+
 fn CaRig::cloud(
   self : CaRig,
   include_attachments : Bool = true,
@@ -357,7 +365,7 @@ fn CaRig::cloud(
   /// Told of each lookup of transcripts, as `exclusive_files` makes it (after it found them its conversation's alone).
   on_locate : (Array[locate::Source]) -> Unit = fn(_ : Array[locate::Source]) -> Unit {},
 ) -> CloudArchive {
-  CloudArchive::new(CloudArchiveConfig::{
+  ca_archive(CloudArchiveConfig::{
     joined: fn() { None }, disk: fn() { None }, changed: fn() { }, home_again_most: 16,
     data: self.root,
     origin: origin,
@@ -719,7 +727,7 @@ test "the cloud archive finds a Claude transcript in another project without a h
     Err(e) => panic(e)
   }
   let cfg = rig.cloud().cfg
-  let cloud = CloudArchive::new(CloudArchiveConfig::{ ..cfg, locate_fn: archive_locator(rig.root) })
+  let cloud = ca_archive(CloudArchiveConfig::{ ..cfg, locate_fn: archive_locator(rig.root) })
   rig.now_ref[0] = 1000L + 16L * CLOUD_DAY_MS
   let result = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(result.sealed == 1 && result.evicted == 1, "seal and evict the conversation")

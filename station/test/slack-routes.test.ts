@@ -543,6 +543,8 @@ test("a viewer says a Slack user is them, or not: each for themselves", async ()
     assert.deepEqual(t.store.slackIdentities("owner@example.com"), ["U42"]);
     assert.deepEqual((await t.ask("DELETE", "/me/slack/U7", undefined, dev))[1].slackUsers, []);
     assert.equal((await t.ask("PUT", "/me/slack/U7/more"))[0], 404);
+    // An email, or a name marks are put by under, is no platform's user.
+    for (const no of ["lin@example.test", "unclaimed:lin", "account:acct-lin"]) assert.equal((await t.ask("PUT", `/me/slack/${encodeURIComponent(no)}`))[0], 400, no);
   } finally {
     await t.close();
   }

@@ -451,7 +451,7 @@ plan_covers_ran=0
 # pion/rules/js (its Wasm build, the default rules in Node) by a path in a list, not an import: listed by hand.
 # client/i18n/catalog/zh/core-views.json is loaded dynamically via cloud/test/admin-scale.test.ts -> test/admin-words.ts
 # -> web/src/admin/views/admin.ts & web/src/admin/pages.ts.
-cloud_inputs="cloud client/i18n/brand.ts client/i18n/catalog/zh/common.json client/i18n/catalog/zh-TW/common.json client/i18n/catalog/en/common.json client/i18n/catalog/ja/common.json client/i18n/catalog/ko/common.json client/i18n/catalog/zh/cloud.json client/i18n/catalog/zh-TW/cloud.json client/i18n/catalog/en/cloud.json client/i18n/catalog/ja/cloud.json client/i18n/catalog/ko/cloud.json client/i18n/catalog/zh/core-views.json client/limits.ts client/calendar.ts client/format.ts client/json.ts client/whitespace.ts test/admin-words.ts web/admin-build.ts web/ui/src/words.ts web/src/channel.ts web/src/admin/error.ts web/src/admin/pages.ts web/src/admin/views shared/brotli-cache.ts shared/lock-form.ts shared/picture-relay.ts shared/plain.ts shared/whitespace.ts shared/lock.ts shared/log-keep.ts shared/pq-sig.ts shared/release-keys.ts shared/release-signed.ts shared/revocations.ts shared/rules-runtime.ts pion/rules/js bin/stillfail bin/stillfail.ps1 station/test/notice-for-push-golden.json"
+cloud_inputs="cloud client/i18n/brand.ts client/i18n/catalog/zh/common.json client/i18n/catalog/zh-TW/common.json client/i18n/catalog/en/common.json client/i18n/catalog/ja/common.json client/i18n/catalog/ko/common.json client/i18n/catalog/zh/cloud.json client/i18n/catalog/zh-TW/cloud.json client/i18n/catalog/en/cloud.json client/i18n/catalog/ja/cloud.json client/i18n/catalog/ko/cloud.json client/i18n/catalog/zh/core-views.json client/limits.ts client/calendar.ts client/format.ts client/json.ts client/whitespace.ts test/admin-words.ts web/admin-build.ts web/ui/src/words.ts web/src/channel.ts web/src/admin/error.ts web/src/admin/pages.ts web/src/admin/views shared/brotli-cache.ts shared/lock-form.ts shared/picture-relay.ts shared/plain.ts shared/whitespace.ts shared/lock.ts shared/log-keep.ts shared/pq-sig.ts shared/release-keys.ts shared/release-signed.ts shared/revocations.ts shared/rig-form.ts shared/rules-runtime.ts pion/rules/js bin/stillfail bin/stillfail.ps1 station/test/notice-for-push-golden.json"
 # paths_re <paths>: the ERE `touches` takes for them: each path itself and what is under it, whatever the tree holds now
 # (a directory the change deleted whole is no directory any more, and its files are what git names).
 paths_re() {
@@ -477,17 +477,20 @@ delegate=false
 if [ "$mode" = plan-linux ] || [ -n "${STILLFAIL_NO_PREP:-}" ]; then
   if [ "${STILLFAIL_CHECK_BASE_RUNS:-}" = true ]; then delegate=true; fi
 fi
+sleeps_base=""
+case "$mode" in
+  commit) sleeps_base="--base $against" ;;
+  push|full) sleeps_base="--base ${range%%..*}" ;;
+esac
+sleeps_main='^(station/test|test|e2e)/|^pion/(.+/)?tests/|^client/shell/src/tests\.rs$|^scripts/(test-sleeps\.(ts|allow\.json)|side\.sh|lex\.ts)$'
 parser_gates() {
   if [ "$delegate" = true ]; then return 0; fi
   # The tests wait on nothing real (AGENTS.md): what waits on the wall in them only falls (scripts/test-sleeps.ts).
-  if touches '^(station/test|test|e2e)/|^pion/(.+/)?tests/|^client/shell/src/tests\.rs$|^scripts/(test-sleeps\.(ts|allow\.json)|side\.sh|lex\.ts)$'; then
+  if touches "$sleeps_main"; then
     # (against the list as it was where the change starts: the commit before, the range's start; `all` has none)
-    case "$mode" in
-      commit) sleeps_base="--base $against" ;;
-      push|full) sleeps_base="--base ${range%%..*}" ;;
-      *) sleeps_base="" ;;
-    esac
-    parsed "the tests' real waits only fall (scripts/test-sleeps.allow.json)" node scripts/test-sleeps.ts $sleeps_base
+    sleeps_filter=""
+    if [ "${STILLFAIL_TEST_SLEEPS_WITHOUT_PION_UNIT:-}" = 1 ]; then sleeps_filter="--without-pion-unit"; fi
+    parsed "the tests' real waits only fall (scripts/test-sleeps.allow.json)" node scripts/test-sleeps.ts $sleeps_base $sleeps_filter
   fi
   if touches '^(station/src|cloud/src)/|^scripts/timers\.ts$'; then
     # No polling between still.fail's own parts (AGENTS.md): what a change adds to the station or the cloud sets
@@ -569,6 +572,13 @@ if part ts; then
   fi
   # (what reads code by TypeScript's parser: parser_gates, check-base's too)
   parser_gates
+  # Pion unit tests (*_test.pion) need only scripts/lex.ts (no TypeScript parser or root deps), so run them inline
+  # whenever the full test-sleeps.ts gate above did not already cover them (plan, or check-base's sparse checkout).
+  if [ "${STILLFAIL_TEST_SLEEPS_WITHOUT_PION_UNIT:-}" != 1 ] &&
+    touches '^pion/.+_test\.pion$|^scripts/(test-sleeps\.(ts|allow\.json)|side\.sh|lex\.ts)$' &&
+    { [ "$delegate" = true ] || ! touches "$sleeps_main"; }; then
+    step --inline "the tests' real waits only fall (pion unit tests)" node scripts/test-sleeps.ts --only-pion-unit $sleeps_base
+  fi
   # The share card's looks' files as the core fetches them, each its size and hash (scripts/share-looks.ts).
   if touches '^web/public/share-looks/|^scripts/share-looks\.ts$|^pion/client-core/packages/present/src/fonts_files\.pion$'; then
     step "the share card's looks' files" sh -c 'node scripts/share-looks.ts --self-test && node scripts/share-looks.ts --check'

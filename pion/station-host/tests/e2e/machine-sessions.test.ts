@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { join } from "node:path";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
@@ -94,6 +94,17 @@ test("a member lists the machine's own sessions, reads one and goes on with it i
     assert.deepEqual([codex.status, codex.json], [400, { error: "No Profile can run Codex", errorCode: { key: "station.session.noProfile", args: { runtime: "Codex" } } }]);
     assert.equal(one<{ n: number }>("SELECT COUNT(*) AS n FROM sessions")?.n, 0, "nothing made of a refusal");
 
+    // A folder the station may not read, as macOS privacy protection answers one nobody gave access to (root reads all).
+    const unreadable = process.getuid?.() !== 0;
+    if (unreadable) {
+      chmodSync(project, 0o000);
+      const denied = await ask("POST", "/machine-sessions", { runtime: "claude", id });
+      assert.equal(denied.status, 400, denied.text);
+      assert.ok(denied.json.error.startsWith(`The station can't read ${project}`), denied.text);
+      assert.equal(one<{ n: number }>("SELECT COUNT(*) AS n FROM sessions")?.n, 0, "nothing made of it");
+      chmodSync(project, 0o755);
+    }
+
     // Gone on with: a chat of its own on its folder and its runtime's conversation, named as the machine named it.
     const made = await ask("POST", "/machine-sessions", { runtime: "claude", id });
     assert.equal(made.status, 200, made.text);
@@ -122,6 +133,16 @@ test("a member lists the machine's own sessions, reads one and goes on with it i
     const again = await ask("POST", "/machine-sessions", { runtime: "claude", id });
     assert.deepEqual([again.status, again.json.key, again.json.thread.id], [200, key, thread]);
     assert.equal((await ask("GET", "/machine-sessions")).json.sessions.find((s: any) => s.id === id)?.session, key);
+
+    // Read no more by the time it is told to go on: its turn says why, and no agent is started.
+    if (unreadable) {
+      chmodSync(project, 0o000);
+      assert.equal((await ask("POST", `/threads/${thread}/messages`, { text: "go on there" })).status, 200);
+      const last = () => one<{ text: string }>("SELECT text FROM entries WHERE thread = ? AND author_kind = 'station' ORDER BY n DESC LIMIT 1", thread)?.text ?? "";
+      await given("told why", () => last().includes(`The station can't read ${project}`), station.err);
+      assert.ok(!existsSync(join(out, "started")), "no agent started");
+      chmodSync(project, 0o755);
+    }
 
     // Its first message goes on in the machine's conversation.
     assert.equal((await ask("POST", `/threads/${thread}/messages`, { text: "go on" })).status, 200);

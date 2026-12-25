@@ -166,6 +166,11 @@ pub struct RateLimitInfo {
 // @json(rename_all = "camelCase")
 pub struct QuotaWindow {
   pub label : String
+  // What the window is, and which models' (quota.ts `CLAUDE_WINDOWS`): what an app names it by in its own language.
+  // @json(omit_none = true)
+  pub kind : Option[String]
+  // @json(omit_none = true)
+  pub group : Option[String]
   pub minutes : Int
   pub resets_at : Option[Int64]
   pub used_percent : Int

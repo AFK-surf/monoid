@@ -129,6 +129,8 @@ extern "C" fn stq_has_search_match() -> Int
 pub fn has_search_match() -> Bool { stq_has_search_match() != 0 }
 
 extern "C" fn stq_open(path : Ptr, flags : Int, busy_timeout_ms : Int) -> Int64
+extern "C" fn stq_let_go(db : Int64) -> Int64
+extern "C" fn stq_take_over(db : Int64, busy_timeout_ms : Int) -> Int
 extern "C" fn stq_set_no_ckpt_on_close_all(enable : Int) -> Unit
 extern "C" fn stq_set_no_ckpt_on_close(db : Int64, enable : Int) -> Int
 extern "C" fn stq_set_qpsg(db : Int64, enable : Int) -> Int
@@ -329,6 +331,25 @@ pub fn Db::open(path : String, flags : Int, busy_timeout_ms : Int = 5000) -> Res
     return Err(SqliteError::{ code: rc, message: errstr(rc) })
   }
   Ok(Db::{ handle: h })
+}
+
+/// This idle connection let go of by its thread for another to `take_over`, instead of closed: known by another handle
+/// from now on, the one it had refused as a closed one's. None where a statement, a transaction, a budget or a stop word
+/// is still on it.
+pub fn Db::let_go(self : Db) -> Option[Db] {
+  let next = stq_let_go(self.handle)
+  if next > 0L { Some(Db::{ handle: next }) } else { None }
+}
+
+/// The calling thread holds this connection from now on (`let_go`), waiting `busy_timeout_ms` for another's lock. The
+/// two threads pass it on under one lock.
+pub fn Db::take_over(self : Db, busy_timeout_ms : Int) -> Bool {
+  stq_take_over(self.handle, busy_timeout_ms) == 0
+}
+
+/// No stop word on this connection any more (`stop_on`), its own busy timeout back.
+pub fn Db::stop_off(self : Db) -> Bool {
+  stq_stop_on(self.handle, ptr_null()) == 0
 }
 
 pub fn set_no_ckpt_on_close_all(enable : Bool) -> Unit {

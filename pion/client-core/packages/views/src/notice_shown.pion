@@ -343,6 +343,18 @@ pub fn put_notice_fields(
     }
     None => ()
   }
+  match coded {
+    Some(_) => match code {
+      Some(c) => match j_str(c, "key") {
+        "station.notice.borrowHostOfflineRetrying" => notice = nv_set(notice, "icon", base_codec::json_str("server"))
+        "station.notice.borrowHostNotLentRetrying" | "station.notice.borrowNotLentRetrying" | "station.notice.accountCapPaused" | "station.notice.accountCapProtectionPaused" | "station.notice.accountCapChoice" | "station.notice.accountCapProtectionChoice" | "station.notice.accountRateCapPaused" | "station.notice.accountRateCapUnavailable" =>
+        notice = nv_set(notice, "icon", base_codec::json_str("clock"))
+        _ => ()
+      }
+      None => ()
+    }
+    None => ()
+  }
   mf.push(("notice", notice))
   if j_bool(ctx.overview, "feedback") &&
   text.starts_with("⚠️") &&
@@ -400,6 +412,14 @@ fn is_cap_choice(code : base_codec::Json) -> Bool {
   !j_bool(code, "failed") && base_codec::json_get(code, "restAt").is_none() && i18n::code_valid(code)
 }
 
+/// A borrow-retry notice whose valid code guarantees the emitting station supports switching accounts on
+/// `borrow_not_lent:` waits (legacy `station.notice.borrowNotLentRetrying` stays cancel-only for older stations).
+fn is_borrow_retry_code(code : base_codec::Json) -> Bool {
+  let key = j_str(code, "key")
+  (key == "station.notice.borrowHostOfflineRetrying" || key == "station.notice.borrowHostNotLentRetrying") &&
+  j_bool(code, "failed") && i18n::code_valid(code)
+}
+
 /// The notice a turn names, while its agent still stands where it left it, offering to cancel a retry at capacity,
 /// try it again, go on or move it to another account; a failure clearly another's never offering 上报 (`chat`'s loop
 /// over its agents). `agents` are the chat's sessions as its row lists them.
@@ -410,6 +430,8 @@ pub fn mark_turn_notices(
   continue_failed : Bool,
   cancel_refill~ : Bool = false,
   cap_choices : Array[Int64] = [],
+  borrow_choices : Array[Int64] = [],
+  agents_out : Array[ShownChatAgent] = [],
 ) -> Unit {
   for ai in 0..<agents.length() {
     let raw = agents[ai]
@@ -445,6 +467,7 @@ pub fn mark_turn_notices(
       false
     }
     let capped = failed && status == "queued" && detail == "other: session_cap"
+    let borrow_wait = failed && detail.starts_with("borrow_not_lent:") && session_state::is_session_waiting(raw)
     let mark : Option[String] = if failed && (detail.starts_with("overloaded:") || detail.starts_with("network:") || detail.starts_with("borrow_not_lent:")) && session_state::is_session_waiting(raw) {
       Some("retrySession")
     } else if failed && status == "failed" && any_of(NOTICE_AGAIN) {
@@ -497,14 +520,55 @@ pub fn mark_turn_notices(
         Some(mk) => {
           notice = nv_set(notice, mk, base_codec::json_str(key))
           let offer = capped && cap_choices.contains(about_seq.unwrap_or(-1L))
-          if offer {
+          let borrow_offer = borrow_wait && borrow_choices.contains(about_seq.unwrap_or(-1L))
+          if offer || borrow_offer {
             notice = nv_set(notice, "reassignSession", base_codec::json_str(key))
+          }
+          let cur_icon = j_opt_str(notice, "icon").unwrap_or("")
+          let next_icon = if stop_refill || detail.starts_with("rate_limit:") || detail.starts_with("limit:") {
+            "quota"
+          } else if borrow_wait {
+            if cur_icon == "server" { "server" } else { "clock" }
+          } else if capped || mk == "retrySession" {
+            "clock"
+          } else if detail.starts_with("blocked:") || detail.starts_with("denied:") || detail.starts_with("context:") {
+            "alert"
+          } else if detail.starts_with("auth:") {
+            "key"
+          } else {
+            cur_icon
+          }
+          if next_icon != "" && next_icon != cur_icon {
+            notice = nv_set(notice, "icon", base_codec::json_str(next_icon))
+          }
+          // Anchor indeterminate retry elapsed clocks to the first matched notice's timestamp so periodic retries do
+          // not reset the clock back to zero each time a new turn ends and rebinds to the same notice.
+          if mk == "retrySession" && ai < agents_out.length() {
+            match nv_int(messages[at], "createdAt") {
+              Some(created_at) if created_at > 0L => {
+                let agent_j = agents_out[ai].as_json()
+                match base_codec::json_get(agent_j, "wait") {
+                  Some(wait_j) if base_codec::json_get(wait_j, "seconds").is_none() => {
+                    match nv_int(wait_j, "since") {
+                      Some(cur_since) if created_at < cur_since => {
+                        let next_wait = nv_set(wait_j, "since", base_codec::json_int64(created_at))
+                        agents_out[ai] = shown_chat_agent(nv_set(agent_j, "wait", next_wait))
+                      }
+                      _ => ()
+                    }
+                  }
+                  _ => ()
+                }
+              }
+              _ => ()
+            }
           }
         }
         None => ()
       }
       if stop_refill {
         notice = nv_set(notice, "retrySession", base_codec::json_str(key))
+        notice = nv_set(notice, "icon", base_codec::json_str("quota"))
       }
       next = nv_set(next, "notice", notice)
     }
@@ -616,6 +680,18 @@ pub fn fold_notices(messages : Array[base_codec::Json], after : Array[Int64] = [
         None => ()
       }
       k -= 1
+    }
+    notice = nv_del(notice, "icon")
+    let mut ki = j - 1
+    while ki >= i {
+      match j_opt_str(notice_of_msg(messages[ki]), "icon") {
+        Some(ic) => if ic != "" {
+          notice = nv_set(notice, "icon", base_codec::json_str(ic))
+          break
+        }
+        None => ()
+      }
+      ki -= 1
     }
     for mk in NOTICE_MARKS {
       notice = nv_del(notice, mk)

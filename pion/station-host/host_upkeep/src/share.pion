@@ -314,6 +314,7 @@ pub fn ShareHandle::start(w : World, s : Scope, data : String, plane : host_mesh
     sharing.pool_said_role()
     // (before any claim or this station's own turns: what the process before had granted counts from the start)
     sharing.load_slots(sh_now(Some(w)))
+    sharing.load_lent_active(sh_now(Some(w)))
     let _ = ready.send(true)
     sharing.settle_skills(Some(w))
     sharing.run(Some(w),h)
@@ -454,6 +455,7 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
     }
     let now = sh_now(w)
     self.lends_due(w,now)
+    self.save_lent_active(w,lag=LENT_KEPT_LAG_MS)
     self.pool_keep_due(w,now)
     self.pool_list_due(w,now)
     self.pool_moves_drive(w,now)
@@ -461,6 +463,7 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
     if self.retry_at >= 0L && self.retry_at <= now { self.retry_at = -1L; self.pass(w) }
   }
   match self.save_slots(w,sh_now(w)) { Ok(_) => (); Err(why) => sh_log(w,"share: the slots granted not kept: " + why) }
+  self.save_lent_active(w)
   for pending in self.lending.mar { pending.reply.tell(Err("station stopping")) }
   for pl in self.lending.waiting { pl.req.answer(Err("station stopping")) }
   for bl in self.lending.borrow_waiting { bl.to.tell(Err("station stopping")) }

@@ -190,7 +190,7 @@ test "parity(xshare): add thread scoping, trust + peer vouch, read-only vs write
   let w2_sts = xm_stations_json([("st-p", "P"), ("st-q", "Q")])
   debug_assert(a.x.share("s1", [("w2", "Beta", w2_sts)], false, "lin@example.com", Some(th1)).is_ok(), "share s1 th1 with w2")
   // Page-level add for th2 while th1 is shared returns 409 conflict.
-  let viewer = XViewer::{ email: "lin@example.com", role: "member", workspace: "w1", home: true }
+  let viewer = XViewer::{ sub: "acct-lin", email: "lin@example.com", role: "member", workspace: "w1", home: true }
   let add_th2_body = base_codec::json_stringify(base_codec::json_obj([
     ("thread", sql_db::int64_to_json(th2)),
     ("add", base_codec::json_obj([("workspace", base_codec::json_str("w9")), ("name", base_codec::json_str("Nine")), ("stations", xm_stations_json([("st-z", "Z")]))])),

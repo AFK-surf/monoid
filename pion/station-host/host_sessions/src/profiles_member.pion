@@ -75,9 +75,11 @@ struct TokenQuotas {
   // (models_refresh.pion).
   models_asked_at : Map[String,Int64]
   mut next_models_round : Int64
+  // The plan a check under way began under, by profile, where an allowance named another meanwhile.
+  plan_at_start : Map[String,String]
 }
 
-fn TokenQuotas::new(suppress_bg_io~ : Bool = false) -> TokenQuotas { TokenQuotas::{status_writes:PendingStatusWrites::new(),agy:AgyQuotaLane::new(),claude_due:Map::new(),probing:Map::new(),probed_at:Map::new(),told:Map::new(),checks:Map::new(),check_dispatched_at:Map::new(),quotas:Map::new(),quota_in_flight:Map::new(),quota_waiters:Map::new(),check_asked:Map::new(),check_waiters:Map::new(),signed_in_at:Map::new(),after_sign_in_quota:Map::new(),after_sign_in_quota_gen:Map::new(),login_gens:Map::new(),quota_backoff:Map::new(),check_retry_backoff:Map::new(),seen:Map::new(),tickets:0L,last_done_urgent:true,round_wrote_status:false,suppress_bg_io:suppress_bg_io,borrowed:BorrowedRecovery::new(),team_tries:Map::new(),on_login_generation:None,models_asked_at:Map::new(),next_models_round:0L} }
+fn TokenQuotas::new(suppress_bg_io~ : Bool = false) -> TokenQuotas { TokenQuotas::{status_writes:PendingStatusWrites::new(),agy:AgyQuotaLane::new(),claude_due:Map::new(),probing:Map::new(),probed_at:Map::new(),told:Map::new(),checks:Map::new(),check_dispatched_at:Map::new(),quotas:Map::new(),quota_in_flight:Map::new(),quota_waiters:Map::new(),check_asked:Map::new(),check_waiters:Map::new(),signed_in_at:Map::new(),after_sign_in_quota:Map::new(),after_sign_in_quota_gen:Map::new(),login_gens:Map::new(),quota_backoff:Map::new(),check_retry_backoff:Map::new(),seen:Map::new(),tickets:0L,last_done_urgent:true,round_wrote_status:false,suppress_bg_io:suppress_bg_io,borrowed:BorrowedRecovery::new(),team_tries:Map::new(),on_login_generation:None,models_asked_at:Map::new(),next_models_round:0L,plan_at_start:Map::new()} }
 
 // Backoff ladder for consecutive unanswered quota reads (5m -> 15m -> 30m -> 60m cap), matching
 // `accounts/index.ts` `QUOTA_BACKOFF_STEPS_MS` without adding timers.
@@ -142,6 +144,7 @@ fn TokenQuotas::begin_check(self : TokenQuotas, id : String, now~ : Int64 = host
   let t = self.ticket()
   let _ = begin_profile_check_ticket(id)
   self.checks.set(id,t)
+  let _ = self.plan_at_start.remove(id)
   self.check_dispatched_at.set(id,now)
   (t,before)
 }
@@ -156,6 +159,7 @@ fn TokenQuotas::undo_check(self : TokenQuotas, id : String, before : Option[(Int
 fn TokenQuotas::finish_check(self : TokenQuotas, id : String, ticket : Int64, now : Int64) -> Int64 {
   if !self.check_current(id,ticket) { return now }
   let started = self.check_dispatched_at.get(id).unwrap_or(now)
+  let _ = self.plan_at_start.remove(id)
   self.undo_check(id,None)
   started
 }
@@ -784,9 +788,9 @@ fn ProfileDoor::apply_interactive_login_finished_with(
   self.logins.sync_update_hold()
   match settled_opt {
     Some((pid, notify_share)) => {
+      let _ = self.tokens.bump_login_generation(pid)
       self.login_cooldown.clear(pid)
       let _ = self.kimi_backoff.remove(pid)
-      self.tokens.clear_quota_backoff(pid)
       if notify_share { notify_share_fn(pid) }
       let _ = self.submit_check_any(pid, "", false, "", "", from="profiles_member:564")
     }
@@ -950,6 +954,7 @@ fn profile_login_changed(db : sql_db::Db, owner : TurnOwner, id : String) -> Uni
   for key in owner.warm.keys() {
     match db.first("SELECT profile FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=?1)", [base_codec::json_str(key)]) {
       Ok(Some(row)) if text_column(row, "profile") == id => {
+        note_run_changed(owner, key, None)
         match owner.warm.get(key) {
           Some(r) => if r.idle_at >= 0L { host_runtime::cancel(r.stop) } else { r.signature = "" }
           None => ()
@@ -1310,6 +1315,7 @@ fn ProfileDoor::done_result(self : ProfileDoor, w : World, db : sql_db::Db, owne
       let home = match config_profile(w,self.data,id) { Some(p) => home_of_profile(self.data,p); None => "" }
       let gen_stale = home != "" && check_generation_stale(w,self.tokens,id,home,generation)
       let stale = self.checked_stale_or_missing(db, id, ticket, home, gen_stale, owner.wall_ms(w))
+      let plan_at_start = if self.tokens.check_current(id, ticket) { self.tokens.plan_at_start.get(id) } else { None }
       let dispatched_at = self.tokens.finish_check(id, ticket, clock_now_ms(w))
       match stale {
         Some(kept) => { self.release_agy(db,token,owner.wall_ms(w),None,read=false); answer_json(ask, kept); for f in followers { answer_json(Some(f), kept) }; return (false,false) }
@@ -1341,7 +1347,7 @@ fn ProfileDoor::done_result(self : ProfileDoor, w : World, db : sql_db::Db, owne
       let cloud_opt = match disk_json(w,self.data + "/mesh/cloud.json") { Ok(c) => Some(c); Err(_) => None }
       let words = host_upkeep::config_lang(w,self.data)
       let (check0, skip_keep, skip_notify) = self.apply_checked_fb44(db,id,text,quota_text,borrowed,ticket,prev_check,raw_check,prof_opt,cloud_opt,words,clock_now_ms(w))
-      let check = machine_login_plan(w, machine_logins, prof_opt, stamp_check_models_plan(check0, prev_check, prev_quota, prof_opt=prof_opt, fresh_models=fresh_models))
+      let check = machine_login_plan(w, machine_logins, prof_opt, stamp_check_models_plan(check0, prev_check, match plan_at_start { Some(plan) => Some(base_codec::json_obj([("plan",base_codec::json_str(plan))])); None => prev_quota }, prof_opt=prof_opt, fresh_models=fresh_models))
       let next_state = field(check,"state")
       if !borrowed && !skip_keep { self.tokens.note_check_result(id, check, dispatched_at) }
       if !skip_keep {
@@ -1402,7 +1408,8 @@ fn ProfileDoor::done_result(self : ProfileDoor, w : World, db : sql_db::Db, owne
       self.apply_quota_reset_done(Some(w),db,owner,token,id,key,status,body_text,quota_text,notify_share)
     }
     QuotaChecked(token,id,text,ticket,login_gen) => {
-      self.release_borrowed_host_slot(token); codex_renew_running(owner, id, text)
+      let outdated = self.lent_reading_outdated(db, id, token, text); self.release_borrowed_host_slot(token)
+      if quota_login_anew(text) { profile_login_changed(db, owner, id) } // (however late: that login is on the disk already, and only this answer says so)
       let ask = self.asker(token)
       match self.tokens.quota_in_flight.get(id) {
         Some(t) if t == ticket => { let _ = self.tokens.quota_in_flight.remove(id) }
@@ -1411,12 +1418,12 @@ fn ProfileDoor::done_result(self : ProfileDoor, w : World, db : sql_db::Db, owne
       let prof_opt = config_profile(w,self.data,id)
       let cloud_opt = match disk_json(w,self.data + "/mesh/cloud.json") { Ok(c) => Some(c); Err(_) => None }
       let explicit_refresh = ask.is_some() || match self.tokens.quota_waiters.get(ticket) { Some(ws) => ws.length() > 0; None => false }
-      let is_current = self.quota_answer_current(id, ticket, login_gen)
+      let is_current = !outdated && self.quota_answer_current(id, ticket, login_gen); if is_current { codex_renew_running(owner, id, text) }
       let after_sign_in = is_current && self.tokens.after_sign_in_quota_gen.get(id) == Some(login_gen)
       if after_sign_in { let _ = self.tokens.after_sign_in_quota_gen.remove(id) }
       let (prev_c, prev_q) = self.status_of_with_pending(db, id)
       let heeded = owner_heeds_quota(owner)
-      let (changed, out, notify_err) = self.apply_quota_checked(db, id, text, owner.wall_ms(w), ticket, login_gen, prof_opt, cloud_opt, host_upkeep::config_lang(w, self.data), stands=!(explicit_refresh || after_sign_in), coalesce=!(explicit_refresh || after_sign_in), now_mono=owner.mono_ms(), background=!(explicit_refresh || after_sign_in))
+      let (changed, out, notify_err) = self.apply_quota_checked(db, id, text, owner.wall_ms(w), ticket, login_gen, prof_opt, cloud_opt, host_upkeep::config_lang(w, self.data), stands=!(explicit_refresh || after_sign_in), coalesce=!(explicit_refresh || after_sign_in), now_mono=owner.mono_ms(), background=!(explicit_refresh || after_sign_in), outdated~)
       self.release_agy(db,token,owner.wall_ms(w),None)
       let _ = self.recheck_quota_over(db, id, text, changed, prev_c, prof_opt)
       self.on_explicit_quota_recovery(id, explicit_refresh, prev_q, out)

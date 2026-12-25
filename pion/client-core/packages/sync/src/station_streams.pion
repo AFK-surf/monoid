@@ -357,7 +357,8 @@ pub fn MeshStationTransport::streams(self : MeshStationTransport) -> StationStre
         }
         on_head0(status, hs)
       }
-      if header_said(headers, BULK_HEADER).is_some() {
+      let is_preview = path.starts_with("/preview/") || path.starts_with("/admin/api/preview/")
+      if header_said(headers, BULK_HEADER).is_some() || (se_ascii_lower(method_name) == "get" && !is_preview) {
         self.read_bulk_k(method_name, path, headers, body, on_head, on_piece, k, trace=self.trace_fence(headers))
         return
       }

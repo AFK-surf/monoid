@@ -88,25 +88,67 @@ pub fn stale_build_card_node(parent : view::View, src : sfbase::Source) -> Unit 
 /// List-top card in `parent` (still.fail clients only), of a workspace switched to monoid: 换到 monoid, 现在换; its × lets
 /// it go for good on this device. `on_page`: over a phone's list, whose page is the card's own white, on the card grey;
 /// else on the sidebar's grey, as a card raised.
-pub fn monoid_hint_card_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, on_page~ : Bool) -> Unit {
+fn monoid_hint_card_node(parent : view::View, src : sfbase::Source, ws : String, tips : sf::TipLayer, on_page~ : Bool) -> Unit {
   let title = fn() { sf::t("web-main.monoidHint.title") }
-  let go = fn() { sfbase::monoid_open() }
+  let go = fn() { sfbase::handover_open(src, ws) }
   let let_go = fn() {
     monoid_hint_gone.set(true)
     (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("monoidHintDismissed", codec::Json::True)])), sfbase::answer_unread)
   }
-  let look = fn(card : view::View) {
-    sf::raised_card_decorate(card, ground?=if on_page { Some(fn() { sf::theme().p.card }) } else { Option::None }) |> ignore
-  }
+  // (what it promises is what was seen to work on this system: sfbase's handover_proven)
+  let body = fn() { if sfbase::handover_can() && sfbase::handover_proven(ui::platform()) { sf::t("web-main.monoidHint.bodyCarry") } else { sf::t("web-main.monoidHint.body") } }
   sf::news_card_node(parent, "", title, title, go, fn(words) {
-    sf::words_node(words, fn() { sf::t("web-main.monoidHint.body") }, fn() { sf::news_card_note }, loc="src/sfpages/news_node.pion@stillfail") |> ignore
+    sf::words_node(words, body, fn() { sf::news_card_note }, loc="src/sfpages/news_node.pion@stillfail") |> ignore
     words.box(fn(foot) {
       sf::style_node(foot, fn() { monoid_card_foot() }, loc="src/sfpages/news_node.pion@stillfail")
-      sf::button_node(foot, fn() { sf::t("web-main.monoidHint.now") }, go, tone=.Ink, compact=true, loc="src/sfpages/news_node.pion@stillfail") |> ignore
+      sf::button_node(foot, fn() { sf::t("web-main.monoidHint.now") }, go, tone=.Ink, compact=true, busy=sfbase::handover_opening, loc="src/sfpages/news_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/news_node.pion@stillfail")
     |> ignore
-  }, close=(tips, fn() { sf::t("web-main.monoidHint.dismiss") }, let_go), look=look, loc="src/sfpages/news_node.pion@stillfail")
+  }, close=(tips, fn() { sf::t("web-main.monoidHint.dismiss") }, let_go), look=monoid_card_look(on_page), loc="src/sfpages/news_node.pion@stillfail")
   |> ignore
+}
+
+///|
+fn monoid_card_look(on_page : Bool) -> (view::View) -> Unit {
+  fn(card : view::View) {
+    sf::raised_card_decorate(card, ground?=if on_page { Some(fn() { sf::theme().p.card }) } else { Option::None }) |> ignore
+  }
+}
+
+///|
+/// Moved, monoid having said so (sfbase's handover_moved): 你已经换到 monoid, in the place of the card above. 继续用
+/// still.fail lets it go.
+fn monoid_moved_card_node(parent : view::View, src : sfbase::Source, on_page~ : Bool) -> Unit {
+  let title = fn() { sf::t("web-main.monoidHint.movedTitle") }
+  let go = fn() { sfbase::monoid_open() }
+  let leaving = signals::signal(false)
+  sf::news_card_node(parent, "", title, title, go, fn(words) {
+    sf::words_node(words, fn() { sf::t("web-main.monoidHint.movedBody") }, fn() { sf::news_card_note }, loc="src/sfpages/news_node.pion@stillfail") |> ignore
+    words.box(fn(foot) {
+      sf::style_node(foot, fn() { monoid_card_foot() }, loc="src/sfpages/news_node.pion@stillfail")
+      // The two take two lines where a narrow list has not the room (the longer languages', larger words).
+      foot.wraps(.Is(Some(4.0)), loc="src/sfpages/news_node.pion@stillfail") |> ignore
+      sf::button_node(foot, fn() { sf::t("web-main.monoidHint.movedOpen") }, go, tone=.Ink, compact=true, loc="src/sfpages/news_node.pion@stillfail") |> ignore
+      sf::button_node(foot, fn() { sf::t("web-main.monoidHint.movedStay", args=sfbase::handover_legacy()) }, fn() {
+        leaving.set(true)
+        sfbase::handover_seen(src, signals::untracked(fn() { sfbase::handover_moved(src) }), fn() { leaving.set(false) })
+      }, tone=.Ghost, compact=true, busy=fn() { leaving.get() }, loc="src/sfpages/news_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/news_node.pion@stillfail")
+    |> ignore
+  }, look=monoid_card_look(on_page), loc="src/sfpages/news_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// The one card on monoid at the top of workspace `ws`'s lists, where one shows: that the person moved, else how to.
+pub fn monoid_card_part(src : sfbase::Source, ws : String, tips : sf::TipLayer, on_page~ : Bool) -> Option[NodePart] {
+  if sfbase::handover_moved(src) != "" {
+    return Some(NodePart::{ key: "monoid-moved", make: fn(p) { monoid_moved_card_node(p, src, on_page=on_page) } })
+  }
+  if monoid_hint_shown(src, ws) {
+    return Some(NodePart::{ key: "monoid-hint", make: fn(p) { monoid_hint_card_node(p, src, ws, tips, on_page=on_page) } })
+  }
+  Option::None
 }
 
 ///|

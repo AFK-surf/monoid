@@ -29,6 +29,8 @@ extern "C" fn pion_core_secure_set(id : Int64, key : Ptr, key_len : Int64, user 
 extern "C" fn pion_core_secure_delete(id : Int64, key : Ptr, key_len : Int64) -> Unit
 extern "C" fn pion_core_secure_past(id : Int64, key : Ptr, key_len : Int64) -> Unit
 extern "C" fn pion_core_secure_ask(id : Int64, reason : Ptr, reason_len : Int64) -> Unit
+extern "C" fn pion_core_secure_ask_strict(id : Int64, reason : Ptr, reason_len : Int64) -> Unit
+extern "C" fn pion_core_secure_strict_can(id : Int64) -> Unit
 extern "C" fn pion_core_secure_take(out_len : Ptr) -> Ptr
 extern "C" fn pion_core_secure_free(p : Ptr, len : Int64) -> Unit
 extern "C" fn pion_core_secure_test_asked() -> Int
@@ -445,6 +447,7 @@ pub fn native_secure_v2_host(
       secure_get_many_raw_k(keys, user, "", k)
     },
     ask_k: secure_ask_k,
+    ask_strict_k: secure_ask_strict_k,
     check_user: fn() -> Result[Unit, String] {
       let lb = ptr_alloc(8L)
       ptr_write_i64(lb, 0L, 0L)
@@ -565,12 +568,15 @@ fn decode_secure_get_many(expected : Int, f : SecureFrame) -> Result[Array[Optio
   out
 }
 
-/// The values kept under `keys` (None where none is), the person asked once for `user` ones.
+/// The values kept under `keys` (None where none is), the person asked once for `user` ones. `strict`: those are given
+/// only once the person was really asked and said yes, where a plain read goes through with nothing that can ask them
+/// (Windows without Hello, Linux).
 pub fn secure_get_many_k(
   keys : Array[String],
   user : Bool,
   reason : String,
   k : (Result[Array[Option[Bytes]], String]) -> Unit,
+  strict : Bool = false,
 ) -> Unit {
   for i in 0..<keys.length() {
     if key_fault(keys[i]) != 0 {
@@ -580,10 +586,10 @@ pub fn secure_get_many_k(
   }
   let v2 = ensure_worker_root().secure_v2
   if v2.active {
-    v2_get_many_k(v2, keys, user, reason, k)
+    v2_get_many_k(v2, keys, user, reason, k, strict=strict)
     return
   }
-  secure_get_many_raw_k(keys, user, reason, k)
+  secure_get_many_raw_k(keys, user, reason, k, strict=strict)
 }
 
 fn secure_get_many_raw_k(
@@ -591,6 +597,7 @@ fn secure_get_many_raw_k(
   user : Bool,
   reason : String,
   k : (Result[Array[Option[Bytes]], String]) -> Unit,
+  strict : Bool = false,
 ) -> Unit {
   let parts : Array[Bytes] = []
   let mut total = 0
@@ -613,7 +620,7 @@ fn secure_get_many_raw_k(
   let expected = keys.length()
   let id = secure_call(fn(f : SecureFrame) -> Unit { k(decode_secure_get_many(expected, f)) })
   let rb = reason.to_bytes()
-  pion_core_secure_get_many(id, bytes_data_ptr(packed), packed.length().to_int64(), if user { 1 } else { 0 }, bytes_data_ptr(rb), rb.length().to_int64())
+  pion_core_secure_get_many(id, bytes_data_ptr(packed), packed.length().to_int64(), if user && strict { 2 } else if user { 1 } else { 0 }, bytes_data_ptr(rb), rb.length().to_int64())
   let _ = packed.length()
   let _ = rb.length()
 }
@@ -737,6 +744,19 @@ pub fn secure_ask_k(reason : String, k : (Result[Unit, String]) -> Unit) -> Unit
   let rb = reason.to_bytes()
   pion_core_secure_ask(id, bytes_data_ptr(rb), rb.length().to_int64())
   let _ = rb.length()
+}
+
+/// The person asked as `secure_ask_k` does, but refused wherever nothing can really ask them.
+pub fn secure_ask_strict_k(reason : String, k : (Result[Unit, String]) -> Unit) -> Unit {
+  let id = secure_call(unit_answer(k))
+  let rb = reason.to_bytes()
+  pion_core_secure_ask_strict(id, bytes_data_ptr(rb), rb.length().to_int64())
+  let _ = rb.length()
+}
+
+/// Whether the person can be asked so here, asking nobody: Ok, or why not.
+pub fn secure_strict_can_k(k : (Result[Unit, String]) -> Unit) -> Unit {
+  pion_core_secure_strict_can(secure_call(unit_answer(k)))
 }
 
 fn secure_test_say(line : String) -> Unit {

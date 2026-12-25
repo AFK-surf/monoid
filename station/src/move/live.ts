@@ -195,6 +195,7 @@ export const MovesLive = Layer.effectDiscard(
       moveProfile: (id, to) => agents.sharing.moveProfile(id, to),
       shareMoves: {
         move: (id, to, made) => agents.sharing.moveProfile(id, to, undefined, made), unshare: (share, stations) => agents.sharing.unshareMoved(share, stations),
+        canLendTo: (id, to) => agents.sharing.canLendTo(id, to),
         lend: (id, to) => agents.sharing.lendTo(id, to), unlend: (share, to, made, widened) => agents.sharing.unlend(share, to, made, widened),
       },
       sessionsIn: (ws, after, limit) => store.sessionPageOfWs(cloud.home() === ws ? null : ws, cloud.home(), after, limit),

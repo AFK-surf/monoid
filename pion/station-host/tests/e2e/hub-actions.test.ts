@@ -342,6 +342,19 @@ test("a session's process started ahead of a message, and its context cleared to
     assert.ok(prompts[prompts.length - 1]!.includes("People cleared your context"), prompts[prompts.length - 1]);
     assert.ok(!prompts[0]!.includes("People cleared your context"), "the first was told nothing of it");
     assert.equal(starts().at(-1)!.split(" ")[0], "new", "a new conversation, not the one it left");
+
+    // A chat an app makes for its first message (`clientKey`) starts its process at once, once however often it is
+    // asked; one made otherwise starts none.
+    const before = starts().length;
+    assert.equal((await ask("POST", "/sessions", { runtime: "claude", profile: "p", title: "Waits" })).status, 200);
+    const forFirst = { runtime: "claude", profile: "p", title: "First message", clientKey: "new:first-message" };
+    const first = await ask("POST", "/sessions", forFirst);
+    assert.equal(first.status, 200);
+    await given("started for its first message", () => starts().length > before, station.err);
+    assert.equal((await ask("POST", "/sessions", forFirst)).json.key, first.json.key);
+    assert.equal((await ask("POST", `/threads/${first.json.thread.id}/messages`, { text: "third" })).status, 200);
+    await given("the first message's turn done", () => (one<{ n: number }>("SELECT COUNT(*) AS n FROM turns WHERE session_key = ? AND ended_at IS NOT NULL", first.json.key)?.n ?? 0) === 1, station.err);
+    assert.equal(starts().length, before + 1, "its process took it, and the chat made otherwise has none");
   } finally {
     ep.close();
   }

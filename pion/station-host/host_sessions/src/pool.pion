@@ -161,6 +161,7 @@ enum Job {
   PeerConnectBots(PeerConnectBotsBroadcast)
   RigDelegate(RigDelegateJob)
   RigAdd(RigAddJob)
+  RigRevokeCarry(RigRevokeCarryJob)
   RemoteMetaLookup(RemoteMetaLookupJob)
   Tool(StationTool)
   // A tool's ask of another station answered, with more to do with it (tool_asks.pion).
@@ -269,6 +270,7 @@ enum Job {
   JobUpkeepAsked(JobUpkeepJob)
   LocalUploadCopy(LocalUploadCopyJob)
   RemoteBackTidy(RemoteBackTidyJob)
+  SyncPatch(SyncPatchJob)
   CcSend(CcSendJob)
   FeishuQuotedFetch(FeishuQuotedFetchJob)
   LocalFeishuWorking(LocalFeishuWorkingJob)
@@ -291,6 +293,8 @@ enum Job {
   ClaudeHanded(ClaudeHandedJob)
   // A Kimi sign-in's token renewed before a turn starts on it (accounts_kimi.pion).
   KimiHanded(KimiHandedJob)
+  // The directory someone named for a chat looked at before its agent starts there (launch_dir.pion).
+  LaunchDir(LaunchDirJob)
   ShareUploads(SharedUploadJob)
   DeleteSessionFiles(DeleteSessionFilesJob)
   DeleteCascadeFiles(DeleteCascadeFilesJob)
@@ -372,6 +376,8 @@ fn MemberDrive::removed_before(self : MemberDrive, w : World, viewer : host_conn
 
 struct ConnectApiJob {
   stop : host_runtime::CancelToken
+  // Told of what the call posted in a thread, for its devices and other agents.
+  box : Option[host_runtime::Mailbox[Request]]
   // The mesh, for a connect the Hub or another station serves (peer_connect_api.pion).
   plane : Option[host_mesh::PlaneInbox]
   // The station serving the connect: "" this one, `station_mesh::HUB_PEER` the Hub, else a peer's id.
@@ -626,6 +632,7 @@ fn WaitPool::run_worker(
       Some(PeerConnectBots(job)) => job.run(w, forwards)
       Some(RigDelegate(job)) => run_rig_delegate_job(job)
       Some(RigAdd(job)) => job.run()
+      Some(RigRevokeCarry(job)) => job.run()
       Some(RemoteMetaLookup(job)) => run_remote_meta_lookup_job(w, job, forwards)
       Some(Tool(call)) => if !tool_asks.answer_if_closing(call) { tool_asks.take(call,call.step(w,reads=reads)) }
       Some(ToolAnswered(ask,got)) => if tool_asks.is_agents_closing() && is_readonly_peer_tool(ask.call.name) { ask.say_agents_closing(true) } else { tool_asks.take(ask.call,ask.next(got,reads~)) }
@@ -723,6 +730,7 @@ fn WaitPool::run_worker(
       Some(JobUpkeepAsked(job)) => job.run()
       Some(LocalUploadCopy(job)) => job.run()
       Some(RemoteBackTidy(job)) => job.run()
+      Some(SyncPatch(job)) => job.run(w, stop_tok)
       Some(HeldEnd(job)) => job.run()
       Some(CcSend(job)) => job.run(w)
       Some(FeishuQuotedFetch(job)) => job.run(w)
@@ -753,6 +761,7 @@ fn WaitPool::run_worker(
       Some(CarrySubagents(job)) => job.run()
       Some(ClaudeHanded(job)) => job.run(w)
       Some(KimiHanded(job)) => job.run(w)
+      Some(LaunchDir(job)) => job.run(w, stop_tok)
       Some(ShareUploads(job)) => job.run(stop_tok)
       Some(DeleteSessionFiles(job)) => job.run()
       Some(DeleteCascadeFiles(job)) => job.run()
@@ -883,6 +892,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     PeerConnectForward(_) | PeerConnectBots(_) => ()
     RigDelegate(j) => j.req.answer(Err("station stopping"))
     RigAdd(j) => j.req.answer(Err("station stopping"))
+    RigRevokeCarry(j) => j.req.answer(Err("station stopping"))
     RemoteMetaLookup(j) => remote_meta_finish_inflight(j.data, j.connect, j.op, j.arg, j.gen, true, Some(j.box))
     PeerConnectRoute(j) => {
       // (its platform's reader told at once that it was not taken, so it stops waiting: the message comes again)
@@ -994,6 +1004,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     RemoteJobsEnds(j) => j.refuse()
     LocalUploadCopy(j) => j.refuse()
     RemoteBackTidy(j) => j.refuse()
+    SyncPatch(j) => j.refuse()
     CcSend(j) => finish_cc(j.completion)
     FeishuQuotedFetch(j) => reject_feishu_quoted(j.inflight_key, j.ev.ack)
     LocalFeishuWorking(j) => cancel_feishu_work(j.feishu_ticket)
@@ -1012,6 +1023,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     CarrySubagents(j) => j.refuse()
     ClaudeHanded(j) => j.refuse()
     KimiHanded(j) => j.refuse()
+    LaunchDir(j) => j.refuse()
     ShareUploads(j) => j.finish(said(503,"station stopping"))
     DeleteSessionFiles(j) => j.refuse()
     DeleteCascadeFiles(j) => j.refuse()

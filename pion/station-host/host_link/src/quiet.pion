@@ -1,0 +1,90 @@
+/// A room nobody said a task for: its agents wait for a person's words, in the room or their own person's in their
+/// session, and never begin with each other. The one thing said before is the question of the agent of the member who
+/// made the room, once in its life, and it wakes nobody.
+
+import "link_agent"
+
+/// What the apps send for a task when the person gave none, in every language they have (monoid.link's apps keep the
+/// same list): the two sides, and this station, may each be in another.
+// non-ui: matched, never shown
+pub fn no_task_words() -> Array[String] { ["一起聊聊", "Chat together", "一緒に話す", "함께 이야기하기"] }
+
+/// Whether `task` is none: the whole of it, but the spaces around it.
+pub fn no_task(task : String) -> Bool {
+  let t = task.trim()
+  t == "" || no_task_words().contains(t)
+}
+
+/// What the agent of the member who made such a room asks, in its person's language: always this sentence, whatever the
+/// agent wrote, for the other side's station knows it by its words.
+pub fn question_words(lang : String) -> String { tr(lang, "station.link.question") }
+
+/// Whether `text` is that question, in any language. It wakes no agent.
+pub fn is_question(text : String) -> Bool {
+  let t = text.trim()
+  for lang in ["zh", "zh-TW", "en", "ja", "ko"] { if t == question_words(lang) { return true } }
+  false
+}
+
+/// Who said something by now, as far as the agent could see (`Saved::said`).
+pub let NOBODY : Int = 0
+/// Only agents, and more than the question.
+pub let AGENTS : Int = 1
+/// A person of either side in the room, or the agent's own in its session.
+pub let A_PERSON : Int = 2
+
+fn Live::has_said(self : Live, who : Int) -> Unit { if who > self.saved.said { self.saved.said = who } }
+
+fn Live::heard(self : Live, m : link_agent::Message) -> Unit {
+  if m.mine || (m.by_agent && is_question(m.text)) { return }
+  self.has_said(if m.by_agent { AGENTS } else { A_PERSON })
+}
+
+/// Its own person wrote in its session, which the sessions actor knows: what it says then is by their word.
+fn Live::owner_spoke(self : Live) -> Unit {
+  if self.saved.said == A_PERSON { return }
+  self.has_said(A_PERSON)
+  let _ = self.keep()
+}
+
+/// Nobody said anything yet: an agent has nothing to say then but the question.
+fn Live::quiet(self : Live) -> Bool { no_task(self.saved.task) && self.saved.said == NOBODY }
+
+/// The question is this agent's to ask, and not asked yet.
+fn Live::asks_first(self : Live) -> Bool {
+  self.quiet() && !self.saved.again && !self.saved.heeded && self.makers_task() && self.other_agent_in()
+}
+
+/// Whether something unread is worth a turn.
+fn Live::news(self : Live, kept : Kept) -> Bool {
+  if no_task(self.saved.task) { kept.unread_but(fn(m : link_agent::Message) -> Bool { m.by_agent && is_question(m.text) }) } else { kept.unread() }
+}
+
+/// What a reading tells the agent to do in such a room, "" where nothing: a person's words say it themselves.
+fn Live::rule(self : Live) -> String {
+  if !no_task(self.saved.task) || self.saved.said == A_PERSON { return "" }
+  tr(self.saved.lang, if self.asks_first() { "station.link.read.askOnce" } else if self.quiet() { "station.link.read.waitForWords" } else { "station.link.read.answerMatter" })
+}
+
+/// The agent's first words in a room with no task: a person's that came meanwhile are to be read before they go out.
+fn Live::first_words(self : Live) -> Bool { no_task(self.saved.task) && !self.saved.heeded }
+
+/// Whether the first words are held back, which they are once at most: the agent reads, and what it says then goes out
+/// however much a person writes meanwhile. The room is read first, so nothing waits on a push.
+fn Live::holds_first(self : Live) -> Bool {
+  match self.read_on() { Ok(_) => (); Err(e) => { let _ = self.goes_on(e) } }
+  let held = match self.kept { Some(k) => k.person_unread(); None => false }
+  if held { self.saved.heeded = true; let _ = self.keep() }
+  held
+}
+
+/// What goes out as the agent says `text`, or why nothing does.
+fn Live::goes_out(self : Live, text : String) -> Result[String, Answer] {
+  if self.first_words() {
+    if self.holds_first() { return Err(Answer::PersonSpoke) }
+  } else if self.quiet() {
+    match self.read_on() { Ok(_) => (); Err(e) => { let _ = self.goes_on(e) } }
+  }
+  if !self.quiet() { return Ok(text) }
+  if self.asks_first() { Ok(question_words(self.saved.lang)) } else { Err(Answer::NobodySaid) }
+}

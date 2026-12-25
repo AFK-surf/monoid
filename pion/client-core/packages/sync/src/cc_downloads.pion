@@ -18,8 +18,10 @@
 // download wait (`waiting`) until its stream opens again (`downloads_station_back`).
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "i18n"
+import "json"
 import "protocol"
 import "views"
 
@@ -122,7 +124,7 @@ struct Download {
   mut state : String
   mut error : Option[String]
   started_at : Int64
-  opened : Option[base_codec::Json]
+  opened : Option[core_bus::TypedKeptFrom]
   mut told : Int
   mut told_at : Int64
   mut rate : Int64
@@ -389,8 +391,17 @@ fn download_from_json(d : Download) -> base_codec::Json {
   }
 }
 
+/// `d` as the list shows it, for an answer.
 fn ClientCore::download_shown(self : ClientCore, d : Download) -> base_codec::Json {
-  views::download_shown(download_row(d), lang=self.lang)
+  dl_json(json::to_string(views::download_shown(download_row(d), lang=self.lang)))
+}
+
+/// `text`, a struct's, in a JSON value.
+fn dl_json(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => base_codec::Json::Null
+  }
 }
 
 /// The `downloads` topic: the downloads, newest first, every account's where more than one runs here
@@ -398,11 +409,11 @@ fn ClientCore::download_shown(self : ClientCore, d : Download) -> base_codec::Js
 fn ClientCore::evaluate_downloads_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let _ = topic
   let (rows, keeping) = self.downloads_of_all()
-  Some(protocol::CoreEvent::Value(id, views::project_downloads(rows, keeping, lang=self.lang), None))
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::Downloads(views::project_downloads(rows, keeping, lang=self.lang))))
 }
 
 /// This core's own account's downloads and files kept (none while signed out).
-fn ClientCore::own_downloads(self : ClientCore) -> (Array[views::DownloadRow], Array[base_codec::Json]) {
+fn ClientCore::own_downloads(self : ClientCore) -> (Array[views::DownloadRow], Array[core_bus::TypedKeeping]) {
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
     return ([], [])
   }
@@ -456,7 +467,7 @@ fn ClientCore::download_note(self : ClientCore, d : Download) -> Unit {
     ("startedAt", base_codec::json_int64(d.started_at)),
   ]
   match d.opened {
-    Some(o) => fields.push(("opened", o))
+    Some(o) => fields.push(("opened", dl_json(json::to_string(o))))
     None => ()
   }
   // (whose: the account it was asked under, the only one it goes on for; the TypeScript core reads past it)
@@ -1132,7 +1143,10 @@ pub fn ClientCore::downloads_resume(self : ClientCore) -> Unit {
       state: "going",
       error: None,
       started_at: num(n, "startedAt"),
-      opened: base_codec::json_get(n, "opened"),
+      opened: match base_codec::json_get(n, "opened") {
+        Some(o) => views::conform_kept_from(o)
+        None => None
+      },
       told: -1,
       told_at: 0L,
       rate: 0L,

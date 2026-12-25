@@ -389,6 +389,7 @@ fn pt_quota_of(v : Option[codec::Json]) -> Option[core_bus::TypedQuota] {
     checked_at: ct_i64(v, "checkedAt"),
     seen_at: ct_opt_i64(v, "seenAt"),
     time: pt_opt_stamps(v, "time"),
+    last: quota_last_of(settings::field(v, "last")),
   })
 }
 
@@ -437,7 +438,15 @@ pub fn profile_quota_of(v : Option[codec::Json]) -> Option[core_bus::TypedProfil
     resets: pt_quota_resets_of(v),
     machines: pt_profile_machines_of(v),
     time: pt_opt_agos(v, "time"),
+    last: quota_last_of(settings::field(v, "last")),
   })
+}
+
+fn quota_last_of(v : Option[codec::Json]) -> Option[core_bus::TypedQuotaLast] {
+  if !ct_is_obj(v) { return Option::None }
+  let windows : Array[core_bus::TypedPickQuotaWindow] = []
+  for row in settings::items(v, "windows") { if ct_opt_i64(Some(row), "left") is Some(_) { windows.push(quota_window_of(row)) } }
+  Some(core_bus::TypedQuotaLast::{ ago: settings::text(v, "ago"), windows: windows.take_imm() })
 }
 
 /// The same of a profile whole: what a chip shows of its allowance.
@@ -453,6 +462,7 @@ pub fn quota_shown_of(q : core_bus::TypedQuota) -> core_bus::TypedProfileQuota {
     resets: q.resets,
     machines: Option::None,
     time: Option::None,
+    last: q.last,
   }
 }
 

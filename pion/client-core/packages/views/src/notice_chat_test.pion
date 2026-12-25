@@ -581,6 +581,16 @@ test "equal notices keep their actions and stop at an elsewhere message or a cha
   let with_install = nv_set(input[1], "install", base_codec::json_obj([]))
   nc_must(fold_notices([input[0], with_install, short]).length() == 3, "an install or run change stays on its own")
   nc_must(fold_notices([input[0], problem(2, "额度已用完", "")]).length() == 2, "different errors stay apart")
+  let limit_msgs = [
+    nc_msg(1, "⚠️ 额度已用完", 1),
+    nc_msg(2, "⚠️ 额度已用完", 2),
+  ]
+  let limit_agent = nc_agent(nc_turn("failed", "limit: resets soon"))
+  let marked_limits = nc_messages(nc_chat(limit_msgs, limit_agent, "{}"))
+  let folded_limits = fold_notices(marked_limits)
+  nc_must(folded_limits.length() == 1, "two identical limit notices fold into one")
+  let fln = nc_notice(folded_limits[0])
+  nc_must(j_opt_int(fln, "count") == Some(2) && j_opt_int(fln, "lastSeq") == Some(2) && j_opt_str(fln, "icon") == Some("quota"), "folded limit notices keep trailing icon=quota: " + base_codec::json_stringify(fln))
 }
 
 test "is_chat_link, parse_md_ast, and drawn_words validate cloud hosts on /o/ links" {
@@ -600,5 +610,93 @@ test "borrow retry: the waiting notice can be cancelled and cannot be reported" 
   let turn = nc_turn("failed", "borrow_not_lent: offline").replace("\"endedAt\"", "\"declared\":\"waiting\",\"endedAt\"")
   let messages = nc_messages(nc_chat(entries, nc_agent(turn), "{\"feedback\":true}"))
   nc_must(j_opt_str(nc_notice(messages[1]), "retrySession") == Some("k"), "cancel the current retry")
+  nc_must(j_opt_str(nc_notice(messages[1]), "reassignSession") is None, "legacy uncoded borrow notice omits reassignSession")
   nc_must(!j_bool(messages[1], "reportable"), "do not report loan failures")
+}
+
+test "agent_wait omits seconds for indeterminate failed waits and keeps real deadlines" {
+  let mk = fn(outcome : String, declared : String, detail : String, secs : Int) -> base_codec::Json {
+    let raw = "{\"key\":\"k\",\"status\":\"waiting\",\"lastTurn\":{\"outcome\":\"" + outcome + "\",\"declared\":\"" + declared + "\",\"detail\":\"" + detail + "\",\"endedAt\":1000,\"waitSeconds\":" + secs.to_string() + ",\"waitFor\":\"reconnect\"}}"
+    match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(j) => agent_wait(session_state::raw_session(j), "zh")
+      base_codec::JsonParseResult::Err(e) => panic(e)
+    }
+  }
+  for detail in ["borrow_not_lent: offline", "network: timed out", "overloaded: 529", "overloaded"] {
+    let w = mk("failed", "waiting", detail, 15)
+    nc_must(base_codec::json_get(w, "seconds").is_none(), detail + " must omit fake denominator, got " + base_codec::json_stringify(w))
+  }
+  let rl = mk("failed", "waiting", "rate_limit: 429", 90)
+  nc_must(j_opt_int(rl, "seconds") == Some(90), "rate_limit keeps real deadline: " + base_codec::json_stringify(rl))
+  let done = mk("completed", "waiting", "", 30)
+  nc_must(j_opt_int(done, "seconds") == Some(30), "completed wait keeps declared duration: " + base_codec::json_stringify(done))
+}
+
+test "borrow retry: valid borrow noticeCode exposes reassignSession and renders host across 5 locales" {
+  let offline_code = "{\"key\":\"station.notice.borrowHostOfflineRetrying\",\"args\":{\"host\":\"office-mac-01\"},\"failed\":true}"
+  let not_lent_code = "{\"key\":\"station.notice.borrowHostNotLentRetrying\",\"args\":{\"host\":\"office-mac-01\"},\"failed\":true}"
+  for pair in [(offline_code, "server"), (not_lent_code, "clock")] {
+    let (code_s, want_icon) = pair
+    let entries = [nc_msg(1, "hi", 1), nc_msg(2, "⚠️ office-mac-01 离线了，连上自动继续", 2, extra=",\"noticeCode\":" + code_s)]
+    let turn = nc_turn("failed", "borrow_not_lent: offline").replace("\"endedAt\"", "\"declared\":\"waiting\",\"endedAt\"")
+    let messages = nc_messages(nc_chat(entries, nc_agent(turn), "{\"feedback\":true}"))
+    let n = nc_notice(messages[1])
+    nc_must(j_opt_str(n, "retrySession") == Some("k"), "keeps retrySession")
+    nc_must(j_opt_str(n, "reassignSession") == Some("k"), "new borrow noticeCode exposes reassignSession: " + base_codec::json_stringify(n))
+    nc_must(j_opt_str(n, "icon") == Some(want_icon), "borrow notice icon mismatch: got " + base_codec::json_stringify(n))
+    nc_must(!j_bool(messages[1], "reportable"), "do not report loan failures")
+    nc_must(j_str(n, "words").contains("office-mac-01") && !j_str(n, "words").contains("{host}"), "renders host name: " + j_str(n, "words"))
+  }
+  let legacy_coded = "{\"key\":\"station.notice.borrowNotLentRetrying\",\"failed\":true}"
+  let legacy_entries = [nc_msg(1, "hi", 1), nc_msg(2, "⚠️ 借用账号所在的 station 没回应", 2, extra=",\"noticeCode\":" + legacy_coded)]
+  let legacy_turn = nc_turn("failed", "borrow_not_lent: offline").replace("\"endedAt\"", "\"declared\":\"waiting\",\"endedAt\"")
+  let legacy_msgs = nc_messages(nc_chat(legacy_entries, nc_agent(legacy_turn), "{\"feedback\":true}"))
+  let legacy_n = nc_notice(legacy_msgs[1])
+  nc_must(j_opt_str(legacy_n, "retrySession") == Some("k"), "legacy coded keeps retrySession")
+  nc_must(j_opt_str(legacy_n, "icon") == Some("clock"), "legacy borrowNotLentRetrying icon stays clock: " + base_codec::json_stringify(legacy_n))
+  nc_must(j_opt_str(legacy_n, "reassignSession") is None, "legacy #16215 borrowNotLentRetrying stays cancel-only: " + base_codec::json_stringify(legacy_n))
+  for dpair in [("blocked: firewall", "alert"), ("denied: 403", "alert"), ("context: too long", "alert"), ("rate_limit: 429", "quota"), ("limit: weekly", "quota")] {
+    let (det, want) = dpair
+    let entries = [nc_msg(1, "hi", 1), nc_msg(2, "⚠️ failed", 2)]
+    let messages = nc_messages(nc_chat(entries, nc_agent(nc_turn("failed", det)), "{\"feedback\":true,\"continueFailed\":true}"))
+    nc_must(j_opt_str(nc_notice(messages[1]), "icon") == Some(want), det + " icon must be " + want + ", got " + base_codec::json_stringify(nc_notice(messages[1])))
+  }
+  let cap_code = "{\"key\":\"station.notice.accountCapChoice\",\"args\":{\"profile\":\"Work\",\"active\":8,\"cap\":8}}"
+  let cap_msgs = nc_messages(nc_chat([nc_msg(1, "hi", 1), nc_msg(2, "⏳ queued", 2, extra=",\"noticeCode\":" + cap_code)], nc_agent(nc_turn("failed", "other: session_cap")), "{\"feedback\":true}"))
+  nc_must(j_opt_str(nc_notice(cap_msgs[1]), "icon") == Some("clock"), "accountCapChoice icon must be clock: " + base_codec::json_stringify(nc_notice(cap_msgs[1])))
+  for raw_code in [offline_code, not_lent_code] {
+    let code = match base_codec::json_parse(raw_code) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => panic(e)
+    }
+    for lang in ["en", "zh", "zh-TW", "ja", "ko"] {
+      let shown = notice_shown("⚠️ office-mac-01", Some(code), false, None, lang, "https://app.still.fail")
+      let words = j_str(shown, "words")
+      nc_must(words.contains("office-mac-01") && !words.contains("{host}"), lang + " failed to interpolate host: " + words)
+    }
+  }
+}
+
+test "indeterminate retry wait keeps first failure timestamp across retries" {
+  let raw_epoch = "{\"key\":\"k\",\"status\":\"waiting\",\"lastTurn\":{\"outcome\":\"failed\",\"declared\":\"waiting\",\"detail\":\"borrow_not_lent: offline\",\"endedAt\":1700000120000,\"waitSeconds\":120,\"waitFor\":\"reconnect\",\"about\":{\"thread\":1,\"seq\":2,\"ts\":\"1700000000.250000\"}}}"
+  let w_epoch = match base_codec::json_parse(raw_epoch) {
+    base_codec::JsonParseResult::Ok(j) => agent_wait(session_state::raw_session(j), "zh")
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  nc_must(nv_int(w_epoch, "since") == Some(1700000000250L), "epoch about.ts anchors since: " + base_codec::json_stringify(w_epoch))
+  nc_must(base_codec::json_get(w_epoch, "seconds").is_none(), "omits seconds")
+  let raw_rebound = "{\"key\":\"k\",\"status\":\"waiting\",\"lastTurn\":{\"outcome\":\"failed\",\"declared\":\"waiting\",\"detail\":\"borrow_not_lent: offline\",\"endedAt\":1700000120000,\"waitSeconds\":120,\"waitFor\":\"reconnect\",\"about\":{\"thread\":1,\"seq\":2,\"ts\":\"t2\"}}}"
+  let agent = match base_codec::json_parse(raw_rebound) {
+    base_codec::JsonParseResult::Ok(j) => session_state::raw_session(j)
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  let wait_rebound = agent_wait(agent, "zh")
+  let shown_out = [shown_chat_agent(base_codec::json_obj([("wait", wait_rebound)]))]
+  let msg = match base_codec::json_parse("{\"seq\":2,\"ts\":\"t2\",\"system\":true,\"createdAt\":1700000000000,\"notice\":{\"failed\":true,\"words\":\"offline\"}}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  mark_turn_notices([msg], [agent], 1, false, agents_out=shown_out)
+  let anchored = base_codec::json_get(shown_out[0].as_json(), "wait").unwrap_or(base_codec::json_null())
+  nc_must(nv_int(anchored, "since") == Some(1700000000000L), "matched notice createdAt anchors non-epoch about.ts: " + base_codec::json_stringify(anchored))
 }

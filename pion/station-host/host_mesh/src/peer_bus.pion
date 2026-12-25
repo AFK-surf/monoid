@@ -33,6 +33,10 @@ struct PeerBus {
   slot_waiting : Array[PendingAsk]
   // Stations a direct dial just failed to reach, and why, until the slot tick answers what waits for them.
   dial_failed : Map[String,String]
+  // Stations an ask of a part that watches the slots (`slot_watched`) was refused `PEER_TRANSPORT_BUSY` for since those
+  // parts were last woken, each with the budget it found full (`slot_turned_tick`).
+  slot_turned : Map[String,Bool]
+  slot_watchers : Array[RosterLatch]
   // What waits until a rig was told of a grant ended (rig_gate.pion).
   rig_held : Array[RigHeld]
   // The number of the last one held.
@@ -45,6 +49,8 @@ fn PeerBus::new(wait_ms : Int64 = MESH_WAIT_MS) -> PeerBus {
     pending: [],
     slot_waiting: [],
     dial_failed: Map::new(),
+    slot_turned: Map::new(),
+    slot_watchers: [],
     rig_held: [],
     rig_asked: 0L,
   }

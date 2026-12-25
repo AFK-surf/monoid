@@ -118,6 +118,9 @@ enum DeviceCommand {
   AdoptDelegatedRigGrant(String, String, Channel[Result[String, String]])
   DecideStationUse(String, String, Channel[Result[String, String]])
   RevokeStationUseRemote(String, String, String, Option[String], Option[String], Channel[Result[String, String]])
+  LookupRigRevokeCarryHints(String, String, String, Channel[Result[(String, String, String, String), String]])
+  QueueRigRevokeCarry(String, String, String, Channel[Result[Unit, String]])
+  ApplyRigRevokeCarry(String, String, String, String, Option[String], String, String, Channel[Result[String, String]])
   ResolveDeviceTunnel(String, String, String, Channel[Result[Option[DeviceEndpoint], RigTunnelError]])
   ProbeRigTunnel(String, String, String, String, String, Channel[Result[Unit, RigTunnelError]])
   OpenRigDeviceTunnel(String, String, String, String, String, host_runtime::CancelToken, Channel[Result[PreparedRigDevice, RigTunnelError]])
@@ -135,10 +138,11 @@ enum DeviceCommand {
   RigHeard(String, String, String)
   RigOutboxEnqueue(String, String, String, String, Channel[Result[Bool, String]])
   RigOutboxEnqueueRecovery(String, String, String, Option[Channel[Result[Bool, String]]])
-  RigOutboxAsyncDone(String, String, ImmArray[Int64], ImmArray[RigGrantDeliveryOutcome], Bool)
+  RigOutboxAsyncDone(String, String, ImmArray[Int64], ImmArray[(Int64, String)], ImmArray[(Int64, String)], ImmArray[RigGrantDeliveryOutcome], Bool)
   RigDescribeDone(String, String, Result[String, String])
   RigWorkspaceSnapshot(String, String, Channel[Result[String, String]])
   RigAccess(String, String, String, Option[String], Channel[Result[String, String]])
+  RigCloudRevoke(RigCloudRevokeEvent)
 }
 
 pub fn DevicesService::share_phone(
@@ -588,6 +592,9 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::AdoptDelegatedRigGrant(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::DecideStationUse(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::RevokeStationUseRemote(_, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::LookupRigRevokeCarryHints(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::QueueRigRevokeCarry(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::ApplyRigRevokeCarry(_, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::ResolveDeviceTunnel(_, _, _, reply) => { let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason })) }
     DeviceCommand::ProbeRigTunnel(_, _, _, _, _, reply) => { let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason })) }
     DeviceCommand::OpenRigDeviceTunnel(_, _, _, _, _, _, reply) => { let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason })) }
@@ -605,10 +612,11 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::RigHeard(_, _, _) => ()
     DeviceCommand::RigOutboxEnqueue(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::RigOutboxEnqueueRecovery(_, _, _, reply) => { match reply { Some(ch) => { let _ = ch.send(Err(reason)) }; None => () } }
-    DeviceCommand::RigOutboxAsyncDone(_, _, _, _, _) => ()
+    DeviceCommand::RigOutboxAsyncDone(_, _, _, _, _, _, _) => ()
     DeviceCommand::RigDescribeDone(_, _, _) => ()
     DeviceCommand::RigWorkspaceSnapshot(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::RigAccess(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::RigCloudRevoke(_) => ()
   }
 }
 
@@ -687,11 +695,15 @@ fn run_devices_actor(
       let link_wait = next_phone_link_wait_ms(phones, wall)
       let phone_wait = if has_active_tunnels { 250 } else { link_wait }
       let cap = if rig_wait < phone_wait { rig_wait } else { phone_wait }
-      // timer: expire signed rig grants even while no peer is asking this station.
-      let wait_ms = match rig_mod.grants.deadline() {
+      // timer: expire signed rig grants and retry cloud revokes even while no peer is asking this station.
+      let grant_wait = match rig_mod.grants.deadline() {
         Some(at) if at <= wall => 0
         Some(at) if at - wall < cap.to_int64() => (at - wall).to_int()
         _ => cap
+      }
+      let wait_ms = match rig_cloud_revoke_next_wait_ms(rig_reqs.cloud_revokes, wall) {
+        Some(rem) if rem < grant_wait.to_int64() => rem.to_int()
+        _ => grant_wait
       }
       let batch = match reactor.wait(w, wait_ms) { Ok(b) => b; Err(_) => break }
       let mut stop = false
@@ -719,6 +731,14 @@ fn run_devices_actor(
       match rig_mod.grants.deadline() { Some(at) if at <= t_ms => rig_mod.grants.tick(); _ => () }
       if rig_tunnels.length() > 0 { let _ = sweep_expired_rig_tunnels(rigs, rig_tunnels, t_ms / 1000L) }
       handle_rig_carry_tick_with(store, rig_reqs, t_ms, spawn_rig_outbox_dispatch(s, mailbox))
+      rig_cloud_revoke_tick_with(store, rigs, rig_mod, rig_reqs.cloud_revokes, t_ms, fn(f) { rig_cloud_send_frame(store, f) })
+      match rig_reqs.cloud_revokes.last_db_err {
+        Some(err) => {
+          io_eprintln(w, "WARN rigs: cloud revocation sqlite error: " + err)
+          rig_reqs.cloud_revokes.last_db_err = None
+        }
+        None => ()
+      }
       tick_phone_links(w, s, store, mailbox, phones, retired_phones, event_subs, tcp_asked, product, t_ms)
       has_active_tunnels = sweep_expired_phone_tunnels(store, doors, phones, event_subs, t_ms, t_ms / 1000L, phone_displays=Some(phone_displays), grant_servers=Some(grant_servers))
       phone_displays.idle(t_ms)

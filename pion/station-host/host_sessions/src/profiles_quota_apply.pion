@@ -411,9 +411,10 @@ fn ProfileDoor::apply_quota_checked(
   now_mono~ : Int64 = 0L,
   background~ : Bool = false,
   random~ : () -> Double = fn() -> Double { crypto_rand_unit() },
+  outdated~ : Bool = false,
 ) -> (Bool, base_codec::Json, Option[String]) {
   let (prev_check, stored) = self.status_of_with_pending(db, id)
-  if !self.quota_answer_current(id, ticket, login_gen) {
+  if outdated || !self.quota_answer_current(id, ticket, login_gen) {
     return (false, stored.unwrap_or(base_codec::json_null()), None)
   }
   if stands && stored_is_restricted_blocked(stored) {
@@ -429,7 +430,10 @@ fn ProfileDoor::apply_quota_checked(
   } else {
     self.tokens.clear_quota_backoff(id)
   }
-  let clean_quota = strip_quota_internal(quota)
+  let clean_quota = with_last_reading(stored, strip_quota_internal(quota), signed_out, now)
+  // (accounts/index.ts `check` `planAtStart`: a list asked before this is of the plan it was asked under)
+  let plan_was = tier_of_plan(match stored { Some(q) => field(q, "plan"); None => "" })
+  if self.tokens.checks.contains(id) && !self.tokens.plan_at_start.contains(id) && plan_was != tier_of_plan(field(clean_quota, "plan")) { self.tokens.plan_at_start.set(id, plan_was) }
   let stands_ms = if is_claude { CLAUDE_QUOTA_STANDS_MS } else { QUOTA_STANDS_MS }
   let keep_standing = quota_keep_standing(stored, signed_out, unanswered, now, stands_ms=stands_ms)
   let quota_unchanged = stands && same_profile_quota(stored, clean_quota, prev_check, now)
@@ -444,14 +448,15 @@ fn ProfileDoor::apply_quota_checked(
   }
   if signed_out {
     let prev_state = match prev_check { Some(c) => field(c, "state"); None => "" }
-    let detail = field(clean_quota, "detail")
+    let codex = match profile { Some(p) => field(p, "runtime") == "codex"; None => false }
+    let detail = if codex { words.tr("station.quota.codexLogin", []) } else { field(clean_quota, "detail") }
     // (accounts/index.ts `revoke`: the check before kept, its models too, said to sign in; a Codex subscription's
     // marked `codexRevoked`, which outlives its CLI's status and a restart)
     let rf : Array[(String, base_codec::Json)] = match prev_check { Some(Obj(f)) => f.copy(); _ => [("models", base_codec::json_null())] }
     base_codec::json_obj_set(rf, "state", base_codec::json_str("login"))
     base_codec::json_obj_set(rf, "detail", base_codec::json_str(detail))
     base_codec::json_obj_set(rf, "checkedAt", sql_db::int64_to_json(now))
-    match profile { Some(p) if field(p, "runtime") == "codex" => base_codec::json_obj_set(rf, "codexRevoked", base_codec::json_bool(true)); _ => () }
+    if codex { base_codec::json_obj_set(rf, "codexRevoked", base_codec::json_bool(true)) }
     let revoked = without_key(base_codec::json_obj(rf), "reason")
     let _ = db.run_profile_status_profile(
       "INSERT INTO profile_status(profile,check_json) VALUES(?1,?2) ON CONFLICT(profile) DO UPDATE SET check_json=excluded.check_json",

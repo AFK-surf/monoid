@@ -32,7 +32,7 @@ test "station workspace paths survive realpath, upload, and a second quote" (w :
     _ => panic("first quote")
   }
   let again = match base_codec::json_parse(first) { Ok(v) => v; _ => panic("quote JSON") }
-  debug_assert(message_attachments(db, data, 1L, again) == Ok(Some(first)), "second quote")
+  debug_assert(match message_attachments(db, data, 1L, again) { Ok(Some(s)) => s == first; _ => false }, "second quote")
   debug_assert(station_sys::write_file_atomic(data + "/config.json", "{}".to_bytes()), "config")
   debug_assert(host_native::acquire_shell(data), "shell")
   for file in [path, up + "/a.txt", "uploads/a.txt"] {

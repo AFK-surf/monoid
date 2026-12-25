@@ -282,9 +282,9 @@ test("Slice 1 parity: Lock 7 routes, Logins/Machine-Logins 8 routes, login.call/
     {
       const dbWrite = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
       const th = (dbWrite.prepare("SELECT thread FROM thread_sessions WHERE session = ? LIMIT 1").get(key) as { thread: number }).thread;
-      const maxN = (dbWrite.prepare("SELECT COALESCE(MAX(n), 0) AS n FROM entries WHERE thread = ?").get(th) as { n: number }).n;
       const loginCard = JSON.stringify({ type: "login", login: againId, station: b.id });
-      dbWrite.prepare("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, card, at) VALUES(?, ?, 'message', ?, 'agent', ?, 'sign in again', ?, ?)").run(th, maxN + 1, `${Date.now()}.9`, key, loginCard, Date.now());
+      // One statement: the station writes entries of this thread meanwhile, and would take the number between a read and a write.
+      dbWrite.prepare("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, card, at) SELECT ?1, COALESCE(MAX(n), 0) + 1, 'message', ?2, 'agent', ?3, 'sign in again', ?4, ?5 FROM entries WHERE thread = ?1").run(th, `${Date.now()}.9`, key, loginCard, Date.now());
       dbWrite.close();
     }
     // Only the station a login runs on tells of it: another's word of it, or of a new one put in its place, is refused,

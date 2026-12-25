@@ -22,6 +22,12 @@ test "a posted message's span is its request's child and says only the names and
     ("stillfail.hold", base_codec::json_str("account")),
     ("stillfail.hold_ms", base_codec::json_int(4000)),
     ("stillfail.queue_ms", base_codec::json_int(12)),
+    ("stillfail.login_ms", base_codec::json_int(13)),
+    ("stillfail.renew_ms", base_codec::json_int(14)),
+    ("stillfail.init_ms", base_codec::json_int(15)),
+    ("stillfail.session_ms", base_codec::json_int(16)),
+    ("stillfail.setup_ms", base_codec::json_int(17)),
+    ("stillfail.opening", base_codec::json_str("load")),
     ("stillfail.runtime", base_codec::json_str("claude")),
     ("http.response.status_code", base_codec::json_int(200)),
     ("stillfail.step", base_codec::json_str("/home/lin/secret")),
@@ -31,7 +37,7 @@ test "a posted message's span is its request's child and says only the names and
   ], true)
   debug_assert(tr.spans.length() == 1, "kept")
   let said = base_codec::json_stringify(tr.spans[0])
-  for want in ["station.message", "4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7", "\"hub\"", "began", "account", "stillfail.hold_ms", "stillfail.queue_ms", "claude", "http.response.status_code"] {
+  for want in ["station.message", "4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7", "\"hub\"", "began", "account", "stillfail.hold_ms", "stillfail.queue_ms", "stillfail.login_ms", "stillfail.renew_ms", "stillfail.init_ms", "stillfail.session_ms", "stillfail.setup_ms", "\"load\"", "claude", "http.response.status_code"] {
     debug_assert(said.contains(want), want + ": " + said)
   }
   debug_assert(!said.contains("secret") && !said.contains("relay"), "nothing else, and each once: " + said)

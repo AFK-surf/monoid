@@ -276,7 +276,7 @@ test("the reader is told the floor of a connection's workspace: MOVED_FROM_BUILD
     const now = v === null ? null : { email: v.email, moved, floor };
     if (JSON.stringify(told.at(-1)) !== JSON.stringify(now)) told.push(now);
   } } as unknown as Served;
-  const admin = { handle: async () => json(200, "{}"), readers: { names: new Map() } } as unknown as Admin;
+  const admin = { handle: async () => json(200, "{}"), saw: () => {}, readers: { names: new Map() } } as unknown as Admin;
   void (async () => {
     const conn = await at.accept();
     if (!conn) return;

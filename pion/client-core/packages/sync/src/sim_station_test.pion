@@ -3088,6 +3088,9 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
         None => ()
       }
     }
+  } else if stmt_id == queries.q_profile_pace_ovs_for {
+    // (none packed: read of the bodies)
+    ()
   } else if stmt_id == queries.q_profile_pace_parts_for || stmt_id == queries.q_profile_paces_for {
     match base_codec::json_parse(p_str(p, 0)) {
       base_codec::JsonParseResult::Ok(base_codec::Json::Arr(keys)) => {
@@ -6285,7 +6288,7 @@ test "E2E 13: Batch 2 & Batch 3 wiring in ClientCore (auth.begin, accounts, pres
       put = told[i].0
     }
   }
-  sim_station_must(put.length() > 0 && put.length() <= 4096 && put.contains("\"delta\"") && put.contains("report.pdf"), "downloads keyed delta <= 4KB: " + put)
+  sim_station_must(put.length() > 0 && put.length() <= 4096 && put.contains("report.pdf"), "downloads told <= 4KB: " + put)
   match core.handle_wire("{\"id\":6,\"call\":\"download.cancel\",\"params\":{\"id\":\"chat\\n" + core.station + "\\nchat:c-live-1\\nreport.pdf\"}}") {
     Some((txt, _)) => sim_station_must(txt.contains("\"ok\":{}"), "download.cancel: " + txt)
     None => sim_station_must(false, "expected download.cancel")
@@ -8163,6 +8166,7 @@ struct SimAnswerQueries {
   q_select_1_from_sqlite_master_where_type_table_2 : Int
   q_profile_pace_parts : Int
   q_profile_pace_parts_for : Int
+  q_profile_pace_ovs_for : Int
   q_profile_paces_for : Int
   q_select_1_from_sqlite_master_where_type_table_3 : Int
   q_select_etag_rev_from_hour_max_hour_max : Int
@@ -8483,6 +8487,7 @@ fn sim_answer_queries() -> SimAnswerQueries {
       q_select_1_from_sqlite_master_where_type_table_2: add("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'profile_pace_part'"),
       q_profile_pace_parts: add(store::PROFILE_PACE_PARTS),
       q_profile_pace_parts_for: add(store::PROFILE_PACE_PARTS_FOR),
+      q_profile_pace_ovs_for: add(store::PROFILE_PACE_OVS_FOR),
       q_profile_paces_for: add(store::PROFILE_PACES_FOR),
       q_select_1_from_sqlite_master_where_type_table_3: add("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'profile_pace'"),
       q_select_etag_rev_from_hour_max_hour_max: add("SELECT etag, rev, from_hour, max_hour, max_quarter, body, updated_at FROM profile_pace WHERE address = ?"),

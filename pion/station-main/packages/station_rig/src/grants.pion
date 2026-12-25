@@ -128,6 +128,23 @@ pub fn RigGrants::has_persisted_grant(
   }
 }
 pub fn RigGrants::rev(self : RigGrants) -> Int64 { self.rev_num }
+pub fn RigGrants::rev_seq(self : RigGrants) -> Int64 { self.kept.rev_seq }
+
+/// Monotonically advance and persist the cloud revocation mailbox sequence cursor in `grants.json`.
+pub fn RigGrants::advance_rev_seq(self : RigGrants, seq : Int64) -> Result[Unit, Refusal] {
+  match self.check_loaded() { Err(e) => return Err(e); Ok(_) => () }
+  if seq <= self.kept.rev_seq { return Ok(()) }
+  let prev = self.kept.rev_seq
+  self.kept.rev_seq = seq
+  match self.save() {
+    Ok(_) => Ok(())
+    Err(e) => {
+      self.kept.rev_seq = prev
+      Err(e)
+    }
+  }
+}
+
 pub fn RigGrants::workspace_count(self : RigGrants) -> Int { (self.deps.workspaces)().length() }
 
 /// Attach an optional workspace-lock verifier for promoting pending dual-signature outer `rig.added` proofs

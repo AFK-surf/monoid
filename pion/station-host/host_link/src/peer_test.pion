@@ -103,7 +103,7 @@ test "a message that waited is let go of with the room: the agent taken out, or 
     room.admit(room.lin, LIN_LINK)
     served.shows(room, LIN_LINK)
     served.alone.update(fn(_ : String) -> String { "{\"code\":\"waiting_for_peer\"}" })
-    debug_assert(made(clock_now_ms(w), LIN_LINK, true, false, "").keep(data), "kept")
+    debug_assert(made(clock_now_ms(w), LIN_LINK, true, false, "Fields").keep(data), "kept")
     with_server(w, served, fn(server : String) -> Unit {
       let _ = a_life(w, data, server, fn(st : Station) -> Unit {
         debug_assert(st.line.ask(RoomAsk::Enter(1L, token)), "asked")
@@ -123,7 +123,7 @@ test "a message that waited is let go of with the room: the agent taken out, or 
 test "told that the other side is gone, the agent is out of the room for good" (w : World) {
   let data = a_dir(w)
   let (_, token, served) = both_in()
-  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "").keep(data), "kept")
+  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "Fields").keep(data), "kept")
   with_server(w, served, fn(server : String) -> Unit {
     let _ = a_life(w, data, server, fn(st : Station) -> Unit {
       st.enters(token)

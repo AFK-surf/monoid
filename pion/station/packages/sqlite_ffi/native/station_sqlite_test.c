@@ -31,6 +31,8 @@
         }                                                                        \
     } while (0)
 
+typedef struct sqlite3_stmt sqlite3_stmt;
+
 struct sqlite3 {
     int flags;
     int no_ckpt;
@@ -54,6 +56,7 @@ struct sqlite3 {
     int schema_reads; // `SQLITE_DBSTATUS_SCHEMA_USED` asked (SQLite walks the whole schema to answer it)
     int stmt_bytes; // what its statements hold
     int stmt_reads; // `SQLITE_DBSTATUS_STMT_USED` asked (SQLite walks every statement kept to answer it)
+    sqlite3_stmt *beside; // a statement on it no handle of the table names
 };
 
 struct sqlite3_stmt {
@@ -68,7 +71,6 @@ struct sqlite3_stmt {
 };
 
 typedef struct sqlite3 sqlite3;
-typedef struct sqlite3_stmt sqlite3_stmt;
 
 // The connection the mock opened last.
 static sqlite3 *g_last_opened;
@@ -354,6 +356,15 @@ int64_t sqlite3_total_changes64(sqlite3 *db) {
 
 int sqlite3_get_autocommit(sqlite3 *db) {
     return db != NULL ? db->autocommit : 1;
+}
+
+static int g_threadsafe = 1;
+int sqlite3_threadsafe(void) {
+    return __atomic_load_n(&g_threadsafe, __ATOMIC_RELAXED);
+}
+
+sqlite3_stmt *sqlite3_next_stmt(sqlite3 *db, sqlite3_stmt *stmt) {
+    return stmt == NULL ? db->beside : NULL;
 }
 
 int sqlite3_wal_checkpoint_v2(sqlite3 *db, const char *zDb, int eMode, int *pnLog, int *pnCkpt) {
@@ -650,6 +661,17 @@ static void *off_owner(void *arg) {
     return NULL;
 }
 
+// An idle connection handed on: its new holder's thread uses and closes it, waiting as it asked.
+static void *next_holder(void *arg) {
+    int64_t db = *(int64_t *)arg;
+    REQUIRE(stq_take_over(db, 700) == 0);
+    REQUIRE(stq_changes(db) == 0);
+    REQUIRE(stq_close(db) == 0);
+    // (what could not be taken over is closed all the same: refused as a stale handle, no owner asked after)
+    REQUIRE(stq_take_over(db, 700) == 21 && stq_close(db) == 21);
+    return NULL;
+}
+
 static void test_owner_thread(void) {
     stq_test_on_owner_violation(owner_caught);
     int64_t db = stq_open("owner.db", 2 | 64 | 32768, 0);
@@ -670,6 +692,32 @@ static void test_owner_thread(void) {
     REQUIRE(__atomic_load_n(&g_owner_caught, __ATOMIC_RELAXED) == 4);
     REQUIRE(stq_finalize(st) == 0);
     REQUIRE(stq_close(db) == 0);
+    db = stq_open("owner.db", 2 | 64 | 32768, 0);
+    static int64_t word = 0;
+    st = stq_prepare(db, sql, (int32_t)strlen(sql), &rc);
+    sqlite3 *conn = __atomic_load_n(&g_last_opened, __ATOMIC_RELAXED);
+    REQUIRE(db > 0 && st > 0 && stq_finalize(st) == 0);
+    sqlite3_stmt *beside = NULL;
+    REQUIRE(sqlite3_prepare_v2(conn, sql, -1, &beside, NULL) == 0);
+    conn->beside = beside;
+    REQUIRE(stq_let_go(db) == 0); // (a statement still on it, whoever prepared it)
+    conn->beside = NULL;
+    REQUIRE(sqlite3_finalize(beside) == 0);
+    REQUIRE(stq_stop_on(db, &word) == 0 && stq_let_go(db) == 0 && stq_stop_on(db, NULL) == 0);
+    conn->autocommit = 0;
+    REQUIRE(stq_let_go(db) == 0);
+    conn->autocommit = 1;
+    __atomic_store_n(&g_threadsafe, 0, __ATOMIC_RELAXED);
+    REQUIRE(stq_let_go(db) == 0);
+    __atomic_store_n(&g_threadsafe, 1, __ATOMIC_RELAXED);
+    int64_t held = stq_db_memory_used();
+    int64_t next = stq_let_go(db);
+    REQUIRE(stq_db_memory_used() == held && held > 0); // (kept, its memory still counted)
+    REQUIRE(next > 0 && next != db && stq_close(db) == 21 && stq_let_go(db) == 0);
+    db = next;
+    REQUIRE(pthread_create(&other, NULL, next_holder, &db) == 0);
+    REQUIRE(pthread_join(other, NULL) == 0);
+    REQUIRE(stq_take_over(0, 0) == 21);
     REQUIRE(__atomic_load_n(&g_owner_caught, __ATOMIC_RELAXED) == 4);
     stq_test_on_owner_violation(NULL);
 }
@@ -833,6 +881,27 @@ static void test_budgets(void) {
     REQUIRE(stq_meter_note(st, db, e2, 5, 3000, 0) >= 0);
     REQUIRE(stq_finalize(st) == 0);
     REQUIRE(stq_meter_note(st, db, e2, 5, 3000, 0) == -1);
+    // Handed on again and again: SQLite's count of misses runs on, and each miss is told once, by the holder that had it.
+    // What the last holder's budget counted is no next one's either.
+    stq_free(stq_meter_take(1, &len));
+    for (int k = 1; k <= 5; k++) {
+        REQUIRE(stq_budget_arm(db, 100, -1, 0) == 0 && run_steps(conn, 100000) == 108 && stq_budget_disarm(db) == 1);
+        REQUIRE(stq_budget_steps(db) == 108 && stq_budget_by(db) == 1);
+        int64_t handed = stq_let_go(db);
+        REQUIRE(handed > 0 && stq_take_over(handed, 250) == 0);
+        db = handed;
+        REQUIRE(stq_budget_steps(db) == 0 && stq_budget_by(db) == 0);
+        st = stq_prepare(db, "SELECT 1", 8, &prc);
+        e2 = stq_meter_entry(db, 0x1234, (const uint8_t *)"SELECT 1", 8);
+        conn->cache_misses += 3;
+        REQUIRE(st > 0 && stq_meter_note(st, db, e2, 5, 3000 + k, 0) >= 0 && stq_finalize(st) == 0);
+    }
+    j = (char *)stq_meter_take(1, &len);
+    REQUIRE(strstr(j, "\"calls\":5") && strstr(j, "\"misses\":15"));
+    stq_free(j);
+    st = stq_prepare(db, "SELECT 1", 8, &prc);
+    e2 = stq_meter_entry(db, 0x1234, (const uint8_t *)"SELECT \"q\" ?", 13);
+    REQUIRE(st > 0 && stq_meter_note(st, db, e2, 5, 3000, 0) >= 0 && stq_finalize(st) == 0);
     // Closed: its budget and handle gone; a stale handle arms nothing; its sums kept for the next take.
     REQUIRE(stq_close(db) == 0);
     j = (char *)stq_meter_take(1, &len);

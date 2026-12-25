@@ -190,12 +190,15 @@ fn main() -> Unit {
     // (STILLFAIL_FILM_GRANTS: what a Mac says of the system's grants, 权限; STILLFAIL_FILM_LOCAL_STATION: of its own station)
     let film_grants = native_env("STILLFAIL_FILM_GRANTS")
     let film_station = native_env("STILLFAIL_FILM_LOCAL_STATION")
-    if film_grants != "" || film_station != "" {
+    // (STILLFAIL_FILM_HANDOVER=1: a host that hands still.fail's account over to monoid, sfbase's handover.pion)
+    let film_handover = native_env("STILLFAIL_FILM_HANDOVER")
+    if film_grants != "" || film_station != "" || film_handover != "" {
       let said = h.app_said
       h.app_said = fn(name) {
         match name {
           "permissions" if film_grants != "" => film_grants
           "local_station" if film_station != "" => film_station
+          "handover.can" if film_handover != "" => film_handover
           _ => said(name)
         }
       }

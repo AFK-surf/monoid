@@ -112,6 +112,8 @@ fn ProfileDoor::mark_borrow_unavailable(
   not_renewed~ : Bool = false,
 ) -> Unit {
   self.tokens.borrowed.borrow_failed.set(id, true)
+  let orders = self.tokens.borrowed.orders
+  orders.keep(id, Some(orders.start(id)))
   let (prev_check, _) = status_of(db, id)
   let detail = if not_renewed { words.tr("station.share.notRenewed", []) } else { words.tr("station.share.hostOffline", [("host", host_name)]) }
   let failed = borrowed_offline_check(prev_check, detail, if not_renewed { "auth" } else { "transient" })
@@ -211,7 +213,7 @@ fn ProfileDoor::apply_local_recheck(
   }
   let unanswered = has_quota && (prop(quota_j, "unanswered") is Bool(true))
   let signed_out = has_quota && (prop(quota_j, "signedOut") is Bool(true))
-  let clean_quota = strip_quota_internal(quota_j)
+  let clean_quota = with_last_reading(stored_q, strip_quota_internal(quota_j), signed_out, now_ms)
   if has_quota {
     let keep_standing = quota_keep_standing(stored_q, signed_out, unanswered, now_ms)
     if !keep_standing {
