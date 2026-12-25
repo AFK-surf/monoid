@@ -481,7 +481,7 @@ fn stop_remote_connect_sessions(
             effects.push((key, stopped_wait, dropped, false, left, Some(turn_id), false, active_intent))
           }
           None => {
-            let stopped_wait = stop_wait_in_tx(t, key, had_wait)? || kept_wait_stands(owner, key)
+            let stopped_wait = stop_wait_in_tx(t, key, had_wait)? || kept_wait_stands(owner, key) || resume_put_off(owner, key)
             let stopped_tools_retry = !is_active && owner.failover.tools.retry_due.contains(key)
             let warming = match owner.warm.get(key) { Some(r) => !host_runtime::cancelled(r.stop); None => false }
             let held = owner.failover.cap_queue.is_queued(key) || owner.rooms.held(key) || owner.tiers.holds(key)
@@ -548,6 +548,7 @@ fn stop_remote_connect_sessions(
     for eff in effects {
       let (key, stopped_wait, _dropped, _stopped_tools_retry, left, suspended_turn, keep_failed_retry, active_intent) = eff
       owner.notices.forget_calls(key)
+      let _ = stop_put_off_resume(owner, key)
       match suspended_turn {
         Some(_) => {
           let _ = take_suspended_turn(owner, key)

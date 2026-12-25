@@ -362,7 +362,7 @@ fn auto_resume_turn_with(
   // (as the station stops: the next process goes on with it, stop_window.pion)
   let leave = fn() -> Unit {
     borrow_forget(owner, key)
-    match (leave_to_next(db, key, turn, owner.failover.words_out.get(key) == Some(turn)), w_opt) { (Err(err), Some(w)) => io_eprintln(w, err.message); _ => () }
+    leave_restart_to_next(db, owner, key, turn, at)
   }
   if owner.leaving() { leave(); return }
   // (its place not held, it is not kept: resumed now, its login not at hand failing it as below)
