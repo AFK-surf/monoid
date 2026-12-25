@@ -535,6 +535,194 @@ fn pick_targeted_chat_update(
   Some((sql_chat_targeted_update(cols), params))
 }
 
+fn chat_row_volatile_top(k : String, ignore_last_active : Bool) -> Bool {
+  match k {
+    "~openedDigest" | "digest" | "summary" | "updatedAt" | "unread" | "ord" => true
+    "lastActiveAt" | "lastActive" => ignore_last_active
+    _ => false
+  }
+}
+
+fn chat_row_volatile_agent(k : String, ignore_turn_at : Bool) -> Bool {
+  match k {
+    "transcriptLength" | "usage" | "compactions" | "compactionTimes" | "note" => true
+    "lastActiveAt" => ignore_turn_at
+    _ => false
+  }
+}
+
+fn chat_row_volatile_turn(k : String, ignore_turn_at : Bool) -> Bool {
+  match k {
+    "id" | "turnId" | "durationMs" | "usage" | "tokens" | "cost" | "messageSeq" => true
+    "startedAt" => ignore_turn_at
+    _ => false
+  }
+}
+
+fn chat_row_volatile_watch(k : String) -> Bool {
+  k == "at" || k == "since"
+}
+
+fn chat_row_is_failed_status(s : String) -> Bool {
+  s == "failed" || s == "unexpected" || s == "aborted"
+}
+
+fn chat_row_obj_same(a : base_codec::Json, b : base_codec::Json, skip : (String) -> Bool, field_eq : (String, base_codec::Json, base_codec::Json) -> Bool) -> Bool {
+  let fa = match a { base_codec::Json::Obj(fs) => fs; _ => return false }
+  let fb = match b { base_codec::Json::Obj(fs) => fs; _ => return false }
+  for f in fa {
+    if skip(f.0) { continue }
+    match base_codec::json_get(b, f.0) {
+      Some(v) => if !field_eq(f.0, f.1, v) { return false }
+      None => return false
+    }
+  }
+  for f in fb {
+    if skip(f.0) { continue }
+    if base_codec::json_get(a, f.0).is_none() { return false }
+  }
+  true
+}
+
+fn chat_row_watch_same(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  if physical_equal(a, b) { return true }
+  match (a, b) {
+    (base_codec::Json::Obj(_), base_codec::Json::Obj(_)) =>
+    chat_row_obj_same(a, b, chat_row_volatile_watch, fn(_k, x, y) { physical_equal(x, y) || protocol::json_equal(x, y) })
+    _ => protocol::json_equal(a, b)
+  }
+}
+
+fn chat_row_turn_same(a : base_codec::Json, b : base_codec::Json, ignore_turn_at : Bool) -> Bool {
+  if physical_equal(a, b) { return true }
+  match (a, b) {
+    (base_codec::Json::Obj(_), base_codec::Json::Obj(_)) =>
+    chat_row_obj_same(a, b, fn(k) { chat_row_volatile_turn(k, ignore_turn_at) }, fn(_k, x, y) { physical_equal(x, y) || protocol::json_equal(x, y) })
+    _ => protocol::json_equal(a, b)
+  }
+}
+
+fn chat_row_agent_same(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  if physical_equal(a, b) { return true }
+  let ignore_turn_at = !chat_row_is_failed_status(session_state::shown_status(session_state::raw_session(a))) &&
+  !chat_row_is_failed_status(session_state::shown_status(session_state::raw_session(b)))
+  chat_row_obj_same(a, b, fn(k) { chat_row_volatile_agent(k, ignore_turn_at) }, fn(k, x, y) {
+    if k == "watch" {
+      chat_row_watch_same(x, y)
+    } else if k == "lastTurn" {
+      chat_row_turn_same(x, y, ignore_turn_at)
+    } else {
+      physical_equal(x, y) || protocol::json_equal(x, y)
+    }
+  })
+}
+
+fn chat_row_agents_same(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  if physical_equal(a, b) { return true }
+  match (a, b) {
+    (base_codec::Json::Arr(xs), base_codec::Json::Arr(ys)) => {
+      if xs.length() != ys.length() { return false }
+      for i in 0..<xs.length() {
+        if !chat_row_agent_same(xs[i], ys[i]) { return false }
+      }
+      true
+    }
+    _ => protocol::json_equal(a, b)
+  }
+}
+
+/// True only when every input to `chat_row` (`sent`, `whole`, and `state` when `keep_state`) is unchanged, ignoring
+/// solely proven-volatile fields. Unknown fields default to `false` so `rewrite_kept_chat_checked` runs instead.
+fn chat_row_unchanged(
+  prev : base_codec::Json,
+  clean : base_codec::Json,
+  prev_unread : Option[Int64],
+  unread : Option[Int64],
+  prev_pin : Option[Int64],
+  next_pin : Option[Int64],
+  prev_last_active : Option[Int64],
+  next_last_active : Int64,
+  keep_state : Bool,
+) -> Bool {
+  if prev_unread != unread || prev_pin != next_pin { return false }
+  if !(prev is base_codec::Json::Obj(_)) || !(clean is base_codec::Json::Obj(_)) { return false }
+  let bool_pin_uses_la = (j_opt_bool(prev, "pinned") == Some(true) && (prev_pin.is_none() || prev_pin == Some(0L))) ||
+  (j_opt_bool(clean, "pinned") == Some(true) && (next_pin.is_none() || next_pin == Some(0L)))
+  if bool_pin_uses_la && prev_last_active != Some(next_last_active) { return false }
+  let prev_la_in_col = match (j_opt_int64(prev, "lastActiveAt"), prev_last_active) {
+    (Some(j), Some(c)) => j <= c
+    (None, Some(_)) => true
+    _ => false
+  }
+  let next_la_in_col = match j_opt_int64(clean, "lastActiveAt") {
+    Some(j) => j <= next_last_active
+    None => true
+  }
+  let ignore_last_active = !keep_state && !bool_pin_uses_la && prev_la_in_col && next_la_in_col
+  chat_row_obj_same(prev, clean, fn(k) { chat_row_volatile_top(k, ignore_last_active) }, fn(k, x, y) {
+    if k == "agents" {
+      chat_row_agents_same(x, y)
+    } else {
+      physical_equal(x, y) || protocol::json_equal(x, y)
+    }
+  })
+}
+
+/// Maintains or deletes `chat_row` after a `made`-flipping `chat` write. Returns `(stmt_writes, kept_key_after, kept_has_state_after)`.
+fn settle_kept_chat_row(
+  b : sql::Burst,
+  docs : StationSearches,
+  existing : Option[ChatExistingRow],
+  targeted : Bool,
+  station : String,
+  archived : Int,
+  cid : String,
+  merged : base_codec::Json,
+  clean : base_codec::Json,
+  pinned_at : Option[Int64],
+  last_active : Int64,
+  unread : Option[Int64],
+  running : Int,
+  tone : Option[String],
+  asks : Int,
+) -> sql::SqlResult[(Int, Option[String], Bool)] {
+  if !b.db.verified_tables.contains("chat_row") { return sql::SqlResult::Ok((0, Some(""), false)) }
+  let drop = fn() -> sql::SqlResult[(Int, Option[String], Bool)] {
+    match b.run_typed("DELETE FROM chat_row WHERE station = ?1 AND id = ?2", params=[sql::SqlParam::Text(station), sql::SqlParam::Text(cid)]) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok((1, Some(""), false))
+    }
+  }
+  match existing {
+    Some(r) if archived == 0 => {
+      match r.kept_key {
+        Some("") => sql::SqlResult::Ok((0, Some(""), false))
+        Some(k) => {
+          if targeted {
+            let prev_la = match r.target { Some(t) => match t.last_active { Some(v) => v; None => None }; None => None }
+            let same = r.running == running && r.tone == tone && r.asks == asks && match r.prev_json() {
+              Some(prev) => chat_row_unchanged(prev, clean, r.unread, unread, r.pinned_at, pinned_at, prev_la, last_active, r.kept_has_state)
+              None => false
+            }
+            if same {
+              return sql::SqlResult::Ok((0, Some(k), r.kept_has_state))
+            }
+          }
+          if !r.kept_has_state { return drop() }
+          match views::rewrite_kept_chat_checked(b.db, station, cid, k, merged, pinned_at, last_active, unread, fn(ws : String) -> views::Members { docs.workspace_members(b.db, ws) }, keep_state=r.kept_has_state, state_raw=Some(clean)) {
+            sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(Some((_, norm_key))) => sql::SqlResult::Ok((1, Some(norm_key), r.kept_has_state))
+            sql::SqlResult::Ok(None) => drop()
+          }
+        }
+        None => drop()
+      }
+    }
+    Some(r) if r.kept_key != Some("") => drop()
+    _ => sql::SqlResult::Ok((0, Some(""), false))
+  }
+}
+
 // A single-row edit still invalidates other readers. Only the inbox can use these lookup keys.
 struct UntrackedKept {
   mut all : Bool
