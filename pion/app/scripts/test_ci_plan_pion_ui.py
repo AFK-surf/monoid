@@ -1221,6 +1221,7 @@ class JobInputsTest(unittest.TestCase):
         self.assertTrue(plan_paths(["pion/app/packages/sfdesk/src/attention.pion"], main=True)["client_core_contract"])
         self.assertTrue(plan_paths(["pion/app/packages/sfreplay_flows/src/flow.pion"], main=True)["client_core_contract"])
         self.assertTrue(plan_paths(["pion/app/packages/sfkept/src/kept.json"], main=True)["client_core_contract"])
+        self.assertTrue(plan_paths(["pion/app/packages/sfkept/src/kept_test.pion"])["ui_check"])
         self.assertFalse(plan_paths(["pion/app/packages/sfapp/assets/icon.png"], main=True)["client_core_contract"])
         self.assertFalse(plan_paths(["pion/app/packages/sfapp/src/comma_controls_wbtest_test.pion"], main=True)["client_core_contract"])
         self.assertFalse(plan_paths(["pion/app/packages/core/src/pion_client_core_e2e_test.pion"], main=True)["client_core_contract"])
