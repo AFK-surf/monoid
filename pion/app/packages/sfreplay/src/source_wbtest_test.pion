@@ -70,9 +70,10 @@ test "a run from before the stations' rows: the app's rows, a station and a part
   if !(r.deliver() == 2) { panic("assert_eq failed at source_wbtest.mbt:62") }
   let rows = (src.topic_read)("stations", rows_p)
   if !(collections::opt_unwrap(rows.value).stringify() == "[{\"station\":\"w/a\",\"name\":\"A\",\"host\":{\"os\":\"mac\"},\"overview\":{\"disk\":{\"free\":1}}}]") { panic("assert_eq failed at source_wbtest.mbt:64") }
-  // (as the core sends a station's page, StationView: not the models it can run, nor what only its row shows, its disk)
+  // (as the core sends a station's page, StationView: not the models it can run, nor what only its row shows, its disk;
+  // older recordings lacking host.uptimeText/madeOf get empty defaults for strict view_read)
   let one = (src.topic_read)("station", one_p)
-  if !(collections::opt_unwrap(one.value).stringify() == "{\"station\":\"w/a\",\"name\":\"A\",\"host\":{\"os\":\"mac\",\"cpu\":2},\"overview\":{\"profiles\":[{\"id\":\"p\"}]}}") { panic("assert_eq failed at source_wbtest.mbt:70") }
+  if !(collections::opt_unwrap(one.value).stringify() == "{\"station\":\"w/a\",\"name\":\"A\",\"host\":{\"os\":\"mac\",\"cpu\":2,\"uptimeText\":\"\",\"madeOf\":\"\"},\"overview\":{\"profiles\":[{\"id\":\"p\"}]}}") { panic("assert_eq failed at source_wbtest.mbt:70") }
   if !(collections::opt_unwrap((src.topic_read)("stationPart", part_p).value).stringify() == "[{\"id\":\"p\"}]") { panic("assert_eq failed at source_wbtest.mbt:74") }
   if !((src.topic_read)("station", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String("w")), ("station", codec::Json::String("w/b"))]; collections::ordered_map_from_array(pairs) })).value == Some(codec::Json::Null)) { panic("assert_eq failed at source_wbtest.mbt:75") }
   // read again while nothing changed: the same value, the same version
