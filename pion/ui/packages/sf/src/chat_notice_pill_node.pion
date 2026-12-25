@@ -166,22 +166,22 @@ pub fn notice_end_layout(v : view::View, width : Double, short : String, count :
 }
 
 ///|
-/// The inner padding of a lightweight inline notice card, chosen so nested action buttons stay concentric with the
-/// card's corner in both Comma and Liquid Glass looks.
+/// The inner padding of a lightweight inline notice card, chosen so nested compact action buttons stay concentric with
+/// the card's corner in both Comma (`16 - 6 = 10`) and Liquid Glass (`26 - 16 = 10` touch / `26 - 14 = 12` desktop).
 pub fn notice_card_inset() -> Double {
   if comma_look_set.untracked() {
-    comma_tokens::radius_xl - comma_tokens::radius_md
+    comma_card_corner - comma_compact_corner
   } else {
-    10.0
+    paint::capsule_in(card_corner, compact_button_height())
   }
 }
 
 ///|
-/// Decorate `v` as a calm, lightweight inline notice surface (Comma: lifted hairline surface at `radius_xl`;
+/// Decorate `v` as a calm, lightweight inline notice surface (Comma: lifted hairline surface at `comma_card_corner`;
 /// Liquid Glass: soft neutral wash at `card_corner` with no heavy divider tray).
 pub fn notice_card_surface(v : view::View) -> Unit {
   if comma_look_set.untracked() {
-    comma_ui::host_surface_decorate(v, radius=comma_tokens::radius_xl, ground=fn() {
+    comma_ui::host_surface_decorate(v, radius=comma_card_corner, ground=fn() {
       if theme().dark { theme().p.raised } else { comma_ui::colors().bg_popup_primary }
     }, level=.Xs, clips=true)
     |> ignore
@@ -283,8 +283,10 @@ pub fn notice_pill_node(parent : view::View, label : () -> String, open : () -> 
     }, loc="src/controls/chat_notice_pill_node.pion@ui")
   }
   if comma {
-    return comma_ui::notice_pill_node(parent, label, open, fn(_) { press() }, failed=failed, radius=comma_tokens::radius_xl,
-      edge_color=fn() { theme().p.line }, failed_edge=fn() { alpha(theme().p.red, 0.28) }, loc=loc, fn(p, _) { body(p) })
+    // Non-actionable historical pills stay calm and borderless whether or not they failed; only expanded pills draw
+    // the subtle neutral outline so NoticeGroup children share one unified visual language.
+    return comma_ui::notice_pill_node(parent, label, open, fn(_) { press() }, failed=fn() { false }, radius=comma_tokens::radius_xl,
+      edge_color=fn() { theme().p.line }, failed_edge=fn() { theme().p.line }, loc=loc, fn(p, _) { body(p) })
   }
   // (saying whether it is open: pressed, it stays where it was pressed as it opens or closes, the framework's
   // press_stays)

@@ -700,3 +700,309 @@ test "indeterminate retry wait keeps first failure timestamp across retries" {
   let anchored = base_codec::json_get(shown_out[0].as_json(), "wait").unwrap_or(base_codec::json_null())
   nc_must(nv_int(anchored, "since") == Some(1700000000000L), "matched notice createdAt anchors non-epoch about.ts: " + base_codec::json_stringify(anchored))
 }
+
+test "demote_superseded_notices demotes auth failures after a newer reply while keeping details" {
+  let auth_notice = fn(seq : Int, prof : String) -> base_codec::Json {
+    base_codec::json_obj([
+      ("seq", base_codec::json_int(seq)),
+      ("system", base_codec::json_bool(true)),
+      ("profile", base_codec::json_str(prof)),
+      ("notice", base_codec::json_obj([
+        ("failed", base_codec::json_bool(true)),
+        ("words", base_codec::json_str("「lin@example.com」认证失败")),
+        ("detail", base_codec::json_str("Auth failed: invalid_grant")),
+        ("linkAt", base_codec::json_int(1)),
+        ("icon", base_codec::json_str("key")),
+        ("profileAction", base_codec::json_str("重新登录")),
+      ])),
+    ])
+  }
+  let reply = base_codec::json_obj([
+    ("seq", base_codec::json_int(2)),
+    ("system", base_codec::json_bool(false)),
+    ("text", base_codec::json_str("继续检查")),
+  ])
+  let msgs = [auth_notice(1, "p-lin"), reply, auth_notice(3, "p-lin")]
+  demote_superseded_notices(msgs, has_newer=false)
+  let old_n = nc_notice(msgs[0])
+  nc_must(j_opt_str(old_n, "profileAction") is None, "older auth notice before reply must drop profileAction")
+  nc_must(j_str(old_n, "words") == "「lin@example.com」认证失败", "older auth notice preserves words")
+  nc_must(j_str(old_n, "detail") == "Auth failed: invalid_grant", "older auth notice preserves detail")
+  nc_must(j_str(msgs[0], "profile") == "p-lin", "older auth notice preserves profile")
+  nc_must(j_opt_int(old_n, "linkAt") == Some(1), "older auth notice preserves linkAt")
+  nc_must(j_opt_str(old_n, "icon") == Some("key"), "older auth notice preserves icon")
+  nc_must(j_opt_str(nc_notice(msgs[2]), "profileAction") == Some("重新登录"), "latest auth notice keeps profileAction")
+}
+
+test "demote_superseded_notices keeps only the latest consecutive profileAction for the same profile" {
+  let auth = fn(seq : Int, prof : String) -> base_codec::Json {
+    base_codec::json_obj([
+      ("seq", base_codec::json_int(seq)),
+      ("system", base_codec::json_bool(true)),
+      ("profile", base_codec::json_str(prof)),
+      ("notice", base_codec::json_obj([
+        ("failed", base_codec::json_bool(true)),
+        ("words", base_codec::json_str("「lin@example.com」认证失败")),
+        ("profileAction", base_codec::json_str("重新登录")),
+      ])),
+    ])
+  }
+  let msgs = [auth(1, "p-lin"), auth(2, "p-lin"), auth(3, "p-other")]
+  demote_superseded_notices(msgs, has_newer=false)
+  nc_must(j_opt_str(nc_notice(msgs[0]), "profileAction") is None, "earlier same-profile notice demotes")
+  nc_must(j_opt_str(nc_notice(msgs[1]), "profileAction") == Some("重新登录"), "latest p-lin notice keeps action")
+  nc_must(j_opt_str(nc_notice(msgs[2]), "profileAction") == Some("重新登录"), "distinct p-other notice keeps action")
+}
+
+test "demote_superseded_notices demotes all static actions on historical pages (has_newer=true)" {
+  let auth = base_codec::json_obj([
+    ("seq", base_codec::json_int(1)),
+    ("system", base_codec::json_bool(true)),
+    ("profile", base_codec::json_str("p-lin")),
+    ("notice", base_codec::json_obj([
+      ("failed", base_codec::json_bool(true)),
+      ("words", base_codec::json_str("auth failed")),
+      ("profileAction", base_codec::json_str("Sign in again")),
+    ])),
+  ])
+  let inst = base_codec::json_obj([
+    ("seq", base_codec::json_int(2)),
+    ("system", base_codec::json_bool(true)),
+    ("install", base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("action", base_codec::json_str("Install"))])),
+    ("notice", base_codec::json_obj([("failed", base_codec::json_bool(true)), ("words", base_codec::json_str("missing codex"))])),
+  ])
+  let sw = base_codec::json_obj([
+    ("seq", base_codec::json_int(3)),
+    ("system", base_codec::json_bool(true)),
+    ("notice", base_codec::json_obj([
+      ("failed", base_codec::json_bool(true)),
+      ("words", base_codec::json_str("codex old")),
+      ("software", base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("action", base_codec::json_str("Update"))])),
+    ])),
+  ])
+  let msgs = [auth, inst, sw]
+  demote_superseded_notices(msgs, has_newer=true)
+  nc_must(j_opt_str(nc_notice(msgs[0]), "profileAction") is None, "profileAction demoted when has_newer=true")
+  nc_must(base_codec::json_get(msgs[1], "install").is_none(), "install demoted when has_newer=true")
+  nc_must(base_codec::json_get(nc_notice(msgs[2]), "software").is_none(), "software demoted when has_newer=true")
+}
+
+test "demote_superseded_notices keeps trailing static actions and deduplicates repeated install/software" {
+  let inst = fn(seq : Int) -> base_codec::Json {
+    base_codec::json_obj([
+      ("seq", base_codec::json_int(seq)),
+      ("system", base_codec::json_bool(true)),
+      ("install", base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("action", base_codec::json_str("Install"))])),
+      ("notice", base_codec::json_obj([("failed", base_codec::json_bool(true)), ("words", base_codec::json_str("missing"))])),
+    ])
+  }
+  let sw = fn(seq : Int, rt : String) -> base_codec::Json {
+    base_codec::json_obj([
+      ("seq", base_codec::json_int(seq)),
+      ("system", base_codec::json_bool(true)),
+      ("notice", base_codec::json_obj([
+        ("failed", base_codec::json_bool(true)),
+        ("words", base_codec::json_str("old " + rt)),
+        ("software", base_codec::json_obj([("runtime", base_codec::json_str(rt)), ("action", base_codec::json_str("Update"))])),
+      ])),
+    ])
+  }
+  let msgs = [inst(1), inst(2), sw(3, "codex"), sw(4, "codex"), sw(5, "claude")]
+  demote_superseded_notices(msgs, has_newer=false)
+  nc_must(base_codec::json_get(msgs[0], "install").is_none(), "earlier install demotes")
+  nc_must(base_codec::json_get(msgs[1], "install") is Some(_), "latest install stays")
+  nc_must(base_codec::json_get(nc_notice(msgs[2]), "software").is_none(), "earlier codex software demotes")
+  nc_must(base_codec::json_get(nc_notice(msgs[3]), "software") is Some(_), "latest codex software stays")
+  nc_must(base_codec::json_get(nc_notice(msgs[4]), "software") is Some(_), "latest claude software stays")
+  // silentRetrying maps to clock icon
+  let sr = match base_codec::json_parse("{\"key\":\"station.notice.silentRetrying\",\"failed\":true}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  let sr_msgs = nc_messages(nc_chat([nc_msg(1, "hi", 1), nc_msg(2, "⚠️ silent", 2, extra=",\"noticeCode\":" + base_codec::json_stringify(sr))], nc_agent(nc_turn("failed", "network: silent").replace("\"endedAt\"", "\"declared\":\"waiting\",\"endedAt\"")), "{\"feedback\":true}"))
+  nc_must(j_opt_str(nc_notice(sr_msgs[1]), "icon") == Some("clock"), "silentRetrying icon must be clock")
+}
+
+test "fold_notices before demote_superseded_notices preserves trailing profileAction and demotes after reply" {
+  let auth = fn(seq : Int, prof : String, detail : String) -> base_codec::Json {
+    base_codec::json_obj([
+      ("seq", base_codec::json_int(seq)),
+      ("system", base_codec::json_bool(true)),
+      ("profile", base_codec::json_str(prof)),
+      ("notice", base_codec::json_obj([
+        ("failed", base_codec::json_bool(true)),
+        ("words", base_codec::json_str("「lin@example.com」认证失败")),
+        ("detail", base_codec::json_str(detail)),
+        ("profileAction", base_codec::json_str("重新登录")),
+      ])),
+    ])
+  }
+  // Trailing pair folds to count==2 and keeps profileAction.
+  let tail = fold_notices([auth(1, "p-lin", "old err"), auth(2, "p-lin", "new err")])
+  demote_superseded_notices(tail, has_newer=false)
+  nc_must(tail.length() == 1, "consecutive identical auth notices fold")
+  nc_must(j_opt_int(nc_notice(tail[0]), "count") == Some(2), "folded count is 2")
+  nc_must(j_opt_str(nc_notice(tail[0]), "profileAction") == Some("重新登录"), "folded trailing auth keeps profileAction")
+  nc_must(j_opt_str(nc_notice(tail[0]), "detail") == Some("new err"), "folded trailing auth keeps latest detail")
+
+  // Followed by a non-system reply, the count==2 folded notice demotes cleanly while keeping detail.
+  let reply = base_codec::json_obj([
+    ("seq", base_codec::json_int(3)),
+    ("system", base_codec::json_bool(false)),
+    ("text", base_codec::json_str("已重新连接")),
+  ])
+  let past = fold_notices([auth(1, "p-lin", "old err"), auth(2, "p-lin", "new err"), reply])
+  demote_superseded_notices(past, has_newer=false)
+  nc_must(past.length() == 2, "folded pair + reply")
+  nc_must(j_opt_int(nc_notice(past[0]), "count") == Some(2), "superseded fold keeps count 2")
+  nc_must(j_opt_str(nc_notice(past[0]), "profileAction") is None, "superseded fold drops profileAction")
+  nc_must(j_opt_str(nc_notice(past[0]), "detail") == Some("new err"), "superseded fold preserves detail")
+
+  // Install-only message without a `notice` object does not gain `"notice": null` when demoted.
+  let inst_only = base_codec::json_obj([
+    ("seq", base_codec::json_int(4)),
+    ("system", base_codec::json_bool(true)),
+    ("install", base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("action", base_codec::json_str("Install"))])),
+  ])
+  let with_inst = [inst_only]
+  demote_superseded_notices(with_inst, has_newer=true)
+  nc_must(base_codec::json_get(with_inst[0], "install").is_none(), "install-only demotes")
+  nc_must(base_codec::json_get(with_inst[0], "notice").is_none(), "install-only does not write null notice")
+
+  // Empty-profile profileAction deduplicates under __none__.
+  let empty_pair = [auth(5, "", "e1"), auth(6, "", "e2")]
+  demote_superseded_notices(empty_pair, has_newer=false)
+  nc_must(j_opt_str(nc_notice(empty_pair[0]), "profileAction") is None, "earlier empty-profile action demotes")
+  nc_must(j_opt_str(nc_notice(empty_pair[1]), "profileAction") == Some("重新登录"), "latest empty-profile action stays")
+}
+
+test "active failed turn protects profileAction across another agent reply and bystander reply, then demotes once recovered or superseded" {
+  let auth = fn(seq : Int, prof : String) -> base_codec::Json {
+    base_codec::json_obj([
+      ("seq", base_codec::json_int(seq)),
+      ("ts", base_codec::json_str("t" + seq.to_string())),
+      ("system", base_codec::json_bool(true)),
+      ("profile", base_codec::json_str(prof)),
+      ("notice", base_codec::json_obj([
+        ("failed", base_codec::json_bool(true)),
+        ("words", base_codec::json_str("「lin@example.com」认证失败")),
+        ("profileAction", base_codec::json_str("重新登录")),
+      ])),
+    ])
+  }
+  let reply = fn(seq : Int, who : String) -> base_codec::Json {
+    base_codec::json_obj([
+      ("seq", base_codec::json_int(seq)),
+      ("system", base_codec::json_bool(false)),
+      ("author", base_codec::json_str(who)),
+      ("text", base_codec::json_str("我先继续看另一部分")),
+    ])
+  }
+  let agent_failed = fn(key : String, about_seq : Int, about_ts : String, status : String) -> session_state::RawSession {
+    let raw = match base_codec::json_parse(
+      "{\"key\":\"" + key + "\",\"process\":\"" + (if status == "running" { "running" } else { "exited" }) + "\",\"lastTurn\":{\"kind\":\"input\",\"outcome\":\"failed\",\"detail\":\"auth: invalid_grant\",\"about\":{\"thread\":42,\"seq\":" + about_seq.to_string() + ",\"ts\":\"" + about_ts + "\"},\"startedAt\":10,\"endedAt\":11}}",
+    ) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => panic(e)
+    }
+    session_state::raw_session(raw)
+  }
+  // 1) Multi-agent: agent B replies after agent A's active failed auth notice -> A keeps profileAction.
+  let msgs1 = [auth(1, "p-a"), reply(2, "agent-b")]
+  let active1 : Map[Int64, Bool] = Map::new()
+  mark_turn_notices(msgs1, [agent_failed("agent-a", 1, "t1", "failed")], 42, false, active_failed=active1)
+  nc_must(active1.contains(1L), "active failed turn records about_seq")
+  demote_superseded_notices(msgs1, has_newer=false, protected_seqs=active1)
+  nc_must(j_opt_str(nc_notice(msgs1[0]), "profileAction") == Some("重新登录"), "B reply must not demote A active auth notice")
+
+  // 2) Bystander reply while resumed turn still fails/waits on older notice -> still protected; older duplicate of same profile still demotes.
+  let msgs2 = [auth(1, "p-a"), auth(2, "p-a"), reply(3, "bystander@example.com")]
+  let active2 : Map[Int64, Bool] = Map::new()
+  mark_turn_notices(msgs2, [agent_failed("agent-a", 2, "t2", "failed")], 42, false, active_failed=active2)
+  demote_superseded_notices(msgs2, has_newer=false, protected_seqs=active2)
+  nc_must(j_opt_str(nc_notice(msgs2[0]), "profileAction") is None, "older duplicate before protected auth notice still demotes")
+  nc_must(j_opt_str(nc_notice(msgs2[1]), "profileAction") == Some("重新登录"), "protected resumed auth notice stays active")
+
+  // 3) Once agent A recovers (completed turn) or hits a newer failure on seq 4, old auth notice demotes.
+  let agent_ok = match base_codec::json_parse(
+    "{\"key\":\"agent-a\",\"process\":\"exited\",\"lastTurn\":{\"kind\":\"input\",\"outcome\":\"completed\",\"about\":{\"thread\":42,\"seq\":1,\"ts\":\"t1\"},\"startedAt\":10,\"endedAt\":12}}",
+  ) {
+    base_codec::JsonParseResult::Ok(j) => session_state::raw_session(j)
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  let msgs3 = [auth(1, "p-a"), reply(2, "agent-a")]
+  let active3 : Map[Int64, Bool] = Map::new()
+  mark_turn_notices(msgs3, [agent_ok], 42, false, active_failed=active3)
+  nc_must(!active3.contains(1L), "completed turn does not protect old auth notice")
+  demote_superseded_notices(msgs3, has_newer=false, protected_seqs=active3)
+  nc_must(j_opt_str(nc_notice(msgs3[0]), "profileAction") is None, "recovered agent auth notice demotes")
+
+  let msgs4 = [auth(1, "p-a"), reply(2, "agent-a"), auth(4, "p-a")]
+  let active4 : Map[Int64, Bool] = Map::new()
+  mark_turn_notices(msgs4, [agent_failed("agent-a", 4, "t4", "failed")], 42, false, active_failed=active4)
+  demote_superseded_notices(msgs4, has_newer=false, protected_seqs=active4)
+  nc_must(j_opt_str(nc_notice(msgs4[0]), "profileAction") is None, "old auth notice demotes when newer failure takes over")
+  nc_must(j_opt_str(nc_notice(msgs4[2]), "profileAction") == Some("重新登录"), "newer active auth notice stays")
+}
+
+test "demote_superseded_notices deduplicates install actions per runtime" {
+  let inst = fn(seq : Int, rt : String) -> base_codec::Json {
+    base_codec::json_obj([
+      ("seq", base_codec::json_int(seq)),
+      ("system", base_codec::json_bool(true)),
+      ("install", base_codec::json_obj([("runtime", base_codec::json_str(rt)), ("action", base_codec::json_str("Install"))])),
+      ("notice", base_codec::json_obj([("failed", base_codec::json_bool(true)), ("words", base_codec::json_str("missing " + rt))])),
+    ])
+  }
+  let msgs = [inst(1, "codex"), inst(2, "codex"), inst(3, "claude")]
+  demote_superseded_notices(msgs, has_newer=false)
+  nc_must(base_codec::json_get(msgs[0], "install").is_none(), "earlier codex install demotes")
+  nc_must(base_codec::json_get(msgs[1], "install") is Some(_), "latest codex install stays even when claude install follows")
+  nc_must(base_codec::json_get(msgs[2], "install") is Some(_), "latest claude install stays")
+}
+
+test "settle_retrying_notices keeps waiting wording and rewrites cancelled or historical retries to factual copy" {
+  let net_code = "{\"key\":\"station.notice.networkRetrying\",\"failed\":true}"
+  let silent_code = "{\"key\":\"station.notice.silentRetrying\",\"failed\":true}"
+  // Active waiting retry via project_chat keeps "正在自动重试".
+  let waiting_msgs = nc_messages(nc_chat(
+    [nc_msg(1, "hi", 1), nc_msg(2, "⚠️ 连接中断", 2, extra=",\"noticeCode\":" + net_code)],
+    nc_agent(nc_turn("failed", "network: reset").replace("\"endedAt\"", "\"declared\":\"waiting\",\"endedAt\"")),
+    "{}",
+  ))
+  nc_must(j_str(nc_notice(waiting_msgs[1]), "retrySession") == "k", "active network retry has retrySession")
+  nc_must(j_str(nc_notice(waiting_msgs[1]), "words").contains("正在自动重试"), "active network retry keeps retrying copy: " + j_str(nc_notice(waiting_msgs[1]), "words"))
+
+  // Cancelled / historical retries via project_chat rewrite to factual copy.
+  let past_msgs = nc_messages(nc_chat(
+    [
+      nc_msg(1, "hi", 1),
+      nc_msg(2, "⚠️ 连接中断", 2, extra=",\"noticeCode\":" + net_code),
+      nc_msg(3, "⚠️ 无响应", 3, extra=",\"noticeCode\":" + silent_code),
+    ],
+    "[]",
+    "{}",
+  ))
+  nc_must(j_str(nc_notice(past_msgs[1]), "words") == "与模型服务的连接中断", "historical networkRetrying rewrites to factual zh: " + j_str(nc_notice(past_msgs[1]), "words"))
+  nc_must(j_str(nc_notice(past_msgs[2]), "words") == "助手长时间无响应", "historical silentRetrying rewrites to factual zh: " + j_str(nc_notice(past_msgs[2]), "words"))
+
+  // English rewrite via settle_retrying_notices directly.
+  let en_msgs = [
+    base_codec::json_obj([
+      ("seq", base_codec::json_int(2)),
+      ("system", base_codec::json_bool(true)),
+      ("notice", base_codec::json_obj([("failed", base_codec::json_bool(true)), ("words", base_codec::json_str("Connection lost; retrying automatically"))])),
+    ]),
+    base_codec::json_obj([
+      ("seq", base_codec::json_int(3)),
+      ("system", base_codec::json_bool(true)),
+      ("notice", base_codec::json_obj([("failed", base_codec::json_bool(true)), ("words", base_codec::json_str("No response from the agent; retrying automatically"))])),
+    ]),
+  ]
+  let codes : Map[Int64, String] = Map::new()
+  codes.set(2L, "station.notice.networkRetrying")
+  codes.set(3L, "station.notice.silentRetrying")
+  settle_retrying_notices(en_msgs, codes, "en")
+  nc_must(j_str(nc_notice(en_msgs[0]), "words") == "Connection lost", "en networkRetrying settles to factual Connection lost")
+  nc_must(j_str(nc_notice(en_msgs[1]), "words") == "No response from the agent", "en silentRetrying settles to factual No response from the agent")
+}

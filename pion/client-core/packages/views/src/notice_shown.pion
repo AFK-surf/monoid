@@ -347,7 +347,7 @@ pub fn put_notice_fields(
     Some(_) => match code {
       Some(c) => match j_str(c, "key") {
         "station.notice.borrowHostOfflineRetrying" => notice = nv_set(notice, "icon", base_codec::json_str("server"))
-        "station.notice.borrowHostNotLentRetrying" | "station.notice.borrowNotLentRetrying" | "station.notice.accountCapPaused" | "station.notice.accountCapProtectionPaused" | "station.notice.accountCapChoice" | "station.notice.accountCapProtectionChoice" | "station.notice.accountRateCapPaused" | "station.notice.accountRateCapUnavailable" =>
+        "station.notice.borrowHostNotLentRetrying" | "station.notice.borrowNotLentRetrying" | "station.notice.silentRetrying" | "station.notice.accountCapPaused" | "station.notice.accountCapProtectionPaused" | "station.notice.accountCapChoice" | "station.notice.accountCapProtectionChoice" | "station.notice.accountRateCapPaused" | "station.notice.accountRateCapUnavailable" =>
         notice = nv_set(notice, "icon", base_codec::json_str("clock"))
         _ => ()
       }
@@ -367,6 +367,126 @@ pub fn put_notice_fields(
 }
 
 // ── the page's notices together ──
+
+/// Demote static notice actions (`notice.profileAction`, `install` with `action != ""`, `notice.software` with
+/// `action != ""`) that are superseded:
+/// - `has_newer` is true (this page is not the latest page; newer messages exist after it); or
+/// - any non-system message follows in `messages` (the conversation moved past the error); or
+/// - a newer actionable notice of the same kind (same `profile` for `profileAction`, same `runtime` for `install`, or
+///   same `runtime` target for `software`) follows in `messages`.
+/// Notices whose `seq` (or folded `[seq, notice.lastSeq]` range) hits `protected_seqs` keep their active action while
+/// still recording their dedupe key so older duplicates demote.
+/// Keeps `notice.words`, `notice.detail`, `profile`, `notice.linkAt`, and `notice.icon` so historical notices fall back
+/// to calm pills that still expand for details/timestamp/copy and fold into NoticeGroup.
+pub fn demote_superseded_notices(messages : Array[base_codec::Json], has_newer~ : Bool = false, protected_seqs~ : Map[Int64, Bool] = Map::new()) -> Unit {
+  let mut saw_non_system = has_newer
+  let seen_installs : Map[String, Bool] = Map::new()
+  let seen_profiles : Map[String, Bool] = Map::new()
+  let seen_software : Map[String, Bool] = Map::new()
+  let mut i = messages.length() - 1
+  while i >= 0 {
+    let m = messages[i]
+    if !j_bool(m, "system") {
+      saw_non_system = true
+      i -= 1
+      continue
+    }
+    let seq = nv_int(m, "seq").unwrap_or(-1L)
+    let mut notice = notice_of_msg(m)
+    let last_seq = nv_int(notice, "lastSeq").unwrap_or(seq)
+    let mut protected = false
+    if seq >= 0L && protected_seqs.length() > 0 {
+      for ps in protected_seqs.keys() {
+        if ps >= seq && ps <= last_seq {
+          protected = true
+          break
+        }
+      }
+    }
+    let mut msg_changed = false
+    let mut notice_changed = false
+    let mut next = m
+    if j_str(notice, "profileAction") != "" {
+      let prof = j_str(m, "profile")
+      let key = if prof != "" { prof } else { "__none__" }
+      if !protected && (saw_non_system || seen_profiles.contains(key)) {
+        notice = nv_del(notice, "profileAction")
+        notice_changed = true
+      } else {
+        seen_profiles.set(key, true)
+      }
+    }
+    match base_codec::json_get(m, "install") {
+      Some(iv) if iv is base_codec::Json::Obj(_) && j_str(iv, "action") != "" => {
+        let rt = j_str(iv, "runtime")
+        let key = if rt != "" { rt } else { "__none__" }
+        if !protected && (saw_non_system || seen_installs.contains(key)) {
+          next = nv_del(next, "install")
+          msg_changed = true
+        } else {
+          seen_installs.set(key, true)
+        }
+      }
+      _ => ()
+    }
+    match base_codec::json_get(notice, "software") {
+      Some(sw) if sw is base_codec::Json::Obj(_) && j_str(sw, "action") != "" => {
+        let target = j_str(sw, "runtime")
+        let key = if target != "" { target } else { j_str(sw, "kind") }
+        if !protected && (saw_non_system || seen_software.contains(key)) {
+          notice = nv_del(notice, "software")
+          notice_changed = true
+        } else {
+          seen_software.set(key, true)
+        }
+      }
+      _ => ()
+    }
+    if notice_changed {
+      messages[i] = nv_set(next, "notice", notice)
+    } else if msg_changed {
+      messages[i] = next
+    }
+    i -= 1
+  }
+}
+
+/// Rewrite `networkRetrying` / `silentRetrying` notices whose retry turn is no longer active (`retrySession == ""`)
+/// to factual past-tense wording so cancelled or historical retries never claim they are still retrying automatically.
+pub fn settle_retrying_notices(
+  messages : Array[base_codec::Json],
+  retrying_codes : Map[Int64, String],
+  lang : String,
+) -> Unit {
+  if retrying_codes.length() == 0 {
+    return
+  }
+  for i in 0..<messages.length() {
+    let m = messages[i]
+    if !j_bool(m, "system") {
+      continue
+    }
+    let seq = match nv_int(m, "seq") {
+      Some(s) => s
+      None => continue
+    }
+    let key = match retrying_codes.get(seq) {
+      Some(k) => k
+      None => continue
+    }
+    let notice = notice_of_msg(m)
+    if !(notice is base_codec::Json::Obj(_)) || j_str(notice, "retrySession") != "" {
+      continue
+    }
+    let settled_key = if key == "station.notice.silentRetrying" {
+      "core-logic.notice.silentNoResponse"
+    } else {
+      "core-logic.notice.networkDisconnected"
+    }
+    let next_notice = nv_set(notice, "words", base_codec::json_str(i18n::tr(lang, settled_key, [])))
+    messages[i] = nv_set(m, "notice", next_notice)
+  }
+}
 
 /// Notices that a runtime is not installed said under the viewer's message that waits for it (the last such before
 /// them) in place of their own; gone once it is installed (`blockedUnder`).
@@ -432,6 +552,7 @@ pub fn mark_turn_notices(
   cap_choices : Array[Int64] = [],
   borrow_choices : Array[Int64] = [],
   agents_out : Array[ShownChatAgent] = [],
+  active_failed~ : Map[Int64, Bool] = Map::new(),
 ) -> Unit {
   for ai in 0..<agents.length() {
     let raw = agents[ai]
@@ -494,18 +615,30 @@ pub fn mark_turn_notices(
         }
       }
     }
-    if mark.is_none() && !stop_refill && !non_reportable {
+    let may_protect = failed && (status == "failed" || status == "queued" || session_state::is_session_waiting(raw))
+    if mark.is_none() && !stop_refill && !non_reportable && !may_protect {
       continue
     }
     let about_seq = nv_int(about, "seq")
     let about_ts = j_opt_str(about, "ts")
     let mut at = -1
-    for i in 0..<messages.length() {
-      let m = messages[i]
-      if j_bool(m, "system") && about_seq.is_some() && nv_int(m, "seq") == about_seq && about_ts.is_some() && j_opt_str(m, "ts") == about_ts {
-        at = i
-        break
+    if about_seq.is_some() && about_ts.is_some() {
+      for i in 0..<messages.length() {
+        let m = messages[i]
+        if j_bool(m, "system") && nv_int(m, "seq") == about_seq && j_opt_str(m, "ts") == about_ts {
+          at = i
+          break
+        }
       }
+    }
+    if at >= 0 && may_protect {
+      match about_seq {
+        Some(seq) => active_failed.set(seq, true)
+        None => ()
+      }
+    }
+    if mark.is_none() && !stop_refill && !non_reportable {
+      continue
     }
     if at < 0 || !nv_is_obj(base_codec::json_get(messages[at], "notice")) {
       continue

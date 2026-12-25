@@ -14,7 +14,7 @@ const STOPPED = "已停止当前任务";
 const TIMED_OUT = "⚠️ 无法启动 agent：启动超时，稍后自动重试";
 /// Its tries again spent (actor_run_transient.pion `OPEN_RETRY_MOST`): left for a person.
 const TIMED_OUT_LAST = "⚠️ 无法启动 agent：启动超时，回复即可重试";
-const NET_RETRYING = "⚠️ 无法启动 agent：与模型服务的连接中断，恢复后自动继续";
+const NET_RETRYING = "⚠️ 无法启动 agent：与模型服务的连接中断，正在自动重试";
 
 /// `driver`'s opens held while `on` (each counted in `started` as it is asked, the signal it was given in `signals`), all
 /// let go at once by `release`.

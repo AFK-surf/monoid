@@ -547,7 +547,7 @@ test "transient: a silent turn retries independently up to SILENT_RETRY_MOST tim
   sim.ends("s1", "{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"heard nothing for 15 minutes\",\"silent\":true}")
   assert_run(a.phase == "waiting" && a.silent_retries == 1 && !a.net_waiting && a.net_failures == 0, "1st silent wait")
   assert_run(!sim.s.actors.current.net_probes.contains("claude"), "silent retry does not touch net_probes")
-  assert_run(sim.notices_with("station.notice.networkRetrying") == 1, "told once")
+  assert_run(sim.notices_with("station.notice.silentRetrying") == 1, "told once")
   let w1 = match sim.timer_for(t0, 30000.0) {
     Some(t) => t
     None => panic("expected 30 s silent wait")
@@ -560,7 +560,7 @@ test "transient: a silent turn retries independently up to SILENT_RETRY_MOST tim
   let t1 = sim.s.timers.length()
   sim.ends("s1", "{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"heard nothing for 15 minutes\",\"silent\":true}")
   assert_run(a.phase == "waiting" && a.silent_retries == 2 && !a.net_waiting, "2nd silent wait")
-  assert_run(sim.notices_with("station.notice.networkRetrying") == 1, "still told once")
+  assert_run(sim.notices_with("station.notice.silentRetrying") == 1, "still told once")
   let w2 = match sim.timer_for(t1, 60000.0) {
     Some(t) => t
     None => panic("expected 60 s silent wait")

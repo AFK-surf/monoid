@@ -2951,7 +2951,13 @@ fn with_failed_turn(v : codec::Json, retried : Bool, repeated? : Int, waits? : B
     codec::Json::Object(m) => {
       let o = m.copy()
       let words = if waits {
-        if sf::language() == "en" { "Connection lost; going on by itself once it is back" } else { "与模型服务的连接中断，恢复后自动继续" }
+        if retried {
+          if sf::language() == "en" { "Connection lost" } else { "与模型服务的连接中断" }
+        } else if sf::language() == "en" {
+          "Connection lost; retrying automatically"
+        } else {
+          "与模型服务的连接中断，正在自动重试"
+        }
       } else if sf::language() == "en" {
         "Connection lost; reply to retry"
       } else {

@@ -880,6 +880,7 @@ pub fn project_chat(
   // A station offer is tied to the merged message, before blocked_under can remove rows. Never send its code.
   let cap_choices : Array[Int64] = []
   let borrow_choices : Array[Int64] = []
+  let retrying_codes : Map[Int64, String] = Map::new()
 
   for i in 0..<raw_entries.length() {
     let (n, raw) = raw_entries[i]
@@ -1170,10 +1171,20 @@ pub fn project_chat(
       has_any_notice = true
       if base_codec::json_obj_get(mf, "install").is_some() { has_any_install = true }
       match code {
-        Some(c) if author_kind != "system" && is_cap_choice(c) && fields.ts.is_some() &&
-        (base_codec::json_get(raw, "thread").is_none() || nv_int(raw, "thread") == Some(thread.to_int64())) => cap_choices.push(n.to_int64())
-        Some(c) if author_kind != "system" && is_borrow_retry_code(c) && fields.ts.is_some() &&
-        (base_codec::json_get(raw, "thread").is_none() || nv_int(raw, "thread") == Some(thread.to_int64())) => borrow_choices.push(n.to_int64())
+        Some(c) if author_kind != "system" && fields.ts.is_some() &&
+        (base_codec::json_get(raw, "thread").is_none() || nv_int(raw, "thread") == Some(thread.to_int64())) => {
+          if is_cap_choice(c) {
+            cap_choices.push(n.to_int64())
+          } else if is_borrow_retry_code(c) {
+            borrow_choices.push(n.to_int64())
+          }
+          if i18n::code_valid(c) {
+            let key = j_str(c, "key")
+            if key == "station.notice.networkRetrying" || key == "station.notice.silentRetrying" {
+              retrying_codes.set(n.to_int64(), key)
+            }
+          }
+        }
         _ => ()
       }
     }
@@ -1276,7 +1287,11 @@ pub fn project_chat(
   }
   if has_any_card { cards_in_messages(messages, pending, sending, lang, pending_system=row_system, sending_raw~) }
   let under = if has_any_install { blocked_under(messages) } else { messages }
-  mark_turn_notices(under, chat_agents_raw, thread, j_bool(notice_ctx.overview, "continueFailed"), cancel_refill=j_bool(notice_ctx.overview, "cancelRefill"), cap_choices=cap_choices, borrow_choices=borrow_choices, agents_out=chat_agents_out)
+  let active_failed : Map[Int64, Bool] = Map::new()
+  mark_turn_notices(under, chat_agents_raw, thread, j_bool(notice_ctx.overview, "continueFailed"), cancel_refill=j_bool(notice_ctx.overview, "cancelRefill"), cap_choices=cap_choices, borrow_choices=borrow_choices, agents_out=chat_agents_out, active_failed=active_failed)
+  if retrying_codes.length() > 0 {
+    settle_retrying_notices(under, retrying_codes, lang)
+  }
   // What its agents said in Slack and were given from it, each after the message it followed (`#sentElsewhere`); a
   // run of notices is not folded across one.
   let own_thread = match thread_rec {
@@ -1285,9 +1300,19 @@ pub fn project_chat(
   }
   let elsewhere = elsewhere_timed((reads.elsewhere)(chat_agents_out, chat_agents_raw, own_thread, under, has_more, newer), now_ms, utc_offset_min, lang, memo=message_memo)
   chat_agents_answered(chat_agents_out, chat_agents_raw, under, outbox_out, outbox_raw~)
+  let folded = if has_any_notice {
+    fold_notices(under, after=elsewhere_after_seqs(elsewhere))
+  } else {
+    under
+  }
+  if has_any_notice || has_any_install {
+    demote_superseded_notices(folded, has_newer=newer, protected_seqs=active_failed)
+  }
   let shown_messages = if has_any_notice {
-    notice_md(fold_notices(under, after=elsewhere_after_seqs(elsewhere)), md_store, thread, now_ms, origin=notice_ctx.origin)
-  } else { under }
+    notice_md(folded, md_store, thread, now_ms, origin=notice_ctx.origin)
+  } else {
+    folded
+  }
   let shown_messages = if has_any_card {
     place_approval_cards_after_reply(shown_messages, card_settled_at)
   } else { shown_messages }
