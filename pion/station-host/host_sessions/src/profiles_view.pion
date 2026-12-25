@@ -124,7 +124,7 @@ fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_
     // (a Colab machine's chat told to a viewer of that chat's workspace alone: accounts/index.ts `quotaSeen`)
     let quota = colab_quota_for_viewer(data,p,kept_quota,sight)
     let host_reachable = fn(h : String) -> Bool { match share { Some(sh) => !sh.is_host_unreachable(h); None => true } }
-    let view = profile_view_with(data,p,check,quota,share_view(p,state,seen,shown_ws,host_reachable=host_reachable),connects,joined,home,read,exists,emails=emails,lang=lang,disabled_runtimes=off,all_ws=all_ws,manages=manages,viewer_ws=viewer_ws)
+    let view = profile_view_with(data,p,check,quota,with_pool_settings(share_view(p,state,seen,shown_ws,host_reachable=host_reachable),p,viewer,home),connects,joined,home,read,exists,emails=emails,lang=lang,disabled_runtimes=off,all_ws=all_ws,manages=manages,viewer_ws=viewer_ws)
     let view = with_team_limit(view,p,check,limits)
     out.push(if prop(p,"machine") is Bool(true) { with_machine_email(view,field(p,"runtime"),machine_logins) } else { view })
   }
@@ -238,7 +238,7 @@ fn profile_login_command(runtime : String, kind : String, plan : String, dir : S
 
 fn profile_view_with(
   data : String,
-  p : base_codec::Json,
+  entry : base_codec::Json,
   check : base_codec::Json,
   quota : base_codec::Json,
   share : base_codec::Json,
@@ -254,6 +254,7 @@ fn profile_view_with(
   manages~ : Bool = true,
   viewer_ws~ : Option[String] = None,
 ) -> base_codec::Json {
+  let p = host_upkeep::pool_run_profile(entry)
   let id = field(p,"id")
   let runtime = field(p,"runtime")
   let access = prop(p,"access")
@@ -279,7 +280,9 @@ fn profile_view_with(
     base_codec::json_arr(on)
   }
   let dir = home_of_profile(data,p)
-  let (models, named, eff_model) = project_profile_models(p, check)
+  let (models, all_named, eff_model) = project_profile_models(p, check)
+  let pool = is_pool_copy(entry)
+  let named = if pool { pool_shown_models(entry, all_named) } else { all_named }
   let env : Array[base_codec::Json] = []
   match prop(p,"env") {
     Obj(vars) => {
@@ -350,7 +353,12 @@ fn profile_view_with(
   if field(p,"modelPolicy") == "allowlist" {
     out.push(("modelPolicy",base_codec::json_str("allowlist")))
     let excluded = allowlist_view_models(p, check, resolved_profile_runtimes(p)).disabled_models
+    let excluded = if pool { string_items(base_codec::json_arr(pool_shown_models(entry, values(strs_json(excluded))))) } else { excluded }
     if excluded.length() > 0 { out.push(("disabledModels",strs_json(excluded))) }
+  } else if pool {
+    // (those turned off here alone: what the pool turned off is not told)
+    let off = pool_shown_models(entry, values(strs_json(allowlist_view_models(p, check, resolved_profile_runtimes(p)).disabled_models)))
+    if off.length() > 0 { out.push(("disabledModels",base_codec::json_arr(off))) }
   } else {
     match prop(p,"disabledModels") { Arr(ms) if ms.length() > 0 => out.push(("disabledModels",base_codec::json_arr(ms))); _ => () }
   }

@@ -169,6 +169,10 @@ struct StreamWoke {
   mut auth_rotate_streak : Int
   mut may_hurry : Bool
   mut answered_at : Option[Int64]
+  /// When it was last tried for something shown while taken for down (`shown_may_read`).
+  mut shown_at : Option[Int64]
+  /// Whether that try ended the wait it is in now (said in the link's record).
+  mut shown_woke : Bool
   mut cloud_offline : Bool
   mut hub_sleeping : Bool
   mut mesh_lock_retry_at : Option[() -> Option[Int64]]
@@ -274,7 +278,7 @@ fn StationEvents::apply_one_sse_event(
 let g_streams_opened : Array[Int] = [0]
 
 fn StreamWoke::new() -> StreamWoke {
-  StreamWoke::{ last: -1, gen: 0, at: None, wall_at: None, hurried: 0, wall_now: None, waiting: None, waiting_offline: false, wait_gen: 0, idle: None, health_watch: None, mesh_health_k: None, way_idle_reset: None, mesh_replaced_k: None, reports: None, on_stream_span: None, span_collector: StreamSpanCollector::new(), station_build: "", shared_no_route_build: None, shared_changes_refused_at: None, staged_delta_raw: None, staged_delta_changed: None, staged_delta_gone: [], staged_delta_fence: "", staged_delta_reading: 0, archive_outbox: None, staged_archive_epoch: None, staged_delta_tag: None, staged_shared_tag: None, staged_shared_wm: SharedWm::none(), staged_delta_wm: SharedWm::none(), staged_delta_read_gen: 0L, shared_slice_read_gen: 0L, shared_slice_draining: false, sse_event_id: None, shared_dirty_ids: Map::new(), shared_dirty_untracked: false, shared_watermark: None, shared_slice_wm: SharedWm::none(), shared_unwritten: SharedUnwritten::Unheld, overview_dirty_gen: 0, overview_kept_inline: 0, overview_commit_gen: 0, marks_dirty_gen: 0, reads_confirmed: Map::new(), marks_kept: None, reads_asked: Map::new(), shared_dirty_gen: 0, shared_slice_gen: 0L, shared_slice_touched: None, shared_slice_applying: false, shared_delta_projected: 0, shared_delta_written: 0, burst_slice_limit: DEFAULT_EVENTS_BURST_SLICE, burst_max_queue_len: 0, is_page_waiting: None, on_burst_yield: None, stream: 0, behind_in_view: None, told_head: None, replay_ended_head: None, again_now: false, on_chats_changed: None, burst_marks_touched: false, committed_marks_noop: false, unnotified_marks_dirty: false, on_burst_committed: None, on_burst_rolled_back: None, on_shared_clean: None, on_live_entries: None, brief_streak: 0, costly_streak: 0, auth_rotate_streak: 0, may_hurry: true, answered_at: None, cloud_offline: false, hub_sleeping: false, mesh_lock_retry_at: None, mesh_lock_wait_k: None, back_waiting: None, hub_watched_last: false, missed_in_stream: false, sql_failed_in_stream: false, sql_replay_wait_ms: 0, on_sql_replay: None, recorder_on: None, recorder_line: None, cloud_down_getter: None, sse_json_parses: 0, parts: None, pending_open: None, pending_opens: 0 }
+  StreamWoke::{ last: -1, gen: 0, at: None, wall_at: None, hurried: 0, wall_now: None, waiting: None, waiting_offline: false, wait_gen: 0, idle: None, health_watch: None, mesh_health_k: None, way_idle_reset: None, mesh_replaced_k: None, reports: None, on_stream_span: None, span_collector: StreamSpanCollector::new(), station_build: "", shared_no_route_build: None, shared_changes_refused_at: None, staged_delta_raw: None, staged_delta_changed: None, staged_delta_gone: [], staged_delta_fence: "", staged_delta_reading: 0, archive_outbox: None, staged_archive_epoch: None, staged_delta_tag: None, staged_shared_tag: None, staged_shared_wm: SharedWm::none(), staged_delta_wm: SharedWm::none(), staged_delta_read_gen: 0L, shared_slice_read_gen: 0L, shared_slice_draining: false, sse_event_id: None, shared_dirty_ids: Map::new(), shared_dirty_untracked: false, shared_watermark: None, shared_slice_wm: SharedWm::none(), shared_unwritten: SharedUnwritten::Unheld, overview_dirty_gen: 0, overview_kept_inline: 0, overview_commit_gen: 0, marks_dirty_gen: 0, reads_confirmed: Map::new(), marks_kept: None, reads_asked: Map::new(), shared_dirty_gen: 0, shared_slice_gen: 0L, shared_slice_touched: None, shared_slice_applying: false, shared_delta_projected: 0, shared_delta_written: 0, burst_slice_limit: DEFAULT_EVENTS_BURST_SLICE, burst_max_queue_len: 0, is_page_waiting: None, on_burst_yield: None, stream: 0, behind_in_view: None, told_head: None, replay_ended_head: None, again_now: false, on_chats_changed: None, burst_marks_touched: false, committed_marks_noop: false, unnotified_marks_dirty: false, on_burst_committed: None, on_burst_rolled_back: None, on_shared_clean: None, on_live_entries: None, brief_streak: 0, costly_streak: 0, auth_rotate_streak: 0, may_hurry: true, answered_at: None, shown_at: None, shown_woke: false, cloud_offline: false, hub_sleeping: false, mesh_lock_retry_at: None, mesh_lock_wait_k: None, back_waiting: None, hub_watched_last: false, missed_in_stream: false, sql_failed_in_stream: false, sql_replay_wait_ms: 0, on_sql_replay: None, recorder_on: None, recorder_line: None, cloud_down_getter: None, sse_json_parses: 0, parts: None, pending_open: None, pending_opens: 0 }
 }
 
 /// High-water mark of the SSE burst queue backing array length (for bounded-memory verification).
@@ -1390,6 +1394,7 @@ pub fn StationEvents::reset_state(self : StationEvents, clear_disk : Bool = true
   self.woke.auth_rotate_streak = 0
   self.woke.may_hurry = true
   self.woke.answered_at = None
+  self.woke.shown_at = None
   self.woke.hub_watched_last = false
   self.woke.missed_in_stream = false
   self.woke.sql_failed_in_stream = false

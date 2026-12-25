@@ -8,7 +8,9 @@ eval "$(sh pion/station/scripts/ensure-pionc.sh --print-env)"
 "$PIONC" test --json pion/runner
 work="$(mktemp -d "$here/.test.XXXXXX")"
 mkdir "$work/tmp" "$work/tmp/small"
-trap 'rm -rf "$work"' EXIT
+# macOS' bash 3.2 leaves with 0 on an unbound variable: a run that did not reach the last line fails.
+finished=
+trap 'rc=$?; rm -rf "$work"; [ -n "$finished" ] || [ "$rc" -ne 0 ] || rc=1; exit "$rc"' EXIT
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) target=linux-x64 ;;
   Linux-aarch64) target=linux-arm64 ;;
@@ -62,5 +64,6 @@ runner_env=(env "STILLFAIL_RUNNER_TEST_BIN=$work/runner")
 # A 256 KiB file system of the tests' own, which one of them fills.
 if [[ "$target" = linux-* ]]; then runner_env+=("STILLFAIL_RUNNER_SMALL_DIR=/tmp/small"); fi
 echo "Testing pion"
-"${isolate[@]}" "${runner_env[@]}" cargo test --manifest-path pion/runner/tests/blackbox/Cargo.toml --locked --tests
-"${isolate[@]}" "${runner_env[@]}" cargo test --manifest-path pion/runner/tests/blackbox/Cargo.toml --locked --tests -- --ignored
+${isolate[@]+"${isolate[@]}"} "${runner_env[@]}" cargo test --manifest-path pion/runner/tests/blackbox/Cargo.toml --locked --tests
+${isolate[@]+"${isolate[@]}"} "${runner_env[@]}" cargo test --manifest-path pion/runner/tests/blackbox/Cargo.toml --locked --tests -- --ignored
+finished=1

@@ -3,6 +3,7 @@
 // Keeps `.agent/skills/<name>/SKILL.md` hard-linked (or copied across devices) within `AGY_SKILL_BUDGET`
 // and relinks after atomic renames before each turn and mid-turn steer.
 
+import "host_upkeep"
 import "base_codec"
 import "host_shim"
 import "station_drivers"
@@ -134,11 +135,11 @@ fn agy_dir_of(path : String) -> String {
 }
 
 fn replace_agy_skill_link(skill_md : String, dst_md : String) -> Bool {
-  let src_st = match stat_of(skill_md) {
+  let src_st = match host_upkeep::stat_of(skill_md) {
     Some(s) if s.kind == "file" => s
     _ => return false
   }
-  match stat_of(dst_md) {
+  match host_upkeep::stat_of(dst_md) {
     Some(dst_st) if dst_st.kind != "link" => {
       let same_inode = dst_st.dev == src_st.dev && dst_st.ino == src_st.ino && src_st.ino != 0L
       let same_copy = dst_st.dev != src_st.dev && dst_st.size == src_st.size && dst_st.mtime_ms == src_st.mtime_ms
@@ -147,7 +148,7 @@ fn replace_agy_skill_link(skill_md : String, dst_md : String) -> Bool {
     _ => ()
   }
   let tmp = agy_dir_of(dst_md) + "/.SKILL.md." + host_shim::pid().to_string() + "." + station_sys::random_hex(6).unwrap_or("tmp") + ".tmp"
-  let linked = if hard_link(skill_md, tmp) {
+  let linked = if host_upkeep::hard_link(skill_md, tmp) == 0 {
     true
   } else {
     match station_sys::read_file_strict(skill_md) {
@@ -175,7 +176,7 @@ fn agy_resolve_skill_md(base : String, name : String) -> Option[(String, String)
     Some(f) => f
     None => return None
   }
-  match stat_of(skill_md) {
+  match host_upkeep::stat_of(skill_md) {
     Some(st) if st.kind == "file" => Some((dir, skill_md))
     _ => None
   }
@@ -239,7 +240,7 @@ fn agy_skills(cwd : String, skills_dir : Option[String]) -> (Int, Array[String])
   for name in kept.keys() {
     let (dir, skill_md) = match found.get(name) { Some(p) => p; None => continue }
     let target = root + "/" + name
-    match stat_of(target) {
+    match host_upkeep::stat_of(target) {
       Some(st) if st.kind != "dir" => { let _ = (station_jobs::sys_fs().remove_dir_all)(target) }
       _ => ()
     }
@@ -283,7 +284,7 @@ fn refresh_agy_skill_links(cwd : String, skills_dir : Option[String]) -> Unit {
   for name in names {
     if name.starts_with(".") { continue }
     let target = root + "/" + name
-    match stat_of(target) {
+    match host_upkeep::stat_of(target) {
       Some(st) if st.kind == "dir" => ()
       _ => continue
     }

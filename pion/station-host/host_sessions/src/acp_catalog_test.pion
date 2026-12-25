@@ -1,0 +1,122 @@
+// What a Hermes, Kiro or Antigravity account on its own key offers, read by asking its CLI as its check passes: each
+// CLI here is a script that keeps what it was asked and answers it.
+
+import "base_codec"
+import "host_runtime"
+import "station_sys"
+
+struct AcatRig {
+  dir : String
+  path : String
+}
+
+fn acat_rig(w : World, name : String, runtime : String, more : String) -> AcatRig {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir(name)
+  let cfg = "{\"profiles\":[{\"id\":\"p1\",\"name\":\"Mine\",\"runtime\":\"" + runtime + "\",\"home\":\"homes/p1\"" + more + "}]}"
+  debug_assert(station_sys::mkdir_p(dir + "/bin") && station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes()), "config")
+  let path = station_sys::env_get("PATH").unwrap_or("/usr/bin:/bin")
+  let _ = setenv("PATH".as_cstr(), (dir + "/bin:" + path).as_cstr(), 1)
+  AcatRig::{ dir, path }
+}
+
+// A CLI `program` that answers each method of `cases` by its shell words (`say` answers the ask with a result), after
+// it ran `before` (what its arguments ask, say).
+fn AcatRig::cli(self : AcatRig, program : String, cases : Array[(String, String)], before~ : String = "") -> Unit {
+  let mut body = "#!/bin/sh\n" + before + "say() { printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":%s}\\n' \"$id\" \"$1\"; }\nm=start\n" +
+  "while IFS= read -r line; do\n  printf '%s\\n' \"$line\" >> '" + self.dir + "/asked'\n" +
+  "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n  case \"$line\" in\n"
+  for c in cases { body = body + "    *'\"method\":\"" + c.0 + "\"'*) " + c.1 + " ;;\n" }
+  body = body + "  esac\ndone\n"
+  debug_assert(station_sys::write_file_mode(self.dir + "/bin/" + program, body.to_bytes(), 493, false), "the CLI")
+}
+
+fn AcatRig::check(self : AcatRig, w : World, prev : Option[base_codec::Json]) -> base_codec::Json {
+  let p = config_profile(w, self.dir, "p1").unwrap_or(base_codec::json_null())
+  check_profile_full(w, host_runtime::CancelToken::new(), self.dir, p, true, prev_check=prev)
+}
+
+fn AcatRig::asked(self : AcatRig, method : String) -> Int {
+  let text = match station_sys::read_file_strict(self.dir + "/asked") { Ok(b) => b.to_string(); Err(_) => "" }
+  let mut n = 0
+  for line in text.split("\n") { if line.contains("\"method\":\"" + method + "\"") { n = n + 1 } }
+  n
+}
+
+fn AcatRig::end(self : AcatRig) -> Unit { let _ = setenv("PATH".as_cstr(), self.path.as_cstr(), 1) }
+
+fn acat_said(j : base_codec::Json) -> String { base_codec::json_stringify(j) }
+
+test "a Hermes account's models are asked of Hermes: the one in use and those it names first, 50 at most" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  let r = acat_rig(w, "acat-hermes", "hermes", ",\"models\":[\"m-40\",\"not-offered\"]")
+  let mut offered = "{\"modelId\":\"m-0\"}"
+  for i in 1..<60 { offered = offered + ",{\"modelId\":\"m-" + i.to_string() + "\"}" }
+  r.cli("hermes", [
+    ("initialize", "say '{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"hermes\",\"version\":\"99.0.0\"}}'"),
+    ("session/new", "say '{\"sessionId\":\"s1\",\"models\":{\"currentModelId\":\"m-7\",\"availableModels\":[" + offered + "]}}'"),
+  ])
+  let check = r.check(w, None)
+  let models = string_items(prop(check, "models"))
+  debug_assert(field(check, "state") == "ok" && models.length() == 50, "fifty of sixty: " + acat_said(check))
+  debug_assert(models[0] == "m-7" && models[1] == "m-40" && models[2] == "m-0", "the one in use, the one named, the rest: " + models.join(","))
+  debug_assert(!models.contains("not-offered"), "none it does not offer")
+  debug_assert(r.asked("session/prompt") == 0, "nothing prompted")
+  // One that does not say them this time keeps those found before, with why.
+  r.cli("hermes", [("initialize", "echo 'no provider set' >&2; exit 3")])
+  let after = r.check(w, Some(check))
+  debug_assert(field(after, "state") == "unknown" && string_items(prop(after, "models")).length() == 50, "kept: " + acat_said(after))
+  debug_assert(field(after, "detail").contains("no provider set"), "why: " + field(after, "detail"))
+  r.end()
+}
+
+test "a Kiro account's effort levels are read of each model it offers" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  // One whose session says each model's levels itself.
+  let r = acat_rig(w, "acat-kiro", "kiro", "")
+  r.cli("kiro-cli", [
+    ("initialize", "say '{\"protocolVersion\":1}'"),
+    ("session/new", "say '{\"sessionId\":\"s1\",\"configOptions\":[{\"id\":\"model\",\"category\":\"model\",\"currentValue\":\"b\",\"options\":[" +
+      "{\"value\":\"a\",\"_meta\":{\"kiro\":{\"hasEffort\":false}}},{\"value\":\"b\",\"_meta\":{\"kiro\":{\"hasEffort\":true,\"effortLevels\":[\"high\",\"low\"],\"defaultEffortLevel\":\"high\"}}}]}]}'"),
+  ])
+  let check = r.check(w, None)
+  debug_assert(acat_said(prop(check, "models")) == "[\"b\",\"a\"]", "the one in use first: " + acat_said(check))
+  let levels = prop(prop(check, "modelEfforts"), "kiro")
+  debug_assert(acat_said(prop(levels, "b")) == "[\"low\",\"high\"]" && acat_said(prop(levels, "a")) == "[]", "each one's levels: " + acat_said(levels))
+  debug_assert(field(prop(prop(check, "modelEffortDefaults"), "kiro"), "b") == "high", "the level it runs at by itself")
+  // One that did not answer keeps them.
+  r.cli("kiro-cli", [("initialize", "exit 3")])
+  let after = r.check(w, Some(check))
+  debug_assert(acat_said(prop(after, "modelEfforts")) == acat_said(prop(check, "modelEfforts")), "kept: " + acat_said(after))
+  r.end()
+  // One from before, which says only the model's it is on: each is set in turn, in a session no words are sent to.
+  let old = acat_rig(w, "acat-kiro-old", "kiro", "")
+  old.cli("kiro-cli", [
+    ("initialize", "say '{\"protocolVersion\":1}'"),
+    ("session/new", "say '{\"sessionId\":\"s1\",\"models\":{\"currentModelId\":\"a\",\"availableModels\":[{\"modelId\":\"a\"},{\"modelId\":\"b\"}]}}'"),
+    ("session/set_model", "m=b; say '{}'"),
+    ("_kiro.dev/commands/options", "if [ $m = b ]; then say '{\"options\":[{\"value\":\"max\",\"label\":\"Max\"},{\"value\":\"low\",\"label\":\"Low [active]\"}]}'; else say '{\"options\":[]}'; fi"),
+  ])
+  let walked = prop(prop(old.check(w, None), "modelEfforts"), "kiro")
+  debug_assert(acat_said(prop(walked, "b")) == "[\"low\",\"max\"]" && acat_said(prop(walked, "a")) == "[]", "read one by one: " + acat_said(walked))
+  debug_assert(old.asked("session/set_model") == 1 && old.asked("session/prompt") == 0, "only the other was set")
+  old.end()
+}
+
+test "an Antigravity account on its own key lists what its CLI offers, and says it where the CLI does not start" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  let r = acat_rig(w, "acat-agy", "agy", "")
+  r.cli("agy", [
+    ("initialize", "say '{\"protocolVersion\":1}'"),
+    ("session/new", "say '{\"sessionId\":\"s1\",\"models\":{\"currentModelId\":\"gemini-4-neon-high\",\"availableModels\":[{\"modelId\":\"gemini-4-neon-medium\"},{\"modelId\":\"gemini-4-neon-high\"}]}}'"),
+  ])
+  let check = r.check(w, None)
+  debug_assert(field(check, "state") == "ok" && acat_said(prop(check, "models")) == "[\"gemini-4-neon\"]", "its models: " + acat_said(check))
+  debug_assert(acat_said(prop(prop(prop(check, "modelEfforts"), "agy"), "gemini-4-neon")) == "[\"medium\",\"high\"]", "their levels: " + acat_said(check))
+  r.cli("agy", [("initialize", "exit 3")])
+  let after = r.check(w, Some(check))
+  debug_assert(field(after, "state") == "failed" && field(after, "detail") != "", "not started: " + acat_said(after))
+  // (accounts/index.ts `profileCheckRetryable`: asked again after a while, as any check that failed for now)
+  debug_assert(field(after, "reason") == "transient" && retryable_profile_check(after), "tried again: " + acat_said(after))
+  r.end()
+}

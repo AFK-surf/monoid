@@ -343,7 +343,8 @@ test("silent: with every look a minute late it still ends", async () => {
 });
 
 test("silent: a turn taken up from another station is asked for before it is ended", async () => {
-  const r = rig();
+  // (asked for its transcript as it is taken up, answered at once; how it stands, once the test says so)
+  const r = rig({ quiet: "thread/read", from: 2 });
   const one = await r.begun("chat:a");
   const snapshot = JSON.parse(JSON.stringify(one.snapshot()));
   r.first.detach();
@@ -355,10 +356,13 @@ test("silent: a turn taken up from another station is asked for before it is end
   const before = r.calls("thread/read").length;
   await r.pass(15.5 * MINUTE);
   await r.asked("thread/read", before + 1);
-  await settle();
+  // (its answer heard before time goes on: its silence is counted anew from there)
+  await r.says(taken, { answer: true });
   assert.deepEqual([taken.busy(), r.interrupted()], [true, false], "its app-server says it runs");
   rmSync(join(r.data, "active"));
   await r.pass(15.5 * MINUTE);
+  await r.asked("thread/read", before + 2);
+  await r.says(taken, { answer: true });
   await r.asked("turn/interrupt");
   await r.ended(heard);
 });

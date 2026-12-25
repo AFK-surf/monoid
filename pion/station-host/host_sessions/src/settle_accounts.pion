@@ -2,13 +2,13 @@ import "base_codec"
 import "host_runtime"
 import "sql_db"
 
-// What the settling had waited its whole time for, for the log: how many runners, by runtime (`agent_transcripts.pion`
+// What the settling had waited its whole time for, for the log: how many runners, by runtime (host_upkeep's
 // `RUNTIME_KINDS`, or "other"), and how many app-servers Codex chats share.
 fn settle_late_fields(db : sql_db::Db, keys : Array[String], hosts : Int) -> Array[(String, base_codec::Json)] {
   let of : Map[String, Int] = Map::new()
   for key in keys {
     let kind = match db.first("SELECT runtime FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => text_column(r, "runtime"); _ => "" }
-    let kind = if RUNTIME_KINDS.contains(kind) { kind } else { "other" }
+    let kind = if host_upkeep::RUNTIME_KINDS.contains(kind) { kind } else { "other" }
     of.set(kind, of.get(kind).unwrap_or(0) + 1)
   }
   let runtimes : Array[(String, base_codec::Json)] = []

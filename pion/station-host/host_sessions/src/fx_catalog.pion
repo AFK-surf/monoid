@@ -126,7 +126,7 @@ fn vibe_env_abs(env : Array[(String, String)]) -> Array[(String, String)] {
 }
 
 fn vibe_catalog(w : World, stop : host_runtime::CancelToken, data : String, profile : base_codec::Json) -> Result[(Array[String], base_codec::Json), String] {
-  let p = match profile_config(w, data, field(profile, "id"), "vibe") { Ok(p) => p; Err(e) => return Err(e) }
+  let p = checked_profile(profile, data, "vibe")?
   let _ = station_sys::mkdir_p(vibe_home_abs(p.home))
   let base = station_drivers::OpenOptions::new("models-" + p.id, p, p.home, "http://127.0.0.1:1/mcp", "", station_sys::env_homedir(), fn(path : String) -> Bool { fs_exists(w, path) }, fn() -> String { new_id(w) })
   let opts = station_drivers::OpenOptions::{ ..base, probe: true, route: "model-discovery", os_name: station_sys::os_name(), data_dir: data, station_env: station_environment() }
@@ -201,9 +201,9 @@ fn fx_env_abs(env : Array[(String, String)]) -> Array[(String, String)] {
   out
 }
 
-// Runs the probe for `profile` (config.json's) in its home: its models and `modelEfforts`, or the failure.
+// Runs the probe for `profile` in its home: its models and `modelEfforts`, or the failure.
 fn fx_catalog(w : World, stop : host_runtime::CancelToken, data : String, profile : base_codec::Json) -> Result[(Array[String], base_codec::Json), String] {
-  let p = match profile_config(w, data, field(profile, "id"), "fx") { Ok(p) => p; Err(e) => return Err(e) }
+  let p = checked_profile(profile, data, "fx")?
   let _ = station_sys::mkdir_p(fx_home_abs(p.home))
   let base = station_drivers::OpenOptions::new("models-" + p.id, p, p.home, "http://127.0.0.1:1/mcp", "", station_sys::env_homedir(), fn(path : String) -> Bool { fs_exists(w, path) }, fn() -> String { new_id(w) })
   let opts = station_drivers::OpenOptions::{ ..base, route: "model-discovery", os_name: station_sys::os_name(), data_dir: data, station_env: station_environment() }

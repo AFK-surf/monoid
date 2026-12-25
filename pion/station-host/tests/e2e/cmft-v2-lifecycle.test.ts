@@ -6,13 +6,14 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { endRunners } from "./end-runners.ts";
 
 type Json = any;
 
@@ -214,14 +215,7 @@ async function stopHostAndRunners(host: ChildProcess, data: string) {
     host.kill("SIGTERM");
     await new Promise((r) => host.once("exit", r));
   }
-  const runners = join(data, "run", "runners");
-  for (const f of existsSync(runners) ? readdirSync(runners).filter((n) => n.endsWith(".json")) : []) {
-    try {
-      const info = JSON.parse(readFileSync(join(runners, f), "utf8"));
-      if (typeof info.pgid === "number") try { process.kill(-info.pgid, "SIGKILL"); } catch {}
-      if (typeof info.runner === "number") try { process.kill(info.runner, "SIGKILL"); } catch {}
-    } catch {}
-  }
+  await endRunners(data);
 }
 
 test("CMFT v2 real-host lifecycle: mid-turn steer HTTP Bearer refresh & instructions restart, archive MCP drop & cold-restore unarchive, interrupted-wake replay, and out-of-scope refusal", { timeout: 120_000 }, async () => {

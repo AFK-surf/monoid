@@ -191,3 +191,35 @@ test "auto cap: cap wake failover counts aliases, deduplicates launches and forg
   debug_assert(owner.failover.in_flight_claims.length() == 0, "stop releases claim")
   cap_close(store, owner)
 }
+
+// Steps of the recovery's own query where `gone` archived chats each left a cap notice behind, beside one still waiting.
+fn cap_recovery_steps(w : World, gone : Int) -> Int {
+  station_sys::set_world(w)
+  let tag = "cap-recovery-" + gone.to_string()
+  let (dir, engine, db) = rpf_station(tag, rpf_cfg_with_fallback(scratch(tag)))
+  for i in 0..<(gone + 1) {
+    let key = "chat-" + i.to_string()
+    rpf_insert_session(db, dir, key, (i + 1).to_int64(), "cc-ok", 0)
+    let k = base_codec::json_str(key)
+    let thread = sql_db::int64_to_json((i + 1).to_int64())
+    debug_assert(db.run("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,declared,wait_seconds,profile) VALUES(?1,?1,?2,'message',10,20,'completed','waiting',30,'cc-ok')", [k, thread]).is_ok(), "the wait")
+    debug_assert(db.run("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,detail,profile) VALUES('cap:' || ?1,?1,?2,'message',30,30,'failed','other: session_cap','cc-ok')", [k, thread]).is_ok(), "the notice")
+    if i > 0 { debug_assert(db.run("UPDATE sessions SET archived_at=40 WHERE key=?1", [k]).is_ok(), "archived") }
+  }
+  let mut taken = 0
+  db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _rows : Int, steps : Int) -> Unit {
+    if sql == RESTORE_CAP_WAITS_SQL { taken = taken + steps }
+  }))
+  let owner = wt_test_owner(dir)
+  restore_cap_waits(db, owner, Map::new(), 100L)
+  db.set_query_observer(None)
+  debug_assert(owner.failover.cap_queue.len() == 1 && owner.failover.cap_queue.is_queued("chat-0"), "the live chat alone waits again")
+  engine.close()
+  taken
+}
+
+test "auto cap: a start's recovery does not read the cap notices of chats long archived" (w : World) {
+  let few = cap_recovery_steps(w, 5)
+  let many = cap_recovery_steps(w, 200)
+  debug_assert(few > 0 && few == many, "the same work for 5 and 200 notices: " + few.to_string() + " vs " + many.to_string())
+}

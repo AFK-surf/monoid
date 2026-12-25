@@ -1,3 +1,4 @@
+import "host_upkeep"
 import "locate"
 import "nodepath"
 import "station_sys"
@@ -207,7 +208,7 @@ fn claude_bring_transcript(w : World, home : String, session_id : String, cwd : 
   let here = dir + "/" + session_id + ".jsonl"
   if here == found { return }
   let _ = station_sys::mkdir_p(dir)
-  if !hard_link(found, here) && !station_sys::symlink(found, here, is_dir=false) {
+  if host_upkeep::hard_link(found, here) != 0 && !station_sys::symlink(found, here, is_dir=false) {
     io_eprintln(w, "claude: could not bring transcript for session " + session_id + " to " + here)
   }
 }

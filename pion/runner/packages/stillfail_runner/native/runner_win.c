@@ -636,20 +636,53 @@ int rr_relay(void) {
 }
 // Each pending operation retains its buffer until completion or cancellation.
 static OVERLAPPED tx;
-static uint8_t block[CHUNK], *rx, *message, *out;
-static size_t used;
+static uint8_t block[CHUNK], *rx, *message, *out, *late, *given;
+static size_t used, late_at, late_end;
 static DWORD remaining, offset;
 static void cancel(OVERLAPPED *op) {
   DWORD n;
   CancelIoEx(client, op);
   GetOverlappedResult(client, op, &n, TRUE);
 }
+static int take(DWORD n) {
+  void *p = n > INT_MAX - used ? NULL : realloc(rx, used + n);
+  if (!p)
+    return -1;
+  rx = p;
+  memcpy(rx + used, block, n);
+  used += n;
+  return 0;
+}
+// Lets the connection go, keeping what had arrived of it for LATE: up to its last whole line. Only what is there now is
+// read, so a station that still writes holds up nothing.
 void rr_leave(void) {
   if (client) {
-    if (reading)
-      cancel(&io);
+    DWORD n = 0, there = 0;
+    bool whole = true;
+    if (reading) {
+      CancelIoEx(client, &io);
+      if (GetOverlappedResult(client, &io, &n, TRUE) && n)
+        whole = !take(n);
+    }
     if (writing)
       cancel(&tx);
+    if (!whole || !PeekNamedPipe(client, NULL, 0, NULL, &there, NULL))
+      there = 0;
+    while (there) {
+      prepare_io(&io);
+      if (!ReadFile(client, block, there < CHUNK ? there : CHUNK, NULL, &io) && GetLastError() != ERROR_IO_PENDING)
+        break;
+      if (!GetOverlappedResult(client, &io, &n, TRUE) || !n || take(n))
+        break;
+      there -= n;
+    }
+    while (used && rx[used - 1] != '\n')
+      used--;
+    free(late);
+    late = rx;
+    late_at = 0;
+    late_end = used;
+    rx = NULL;
     DisconnectNamedPipe(client);
     drop(&client);
   }
@@ -698,7 +731,7 @@ int rr_send(const uint8_t *p, int n) {
   return write_next();
 }
 int rr_len(void) { return length; }
-uint8_t *rr_data(void) { return message; }
+uint8_t *rr_data(void) { return given; }
 static int next_line(void) {
   uint8_t *end = used ? memchr(rx, '\n', used) : NULL;
   if (!end)
@@ -711,6 +744,7 @@ static int next_line(void) {
     return TICK;
   }
   memcpy(message, rx, length);
+  given = message;
   used -= length;
   memmove(rx, rx + length, used);
   return MESSAGE;
@@ -740,6 +774,12 @@ static int keep(int i, uint8_t *b, uint64_t at) {
   return RR_OUT + i;
 }
 int rr_poll(uint8_t *b, uint64_t stdout_at, uint64_t stderr_at, int ms) {
+  if (late_at < late_end) {
+    given = late + late_at;
+    length = (uint8_t *)memchr(given, '\n', late_end - late_at) - given + 1;
+    late_at += length;
+    return LATE;
+  }
   if (lost) {
     rr_leave();
     return DISCONNECT;
@@ -838,18 +878,10 @@ int rr_poll(uint8_t *b, uint64_t stdout_at, uint64_t stderr_at, int ms) {
   }
   if (i == 5) {
     reading = false;
-    if (!GetOverlappedResult(client, &io, &n, FALSE) || !n || n > INT_MAX - used) {
+    if (!GetOverlappedResult(client, &io, &n, FALSE) || !n || take(n)) {
       rr_leave();
       return DISCONNECT;
     }
-    void *p = realloc(rx, used + n);
-    if (!p) {
-      rr_leave();
-      return DISCONNECT;
-    }
-    rx = p;
-    memcpy(rx + used, block, n);
-    used += n;
     int ev = next_line();
     return ev ? ev : TICK;
   }
