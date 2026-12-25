@@ -252,7 +252,7 @@ pub fn readable_station_part_view(raw : base_codec::Json, part : String, c : Pre
   if !cj_is_obj(raw) { return None }
   match part {
     "archiving" => match cj_get(raw, "archiving") {
-      Some(a) if cj_is_obj(a) && cj_num(a, "days").is_some() && cj_num(a, "slackDays").is_some() && cj_bool(a, "canEdit").is_some() =>
+      Some(a) if cj_is_obj(a) && po_finite_num(a, "days").is_some() && po_finite_num(a, "slackDays").is_some() && cj_bool(a, "canEdit").is_some() =>
       Some(core_bus::TypedStationPart::Archiving(archiving_shown(a, c.lang)))
       _ => None
     }

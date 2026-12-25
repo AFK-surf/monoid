@@ -54,7 +54,10 @@ fn pcp_why(reason : Option[base_codec::Json], lang : String) -> String {
 }
 
 fn pcp_ago(at : Double, c : PresentClock) -> String {
-  views::format_relative_time(at.floor().to_int64(), c.now, c.offset_min, c.lang)
+  match pcp_safe_whole(at.floor()) {
+    Some(ms) => views::format_relative_time(ms, c.now, c.offset_min, c.lang)
+    None => ""
+  }
 }
 
 /// `restoredLine`: what came of the restore the station was started again for; none where it went well and is said
@@ -84,16 +87,25 @@ fn pcp_restored_line(o : base_codec::Json, c : PresentClock, quiet : Bool) -> Op
   }
 }
 
-/// A whole number above zero as the station said it, else none.
+/// A finite whole number within JS safe-integer range (`±9007199254740991`), else none.
+fn pcp_safe_whole(x : Double) -> Option[Int64] {
+  if x - x == 0.0 && x == x.floor() && x >= -9007199254740991.0 && x <= 9007199254740991.0 {
+    Some(x.to_int64())
+  } else {
+    None
+  }
+}
+
+/// A whole number above zero within JS safe-integer range as the station said it, else none.
 fn pcp_above_zero(o : base_codec::Json, key : String) -> Option[Double] {
   match cj_num(o, key) {
-    Some(n) => if n - n == 0.0 && n > 0.0 && n == n.floor() { Some(n) } else { None }
+    Some(n) => if n - n == 0.0 && n > 0.0 && n == n.floor() && n <= 9007199254740991.0 { Some(n) } else { None }
     None => None
   }
 }
 
 fn pcp_whole(n : Option[Double]) -> Option[Int64] {
-  match n { Some(x) => Some(x.to_int64()); None => None }
+  match n { Some(x) => pcp_safe_whole(x); None => None }
 }
 
 /// `s3TargetOf`: one S3 / R2 target of the station's backup settings, with its line and level.
@@ -103,7 +115,7 @@ fn pcp_s3_target(s : base_codec::Json, station_to : Double, c : PresentClock) ->
   let name = pcp_or(pcp_or(pcp_str(s, "name"), pcp_str(s, "bucket")), pcp_short(id))
   let s_to = pcp_num(s, "to")
   let at = match cj_num(s, "at") {
-    Some(n) => if n - n == 0.0 { Some(n) } else { None }
+    Some(n) => if n - n == 0.0 && n >= -9007199254740991.0 && n <= 9007199254740991.0 { Some(n) } else { None }
     None => None
   }
   let error = cj_text(s, "error")
@@ -136,7 +148,7 @@ fn pcp_s3_target(s : base_codec::Json, station_to : Double, c : PresentClock) ->
     key_fingerprint: pcp_str(s, "keyFingerprint"),
     include_attachments: Some(!cj_false(s, "includeAttachments")),
     include_transcripts: Some(!cj_false(s, "includeTranscripts")),
-    to: s_to.to_int64(),
+    to: pcp_safe_whole(s_to).unwrap_or(0L),
     at: pcp_whole(at),
     error,
     reason,

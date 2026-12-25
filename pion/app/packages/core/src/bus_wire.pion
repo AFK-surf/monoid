@@ -612,18 +612,6 @@ fn typed_prune(most : Int) -> Unit {
   typed_heads.extend(rest)
 }
 
-/// Whether typed view `view` is of a sensitive topic (`linkRooms`, `vaultUses`, `vaultItems`, `stationPart` `machineLogins`/`logins`,
-/// `handover`):
-/// never kept past what holds it.
-fn typed_view_sensitive(view : core_bus::TypedView) -> Bool {
-  match view {
-    core_bus::TypedView::LinkRooms(_) | core_bus::TypedView::VaultUses(_) | core_bus::TypedView::VaultItems(_) => true
-    core_bus::TypedView::Handover(_) => true
-    core_bus::TypedView::StationPart(sp) => core_bus::typed_station_part_is_sensitive(sp)
-    _ => false
-  }
-}
-
 /// Whether typed view `view` holds unsanitized kept-stripped fields (`station` `machineLogins`/`profiles[].login`,
 /// `stationPart` `profiles[].login`): dropped as soon as no live subscription or `parsed_left` holds its head.
 fn typed_view_unsanitized(view : core_bus::TypedView) -> Bool {
@@ -634,10 +622,10 @@ fn typed_view_unsanitized(view : core_bus::TypedView) -> Bool {
   }
 }
 
-/// Whether typed view entry `e` is sensitive or unsanitized and nothing holds its value: no subscription, nor the
-/// message left parsed for its frame (`parsed_left`).
+/// Whether typed view entry `e` is sensitive (`core_bus::view_is_sensitive`) or unsanitized and nothing holds its
+/// value: no subscription, nor the message left parsed for its frame (`parsed_left`).
 fn typed_sensitive_loose(e : (codec::Json, core_bus::TypedView, Option[ChatSizes])) -> Bool {
-  (typed_view_sensitive(e.1) || typed_view_unsanitized(e.1)) && !client.holds_value(e.0) &&
+  (core_bus::view_is_sensitive(e.1) || typed_view_unsanitized(e.1)) && !client.holds_value(e.0) &&
   !(parsed_left.v is Some((_, codec::Json::Object(m), _)) && collections::ordered_map_get_mapkey(m, "value") is Some(v) && physical_equal(v, e.0))
 }
 

@@ -267,11 +267,18 @@ fn po_mode_hint(mode : String, lang : String) -> String {
   }
 }
 
+fn po_finite_num(view : base_codec::Json, key : String) -> Option[Double] {
+  match cj_num(view, key) {
+    Some(n) if n - n == 0.0 => Some(n)
+    _ => None
+  }
+}
+
 /// `archiving`: how a station archives on its own, as its row and its page in 设置 › 归档 say it. A station from before
 /// may still say `reviewed` (archiving only what its archive review recommended, gone with it): read as idle.
 pub fn archiving_shown(view : base_codec::Json, lang : String) -> core_bus::TypedArchivingView {
-  let days = cj_num(view, "days").unwrap_or(0.0)
-  let slack = cj_num(view, "slackDays").unwrap_or(0.0)
+  let days = po_finite_num(view, "days").unwrap_or(0.0)
+  let slack = po_finite_num(view, "slackDays").unwrap_or(0.0)
   let mode = if days <= 0.0 { "off" } else { "idle" }
   let how = if mode == "off" { po_mode_word(mode, lang) } else { po_mode_word(mode, lang) + " · " + po_days_text(days, lang) }
   let offered = po_days_offered(days, PO_IDLE_DAYS)

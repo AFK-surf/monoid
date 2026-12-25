@@ -503,7 +503,7 @@ test "an agent's history is found by its typed head, which keeps all but its ite
 ///|
 /// How many sensitive typed views the app keeps now.
 fn tw_sensitive_kept() -> Int {
-  collections::arr_iter(typed_heads).filter(fn(e) { typed_view_sensitive(e.1) }).count()
+  collections::arr_iter(typed_heads).filter(fn(e) { core_bus::view_is_sensitive(e.1) }).count()
 }
 
 ///|

@@ -527,7 +527,7 @@ pub fn typed_station_part_sanitize_kept(v : TypedStationPart) -> TypedStationPar
 /// Whether `view` is of a sensitive topic: never kept past what holds it.
 pub fn view_is_sensitive(view : TypedView) -> Bool {
   match view {
-    TypedView::LinkRooms(_) | TypedView::VaultUses(_) | TypedView::VaultItems(_) | TypedView::Handover(_) => true
+    TypedView::LinkRooms(_) | TypedView::VaultUses(_) | TypedView::VaultItems(_) | TypedView::Handover(_) | TypedView::SlackTokens(_) => true
     TypedView::StationPart(sp) => typed_station_part_is_sensitive(sp)
     _ => false
   }

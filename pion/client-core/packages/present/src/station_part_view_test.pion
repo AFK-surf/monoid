@@ -94,3 +94,46 @@ test "copies S3 None optional flags stay absent on present_copies JSON and expli
   spv_must(cj_get(s3[0], "reason") is Some(base_codec::Json::Null), "reason null")
   spv_must(cj_get(s3[0], "othersHeld") is None, "othersHeld omitted")
 }
+
+test "copies and archiving guard non-finite, fractional, and out-of-range numbers" {
+  let c = PresentClock::{ now: 1795442400000L, offset_min: 0, lang: "en", origin: "" }
+  let nan = base_codec::Json::Num(0.0 / 0.0, "")
+  let inf = base_codec::Json::Num(1.0 / 0.0, "")
+  let huge = base_codec::Json::Num(1.0e20, "")
+  let frac = base_codec::Json::Num(12.5, "")
+  // archiving rejects NaN/Infinity in readable_station_part_view and defaults them to 0.0 in archiving_shown.
+  for bad in [nan, inf] {
+    let arch = base_codec::json_obj([("days", bad), ("slackDays", base_codec::json_int(0)), ("canEdit", base_codec::json_bool(true))])
+    spv_must(readable_station_part_view(base_codec::json_obj([("archiving", arch)]), "archiving", c) is None, "non-finite archiving days rejected")
+    let shown_a = archiving_shown(arch, "en")
+    spv_must(shown_a.days == 0.0 && shown_a.slack_days == 0.0, "archiving_shown replaces non-finite with 0")
+    let arch_s = base_codec::json_obj([("days", base_codec::json_int(3)), ("slackDays", bad), ("canEdit", base_codec::json_bool(true))])
+    spv_must(readable_station_part_view(base_codec::json_obj([("archiving", arch_s)]), "archiving", c) is None, "non-finite archiving slackDays rejected")
+  }
+  // copies rejects non-integer/out-of-range Int64 fields cleanly without trapping.
+  let raw = base_codec::json_obj([
+    ("line", base_codec::json_str("ok")), ("level", base_codec::json_str("ok")),
+    ("keepers", base_codec::json_arr([])), ("offers", base_codec::json_arr([])),
+    ("canRestore", base_codec::json_bool(false)), ("formerly", base_codec::json_arr([])),
+    ("canRetire", base_codec::json_bool(false)), ("taking", base_codec::json_arr([])),
+    ("backup", base_codec::json_obj([
+      ("mode", base_codec::json_str("manual")), ("stations", base_codec::json_arr([])),
+      ("acceptOthers", base_codec::json_bool(false)), ("peers", base_codec::json_arr([])),
+      ("s3StoppedAt", huge),
+      ("s3Returning", base_codec::json_obj([("left", huge), ("short", frac)])),
+      ("s3", base_codec::json_arr([base_codec::json_obj([
+        ("id", base_codec::json_str("s1")), ("name", base_codec::json_str("R2")),
+        ("endpoint", base_codec::json_str("https://r2.example.com")), ("region", base_codec::json_str("auto")),
+        ("bucket", base_codec::json_str("b")), ("prefix", base_codec::json_str("")),
+        ("to", frac), ("at", frac), ("othersHeld", huge),
+      ])])),
+      ("settingsSummary", base_codec::json_str("manual")),
+    ])),
+  ])
+  guard copies_shown(raw, c) is Some(cp) && cp.backup is Some(cb) else { panic("copies_shown guarded") }
+  spv_must(cb.s3_stopped is None, "huge s3StoppedAt dropped")
+  spv_must(cb.s3_returning is None, "huge s3Returning.left dropped")
+  spv_must(cb.s3.items[0].to == 0L, "fractional s3.to falls back to 0")
+  spv_must(cb.s3.items[0].at is None, "fractional s3.at dropped")
+  spv_must(cb.s3.items[0].others_held is None, "huge s3.othersHeld dropped")
+}

@@ -830,4 +830,34 @@ test "kept_values: remember_view strips stationPart(profiles).login, rejects mac
     _ => panic("first: logins must not return keep token")
   }
   ft_must(r.kept_count() == 0, "sensitive parts left nothing in router kept cache")
+
+  // A kept View stores a placeholder Json::Arr([]) alongside Some(view); KeptValues::take must never match it as Same
+  // when a resubscribe with `have` evaluates to Value([]) or Value(null).
+  let fake_p = ProtoFakeDb::new()
+  let db_p = unwrap_sql_p(sql::Sql::open(fake_p.shell, "acct"))
+  let rp = Slice1Router::new(db_p, store::MdStore::new(db_p, "s1"), workspace="ws1")
+  rp.set_gen_of(fn(_ : Topic) -> (Int64, Int64) { (1L, 0L) })
+  let up_view = core_bus::TypedView::StationPart(core_bus::TypedStationPart::Updates(core_bus::Rows::of([])))
+  let mode = [0]
+  rp.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] {
+    match mode[0] {
+      0 => Some(CoreEvent::View(id, up_view))
+      1 => Some(CoreEvent::Value(id, base_codec::json_arr([]), None))
+      _ => Some(CoreEvent::Value(id, base_codec::json_null(), None))
+    }
+  })
+  for next_mode in [1, 2] {
+    mode[0] = 0
+    let _ = rp.handle(CoreRequest::Subscribe(10L, t_up, false, None, None, SubGen::none()))
+    let tok = match rp.handle(CoreRequest::Unsubscribe(10L, true, true)) {
+      Some(CoreEvent::Unsubscribed(_, Some(t))) => t
+      _ => panic("expected keep token for updates view")
+    }
+    mode[0] = next_mode
+    match rp.handle(CoreRequest::Subscribe(11L, t_up, false, None, Some(tok), SubGen::none())) {
+      Some(CoreEvent::Value(_, _, _)) => ()
+      _ => panic("kept View placeholder must never match Value fallback as Same (mode " + next_mode.to_string() + ")")
+    }
+    let _ = rp.handle(CoreRequest::Unsubscribe(11L, true, false))
+  }
 }
