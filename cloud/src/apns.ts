@@ -20,6 +20,7 @@ export interface ApnsKey {
 
 const TOPIC = "fail.still.iphone";
 const KEEP_S = 40 * 60;
+const MAX_CACHED_TOKENS = 32;
 
 /** Extracts a safe APNs error reason identifier (no token/PII) from a JSON error body. */
 function apnsReason(text: string): string | undefined {
@@ -32,16 +33,41 @@ function apnsReason(text: string): string | undefined {
   return undefined;
 }
 
-/** Each key's provider token, by its key id. */
+/** Each key's provider token, keyed by its full signing identity (`keyId`, `teamId`, PEM). */
 const cached = new Map<string, { token: Promise<string>; until: number }>();
+
+function tokenCacheKey(key: ApnsKey): string {
+  return `${key.keyId}\0${key.teamId}\0${key.key}`;
+}
+
+function pruneCachedTokens(now: number): void {
+  for (const [cacheKey, entry] of cached) {
+    if (entry.until <= now) cached.delete(cacheKey);
+  }
+  while (cached.size >= MAX_CACHED_TOKENS) {
+    const oldest = cached.keys().next().value;
+    if (oldest === undefined) break;
+    cached.delete(oldest);
+  }
+}
 
 /** The key in APNS_KEY, or null when it is not one. */
 export function apnsKey(json: string | undefined): ApnsKey | null {
   if (!json) return null;
   try {
-    const value = JSON.parse(json) as Partial<ApnsKey>;
-    if (typeof value.keyId !== "string" || typeof value.teamId !== "string" || typeof value.key !== "string") return null;
-    return { keyId: value.keyId, teamId: value.teamId, key: value.key, topic: typeof value.topic === "string" && value.topic ? value.topic : TOPIC };
+    const value = JSON.parse(json) as Partial<ApnsKey> | null;
+    if (!value || typeof value !== "object") return null;
+    if (
+      typeof value.keyId !== "string" || !value.keyId.trim() ||
+      typeof value.teamId !== "string" || !value.teamId.trim() ||
+      typeof value.key !== "string" || !value.key.trim()
+    ) return null;
+    return {
+      keyId: value.keyId,
+      teamId: value.teamId,
+      key: value.key,
+      topic: typeof value.topic === "string" && value.topic.trim() ? value.topic.trim() : TOPIC,
+    };
   } catch {
     return null;
   }
@@ -65,14 +91,21 @@ export function apnsKeys(json: string | undefined, more: string | undefined): Ap
 /** The provider token, made once however many pushes want it at the same time. */
 function providerToken(key: ApnsKey): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
-  const kept = cached.get(key.keyId);
-  if (kept && kept.until > now) return kept.token;
+  const cacheKey = tokenCacheKey(key);
+  const kept = cached.get(cacheKey);
+  if (kept && kept.until > now) {
+    cached.delete(cacheKey);
+    cached.set(cacheKey, kept);
+    return kept.token;
+  }
+  cached.delete(cacheKey);
+  pruneCachedTokens(now);
   const token = importPKCS8(key.key, "ES256").then((pk) =>
     new SignJWT({}).setProtectedHeader({ alg: "ES256", kid: key.keyId }).setIssuer(key.teamId).setIssuedAt(now).sign(pk),
   );
-  cached.set(key.keyId, { token, until: now + KEEP_S });
+  cached.set(cacheKey, { token, until: now + KEEP_S });
   token.catch(() => {
-    if (cached.get(key.keyId)?.token === token) cached.delete(key.keyId);
+    if (cached.get(cacheKey)?.token === token) cached.delete(cacheKey);
   });
   return token;
 }
@@ -81,6 +114,8 @@ function providerToken(key: ApnsKey): Promise<string> {
 export async function apnsActivity(key: ApnsKey, push: LivePush): Promise<Outcome> {
   const host = push.sandbox ? "api.sandbox.push.apple.com" : "api.push.apple.com";
   const body = JSON.stringify({ aps: push.aps });
+  const cacheKey = tokenCacheKey(key);
+  const expiration = push.aps["dismissal-date"] ?? push.aps["stale-date"];
   for (let attempt = 0; attempt < 2; attempt++) {
     const jwtPromise = providerToken(key);
     const jwt = await jwtPromise;
@@ -91,18 +126,18 @@ export async function apnsActivity(key: ApnsKey, push: LivePush): Promise<Outcom
         "apns-topic": key.topic + ".push-type.liveactivity",
         "apns-push-type": "liveactivity",
         "apns-priority": push.urgent ? "10" : "5",
-        "apns-expiration": String(push.aps["dismissal-date"] ?? push.aps["stale-date"]),
+        ...(typeof expiration === "number" && Number.isFinite(expiration) ? { "apns-expiration": String(expiration) } : {}),
         "content-type": "application/json",
       },
       body,
     });
     if (response.ok) {
-      await response.body?.cancel();
+      await response.body?.cancel().catch(() => {});
       return "sent";
     }
     const text = await response.text().catch(() => "");
     if (text.includes("ExpiredProviderToken") || text.includes("InvalidProviderToken")) {
-      if (cached.get(key.keyId)?.token === jwtPromise) cached.delete(key.keyId);
+      if (cached.get(cacheKey)?.token === jwtPromise) cached.delete(cacheKey);
       if (attempt === 0) continue;
     }
     if (response.status === 410 || text.includes("BadDeviceToken")) return "gone";
@@ -151,6 +186,7 @@ export async function apnsPush(key: ApnsKey, token: string, sandbox: boolean, da
   const tag = data.tag ?? "";
   const host = sandbox ? "api.sandbox.push.apple.com" : "api.push.apple.com";
   const collapse = tag && !silent ? await collapseId(tag) : "";
+  const cacheKey = tokenCacheKey(key);
   // (`type` "notice": invar's ios_app.m hands the app only a notice's background push, `mb_core_pushed`; the app tells a
   // dismissal by its `seq`, and one from before brings the chat, as for any notice)
   const body = silent
@@ -174,12 +210,12 @@ export async function apnsPush(key: ApnsKey, token: string, sandbox: boolean, da
       body,
     });
     if (response.ok) {
-      await response.body?.cancel();
+      await response.body?.cancel().catch(() => {});
       return "sent";
     }
     const text = await response.text().catch(() => "");
     if (text.includes("ExpiredProviderToken") || text.includes("InvalidProviderToken")) {
-      if (cached.get(key.keyId)?.token === jwtPromise) cached.delete(key.keyId);
+      if (cached.get(cacheKey)?.token === jwtPromise) cached.delete(cacheKey);
       if (attempt === 0) continue;
     }
     if (text.includes("DeviceTokenNotForTopic")) return "other";

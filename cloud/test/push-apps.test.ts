@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { exportPKCS8, generateKeyPair } from "jose";
-import { apnsActivity, apnsPush, apnsPushAny } from "../src/apns.ts";
+import { exportPKCS8, generateKeyPair, jwtVerify } from "jose";
+import { apnsActivity, apnsKey, apnsKeys, apnsPush, apnsPushAny } from "../src/apns.ts";
 import { fcmPush, fcmPushAny } from "../src/fcm.ts";
 
 for (const provider of ["apns", "fcm"] as const) {
@@ -224,4 +224,103 @@ test("apnsPush and fcmPush expose safe non-PII error codes via told and drop uns
     { status: 500 },
   ]);
   assert.equal(JSON.stringify(fcmTold).includes(fcmToken), false);
+});
+
+test("apnsPush keys provider token cache by teamId and private key PEM instead of keyId alone", async (t) => {
+  const pairA = await generateKeyPair("ES256", { extractable: true });
+  const pairB = await generateKeyPair("ES256", { extractable: true });
+  const pemA = await exportPKCS8(pairA.privateKey);
+  const pemB = await exportPKCS8(pairB.privateKey);
+
+  const auths: string[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    auths.push(new Headers(init.headers).get("authorization") ?? "");
+    return new Response(null, { status: 200 });
+  });
+
+  const token = "aa".repeat(32);
+  const keyA = { keyId: "SHARED1", teamId: "TEAM_A", key: pemA, topic: "app.a" };
+  const keyDiffTeam = { keyId: "SHARED1", teamId: "TEAM_B", key: pemA, topic: "app.b" };
+  const keyDiffPem = { keyId: "SHARED1", teamId: "TEAM_A", key: pemB, topic: "app.c" };
+
+  assert.equal(await apnsPush(keyA, token, false, { title: "1" }), "sent");
+  assert.equal(await apnsPush(keyDiffTeam, token, false, { title: "2" }), "sent");
+  assert.equal(await apnsPush(keyDiffPem, token, false, { title: "3" }), "sent");
+  assert.equal(auths.length, 3);
+
+  const jwt1 = auths[0]!.replace(/^bearer /i, "");
+  const jwt2 = auths[1]!.replace(/^bearer /i, "");
+  const jwt3 = auths[2]!.replace(/^bearer /i, "");
+
+  const v1 = await jwtVerify(jwt1, pairA.publicKey, { algorithms: ["ES256"], issuer: "TEAM_A" });
+  assert.equal(v1.protectedHeader.kid, "SHARED1");
+  const v2 = await jwtVerify(jwt2, pairA.publicKey, { algorithms: ["ES256"], issuer: "TEAM_B" });
+  assert.equal(v2.protectedHeader.kid, "SHARED1");
+  const v3 = await jwtVerify(jwt3, pairB.publicKey, { algorithms: ["ES256"], issuer: "TEAM_A" });
+  assert.equal(v3.protectedHeader.kid, "SHARED1");
+});
+
+test("apnsActivity omits apns-expiration when neither dismissal-date nor stale-date is set", async (t) => {
+  const privateKey = await exportPKCS8((await generateKeyPair("ES256", { extractable: true })).privateKey);
+  const key = { keyId: "act-exp-key", teamId: "TEAM", key: privateKey, topic: "fail.still.iphone" };
+  const seenHeaders: Headers[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    seenHeaders.push(new Headers(init.headers));
+    return new Response(null, { status: 200 });
+  });
+
+  const base = {
+    token: "bb".repeat(32),
+    app: "fail.still.iphone",
+    sandbox: false,
+    urgent: false,
+  };
+  assert.equal(await apnsActivity(key, {
+    ...base,
+    aps: { timestamp: 1700000000, event: "update", "content-state": { rows: [], version: 1 } },
+  }), "sent");
+  assert.equal(seenHeaders[0]!.has("apns-expiration"), false);
+
+  assert.equal(await apnsActivity(key, {
+    ...base,
+    aps: { timestamp: 1700000000, event: "update", "content-state": { rows: [], version: 2 }, "stale-date": 1700000600 },
+  }), "sent");
+  assert.equal(seenHeaders[1]!.get("apns-expiration"), "1700000600");
+
+  assert.equal(await apnsActivity(key, {
+    ...base,
+    aps: { timestamp: 1700000000, event: "end", "content-state": { rows: [], version: 3 }, "stale-date": 1700000600, "dismissal-date": 1700000900 },
+  }), "sent");
+  assert.equal(seenHeaders[2]!.get("apns-expiration"), "1700000900");
+});
+
+test("apnsKey rejects empty required fields so a blank primary key cannot shadow APNS_KEY_MORE", () => {
+  assert.equal(apnsKey(JSON.stringify({ keyId: "", teamId: "TEAM", key: "PEM" })), null);
+  assert.equal(apnsKey(JSON.stringify({ keyId: "K1", teamId: "   ", key: "PEM" })), null);
+  assert.equal(apnsKey(JSON.stringify({ keyId: "K1", teamId: "TEAM", key: "" })), null);
+  assert.equal(apnsKey("null"), null);
+  const valid = { keyId: "K2", teamId: "TEAM", key: "PEM" };
+  const keys = apnsKeys(JSON.stringify({ keyId: "", teamId: "", key: "" }), JSON.stringify(valid));
+  assert.deepEqual(keys, [{ keyId: "K2", teamId: "TEAM", key: "PEM", topic: "fail.still.iphone" }]);
+});
+
+test("apnsPush and apnsActivity return sent even when response.body.cancel rejects after 200 OK", async (t) => {
+  const privateKey = await exportPKCS8((await generateKeyPair("ES256", { extractable: true })).privateKey);
+  const key = { keyId: "cancel-err-key", teamId: "TEAM", key: privateKey, topic: "fail.still.iphone" };
+  t.mock.method(globalThis, "fetch", async () => {
+    const res = new Response("ok", { status: 200 });
+    Object.defineProperty(res, "body", {
+      value: { cancel: () => Promise.reject(new Error("stream reset")) },
+    });
+    return res;
+  });
+
+  assert.equal(await apnsPush(key, "cc".repeat(32), false, { title: "Hi" }), "sent");
+  assert.equal(await apnsActivity(key, {
+    token: "dd".repeat(32),
+    app: "fail.still.iphone",
+    sandbox: false,
+    urgent: true,
+    aps: { timestamp: 1700000000, event: "update", "content-state": { rows: [], version: 1 }, "stale-date": 1700000600 },
+  }), "sent");
 });
