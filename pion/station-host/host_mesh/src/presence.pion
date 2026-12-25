@@ -44,6 +44,7 @@ pub enum PlaneMessage {
   Watch(Reply)
   WatchRostersLatch(RosterLatch)
   WatchMemberAuthority(RosterLatch)
+  WatchSlots(RosterLatch)
   WatchSaid(PlaneSaidLatch)
   Forward(String,Reply)
   Members(MemberQueue,Int64)

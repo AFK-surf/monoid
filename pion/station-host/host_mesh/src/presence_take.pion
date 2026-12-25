@@ -97,6 +97,7 @@ fn Plane::take_message(self : Plane, w : World, store : station_cloud::CloudStor
     Watch(to) => p.watchers.push(to)
     WatchRostersLatch(l) => p.roster_latches.push(l)
     WatchMemberAuthority(l) => p.members.authority.push(l)
+    WatchSlots(l) => p.net.bus.slot_watchers.push(l)
     WatchSaid(ch) => p.said_watchers.push(ch)
     Rosters(to) => to.tell(Ok(PeerAnswer::of(p.rosters(clock_now_ms(w)/1000L),None)))
     Members(queue,wake) => p.install_members(queue,wake)
