@@ -70,7 +70,7 @@ test "note_entry_write preserves logical batch size across chunk split and respe
   let mut count = 0
   for _ in all_out.split(",") { count += 1 }
   ews_must(count == 12 && !all_out.contains("other"), "all 12 kept: " + all_out)
-  db.entry_writes.set("secret-id", (1, 9L))
+  db.pref_writes.set("entry:secret-id", (1, 9L))
   let bad = take_entry_writes(db)
   ews_must(bad == "other=1/9", "unknown folded: " + bad)
 
@@ -82,15 +82,59 @@ test "note_entry_write preserves logical batch size across chunk split and respe
 
   db.write_stats = false
   note_entry_write(db, 1600, 1)
-  ews_must(db.entry_writes.length() == 0, "write_stats off excluded")
+  ews_must(db.pref_writes.length() == 0, "write_stats off excluded")
   db.write_stats = true
 
   db.set_read_only(true)
   note_entry_write(db, 1600, 1)
-  ews_must(db.entry_writes.length() == 0, "read-only excluded")
+  ews_must(db.pref_writes.length() == 0, "read-only excluded")
   db.set_read_only(false)
 
   db.close()
   note_entry_write(db, 1600, 1)
-  ews_must(db.entry_writes.length() == 0, "closed excluded")
+  ews_must(db.pref_writes.length() == 0, "closed excluded")
+}
+
+test "entry: and pref_writes partitions on db.pref_writes do not evict or drain each other" {
+  let mock = RowCacheMockDb::new()
+  let db = rc_open(mock)
+  // Fill pref partition to its 64-bucket cap first; all 12 entry buckets must still record cleanly.
+  for i in 0..<64 {
+    db.pref_writes.set("pref_slot_" + i.to_string(), (1, 10L))
+  }
+  for sz in [100, 600, 1200, 1600, 2200, 5000] {
+    note_entry_write(db, sz, 1)
+    note_entry_write(db, sz, 3)
+  }
+  ews_must(db.pref_writes.length() == 76, "64 pref + 12 entry coexist: " + db.pref_writes.length().to_string())
+
+  // Draining prefs clears only non-entry keys and leaves all 12 entry buckets intact.
+  let pw_out = take_pref_writes(db)
+  ews_must(pw_out.contains("other=64/640") && !pw_out.contains("entry:"), "pref drain isolated: " + pw_out)
+  ews_must(db.pref_writes.length() == 12, "12 entry buckets left after pref drain")
+  // Calling take_pref_writes again when only entry keys remain returns empty without deleting them.
+  ews_must(take_pref_writes(db) == "" && db.pref_writes.length() == 12, "empty pref drain preserves entry keys")
+
+  // Adding a pref key while 12 entry keys exist must not affect entry keys, and draining entry leaves pref intact.
+  note_pref_write(db, "ws", "opened", "[]")
+  note_pref_write(db, "ws", "links", "[]")
+  let e_out = take_entry_writes(db)
+  let mut e_count = 0
+  for _ in e_out.split(",") { e_count += 1 }
+  ews_must(e_count == 12 && !e_out.contains("opened") && !e_out.contains("other"), "entry drain isolated: " + e_out)
+  ews_must(db.pref_writes.length() == 2 && db.pref_writes.contains("opened") && db.pref_writes.contains("links"), "pref keys preserved after entry drain")
+
+  // Adding 64 more synthetic pref keys while 12 entry keys exist still enforces the 64-bucket pref cap without evicting entry keys.
+  for sz in [100, 600, 1200, 1600, 2200, 5000] {
+    note_entry_write(db, sz, 1)
+    note_entry_write(db, sz, 3)
+  }
+  for i in 0..<62 {
+    db.pref_writes.set("b" + i.to_string(), (1, 1L))
+  }
+  note_pref_write(db, "ws", "ways", "{}")
+  ews_must(db.pref_writes.length() == 76 && !db.pref_writes.contains("ways"), "pref cap counts only non-entry keys: " + db.pref_writes.length().to_string())
+  ews_must(take_entry_writes(db).split(",").length() == 12 && db.pref_writes.length() == 64, "entry drain leaves 64 pref keys")
+  ews_must(take_pref_writes(db) != "" && db.pref_writes.length() == 0, "final pref drain empties map")
+  db.close()
 }
