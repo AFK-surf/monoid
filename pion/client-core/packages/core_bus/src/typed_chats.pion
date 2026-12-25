@@ -945,7 +945,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::VaultUses(x), TypedView::VaultUses(y)) => x == y
     (TypedView::LinkRooms(x), TypedView::LinkRooms(y)) => x == y
     (TypedView::VaultItems(x), TypedView::VaultItems(y)) => x == y
-    (TypedView::Drive(x), TypedView::Drive(y)) => typed_drive_same(x, y)
+    (TypedView::Drive(x), TypedView::Drive(y)) => x == y
     (TypedView::UsageWorkload(x), TypedView::UsageWorkload(y)) => x == y
     (TypedView::UsageRecap(x), TypedView::UsageRecap(y)) => x == y
     (TypedView::Usage(x), TypedView::Usage(y)) => x == y
@@ -981,7 +981,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::AgentEnvForm(x), TypedView::AgentEnvForm(y)) => x == y
     (TypedView::Station(x), TypedView::Station(y)) => typed_station_same(x, y)
     (TypedView::StationPart(x), TypedView::StationPart(y)) => typed_station_part_same(x, y)
-    (TypedView::Handover(x), TypedView::Handover(y)) => typed_handover_same(x, y)
+    (TypedView::Handover(x), TypedView::Handover(y)) => x == y
     _ => false
   }
 }

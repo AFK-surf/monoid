@@ -172,6 +172,29 @@ pub fn Effects::station_rpc(self : Effects, op : String, payload : proto::Json) 
   id
 }
 
+/// Asks after the person's own sign-in for `signin` secret `key` (a view's alone, from `v1alpha2`): the answer is
+/// `signin_result`'s. The host shows the sign-in itself, naming the plugin and the site.
+pub fn Effects::signin_status(self : Effects, key : String) -> Int64 {
+  self.signin(key, "status")
+}
+
+/// Has the person sign in for `signin` secret `key`, from a press alone: resumed once they did (`signin_result`), or
+/// failed with `signin_cancelled`, `signin_denied`, `signin_expired` or `signin_unavailable`.
+pub fn Effects::signin_begin(self : Effects, key : String) -> Int64 {
+  self.signin(key, "begin")
+}
+
+/// Signs the person out: their token for `key` is deleted from their device.
+pub fn Effects::signin_out(self : Effects, key : String) -> Int64 {
+  self.signin(key, "out")
+}
+
+fn Effects::signin(self : Effects, key : String, action : String) -> Int64 {
+  let id = self.id()
+  self.items.push(proto::Effect::UiSignin(id, key, action))
+  id
+}
+
 /// Ends the call, to be resumed with every effect's result and `state` (non-empty). With no
 /// effects there is nothing to wait for: `Done(null)`.
 pub fn Effects::then(self : Effects, state : String) -> proto::InvokeResult {
@@ -204,6 +227,18 @@ pub fn http_result(results : Array[proto::AsyncResult], id : Int64) -> Option[(I
   for r in results {
     match r {
       proto::AsyncResult::HttpResponse(rid, status, _, body) => if rid == id { return Some((status, body)) }
+      _ => ()
+    }
+  }
+  None
+}
+
+/// What a sign-in effect answered: whether the person is signed in, and whether this device can sign them in at all
+/// (a browser cannot). None when it failed or is absent.
+pub fn signin_result(results : Array[proto::AsyncResult], id : Int64) -> Option[(Bool, Bool)] {
+  for r in results {
+    match r {
+      proto::AsyncResult::RpcReply(rid, p) => if rid == id { return Some((proto::jbool(p, "signedIn") == Some(true), proto::jbool(p, "available") == Some(true))) }
       _ => ()
     }
   }

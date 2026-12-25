@@ -11,10 +11,6 @@ export const KNOWN_RUN = {
   "tags | stations | a8d3780a0d8bd51c | calls": 15,
   "call:chats.window | chats | d921be81c949ec39 | steps": 744,
   "call:chats.window | chats | d921be81c949ec39 | stepsMax": 744,
-  "call:chat.pin | chats | 21ba4bf7285cdafa | steps": 1714,
-  "call:chat.pin | chats | 21ba4bf7285cdafa | stepsMax": 1714,
-  "call:chat.archive | chats | 21ba4bf7285cdafa | steps": 1714,
-  "call:chat.archive | chats | 21ba4bf7285cdafa | stepsMax": 1714,
   "call:chat.pin | stations | 9af838f928339402 | steps": 1533,
   "call:chat.pin | stations | 9af838f928339402 | stepsMax": 1533,
   "call:chat.pin | stations | bd062e8d4ef51061 | steps": 1387,
@@ -43,14 +39,6 @@ export const KNOWN_TEN = {
   "otherPresets | stations | 183936e5fd467a1b | new": 13,
   "tags | stations | a8d3780a0d8bd51c | calls": 50,
   "call:chats.window | chats | bb604fc30a806ae5 | new": 2504,
-  "call:chat.pin | chats | 21ba4bf7285cdafa | steps": 5508,
-  "call:chat.pin | chats | 21ba4bf7285cdafa | stepsMax": 5508,
-  "call:chat.pin | chats | 80bf726ccb795fe0 | steps": 219,
-  "call:chat.pin | chats | 80bf726ccb795fe0 | stepsMax": 219,
-  "call:chat.archive | chats | 21ba4bf7285cdafa | steps": 5508,
-  "call:chat.archive | chats | 21ba4bf7285cdafa | stepsMax": 5508,
-  "call:chat.archive | chats | 80bf726ccb795fe0 | steps": 219,
-  "call:chat.archive | chats | 80bf726ccb795fe0 | stepsMax": 219,
   "call:chats.window | stations | c1257b5195109e23 | new": 2277,
   "call:chats.window | stations | d921be81c949ec39 | steps": 873,
   "call:chats.window | stations | d921be81c949ec39 | stepsMax": 873,
@@ -82,8 +70,6 @@ export const WHY = {
     "Read the kept tag counts once per authorized station. Calls grow with the number of stations in the workspace. Mender: the database performance line.",
   "d921be81c949ec39":
     "chats.window widens the list to 60 rows and fetches row cache entries joined with chat. At 3x chats more rows miss the warm chat_row cache and fall back to chat.json. Mender: the database performance line.",
-  "21ba4bf7285cdafa":
-    "After chat.pin or chat.archive, refresh:chats recounts projects by scanning chat_station_archive_project_top across the station's unarchived chats (606 -> 1714 steps at 3x chats). Mender: the database performance line.",
   "9af838f928339402":
     "After chat.pin or chat.archive, refresh:chats runs a per-station json_each correlated subquery over chat_visible to merge window ordering across all workspace stations. Mender: the database performance line.",
   "bd062e8d4ef51061":
@@ -98,8 +84,6 @@ export const WHY = {
     "chat_row / chat fetch variant triggered during chat.pin refresh only at 3x stations. Mender: the database performance line.",
   "bb604fc30a806ae5":
     "chats.window widening to 60 rows takes a UNION ALL chat_visible branch only at 10x chats. Mender: the database performance line.",
-  "80bf726ccb795fe0":
-    "After chat.pin or chat.archive, refresh:chats recounts tags via chat_tag_archive_top GROUP BY g.tag, which grows at 10x chats. Mender: the database performance line.",
   "c1257b5195109e23":
     "chats.window widening to 60 rows takes a chat_recent fallback branch only at 10x stations. Mender: the database performance line.",
   "4afa8e8771191070":

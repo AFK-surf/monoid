@@ -50,6 +50,12 @@ fn rtn_vault_uses(session : String) -> core_bus::TypedView {
   }]) })
 }
 
+fn rtn_drive(name : String) -> core_bus::TypedView {
+  core_bus::TypedView::Drive(core_bus::TypedDriveView::{ entries: core_bus::Rows::of([core_bus::TypedDriveEntry::{
+    name, dir: false, size: 3.0, mtime: 1.0, mime: "", kind: "text", size_text: "3 B", time_text: "1/1",
+  }]), truncated: true })
+}
+
 /// A topic whose views `of` makes crosses the bus as the struct it was made as, said again only as it changes, and as
 /// its text with the bus off.
 fn rtn_whole_topic(topic : String, of : (String) -> core_bus::TypedView, named : String = "") -> Unit {
@@ -110,4 +116,8 @@ test "runtime: monoid.link's rooms cross the bus as the struct they were made as
 test "runtime: a vault's items and an item's uses cross the bus as the struct they were made as, said again only as they change" {
   rtn_whole_topic("vaultItems", rtn_vault_items, named=",\"vault\":\"v\"")
   rtn_whole_topic("vaultUses", rtn_vault_uses, named=",\"vault\":\"v\",\"item\":\"i\"")
+}
+
+test "runtime: a drive's folder crosses the bus as the struct it was made as, said again only as it changes" {
+  rtn_whole_topic("drive", rtn_drive, named=",\"station\":\"s\",\"root\":\"r\",\"path\":\"p\"")
 }

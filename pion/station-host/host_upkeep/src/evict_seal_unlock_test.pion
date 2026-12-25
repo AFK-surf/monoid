@@ -1,0 +1,607 @@
+// Concurrency tests for Wave 6A:
+// 1. `evict_round` runs Half 1 unlocked (including real `during("hash", ...)`), survives
+//    archive-preserving commits, and makes 0 S3 requests during `evict_commit`.
+// 2. Destructive concurrent commits (`tombstone`, `retire_cas`, `delete_manifest`, `sweep`,
+//    `compact_bundles`) stay fail-closed.
+// 3. Contended `seal_batch_taking` Phase 2 makes 0 redundant `/idx/` leaf GETs for unchanged
+//    `a:`/`m:`/`q:`/`c:`/`b:`/`z:`/`p:` leaves after an unrelated live head commit.
+// 4. `Catalog::seed_unchanged_leaves` deep-copies and skips dirty, changed, and `None` pages.
+// 5. P1-A: normal `live_publish` releasing an orphan CAS + shared-bundle small item stays
+//    archive-preserving and preserves the archive-shared CAS entry.
+// 6. P1-B: `CloudSource::verify` reopens across archive-preserving leaf rotations on 404,
+//    while staying fail-closed when the physical CAS object is genuinely deleted.
+
+import "base_codec"
+import "crypto"
+import "host_mesh"
+import "station_replica"
+import "station_store"
+import "station_sys"
+
+fn esu_commit_live_head(rig : CaRig, cloud : CloudArchive, t : station_replica::NormalizedS3Target, gen : String, now : Int64) -> Result[String, String] {
+  with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[String, String] {
+    let cat = cloud.catalog(rig.db, t, "ws", CA_ORIGIN)?
+    let head_path = cat.allocate("head")
+    let head_body = "head-body-" + gen
+    ca_s3_put(cat.client, head_path, head_body.to_bytes())?
+    let ledger = crypto::sha256_hex(("ledger-" + gen).to_bytes())
+    cat.set("h:" + gen, Some(head_path))?
+    cat.set("g:" + gen, Some(ledger))?
+    cat.commit([], now)?
+    let root_id = match cat.state {
+      Some(s) => s.root.unwrap_or("")
+      None => ""
+    }
+    let fresh = cloud.catalog(rig.db, t, "ws", CA_ORIGIN)?
+    let _ = root_id
+    Ok(match fresh.state { Some(s) => s.root.unwrap_or(""); None => "" })
+  }, try_only=true, op="live_publish")
+}
+
+fn esu_split_catalog(plain_cloud : CloudArchive, rig : CaRig, t : station_replica::NormalizedS3Target) -> Catalog {
+  let seed_cat = live_ok(plain_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let a_rows : Map[String, String] = Map::new()
+  let b_buckets : Map[String, Map[String, String]] = Map::new()
+  let hex_digits = "0123456789abcdef"
+  for i in 0..<16 {
+    b_buckets.set("B" + hex_digits.slice(i, i + 1), Map::new())
+  }
+  let orig_page = live_ok(seed_cat.page(""))
+  for k in orig_page.keys() {
+    if catalog_family(k) == "A" {
+      a_rows.set(k, orig_page[k])
+    } else {
+      let bp = catalog_route(k).slice(0, 2)
+      b_buckets[bp].set(k, orig_page[k])
+    }
+  }
+  seed_cat.remove_page("")
+  let a_wire = live_ok(catalog_pack_page(catalog_encode("P1", a_rows)))
+  seed_cat.set_page("A", live_ok(seed_cat.write_page("P1", a_wire)))
+  for i in 0..<16 {
+    let p = "B" + hex_digits.slice(i, i + 1)
+    let b_wire = live_ok(catalog_pack_page(catalog_encode("P1", b_buckets[p])))
+    seed_cat.set_page(p, live_ok(seed_cat.write_page("P1", b_wire)))
+  }
+  seed_cat.root_dirty = true
+  live_ok(seed_cat.commit([], rig.now_ref[0]))
+  let split_cat = live_ok(plain_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  ca_round_must(split_cat.pages.length() == 17, "catalog split into A + B0..Bf")
+  split_cat
+}
+
+fn esu_gen_id(n : Int) -> String {
+  let digits = "0123456789abcdef"
+  let hi = digits.slice((n / 16) % 16, (n / 16) % 16 + 1)
+  let lo = digits.slice(n % 16, n % 16 + 1)
+  "mx6n7ca" + hi + "-7d340b" + hi + lo
+}
+
+fn esu_cloud_with_hooks(
+  rig : CaRig,
+  send : (String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String],
+  yield_asks : () -> Unit,
+  on_evicted : (Array[Int64], Array[String]) -> Unit = fn(_, _) {},
+) -> CloudArchive {
+  ca_archive(CloudArchiveConfig::{
+    joined: fn() { None }, disk: fn() { None }, changed: fn() {}, home_again_most: 16,
+    data: rig.root,
+    origin: CA_ORIGIN,
+    home: fn() -> Option[String] { Some("ws") },
+    formerly: fn() -> Array[String] { [] },
+    backup: fn() -> station_replica::NormalizedBackupConfig { ca_backup_cfg(true, true, 15, "kept") },
+    now: fn() -> Int64 { rig.now_ref[0] },
+    send: send,
+    abort_send: None,
+    pace: fn() -> Option[station_replica::S3Pace] { None },
+    config_held: fn(f : () -> Result[Bool, String]) -> Result[Bool, String] { f() },
+    restoring: fn(_ : String) -> Bool { false },
+    profiles: fn() -> Array[(String, String)] { [("cc", rig.home_dir)] },
+    locate_fn: ca_test_locate(rig.home_dir),
+    is_stopping: fn() -> Bool { false },
+    yield_asks: yield_asks,
+    on_evicted: on_evicted,
+    log_info: fn(_ : String) -> Unit {},
+    log_warn: fn(_ : String) -> Unit {},
+    check_most: CLOUD_CHECK_MOST,
+    seal_most: CLOUD_SEAL_MOST,
+    seal_wait_ms: CLOUD_SEAL_WAIT_MS,
+    seal_step_ms: CLOUD_SEAL_STEP_MS,
+    evict_most: CLOUD_EVICT_MOST,
+    evict_every_ms: CLOUD_EVICT_EVERY_MS,
+    disk_low: fn() -> Bool { false },
+    disk_low_evict_most: CLOUD_DISK_LOW_EVICT_MOST,
+    disk_low_evict_every_ms: CLOUD_DISK_LOW_EVICT_EVERY_MS,
+  })
+}
+
+test "wave6a: evict runs Half 1 unlocked, survives archive-preserving commit, and does 0 S3 in evict_commit" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (tr, _, ws_dir) = rig.add_archived("s1", 1L, 1000L, "rt-1")
+  let big_bytes = sbu_noise(15L, 614400)
+  ca_round_must(station_sys::write_file_mode(ws_dir + "/uploads/big.bin", big_bytes), "write s1 big")
+  let transcripts = [tr]
+  let sealer = rig.cloud()
+  rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+  let seeded = match sealer.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  ca_round_must(seeded.sealed == 1 && seeded.evicted == 0, "sealed s1 with big upload")
+  rig.now_ref[0] = 1000L + 16L * CLOUD_DAY_MS
+  let t = rig.cloud().targets(true)[0]
+  let side_cloud = rig.cloud()
+  let mut in_side = false
+  let mut try_ok_verify = false
+  let mut try_err_verify = ""
+  let mut try_ok_hash = false
+  let mut try_err_hash = ""
+  let mut committed_verify = false
+  let mut committed_hash = false
+  let mut s3_under_evict_lock = 0
+  let s3_lock_urls : Array[String] = []
+  let mut phase = ""
+  let holder : Array[CloudArchive] = []
+  let tracker = host_mesh::ShutdownTracker::new()
+  tracker.enter("cloud_back")
+  let base_send = rig.bucket.send("kept")
+  let cloud = ca_archive(CloudArchiveConfig::{
+    joined: fn() { None }, disk: fn() { None }, changed: fn() {}, home_again_most: 16,
+    data: rig.root, origin: CA_ORIGIN, home: fn() -> Option[String] { Some("ws") },
+    formerly: fn() -> Array[String] { [] },
+    backup: fn() -> station_replica::NormalizedBackupConfig { ca_backup_cfg(true, true, 15, "kept") },
+    now: fn() -> Int64 { rig.now_ref[0] },
+    send: fn(method, url, headers, body) {
+      if !in_side && catalog_write_locks_held() > 0 {
+        s3_under_evict_lock += 1
+        s3_lock_urls.push(method + " " + sbu_key_from_url("kept", url))
+      }
+      base_send(method, url, headers, body)
+    },
+    abort_send: None, pace: fn() -> Option[station_replica::S3Pace] { None },
+    config_held: fn(f : () -> Result[Bool, String]) -> Result[Bool, String] { f() },
+    restoring: fn(_ : String) -> Bool { false },
+    profiles: fn() -> Array[(String, String)] { [("cc", rig.home_dir)] },
+    locate_fn: ca_test_locate(rig.home_dir),
+    is_stopping: fn() -> Bool {
+      if !committed_hash && tracker.still_running().contains("cloud_back:hash") {
+        committed_hash = true
+        phase = "hash"
+        in_side = true
+        match esu_commit_live_head(rig, side_cloud, t, esu_gen_id(2), rig.now_ref[0] + 1000L) {
+          Ok(_) => try_ok_hash = true
+          Err(e) => try_err_hash = e
+        }
+        in_side = false
+      }
+      false
+    },
+    yield_asks: fn() {
+      if holder.length() == 0 || holder[0].active_anchor != "s1" { return }
+      if !committed_verify {
+        committed_verify = true
+        phase = "verify"
+        in_side = true
+        match esu_commit_live_head(rig, side_cloud, t, esu_gen_id(1), rig.now_ref[0]) {
+          Ok(_) => try_ok_verify = true
+          Err(e) => try_err_verify = e
+        }
+        in_side = false
+      }
+    },
+    on_evicted: fn(_, _) {}, log_info: fn(_ : String) {}, log_warn: fn(_ : String) {},
+    check_most: CLOUD_CHECK_MOST, seal_most: CLOUD_SEAL_MOST, seal_wait_ms: CLOUD_SEAL_WAIT_MS,
+    seal_step_ms: CLOUD_SEAL_STEP_MS,
+    evict_most: CLOUD_EVICT_MOST, evict_every_ms: CLOUD_EVICT_EVERY_MS,
+    disk_low: fn() -> Bool { false },
+    disk_low_evict_most: CLOUD_DISK_LOW_EVICT_MOST,
+    disk_low_evict_every_ms: CLOUD_DISK_LOW_EVICT_EVERY_MS,
+  })
+  cloud.threads = Some(tracker)
+  cloud.thread = "cloud_back"
+  holder.push(cloud)
+  let evicted = cloud.evict_round(rig.db, ["s1"], Map::new(), rig.now_ref[0], 15, CLOUD_EVICT_MOST)
+  ca_round_must(committed_verify && committed_hash, "both Half 1 hooks ran (verify=" + committed_verify.to_string() + ", hash=" + committed_hash.to_string() + ")")
+  ca_round_must(try_ok_verify && try_ok_hash,
+    "concurrent live_publish lock must succeed during evict Half 1 (verify=" + try_ok_verify.to_string() + ":" + try_err_verify + ", hash=" + try_ok_hash.to_string() + ":" + try_err_hash + ")")
+  ca_round_must(s3_under_evict_lock == 0,
+    "evict must make 0 S3 requests while holding catalog write lock, got " + s3_under_evict_lock.to_string() + ": " + s3_lock_urls.join(","))
+  ca_round_must(evicted == 1, "evict must complete despite archive-preserving live_publish commits, got evicted=" + evicted.to_string())
+  ca_round_must(ca_round_thread_gone(rig, 1L), "s1 thread evicted")
+  ca_round_must(station_sys::lstat_raw(transcripts[0]).is_none(), "s1 transcript unlinked")
+  ca_round_must(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "wave6a: evict stays fail-closed on destructive commits during Half 1" (w : World) {
+  station_sys::set_world(w)
+  for mode in ["tombstone", "retire_cas", "delete_manifest", "sweep", "compact_bundles"] {
+    let rig = CaRig::new()
+    let (tr1, small1, _) = rig.add_archived("s1", 1L, 1000L, "rt-1")
+    let (_, _, ws2) = rig.add_archived("s2", 2L, 1000L, "rt-2")
+    let transcripts = [tr1]
+    let mut cas_sha = ""
+    if mode == "retire_cas" {
+      let cas_bytes = sbu_noise(77L, 614400)
+      cas_sha = crypto::sha256_hex(cas_bytes)
+      ca_round_must(station_sys::write_file_mode(ws2 + "/uploads/big.bin", cas_bytes), "write s2 cas upload")
+    }
+    let shared_small_bytes = "compact-shared-small".to_bytes()
+    let orphan_small_bytes = "compact-orphan-small".to_bytes()
+    let orphan_small_sha = crypto::sha256_hex(orphan_small_bytes)
+    if mode == "compact_bundles" {
+      ca_round_must(station_sys::write_file_mode(small1, shared_small_bytes), "write s1 shared small")
+      let pre_seed = rig.cloud()
+      let pre_t = pre_seed.targets(true)[0]
+      let pre_cat = live_ok(pre_seed.catalog(rig.db, pre_t, "ws", CA_ORIGIN))
+      let shared_sha = crypto::sha256_hex(shared_small_bytes)
+      live_ok(pre_cat.stage_small(shared_sha, shared_small_bytes.length(), "live-s", fn() { Ok(shared_small_bytes) }))
+      live_ok(pre_cat.stage_small(orphan_small_sha, orphan_small_bytes.length(), "live-s", fn() { Ok(orphan_small_bytes) }))
+      live_ok(pre_cat.set("f:" + shared_sha, Some("1")))
+      live_ok(pre_cat.set("f:" + orphan_small_sha, Some("1")))
+      live_ok(pre_cat.commit([], 1000L))
+    }
+    let sealer = rig.cloud()
+    rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+    let seeded = match sealer.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+    ca_round_must(seeded.sealed == 2 && seeded.evicted == 0, mode + ": sealed s1 and s2")
+    rig.now_ref[0] = 1000L + 16L * CLOUD_DAY_MS
+    let side_cloud = rig.cloud()
+    let t = side_cloud.targets(true)[0]
+    let r2 = ca_receipt(rig, "s2")
+    let pre_cat = ca_catalog(side_cloud, r2)
+    let mut cas_key = ""
+    if mode == "retire_cas" {
+      cas_key = live_ok(pre_cat.get("c:" + cas_sha)).unwrap_or("")
+      ca_round_must(cas_key.contains("/objects/cas/"), "s2 cas key found")
+    }
+    if mode == "sweep" {
+      let sw_prep = live_ok(side_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+      let orphan_path = sw_prep.base + "/objects/cas/" + crypto::sha256_hex("sweep-orphan".to_bytes()) + ".enc"
+      live_ok(ca_s3_put(sw_prep.client, orphan_path, "orphan".to_bytes()))
+      live_ok(sw_prep.set("z:" + orphan_path, Some((rig.now_ref[0] - 86400001L).to_string())))
+      live_ok(sw_prep.commit([], rig.now_ref[0] - 1000L))
+    }
+    if mode == "compact_bundles" {
+      let mark_cat = live_ok(side_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+      live_ok(mark_cat.set("f:" + orphan_small_sha, None))
+      live_ok(mark_cat.release_cas(orphan_small_sha))
+      live_ok(mark_cat.commit([], rig.now_ref[0] - 1000L))
+    }
+    let pre_pin = match live_ok(side_cloud.catalog(rig.db, t, "ws", CA_ORIGIN)).state {
+      Some(s) => s.pin.hash
+      None => panic("missing pin")
+    }
+    let mut triggered = false
+    let mut side_ok = false
+    let mut side_err = ""
+    let holder : Array[CloudArchive] = []
+    let cloud = esu_cloud_with_hooks(rig, rig.bucket.send("kept"), fn() {
+      if triggered || holder.length() == 0 || holder[0].active_anchor != "s1" { return }
+      triggered = true
+      let res = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+        let cat = side_cloud.catalog(rig.db, t, "ws", CA_ORIGIN)?
+        if mode == "tombstone" {
+          let ev = station_replica::S3Tombstone::{
+            session_tag: catalog_s3(cat.fence.session_tag("unrelated-session", 1L))?,
+            deleted_at: rig.now_ref[0],
+            archive_id: None,
+          }
+          cat.commit([ev], rig.now_ref[0])
+        } else if mode == "retire_cas" {
+          cat.retire(cas_key)?
+          cat.commit([], rig.now_ref[0])
+        } else if mode == "sweep" {
+          let _ = cat.sweep(rig.now_ref[0])?
+          cat.commit([], rig.now_ref[0])
+        } else if mode == "compact_bundles" {
+          cat.compact_bundles(rig.now_ref[0], true)?
+          cat.commit([], rig.now_ref[0])
+        } else {
+          cat.set(r2.manifest_key, None)?
+          cat.commit([], rig.now_ref[0])
+        }
+      }, try_only=true, op="destructive")
+      match res { Ok(_) => side_ok = true; Err(e) => side_err = e }
+    })
+    holder.push(cloud)
+    let _ = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(mode + ": " + e) }
+    ca_round_must(triggered && side_ok, mode + ": destructive commit ran during s1 Half 1 (err=" + side_err + ")")
+    let post_pin = match ca_catalog(side_cloud, r2).state { Some(s) => s.pin.hash; None => panic("missing post pin") }
+    ca_round_must(post_pin != pre_pin, mode + ": destructive commit moved pin")
+    ca_round_must(!catalog_pin_archive_preserved(t, "ws", CA_ORIGIN, pre_pin, post_pin),
+      mode + ": destructive commit must NOT be on archive-preserving pin chain")
+    ca_round_must(!ca_round_thread_gone(rig, 1L), mode + ": s1 must NOT be evicted after destructive commit")
+    ca_round_must(station_sys::lstat_raw(transcripts[0]).is_some(), mode + ": s1 local transcript must stay intact")
+    let r1_after = ca_receipt(rig, "s1")
+    ca_round_must(r1_after.has_transcripts, mode + ": s1 receipt must not be falsely marked stale")
+    ca_round_must(catalog_write_locks_held() == 0, mode + ": no lock leaked")
+    rig.db.close()
+    ca_cleanup(rig.root)
+  }
+}
+
+test "wave6a: contended seal_batch Phase 2 makes 0 leaf /idx/ GETs for unchanged pages" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (tr0, small0, ws0) = rig.add_archived("s0", 1L, 1000L, "rt-0")
+  let (tr1, small1, ws1) = rig.add_archived("s1", 2L, 1000L, "rt-1")
+  let shared_tr = "{\"type\":\"user\",\"text\":\"shared reused transcript\"}\n".to_bytes()
+  let shared_small = "shared reused small upload".to_bytes()
+  let shared_big = sbu_noise(201L, 614400)
+  let unique_big = sbu_noise(202L, 614400)
+  let unique_tr = "{\"type\":\"user\",\"text\":\"s1 unique transcript\"}\n".to_bytes()
+  let unique_small = "s1 unique small upload".to_bytes()
+  ca_round_must(station_sys::write_file_mode(tr0, shared_tr), "write tr0")
+  ca_round_must(station_sys::write_file_mode(small0, shared_small), "write small0")
+  ca_round_must(station_sys::write_file_mode(ws0 + "/uploads/aa-shared.bin", shared_big), "write s0 shared big")
+  ca_round_must(station_sys::write_file_mode(tr1, unique_tr), "write tr1")
+  ca_round_must(station_sys::write_file_mode(small1, unique_small), "write small1")
+  ca_round_must(station_sys::write_file_mode(ws1 + "/uploads/aa-shared.bin", shared_big), "write s1 shared big")
+  let unique_big_path = ws1 + "/uploads/zz-unique.bin"
+  ca_round_must(station_sys::write_file_mode(unique_big_path, unique_big), "write s1 unique big")
+  // Add > 512 KiB of entries to s1 so Phase 1B stages a streaming `q:` chat object too.
+  let big_text_sb = StringBuilder::new()
+  for _ in 0..<2000 { big_text_sb.write_string("wave6a-chat-padding-0123456789abcdef") }
+  let big_text = big_text_sb.to_string()
+  for idx in 3..=12 {
+    cb_run(rig.db, "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (2, " +
+      idx.to_string() + ", 'message', 'm" + idx.to_string() + "-s1', 'person', 'lin@example.com', '" + big_text + "', " + idx.to_string() + ")")
+  }
+  rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+
+  let plain_cloud = rig.cloud()
+  let t = plain_cloud.targets(true)[0]
+  ca_round_must(match plain_cloud.seal_batch_taking(rig.db, t, "ws", ["s0"]) { Ok((rs, _)) => rs.length() == 1; Err(_) => false }, "seed s0")
+  let _ = esu_split_catalog(plain_cloud, rig, t)
+
+  let mut committed_side = false
+  let mut side_ok = false
+  let mut side_err = ""
+  let mut new_root_id = ""
+  let mut in_side = false
+  let mut root_gets = 0
+  let mut leaf_gets = 0
+  let leaf_ids_seen : Array[String] = []
+  let base_send = rig.bucket.send("kept")
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    let named = sbu_key_from_url("kept", url)
+    if committed_side && !in_side && method == "GET" && named.contains("/idx/") {
+      let parts = named.split("/")
+      let file = parts[parts.length() - 1]
+      let id = if file.ends_with(".enc") { file.slice(0, file.length() - 4) } else { file }
+      if catalog_write_locks_held() > 0 {
+        if id == new_root_id {
+          root_gets += 1
+        } else {
+          leaf_gets += 1
+          leaf_ids_seen.push(id)
+        }
+      }
+    }
+    let resp = base_send(method, url, headers, body)
+    if method == "PUT" && named.contains("/objects/cas/") && !committed_side {
+      committed_side = true
+      in_side = true
+      match esu_commit_live_head(rig, plain_cloud, t, esu_gen_id(99), rig.now_ref[0] + 5000L) {
+        Ok(rid) => { side_ok = rid != ""; new_root_id = rid }
+        Err(e) => { side_ok = false; side_err = e }
+      }
+      in_side = false
+    }
+    resp
+  }, fn() {})
+  let (receipts, took) = match cloud.seal_batch_taking(rig.db, t, "ws", ["s1"]) {
+    Ok(v) => v
+    Err(e) => panic("contended seal_batch_taking failed: " + e)
+  }
+  ca_round_must(committed_side && side_ok, "unrelated live head committed during Phase 1B (err=" + side_err + ")")
+  ca_round_must(receipts.length() == 1 && took == 1, "s1 sealed")
+  ca_round_must(root_gets == 1, "expected 1 root /idx/ GET for contended reopen, got " + root_gets.to_string())
+  ca_round_must(leaf_gets == 0,
+    "expected 0 leaf /idx/ GETs in Phase 2 for unchanged pages (root_gets=" + root_gets.to_string() +
+    "), got " + leaf_gets.to_string() + ": " + leaf_ids_seen.join(","))
+  ca_round_must(catalog_write_locks_held() == 0, "no lock leaked")
+  sbu_verify_restore(rig, "s1", [
+    (tr1, unique_tr),
+    (small1, unique_small),
+    (ws1 + "/uploads/aa-shared.bin", shared_big),
+    (unique_big_path, unique_big),
+  ], 12)
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "wave6a: seed_unchanged_leaves deep-copies and skips dirty or changed pages" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let _ = rig.add_archived("s0", 1L, 1000L, "rt-0")
+  let plain_cloud = rig.cloud()
+  let t = plain_cloud.targets(true)[0]
+  rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+  ca_round_must(match plain_cloud.seal_batch_taking(rig.db, t, "ws", ["s0"]) { Ok((rs, _)) => rs.length() == 1; Err(_) => false }, "seed s0")
+  let _ = esu_split_catalog(plain_cloud, rig, t)
+  let prev = live_ok(plain_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let cur = live_ok(plain_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let same_p = "B0"
+  let dirty_p = "B1"
+  let changed_p = "B2"
+  let none_p = "B3"
+  let same_id = crypto::sha256_hex("same-page".to_bytes())
+  let dirty_id = crypto::sha256_hex("dirty-page".to_bytes())
+  let old_id = crypto::sha256_hex("old-page".to_bytes())
+  let new_id = crypto::sha256_hex("new-page".to_bytes())
+  prev.pages.set(same_p, same_id)
+  cur.pages.set(same_p, same_id)
+  let src_same : Map[String, String] = Map::new()
+  src_same.set("k1", "v1")
+  prev.loaded.set(same_p, src_same)
+  prev.pages.set(dirty_p, dirty_id)
+  cur.pages.set(dirty_p, dirty_id)
+  let src_dirty : Map[String, String] = Map::new()
+  src_dirty.set("kd", "vd")
+  prev.loaded.set(dirty_p, src_dirty)
+  prev.dirty.set(dirty_p, true)
+  prev.pages.set(changed_p, old_id)
+  cur.pages.set(changed_p, new_id)
+  let src_changed : Map[String, String] = Map::new()
+  src_changed.set("kc", "vc")
+  prev.loaded.set(changed_p, src_changed)
+  // Phantom None==None case must never be seeded.
+  let _ = prev.pages.remove(none_p)
+  let _ = cur.pages.remove(none_p)
+  let src_none : Map[String, String] = Map::new()
+  src_none.set("kn", "vn")
+  prev.loaded.set(none_p, src_none)
+
+  cur.seed_unchanged_leaves(prev)
+  ca_round_must(cur.loaded.contains(same_p), "unchanged clean leaf seeded")
+  ca_round_must(!cur.loaded.contains(dirty_p), "dirty leaf skipped")
+  ca_round_must(!cur.loaded.contains(changed_p), "changed-hash leaf skipped")
+  ca_round_must(!cur.loaded.contains(none_p), "phantom None leaf skipped")
+  cur.loaded[same_p].set("k1", "mutated")
+  cur.loaded[same_p].set("k2", "added")
+  ca_round_must(prev.loaded[same_p].get("k1") == Some("v1") && !prev.loaded[same_p].contains("k2"),
+    "mutating target loaded map must not pollute prev")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "wave6a-r2: evict survives concurrent live_publish release_cas and shared bundle mark_pack" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (tr1, small1, _) = rig.add_archived("s1", 1L, 1000L, "rt-1")
+  let shared_small = "r2-shared-small-in-bundle".to_bytes()
+  let orphan_small = "r2-orphan-small-in-same-bundle".to_bytes()
+  let orphan_big = sbu_noise(301L, 614400)
+  let shared_sha = crypto::sha256_hex(shared_small)
+  let orphan_small_sha = crypto::sha256_hex(orphan_small)
+  let orphan_big_sha = crypto::sha256_hex(orphan_big)
+  ca_round_must(station_sys::write_file_mode(small1, shared_small), "write s1 shared small")
+
+  // Seed live objects: orphan CAS + shared bundle containing both shared_small and orphan_small.
+  let seed_cloud = rig.cloud()
+  let t = seed_cloud.targets(true)[0]
+  let seed_cat = live_ok(seed_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let orphan_big_path = seed_cat.allocate("cas")
+  let sealed_big = live_ok(station_replica::sfb1_seal(seed_cat.key, seed_cat.ctx("cas/" + orphan_big_sha), orphan_big, live_ok(ca_nonce())))
+  let proof_big = live_ok(catalog_s3(seed_cat.client.put_tracked(orphan_big_path, sealed_big)))
+  seed_cat.allocated.set(orphan_big_path, true)
+  live_ok(seed_cat.uploaded(orphan_big_path, proof_big))
+  live_ok(seed_cat.set("c:" + orphan_big_sha, Some(orphan_big_path)))
+  live_ok(seed_cat.set("f:" + orphan_big_sha, Some("1")))
+  live_ok(seed_cat.stage_small(shared_sha, shared_small.length(), "live-s", fn() { Ok(shared_small) }))
+  live_ok(seed_cat.stage_small(orphan_small_sha, orphan_small.length(), "live-s", fn() { Ok(orphan_small) }))
+  live_ok(seed_cat.set("f:" + shared_sha, Some("1")))
+  live_ok(seed_cat.set("f:" + orphan_small_sha, Some("1")))
+  live_ok(seed_cat.commit([], 1000L))
+
+  // Seal s1 so its manifest references shared_small inside the shared bundle.
+  rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+  let seeded = live_ok(seed_cloud.upkeep(rig.db, rig.now_ref[0]))
+  ca_round_must(seeded.sealed == 1 && seeded.evicted == 0, "sealed s1")
+  rig.now_ref[0] = 1000L + 16L * CLOUD_DAY_MS
+  let before_cat = live_ok(seed_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let shared_loc = live_ok(before_cat.get("b:s:" + shared_sha)).unwrap_or("")
+  let orphan_loc = live_ok(before_cat.get("b:s:" + orphan_small_sha)).unwrap_or("")
+  ca_round_must(shared_loc != "" && shared_loc == orphan_loc, "shared_small and orphan_small share one bundle")
+  let bundle_id = shared_loc.split(" ")[1]
+
+  let mut fired = false
+  let mut side_ok = false
+  let mut side_err = ""
+  let holder : Array[CloudArchive] = []
+  let cloud = esu_cloud_with_hooks(rig, rig.bucket.send("kept"), fn() {
+    if fired || holder.length() == 0 || holder[0].active_anchor != "s1" { return }
+    fired = true
+    let res = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+      let c = seed_cloud.catalog(rig.db, t, "ws", CA_ORIGIN)?
+      let head_path = c.allocate("head")
+      ca_s3_put(c.client, head_path, "head-tail-update".to_bytes())?
+      c.set("h:" + esu_gen_id(10), Some(head_path))?
+      for h in [orphan_big_sha, orphan_small_sha, shared_sha] {
+        c.set("f:" + h, None)?
+        c.release_cas(h)?
+      }
+      c.commit([], rig.now_ref[0])
+    }, try_only=true, op="live_publish")
+    match res { Ok(_) => side_ok = true; Err(e) => side_err = e }
+  })
+  holder.push(cloud)
+  let evicted = cloud.evict_round(rig.db, ["s1"], Map::new(), rig.now_ref[0], 15, CLOUD_EVICT_MOST)
+  ca_round_must(fired && side_ok, "live_publish release_cas ran during Half 1 (err=" + side_err + ")")
+  ca_round_must(evicted == 1, "evict must survive archive-preserving release_cas + mark_pack, got evicted=" + evicted.to_string())
+  ca_round_must(ca_round_thread_gone(rig, 1L), "s1 thread evicted")
+  ca_round_must(station_sys::lstat_raw(tr1).is_none(), "s1 transcript unlinked")
+  let after_cat = live_ok(seed_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  ca_round_must(live_ok(after_cat.get("c:" + orphan_big_sha)).is_none(), "orphan CAS removed from catalog")
+  ca_round_must(!rig.bucket.objects.contains(orphan_big_path), "orphan CAS deleted from S3")
+  ca_round_must(live_ok(after_cat.get("b:s:" + orphan_small_sha)).is_none(), "orphan small removed")
+  ca_round_must(live_ok(after_cat.get("d:" + bundle_id)).is_some(), "shared bundle marked dirty via d:")
+  ca_round_must(live_ok(after_cat.get("c:" + shared_sha)) == Some("b:s:" + shared_sha), "archive-shared c: preserved")
+  ca_round_must(live_ok(after_cat.get("b:s:" + shared_sha)) == Some(shared_loc), "archive-shared b:s: preserved")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "wave6a-r2: evict reopens across archive-preserving leaf rotation and rejects deleted CAS" (w : World) {
+  station_sys::set_world(w)
+  for delete_cas in [false, true] {
+    let rig = CaRig::new()
+    let (tr1, _, ws1) = rig.add_archived("s1", 1L, 1000L, "rt-1")
+    let big_bytes = sbu_noise(if delete_cas { 402L } else { 401L }, 614400)
+    let big_sha = crypto::sha256_hex(big_bytes)
+    ca_round_must(station_sys::write_file_mode(ws1 + "/uploads/big.bin", big_bytes), "write s1 big")
+    let seed_cloud = rig.cloud()
+    let t = seed_cloud.targets(true)[0]
+    rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+    let seeded = live_ok(seed_cloud.upkeep(rig.db, rig.now_ref[0]))
+    ca_round_must(seeded.sealed == 1 && seeded.evicted == 0, "sealed s1")
+    let split = esu_split_catalog(seed_cloud, rig, t)
+    let cas_path = live_ok(split.get("c:" + big_sha)).unwrap_or("")
+    ca_round_must(cas_path.contains("/objects/cas/"), "found s1 cas path")
+    let p_bucket = catalog_route("p:" + cas_path).slice(0, 2)
+    let old_leaf_id = split.pages[p_bucket]
+    let old_leaf_path = split.path(old_leaf_id)
+    // Precompute a pure-new `c:` key landing in the exact same `B<nibble>` leaf as `p:<cas_path>`.
+    let mut same_leaf_key = ""
+    let mut idx = 0
+    while same_leaf_key == "" {
+      let h = crypto::sha256_hex(("rotate-leaf-" + idx.to_string()).to_bytes())
+      idx += 1
+      if catalog_route("c:" + h).slice(0, 2) == p_bucket { same_leaf_key = "c:" + h }
+    }
+    rig.now_ref[0] = 1000L + 16L * CLOUD_DAY_MS
+    let mut yields = 0
+    let mut fired = false
+    let mut side_ok = false
+    let mut side_err = ""
+    let holder : Array[CloudArchive] = []
+    let cloud = esu_cloud_with_hooks(rig, rig.bucket.send("kept"), fn() {
+      if holder.length() == 0 || holder[0].active_anchor != "s1" { return }
+      yields += 1
+      // Yield 1 precedes verify_small; yield 2 precedes verify_direct reading `p:<cas_path>`.
+      if fired || yields != 2 { return }
+      fired = true
+      if delete_cas { let _ = rig.bucket.objects.remove(cas_path) }
+      let res = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+        let c = seed_cloud.catalog(rig.db, t, "ws", CA_ORIGIN)?
+        c.set(same_leaf_key, Some("b:s:" + same_leaf_key.slice(2, same_leaf_key.length())))?
+        c.commit([], rig.now_ref[0])
+      }, try_only=true, op="live_publish")
+      match res { Ok(_) => side_ok = true; Err(e) => side_err = e }
+    })
+    holder.push(cloud)
+    let evicted = cloud.evict_round(rig.db, ["s1"], Map::new(), rig.now_ref[0], 15, CLOUD_EVICT_MOST)
+    ca_round_must(fired && side_ok, "leaf rotation committed before verify_direct (err=" + side_err + ")")
+    ca_round_must(!rig.bucket.objects.contains(old_leaf_path), "old leaf page deleted from S3")
+    if !delete_cas {
+      ca_round_must(evicted == 1, "evict must reopen and succeed across archive-preserving leaf rotation, got evicted=" + evicted.to_string())
+      ca_round_must(ca_round_thread_gone(rig, 1L) && station_sys::lstat_raw(tr1).is_none(), "s1 evicted cleanly")
+    } else {
+      ca_round_must(evicted == 0, "deleted physical CAS must stay fail-closed even with archive-preserving commit")
+      ca_round_must(!ca_round_thread_gone(rig, 1L) && station_sys::lstat_raw(tr1).is_some(), "s1 local transcript stays intact")
+    }
+    rig.db.close()
+    ca_cleanup(rig.root)
+  }
+}

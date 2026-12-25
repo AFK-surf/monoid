@@ -143,6 +143,10 @@ pub struct Harness {
   pub ui_embeds : Array[(String, String, String, String)]
   pub rpcs : Array[(String, proto::Json)]
   mut rpc_reply : proto::Json
+  /// How the next sign-in of a `signin` secret ends (`answer_signin_with`): the token the person's site gives, or a failure's code.
+  signin_ends : Map[String, Result[String, String]]
+  /// Whether this host can sign a person in (a browser cannot).
+  pub mut signin_available : Bool
   pub violations : Array[String]
   pub crossed : Array[String]
   mut calls : Int
@@ -186,6 +190,8 @@ pub fn Harness::new(manifest : proto::Manifest, driver : (Int, String) -> String
     ui_embeds: [],
     rpcs: [],
     rpc_reply: proto::Json::Null,
+    signin_ends: Map([]),
+    signin_available: true,
     violations: [],
     crossed: [],
     calls: 0,
@@ -289,6 +295,23 @@ pub fn Harness::refuse_ws(self : Harness, url : String) -> Unit {
 
 pub fn Harness::reply_rpc_with(self : Harness, payload : proto::Json) -> Unit {
   self.rpc_reply = payload
+}
+
+/// How the person's next sign-in for `key` ends: signed in with `token`, or failed with a code (`signin_denied`, …).
+pub fn Harness::answer_signin_with(self : Harness, key : String, end : Result[String, String]) -> Unit {
+  self.signin_ends.set(key, end)
+}
+
+/// The view's state as every patch so far left it.
+pub fn Harness::view_state(self : Harness) -> proto::Json {
+  let mut out = proto::obj([])
+  for p in self.ui_patches {
+    match p {
+      proto::Json::Obj(fs) => out = with_fields(out, fs)
+      _ => ()
+    }
+  }
+  out
 }
 
 pub fn Harness::conn(self : Harness, id : Int64) -> Option[WsConn] {
@@ -466,7 +489,7 @@ fn Harness::run_loop(self : Harness, cls : proto::OpClass, op : Int, req : proto
       self.violate("sched_effects", "a schedule hook answered with effects")
       return Outcome::{ result: proto::InvokeResult::Err("sched_effects", "schedule hooks are pure"), steps }
     }
-    let (results, withheld) = proto::withhold_secret_echoes(self.secret_values(), self.perform_all(cls, effects))
+    let (results, withheld) = proto::withhold_secret_echoes(self.secret_values(), self.perform_all(cls, op, effects))
     if withheld > 0 {
       self.violate("secret_echo_blocked", withheld.to_string() + " result(s) carried a secret and were withheld")
     }
@@ -478,7 +501,11 @@ fn Harness::run_loop(self : Harness, cls : proto::OpClass, op : Int, req : proto
       self.violate("max_async_steps", "more than " + self.manifest.limits.max_async_steps.to_string() + " continuations")
       return Outcome::{ result: proto::InvokeResult::Err("max_async_steps", "continuation limit reached"), steps }
     }
-    let req2 = with_fields(proto::async_request_json(state, results, self.now), [("config", self.config)])
+    let beside = [("config", self.config)]
+    if cls == proto::OpClass::Ui {
+      beside.push(("view", self.view_state()))
+    }
+    let req2 = with_fields(proto::async_request_json(state, results, self.now), beside)
     answer = self.invoke_raw(proto::OP_ASYNC_COMPLETE, req2)
   }
   Outcome::{ result: proto::InvokeResult::Err("unreachable", ""), steps }
@@ -645,12 +672,16 @@ pub fn Harness::final_text(self : Harness) -> String {
 
 // ---- effects ----
 
-fn Harness::perform_all(self : Harness, cls : proto::OpClass, effects : Array[proto::Effect]) -> Array[proto::AsyncResult] {
+fn Harness::perform_all(self : Harness, cls : proto::OpClass, op : Int, effects : Array[proto::Effect]) -> Array[proto::AsyncResult] {
   let results : Array[proto::AsyncResult] = []
   let mut awaiting = 0L
   for e in effects {
     let id = proto::effect_id(e)
-    match proto::check_effect_with(self.manifest, cls, e, self.net_opts) {
+    let allowed = match proto::check_effect_with(self.manifest, cls, e, self.net_opts) {
+      Ok(_) => proto::check_signin_press(op, e)
+      Err(pe) => Err(pe)
+    }
+    match allowed {
       Err(pe) => {
         self.violate(pe.code, pe.message)
         if id != 0L {
@@ -695,13 +726,7 @@ fn Harness::dns_check(self : Harness, kind : proto::NetKind, u : proto::ParsedUr
     return Ok(())
   }
   let ips = self.dns.get(u.host).unwrap_or([self.default_ip])
-  if ips.length() == 0 {
-    return Err(proto::policy_err("dns", "no address for " + u.host))
-  }
-  // Every address must pass: one private answer among public ones is a rebinding attempt.
-  for ip in ips {
-    proto::check_resolved(self.manifest, kind, ip)?
-  }
+  let _ = proto::check_resolved_for(self.manifest, kind, u, ips, self.net_opts)?
   Ok(())
 }
 
@@ -716,8 +741,25 @@ fn Harness::inject(self : Harness, secret_ref : String, u : proto::ParsedUrl, he
       headers.push(proto::Header::{ name: plan.header, value: plan.prefix + v })
       Ok(())
     }
+    None if proto::signin_of(self.manifest, secret_ref).is_some() => Err(proto::policy_err("signin_required", "nobody is signed in for `" + secret_ref + "`"))
     None => Err(proto::policy_err("secret_unset", "secret `" + secret_ref + "` has no value on this host"))
   }
+}
+
+fn Harness::signed(self : Harness, id : Int64, key : String, action : String) -> proto::AsyncResult {
+  if action == "begin" {
+    if !self.signin_available {
+      return proto::AsyncResult::Failed(id, "signin_unavailable", "this host signs nobody in")
+    }
+    match self.signin_ends.get(key) {
+      Some(Ok(token)) => self.secrets.set(key, token)
+      Some(Err(code)) => return proto::AsyncResult::Failed(id, code, "the sign-in did not finish")
+      None => return proto::AsyncResult::Failed(id, "signin_cancelled", "the sign-in was closed")
+    }
+  } else if action == "out" {
+    self.secrets.remove(key)
+  }
+  proto::AsyncResult::RpcReply(id, proto::obj([("signedIn", proto::Json::Bool(self.secrets.get(key).is_some())), ("available", proto::Json::Bool(self.signin_available))]))
 }
 
 fn Harness::perform(self : Harness, e : proto::Effect) -> proto::AsyncResult {
@@ -745,7 +787,10 @@ fn Harness::perform(self : Harness, e : proto::Effect) -> proto::AsyncResult {
         }
         match self.inject(secret_ref, u, hs) {
           Err(pe) => {
-            self.violate(pe.code, pe.message)
+            // (a person signed out is an answer like another, no fault of the plugin's)
+            if pe.code != "signin_required" {
+              self.violate(pe.code, pe.message)
+            }
             return fail(id, pe)
           }
           Ok(_) => ()
@@ -926,6 +971,7 @@ fn Harness::perform(self : Harness, e : proto::Effect) -> proto::AsyncResult {
       self.ui_embeds.push((ek, station, target, root))
       proto::AsyncResult::Ack(0L)
     }
+    proto::Effect::UiSignin(id, key, action) => self.signed(id, key, action)
     proto::Effect::UiStationRpc(id, op, payload) => {
       self.rpcs.push((op, payload))
       proto::AsyncResult::RpcReply(id, self.rpc_reply)

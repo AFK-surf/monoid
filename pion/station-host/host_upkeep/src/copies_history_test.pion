@@ -77,7 +77,7 @@ test "the backup settings as config.json keeps them: stations auto or named, upl
   let cfg = station_replica::read_backup_config(raw)
   debug_assert(base_codec::json_stringify(station_replica::backup_raw(cfg)) == "{\"stations\":[\"" + rep("a",64) + "\"],\"acceptOthers\":false,\"s3\":[{\"id\":\"r2\",\"name\":\"B\",\"endpoint\":\"https://x.example\",\"region\":\"auto\",\"bucket\":\"bkt\",\"prefix\":\"stillfail-backup\",\"forcePathStyle\":true,\"accessKeyId\":\"AK\",\"secretAccessKey\":\"S\",\"encryptionKey\":\"" + rep("0",64) + "\",\"includeTranscripts\":true}]}", base_codec::json_stringify(station_replica::backup_raw(cfg)))
   let def = station_replica::read_backup_config(base_codec::json_null())
-  debug_assert(base_codec::json_stringify(station_replica::backup_raw(def)) == "{\"stations\":[],\"acceptOthers\":false,\"s3\":[]}", "the defaults")
+  debug_assert(base_codec::json_stringify(station_replica::backup_raw(def)) == "{\"s3\":[]}", "the defaults: what is not set stays so")
 }
 
 test "stations' names: one read gives what each of them is called, as asking for one does" (w : World) {

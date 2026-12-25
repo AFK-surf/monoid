@@ -373,7 +373,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
       }
     }
     // Keep the same coalescing and delivery order, but save letters before the cursor can commit.
-    for event in coalesce_memory_letters(memory_events) {
+    for event in joined_vault_items(coalesce_memory_letters(memory_events)) {
       if event.0 == "letters" {
         match keep_letters_event(b, self.station, event.1) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

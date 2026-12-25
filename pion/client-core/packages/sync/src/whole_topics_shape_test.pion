@@ -1,10 +1,11 @@
 // What changed (`changelog`), monoid.link's rooms (`linkRooms`), a vault's items and an item's uses (`vaultItems`,
-// `vaultUses`) as sent are what `shared/shapes/` declares: nothing said, plain and whole, and read back as they were.
+// `vaultUses`), a drive's folder (`drive`) and an account handed over (`handover`) as sent are what `shared/shapes/` declares: nothing said, plain and whole, and read back as they were.
 
 import "base_codec"
 import "core_bus"
 import "present"
 import "vault_core"
+import "views"
 
 /// The changelog of `feed` on an Android app at build `build`, as `present` makes it.
 fn wts_changelog(build : String, feed : Option[String], failed : Bool, news : Bool, limit : Int) -> core_bus::TypedView {
@@ -62,4 +63,29 @@ test "a vault's items and an item's uses as sent are VaultItemsView and VaultUse
   uses([vault_core::vault_use_row("en", base_codec::json_obj([]), "", "now", None)], "the least use", false)
   let said = cst_parse("{\"session\":\"s\",\"chatTitle\":\"C\",\"mode\":\"env\",\"command\":\"gh run\",\"denied\":true,\"hosts\":[\"h\"]}")
   uses([vault_core::vault_use_row("en", said, "ws/s", "now", Some(("w", "W")))], "a use whole", true)
+}
+
+test "a drive's folder as sent is DriveFolder: empty, its entries, numbers no JSON says" {
+  let sent = fn(raw : base_codec::Json, what : String) -> core_bus::TypedDriveView {
+    let v = views::project_drive_folder(raw, 1791277200000L, 480)
+    ans_is("DriveFolder", "drive", core_bus::TypedView::Drive(v), what, full=true)
+    v
+  }
+  let _ = sent(cst_parse("{\"path\":\"\",\"entries\":[]}"), "an empty folder")
+  let v = sent(cst_parse("{\"path\":\"a\",\"entries\":[{\"name\":\"docs\",\"dir\":true,\"size\":0,\"mtime\":0},{\"name\":\"a.pdf\",\"dir\":false,\"size\":2048,\"mtime\":1791277080000,\"type\":\"application/pdf\"},{}],\"truncated\":true}"), "a folder")
+  if !v.truncated || v.entries.items.length() != 3 || v.entries.items[1].size != 2048.0 || v.entries.items[1].kind != "pdf" || v.entries.items[0].kind != "folder" || v.entries.items[2].kind != "other" { panic("its entries") }
+  let bad = base_codec::json_obj([("name", base_codec::json_str("x")), ("size", base_codec::Json::Num(0.0 / 0.0, "")), ("mtime", base_codec::Json::Num(1.0 / 0.0, ""))])
+  let odd = sent(base_codec::json_obj([("entries", base_codec::json_arr([bad]))]), "numbers no JSON says")
+  if odd.entries.items[0].size != 0.0 || odd.entries.items[0].mtime != 0.0 { panic("not finite") }
+}
+
+test "an account handed over as sent is HandoverView: neither side, the least of each, everything" {
+  let sent = fn(give : Option[core_bus::TypedHandoverGive], take : Option[core_bus::TypedHandoverTake], what : String, full : Bool) {
+    ans_is("HandoverView", "handover", core_bus::TypedView::Handover(core_bus::TypedHandoverView::{ give, take, shut: full, said: if full { "join" } else { "" } }), what, full=full)
+  }
+  sent(None, None, "neither side", false)
+  let give = core_bus::TypedHandoverGive::{ step: "", going: false, id: "", account: "u-a", email: "lin@example.com", exp: 1796000000L, end: None, intent: None }
+  let take = core_bus::TypedHandoverTake::{ step: "offered", going: false, id: "", account: "u-b", email: "mei@example.com", end: None, standing: "" }
+  sent(Some(give), Some(take), "the least of each", false)
+  sent(Some(core_bus::TypedHandoverGive::{ ..give, going: true, id: "r", end: Some("signed"), intent: Some("{\"nonce\":\"n\"}") }), Some(core_bus::TypedHandoverTake::{ ..take, step: "joined", end: Some("fallback"), standing: "member" }), "whole", true)
 }

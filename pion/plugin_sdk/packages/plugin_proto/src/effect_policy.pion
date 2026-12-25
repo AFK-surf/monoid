@@ -135,7 +135,7 @@ pub fn check_effect(m : Manifest, c : OpClass, e : Effect) -> Result[Unit, Polic
 /// `check_effect` on a host whose network options are `opts` (`NetOpts::station()` for every host but an app running
 /// a provider for its own person, which may let the plugin reach local services they named: `net_policy.pion`).
 pub fn check_effect_with(m : Manifest, c : OpClass, e : Effect, opts : NetOpts) -> Result[Unit, PolicyError] {
-  if !effect_allowed_in(c, e) {
+  if !effect_allowed_for(m, c, e) {
     return Err(policy_err("effect_forbidden", "a " + op_class_name(c) + " operation may not ask for `" + effect_kind(e) + "`"))
   }
   match e {
@@ -173,6 +173,9 @@ pub fn check_effect_with(m : Manifest, c : OpClass, e : Effect, opts : NetOpts) 
       let u = check_outbound_with(m, NetKind::Http, url, opts)?
       match secret_plan(m, secret_ref, u)? {
         Some(plan) => {
+          if (c == OpClass::Ui) != signin_of(m, secret_ref).is_some() {
+            return Err(policy_err("secret_surface", "a person's sign-in goes with their view's requests alone, and nothing else with those"))
+          }
           for h in headers {
             if ascii_lower(h.name) == ascii_lower(plan.header) {
               return Err(policy_err("secret_header_collision", "the plugin may not set `" + plan.header + "`, which carries its secret"))
@@ -189,6 +192,9 @@ pub fn check_effect_with(m : Manifest, c : OpClass, e : Effect, opts : NetOpts) 
       }
       let u = check_outbound_with(m, NetKind::Ws, url, opts)?
       let _ = secret_plan(m, secret_ref, u)?
+      if signin_of(m, secret_ref).is_some() {
+        return Err(policy_err("secret_surface", "a person's sign-in goes with their view's requests alone"))
+      }
       Ok(())
     }
     Effect::WsSend(_, _, payload, binary, secret_ref) =>
@@ -264,8 +270,34 @@ pub fn check_effect_with(m : Manifest, c : OpClass, e : Effect, opts : NetOpts) 
       }
     }
     Effect::UiEmbed(ek, station, target, root) => check_ui_embed(m, ek, station, target, root)
+    Effect::UiSignin(_, key, action) =>
+    if signin_of(m, key).is_none() {
+      Err(policy_err("signin_unknown", "no `signin` secret `" + key + "` in the manifest"))
+    } else if action != "status" && action != "begin" && action != "out" {
+      Err(policy_err("signin_action", "a sign-in is asked its `status`, to `begin` or to go `out`"))
+    } else {
+      Ok(())
+    }
     _ => Ok(())
   }
+}
+
+/// Refuses a sign-in a view begins without its person's press: `op` is the op the chain of steps making `e` began with.
+pub fn check_signin_press(op : Int, e : Effect) -> Result[Unit, PolicyError] {
+  match e {
+    Effect::UiSignin(_, _, "begin") if op != OP_UI_EVENT => Err(policy_err("signin_press", "a sign-in begins from a press alone"))
+    _ => Ok(())
+  }
+}
+
+/// How a person signs in for secret `key` of `m`, where it is a `signin` one.
+pub fn signin_of(m : Manifest, key : String) -> Option[SigninSpec] {
+  for s in m.capabilities.secrets {
+    if s.key == key {
+      return s.signin
+    }
+  }
+  None
 }
 
 fn has_main_page_view(m : Manifest) -> Bool {
@@ -386,9 +418,10 @@ fn check_ws_secret_declared(m : Manifest, secret_ref : String) -> Result[Unit, P
     if s.key != secret_ref {
       continue
     }
-    return match s.inject {
-      Some(_) => Ok(())
-      None => Err(policy_err("secret_raw", "secret `" + secret_ref + "` is not an injected secret"))
+    return match (s.inject, s.signin) {
+      (_, Some(_)) => Err(policy_err("secret_surface", "a person's sign-in goes with their view's requests alone"))
+      (Some(_), None) => Ok(())
+      (None, None) => Err(policy_err("secret_raw", "secret `" + secret_ref + "` is not an injected secret"))
     }
   }
   Err(policy_err("secret_unknown", "no secret `" + secret_ref + "` in the manifest"))

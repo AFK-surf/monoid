@@ -1836,17 +1836,17 @@ EOF
       sa_assert_clean "$T23B/data"
       echo "E2E 4n-2b PASS: station-apply noAnswer skips rollback (exit 76) and preserves new app"
 
-      # 4n-3: SHA-256 mismatch fail-closed (no extraction, app untouched)
+      # 4n-3: SHA-256 mismatch fail-closed (no extraction, app untouched, handed archive cleaned)
       T24="$sa_work/e2e-sa-sha"
-      mkdir -p "$T24/data/app" "$T24/data/run"
+      mkdir -p "$T24/data/app" "$T24/data/run" "$T24/stillfail-handed.sha"
       make_fake_rescue "$T24/data"
       printf '0.1.100\n' > "$T24/data/app/VERSION"
-      make_station_tar "$T24/src" "$T24/release.tar" "0.1.101"
+      make_station_tar "$T24/src" "$T24/stillfail-handed.sha/release.tar" "0.1.101"
       start_fake_launcher "$T24/launcher.c" "$T24/data" "$T24/data/run" 3000 "ok"
       set +e
       "$BIN" station-apply \
         --data "$T24/data" --app "$T24/data/app" \
-        --archive "$T24/release.tar" \
+        --archive "$T24/stillfail-handed.sha/release.tar" \
         --sha256 "0000000000000000000000000000000000000000000000000000000000000000" \
         --channel stable --run 1003 --log "$T24/data/run/update.log" --write-exit
       rc3=$?
@@ -1855,6 +1855,7 @@ EOF
       [ "$rc3" = "1" ] || { echo "FAIL 4n-3: expected rc=1, got $rc3" >&2; exit 1; }
       [ "$(cat "$T24/data/run/update.exit")" = "1" ]
       [ "$(cat "$T24/data/app/VERSION")" = "0.1.100" ]
+      [ ! -e "$T24/stillfail-handed.sha" ] || { echo "FAIL 4n-3: fail_hard must clean handed archive dir" >&2; exit 1; }
       sa_assert_clean "$T24/data"
       echo "E2E 4n-3 PASS: station-apply SHA-256 mismatch fail-closed verified"
 
@@ -1942,6 +1943,36 @@ EOF
       [ ! -e "$T26/sig5" ] || { echo "FAIL 4n-5: SIGUSR2 must not be sent on same version" >&2; exit 1; }
       sa_assert_clean "$T26/data"
       echo "E2E 4n-5 PASS: station-apply same-version fast exit verified"
+
+      # 4n-6: Service template revision changed in newly unpacked archive -> exit 75, app untouched, handed dir kept
+      T27="$sa_work/e2e-sa-rev"
+      mkdir -p "$T27/data/app" "$T27/data/run" "$T27/stillfail-handed.rev"
+      make_fake_rescue "$T27/data"
+      printf '0.1.100\n' > "$T27/data/app/VERSION"
+      rm -rf "$T27/src"
+      mkdir -p "$T27/src/stillfail/station" "$T27/src/stillfail/bin"
+      printf '0.1.101\n' > "$T27/src/stillfail/VERSION"
+      printf '#!/bin/sh\nexit 0\n' > "$T27/src/stillfail/station/stillfail-station-pion"
+      chmod +x "$T27/src/stillfail/station/stillfail-station-pion"
+      printf '#!/bin/sh\n# STILLFAIL_SERVICE_TEMPLATE_REV=2\n' > "$T27/src/stillfail/bin/install.en.sh"
+      tar -cf "$T27/stillfail-handed.rev/release.tar" -C "$T27/src" stillfail
+      SHA6="$(sa_sha256 "$T27/stillfail-handed.rev/release.tar")"
+      start_fake_launcher "$T27/launcher.c" "$T27/data" "$T27/data/run" 6000 "ok"
+      set +e
+      "$BIN" station-apply \
+        --data "$T27/data" --app "$T27/data/app" \
+        --archive "$T27/stillfail-handed.rev/release.tar" --sha256 "$SHA6" \
+        --channel stable --run 1006 --log "$T27/data/run/update.log" --write-exit
+      rc6=$?
+      set -e
+      sa_cleanup
+      [ "$rc6" = "75" ] || { echo "FAIL 4n-6: expected rc=75, got $rc6" >&2; exit 1; }
+      [ "$(cat "$T27/data/run/update.exit")" = "75" ]
+      [ "$(cat "$T27/data/app/VERSION")" = "0.1.100" ]
+      [ -d "$T27/stillfail-handed.rev" ] || { echo "FAIL 4n-6: exit 75 must preserve handed archive dir" >&2; exit 1; }
+      grep -q 'service template revision changed' "$T27/data/run/update.log"
+      sa_assert_clean "$T27/data"
+      echo "E2E 4n-6 PASS: station-apply service template rev mismatch exits 75 and preserves app/archive"
     )
     ;;
 esac

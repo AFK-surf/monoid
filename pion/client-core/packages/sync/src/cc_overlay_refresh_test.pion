@@ -166,3 +166,25 @@ test "overlay scope: a pin below the window and an archive reproject the whole w
   core.stop()
   sh.dispose()
 }
+
+test "offline chat.archive apply_op writes changing once with held:true and fires on_overlay_changed once" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  let at = ch_st("st1")
+  pra_put_card_chat(core, at, "held-1", 42, "null")
+  let _ = core.drain_frame()
+  let mut notify_n = 0
+  let orig_notify = core.local_outbox.on_overlay_changed
+  core.local_outbox.on_overlay_changed = fn(st : String) -> Unit {
+    notify_n += 1
+    orig_notify(st)
+  }
+  core.set_online(false)
+  let res = ch_ok(core, 77, "chat.archive", "{\"station\":\"" + at + "\",\"session\":\"held-1\",\"thread\":42,\"archived\":true}")
+  tch_must(base_codec::json_stringify(res).contains("\"waiting\":true"), "offline archive replies waiting:true")
+  tch_must(notify_n == 1, "expected 1 on_overlay_changed call, got " + notify_n.to_string())
+  let held = core.local_outbox.held_archives(at)
+  tch_must(held.length() == 1 && held[0].held && held[0].raw_json.contains("\"held\":true"), "held archive carries held:true")
+  core.stop()
+}

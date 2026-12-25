@@ -251,6 +251,63 @@ test "the account page shows workspaces and can hide or restore another one" {
 }
 
 ///|
+/// 账号 over the made-up core in `mode`, the calls of the Git identity kept in `calls`.
+fn account_git_tester(w : Double, platform : Int, mode : String, calls : Array[(String, codec::Json)]) -> ui::Tester {
+  setting_tester(.Me, w, platform=platform, h=1500.0, mode=mode, over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      if name.starts_with("gitIdentity.") { calls.push((name, params)) }
+      (s.call)(name, params, done)
+    } }
+  })
+}
+
+///|
+test "账号's Git 提交署名, at each width and with either hand: used by every workspace, changed by 编辑, cleared asked first; the first begins from a workspace's own" {
+  for case in page_cases {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let calls : Array[(String, codec::Json)] = []
+    let t = account_git_tester(w, platform, "settings-me", calls)
+    if !(t.find("Lin <lin@personal.example.com>") is Some(_)) { panic("the identity is not shown: \{at}: \{t.drawn_text()}") }
+    // (the row's own alone: the devices' list below is held to its lines by none of these tests)
+    let faults = t.first_line_faults()
+    for f in t.corner_faults() { faults.push(f) }
+    let own = collections::arr_filter(faults, fn(f) { f.contains("Git 提交署名") })
+    if own != [] { panic("faults of the row: " + at + ": " + own.join("; ")) }
+    t.tap_text("Git 提交署名")
+    t.run_for(ui::move_most_ms)
+    t.tap_text("编辑")
+    t.run_for(ui::move_most_ms)
+    if !(t.find("设置我的 Git 提交署名") is Some(_)) { panic("no dialog: " + at) }
+    ws_press(t, .Button, "保存")
+    t.run_for(ui::move_most_ms)
+    if !(calls.length() == 1 && calls[0].0 == "gitIdentity.setPersonal") { panic("not kept by gitIdentity.setPersonal: " + at) }
+    if !(settings::text(Some(calls[0].1), "workspace") == "ws1" && settings::text(Some(calls[0].1), "gitEmail") == "lin@personal.example.com") { panic("other words kept: " + at) }
+    // cleared: asked first, then both words empty, and the row says none is set
+    t.tap_text("Git 提交署名")
+    t.run_for(ui::move_most_ms)
+    t.tap_text("清除")
+    t.run_for(ui::move_most_ms)
+    if !(calls.length() == 1) { panic("cleared unasked: " + at) }
+    ws_press(t, .Button, "清除")
+    t.run_for(ui::move_most_ms)
+    if !(calls.length() == 2 && calls[1].0 == "gitIdentity.setPersonal" && settings::text(Some(calls[1].1), "gitName") == "" && settings::text(Some(calls[1].1), "gitEmail") == "") { panic("not cleared: " + at) }
+    if !(t.find("未设置 · 使用各 station 的默认 git 配置") is Some(_)) { panic("still shown as set: \{at}: \{t.drawn_text()}") }
+    sf::presenters_reset()
+
+    // none set: straight to the dialog, filled in with the workspace's own set last
+    let first : Array[(String, codec::Json)] = []
+    let tu = account_git_tester(w, platform, "settings-me-git-unset", first)
+    tu.tap_text("Git 提交署名")
+    tu.run_for(ui::move_most_ms)
+    ws_press(tu, .Button, "保存")
+    tu.run_for(ui::move_most_ms)
+    if !(first.length() == 1 && settings::text(Some(first[0].1), "gitName") == "Lin" && settings::text(Some(first[0].1), "gitEmail") == "lin@personal.example.com") { panic("does not begin from the workspace's own: " + at) }
+    sf::presenters_reset()
+  }
+}
+
+///|
 /// 账号 over the made-up core, `account.referral` answered by `answer` (the made-up core's one of three counted where
 /// None: settings-me-referral); the calls
 /// made of the core kept in `calls`.

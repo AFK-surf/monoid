@@ -759,38 +759,10 @@ fn SttHost::inject(self : SttHost, secret_ref : String, u : proto::ParsedUrl) ->
 }
 
 ///|
-// A name's addresses, each checked (one private answer among public ones is a rebinding attempt), then `go` with the
-// first of them, the one to connect to.
+// A name's addresses, all checked (one private answer among public ones is a rebinding attempt), then `go` with the one
+// to connect to.
 fn SttHost::resolved(self : SttHost, kind : proto::NetKind, u : proto::ParsedUrl, go : (Result[String, proto::PolicyError]) -> Unit) -> Unit {
-  match u.ip {
-    Some(_) =>
-    match proto::check_resolved_for(self.m, kind, u, u.host, self.opts) {
-      Ok(_) => go(Ok(u.host))
-      Err(pe) => go(Err(pe))
-    }
-    None =>
-    (self.net.resolve)(u.host, fn(r) {
-      match r {
-        Ok(ips) => {
-          if ips.length() == 0 {
-            go(Err(proto::policy_err("dns", "no address for " + u.host)))
-            return
-          }
-          for ip in ips {
-            match proto::check_resolved_for(self.m, kind, u, ip, self.opts) {
-              Err(pe) => {
-                go(Err(pe))
-                return
-              }
-              Ok(_) => ()
-            }
-          }
-          go(Ok(ips[0]))
-        }
-        Err(e) => go(Err(proto::policy_err("dns", e)))
-      }
-    })
-  }
+  stt_net_resolved(self.net, u, fn(ips) { proto::check_resolved_for(self.m, kind, u, ips, self.opts) }, go)
 }
 
 ///|

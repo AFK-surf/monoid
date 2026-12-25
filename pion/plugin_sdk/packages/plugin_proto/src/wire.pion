@@ -7,7 +7,8 @@
 // (Named so it sorts after `json.pion`: a guest's string literals are laid out by file.)
 
 /// One operation's wire: its id, the point it serves, the top-level keys of the request every host hands it, those a
-/// host may add beside them (`config`, which the station and the test host add to a continuation and an app does not),
+/// host may add beside them (`config`, which the station and the test host add to a continuation and an app does not;
+/// `view`, a view's state as it is at a continuation, which an app adds from `v1alpha2` on),
 /// and the keys of the `done` answer's `data` a host reads ([]: the host reads none, or any).
 pub struct OpWire {
   pub op : Int
@@ -43,7 +44,7 @@ pub fn op_wires() -> Array[OpWire] {
     start.push(k)
   }
   [
-    wire(OP_ASYNC_COMPLETE, "", ["state", "results", "nowMs"], [], optional=["config"]),
+    wire(OP_ASYNC_COMPLETE, "", ["state", "results", "nowMs"], [], optional=["config", "view"]),
     wire(OP_SCHED_FILTER, "sched", sched, ["keep"]),
     wire(OP_SCHED_SCORE, "sched", sched, ["scores"]),
     wire(OP_SCHED_DECIDE, "sched", ["workload", "event", "nowMs", "request", "targets", "accounts", "hostApi", "capabilities"], ["action"], optional=["session"]),
@@ -104,19 +105,21 @@ pub fn op_point(m : Manifest, op : Int) -> String {
 
 /// What operations of class `cls` may do for `m` (its effective manifest) on this host, each a tag: `net.http`,
 /// `net.ws` (a connect's or a speech-to-text session's own sockets alone), `secret.inject` (added to either, where a request of that class may carry
-/// one), `timer`, `kv`, `connect.message`, `sched.signal`, `ui.tree` and `ui.patch_state` (what a view's host draws),
+/// one), `secret.signin` (a view's person may sign in with their own account), `timer`, `kv`, `connect.message`, `sched.signal`, `ui.tree` and `ui.patch_state` (what a view's host draws),
 /// `stt.transcript` (what a speech-to-text session says it heard), and `workspace.read:<scope>` for each scope granted,
 /// to a hook alone (what reads the workspace: a chat's title under `chats.meta`). A tag is said only where the class may ask for the effect and the manifest grants what it needs.
 pub fn surface_capabilities(m : Manifest, cls : OpClass) -> Array[String] {
   let out : Array[String] = []
   let caps = m.capabilities
-  let may = fn(e : Effect) -> Bool { effect_allowed_in(cls, e) }
+  let may = fn(e : Effect) -> Bool { effect_allowed_for(m, cls, e) }
   let http = may(Effect::HttpRequest(1L, "GET", "", [], "", "", BODY_UTF8)) && caps.http.outbound.length() > 0
   // (a socket is a connect's or a speech-to-text session's: a signal provider, run as a connect is, dials none)
   let ws = may(Effect::WsConnect(1L, "", "")) && opens_sockets(m) && caps.ws.outbound.length() > 0
   let mut injected = false
+  let mut signin = false
   for s in caps.secrets {
-    injected = injected || s.inject.is_some()
+    injected = injected || (s.inject.is_some() && s.signin.is_none())
+    signin = signin || s.signin.is_some()
   }
   if http {
     out.push("net.http")
@@ -125,8 +128,12 @@ pub fn surface_capabilities(m : Manifest, cls : OpClass) -> Array[String] {
     out.push("net.ws")
   }
   // (a hook is given no secret: no session stands behind an event)
-  if (http || ws) && injected && cls != OpClass::Hook {
+  if (http || ws) && injected && cls != OpClass::Hook && cls != OpClass::Ui {
     out.push("secret.inject")
+  }
+  // (a view's person signs in with their own account; nothing but their view's requests carries it)
+  if signin && may(Effect::UiSignin(1L, "", "")) {
+    out.push("secret.signin")
   }
   if may(Effect::SetTimer(1L, 0L)) {
     out.push("timer")

@@ -201,7 +201,7 @@ fn ClientCore::vault_put_step(self : ClientCore, p : VaultPut, n : Int) -> Unit 
           match self.vault_receipt(p.ws, p.id, said, Some(p.next)) {
             Some(raw) => {
               let fit = self.vault_fits(p.ws)
-              if !self.vault_change(p.ws, fn(h : VaultHeldEdit) -> Unit { vault_holds(h, raw, s, None, fit) }) {
+              if !self.vault_change(p.ws, fn(h : VaultHeldEdit) -> Unit { vault_holds(h, raw, s, None, fit) }, from=VaultWriteFrom::Own) {
                 (p.k)(Err(self.vault_unwritten()))
                 return
               }
@@ -345,19 +345,8 @@ fn ClientCore::vault_item_put_keep(self : ClientCore, p : VaultItemPut, item : b
   }
   if on.length() > 0 {
     let _ = self.vault_change(p.ws, fn(hh : VaultHeldEdit) -> Unit {
-      match hh.get_in("on", p.vid) {
-        Some(o) =>
-        match base_codec::json_get(o, on) {
-          Some(at) => {
-            let fs = vj_fields(Some(o)).copy()
-            base_codec::json_obj_set(fs, on, vault_holding_with(at, item))
-            hh.set_in("on", p.vid, Some(base_codec::json_obj(fs)))
-          }
-          None => ()
-        }
-        None => ()
-      }
-    })
+      vault_holds_items(hh, p.vid, on, [item])
+    }, from=VaultWriteFrom::Own)
   }
   self.vault_spread_all(p.ws)
   true

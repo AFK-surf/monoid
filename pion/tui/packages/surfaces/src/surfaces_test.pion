@@ -208,13 +208,14 @@ fn drive_scene() -> Drive {
   drive.receive_folder(decode("{\"station\":\"example/station-a\",\"root\":\"/srv\",\"path\":\"\"}"),
     decode("{\"entries\":[{\"name\":\"archive\",\"dir\":true},{\"name\":\"build\",\"dir\":true},{\"name\":\"docs\",\"dir\":true}]}")) |> ignore
   let effects = drive.receive_folder(decode("{\"station\":\"example/station-a\",\"root\":\"/srv\",\"path\":\"build\"}"), decode(
-    "{\"countText\":\"3 files\",\"entries\":[{\"name\":\"release.toml\",\"type\":\"text/plain\",\"kind\":\"code\",\"opens\":\"read\",\"size\":52,\"sizeText\":\"52 B\",\"mtime\":12,\"timeText\":\"05:21\"},{\"name\":\"assets\",\"dir\":true,\"opens\":\"folder\"},{\"name\":\"build.log\",\"size\":8400,\"sizeText\":\"8.4 KB\",\"timeText\":\"05:24\"}]}"
+    "{\"entries\":[{\"name\":\"release.toml\",\"type\":\"text/plain\",\"kind\":\"code\",\"size\":52,\"sizeText\":\"52 B\",\"mtime\":12,\"timeText\":\"05:21\"},{\"name\":\"assets\",\"dir\":true},{\"name\":\"build.log\",\"size\":8400,\"sizeText\":\"8.4 KB\",\"timeText\":\"05:24\"}]}"
   ))
   require(effects.length() == 1, "drive did not request a file preview")
   match effects[0] {
     SurfaceEffect::Request(ticket, "drive.read", _) => drive.receive_read(ticket, "version = 2\nchannel = 'stable'\nchecksum = 'ready'".to_bytes()) |> ignore
     _ => panic("wrong drive preview call")
   }
+  drive.receive_browse(decode("{\"folders\":{\"build\":[\"release.toml\",\"assets\",\"build.log\"]},\"countText\":\"3 files\"}")) |> ignore
   drive
 }
 
@@ -369,6 +370,47 @@ test "history opening, jump, failures and tool payloads use transcript entries" 
   Surface::Side(sub).render(sub_buf, cellbuf::Rect::new(0, 0, 28, 12), light=false, embedded=true)
   require(sub_buf.cell(27, 2).style.bg == dark_theme.selection_bg,
     "embedded ListDetail selected short label must fill the rightmost cell")
+}
+
+test "Drive opens each file by its kind and counts what the folder shows" {
+  say(tui_words::Lang::En)
+  let drive = Drive::new("example", "1", "fixture", DrivePlace::{ station: "example/station-a", root: "/srv", path: "build" }, false)
+  // (as Core sends both topics: numbers with a fraction, no `opens`, the count with the arrangement alone)
+  let file = fn(name : String, kind : String) {
+    "{\"name\":\"" + name + "\",\"dir\":false,\"size\":2048.0,\"mtime\":86400000.0,\"type\":\"\",\"kind\":\"" + kind +
+    "\",\"sizeText\":\"2.0 KB\",\"timeText\":\"1/2\"}"
+  }
+  let kinds = [
+    ("text", "DriveRead"), ("markdown", "DriveRead"), ("video", "DrivePlay"), ("audio", "DrivePlay"), ("code", "PreviewFile"),
+    ("image", "PreviewFile"), ("other", "PreviewFile"),
+  ]
+  let entries : Array[String] = []
+  let names : Array[String] = []
+  for pair in kinds {
+    let (kind, _) = pair
+    entries.push(file("a." + kind, kind))
+    names.push("\"a." + kind + "\"")
+  }
+  entries.push(file(".hidden", "other"))
+  drive.receive_folder(decode("{\"station\":\"example/station-a\",\"root\":\"/srv\",\"path\":\"build\"}"),
+    decode("{\"path\":\"build\",\"entries\":[" + entries.join(",") + "],\"truncated\":false}")) |> ignore
+  require(!scene_roundtrip(Surface::Files(drive), 140, 24).contains("7 files"), "a count before it was said")
+  drive.receive_browse(decode("{\"folders\":{\"build\":[" + names.join(",") + "]},\"countText\":\"7 files\"}")) |> ignore
+  require(scene_roundtrip(Surface::Files(drive), 140, 24).contains("FILES  7 files"), "the column does not say its count")
+  for i in 0..<kinds.length() {
+    let (kind, page) = kinds[i]
+    let opened = drive.handle(press(13), 24)
+    require(opened.length() == 1, kind + " did not open")
+    match opened[0] {
+      SurfaceEffect::Navigate(target, args) => {
+        require(target == page, kind + " opened " + target)
+        require(field(args, "path") == "build/a." + kind && field(args, "kind") == kind && field(args, "sizeText") == "2.0 KB" &&
+          integer(get(args, "size"), -1) == 2048, kind + " opened with the wrong file")
+      }
+      _ => panic(kind + " did not open")
+    }
+    if i + 1 < kinds.length() { drive.handle(press(106), 24) |> ignore }
+  }
 }
 
 test "Drive actions stay on the chosen station and respect editor versions" {
@@ -878,6 +920,16 @@ test "the members page lists who joined, and those still to join for a manager a
   member.receive("workspace", decode("{\"role\":\"member\"," + people + "}")) |> ignore
   let theirs = scene_roundtrip(Surface::Configuration(member), 140, 42)
   require(theirs.contains("Lin") && !theirs.contains("wei@example.com") && !theirs.contains("mia@example.com"), "a member saw who is still to join: " + theirs)
+}
+
+test "the account page keeps the Git identity used in every workspace" {
+  say(tui_words::Lang::En)
+  let page = Settings::new(Route::Me, test_context(140, 42).settings)
+  require(!scene_roundtrip(Surface::Configuration(page), 140, 42).contains("Git commit"), "asked for before the settings said it")
+  page.receive("settings", decode("{\"gitPersonal\":{\"gitName\":\"Lin\",\"gitEmail\":\"lin@example.com\",\"outdated\":[]}}")) |> ignore
+  let shown = scene_roundtrip(Surface::Configuration(page), 140, 42)
+  require(shown.contains("Git commit name (all workspaces)") && shown.contains("lin@example.com"), "lost the identity: " + shown)
+  require(page.form.submit is Some(kept) && kept.call == "gitIdentity.setPersonal", "saved by another call")
 }
 
 test "the scheduling page asks the policy of the stations up once listed, and says its mode, rules and pools" {

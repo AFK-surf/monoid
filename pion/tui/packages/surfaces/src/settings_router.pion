@@ -223,7 +223,7 @@ fn Route::reads(self : Route, ctx : SettingsContext) -> Array[SurfaceEffect] {
   let station_args = [("scope", str(ws)), ("station", str(st))]
   match self {
     Route::Home => [area_topic("settings", ws)]
-    Route::Me => [topic("accounts", []), topic("loginSessions", [("account", str(ctx.account))])]
+    Route::Me => [topic("accounts", []), topic("loginSessions", [("account", str(ctx.account))]), area_topic("settings", ws)]
     Route::Appearance | Route::Shortcuts | Route::Notifications | Route::Experimental => [topic("prefs", [])]
     Route::Tags => [area_topic("tags", ws)]
     Route::Workspace => [workspace_topic("workspace", ws), workspace_topic("workspaceWays", ws)]

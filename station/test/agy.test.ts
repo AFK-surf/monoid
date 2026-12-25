@@ -1331,7 +1331,7 @@ test("agy waits 15 minutes and enters bounded silent retry without immediate reo
     assert.equal(openCount, 1, "default agy must not reopen at four minutes");
     assert.equal(chat.texts().length, 0, "no failure posted at 4m");
     await hubTime.adjust(ACP_STALL_MS - (4 * 60_000));
-    await until(() => !store.listSessions()[0]!.running && chat.texts().some((t) => t.includes("恢复后自动继续")));
+    await until(() => !store.listSessions()[0]!.running && chat.texts().some((t) => t.includes("正在自动重试")));
     await hubSettle();
     const key = store.listSessions()[0]!.key;
     const last = store.lastTurn(key)!;

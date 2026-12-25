@@ -1,8 +1,11 @@
-import "base_codec"
+// An account going on in monoid (`handover`), as the core makes it and the app reads it, whole (`view_pipe.pion`). The
+// names are `shared/shapes/handover.ts`' own, and so is what each field says.
+
+import "json"
 
 /// still.fail's side of an account handed to monoid. `intent`: the text its host hands monoid while it stands. It holds
 /// the nonce a request is made of, so this view is never kept past what shows it.
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedHandoverGive {
   pub step : String
   pub going : Bool
@@ -15,7 +18,7 @@ pub struct TypedHandoverGive {
 }
 
 /// monoid's side of it. `standing`: where this device is on the person's own lock, once it syncs.
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedHandoverTake {
   pub step : String
   pub going : Bool
@@ -27,34 +30,10 @@ pub struct TypedHandoverTake {
 }
 
 /// The `handover` topic: each side none where there is none.
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedHandoverView {
   pub give : Option[TypedHandoverGive]
   pub take : Option[TypedHandoverTake]
   pub shut : Bool
   pub said : String
 }
-
-pub fn typed_handover_from_base(j : base_codec::Json) -> TypedHandoverView {
-  let v = Some(j)
-  let g = bfield(v, "give")
-  let t = bfield(v, "take")
-  TypedHandoverView::{
-    give: if bis_obj(g) {
-      Some(TypedHandoverGive::{
-        step: btext(g, "step"), going: bflag(g, "going"), id: btext(g, "id"), account: btext(g, "account"),
-        email: btext(g, "email"), exp: bnumber(g, "exp").to_int64(), end: bopt_text(g, "end"), intent: bopt_text(g, "intent"),
-      })
-    } else { None },
-    take: if bis_obj(t) {
-      Some(TypedHandoverTake::{
-        step: btext(t, "step"), going: bflag(t, "going"), id: btext(t, "id"), account: btext(t, "account"),
-        email: btext(t, "email"), end: bopt_text(t, "end"), standing: btext(t, "standing"),
-      })
-    } else { None },
-    shut: bflag(v, "shut"),
-    said: btext(v, "said"),
-  }
-}
-
-pub fn typed_handover_same(a : TypedHandoverView, b : TypedHandoverView) -> Bool { a == b }

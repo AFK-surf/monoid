@@ -1,5 +1,5 @@
-// The `handover` the runtime answers, handed typed on the bus (`bus_out.pion` `emit_typed`): whole and typed, never JSON,
-// nothing where it says the same, and nothing of it kept as its subscription ends (it holds a request's nonce).
+// The `handover` the runtime answers, handed on the bus as the struct it was made as: whole, never JSON, nothing where it
+// says the same, and nothing of it kept as its subscription or its account ends (it holds a request's nonce).
 
 import "core_bus"
 import "protocol"
@@ -49,8 +49,9 @@ test "runtime: monoid's side of a handover goes typed, once a change, and is let
   sess.handover.said = "refused"
   let said = refresh()
   rth_must(said.length() == 1 && said[0].said == "refused" && said[0].take is Some(_), "a change goes whole")
-  guard sess.runtime_subs.get(42L) is Some(sub) && sub.last_val is Some(v) else { panic("no subscription") }
-  rth_must(sub.last_typed_handover is Some(_) && sub.last_typed is None, "what went last noted")
+  guard sess.runtime_subs.get(42L) is Some(sub) else { panic("no subscription") }
+  rth_must(sub.last_view is Some(core_bus::TypedView::Handover(v)) && v == said[0], "what went last noted")
+  rth_must(sub.last_val is None && sub.source is None && sub.kept_token is None, "kept as JSON")
   // (let go of: no token, and asked again it goes whole)
   pion_rt_test_emitted_clear()
   send(h, sess, "{\"id\":42,\"unsubscribe\":true}")
@@ -59,13 +60,17 @@ test "runtime: monoid's side of a handover goes typed, once a change, and is let
   rth_must(sess.runtime_subs.get(42L) is None, "still held")
   let again = rth_subscribe(h, sess, d, 43L)
   rth_must(again.length() == 1 && again[0] == said[0], "asked again: whole")
-  // (the bus off: nothing noted as said, the value whole as JSON)
-  guard sess.runtime_subs.get(43L) is Some(sub) else { panic("no subscription") }
+  // (the bus off: its text, whole, once a change)
   core_bus::disable()
+  sess.handover.said = "join"
   pion_rt_test_emitted_clear()
-  rth_must(!emit_typed(sess, sub, v, changed=true) && sub.last_typed_handover is None, "said typed with the bus off")
-  emit_runtime(sess, sub, protocol::CoreEvent::Value(43L, v, None))
-  rth_must(emitted("{\"id\":43,\"value\"") == 1 && emitted("\u{1}") == 0, "not said as JSON")
+  emit_topic_refresh(sess, "handover")
+  emit_topic_refresh(sess, "handover")
+  rth_must(emitted("{\"id\":43,\"value\"") == 1 && emitted("\"said\":\"join\"") == 1 && emitted("\"view\":\"handover\"") == 1, "not said as its text")
+  // (the account let go of: nothing of what went last is held)
+  guard sess.runtime_subs.get(43L) is Some(held) && held.last_view is Some(_) else { panic("nothing held") }
+  clear_runtime_ephemeral_caches(sess)
+  rth_must(held.last_view is None && held.last_val is None, "held past its account")
   hr_done(sess)
 }
 
@@ -75,9 +80,15 @@ test "runtime: still.fail's side of a handover goes typed with the text its host
   let sess = hr_giver(h, d, [0])
   let intent = hr_offer(h, sess, d)
   let told = hr_topic(sess, "give", "intent")
+  rth_must(told.length() > 0 && told != "null", "an intent")
   let _ = core_bus::enable(typed=true)
   let got = rth_subscribe(h, sess, d, 44L)
   rth_must(got.length() == 1 && got[0].give is Some(g) && g.intent == Some(told) && g.account == intent.sub && g.exp == intent.exp && g.end is None && got[0].take is None, "its side")
+  // (let go of: no token, no text of it kept, asked again with one it goes whole)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":44,\"unsubscribe\":true,\"keep\":true}")
+  hr_run(h, sess, d)
+  rth_must(rth_went(44L).length() == 0 && emitted(told) == 0, "kept as it ended")
   core_bus::disable()
   hr_done(sess)
 }

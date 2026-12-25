@@ -5,6 +5,7 @@ import "settings"
 import "sf"
 import "sfbase"
 import "signals"
+import "text"
 import "ui"
 import "utf16"
 import "view"
@@ -82,8 +83,7 @@ fn chat_stuck_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
   let row = chat_row_view(v, here)
   let card_cap = fn() {
     let raw = match width { Some(read) => read(), None => (here.width)() }
-    let w = raw - 8.0
-    if w > 520.0 { 520.0 } else if w > 0.0 { w } else { 0.0 }
+    if raw > 520.0 { 520.0 } else if raw > 0.0 { raw } else { 0.0 }
   }
   let after = fn() -> Option[NoticeAction] {
     match m() {
@@ -182,114 +182,211 @@ fn chat_stuck_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
     })
   }
   let acts_shown = fn() { !src.read_only && !(row.offline)() && !(row.moving)() && (after() is Some(_) || sw_of() is Some(_)) }
-  let more = fn(what : view::View) {
-    what.show(fn() { detail() != "" && long() }, fn(d) {
-      notice_detail_toggle_node(d, detail_open, fn() {
-        let k = signals::untracked(ts)
-        opened.put(k, !opened.get(k).unwrap_or(false))
-      }, loc=loc)
-      sf::fold_part_node(d, detail_open, fn(f) {
-        f.gap(.Is(ui::Space::S1.px()), loc=loc) |> ignore
-        sf::words_node(f, detail, fn() { notice_detail }, loc=loc) |> ignore
-        notice_copy_node(f, fn() { m().unwrap_or(chat_body_none) }, copied)
-      }, loc=loc)
-    }, loc=loc)
+  let has_fold = fn() { detail() != "" && long() }
+  let pad = signals::untracked(sf::notice_card_inset)
+  let text_col_in = 14.0 + ui::Space::S2.px()
+  let details_in_foot = fn() -> Bool {
+    v.words_redone() |> ignore
+    if !has_fold() || !acts_shown() {
+      return false
+    }
+    let th = ui::tree_theme()
+    let meta_sz = sf::node_sp(v, th.text_size(.Meta).0)
+    let ui_sz = sf::node_sp(v, th.text_size(.Ui).0)
+    let btn_wt = if sf::theme().touch { 600 } else { 500 }
+    let detail_w = text_col_in + sf::node_words_w(sf::t("web-main.history.details"), meta_sz, weight=400) + ui::Space::S0_5.px() + 12.0 + ui::Space::S2.px()
+    let one_btn = fn(label : String) { sf::node_words_w(label, ui_sz, weight=btn_wt) + ui::Space::S2_5.px() * 2.0 }
+    let labels : Array[String] = []
+    match after() {
+      Some(a) => {
+        if a.second_call != "" {
+          labels.push(a.second_label)
+        }
+        labels.push(a.label)
+      }
+      Option::None => ()
+    }
+    if sw_of() is Some(_) {
+      labels.push(sf::t("web-main.chat.switchStation.elsewhere"))
+    }
+    let mut btns_w = 0.0
+    for i in 0..<labels.length() {
+      if i > 0 { btns_w = btns_w + ui::Space::S1_5.px() }
+      btns_w = btns_w + one_btn(labels[i])
+    }
+    detail_w + btns_w <= card_cap() - pad * 2.0
   }
+  let title_look = ui::text_style(size=.Ui, leading=.L5, color=.Fg)
+  let meta_style = ui::text_style(size=.Meta, leading=.L4_75, color=.Muted, tabular=true, wrap=true)
   let dismissable = signals::computed(fn(_) { sw_of() is Some(_) && !(after() is Some(a) && (a.call == "session.cancelRetry" || a.second_call == "session.cancelRetry")) }, same=fn(a, b) { a == b }, loc=loc)
   v.fills_across(.Is(true), loc=loc).lines_up(.Is(Some(.Middle)), loc=loc) |> ignore
   v.pick(fn() { dismissable.get() }, fn(slot, dismisses) {
-    // (clear of the time under the message before; never `v`'s padding, which is its row's sides where the card is a
-    // row of its own at the chat's foot)
-    slot.fills_across(.Is(true), loc=loc).lines_up(.Is(Some(.Middle)), loc=loc).padding(.Is((0.0, 8.0, 0.0, 0.0)), loc=loc) |> ignore
-    slot.box(fn(room) {
-      room
+    // (clear of the time under the message before; never v's padding, which is its row's sides where the card is a row of its own at the chat's foot)
+    slot.fills_across(.Is(true), loc=loc).lines_up(.Is(Some(.Middle)), loc=loc).padding(.Is((0.0, 4.0, 0.0, 4.0)), loc=loc) |> ignore
+    slot.box(fn(card) {
+      let comma = sf::comma_look_now()
+      let quiet_tone : sf::Tone = if comma { .Plain } else { .Ghost }
+      let button = fn(label : () -> String, press : () -> Unit, tone : sf::Tone, busy : () -> Bool) -> (view::View) -> Unit {
+        let disabled = fn() { any_busy() && !busy() }
+        fn(at) {
+          if comma {
+            sf::button_node(at, label, press, tone=tone, busy=busy, disabled=disabled, compact=true, wrap=true, loc=loc) |> ignore
+          } else {
+            sf::button_node(at, label, press, tone=tone, busy=busy, disabled=disabled, compact=true, card_words=tone == sf::Tone::Ink, wrap=true, corner=signals::untracked(sf::compact_button_height) / 2.0, loc=loc) |> ignore
+          }
+        }
+      }
+      card
       .width(.By(fn() { Some(card_cap()) }), loc=loc)
       .max_width(.By(fn() { Some(card_cap()) }), loc=loc)
       .shrink(.Is(1.0), loc=loc)
       .min_width(.Is(Some(0.0)), loc=loc)
+      .padding(.Is((pad, pad, pad, pad)), loc=loc)
       |> ignore
-      sfbase::toast_keeps_off(room, chat=Some((here.station, here.session)))
-      let foot = fn(tray : view::View) {
-        let comma = sf::comma_look_now()
-        let quiet_tone : sf::Tone = if comma { .Plain } else { .Ghost }
-        let button = fn(label : () -> String, press : () -> Unit, tone : sf::Tone, busy : () -> Bool) -> (view::View) -> Unit {
-          let disabled = fn() { any_busy() && !busy() }
-          fn(at) {
-            if comma {
-              sf::button_node(at, label, press, tone=tone, busy=busy, disabled=disabled, pad_x=settings::comma_ask_btn_pad_x, min_width=settings::comma_ask_btn_min_w, loc=loc) |> ignore
-            } else {
-              sf::button_node(at, label, press, tone=tone, busy=busy, disabled=disabled, card_words=tone == sf::Tone::Ink, loc=loc) |> ignore
+      sf::notice_card_surface(card)
+      sfbase::toast_keeps_off(card, chat=Some((here.station, here.session)))
+      card.box(fn(outer) {
+        outer.fills_across(.Is(true), loc=loc).row(.Is(true), loc=loc).gap(.Is(ui::Space::S2.px()), loc=loc).lines_up(.Is(Some(.Start)), loc=loc) |> ignore
+        outer.box(fn(l) {
+          l
+          .row(.Is(true), loc=loc)
+          .shrink(.Is(0.0), loc=loc)
+          .lines_up(.Is(Some(.Middle)), loc=loc)
+          .height(.By(fn() { Some(sf::node_sp(l, ui::tree_theme().leading(.L5).unwrap_or(20.0))) }), loc=loc)
+          |> ignore
+          l.pick(fn() {
+            let is_quota_wait = match m() {
+              Some(n) => n.notice_continue_session != "" && n.notice_retry_session != ""
+              Option::None => false
             }
-          }
-        }
-        tray.pick(fn() { (after(), sw_of() is Some(_)) }, fn(f, now) {
-          f.width_share(.Is(1.0), loc=loc) |> ignore
-          let (does, switches) = now
-          let own : Array[(view::View) -> Unit] = []
-          match does {
-            Some(a) => {
-              let one = fn(label : String, call : String, session : String, tone : sf::Tone) {
-                button(fn() { label }, fn() { run(label, call, session) }, tone, fn() { act_busy(call, session) })
-              }
-              if a.second_call != "" {
-                own.push(one(a.second_label, a.second_call, a.second_session, quiet_tone))
-              }
-              own.push(one(a.label, a.call, a.session, if switches { quiet_tone } else { .Ink }))
+            match sw_of() {
+              Some(sw) if sw.reason == "auth" => ("key", 2)
+              Some(sw) if sw.reason == "rate_limit" || sw.reason == "limit" => ("quota", 1)
+              _ => if is_quota_wait || refills() is Some(_) { ("quota", 1) } else { ("exclamation-triangle", 3) }
             }
-            Option::None => ()
-          }
-          let act = if switches {
-            button(fn() { sf::t("web-main.chat.switchStation.elsewhere") }, fn() {
-              guard !signals::untracked(any_busy) && !here_moving_refused(here) else { return }
-              match signals::untracked(sw_of) {
-                Some(sw) => open_chat_stuck_switch(src, here, sw)
-                Option::None => ()
+          }, fn(slot, spec) {
+            let (icon, tone) = spec
+            let tint = fn() {
+              if tone == 1 {
+                sf::theme().p.warn_ink
+              } else if tone == 3 {
+                sf::theme().p.red
+              } else {
+                sf::theme().p.muted
               }
-            }, .Ink, fn() { false })
-          } else {
-            match own.pop() {
-              Some(o) => o
-              Option::None => return
             }
-          }
-          settings::decision_foot_node(f, act, own)
+            pb_invar_icon_node(slot, icon, 14.0, .By(tint)) |> ignore
+          }, loc=loc)
         }, loc=loc)
-      }
-      let lead = fn(l : view::View) {
-        l.pick(fn() {
-          let is_quota_wait = match m() {
-            Some(n) => n.notice_continue_session != "" && n.notice_retry_session != ""
-            Option::None => false
-          }
-          match sw_of() {
-            Some(sw) if sw.reason == "auth" => ("key", 2)
-            Some(sw) if sw.reason == "rate_limit" || sw.reason == "limit" => ("quota", 1)
-            _ => if is_quota_wait || refills() is Some(_) { ("quota", 1) } else { ("exclamation-triangle", 3) }
-          }
-        }, fn(slot, spec) {
-          let (icon, tone) = spec
-          let tint = fn() {
-            if tone == 1 {
-              sf::theme().p.warn_ink
-            } else if tone == 3 {
-              sf::theme().p.red
-            } else {
-              sf::theme().p.muted
+        |> ignore
+        outer.box(fn(col) {
+          col.grow(.Is(1.0), loc=loc).shrink(.Is(1.0), loc=loc).min_width(.Is(Some(0.0)), loc=loc).gap(.Is(ui::Space::S0_5.px()), loc=loc) |> ignore
+          col.box(fn(head) {
+            head.row(.Is(true), loc=loc).fills_across(.Is(true), loc=loc).lines_up(.Is(Some(.Start)), loc=loc).gap(.Is(ui::Space::S2.px()), loc=loc) |> ignore
+            head.box(fn(title_col) {
+              title_col.grow(.Is(1.0), loc=loc).shrink(.Is(1.0), loc=loc).min_width(.Is(Some(0.0)), loc=loc) |> ignore
+              title_col
+              .words_runs(.By(fn() { [text::span(title(), weight=500, color=sf::theme().p.text)] }), loc=loc)
+              .words_look(.By(fn() { ui::style_words(title_look) }), loc=loc)
+              .ink(.By(fn() { ui::style_ink(title_look) }), loc=loc)
+              |> ignore
+            }, loc=loc)
+            |> ignore
+            if dismisses {
+              pb_invar_icon_button(head, "close", fn() { sf::t("web-main.chat.switchStation.dismiss") }, fn() {
+                if !here_moving_refused(here) {
+                  dismiss()
+                }
+              }, 24.0, 13.0, fn() { sf::theme().p.muted })
             }
-          }
-          pb_invar_icon_node(slot, icon, 15.0, .By(tint)) |> ignore
+          }, loc=loc)
+          |> ignore
+          let note = fn() { if long() { outlook.get() } else { detail() } }
+          col.show(fn() { note() != "" }, fn(n) {
+            sf::words_node(n, note, fn() { meta_style }, loc=loc) |> ignore
+          }, loc=loc)
+          col.show(fn() { has_fold() && !details_in_foot() }, fn(d) {
+            notice_detail_toggle_node(d, detail_open, fn() {
+              let k = signals::untracked(ts)
+              opened.put(k, !opened.get(k).unwrap_or(false))
+            }, loc=loc)
+          }, loc=loc)
         }, loc=loc)
-      }
-      let note = fn() { if long() { outlook.get() } else { detail() } }
-      if dismisses {
-        settings::decision_card_node(room, title, note, acts_shown, foot, lead=lead, more=more, dismiss=(fn() { sf::t("web-main.chat.switchStation.dismiss") }, fn() { false }, fn() { false }, fn() {
-          if !here_moving_refused(here) {
-            dismiss()
-          }
-        }))
-      } else {
-        settings::decision_card_node(room, title, note, acts_shown, foot, lead=lead, more=more)
-      }
+        |> ignore
+      }, loc=loc)
+      |> ignore
+      card.show(has_fold, fn(d) {
+        d.fills_across(.Is(true), loc=loc) |> ignore
+        sf::fold_part_node(d, detail_open, fn(f) {
+          f.gap(.Is(ui::Space::S1.px()), loc=loc).padding(.Is((text_col_in, ui::Space::S1.px(), 0.0, 0.0)), loc=loc) |> ignore
+          f.box(fn(w) {
+            w
+            .words_runs(.By(fn() { [text::span(detail(), mono=true)] }), loc=loc)
+            .words_look(.By(fn() { ui::style_words(notice_detail.then(ui::text_style(color=.Muted))) }), loc=loc)
+            .ink(.By(fn() { ui::style_ink(notice_detail.then(ui::text_style(color=.Muted))) }), loc=loc)
+            |> ignore
+          }, loc=loc)
+          |> ignore
+          notice_copy_node(f, fn() { m().unwrap_or(chat_body_none) }, copied)
+        }, loc=loc)
+      }, loc=loc)
+      card.show(acts_shown, fn(foot) {
+        foot.fills_across(.Is(true), loc=loc).row(.Is(true), loc=loc).lines_up(.Is(Some(.End)), loc=loc).justify(.Between).padding(.Is((0.0, ui::Space::S2.px(), 0.0, 0.0)), loc=loc) |> ignore
+        foot.show(details_in_foot, along_row=true, fn(dl) {
+          dl.row(.Is(true), loc=loc).lines_up(.Is(Some(.Middle)), loc=loc).height(.By(fn() { Some(sf::compact_button_height()) }), loc=loc).shrink(.Is(0.0), loc=loc).padding(.Is((text_col_in, 0.0, 0.0, 0.0)), loc=loc) |> ignore
+          notice_detail_toggle_node(dl, detail_open, fn() {
+            let k = signals::untracked(ts)
+            opened.put(k, !opened.get(k).unwrap_or(false))
+          }, loc=loc)
+        }, loc=loc)
+        foot.box(fn(spacer) {
+          spacer.grow(.By(fn() { if details_in_foot() { 0.0 } else { 1.0 } }), loc=loc) |> ignore
+        }, loc=loc)
+        |> ignore
+        foot.show(acts_shown, along_row=true, fn(tray) {
+          tray.shrink(.Is(1.0), loc=loc).min_width(.Is(Some(0.0)), loc=loc).padding(.By(fn() { (if details_in_foot() { ui::Space::S2.px() } else { text_col_in }, 0.0, 0.0, 0.0) }), loc=loc) |> ignore
+          tray.pick(fn() { (after(), sw_of() is Some(_)) }, fn(f, now) {
+            let (does, switches) = now
+            let own : Array[(view::View) -> Unit] = []
+            match does {
+              Some(a) => {
+                let one = fn(label : String, call : String, session : String, tone : sf::Tone) {
+                  button(fn() { label }, fn() { run(label, call, session) }, tone, fn() { act_busy(call, session) })
+                }
+                if a.second_call != "" {
+                  own.push(one(a.second_label, a.second_call, a.second_session, quiet_tone))
+                }
+                own.push(one(a.label, a.call, a.session, if switches { quiet_tone } else { .Ink }))
+              }
+              Option::None => ()
+            }
+            let act = if switches {
+              button(fn() { sf::t("web-main.chat.switchStation.elsewhere") }, fn() {
+                guard !signals::untracked(any_busy) && !here_moving_refused(here) else { return }
+                match signals::untracked(sw_of) {
+                  Some(sw) => open_chat_stuck_switch(src, here, sw)
+                  Option::None => ()
+                }
+              }, .Ink, fn() { false })
+            } else {
+              match own.pop() {
+                Some(o) => o
+                Option::None => return
+              }
+            }
+            f.box(fn(btns) {
+              sf::style_node(btns, fn() { ui::css("row justify=JEnd align=ACenter gap=S1_5") }, loc=loc)
+              btns.shrink(.Is(1.0), loc=loc).min_width(.Is(Some(0.0)), loc=loc) |> ignore
+              btns.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), loc=loc) |> ignore
+              for q in own {
+                q(btns)
+              }
+              act(btns)
+            }, loc=loc)
+            |> ignore
+          }, loc=loc)
+        }, loc=loc)
+      }, loc=loc)
     }, loc=loc)
     |> ignore
   }, loc=loc)

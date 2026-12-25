@@ -17,6 +17,8 @@ import "station_sys"
 // (`UpdatesDoor::wake`). Pages see the lines through host_upkeep's `UpdatesDoor`.
 
 let EVERY_MS : Int64 = 21600000L
+// How long the first reading waits to be tried again after it failed, and a reading in which a runtime's latest
+// version was not read (doubled each time it is not again, at most EVERY_MS).
 let FIRST_RETRY_MS : Int64 = 60000L
 let RUNTIME_LIMIT_MS : Int64 = 600000L
 // How long nothing is heard of the station's installer before it is given up on, and the most one is followed however
@@ -25,9 +27,9 @@ let STATION_LIMIT_MS : Int64 = 1200000L
 let STATION_MOST_MS : Int64 = 21600000L
 let DONE_SHOWN_MS : Int64 = 600000L
 // How often an update under way is looked at: its installer is another program writing run/update.* (Node watches
-// run/ and looks every 5 s besides; here the look is the watch). 200 ms keeps post-handoff detection fast while
+// run/ and looks every 5 s besides; here the look is the watch). 100 ms keeps post-handoff detection fast while
 // idle stations pay nothing (only scheduled while `self.following is Some(_)`).
-let FOLLOW_LOOK_MS : Int64 = 200L
+let FOLLOW_LOOK_MS : Int64 = 100L
 let STATION_RETRY_MS : Int64 = 60000L
 let UPDATE_BACKOFF_FILE : String = "/run/update-backoff.json"
 let UPDATE_BACKOFF_1_MS : Int64 = 300000L
@@ -96,6 +98,8 @@ struct Seen {
   installed : Bool
   version : Option[String]
   latest : Option[String]
+  // Its latest version not read (the registry not reached): the one read before is kept (`seen_item`).
+  latest_unread : Bool
   how : Option[How]
   uninstall : Option[How]
   unremovable : Option[host_upkeep::Said]
@@ -130,7 +134,8 @@ enum Work {
   // The station's update was planned and is now downloading its delta/starting the installer.
   Planned(Int64)
   // The station's installer started, or why not (its words), for the update begun at `Int64`.
-  Started(Int64, Result[StartedUpdate, host_upkeep::Said])
+  // Carries an optional one-shot native->legacy fallback descriptor.
+  Started(Int64, Result[StartedUpdate, host_upkeep::Said], Option[PendingFallback])
   // A runtime's install or removal says where it is (kind, task generation, words, percent).
   Progress(String, Int, host_upkeep::Said, Option[Int])
   // A runtime's install or removal ended: kind, task generation, why it failed, what is read of it after,
@@ -145,6 +150,15 @@ enum Work {
 }
 
 struct StartedUpdate { version : String; from : Option[String]; at : Int64 }
+
+/// One-shot fallback plan kept while following native `stillfail-apply` in case it exits 75 or 76.
+pub struct PendingFallback {
+  script : String
+  given : ImmArray[(String, String)]
+  version : String
+  at : Int64
+  run : String
+}
 
 /// What workers came to, kept until the actor takes it.
 struct Works { done : Mutex[Array[Work]] }
@@ -190,6 +204,10 @@ struct Updates {
   kinds : Array[String]
   mut checked_at : Option[Int64]
   mut last_check : Option[Int64]
+  // A runtime's latest version not read in the reading under way, and how long after the last reading the next is due
+  // for that (0: all were read, the next EVERY_MS after).
+  mut unread : Bool
+  mut read_retry : Int64
   mut checking : Bool
   // Whether the check under way reads the runtimes too (a release out, a setting changed, an update's end: the
   // station's feed alone).
@@ -220,6 +238,7 @@ struct Updates {
   mut following : Option[StartedUpdate]
   // The name update.started gives the update followed (none by a station from before).
   mut following_run : Option[String]
+  mut native_fallback : Option[PendingFallback]
   mut follow_at : Int64
   mut done_until : Int64
   // The nearest end of an observation window (`until`) still ahead, looked at as it comes (-1: none).

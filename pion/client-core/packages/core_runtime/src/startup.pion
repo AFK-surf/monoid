@@ -231,7 +231,7 @@ fn start_runtime_on_shell(
   wire_adb_kept(core, sh)
   wire_cap_revs(core, sh)
   wire_asks_host(core, sh, beta)
-  wire_stt_device(core, sh)
+  wire_plugin_hosts(core, sh)
   if origin.length() > 0 {
     core.set_cloud_origin(origin)
   }

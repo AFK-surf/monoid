@@ -528,18 +528,12 @@ fn notice_pill_open() -> ui::Style {
 
 // origin: chat_notice_pill_node.mbt:284:1:38:38
 fn notice_pill_failed() -> ui::Style {
-  style_kept(12, fn() {
-    if comma_look_set.untracked() {
-      notice_pill()
-    } else {
-      notice_pill().then(ui::css("bg=Over(Bg, DangerBg)"))
-    }
-  })
+  style_kept(12, fn() { notice_pill() })
 }
 
 // origin: chat_notice_pill_node.mbt:288:1:43:43
 fn notice_pill_failed_open() -> ui::Style {
-  style_kept(13, fn() { notice_pill_open().then(ui::css("bg=Over(Bg, DangerBg)")) })
+  style_kept(13, fn() { notice_pill_open() })
 }
 
 // origin: chat_notice_pill_node.mbt:294:1:36:36

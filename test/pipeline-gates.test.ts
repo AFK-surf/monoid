@@ -1040,10 +1040,10 @@ test("beta-station: serialized main concurrency group, main/dispatch only, no jo
 });
 
 test("beta-station: wait-natives gates station-mac when missing_mac_natives is non-empty", () => {
-  assert.equal(evalStationJob("wait-natives", {}, { outputs: { station: "true", missing_mac_natives: "mesh:darwin-arm64" } }), true);
-  assert.equal(evalStationJob("wait-natives", {}, { outputs: { station: "true", missing_mac_natives: "", missing_other_natives: "mesh:linux-x64" } }), false);
+  assert.equal(evalStationJob("wait-natives", {}, { outputs: { station: "true", missing_mac_natives: "runner:darwin-arm64" } }), true);
+  assert.equal(evalStationJob("wait-natives", {}, { outputs: { station: "true", missing_mac_natives: "", missing_other_natives: "runner:linux-x64" } }), false);
   assert.equal(evalStationJob("wait-natives", {}, { outputs: { station: "true", missing_mac_natives: "" } }), false);
-  assert.equal(evalStationJob("wait-natives", {}, { outputs: { station: "false", missing_mac_natives: "mesh:darwin-arm64" } }), false);
+  assert.equal(evalStationJob("wait-natives", {}, { outputs: { station: "false", missing_mac_natives: "runner:darwin-arm64" } }), false);
 
   assert.equal(evalStationJob("station", { "wait-natives": "success" }, { outputs: { station: "true" } }), true);
   assert.equal(evalStationJob("station", { "wait-natives": "skipped" }, { outputs: { station: "true" } }), true);
@@ -1057,7 +1057,7 @@ test("beta-station: wait-natives gates station-mac when missing_mac_natives is n
   assert.ok(allowMatch, "plan filters missing_natives with a positive allowlist");
   const allow = new RegExp(allowMatch[1]!);
   for (const spec of [
-    "launcher:darwin-arm64", "mesh:linux-x64", "runner:linux-arm64", "rescue:win32-x64",
+    "launcher:darwin-arm64", "runner:linux-arm64", "rescue:win32-x64",
     "screen:win32-arm64", "screen-linux:linux-x64", "agent-desktop:win32-x64", "helper:darwin-arm64",
     "cli:darwin-arm64", "mar:linux-x64", "pion-reader:darwin-arm64", "station-pion:darwin-arm64",
     "shell-station:linux-x64", "shell-apple-station:darwin-arm64",
@@ -1066,7 +1066,7 @@ test("beta-station: wait-natives gates station-mac when missing_mac_natives is n
   }
   for (const spec of [
     "shell:android-arm64", "shell:ios-arm64", "shell:ios-sim-arm64", "ghostty-vt:ios-arm64",
-    "iroh-wasm:wasm32", "archive-rs:linux-x64", "shell-apple:darwin-arm64",
+    "iroh-wasm:wasm32", "archive-rs:linux-x64", "shell-apple:darwin-arm64", "mesh:linux-x64",
   ]) {
     assert.ok(!allow.test(spec), `station allowlist must exclude ${spec}`);
   }
@@ -1079,11 +1079,11 @@ test("beta-station: wait-natives gates station-mac when missing_mac_natives is n
     for (const [input, wantMac, wantOther] of [
       ["", "", ""],
       ["station-pion:darwin-arm64 helper:darwin-arm64", "station-pion:darwin-arm64 helper:darwin-arm64", ""],
-      ["mesh:linux-x64 station-pion:win32-arm64", "", "mesh:linux-x64 station-pion:win32-arm64"],
+      ["runner:linux-x64 station-pion:win32-arm64", "", "runner:linux-x64 station-pion:win32-arm64"],
       [
-        "station-pion:darwin-arm64 shell-station:linux-x64 mesh:win32-x64 shell-apple-station:darwin-arm64 pion-reader:linux-arm64",
+        "station-pion:darwin-arm64 shell-station:linux-x64 runner:win32-x64 shell-apple-station:darwin-arm64 pion-reader:linux-arm64",
         "station-pion:darwin-arm64 shell-apple-station:darwin-arm64",
-        "shell-station:linux-x64 mesh:win32-x64 pion-reader:linux-arm64",
+        "shell-station:linux-x64 runner:win32-x64 pion-reader:linux-arm64",
       ],
     ] as const) {
       const ghOut = join(tmpOut, "out");

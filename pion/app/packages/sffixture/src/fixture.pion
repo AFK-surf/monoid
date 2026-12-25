@@ -2956,7 +2956,7 @@ pub fn fixture(mode : String) -> sfbase::Source {
     fix_later(3600.0, fn() {
       let a = fix_folder(fix_docs, "")
       for i, e in a {
-        if settings::text(Some(e), "name") == "发布清单.md" {
+        if e.name == "发布清单.md" {
           collections::arr_remove(a, i) |> ignore
 
           break
@@ -3217,6 +3217,10 @@ pub fn fixture(mode : String) -> sfbase::Source {
       }
       // a speech-to-text plugin's keys on this device (speech_fixture.pion)
       if name.starts_with("plugin.stt.device.") && fix_speech_secret_call(name, params, done) {
+        return
+      }
+      // a plugin's view's sign-in (plugins_fixture.pion)
+      if fix_view_signin_call(f.mode, name, done) {
         return
       }
       // chat-plugin's ask read and answered (plugin_fixture.pion)

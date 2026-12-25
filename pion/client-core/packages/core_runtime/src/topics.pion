@@ -2,6 +2,7 @@
 // clock, viewer and station links) and their live refresh (`emit_topic_refresh`).
 
 import "base_codec"
+import "core_bus"
 import "protocol"
 import "sync"
 
@@ -319,7 +320,7 @@ fn emit_topic_refresh_sliced(
         None => ()
       }
     }
-    if !sess.core.attend_shown() && sub.last_val.is_some() && !protocol::topic_sends_unseen(topic_name) {
+    if !sess.core.attend_shown() && (sub.last_val.is_some() || sub.last_view.is_some()) && !protocol::topic_sends_unseen(topic_name) {
       let (ag, vg) = runtime_gens(sess, sub.topic)
       if sub.auth_gen == ag && sub.vault_gen == vg {
         sub.unseen_focus_val = None
@@ -460,6 +461,15 @@ fn emit_topic_refresh_sliced(
           }
         }
       }
+      // (made as a struct: whole, nothing where it shows what went last under these generations)
+      Some(protocol::CoreEvent::View(_, now)) => {
+        let (ag, vg) = runtime_gens(sess, sub.topic)
+        if sub.auth_gen != ag || sub.vault_gen != vg || !core_bus::same_view(sub.last_view, Some(now)) {
+          note_runtime_sent(sess, sub, None)
+          sub.last_err = None
+          emit_runtime(sess, sub, protocol::CoreEvent::View(sub.id, now))
+        }
+      }
       _ => drop_chat_stamp(sess, sub.id)
     }
     finish_runtime_chat_opening(sess, opening, sess.sh.rt.now(), began, mark, got is Some(protocol::CoreEvent::Err(_, _)))
@@ -536,7 +546,7 @@ fn evaluate_runtime_topic(
       res
     }
     "stations" => sess.core.answer_stations_topic(id, topic, runtime_topic_host(sess))
-    "handover" => Some(protocol::CoreEvent::Value(id, handover_topic(sess), None))
+    "handover" => Some(protocol::CoreEvent::View(id, core_bus::TypedView::Handover(handover_view(sess))))
     "loginSessions" => Some(login_sessions_topic(sess, id, topic, shown=shown))
     _ => handle_runtime_subscribe(sess, id, topic)
   }

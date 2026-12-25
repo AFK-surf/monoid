@@ -844,6 +844,73 @@ cat "$STILLFAIL_DATA/next-build" > "$STILLFAIL_DATA/app/BUILD"
     assert.equal(station(updates).newer, true);
   });
 
+  // A registry not reached (a slow network: `fetch failed`) took the latest read before away, and with it the page's
+  // update button, until a reading `every` (6 h) later reached it.
+  test("a runtime's latest version not read keeps the one read before, a read saying none takes it away", { skip: WINDOWS && "a shell script as codex" }, async (t) => {
+    let said: string | null = JSON.stringify({ version: "0.47.0" });
+    const [registry, server] = await serve((path) => {
+      if (path !== "/@openai/codex/latest") return null;
+      if (said === null) return new Promise<Said>(() => server.closeAllConnections());
+      return { body: said };
+    });
+    t.after(() => server.close());
+    const dir = temp(), bin = join(dir, "bin");
+    script(join(bin, "codex"), "#!/bin/sh\necho codex-cli 0.46.0\n");
+    const updates = installed(dir, "1300", null, { registry, env: { PATH: withSystem(bin), HOME: dir }, codexHostProbe: async () => null });
+    t.after(() => updates.close());
+    const codex = () => updates.get("en").find((l) => l.id === "codex")!;
+    await updates.check(false);
+    assert.equal(codex().latest, "0.47.0");
+    assert.equal(codex().newer, true);
+    said = null;
+    await updates.check(false);
+    assert.equal(codex().latest, "0.47.0", "kept while the registry is not reached");
+    assert.equal(codex().newer, true, "its update still offered");
+    said = "<html>portal</html>";
+    await updates.check(false);
+    assert.equal(codex().latest, "0.47.0", "kept when HTTP 200 carries non-JSON");
+    assert.equal(codex().newer, true, "its update still offered on bad JSON");
+    said = "{}";
+    await updates.check(false);
+    assert.equal(codex().latest, undefined, "the registry read says none");
+    assert.equal(codex().newer, false);
+  });
+
+  test("a reading whose latest versions were not read is tried again within a minute, backing off, and every few hours once read", async (t) => {
+    let up = false;
+    const [base, server] = await serve(() => (up ? { body: JSON.stringify({ version: "1.0.0" }) } : new Promise<Said>(() => server.closeAllConnections())));
+    t.after(() => server.close());
+    const dir = temp();
+    const time = testClock();
+    const updates = installed(dir, "1300", null, { registry: base, devinManifest: `${base}/devin`, agyManifests: `${base}/agy`, clock: time.clock });
+    t.after(() => updates.close());
+    const readings: Promise<void>[] = [];
+    const check = updates.check.bind(updates);
+    updates.check = (station, withRuntimes) => {
+      const reading = check(station, withRuntimes);
+      readings.push(reading);
+      return reading;
+    };
+    // Its clock on by `ms`; then the readings begun by then, the last ended.
+    const after = async (ms: number) => {
+      await time.adjust(ms);
+      await settle();
+      await readings.at(-1);
+      return readings.length;
+    };
+    updates.start();
+    assert.equal(await after(0), 1, "read at once");
+    assert.equal(updates.get("en").find((l) => l.id === "codex")!.latest, undefined);
+    assert.equal(await after(59_999), 1);
+    assert.equal(await after(1), 2, "not read: again a minute later");
+    assert.equal(await after(119_999), 2, "not read again: two minutes later");
+    up = true;
+    assert.equal(await after(1), 3);
+    assert.equal(updates.get("en").find((l) => l.id === "codex")!.latest, "1.0.0");
+    assert.equal(await after(6 * 3600_000 - 1), 3, "read: `every` later");
+    assert.equal(await after(1), 4);
+  });
+
   const sixHours = 6 * 3600_000;
 
   async function periodicStation(t: { after: (f: () => unknown) => void }, stationOnly = false) {
@@ -854,7 +921,7 @@ cat "$STILLFAIL_DATA/next-build" > "$STILLFAIL_DATA/app/BUILD"
     let build: Response = 1300;
     let joined = true;
     const [origin, server] = await serve((path) => {
-      if (path !== "/releases/station.json" && path !== "/releases/station-beta.json") return null;
+      if (path !== "/releases/station.json" && path !== "/releases/station-beta.json") return { body: "{}" };
       reads.feeds++;
       if (build === null) return { status: 503, body: "unavailable" };
       if (build === "truncated") return { body: "{" };
@@ -862,7 +929,7 @@ cat "$STILLFAIL_DATA/next-build" > "$STILLFAIL_DATA/app/BUILD"
       return { body: JSON.stringify(withEarlier(feedOf(build), [feedOf(1290)])) };
     });
     t.after(() => server.close());
-    const updates = installed(dir, "1300", null, { origin: () => joined ? origin : null, clock: time.clock, stationOnly });
+    const updates = installed(dir, "1300", null, { origin: () => joined ? origin : null, registry: origin, devinManifest: `${origin}/devin`, agyManifests: `${origin}/agy`, clock: time.clock, stationOnly });
     t.after(() => updates.close());
     const own = updates as unknown as {
       readRuntime(kind: string): Promise<unknown>;

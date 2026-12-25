@@ -16,7 +16,7 @@ fn oc_updates(data : String, version : String) -> Updates {
 
 fn oc_seen(version : String) -> Seen {
   let how = How::{ program: "/nowhere/npm", args: ["install"].to_imm(), node: None, no_update: None }
-  Seen::{ installed: true, version: Some(version), latest: None, how: Some(how), uninstall: None, unremovable: None, at: Some("/opt/codex"), repairable: false, unusable: false, note: None }
+  Seen::{ installed: true, version: Some(version), latest: None, latest_unread: false, how: Some(how), uninstall: None, unremovable: None, at: Some("/opt/codex"), repairable: false, unusable: false, note: None }
 }
 
 fn oc_item(version : String) -> Item { item_of(oc_seen(version)) }

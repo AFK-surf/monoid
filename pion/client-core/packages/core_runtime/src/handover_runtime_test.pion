@@ -3,6 +3,7 @@
 // request is done, the approval asked with the newest credential, and nothing synced before the lock is written down.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "form"
 import "mesh"
@@ -72,8 +73,13 @@ fn hr_step(d : HrDisk, key : String) -> String {
   }
 }
 
+/// The `handover` as its text says it.
+fn hr_said(sess : RuntimeSession) -> base_codec::Json {
+  match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::Handover(handover_view(sess))).1) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("handover text") }
+}
+
 fn hr_topic(sess : RuntimeSession, side : String, field : String) -> String {
-  match base_codec::json_get(handover_topic(sess), side) {
+  match base_codec::json_get(hr_said(sess), side) {
     Some(j) => match base_codec::json_get(j, field) { Some(base_codec::Json::Str(s)) => s; Some(v) => base_codec::json_stringify(v); None => "" }
     None => ""
   }
@@ -190,7 +196,7 @@ fn hr_offer(h : Harness, sess : RuntimeSession, d : HrDisk, id : Int = 10) -> sy
   pion_rt_test_emitted_clear()
   hr_call(h, sess, d, id, "handover.offer", [])
   hr_must(emitted("\"ready\":true") == 1, "ready: " + emitted_text())
-  match sync::handover_intent_read(hr_topic(sess, "give", "intent")) { Some(i) => i; None => panic("no intent told: " + base_codec::json_stringify(handover_topic(sess))) }
+  match sync::handover_intent_read(hr_topic(sess, "give", "intent")) { Some(i) => i; None => panic("no intent told: " + base_codec::json_stringify(hr_said(sess))) }
 }
 
 fn hr_done(sess : RuntimeSession) -> Unit {

@@ -72,7 +72,7 @@ sh scripts/station-bundle.sh /tmp/station   # [darwin-arm64|linux-x64|linux-arm6
 
 The first command builds the app for the browser into `web/public/mbui` (Pion; without it the web app's page has no app to draw). The second gets the browser's iroh (WebAssembly, prebuilt; the core itself is the Pion core's WebAssembly) and builds the local cloud's web/admin/preview assets, with previews pointing at the local preview host. This variable is read at build time; changing it requires rebuilding the web assets. If you change the development server's `PORT`, use its preview port (`PORT + 3`) here. Without this variable, the web build uses the hosted preview service.
 
-The last one lays out a station release in `/tmp/station/stillfail` (the layout `scripts/station-bundle.sh` describes): the station bundled, its Node, its native parts (prebuilt) and `bin/stillfail`, as the installer has it.
+The last one lays out a station release in `/tmp/station/stillfail` (the layout `scripts/station-bundle.sh` describes): the Pion station and its native parts (prebuilt), its agents' scripts and skills, the version of the Node those run on and `bin/stillfail`, as the installer has it.
 
 ## Isolated local development
 

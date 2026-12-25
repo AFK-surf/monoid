@@ -51,7 +51,7 @@ test "plugin view api: the fixture names the API this app speaks, and runs" {
 }
 
 test "plugin view api: a view built for a newer app stops before anything is compiled, its memory 0" {
-  for api in ["v1alpha2", "v1beta1", "v1.0", "v2alpha1"] {
+  for api in ["v1alpha3", "v1beta1", "v1.0", "v2alpha1"] {
     plugin_views_clear()
     let (v, r) = pva_load("ws-api-new", pva_manifest(api))
     pvt_must(pva_manifest(api) != fx::view_counter_manifest, api + " said")
@@ -120,7 +120,7 @@ test "widget contract: views.sidebar_applet v1alpha1's node types and their keys
   }
   pvt_must(viz_widget_common_keys().join(" ") == "type kind when if children body items options minApi requires fallback", "common keys")
   pvt_must(plugin_view_capabilities().join(" ") == "ui.tree ui.patch_state", "capabilities")
-  pvt_must(proto::api_version_text(viz_widget_api()) == "v1alpha1", "the renderer's API")
+  pvt_must(proto::api_version_text(viz_widget_api()) == "v1alpha2", "the renderer's API")
   for t in said {
     let names = t.0.split("|")
     for name in names {

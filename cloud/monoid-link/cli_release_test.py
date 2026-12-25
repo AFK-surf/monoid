@@ -1,15 +1,19 @@
 import base64
 import contextlib
 import hashlib
+import http.server
 import importlib.util
 import io
 import os
+import platform
 import re
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+import textwrap
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -406,6 +410,107 @@ class Workflow(unittest.TestCase):
         for name, job in self.jobs.items():
             for script in re.findall(r"^ {8}run: (.*\n(?: {10}.*\n|\n)*)", job, re.M):
                 self.assertNotRegex(script, r"\$\{\{ *(?:github|inputs|secrets)", name)
+
+    def test_release_notes_install_script(self):
+        text = WORKFLOW.read_text("utf-8")
+        self.assertNotIn("not from the GitHub release", text)
+        m = re.search(r"cat <<'NOTES_EOF' > \"\$notes\.tmpl\"\n(.*?)\n {10}NOTES_EOF\n", text, re.S)
+        self.assertIsNotNone(m, "NOTES_EOF template missing")
+        notes = textwrap.dedent(m.group(1)).replace("__VERSION__", "0.1.0").replace("__TAG__", "monoid-link-cli-v0.1.0")
+        self.assertIn("Windows is not supported yet.", notes)
+        self.assertIn('"$HOME/.local/bin/monoid-link"', notes)
+        blocks = re.findall(r"```sh\n(.*?)```", notes, re.S)
+        self.assertEqual(len(blocks), 1, "install instructions must be a single self-contained sh block")
+        script_tmpl = blocks[0]
+        os_name = platform.system()
+        arch = platform.machine()
+        asset = {
+            ("Darwin", "arm64"): "monoid-link-darwin-arm64",
+            ("Darwin", "x86_64"): "monoid-link-darwin-x64",
+            ("Linux", "aarch64"): "monoid-link-linux-arm64",
+            ("Linux", "arm64"): "monoid-link-linux-arm64",
+            ("Linux", "x86_64"): "monoid-link-linux-x64",
+            ("Linux", "amd64"): "monoid-link-linux-x64",
+        }[(os_name, arch)]
+        payload = b"#!/bin/sh\necho monoid-link 0.1.0\n"
+        good_sum = hashlib.sha256(payload).hexdigest()
+        bad_sum = "0" * 64
+
+        with tempfile.TemporaryDirectory() as tmp:
+            srv_dir = Path(tmp) / "assets"
+            srv_dir.mkdir()
+            (srv_dir / asset).write_bytes(payload)
+
+            class Handler(http.server.SimpleHTTPRequestHandler):
+                def __init__(self, *args, **kwargs):
+                    super().__init__(*args, directory=str(srv_dir), **kwargs)
+
+                def log_message(self, format, *args):
+                    pass
+
+            httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+            port = httpd.server_address[1]
+            t = threading.Thread(target=httpd.serve_forever, daemon=True)
+            t.start()
+            try:
+                base_url = f"http://127.0.0.1:{port}"
+                script = script_tmpl.replace(
+                    'BASE="https://github.com/AFK-surf/monoid/releases/download/monoid-link-cli-v0.1.0"',
+                    f'BASE="{base_url}"',
+                )
+                self.assertIn(f'BASE="{base_url}"', script)
+
+                # 1. Valid checksum installs and prints version using full path.
+                (srv_dir / "SHA256SUMS").write_text(f"{good_sum}  {asset}\n", encoding="utf-8")
+                home_ok = Path(tmp) / "home-ok"
+                home_ok.mkdir()
+                cwd_ok = Path(tmp) / "cwd-ok"
+                cwd_ok.mkdir()
+                r_ok = subprocess.run(
+                    ["sh", "-eu"],
+                    input=script,
+                    text=True,
+                    capture_output=True,
+                    cwd=cwd_ok,
+                    env={"PATH": os.environ["PATH"], "HOME": str(home_ok)},
+                )
+                self.assertEqual(r_ok.returncode, 0, r_ok.stdout + r_ok.stderr)
+                self.assertIn("monoid-link 0.1.0", r_ok.stdout)
+                installed = home_ok / ".local" / "bin" / "monoid-link"
+                self.assertTrue(installed.is_file() and os.access(installed, os.X_OK))
+
+                # 2. Mismatched checksum exits non-zero and installs nothing.
+                (srv_dir / "SHA256SUMS").write_text(f"{bad_sum}  {asset}\n", encoding="utf-8")
+                home_bad = Path(tmp) / "home-bad"
+                home_bad.mkdir()
+                r_bad = subprocess.run(
+                    ["sh", "-eu"],
+                    input=script,
+                    text=True,
+                    capture_output=True,
+                    cwd=cwd_ok,
+                    env={"PATH": os.environ["PATH"], "HOME": str(home_bad)},
+                )
+                self.assertNotEqual(r_bad.returncode, 0)
+                self.assertFalse((home_bad / ".local" / "bin" / "monoid-link").exists())
+
+                # 3. Missing entry in SHA256SUMS exits non-zero and installs nothing.
+                (srv_dir / "SHA256SUMS").write_text(f"{good_sum}  monoid-link-other\n", encoding="utf-8")
+                home_miss = Path(tmp) / "home-miss"
+                home_miss.mkdir()
+                r_miss = subprocess.run(
+                    ["sh", "-eu"],
+                    input=script,
+                    text=True,
+                    capture_output=True,
+                    cwd=cwd_ok,
+                    env={"PATH": os.environ["PATH"], "HOME": str(home_miss)},
+                )
+                self.assertNotEqual(r_miss.returncode, 0)
+                self.assertFalse((home_miss / ".local" / "bin" / "monoid-link").exists())
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
 
 
 if __name__ == "__main__":

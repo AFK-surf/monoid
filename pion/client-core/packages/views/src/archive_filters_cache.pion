@@ -50,6 +50,12 @@ pub fn ArchiveFiltersCache::invalidate_tags(self : ArchiveFiltersCache, station 
   }
 }
 
+/// Drop the cached archive day window (which depends on `restoring_keys`) while keeping the pure SQLite `chat`
+/// project/tag counts (`entries`).
+pub fn ArchiveFiltersCache::drop_window(self : ArchiveFiltersCache) -> Unit {
+  self.window = None
+}
+
 /// `station`'s counts and the window let go of. The rows a search kept of it has yet to read again (`search_changes`)
 /// stand until it reads them: it is kept apart, and would show them as they were.
 pub fn ArchiveFiltersCache::remove(self : ArchiveFiltersCache, station : String) -> Unit {

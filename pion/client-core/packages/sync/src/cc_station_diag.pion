@@ -190,6 +190,18 @@ pub fn ClientCore::hub_serves_again(self : ClientCore, station : String) -> Unit
   }
 }
 
+/// `station` answered a dial of its P2P link with `adm`: one that admitted this device tells its stream
+/// (`StationEvents::note_link_admitted`), one that refused it says nothing.
+pub fn ClientCore::station_link_admitted(self : ClientCore, station : String, adm : MeshAdmission) -> Unit {
+  if adm.error_code.is_some() || adm.lock_unconfirmed {
+    return
+  }
+  match self.station_events(station) {
+    Some(ev) => ev.note_link_admitted(self.rt.now())
+    None => ()
+  }
+}
+
 /// Sync `cloud_offline` on attached `StationEvents` from `ws.stations` (`link.ts` `#cloudSaysOffline` + `cameOnline`).
 pub fn ClientCore::sync_workspace_station_online(self : ClientCore, ws_id : String, stations : Array[CloudStation]) -> Unit {
   for i in 0..<stations.length() {

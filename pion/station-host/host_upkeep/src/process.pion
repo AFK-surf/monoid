@@ -6,6 +6,7 @@ import "station_sys"
 extern "C" fn upkeep_command_stdin(packed : Ptr, len : Int, argc : Int, stdin_path : Ptr, cancel : Int, timeout : Int, size : Ptr) -> Ptr
 extern "C" fn upkeep_command_said(packed : Ptr, len : Int, argc : Int, cancel : Int, timeout : Int, size : Ptr, exit_code : Ptr) -> Ptr
 extern "C" fn upkeep_git_query(packed : Ptr, len : Int, argc : Int, timeout : Int, size : Ptr, exit_code : Ptr) -> Ptr
+extern "C" fn upkeep_spawn_detached_to_log(program : Ptr, argv_nul : Ptr, argc : Int, env_set_nul : Ptr, env_unset_nul : Ptr, log_path : Ptr) -> Int
 
 fn pack_command(args : Array[String]) -> Result[String, String] {
   let sb = StringBuilder()
@@ -107,6 +108,40 @@ fn command_said(w : World, token : host_runtime::CancelToken, args : Array[Strin
 /// (`token`) ending it at once: a command other parts run off their actor (a link preview's `gh api`).
 pub fn run_output(w : World, token : host_runtime::CancelToken, args : Array[String], timeout : Int) -> Result[String,String] {
   command(w, token, args, timeout)
+}
+
+fn pack_nul_list(items : Array[String]) -> Result[String, String] {
+  let sb = StringBuilder()
+  for item in items {
+    if item.contains("\x00") { return Err("invalid NUL byte in process parameter") }
+    sb.write_string(item)
+    sb.write_char(0.unsafe_to_char())
+  }
+  Ok(sb.to_string())
+}
+
+/// Spawn `program` detached in its own session/process group with stdin bound to NUL//dev/null and
+/// stdout+stderr redirected to `log_path` (created/truncated). Returns `true` once launched without waiting.
+pub fn spawn_detached_to_log(
+  program : String,
+  args : Array[String],
+  env_set : Array[(String, String)],
+  env_unset : Array[String],
+  log_path : String,
+) -> Bool {
+  if program == "" || program.contains("\x00") || log_path == "" || log_path.contains("\x00") { return false }
+  let set_lines : Array[String] = []
+  for kv in env_set {
+    if kv.0 == "" || kv.0.contains("=") || kv.0.contains("\x00") || kv.1.contains("\x00") { return false }
+    set_lines.push(kv.0 + "=" + kv.1)
+  }
+  for name in env_unset {
+    if name == "" || name.contains("=") || name.contains("\x00") { return false }
+  }
+  let argv_nul = match pack_nul_list(args) { Ok(s) => s; Err(_) => return false }
+  let env_set_nul = match pack_nul_list(set_lines) { Ok(s) => s; Err(_) => return false }
+  let env_unset_nul = match pack_nul_list(env_unset) { Ok(s) => s; Err(_) => return false }
+  upkeep_spawn_detached_to_log(program.as_cstr(), argv_nul.as_cstr(), args.length(), env_set_nul.as_cstr(), env_unset_nul.as_cstr(), log_path.as_cstr()) == 0
 }
 
 // How long a killed tree is waited on. One still there after it is stuck in the kernel or left unreaped: killed, it runs

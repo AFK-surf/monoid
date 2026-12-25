@@ -553,7 +553,6 @@ let words_keys : String =
 "android-settings.signIn.signingIn\u{1e}" +
 "android-settings.signIn.title\u{1e}" +
 "android-settings.signIn.waiting\u{1e}" +
-"android-settings.station.firstNoteCloud\u{1e}" +
 "android-settings.version.update\u{1e}" +
 "android-settings.workspace.role\u{1e}" +
 "android-settings.workspace.title\u{1e}" +
@@ -3607,6 +3606,15 @@ let words_keys : String =
 "web-pages.plugins.view.removed\u{1e}" +
 "web-pages.plugins.view.section\u{1e}" +
 "web-pages.plugins.view.sectionNote\u{1e}" +
+"web-pages.plugins.view.signin.asking\u{1e}" +
+"web-pages.plugins.view.signin.copy\u{1e}" +
+"web-pages.plugins.view.signin.elsewhere\u{1e}" +
+"web-pages.plugins.view.signin.lead\u{1e}" +
+"web-pages.plugins.view.signin.note\u{1e}" +
+"web-pages.plugins.view.signin.open\u{1e}" +
+"web-pages.plugins.view.signin.openAgain\u{1e}" +
+"web-pages.plugins.view.signin.runOnly\u{1e}" +
+"web-pages.plugins.view.signin.title\u{1e}" +
 "web-pages.plugins.view.unopened\u{1e}" +
 "web-pages.plugins.webOff\u{1e}" +
 "web-pages.plugins.ws.about.disabled\u{1e}" +
@@ -3658,6 +3666,8 @@ let words_keys : String =
 "web-pages.plugins.ws.perm.secretInject\u{1e}" +
 "web-pages.plugins.ws.perm.secretInjectNote\u{1e}" +
 "web-pages.plugins.ws.perm.secretRaw\u{1e}" +
+"web-pages.plugins.ws.perm.secretSignin\u{1e}" +
+"web-pages.plugins.ws.perm.secretSigninNote\u{1e}" +
 "web-pages.plugins.ws.perm.tool\u{1e}" +
 "web-pages.plugins.ws.perm.uiFile\u{1e}" +
 "web-pages.plugins.ws.perm.uiService\u{1e}" +
@@ -4604,6 +4614,9 @@ let words_keys : String =
 "web-pages.service.nothingThere\u{1e}" +
 "web-pages.service.startsAgain\u{1e}" +
 "web-pages.service.unanswered\u{1e}" +
+"web-pages.settings.account.git.hint\u{1e}" +
+"web-pages.settings.account.git.title\u{1e}" +
+"web-pages.settings.account.git.unset\u{1e}" +
 "web-pages.settings.account.sso\u{1e}" +
 "web-pages.settings.garden.cancel\u{1e}" +
 "web-pages.settings.garden.codeLabel\u{1e}" +
@@ -4708,6 +4721,8 @@ let words_keys : String =
 "web-pages.settings.serverless.add\u{1e}" +
 "web-pages.settings.serverless.added\u{1e}" +
 "web-pages.settings.serverless.create\u{1e}" +
+"web-pages.settings.serverless.createAction\u{1e}" +
+"web-pages.settings.serverless.createTitle\u{1e}" +
 "web-pages.settings.serverless.delete\u{1e}" +
 "web-pages.settings.serverless.deleteConfirm\u{1e}" +
 "web-pages.settings.serverless.deleted\u{1e}" +
@@ -4722,6 +4737,7 @@ let words_keys : String =
 "web-pages.settings.serverless.linux\u{1e}" +
 "web-pages.settings.serverless.macos\u{1e}" +
 "web-pages.settings.serverless.mark\u{1e}" +
+"web-pages.settings.serverless.orgNote\u{1e}" +
 "web-pages.settings.serverless.removeOnly\u{1e}" +
 "web-pages.settings.serverless.removeOnlyConfirm\u{1e}" +
 "web-pages.settings.serverless.removed\u{1e}" +
@@ -4730,6 +4746,7 @@ let words_keys : String =
 "web-pages.settings.serverless.starting\u{1e}" +
 "web-pages.settings.serverless.startingNote\u{1e}" +
 "web-pages.settings.serverless.system\u{1e}" +
+"web-pages.settings.serverless.volumeNote\u{1e}" +
 "web-pages.settings.stations.add\u{1e}" +
 "web-pages.settings.stations.addOtherShort\u{1e}" +
 "web-pages.settings.stations.namePrompt\u{1e}" +
@@ -5626,10 +5643,16 @@ let words_keys : String =
 "web-pages.workspace.gitIdentityClearTitle\u{1e}" +
 "web-pages.workspace.gitIdentityCleared\u{1e}" +
 "web-pages.workspace.gitIdentityEdit\u{1e}" +
+"web-pages.workspace.gitIdentityEditHere\u{1e}" +
 "web-pages.workspace.gitIdentityEmail\u{1e}" +
 "web-pages.workspace.gitIdentityEmailHint\u{1e}" +
 "web-pages.workspace.gitIdentityEmailInvalid\u{1e}" +
 "web-pages.workspace.gitIdentityEmailPh\u{1e}" +
+"web-pages.workspace.gitIdentityFollow\u{1e}" +
+"web-pages.workspace.gitIdentityFollowBody\u{1e}" +
+"web-pages.workspace.gitIdentityFollowTitle\u{1e}" +
+"web-pages.workspace.gitIdentityFollowed\u{1e}" +
+"web-pages.workspace.gitIdentityFollows\u{1e}" +
 "web-pages.workspace.gitIdentityName\u{1e}" +
 "web-pages.workspace.gitIdentityNameInvalid\u{1e}" +
 "web-pages.workspace.gitIdentityNamePh\u{1e}" +
@@ -6200,7 +6223,6 @@ let zh_packed : String =
 "正在登录\u{1e}" +
 "让 agent 持续工作\u{1e}" +
 "在浏览器中完成登录\u{1e}" +
-"用云端无服务器 station 立即开始，或接入你自己的电脑与服务器。\u{1e}" +
 "更新到 {version}\u{1e}" +
 "你的角色：{role}\u{1e}" +
 "Workspace\u{1e}" +
@@ -6287,7 +6309,7 @@ let zh_packed : String =
 "{name} 回复了\u{1e}" +
 "你\u{1e}" +
 "刚刚\u{1e}" +
-"等待了 {waited}\u{1e}" +
+"已等待 {waited}\u{1e}" +
 "连接已变更。重新打开详情后再试。\u{1e}" +
 "后台任务\u{1e}" +
 "网页服务\u{1e}" +
@@ -9254,6 +9276,15 @@ let zh_packed : String =
 "这个插件或它的视图已不在工作区，视图已关闭。\u{1e}" +
 "视图\u{1e}" +
 "在大屏上它们常驻侧边条，在这里点开查看。\u{1e}" +
+"正在向 {site} 要登录码…\u{1e}" +
+"复制登录码\u{1e}" +
+"浏览器里不能登录，请在电脑或手机 app 里打开。登录只留在登录时用的那台设备上，在别处登录过也要在新设备上再登录一次。\u{1e}" +
+"在打开的 {site} 页面里输入这个登录码，确认后这里会自动继续。\u{1e}" +
+"登录只留在这台设备上，插件看不到，也不会给工作区里的其他人。换一台设备要再登录一次。\u{1e}" +
+"复制并打开网页\u{1e}" +
+"再次打开网页\u{1e}" +
+"这台设备没有安全的地方保存登录，退出 app 后需要重新登录。\u{1e}" +
+"「{plugin}」要登录你的 {site} 账号\u{1e}" +
 "插件视图没能打开：{error}。\u{1e}" +
 "浏览器里没有内置插件。在「实验性功能」里打开「工作区插件」后，可以在这里管理工作区安装的插件。\u{1e}" +
 "插件已在整个工作区停用，不会在任何 station 上运行。\u{1e}" +
@@ -9305,6 +9336,8 @@ let zh_packed : String =
 "代为使用密钥\u{1e}" +
 "「{label}」，只发往 {hosts}，插件看不到明文\u{1e}" +
 "读取密钥明文\u{1e}" +
+"使用各人自己的账号\u{1e}" +
+"{site}，只发往 {hosts}，登录只留在本人的设备上\u{1e}" +
 "向智能体提供工具\u{1e}" +
 "嵌入 Station 静态文件\u{1e}" +
 "嵌入 Station Web 服务\u{1e}" +
@@ -10251,6 +10284,9 @@ let zh_packed : String =
 "{station} 的 {port} 端口没有响应\u{1e}" +
 "恢复运行后，页面会在这里自动打开\u{1e}" +
 "「{name}」没有响应\u{1e}" +
+"你的所有 workspace 都用这个署名，会同步到它们的 station（不修改 ~/.gitconfig）。某个 workspace 要用别的，可以在它的 Workspace 页单独改。\u{1e}" +
+"Git 提交署名\u{1e}" +
+"未设置 · 使用各 station 的默认 git 配置\u{1e}" +
 "单点登录账号\u{1e}" +
 "取消\u{1e}" +
 "核对码\u{1e}" +
@@ -10286,7 +10322,7 @@ let zh_packed : String =
 "运行与连接\u{1e}" +
 "工作与工具\u{1e}" +
 "连接 L4ES\u{1e}" +
-"不想先把自己的电脑接上来？连接 L4ES 即可在云端创建按需启动、空闲休眠的 station。\u{1e}" +
+"按需启动，空闲自动休眠，免配置本机。\u{1e}" +
 "L4ES 无服务器 Station\u{1e}" +
 "在浏览器中授权使用你所在的一个 L4ES 工作区，之后即可在这里新建无服务器 Station：空闲时休眠，需要时自动唤醒。\u{1e}" +
 "工作区的所有者或管理员可以连接 L4ES，用来运行无服务器 Station。\u{1e}" +
@@ -10355,6 +10391,8 @@ let zh_packed : String =
 "新建无服务器 Station\u{1e}" +
 "无服务器 Station 正在启动，约 30 秒后加入\u{1e}" +
 "新建\u{1e}" +
+"创建 Station\u{1e}" +
+"新建无服务器 Station\u{1e}" +
 "删除无服务器 Station\u{1e}" +
 "它将移出工作区，L4ES 中的沙箱和数据卷一并删除，无法恢复。\u{1e}" +
 "已删除无服务器 Station\u{1e}" +
@@ -10369,6 +10407,7 @@ let zh_packed : String =
 "Linux\u{1e}" +
 "macOS\u{1e}" +
 "无服务器\u{1e}" +
+"L4ES 工作区：{org}\u{1e}" +
 "仅从 Monoid 移除\u{1e}" +
 "现在无法通过 L4ES 删除它。移除后 Monoid 不再记录这个 Station，但它在 L4ES 上的沙箱和数据卷仍然存在并可能继续计费，需要你自己到 L4ES 删除。\u{1e}" +
 "已从 Monoid 移除，请到 L4ES 删除它的沙箱和数据卷\u{1e}" +
@@ -10377,6 +10416,7 @@ let zh_packed : String =
 "启动中\u{1e}" +
 "正在云端启动，就绪后自动加入…\u{1e}" +
 "系统\u{1e}" +
+"空闲自动休眠，数据保留在独立数据卷。\u{1e}" +
 "添加 station\u{1e}" +
 "添加其他机器\u{1e}" +
 "station 名称\u{1e}" +
@@ -11269,14 +11309,20 @@ let zh_packed : String =
 "workspace 是一组人和他们共用的 station。你会成为它的 owner。\u{1e}" +
 "我的 Git 提交署名\u{1e}" +
 "清除\u{1e}" +
-"清除后，你在这个 workspace 各 station 上的会话将回退使用各自默认 git 配置。\u{1e}" +
+"清除后，没有单独设置署名的 workspace 会用各 station 的默认 git 配置。\u{1e}" +
 "清除 Git 提交署名\u{1e}" +
 "已清除 Git 提交署名\u{1e}" +
 "设置我的 Git 提交署名\u{1e}" +
+"设置这个 workspace 的 Git 提交署名\u{1e}" +
 "Git 邮箱 (user.email)\u{1e}" +
-"只对当前 workspace 生效，会同步到这个 workspace 的所有 station（不修改 ~/.gitconfig）。邮箱留空时只设置姓名。\u{1e}" +
+"只对当前 workspace 生效，会同步到它的所有 station（不修改 ~/.gitconfig）。留空的一项跟随个人。\u{1e}" +
 "请填写 name@example.com 这样的邮箱\u{1e}" +
 "name@example.com\u{1e}" +
+"改回跟随个人\u{1e}" +
+"改回后，这个 workspace 用你在「账号」里填的 Git 提交署名；那里没填的，用各 station 的默认 git 配置。\u{1e}" +
+"改回跟随个人\u{1e}" +
+"已改回跟随个人\u{1e}" +
+"跟随个人 · {identity}\u{1e}" +
 "Git 姓名 (user.name)\u{1e}" +
 "Git 姓名需为单行，且不超过 256 个字符\u{1e}" +
 "例如 Lin\u{1e}" +
@@ -11847,7 +11893,6 @@ let zh_tw_packed : String =
 "正在登入\u{1e}" +
 "讓 agent 持續工作\u{1e}" +
 "在瀏覽器中完成登入\u{1e}" +
-"用雲端無伺服器 station 立即開始，或接入你自己的電腦與伺服器。\u{1e}" +
 "更新到 {version}\u{1e}" +
 "你的角色：{role}\u{1e}" +
 "Workspace\u{1e}" +
@@ -11934,7 +11979,7 @@ let zh_tw_packed : String =
 "{name} 回覆了\u{1e}" +
 "你\u{1e}" +
 "剛剛\u{1e}" +
-"等待了 {waited}\u{1e}" +
+"已等待 {waited}\u{1e}" +
 "連線已變更。重新開啟詳細資料後再試。\u{1e}" +
 "背景任務\u{1e}" +
 "網頁服務\u{1e}" +
@@ -14901,6 +14946,15 @@ let zh_tw_packed : String =
 "這個外掛或它的視圖已不在工作區，視圖已關閉。\u{1e}" +
 "視圖\u{1e}" +
 "在大螢幕上它們常駐側邊欄，在這裡點開查看。\u{1e}" +
+"正在向 {site} 要登入碼…\u{1e}" +
+"複製登入碼\u{1e}" +
+"瀏覽器裡不能登入，請在電腦或手機 app 裡開啟。登入只留在登入時用的那台裝置上，在別處登入過也要在新裝置上再登入一次。\u{1e}" +
+"在開啟的 {site} 頁面裡輸入這個登入碼，確認後這裡會自動繼續。\u{1e}" +
+"登入只留在這台裝置上，外掛看不到，也不會給工作區裡的其他人。換一台裝置要再登入一次。\u{1e}" +
+"複製並開啟網頁\u{1e}" +
+"再次開啟網頁\u{1e}" +
+"這台裝置沒有安全的地方儲存登入，結束 app 後需要重新登入。\u{1e}" +
+"「{plugin}」要登入你的 {site} 帳號\u{1e}" +
 "外掛視圖沒能開啟：{error}。\u{1e}" +
 "瀏覽器裡沒有內建外掛。在「實驗性功能」裡開啟「工作區外掛」後，可以在這裡管理工作區安裝的外掛。\u{1e}" +
 "外掛已在整個工作區停用，不會在任何 station 上執行。\u{1e}" +
@@ -14952,6 +15006,8 @@ let zh_tw_packed : String =
 "代為使用金鑰\u{1e}" +
 "「{label}」，只傳往 {hosts}，外掛看不到明文\u{1e}" +
 "讀取金鑰明文\u{1e}" +
+"使用各人自己的帳號\u{1e}" +
+"{site}，只送往 {hosts}，登入只留在本人的裝置上\u{1e}" +
 "向智慧體提供工具\u{1e}" +
 "嵌入 Station 靜態檔案\u{1e}" +
 "嵌入 Station Web 服務\u{1e}" +
@@ -15898,6 +15954,9 @@ let zh_tw_packed : String =
 "{station} 的 {port} 連接埠沒有回應\u{1e}" +
 "恢復執行後，頁面會在這裡自動開啟\u{1e}" +
 "「{name}」沒有回應\u{1e}" +
+"你的所有 workspace 都用這個署名，會同步到它們的 station（不修改 ~/.gitconfig）。某個 workspace 要用別的，可以在它的 Workspace 頁單獨改。\u{1e}" +
+"Git 提交署名\u{1e}" +
+"未設定 · 使用各 station 的預設 git 設定\u{1e}" +
 "單一登入帳號\u{1e}" +
 "取消\u{1e}" +
 "核對碼\u{1e}" +
@@ -15933,7 +15992,7 @@ let zh_tw_packed : String =
 "執行與連接\u{1e}" +
 "工作與工具\u{1e}" +
 "連接 L4ES\u{1e}" +
-"不想先把自己的電腦接上來？連接 L4ES 即可在雲端建立按需啟動、閒置休眠的 station。\u{1e}" +
+"按需啟動，閒置自動休眠，免設定本機。\u{1e}" +
 "L4ES 無伺服器 Station\u{1e}" +
 "在瀏覽器中授權使用你所在的一個 L4ES 工作區，之後即可在這裡新建無伺服器 Station：閒置時休眠，需要時自動喚醒。\u{1e}" +
 "工作區的擁有者或管理員可以連接 L4ES，用來執行無伺服器 Station。\u{1e}" +
@@ -16002,6 +16061,8 @@ let zh_tw_packed : String =
 "新建無伺服器 Station\u{1e}" +
 "無伺服器 Station 正在啟動，約 30 秒後加入\u{1e}" +
 "新建\u{1e}" +
+"建立 Station\u{1e}" +
+"新建無伺服器 Station\u{1e}" +
 "刪除無伺服器 Station\u{1e}" +
 "它將移出工作區，L4ES 中的沙箱和資料卷一併刪除，無法復原。\u{1e}" +
 "已刪除無伺服器 Station\u{1e}" +
@@ -16016,6 +16077,7 @@ let zh_tw_packed : String =
 "Linux\u{1e}" +
 "macOS\u{1e}" +
 "無伺服器\u{1e}" +
+"L4ES 工作區：{org}\u{1e}" +
 "僅從 Monoid 移除\u{1e}" +
 "現在無法透過 L4ES 刪除它。移除後 Monoid 不再記錄這個 Station，但它在 L4ES 上的沙箱和資料卷仍然存在並可能繼續計費，需要你自己到 L4ES 刪除。\u{1e}" +
 "已從 Monoid 移除，請到 L4ES 刪除它的沙箱和資料卷\u{1e}" +
@@ -16024,6 +16086,7 @@ let zh_tw_packed : String =
 "啟動中\u{1e}" +
 "正在雲端啟動，就緒後自動加入…\u{1e}" +
 "系統\u{1e}" +
+"閒置自動休眠，資料保留在獨立資料卷。\u{1e}" +
 "新增 station\u{1e}" +
 "新增其他機器\u{1e}" +
 "station 名稱\u{1e}" +
@@ -16916,14 +16979,20 @@ let zh_tw_packed : String =
 "workspace 是一組人和他們共用的 station。你會成為它的 owner。\u{1e}" +
 "我的 Git 提交署名\u{1e}" +
 "清除\u{1e}" +
-"清除後，你在這個 workspace 各 station 上的工作階段將回退使用各自預設 git 設定。\u{1e}" +
+"清除後，沒有單獨設定署名的 workspace 會用各 station 的預設 git 設定。\u{1e}" +
 "清除 Git 提交署名\u{1e}" +
 "已清除 Git 提交署名\u{1e}" +
 "設定我的 Git 提交署名\u{1e}" +
+"設定這個 workspace 的 Git 提交署名\u{1e}" +
 "Git 信箱 (user.email)\u{1e}" +
-"只對目前 workspace 生效，會同步到這個 workspace 的所有 station（不修改 ~/.gitconfig）。信箱留空時只設定姓名。\u{1e}" +
+"只對目前 workspace 生效，會同步到它的所有 station（不修改 ~/.gitconfig）。留空的一項跟隨個人。\u{1e}" +
 "請填寫 name@example.com 這樣的信箱\u{1e}" +
 "name@example.com\u{1e}" +
+"改回跟隨個人\u{1e}" +
+"改回後，這個 workspace 用你在「帳號」裡填的 Git 提交署名；那裡沒填的，用各 station 的預設 git 設定。\u{1e}" +
+"改回跟隨個人\u{1e}" +
+"已改回跟隨個人\u{1e}" +
+"跟隨個人 · {identity}\u{1e}" +
 "Git 姓名 (user.name)\u{1e}" +
 "Git 姓名需為單行，且不超過 256 個字元\u{1e}" +
 "例如 Lin\u{1e}" +
@@ -17494,7 +17563,6 @@ let en_packed : String =
 "Signing in\u{1e}" +
 "Keep your agents working\u{1e}" +
 "Finish signing in in your browser\u{1e}" +
-"Start with a serverless station in the cloud, or connect your own computer or server.\u{1e}" +
 "Update to {version}\u{1e}" +
 "Your role: {role}\u{1e}" +
 "Workspace\u{1e}" +
@@ -20548,6 +20616,15 @@ let en_packed : String =
 "This plugin or its view is no longer in the workspace, so the view was closed.\u{1e}" +
 "Views\u{1e}" +
 "On a wide screen they stay in the sidebar; open one here.\u{1e}" +
+"Getting a code from {site}…\u{1e}" +
+"Copy code\u{1e}" +
+"You can't sign in from a browser. Open this in the desktop or mobile app. A sign-in stays on the device it was made on, so each new device asks again.\u{1e}" +
+"Enter this code on the {site} page that opens. This continues by itself once you confirm there.\u{1e}" +
+"Your sign-in stays on this device. The plugin and other members never see it. On another device you sign in again.\u{1e}" +
+"Copy and open page\u{1e}" +
+"Open page again\u{1e}" +
+"This device has no safe place to keep the sign-in. You'll sign in again after you quit the app.\u{1e}" +
+"{plugin} wants you to sign in to {site}\u{1e}" +
 "The plugin's view didn't open: {error}.\u{1e}" +
 "The browser has no built-in plugins. Turn on Workspace plugins in Experimental features to manage the plugins installed in your workspace here.\u{1e}" +
 "The plugin is turned off for the whole workspace and runs on no station.\u{1e}" +
@@ -20599,6 +20676,8 @@ let en_packed : String =
 "Secrets used on its behalf\u{1e}" +
 "“{label}”, sent only to {hosts}; the plugin never sees it\u{1e}" +
 "Reads secrets in plain text\u{1e}" +
+"Use each person's own account\u{1e}" +
+"{site}, sent only to {hosts}, kept on the person's own devices\u{1e}" +
 "Tools for agents\u{1e}" +
 "Embeds station static files\u{1e}" +
 "Embeds station web services\u{1e}" +
@@ -21545,6 +21624,9 @@ let en_packed : String =
 "Port {port} of {station} didn’t respond\u{1e}" +
 "The page opens here once it’s running again\u{1e}" +
 "“{name}” isn’t responding\u{1e}" +
+"All your workspaces use this identity. It syncs to their stations (without changing ~/.gitconfig). To use another one in a workspace, change it on its Workspace page.\u{1e}" +
+"Git commit identity\u{1e}" +
+"Not set · uses each station's default git config\u{1e}" +
 "Single sign-on account\u{1e}" +
 "Cancel\u{1e}" +
 "Verification code\u{1e}" +
@@ -21580,7 +21662,7 @@ let en_packed : String =
 "Running and connections\u{1e}" +
 "Work and tools\u{1e}" +
 "Connect L4ES\u{1e}" +
-"Don't want to connect your own computer first? Connect L4ES to create cloud stations that start on demand and sleep when idle.\u{1e}" +
+"Starts on demand, sleeps when idle, no local setup.\u{1e}" +
 "L4ES Serverless Station\u{1e}" +
 "Authorize an L4ES workspace you belong to in your browser. Then create serverless stations here: they sleep when idle and wake when needed.\u{1e}" +
 "An owner or admin of this workspace can connect L4ES to run serverless stations.\u{1e}" +
@@ -21649,6 +21731,8 @@ let en_packed : String =
 "New serverless station\u{1e}" +
 "Serverless station is starting and joins in about 30 seconds\u{1e}" +
 "Create\u{1e}" +
+"Create Station\u{1e}" +
+"Serverless station\u{1e}" +
 "Delete serverless station\u{1e}" +
 "It leaves the workspace, and its L4ES sandbox and data volume are deleted. This cannot be undone.\u{1e}" +
 "Serverless station deleted\u{1e}" +
@@ -21663,6 +21747,7 @@ let en_packed : String =
 "Linux\u{1e}" +
 "macOS\u{1e}" +
 "Serverless\u{1e}" +
+"L4ES workspace: {org}\u{1e}" +
 "Remove from Monoid only\u{1e}" +
 "It cannot be deleted through L4ES now. Monoid stops keeping this station, but its sandbox and data volume stay on L4ES, may keep being billed, and are yours to delete there.\u{1e}" +
 "Removed from Monoid. Delete its sandbox and volume in L4ES.\u{1e}" +
@@ -21671,6 +21756,7 @@ let en_packed : String =
 "Starting\u{1e}" +
 "Starting in the cloud, will join automatically when ready…\u{1e}" +
 "System\u{1e}" +
+"Sleeps when idle; data stays on its own volume.\u{1e}" +
 "Add station\u{1e}" +
 "Add another machine\u{1e}" +
 "Station name\u{1e}" +
@@ -22563,14 +22649,20 @@ let en_packed : String =
 "A workspace is a group of people and the stations they share. You'll be its owner.\u{1e}" +
 "My Git commit identity\u{1e}" +
 "Clear\u{1e}" +
-"After clearing, your sessions in this workspace will fall back to each station's default git config.\u{1e}" +
+"After clearing, workspaces without their own identity will use each station's default git config.\u{1e}" +
 "Clear Git commit identity\u{1e}" +
 "Git commit identity cleared\u{1e}" +
 "Set my Git commit identity\u{1e}" +
+"Set the Git commit identity for this workspace\u{1e}" +
 "Git email (user.email)\u{1e}" +
-"Applies only to this workspace and syncs to all its stations (without changing ~/.gitconfig). Leave the email empty to set only the name.\u{1e}" +
+"Applies only to this workspace and syncs to all its stations (without changing ~/.gitconfig). A field left empty follows your personal one.\u{1e}" +
 "Enter an email like name@example.com\u{1e}" +
 "name@example.com\u{1e}" +
+"Follow personal\u{1e}" +
+"This workspace will use the Git commit identity on your Account page. Anything not set there comes from each station's default git config.\u{1e}" +
+"Follow personal\u{1e}" +
+"Following personal\u{1e}" +
+"Follows personal · {identity}\u{1e}" +
 "Git name (user.name)\u{1e}" +
 "Git name must be a single line of at most 256 characters\u{1e}" +
 "e.g. Lin\u{1e}" +
@@ -23141,7 +23233,6 @@ let ja_packed : String =
 "サインイン中\u{1e}" +
 "agent を動かし続ける\u{1e}" +
 "ブラウザでサインインを完了してください\u{1e}" +
-"クラウドのサーバーレス station ですぐに始めるか、自分のパソコンやサーバーを接続できます。\u{1e}" +
 "{version} にアップデート\u{1e}" +
 "あなたの役割：{role}\u{1e}" +
 "ワークスペース\u{1e}" +
@@ -26195,6 +26286,15 @@ let ja_packed : String =
 "このプラグインまたはそのビューはワークスペースにないため、ビューを閉じました。\u{1e}" +
 "ビュー\u{1e}" +
 "広い画面ではサイドバーに常駐します。ここから開けます。\u{1e}" +
+"{site} からコードを取得しています…\u{1e}" +
+"コードをコピー\u{1e}" +
+"ブラウザではサインインできません。デスクトップ版かモバイル版のアプリで開いてください。サインインはそれを行ったデバイスにだけ残るため、新しいデバイスではもう一度必要です。\u{1e}" +
+"開いた {site} のページでこのコードを入力してください。確認すると自動的に続きます。\u{1e}" +
+"サインインはこのデバイスにだけ保存され、プラグインやほかのメンバーには見えません。別のデバイスではもう一度サインインします。\u{1e}" +
+"コピーして開く\u{1e}" +
+"もう一度開く\u{1e}" +
+"このデバイスにはサインインを安全に保存する場所がありません。アプリを終了すると、もう一度サインインが必要です。\u{1e}" +
+"「{plugin}」が {site} へのサインインを求めています\u{1e}" +
 "プラグインのビューを開けませんでした：{error}。\u{1e}" +
 "ブラウザーには組み込みプラグインはありません。「実験的機能」で「ワークスペースのプラグイン」をオンにすると、ここでワークスペースのプラグインを管理できます。\u{1e}" +
 "プラグインはワークスペース全体で無効になっており、どの station でも動作しません。\u{1e}" +
@@ -26246,6 +26346,8 @@ let ja_packed : String =
 "代理で使うシークレット\u{1e}" +
 "「{label}」、{hosts} にだけ送信。プラグインは平文を見られません\u{1e}" +
 "シークレットを平文で読み取り\u{1e}" +
+"各自のアカウントを使用\u{1e}" +
+"{site}、送信先は {hosts} のみ、本人のデバイスにだけ保存\u{1e}" +
 "エージェント向けツール\u{1e}" +
 "Station の静的ファイルを埋め込む\u{1e}" +
 "Station の Web サービスを埋め込む\u{1e}" +
@@ -27192,6 +27294,9 @@ let ja_packed : String =
 "{station} のポート {port} が応答しませんでした\u{1e}" +
 "再び起動すると、ここにページが開きます\u{1e}" +
 "「{name}」が応答しません\u{1e}" +
+"すべてのワークスペースでこの署名を使い、それぞれの station に同期します（~/.gitconfig は変更しません）。別の署名を使うワークスペースでは、その「Workspace」ページで変更できます。\u{1e}" +
+"Git コミット署名\u{1e}" +
+"未設定 · 各 station のデフォルトの git 設定を使用\u{1e}" +
 "シングルサインオンのアカウント\u{1e}" +
 "キャンセル\u{1e}" +
 "確認コード\u{1e}" +
@@ -27227,7 +27332,7 @@ let ja_packed : String =
 "実行と接続\u{1e}" +
 "作業とツール\u{1e}" +
 "L4ES に接続\u{1e}" +
-"自分のパソコンを先に接続したくない場合は、L4ES を接続して必要なときだけ起動し待機時は休止するクラウド station を作成できます。\u{1e}" +
+"必要時に起動しアイドル時は休止。ローカル設定は不要です。\u{1e}" +
 "L4ES サーバーレス Station\u{1e}" +
 "ブラウザで、あなたが所属する L4ES ワークスペースの利用を許可します。その後ここでサーバーレス Station を作成できます。アイドル時は休止し、必要なときに起動します。\u{1e}" +
 "このワークスペースのオーナーまたは管理者が L4ES に接続すると、サーバーレス Station を動かせます。\u{1e}" +
@@ -27296,6 +27401,8 @@ let ja_packed : String =
 "サーバーレス Station を作成\u{1e}" +
 "サーバーレス Station を起動中です。約 30 秒で参加します\u{1e}" +
 "作成\u{1e}" +
+"Station を作成\u{1e}" +
+"サーバーレス Station\u{1e}" +
 "サーバーレス Station を削除\u{1e}" +
 "ワークスペースから外れ、L4ES のサンドボックスとデータボリュームも削除されます。元に戻せません。\u{1e}" +
 "サーバーレス Station を削除しました\u{1e}" +
@@ -27310,6 +27417,7 @@ let ja_packed : String =
 "Linux\u{1e}" +
 "macOS\u{1e}" +
 "サーバーレス\u{1e}" +
+"L4ES ワークスペース：{org}\u{1e}" +
 "Monoid からのみ削除\u{1e}" +
 "現在 L4ES 経由では削除できません。削除すると Monoid はこの Station を記録しなくなりますが、L4ES 上のサンドボックスとデータボリュームは残り、課金が続く場合があります。L4ES でご自身で削除してください。\u{1e}" +
 "Monoid から削除しました。L4ES でサンドボックスとボリュームを削除してください\u{1e}" +
@@ -27318,6 +27426,7 @@ let ja_packed : String =
 "起動中\u{1e}" +
 "クラウドで起動中です。準備ができ次第、自動で参加します…\u{1e}" +
 "システム\u{1e}" +
+"アイドル時に自動休止し、データは独立ボリュームに保持されます。\u{1e}" +
 "station を追加\u{1e}" +
 "別のマシンを追加\u{1e}" +
 "station 名\u{1e}" +
@@ -28210,14 +28319,20 @@ let ja_packed : String =
 "ワークスペースは、メンバーと共有する station の集まりです。あなたがオーナーになります。\u{1e}" +
 "自分の Git コミット署名\u{1e}" +
 "クリア\u{1e}" +
-"クリアすると、このワークスペースの各 station でのセッションはデフォルトの git 設定に戻ります。\u{1e}" +
+"クリアすると、個別の署名がないワークスペースは各 station のデフォルトの git 設定を使います。\u{1e}" +
 "Git コミット署名をクリア\u{1e}" +
 "Git コミット署名をクリアしました\u{1e}" +
 "自分の Git コミット署名を設定\u{1e}" +
+"このワークスペースの Git コミット署名を設定\u{1e}" +
 "Git メール (user.email)\u{1e}" +
-"このワークスペースだけに適用され、その station すべてに同期されます（~/.gitconfig は変更しません）。メールを空欄にすると名前だけを設定します。\u{1e}" +
+"このワークスペースだけに適用され、その station すべてに同期されます（~/.gitconfig は変更しません）。空欄の項目は個人設定に従います。\u{1e}" +
 "name@example.com の形式でメールアドレスを入力してください\u{1e}" +
 "name@example.com\u{1e}" +
+"個人設定に戻す\u{1e}" +
+"このワークスペースでは、「アカウント」で設定した Git コミット署名を使います。そこで未設定の項目は、各 station のデフォルトの git 設定を使います。\u{1e}" +
+"個人設定に戻す\u{1e}" +
+"個人設定に戻しました\u{1e}" +
+"個人設定に従う · {identity}\u{1e}" +
 "Git 名前 (user.name)\u{1e}" +
 "Git 名前は 256 文字以内の 1 行で入力してください\u{1e}" +
 "例: Lin\u{1e}" +
@@ -28788,7 +28903,6 @@ let ko_packed : String =
 "로그인 중\u{1e}" +
 "agent가 멈추지 않고 일하도록\u{1e}" +
 "브라우저에서 로그인을 완료하세요\u{1e}" +
-"클라우드 서버리스 station으로 바로 시작하거나 내 컴퓨터·서버를 연결하세요.\u{1e}" +
 "{version} 버전으로 업데이트\u{1e}" +
 "내 역할: {role}\u{1e}" +
 "워크스페이스\u{1e}" +
@@ -31842,6 +31956,15 @@ let ko_packed : String =
 "이 플러그인 또는 보기가 워크스페이스에 없어 보기를 닫았습니다.\u{1e}" +
 "보기\u{1e}" +
 "넓은 화면에서는 사이드바에 늘 표시됩니다. 여기서 열 수 있습니다.\u{1e}" +
+"{site}에서 코드를 받는 중…\u{1e}" +
+"코드 복사\u{1e}" +
+"브라우저에서는 로그인할 수 없습니다. 데스크톱 또는 모바일 앱에서 여세요. 로그인은 로그인한 기기에만 남으므로 새 기기에서는 다시 로그인해야 합니다.\u{1e}" +
+"열린 {site} 페이지에 이 코드를 입력하세요. 확인하면 자동으로 계속됩니다.\u{1e}" +
+"로그인은 이 기기에만 저장되며 플러그인이나 다른 멤버는 볼 수 없습니다. 다른 기기에서는 다시 로그인해야 합니다.\u{1e}" +
+"복사하고 열기\u{1e}" +
+"다시 열기\u{1e}" +
+"이 기기에는 로그인을 안전하게 보관할 곳이 없습니다. 앱을 종료하면 다시 로그인해야 합니다.\u{1e}" +
+"「{plugin}」에서 {site} 계정 로그인을 요청합니다\u{1e}" +
 "플러그인 보기를 열지 못했습니다: {error}.\u{1e}" +
 "브라우저에는 기본 제공 플러그인이 없습니다. 「실험적 기능」에서 「워크스페이스 플러그인」을 켜면 여기서 워크스페이스에 설치된 플러그인을 관리할 수 있습니다.\u{1e}" +
 "플러그인이 워크스페이스 전체에서 꺼져 있어 어떤 station에서도 실행되지 않습니다.\u{1e}" +
@@ -31893,6 +32016,8 @@ let ko_packed : String =
 "대신 사용하는 비밀 값\u{1e}" +
 "“{label}”, {hosts}에만 전송되며 플러그인은 원문을 볼 수 없음\u{1e}" +
 "비밀 값을 원문으로 읽기\u{1e}" +
+"각자의 계정 사용\u{1e}" +
+"{site}, {hosts}에만 전송, 본인 기기에만 저장\u{1e}" +
 "에이전트용 도구\u{1e}" +
 "Station 정적 파일 임베드\u{1e}" +
 "Station 웹 서비스 임베드\u{1e}" +
@@ -32839,6 +32964,9 @@ let ko_packed : String =
 "{station}의 포트 {port}이(가) 응답하지 않습니다\u{1e}" +
 "다시 실행되면 여기에 페이지가 열립니다\u{1e}" +
 "‘{name}’이(가) 응답하지 않습니다\u{1e}" +
+"모든 워크스페이스에서 이 서명을 사용하며 각 station에 동기화됩니다(~/.gitconfig는 수정하지 않음). 다른 서명을 쓸 워크스페이스는 해당 Workspace 페이지에서 바꿀 수 있습니다.\u{1e}" +
+"Git 커밋 서명\u{1e}" +
+"설정 안 됨 · 각 station의 기본 git 설정 사용\u{1e}" +
 "SSO 계정\u{1e}" +
 "취소\u{1e}" +
 "확인 코드\u{1e}" +
@@ -32874,7 +33002,7 @@ let ko_packed : String =
 "실행 및 연결\u{1e}" +
 "작업 및 도구\u{1e}" +
 "L4ES 연결\u{1e}" +
-"내 컴퓨터를 먼저 연결하지 않으려면 L4ES를 연결해 필요할 때 켜지고 유휴 시 절전되는 클라우드 station을 만드세요.\u{1e}" +
+"필요할 때 시작하고 유휴 시 절전됩니다. 로컬 설정이 필요 없습니다.\u{1e}" +
 "L4ES 서버리스 Station\u{1e}" +
 "브라우저에서 내가 속한 L4ES 워크스페이스 사용을 승인하세요. 그러면 여기에서 서버리스 Station을 만들 수 있습니다. 유휴 시 절전하고 필요할 때 깨어납니다.\u{1e}" +
 "이 워크스페이스의 소유자나 관리자가 L4ES를 연결하면 서버리스 Station을 실행할 수 있습니다.\u{1e}" +
@@ -32943,6 +33071,8 @@ let ko_packed : String =
 "새 서버리스 Station\u{1e}" +
 "서버리스 Station을 시작하는 중입니다. 약 30초 후 참여합니다\u{1e}" +
 "만들기\u{1e}" +
+"Station 만들기\u{1e}" +
+"서버리스 Station\u{1e}" +
 "서버리스 Station 삭제\u{1e}" +
 "워크스페이스에서 제거되고 L4ES 샌드박스와 데이터 볼륨도 삭제됩니다. 되돌릴 수 없습니다.\u{1e}" +
 "서버리스 Station을 삭제했습니다\u{1e}" +
@@ -32957,6 +33087,7 @@ let ko_packed : String =
 "Linux\u{1e}" +
 "macOS\u{1e}" +
 "서버리스\u{1e}" +
+"L4ES 워크스페이스: {org}\u{1e}" +
 "Monoid에서만 제거\u{1e}" +
 "지금은 L4ES를 통해 삭제할 수 없습니다. 제거하면 Monoid는 이 Station을 더 이상 기록하지 않지만, L4ES의 샌드박스와 데이터 볼륨은 남아 계속 과금될 수 있으니 L4ES에서 직접 삭제해야 합니다.\u{1e}" +
 "Monoid에서 제거했습니다. L4ES에서 샌드박스와 볼륨을 삭제하세요\u{1e}" +
@@ -32965,6 +33096,7 @@ let ko_packed : String =
 "시작 중\u{1e}" +
 "클라우드에서 시작하는 중입니다. 준비되면 자동으로 참가합니다…\u{1e}" +
 "시스템\u{1e}" +
+"유휴 시 자동 절전되며 데이터는 독립 볼륨에 유지됩니다.\u{1e}" +
 "station 추가\u{1e}" +
 "다른 기기 추가\u{1e}" +
 "station 이름\u{1e}" +
@@ -33857,14 +33989,20 @@ let ko_packed : String =
 "워크스페이스는 함께 일하는 멤버들과 공유하는 station의 모음입니다. 생성 시 소유자가 됩니다.\u{1e}" +
 "내 Git 커밋 서명\u{1e}" +
 "지우기\u{1e}" +
-"지우면 이 워크스페이스의 각 station 세션이 기본 git 설정으로 돌아갑니다.\u{1e}" +
+"지우면 따로 서명을 설정하지 않은 워크스페이스는 각 station의 기본 git 설정을 사용합니다.\u{1e}" +
 "Git 커밋 서명 지우기\u{1e}" +
 "Git 커밋 서명을 지웠습니다\u{1e}" +
 "내 Git 커밋 서명 설정\u{1e}" +
+"이 워크스페이스의 Git 커밋 서명 설정\u{1e}" +
 "Git 이메일 (user.email)\u{1e}" +
-"이 워크스페이스에만 적용되며 이 워크스페이스의 모든 station에 동기화됩니다(~/.gitconfig는 수정하지 않음). 이메일을 비워 두면 이름만 설정합니다.\u{1e}" +
+"이 워크스페이스에만 적용되며 모든 station에 동기화됩니다(~/.gitconfig는 수정하지 않음). 비워 둔 항목은 개인 설정을 따릅니다.\u{1e}" +
 "name@example.com 형식의 이메일을 입력하세요\u{1e}" +
 "name@example.com\u{1e}" +
+"개인 설정 따르기\u{1e}" +
+"이 워크스페이스는 \"계정\"에서 설정한 Git 커밋 서명을 사용합니다. 거기에 설정하지 않은 항목은 각 station의 기본 git 설정을 사용합니다.\u{1e}" +
+"개인 설정 따르기\u{1e}" +
+"개인 설정을 따릅니다\u{1e}" +
+"개인 설정 따름 · {identity}\u{1e}" +
 "Git 이름 (user.name)\u{1e}" +
 "Git 이름은 256자 이하의 한 줄이어야 합니다\u{1e}" +
 "예: Lin\u{1e}" +

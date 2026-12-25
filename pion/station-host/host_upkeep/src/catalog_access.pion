@@ -50,6 +50,14 @@ let CATALOG_WRITER_SEQ : AtomicInt = AtomicInt::new(0)
 // `Catalog::sweep` runs, so an unlocked Phase 1 publisher detects concurrent catalog changes or sweeps in Phase 2.
 let CATALOG_MOD_SEQ : Mutex[Map[String, Int]] = Mutex::new(Map::new())
 let CATALOG_SWEEP_SEQ : Mutex[Map[String, Int]] = Mutex::new(Map::new())
+// Per-fence bounded pin-hash chain for commits that neither mutate archive/CAS/bundle entries nor record tombstones.
+// Unlisted commits (deletes, sweeps, non-live retires, cross-station commits, direct pin saves) stay fail-closed.
+let catalog_pin_chain_max : Int = 256
+struct CatalogPinChain {
+  edges : Map[String, String]
+  mut order : Array[String]
+}
+let CATALOG_ARCHIVE_PIN_CHAIN : Mutex[Map[String, CatalogPinChain]] = Mutex::new(Map::new())
 // Who holds each fence's write lock and since when (monotonic ms), for the slow-lock words alone.
 let CATALOG_HOLDERS : Mutex[Map[String, (String, Int64)]] = Mutex::new(Map::new())
 // A wait or hold this long is said in the log; a wait again each `catalog_lock_again_ms` while it lasts.
@@ -90,6 +98,58 @@ fn catalog_note_sweep(t : station_replica::NormalizedS3Target, ws : String, orig
   CATALOG_SWEEP_SEQ.with_lock(fn(m) { m.set(key, m.get(key).unwrap_or(0) + 1) })
 }
 
+fn catalog_note_archive_preserving_pin(
+  t : station_replica::NormalizedS3Target, ws : String, origin : String, old_hash : String, new_hash : String,
+) -> Unit {
+  if old_hash == "" || new_hash == "" || old_hash == new_hash { return }
+  let key = catalog_fence_key(t, ws, origin)
+  CATALOG_ARCHIVE_PIN_CHAIN.with_lock(fn(m) {
+    let chain = match m.get(key) {
+      Some(c) => c
+      None => {
+        let c = CatalogPinChain::{ edges: Map::new(), order: [] }
+        m.set(key, c)
+        c
+      }
+    }
+    if !chain.edges.contains(old_hash) { chain.order.push(old_hash) }
+    chain.edges.set(old_hash, new_hash)
+    if chain.order.length() > catalog_pin_chain_max {
+      let drop = chain.order.length() - catalog_pin_chain_max
+      for i in 0..<drop { let _ = chain.edges.remove(chain.order[i]) }
+      let kept : Array[String] = []
+      for i in drop..<chain.order.length() { kept.push(chain.order[i]) }
+      chain.order = kept
+    }
+  })
+}
+
+fn catalog_clear_archive_pin_chain(t : station_replica::NormalizedS3Target, ws : String, origin : String) -> Unit {
+  let key = catalog_fence_key(t, ws, origin)
+  CATALOG_ARCHIVE_PIN_CHAIN.with_lock(fn(m) { let _ = m.remove(key) })
+}
+
+fn catalog_pin_archive_preserved(
+  t : station_replica::NormalizedS3Target, ws : String, origin : String, from_hash : String, to_hash : String,
+) -> Bool {
+  if from_hash == "" || to_hash == "" { return false }
+  if from_hash == to_hash { return true }
+  let key = catalog_fence_key(t, ws, origin)
+  let ok = CATALOG_ARCHIVE_PIN_CHAIN.with_lock(fn(m) {
+    let chain = match m.get(key) { Some(c) => c; None => return false }
+    let mut cur = from_hash
+    for _ in 0..<catalog_pin_chain_max {
+      match chain.edges.get(cur) {
+        Some(next) if next == to_hash => return true
+        Some(next) => cur = next
+        None => return false
+      }
+    }
+    false
+  })
+  ok
+}
+
 fn catalog_write_release(key : String) -> Unit {
   CATALOG_WRITERS.with_lock(fn(m) {
     match m.get(key) {
@@ -111,6 +171,12 @@ pub fn catalog_write_locks_held() -> Int {
     n
   })
   n
+}
+
+fn catalog_is_write_locked(t : station_replica::NormalizedS3Target, ws : String, origin : String) -> Bool {
+  let key = catalog_fence_key(t, ws, origin)
+  let held = CATALOG_WRITERS.with_lock(fn(m) { m.contains(key) })
+  held
 }
 
 fn catalog_lock_now() -> Int64 { clock_monotonic_us() / 1000L }
@@ -345,7 +411,10 @@ fn save_catalog_pin(db : sql_db::Db, domain : String, expected : Option[station_
     if let Some(flag) = pending { update_pending(t,target,ws,origin,flag)? }
     Ok(())
   }))
-  if res.is_ok() { catalog_note_mod(target, ws, origin) }
+  if res.is_ok() {
+    if clear { catalog_clear_archive_pin_chain(target, ws, origin) }
+    catalog_note_mod(target, ws, origin)
+  }
   res
 }
 
@@ -384,6 +453,7 @@ fn session_tags(db : sql_db::Db, ws : String, fence : station_replica::S3Fence,
 struct CatalogRead {
   db : Option[sql_db::Db]
   pin : Option[station_replica::FencePin]
+  allow_archive_preserving : Bool
   check : () -> Result[Unit,String]
   observer : (station_replica::NormalizedS3Target,String,String) -> Result[(Array[station_replica::S3Tombstone]) -> Result[Unit,String],String]
   deleted : Map[String,Bool]
@@ -397,7 +467,7 @@ fn CatalogRead::allowed(self : CatalogRead, members : Array[String]) -> Bool {
 // Live restores read the local pin from a short-lived connection. Their full
 // deletion filter runs against the staged database, not this station's rows.
 fn catalog_read(db : Option[sql_db::Db], target : station_replica::NormalizedS3Target, ws : String, origin : String,
-  data : String = "") -> Result[CatalogRead,String] {
+  data : String = "", allow_archive_preserving : Bool = false) -> Result[CatalogRead,String] {
   let fence = local_fence(target,ws,origin)?
   let domain = crypto::sha256_hex((station_replica::target_namespace(target) + "\n" + fence.base).to_bytes())
   let binding = delete_target_scope(target)
@@ -413,6 +483,7 @@ fn catalog_read(db : Option[sql_db::Db], target : station_replica::NormalizedS3T
     match (pin,load()?) {
       (None,None) => Ok(())
       (Some(a),Some(b)) if a.hash == b.hash => Ok(())
+      (Some(a),Some(b)) if allow_archive_preserving && catalog_pin_archive_preserved(target, ws, origin, a.hash, b.hash) => Ok(())
       _ => Err("The backup pin changed. Open the catalog again.")
     }
   }
@@ -437,7 +508,7 @@ fn catalog_read(db : Option[sql_db::Db], target : station_replica::NormalizedS3T
       Ok(())
     })
   }
-  Ok(CatalogRead::{ db:db, pin:pin, check:check, observer:observer, deleted:deleted })
+  Ok(CatalogRead::{ db:db, pin:pin, allow_archive_preserving:allow_archive_preserving, check:check, observer:observer, deleted:deleted })
 }
 
 fn same_catalog_pin(a : Option[station_replica::FencePin], b : Option[station_replica::FencePin]) -> Bool {

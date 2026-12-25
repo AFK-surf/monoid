@@ -149,7 +149,10 @@ let init_topic_bytes_known_test : Unit = {
     // workspaces, whole each time the mark is set or taken off (8, 5,508 B), doing for the adding and the setting
     // (4, 365 B), and main's core's saying again what it had said of a topic still held (as in settings-device-pages):
     // lockPrompts empty (9, 414 B), vaults (3, 882 B) and workspaceWays (2, 846 B) as the pages open.
-    ("settings-workspace-people", 35, 26, 0),
+    // Budget-raise: settings-workspace-people recorded again: its workspace and members pages ask less (one `workspaceWays`
+    // subscription fewer), and what the core says has grown since its last trace (`doing`'s `error`, `lock`'s `checking`,
+    // `chats` and `stations` rows): 35 -> 36 KB
+    ("settings-workspace-people", 36, 26, 0),
     // Re-recorded on the Pion core. Larger prefs and grouped chats account for 4,839 extra bytes.
     // chatJobs and driveBrowse repeat four and three whole values. Downloads sends one 113-byte line, then deltas.
     ("share", 36, 10, 0), ("share-files", 29, 2, 0), ("share-new-chat", 25, 1, 0), ("sheet-drag", 23, 2, 0), ("sheets-sinking", 25, 3, 0), ("station-file-sent", 38, 3, 0), ("station-files", 26, 1, 0), ("station-rename", 50, 1, 0), ("video-frames", 24, 0, 0), ("viewer", 28, 3, 0), ("wide-answer-reply", 26, 0, 0), ("wide-new-chat", 22, 3, 0), ("wide-newline", 26, 0, 0), // (wide-places recorded again 2026-11-17, 文件 made once as nodes: its home folder's listing and browsing now come
@@ -159,7 +162,7 @@ let init_topic_bytes_known_test : Unit = {
     // Recorded again with 成员 a page of its own. 5 whole values came again, 855 B in all, each main's core's saying
     // again what it had said of a topic still held (as in settings-device-pages): lockPrompts empty (3 times), vaults
     // and workspaceWays as the pages open.
-    ("workspace-members", 27, 5, 0)])
+    ("workspace-members", 26, 2, 0)])
 }
 
 // origin: topic_bytes_known_test.mbt:106:1:44:63
@@ -227,6 +230,8 @@ let topic_whole_known : collections::OrderedMap[String, Int] = {
     ("resources", 6),
     ("screens", 1),
     ("search", 3),
+    // (wide-places: the account page reads the workspace's settings, for its Git commit identity)
+    ("settings", 1),
     // (share-files recorded again 2026-11-20: 2417 B, the trace's whole down from 38 KB to 29 KB, again 4 to 2)
     ("shareIn", 3),
     ("slackTokens", 1),
@@ -264,7 +269,7 @@ let topic_whole_known : collections::OrderedMap[String, Int] = {
 let switches_known : collections::OrderedMap[String, Int] = collections::ordered_map_from_array([("STILLFAIL_PLACES_BAR", 35), ("STILLFAIL_DEVICES", 35), ("STILLFAIL_STATION_ROWS", 35), ("STILLFAIL_HAVE_SAME", 35), ("STILLFAIL_OUTLINE", 35), ("STILLFAIL_CONNECT_ROWS", 35), ("STILLFAIL_KEEP_CHAT", 35), ("STILLFAIL_CHAT_ROW", 36), ("STILLFAIL_CHATS_WINDOW", 36), ("STILLFAIL_MARKS_ONE", 36), ("STILLFAIL_PROFILE_ROWS", 37), ("STILLFAIL_HOME_SAME", 37), ("STILLFAIL_SWITCH_AHEAD", 37), ("STILLFAIL_STATION_UPDATES", 37), ("STILLFAIL_STATION_MOVE", 37), ("STILLFAIL_STATION_WORKSPACES", 65), ("STILLFAIL_TERMINALS", 37), ("STILLFAIL_AGENT_RATES", 39), ("STILLFAIL_USAGE_WORKLOAD", 67), ("STILLFAIL_PASSWORDS_PLUGIN", 67), ("STILLFAIL_SWR_VIEWS", 37), ("STILLFAIL_OPEN_WHOLE", 37), ("STILLFAIL_PAGE_PICTURES", 37), ("STILLFAIL_START_PAGE", 37), ("STILLFAIL_TOPIC_POLICY", 66), ("STILLFAIL_HUB", 67), ("STILLFAIL_LOCK_LIVE", 67), ("STILLFAIL_PLACES_SEED", 67), ("STILLFAIL_COVERED_PARK", 67), ("STILLFAIL_HOME_DELTA", 67)])
 
 // origin: wide_places_test.mbt:35:1:40:40
-let wide_places_drop : Array[String] = ["{\"id\":17,\"unsubscribe\":true,\"keep\":true}", "{\"id\":30,\"subscribe\":{\"topic\":\"stationUpdates\"", "{\"id\":30,\"unsubscribe\":true,\"keep\":true}", "{\"id\":49,\"subscribe\":{\"topic\":\"stationUpdates\""]
+let wide_places_drop : Array[String] = ["{\"id\":17,\"unsubscribe\":true,\"keep\":true}", "{\"id\":30,\"subscribe\":{\"topic\":\"stationUpdates\"", "{\"id\":30,\"unsubscribe\":true,\"keep\":true}", "{\"id\":50,\"subscribe\":{\"topic\":\"stationUpdates\""]
 
 // origin: words_over_known_test.mbt:6:1:9:53
 let init_words_over_known_test : Unit = {

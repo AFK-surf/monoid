@@ -143,6 +143,7 @@ pub fn plugin_grant_words(key : String, params : Array[String]) -> String {
     "net.ws" => fill("web-pages.plugins.ask.perm.ws", [("hosts", plugin_list(params))])
     "net.private_ip" => tr("web-pages.plugins.ask.perm.privateIp")
     "secret.inject" => fill("web-pages.plugins.ask.perm.secretInject", [("label", at(1)), ("hosts", at(2).replace(",", tr("web-pages.plugins.ask.sep")))])
+    "secret.signin" => fill("web-pages.plugins.ask.perm.secretSignin", [("site", at(2)), ("hosts", at(3).replace(",", tr("web-pages.plugins.ask.sep")))])
     "secret.raw" => fill("web-pages.plugins.ask.perm.secretRaw", [("label", at(1))])
     "connect.identity_claim" => fill("web-pages.plugins.ask.perm.connectClaim", [("kind", at(0))])
     "connect" => fill("web-pages.plugins.ask.perm.connect", [("kind", at(0))])

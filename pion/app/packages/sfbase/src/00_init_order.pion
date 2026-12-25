@@ -1109,7 +1109,7 @@ let init_drawable_data : Unit = {
 }
 
 // origin: drive.mbt:84:1:49:49
-let dv_entries_read : Derived[ImmArray[core_bus::TypedDriveEntry]] = Derived::new("drive", fn(v, _) { dv_entries_of(v) })
+let dv_entries_read : Derived[ImmArray[core_bus::TypedDriveEntry]] = Derived::new("drive", fn(v, _) { match drive_view_of(Some(v)) { Some(d) => d.entries.items; None => [] } })
 
 // origin: drive_keep.mbt:14:5:28:28
 pub let drive_part : Int = 4 * 1024 * 1024
@@ -3706,6 +3706,12 @@ let tab_viewers : collections::OrderedMap[String, TabViewer] = collections::orde
 
 // origin: viewer_tab.mbt:221:1:49:49
 let tab_viewer_revokes : signals::Signal[Int] = signals::signal(0)
+
+let init_plugin_views : Unit = {
+  // (what a view shows may be its person's own: gone with them)
+  on_account_revoked(fn(owner) { if owner != "" { plugin_views_owner_left(owner, "") } })
+  on_workspace_owner_change(fn(ws, old, _) { plugin_views_owner_left(old, ws) })
+}
 
 // What is asked of an account's stations, and the watch of a chat's move, belong to that account.
 let init_asks : Unit = {

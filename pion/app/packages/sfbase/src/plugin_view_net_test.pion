@@ -1,0 +1,338 @@
+// What a plugin's view asks for outside itself (plugin_view_net.pion), with `pion/plugin_sdk`'s view_signin_demo as its
+// real module (sfplugin_fixture) and a core whose answers come as the test says: the requests it makes and how they are
+// said, its person's sign-in as the app shows it, and what an answer that comes too late reaches.
+
+import "codec"
+import "collections"
+import "crypto"
+import "plugin_proto" as proto
+import "settings"
+import "sf"
+import "sfplugin_fixture" as fx
+import "ui"
+
+/// A call the core has not answered yet.
+struct PvnCall {
+  name : String
+  params : codec::Json
+  done : (Result[(codec::Json, Bytes), codec::Json]) -> Unit
+  mut said : Bool
+}
+
+fn pvn_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn pvn_source(calls : Array[PvnCall]) -> Source {
+  let base = made_source()
+  Source::{
+    ..base,
+    call: fn(name, params, reply) {
+      calls.push(PvnCall::{ name, params, done: fn(r) { reply(match r { Ok((j, _)) => Ok(j), Err(e) => Err(e) }) }, said: false })
+    },
+    read_bytes: fn(name, params, reply) { calls.push(PvnCall::{ name, params, done: reply, said: false }) },
+  }
+}
+
+fn pvn_obj(kv : Array[(String, codec::Json)]) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array(kv))
+}
+
+fn pvn_s(s : String) -> codec::Json {
+  codec::Json::String(s)
+}
+
+/// The oldest call `name` not answered yet.
+fn pvn_next(calls : Array[PvnCall], name : String) -> PvnCall {
+  for c in calls {
+    if c.name == name && !c.said {
+      return c
+    }
+  }
+  panic("no " + name + " waits: " + collections::arr_map(calls, fn(c) { c.name }).join(","))
+}
+
+fn pvn_waits(calls : Array[PvnCall], name : String) -> Int {
+  collections::arr_filter(calls, fn(c) { c.name == name && !c.said }).length()
+}
+
+fn pvn_say(calls : Array[PvnCall], name : String, value : codec::Json) -> Unit {
+  let c = pvn_next(calls, name)
+  c.said = true
+  (c.done)(Ok((value, Bytes::new(0))))
+}
+
+fn pvn_fail(calls : Array[PvnCall], name : String, code : String) -> Unit {
+  let c = pvn_next(calls, name)
+  c.said = true
+  (c.done)(Err(pvn_obj([("code", pvn_s(code)), ("message", pvn_s("said " + code))])))
+}
+
+fn pvn_http(calls : Array[PvnCall], status : Int, body : String) -> Unit {
+  let c = pvn_next(calls, "plugin.view.http")
+  c.said = true
+  (c.done)(Ok((pvn_obj([("status", codec::Json::Number(status.to_double(), Option::None)), ("headers", codec::Json::Array([codec::Json::Array([pvn_s("x-a"), pvn_s("1")])]))]), body.to_bytes())))
+}
+
+fn pvn_signed(on : Bool, kept : String) -> codec::Json {
+  pvn_obj([("signedIn", if on { codec::Json::True } else { codec::Json::False }), ("kept", pvn_s(kept))])
+}
+
+let pvn_prompt : codec::Json = codec::Json::Object(collections::ordered_map_from_array([
+  ("flow", codec::Json::String("flow-1")),
+  ("userCode", codec::Json::String("WDJB-MJHT")),
+  ("verificationUri", codec::Json::String("https://example.com/login/device")),
+  ("site", codec::Json::String("example.com")),
+]))
+
+fn pvn_module() -> (Bytes, String, String) {
+  plugins_feature.set(true)
+  let b = match viz_base64_decode(fx::view_signin_wasm_b64) {
+    Some(b) => b
+    None => panic("the fixture's base64")
+  }
+  let granted = match proto::parse_manifest(fx::view_signin_manifest) {
+    Ok(m) => proto::full_grants(m)
+    Err(_) => panic("the fixture's manifest")
+  }
+  (b, crypto::sha256_hex(b), granted)
+}
+
+/// The demo loaded anew over `calls`: its tree drawn, asking whether its person is signed in.
+fn pvn_view(calls : Array[PvnCall]) -> PluginView {
+  plugin_views_clear()
+  let (b, sha, granted) = pvn_module()
+  let v = plugin_view_of("ws-a", "st1", "monoid.example.view-signin", "who")
+  v.src = Some(pvn_source(calls))
+  match plugin_view_load(v, sha, fx::view_signin_manifest, granted, b) {
+    Ok(_) => ()
+    Err(e) => panic("loaded: " + e)
+  }
+  v
+}
+
+/// The demo as its person is found signed out.
+fn pvn_signed_out(calls : Array[PvnCall]) -> PluginView {
+  let v = pvn_view(calls)
+  pvn_say(calls, "plugin.view.signin.status", pvn_signed(false, ""))
+  v
+}
+
+fn pvn_who(v : PluginView) -> String {
+  match plugin_view_value(v, "who") {
+    codec::Json::String(s) => s
+    other => other.stringify()
+  }
+}
+
+fn pvn_live(v : PluginView, what : String) -> Unit {
+  pvn_must(v.state.untracked() == PluginViewState::Live && v.refused.length() == 0, what + ": live, nothing refused: " + v.refused.join(","))
+}
+
+test "plugin view net: its opening is shown at once, and what it asked for as its answer comes" {
+  let calls : Array[PvnCall] = []
+  let v = pvn_view(calls)
+  pvn_live(v, "opened")
+  pvn_must(plugin_view_tree(v).stringify().contains("\"signin\"") && pvn_who(v) == "…", "shown before any answer: " + pvn_who(v))
+  let p = Some(pvn_next(calls, "plugin.view.signin.status").params)
+  let (_, sha, _) = pvn_module()
+  pvn_must(settings::text(p, "workspace") == "ws-a" && settings::text(p, "station") == "st1" && settings::text(p, "id") == "monoid.example.view-signin" && settings::text(p, "sha256") == sha && settings::text(p, "key") == "account", "whose it is: " + p.unwrap_or(codec::Json::Null).stringify())
+  pvn_say(calls, "plugin.view.signin.status", pvn_signed(false, ""))
+  pvn_must(pvn_who(v) == "没有登录" && v.chains.length() == 0, "signed out: " + pvn_who(v))
+}
+
+test "plugin view net: signed in, its request goes as the effect says it, and its answer comes back" {
+  let calls : Array[PvnCall] = []
+  let v = pvn_view(calls)
+  pvn_say(calls, "plugin.view.signin.status", pvn_signed(true, "device"))
+  let p = Some(pvn_next(calls, "plugin.view.http").params)
+  pvn_must(settings::text(p, "method") == "GET" && settings::text(p, "url") == "https://api.example.com/user" && settings::text(p, "secretRef") == "account", "the request: " + p.unwrap_or(codec::Json::Null).stringify())
+  pvn_http(calls, 200, "{\"login\":\"lin\"}")
+  pvn_live(v, "answered")
+  pvn_must(pvn_who(v) == "lin", "who: " + pvn_who(v))
+  // (the core's own refusals are the plugin's to read by their code; any other is said as the network's)
+  plugin_view_press(v, "load")
+  pvn_fail(calls, "plugin.view.http", "signin_required")
+  pvn_must(pvn_who(v) == "没有登录", "its sign-in over: " + pvn_who(v))
+  plugin_view_press(v, "load")
+  pvn_fail(calls, "plugin.view.http", "auth_stale")
+  pvn_must(pvn_who(v) == "没连上：network", "another failure: " + pvn_who(v))
+}
+
+test "plugin view net: a sign-in shows the app's code for the manifest's site, and goes on once confirmed" {
+  let calls : Array[PvnCall] = []
+  let v = pvn_signed_out(calls)
+  plugin_view_press(v, "signin")
+  pvn_must(v.signin.untracked() == PluginSigninShown::Asking("example.com"), "asked for")
+  pvn_say(calls, "plugin.view.signin.begin", pvn_prompt)
+  pvn_must(v.signin.untracked() == PluginSigninShown::Code("example.com", "WDJB-MJHT", "https://example.com/login/device"), "the code as the service spells it")
+  pvn_must(!plugin_view_tree(v).stringify().contains("WDJB") && !viz_state_snapshot(v.store).stringify().contains("WDJB"), "the plugin's state knows no code")
+  pvn_must(settings::text(Some(pvn_next(calls, "plugin.view.signin.wait").params), "flow") == "flow-1", "waits for its flow")
+  pvn_say(calls, "plugin.view.signin.wait", pvn_signed(true, "device"))
+  pvn_must(v.signin.untracked() == PluginSigninShown::None, "shown no more")
+  pvn_http(calls, 200, "{\"login\":\"lin\"}")
+  pvn_must(pvn_who(v) == "lin" && pvn_waits(calls, "plugin.view.signin.cancel") == 0, "signed in: " + pvn_who(v))
+}
+
+test "plugin view net: a sign-in refused, run out or closed is said so, and may begin again" {
+  let calls : Array[PvnCall] = []
+  let v = pvn_signed_out(calls)
+  for code in ["signin_denied", "signin_expired", "network"] {
+    plugin_view_press(v, "signin")
+    pvn_say(calls, "plugin.view.signin.begin", pvn_prompt)
+    pvn_fail(calls, "plugin.view.signin.wait", code)
+    pvn_must(v.signin.untracked() == PluginSigninShown::None && pvn_who(v) == "没有登录：" + code, code + ": " + pvn_who(v))
+  }
+  plugin_view_press(v, "signin")
+  pvn_fail(calls, "plugin.view.signin.begin", "signin_unavailable")
+  pvn_must(v.signin.untracked() == PluginSigninShown::None && pvn_who(v) == "没有登录：signin_unavailable", "no code: " + pvn_who(v))
+  // (closed with its code shown: the core told, its late word dropped)
+  plugin_view_press(v, "signin")
+  pvn_say(calls, "plugin.view.signin.begin", pvn_prompt)
+  plugin_view_signin_close(v)
+  pvn_must(v.signin.untracked() == PluginSigninShown::None && pvn_who(v) == "没有登录：signin_cancelled", "closed: " + pvn_who(v))
+  pvn_must(settings::text(Some(pvn_next(calls, "plugin.view.signin.cancel").params), "flow") == "flow-1", "the core told")
+  pvn_say(calls, "plugin.view.signin.cancel", pvn_obj([]))
+  pvn_say(calls, "plugin.view.signin.wait", pvn_signed(true, "device"))
+  pvn_must(pvn_who(v) == "没有登录：signin_cancelled" && pvn_waits(calls, "plugin.view.http") == 0, "late word dropped")
+  // (closed before its code came: cancelled as it comes, never shown)
+  plugin_view_press(v, "signin")
+  plugin_view_signin_close(v)
+  pvn_must(pvn_waits(calls, "plugin.view.signin.cancel") == 0, "nothing to cancel yet")
+  pvn_say(calls, "plugin.view.signin.begin", pvn_prompt)
+  pvn_must(v.signin.untracked() == PluginSigninShown::None && pvn_waits(calls, "plugin.view.signin.cancel") == 1 && pvn_waits(calls, "plugin.view.signin.wait") == 0, "cancelled as it came")
+  pvn_live(v, "all along")
+}
+
+test "plugin view net: in a browser a sign-in says where it can be had till closed, never a code" {
+  let calls : Array[PvnCall] = []
+  let v = pvn_view(calls)
+  pvn_fail(calls, "plugin.view.signin.status", "unsupported")
+  pvn_must(pvn_who(v) == "这里不能登录", "the plugin told: " + pvn_who(v))
+  plugin_view_press(v, "signin")
+  pvn_fail(calls, "plugin.view.signin.begin", "unsupported")
+  pvn_must(v.signin.untracked() == PluginSigninShown::Elsewhere("example.com"), "said till closed")
+  plugin_view_signin_close(v)
+  pvn_must(v.signin.untracked() == PluginSigninShown::None && pvn_who(v) == "没有登录：signin_unavailable", "closed: " + pvn_who(v))
+}
+
+test "plugin view net: stopped or loaded again, what it asked for reaches nothing and a sign-in is cancelled" {
+  let calls : Array[PvnCall] = []
+  let v = pvn_signed_out(calls)
+  plugin_view_press(v, "load")
+  plugin_view_press(v, "signin")
+  pvn_say(calls, "plugin.view.signin.begin", pvn_prompt)
+  plugin_view_stop(v, "disabled")
+  pvn_must(v.signin.untracked() == PluginSigninShown::None && v.chains.length() == 0 && pvn_waits(calls, "plugin.view.signin.cancel") == 1, "all given up")
+  pvn_http(calls, 200, "{\"login\":\"lin\"}")
+  pvn_say(calls, "plugin.view.signin.wait", pvn_signed(true, "device"))
+  pvn_must(v.state.untracked() == PluginViewState::Stopped("disabled") && v.inst is None && pvn_who(v) != "lin" && pvn_waits(calls, "plugin.view.http") == 0, "stays stopped")
+}
+
+test "plugin view net: presses do not wait for one another; past the most at once the oldest is given up" {
+  let calls : Array[PvnCall] = []
+  let v = pvn_signed_out(calls)
+  plugin_view_press(v, "load")
+  plugin_view_press(v, "load")
+  let first = pvn_next(calls, "plugin.view.http")
+  first.said = true
+  pvn_http(calls, 200, "{\"login\":\"second\"}")
+  pvn_must(pvn_who(v) == "second" && v.chains.length() == 1, "the second alone: " + pvn_who(v))
+  (first.done)(Ok((pvn_obj([("status", codec::Json::Number(500.0, Option::None))]), Bytes::new(0))))
+  pvn_must(pvn_who(v) == "对方回了 500" && v.chains.length() == 0, "then the first: " + pvn_who(v))
+  for i in 0..<plugin_view_chains_most + 1 {
+    ignore(i)
+    plugin_view_press(v, "load")
+  }
+  pvn_must(v.chains.length() == plugin_view_chains_most, "no more than the most: " + v.chains.length().to_string())
+  pvn_http(calls, 200, "{\"login\":\"oldest\"}")
+  pvn_must(pvn_who(v) != "oldest", "the oldest given up")
+  pvn_http(calls, 200, "{\"login\":\"next\"}")
+  pvn_must(pvn_who(v) == "next", "the others go on: " + pvn_who(v))
+}
+
+test "plugin view net: an answer that comes as no page shows it, or the app is behind, is taken and its memory let go of" {
+  let calls : Array[PvnCall] = []
+  let v = pvn_signed_out(calls)
+  v.mounts = 1
+  plugin_view_press(v, "load")
+  // (the person went to the browser to type the code: the app behind)
+  plugin_views_release_idle(true)
+  pvn_must(plugin_view_memory(v) == 0L, "let go of")
+  pvn_http(calls, 200, "{\"login\":\"behind\"}")
+  pvn_must(pvn_who(v) == "behind" && v.state.untracked() == PluginViewState::Live, "taken: " + pvn_who(v))
+  plugin_view_press(v, "load")
+  plugin_view_left(v)
+  pvn_http(calls, 200, "{\"login\":\"left\"}")
+  pvn_must(pvn_who(v) == "left" && plugin_view_memory(v) == 0L && v.released, "taken, its memory 0: " + pvn_who(v))
+}
+
+test "plugin view net: another account's view of the same workspace is another one, gone with its account" {
+  let calls : Array[PvnCall] = []
+  let v = pvn_view(calls)
+  pvn_say(calls, "plugin.view.signin.status", pvn_signed(true, "device"))
+  pvn_http(calls, 200, "{\"login\":\"lin\"}")
+  plugin_views_owner_left(v.owner, "ws-other")
+  pvn_must(pvn_who(v) == "lin", "another workspace's word")
+  plugin_views_owner_left(v.owner, "ws-a")
+  let w = plugin_view_of("ws-a", "st1", "monoid.example.view-signin", "who")
+  pvn_must(!physical_equal(v, w) && pvn_who(w) != "lin" && pvn_who(v) != "lin" && v.bytes is None, "nothing of it stays")
+}
+
+test "plugin view net: a sign-in begins only from a press, its request only to what the manifest allows" {
+  let m = match proto::parse_manifest(fx::view_signin_manifest) {
+    Ok(m) => m
+    Err(_) => panic("manifest")
+  }
+  let calls : Array[PvnCall] = []
+  let v = pvn_signed_out(calls)
+  let codes = fn(op : Int, e : proto::Effect) -> (String, Int) {
+    let stage = pv_stage()
+    match pv_take(v, op, m, stage, [e]) {
+      Ok(rs) =>
+      match rs[0] {
+        proto::AsyncResult::Failed(_, code, _) => (code, stage.asks.length())
+        _ => ("", stage.asks.length())
+      }
+      Err(e) => (e, 0)
+    }
+  }
+  let (at_open, asked) = codes(proto::OP_UI_INIT, proto::Effect::UiSignin(1L, "account", "begin"))
+  pvn_must(asked == 0 && at_open != "network", "not as it opens: " + at_open)
+  pvn_must(codes(proto::OP_UI_EVENT, proto::Effect::UiSignin(1L, "account", "begin")).1 == 1, "from a press")
+  pvn_must(codes(proto::OP_UI_EVENT, proto::Effect::UiSignin(1L, "other", "begin")).1 == 0, "a key it does not name")
+  for url in ["https://example.com/user", "http://api.example.com/user", "https://127.0.0.1/", "https://api.example.com.evil.test/"] {
+    pvn_must(codes(proto::OP_UI_EVENT, proto::Effect::HttpRequest(1L, "GET", url, [], "", "account", "utf8")).1 == 0, "refused: " + url)
+  }
+  pvn_must(codes(proto::OP_UI_EVENT, proto::Effect::HttpRequest(1L, "GET", "https://api.example.com/user", [], "", "account", "utf8")).1 == 1, "allowed")
+}
+
+/// The panel drawn alone `w` wide, its words.
+fn pvn_panel(v : PluginView, src : Source, w : Double) -> ui::Tester {
+  let t = ui::Tester::new(fn(_) { }, tree=fn(root) { plugin_view_signin_node(root, v) }, w=w, h=600.0, platform=if w > 700.0 { 0 } else { 2 }, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/plugin_view_net_test.pion:300@stillfail")
+  ignore(src)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+test "plugin view net: the sign-in's page names the plugin and the site, its code whole, its presses the app's" {
+  sf::set_words(fill)
+  for w in [320.0, 390.0, 1280.0] {
+    let calls : Array[PvnCall] = []
+    let v = pvn_signed_out(calls)
+    plugin_view_press(v, "signin")
+    let t = pvn_panel(v, pvn_source(calls), w)
+    let said = fn() -> String { collections::arr_map(t.words(), fn(x) { x.0 }).join(" | ") }
+    pvn_must(said().contains("Sign-in view") && said().contains("example.com") && said().contains("取消"), "asked for: " + said())
+    pvn_say(calls, "plugin.view.signin.begin", pvn_prompt)
+    t.run_for(ui::move_most_ms)
+    pvn_must(said().contains("WDJB-") && said().contains("MJHT") && !said().contains("…"), "the code whole at " + w.to_string() + ": " + said())
+    pvn_must(t.audit() == [], "audit at " + w.to_string() + ": " + t.audit().join(" ; "))
+    t.tap_text("取消")
+    t.run_for(ui::move_most_ms)
+    pvn_must(v.signin.untracked() == PluginSigninShown::None && !said().contains("WDJB"), "closed: " + said())
+  }
+}

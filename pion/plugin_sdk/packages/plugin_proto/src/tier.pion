@@ -126,10 +126,12 @@ pub fn permissions(m : Manifest) -> Array[Permission] {
     out.push(perm("net.private_ip", [], Tier::Tier3Privileged, "可访问内网私有地址"))
   }
   for s in caps.secrets {
-    match s.inject {
-      Some(i) =>
+    match (s.inject, s.signin) {
+      (Some(i), Some(g)) =>
+      out.push(perm("secret.signin", [s.key, s.label, g.site, join(i.hosts, ",")], Tier::Tier2Networked, "让每个人用自己的账号登录 " + g.site + "（登录只留在本人的设备上，仅由宿主代为发往 " + join(i.hosts, "、") + "，插件和其他成员都看不到）"))
+      (Some(i), None) =>
       out.push(perm("secret.inject", [s.key, s.label, join(i.hosts, ",")], Tier::Tier2Networked, "使用密钥「" + s.label + "」（仅由宿主代为发往 " + join(i.hosts, "、") + "，插件看不到明文）"))
-      None => out.push(perm("secret.raw", [s.key, s.label], Tier::Tier3Privileged, "读取密钥「" + s.label + "」明文"))
+      (None, _) => out.push(perm("secret.raw", [s.key, s.label], Tier::Tier3Privileged, "读取密钥「" + s.label + "」明文"))
     }
   }
   match c.connect {

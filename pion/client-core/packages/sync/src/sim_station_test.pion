@@ -1612,6 +1612,10 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
         _ => ()
       }
     }
+  } else if stmt_id == queries.q_sql_chat_held_at_move {
+    for key in self.chat_order {
+      if self.chats.get(key) is Some(c) && c.station == p_str(p, 0) && c.session == Some(p_str(p, 1)) { rows.push(base_codec::json_arr([base_codec::json_int(1)])); break }
+    }
   } else if stmt_id == queries.q_sql_chat_thread_for_move {
     let st = p_str(p, 0)
     let session = p_str(p, 1)
@@ -8023,6 +8027,7 @@ struct SimAnswerQueries {
   q_sql_chat_named_by_agent_many_replace_indexed : Int
   q_select_c_station_c_archived_c_id_c : Int
   q_sql_chat_thread_for_move : Int
+  q_sql_chat_held_at_move : Int
   q_sql_chat_by_session : Int
   q_select_id_last_active_json_unread_from_chat : Int
   q_select_id_last_active_json_unread_from_chat_2 : Int
@@ -8345,6 +8350,7 @@ fn sim_answer_queries() -> SimAnswerQueries {
       q_sql_chat_named_by_agent_many_replace_indexed: add(store::sql_chat_named_by_agent_many().replace(" INDEXED BY chat_named_id", "")),
       q_select_c_station_c_archived_c_id_c: add("SELECT c.station, c.archived, c.id, c.json, c.unread FROM chat_agent AS a JOIN chat AS c ON c.station = a.station AND c.archived = a.archived AND c.id = a.id WHERE a.station = ? AND a.session = ? AND a.archived = ? ORDER BY c.ord, c.id LIMIT 1"),
       q_sql_chat_thread_for_move: add(store::sql_chat_thread_for_move()),
+      q_sql_chat_held_at_move: add(store::sql_chat_held_at_move()),
       q_sql_chat_by_session: add(store::sql_chat_by_session()),
       q_select_id_last_active_json_unread_from_chat: add("SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)"),
       q_select_id_last_active_json_unread_from_chat_2: add("SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND (tone IS NOT NULL OR asks = 1)"),

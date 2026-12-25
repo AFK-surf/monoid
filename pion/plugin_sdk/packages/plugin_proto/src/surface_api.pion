@@ -95,7 +95,9 @@ pub fn api_supports_of(point : String) -> Array[SurfaceApiSupport] {
   match point {
     "sched" => [ga(SCHED_PROTOCOL, 1L)]
     "tools" | "hooks" => [ga(1L, 0L)]
-    "views.sidebar_applet" | "views.main_page" | "connect" | "provider.credentials" | "provider.signal" | "provider.stt" => [alpha(1L, 1L)]
+    // (`v1alpha2` adds a view's own requests and its person's sign-in: `views_reach_out`)
+    "views.sidebar_applet" | "views.main_page" => [alpha(1L, 1L), alpha(1L, 2L)]
+    "connect" | "provider.credentials" | "provider.signal" | "provider.stt" => [alpha(1L, 1L)]
     _ => []
   }
 }
@@ -246,6 +248,34 @@ pub fn api_version_of(m : Manifest, point : String) -> SurfaceApiVersion {
     }
   }
   api_default_of(point)
+}
+
+/// Whether a view of `m` in `slot` may make requests of its own and have its person sign in: `v1alpha2` and later.
+pub fn view_reaches_out(m : Manifest, slot : String) -> Bool {
+  let v = api_version_of(m, "views." + slot)
+  api_version_cmp(v, SurfaceApiVersion::{ major: 1L, minor: 0L, stage: ApiStage::Alpha, pre: 2L }) >= 0
+}
+
+/// `view_reaches_out` of any view `m` contributes.
+pub fn views_reach_out(m : Manifest) -> Bool {
+  for v in m.contributes.views {
+    if view_reaches_out(m, v.slot) {
+      return true
+    }
+  }
+  false
+}
+
+/// `effect_allowed_in`, and beside it what a view of `m`'s API version adds: its own HTTP requests and its person's
+/// sign-in (`views_reach_out`).
+pub fn effect_allowed_for(m : Manifest, c : OpClass, e : Effect) -> Bool {
+  if effect_allowed_in(c, e) {
+    return true
+  }
+  match (c, e) {
+    (OpClass::Ui, Effect::HttpRequest(_, _, _, _, _, _, _)) | (OpClass::Ui, Effect::UiSignin(_, _, _)) => views_reach_out(m)
+    _ => false
+  }
 }
 
 /// The points `m` contributes, in `api_points` order.

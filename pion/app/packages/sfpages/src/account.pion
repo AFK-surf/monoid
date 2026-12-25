@@ -116,6 +116,10 @@ pub fn me_node(v : view::View, core : settings::Core, here : () -> settings::Her
     if referral.get().1 != 2 {
       shown.push("referral")
     }
+    // (kept by the workspaces' stations: none to keep it where none is in view)
+    if here().workspace != "" {
+      shown.push("git")
+    }
     if !memberships().is_empty() {
       shown.push("workspaces")
     }
@@ -164,6 +168,8 @@ pub fn me_node(v : view::View, core : settings::Core, here : () -> settings::Her
       sf::section_node(b, fn() { sf::t("web-pages.settings.account.referral.title") }, note=fn() { sf::t("web-pages.settings.account.referral.lead") }, fn(sec) {
         referral_node(sec, core, fn() { referral.get().2 })
       }, loc="src/sfpages/account.pion@stillfail")
+      // the Git identity the person commits as in every workspace of theirs
+      "git" => git_personal_node(b, core, here)
       "workspaces" => {
         sf::section_heading_node(b, fn() { sf::t("android-misc.workspace.show") }, note=fn() { sf::t("android-misc.workspace.visibilityNote") }, loc="src/sfpages/account.pion@stillfail")
         let switches = fn(g : view::View) {

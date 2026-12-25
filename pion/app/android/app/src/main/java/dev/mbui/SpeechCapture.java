@@ -2,7 +2,6 @@ package dev.mbui;
 
 import android.Manifest;
 import android.app.Activity;
-import android.app.Application;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -26,9 +25,9 @@ import org.json.JSONObject;
  * mono 16-bit, read on a thread of its own in 100 ms pieces, each handed on with how loud it was. {@code native}: the
  * system's own {@link SpeechRecognizer} (on the device where it can), its guesses said as {@code partial}, its last
  * words as {@code final} once stopped with a commit, then {@code ended}. The microphone runs only between a start and its
- * stop. Its permission is asked as a start needs it; the answer is read as the app comes back to the front from the
- * system's question (an activity's resume), never looked for on a timer. Host state is read only through
- * {@code dev.invar.Host}'s public accessors.
+ * stop. Its permission is requested through {@link SpeechPermissionActivity} so {@code onRequestPermissionsResult}
+ * settles both normal grants/denials and Android 11+ permanent denials immediately without relying on
+ * {@code onActivityResumed}. Host state is read only through {@code dev.invar.Host}'s public accessors.
  */
 final class SpeechCapture {
     private SpeechCapture() {}
@@ -36,7 +35,6 @@ final class SpeechCapture {
     /** What is said on the {@code speech} channel: its JSON (UTF-8) and, for {@code pcm}, the samples beside it. */
     static native void said(byte[] json, byte[] pcm);
 
-    private static final int ASK = 0x7231;
     private static final int RATE = 16000;
     private static final int PIECE = 1600;
 
@@ -49,8 +47,7 @@ final class SpeechCapture {
     private static boolean committing;
     /** The system's recognizer asked for on the main thread, not made yet: a stop meanwhile ends it there. */
     private static boolean pendingNative;
-    private static Application.ActivityLifecycleCallbacks resumed;
-    private static Application resumedIn;
+    private static SpeechPermissionActivity permissionActivity;
 
     private static void say(JSONObject o) {
         said(o.toString().getBytes(StandardCharsets.UTF_8), null);
@@ -124,42 +121,59 @@ final class SpeechCapture {
             return;
         }
         waitingAsk = true;
-        watchResume(a);
-        Host.mainHandler().post(() -> a.requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, ASK));
+        Host.mainHandler().post(() -> launchPermissionAsk(a, gen));
     }
 
-    /** The answer to the question, read as the app is in front again (the system's question gone). */
-    private static void watchResume(Activity a) {
-        if (resumed != null) return;
-        resumed = new Application.ActivityLifecycleCallbacks() {
-            @Override public void onActivityResumed(Activity r) { answered(r); }
-            @Override public void onActivityCreated(Activity r, Bundle b) {}
-            @Override public void onActivityStarted(Activity r) {}
-            @Override public void onActivityPaused(Activity r) {}
-            @Override public void onActivityStopped(Activity r) {}
-            @Override public void onActivitySaveInstanceState(Activity r, Bundle b) {}
-            @Override public void onActivityDestroyed(Activity r) {}
-        };
-        resumedIn = a.getApplication();
-        resumedIn.registerActivityLifecycleCallbacks(resumed);
-    }
-
-    // (under the lock) the question's answer no more looked for
-    private static void unwatchResume() {
-        if (resumed != null && resumedIn != null) resumedIn.unregisterActivityLifecycleCallbacks(resumed);
-        resumed = null;
-        resumedIn = null;
-    }
-
-    private static synchronized void answered(Activity a) {
-        if (!waitingAsk) return;
-        waitingAsk = false;
-        unwatchResume();
-        if (a.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            begin(a, generation);
-        } else {
-            sayError("denied");
+    private static void launchPermissionAsk(Activity fallback, final int gen) {
+        Activity target;
+        synchronized (SpeechCapture.class) {
+            if (gen != generation || !waitingAsk) return;
+            Activity current = Host.activity();
+            target = current != null ? current : fallback;
+            if (target.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                waitingAsk = false;
+                begin(target, gen);
+                return;
+            }
         }
+        try {
+            target.startActivity(new Intent(target, SpeechPermissionActivity.class)
+                    .putExtra(SpeechPermissionActivity.EXTRA_GEN, gen)
+                    .addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION));
+        } catch (Throwable t) {
+            boolean emitDenied;
+            synchronized (SpeechCapture.class) {
+                emitDenied = gen == generation && waitingAsk;
+                if (emitDenied) waitingAsk = false;
+            }
+            if (emitDenied) sayError("denied");
+        }
+    }
+
+    static synchronized boolean attachPermissionActivity(int gen, SpeechPermissionActivity act) {
+        if (gen != generation || !waitingAsk) return false;
+        permissionActivity = act;
+        return true;
+    }
+
+    static synchronized void detachPermissionActivity(int gen, SpeechPermissionActivity act) {
+        if (permissionActivity == act) permissionActivity = null;
+    }
+
+    static void onPermissionResult(int gen, boolean granted, SpeechPermissionActivity act) {
+        boolean emitDenied = false;
+        synchronized (SpeechCapture.class) {
+            if (permissionActivity == act) permissionActivity = null;
+            if (gen != generation || !waitingAsk) return;
+            waitingAsk = false;
+            if (granted) {
+                Activity a = Host.activity();
+                begin(a != null ? a : act, gen);
+                return;
+            }
+            emitDenied = true;
+        }
+        if (emitDenied) sayError("denied");
     }
 
     // (under the lock) the microphone, or the system's recognizer, begun for start `gen`
@@ -399,7 +413,13 @@ final class SpeechCapture {
         if (next) generation++;
         waitingAsk = false;
         pendingNative = false;
-        unwatchResume();
+        final SpeechPermissionActivity permAct = permissionActivity;
+        permissionActivity = null;
+        if (permAct != null) {
+            Host.mainHandler().post(() -> {
+                if (!permAct.isFinishing()) permAct.finish();
+            });
+        }
         final AudioRecord r = recorder;
         recorder = null;
         if (r != null) {

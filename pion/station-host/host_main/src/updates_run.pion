@@ -47,9 +47,9 @@ fn Updates::new(w : World, data : String, app : String, door : host_upkeep::Upda
   }
   let u = Updates::{
     data: data, app: app, station_only: station_only, door: door, stop: stop, works: Works::{ done: Mutex::new([]) }, trusted: trusted_keys(w), release: release, installed: installed,
-    override_meta: read_override(w, app), items: items, known, held_asks: [], kinds: kinds, checked_at: None, last_check: None, checking: false, checking_runtimes: false, startup_shell_keep: true, again: false, again_runtimes: false, station_check_due: false,
+    override_meta: read_override(w, app), items: items, known, held_asks: [], kinds: kinds, checked_at: None, last_check: None, unread: false, read_retry: 0L, checking: false, checking_runtimes: false, startup_shell_keep: true, again: false, again_runtimes: false, station_check_due: false,
     waiters: [], waiters_again: [], planning: None, latest_release: None, latest_included: None, tried: None, backoff: read_update_backoff(w, data), retry_due: None,
-    retried: None, retry_at: -1L, retry_wait: 120000L, next_look: 0L, following: None, following_run: None, follow_at: -1L, done_until: -1L, until_at: -1L, last_setting: "", running: 0,
+    retried: None, retry_at: -1L, retry_wait: 120000L, next_look: 0L, following: None, following_run: None, native_fallback: None, follow_at: -1L, done_until: -1L, until_at: -1L, last_setting: "", running: 0,
     logins: logins,
     loose: None,
     node_install_lock: Mutex::new(0),
@@ -162,6 +162,20 @@ fn Updates::timers(self : Updates, w : World, s : Scope) -> Unit {
   match self.due_look(now) { Some((station, runtimes)) => self.check(w, s, station, runtimes, None, manual=false); None => () }
 }
 
+/// How long after the last reading the next is due: within a minute while none was read, `read_retry` after one in
+/// which a runtime's latest version was not read, else EVERY_MS.
+fn Updates::reading_every(self : Updates) -> Int64 {
+  if self.checked_at is None { FIRST_RETRY_MS } else if self.read_retry > 0L { self.read_retry } else { EVERY_MS }
+}
+
+/// The wait after a reading (`read_retry`): none once every latest version was read, else FIRST_RETRY_MS doubled each
+/// reading that did not, at most EVERY_MS.
+fn next_read_retry(before : Int64, unread : Bool) -> Int64 {
+  if !unread { return 0L }
+  if before <= 0L { return FIRST_RETRY_MS }
+  if before >= EVERY_MS / 2L { EVERY_MS } else { before * 2L }
+}
+
 /// Return (station feed, runtimes) for the next check. Read both at startup and every six hours so a missed
 /// release notification cannot delay an update indefinitely. After an update or on an early look with no
 /// channel, read only the feed.
@@ -173,7 +187,7 @@ fn Updates::due_look(self : Updates, now : Int64) -> Option[(Bool, Bool)] {
   }
   if self.next_look < 0L || now < self.next_look { return None }
   self.next_look = -1L
-  let every = if self.checked_at is None { FIRST_RETRY_MS } else { EVERY_MS }
+  let every = self.reading_every()
   let due_all = match self.last_check {
     None => true
     Some(at) => self.checked_at is None || now - at >= every
@@ -184,12 +198,12 @@ fn Updates::due_look(self : Updates, now : Int64) -> Option[(Bool, Bool)] {
   None
 }
 
-/// The next reading's time (`schedule`): within a minute while none was read, else EVERY_MS after the last; at once
+/// The next reading's time (`schedule`): `reading_every` after the last; at once
 /// where the station's feed is due after an update.
 fn Updates::schedule(self : Updates, w : World) -> Unit { self.schedule_at(clock_now_ms(w)) }
 
 fn Updates::schedule_at(self : Updates, now : Int64) -> Unit {
-  let every = if self.checked_at is None { FIRST_RETRY_MS } else { EVERY_MS }
+  let every = self.reading_every()
   self.next_look = if self.station_check_due { now } else { match self.last_check { None => now; Some(at) => at + every } }
 }
 
@@ -214,6 +228,7 @@ fn Updates::begin_check(self : Updates, station : Bool, runtimes : Bool) -> Chec
   }
   self.checking = true
   self.checking_runtimes = runtimes
+  if runtimes { self.unread = false }
   Started
 }
 
@@ -381,8 +396,9 @@ fn Updates::worked(self : Updates, w : World, s : Scope, work : Work) -> Unit {
       if !self.checking { self.changed(w) }
     }
     RuntimeRead(kind, gen, seen) => {
+      if self.checking_runtimes && seen.latest_unread { self.unread = true }
       let before = self.items.get(kind)
-      self.apply_runtime_read(kind, gen, item_of(seen))
+      self.apply_runtime_read(kind, gen, self.seen_item(kind, seen))
       // A single missing-command probe has no trailing Checked event.
       match (before, self.items.get(kind)) {
         (Some(old), Some(now)) if old.installed && !now.installed => self.changed(w)
@@ -392,7 +408,11 @@ fn Updates::worked(self : Updates, w : World, s : Scope, work : Work) -> Unit {
     Checked => {
       let read_runtimes = self.checking_runtimes
       let again = self.end_check(clock_now_ms(w))
-      if read_runtimes { self.known.runtimes.clear() }
+      if read_runtimes {
+        self.known.runtimes.clear()
+        self.read_retry = next_read_retry(self.read_retry, self.unread)
+        self.unread = false
+      }
       self.changed(w)
       self.resume_auto(w)
       self.auto_update(w, s, "a newer release out")
@@ -413,7 +433,7 @@ fn Updates::worked(self : Updates, w : World, s : Scope, work : Work) -> Unit {
       self.set(w, "station", fn(i : Item) -> Unit { if i.updating == Some(at) { i.step = None; i.percent = Some(0) } })
       match self.planning { Some(r) => { self.planning = None; let _ = r.send(Ok(())) }; None => () }
     }
-    Started(at, outcome) => self.started(w, at, outcome)
+    Started(at, outcome, fallback) => self.started(w, at, outcome, fallback=fallback)
     Progress(kind, gen, words, percent) => {
       if self.runtime_gen.get(kind).unwrap_or(0) != gen { return }
       match self.items.get(kind) {
@@ -448,6 +468,13 @@ fn Updates::bump_runtime_gen_next(self : Updates, kind : String) -> Int {
   let next = self.runtime_gen.get(kind).unwrap_or(0) + 1
   self.runtime_gen.set(kind, next)
   next
+}
+
+/// What a worker read of `kind` as an item: a latest version not read keeps the one read before.
+fn Updates::seen_item(self : Updates, kind : String, seen : Seen) -> Item {
+  let read = item_of(seen)
+  if seen.latest_unread { read.latest = match self.items.get(kind) { Some(i) => i.latest; None => None } }
+  read
 }
 
 fn Updates::apply_runtime_read(self : Updates, kind : String, gen : Int, read : Item) -> Unit {

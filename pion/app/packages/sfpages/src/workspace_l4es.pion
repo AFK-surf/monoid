@@ -183,7 +183,7 @@ fn serverless_why(m : codec::Json) -> String {
     _ => ""
   }
   let why = settings::text(Some(m), "failed_why")
-  if words != "" && why != "" { words + " · " + why } else { words + why }
+  if words != "" && why != "" { words + " — " + why } else { words + why }
 }
 
 ///|
@@ -306,28 +306,82 @@ pub fn serverless_remove_only_ask(core : settings::Core, here : settings::Here, 
 }
 
 ///|
-fn l4es_first_card() -> ui::Style {
-  style_kept("l4es_first_card", fn() { sf::comma_card_style(css_kept("w=Full px=S4 py=S3_5 gap=S2 radius=Xl bg=Card")) })
+fn l4es_card_shell() -> ui::Style {
+  style_kept("l4es_card_shell", fn() { sf::comma_card_style(css_kept("w=Full radius=Xl bg=Card")) })
 }
 
 ///|
-fn l4es_first_acts() -> ui::Style {
-  css_kept("row w=Full pt=S1 gap=S2 align=ACenter")
+fn l4es_connect_wide() -> ui::Style {
+  css_kept("row w=Full px=S4 py=S4 justify=JBetween align=ACenter gap=S4")
+}
+
+///|
+fn l4es_connect_narrow() -> ui::Style {
+  css_kept("w=Full p=S4 gap=S3")
+}
+
+///|
+fn l4es_lead_row() -> ui::Style {
+  css_kept("row align=AStart gap=S2_5")
+}
+
+///|
+fn l4es_prop_row_wide() -> ui::Style {
+  css_kept("row w=Full px=S4 py=S3 justify=JBetween align=ACenter gap=S3")
+}
+
+///|
+fn l4es_prop_row_narrow() -> ui::Style {
+  css_kept("row w=Full px=S4 py=S3 justify=JBetween align=ACenter gap=S3")
+}
+
+///|
+fn l4es_foot_wide() -> ui::Style {
+  css_kept("row w=Full px=S4 py=S3_5 justify=JBetween align=ACenter gap=S3")
+}
+
+///|
+fn l4es_foot_narrow() -> ui::Style {
+  css_kept("w=Full px=S4 py=S3_5 gap=S2_5")
+}
+
+///|
+fn l4es_pending_item_wide() -> ui::Style {
+  css_kept("w=Full px=S4 py=S3_5 gap=S1_5")
+}
+
+///|
+fn l4es_pending_item_narrow() -> ui::Style {
+  css_kept("w=Full px=S4 py=S3_5 gap=S1_5")
 }
 
 ///|
 fn l4es_pending_head() -> ui::Style {
-  css_kept("row w=Full justify=JBetween align=AFirstLine gap=S2")
+  css_kept("row w=Full justify=JBetween align=AStart gap=S3")
 }
 
 ///|
-let l4es_card_title : ui::TextStyle = ui::text_style(size=.Meta, weight=.Semibold, color=.Fg, w=.Full, leading=.L5)
+fn l4es_pending_lead() -> ui::Style {
+  css_kept("row align=AStart gap=S2_5")
+}
+
+///|
+let l4es_card_title : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold, color=.Fg, w=.Full, leading=.L5)
+
+///|
+let l4es_card_title_inline : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold, color=.Fg, leading=.L5)
+
+///|
+let l4es_prop_label : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, leading=.L5)
 
 ///|
 let l4es_card_note : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, w=.Full, leading=.L5)
 
 ///|
-let l4es_card_danger : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Danger, w=.Full, leading=.L5)
+let l4es_card_meta_inline : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, leading=.L5)
+
+///|
+let l4es_card_danger_inline : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Danger, leading=.L5)
 
 ///|
 fn l4es_spec_label(m : codec::Json) -> String {
@@ -337,43 +391,93 @@ fn l4es_spec_label(m : codec::Json) -> String {
 }
 
 ///|
-/// Inline card to create a serverless station once L4ES is connected.
+/// Icon box aligned optically to the first line of a `Ui` text block, scaling with font scale.
+fn l4es_icon_first_line_node(parent : view::View, width : Double, content : (view::View) -> Unit) -> Unit {
+  sf::first_line_node(parent, .Ui, fn(box) {
+    box.width(.Is(Some(width)), loc="src/sfpages/workspace_l4es.pion@stillfail").row(.Is(true), loc="src/sfpages/workspace_l4es.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/workspace_l4es.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+    content(box)
+  }, loc="src/sfpages/workspace_l4es.pion@stillfail")
+}
+
+///|
+/// Inline structured Comma property card to create a serverless station once L4ES is connected.
 fn l4es_create_card_node(v : view::View, core : settings::Core, here : () -> settings::Here) -> Unit {
   let macos = signals::signal(false)
   let large = signals::signal(false)
   let creating = fn() { settings::is_doing(core, ["workspace.addServerless"], [("workspace", here().workspace)]) }
   let org = fn() { settings::text(settings::field(settings::workspace_view(core, here()).value, "l4es"), "org_name") }
   v.box(fn(c) {
-    sf::style_node(c, fn() { l4es_first_card() }, loc="src/sfpages/workspace_l4es.pion@stillfail")
-    sf::words_node(c, fn() { sf::t("web-pages.settings.serverless.add") }, fn() { l4es_card_title }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-    c.box(fn(line) {
-      line.row(.Is(true), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-      line.box(fn(slot) {
-        sf::segmented_node(slot, fn() { [sf::t("web-pages.settings.serverless.linux"), sf::t("web-pages.settings.serverless.macos")] }, fn() { if macos.get() { 1 } else { 0 } }, fn(i) { macos.set(i == 1) }, said=signals::untracked(fn() { sf::t("web-pages.settings.serverless.system") }), loc="src/sfpages/workspace_l4es.pion@stillfail")
+    let narrow = sf::look_node(c) is .Narrow
+    sf::style_node(c, fn() { l4es_card_shell() }, loc="src/sfpages/workspace_l4es.pion@stillfail")
+    c.clips(.Is(true), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+    sf::settings_rows_rule_node(c, 0.0)
+    // 1. Header section: single-row icon + title ↔ quiet Manage L4ES, with full-width org note below
+    c.box(fn(head_sec) {
+      sf::style_node(head_sec, fn() { if narrow { l4es_pending_item_narrow() } else { l4es_pending_item_wide() } }, loc="src/sfpages/workspace_l4es.pion@stillfail")
+      head_sec.gap(.Is(ui::Space::px(.S0_5)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+      head_sec.box(fn(head) {
+        head.row(.Is(true), loc="src/sfpages/workspace_l4es.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").lies_along(.Is(.Between), loc="src/sfpages/workspace_l4es.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/workspace_l4es.pion@stillfail").gap(.Is(ui::Space::px(if narrow { .S2 } else { .S3 })), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+        head.box(fn(lead) {
+          sf::style_node(lead, fn() { l4es_lead_row() }, loc="src/sfpages/workspace_l4es.pion@stillfail")
+          lead.grow(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+          l4es_icon_first_line_node(lead, 16.0, fn(ic) {
+            sf::icon_node(ic, "server", 16.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+          })
+          lead.box(fn(words) {
+            words.grow(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+            sf::words_node(words, fn() { sf::t("web-pages.settings.serverless.createTitle") }, fn() { l4es_card_title }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+          }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+        }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+        head.box(fn(slot) {
+          slot.shrink(.Is(0.0), loc="src/sfpages/workspace_l4es.pion@stillfail").margin(.Is((0.0, 0.0, -6.0, 0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+          sf::button_node(slot, fn() { sf::t("web-pages.settings.l4es.manage") }, fn() {
+            ws_l4es_panel(core, signals::untracked(here), .Node(slot))
+          }, tone=.Ghost, compact=true, pad_x=6.0, min_width=0.0, wrap=false, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+        }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+      }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+      let org_in = 16.0 + ui::Space::px(.S2_5)
+      head_sec.box(fn(w) {
+        w.width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").padding(.Is((org_in, 0.0, 0.0, 0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+        sf::words_node(w, fn() { sf::t("web-pages.settings.serverless.orgNote", args=[("org", org())]) }, fn() { l4es_card_note }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
       }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
     }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-    c.box(fn(line) {
-      line.row(.Is(true), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-      line.box(fn(slot) {
-        sf::segmented_node(slot, fn() { [sf::t("web-pages.settings.serverless.standard"), sf::t("web-pages.settings.serverless.large")] }, fn() { if large.get() { 1 } else { 0 } }, fn(i) { large.set(i == 1) }, said=signals::untracked(fn() { sf::t("web-pages.settings.serverless.size") }), loc="src/sfpages/workspace_l4es.pion@stillfail")
+    // 2. System property row
+    c.box(fn(row) {
+      sf::style_node(row, fn() { if narrow { l4es_prop_row_narrow() } else { l4es_prop_row_wide() } }, loc="src/sfpages/workspace_l4es.pion@stillfail")
+      row.wraps(.Is(Some(8.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+      sf::words_node(row, fn() { sf::t("web-pages.settings.serverless.system") }, fn() { l4es_prop_label }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+      row.box(fn(slot) {
+        sf::segmented_node(slot, fn() { [sf::t("web-pages.settings.serverless.linux"), sf::t("web-pages.settings.serverless.macos")] }, fn() { if macos.get() { 1 } else { 0 } }, fn(i) { macos.set(i == 1) }, head=true, said=signals::untracked(fn() { sf::t("web-pages.settings.serverless.system") }), loc="src/sfpages/workspace_l4es.pion@stillfail")
       }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
     }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-    sf::words_node(c, fn() {
-      sf::t(if macos.get() { "web-pages.settings.serverless.leadMacos" } else { "web-pages.settings.serverless.lead" }, args=[("org", org())])
-    }, fn() { l4es_card_note }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-    c.box(fn(r) {
-      sf::style_node(r, fn() { l4es_first_acts() }, loc="src/sfpages/workspace_l4es.pion@stillfail")
-      r.wraps(.Is(Some(8.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-      sf::button_node(r, fn() { sf::t("web-pages.settings.serverless.create") }, fn() {
+    // 3. Size property row
+    c.box(fn(row) {
+      sf::style_node(row, fn() { if narrow { l4es_prop_row_narrow() } else { l4es_prop_row_wide() } }, loc="src/sfpages/workspace_l4es.pion@stillfail")
+      row.wraps(.Is(Some(8.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+      sf::words_node(row, fn() { sf::t("web-pages.settings.serverless.size") }, fn() { l4es_prop_label }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+      row.box(fn(slot) {
+        sf::segmented_node(slot, fn() { [sf::t("web-pages.settings.serverless.standard"), sf::t("web-pages.settings.serverless.large")] }, fn() { if large.get() { 1 } else { 0 } }, fn(i) { large.set(i == 1) }, head=true, said=signals::untracked(fn() { sf::t("web-pages.settings.serverless.size") }), loc="src/sfpages/workspace_l4es.pion@stillfail")
+      }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+    }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+    // 4. Footer row: concise volume note + sole solid Ink CTA
+    c.box(fn(foot) {
+      sf::style_node(foot, fn() { if narrow { l4es_foot_narrow() } else { l4es_foot_wide() } }, loc="src/sfpages/workspace_l4es.pion@stillfail")
+      if !narrow {
+        foot.wraps(.Is(Some(8.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+      }
+      foot.box(fn(note) {
+        if !narrow {
+          note.grow(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+        } else {
+          note.width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+        }
+        sf::words_node(note, fn() { sf::t("web-pages.settings.serverless.volumeNote") }, fn() { l4es_card_note }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+      }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+      sf::button_node(foot, fn() { sf::t("web-pages.settings.serverless.createAction") }, fn() {
         let size = if signals::untracked(fn() { large.get() }) { "large" } else { "standard" }
         let system = if signals::untracked(fn() { macos.get() }) { "macos" } else { "linux" }
         settings::act(core, sf::t("web-pages.settings.serverless.add"), "workspace.addServerless", l4es_params(signals::untracked(here), [("size", settings::str(size)), ("system", settings::str(system))]), done=sf::t("web-pages.settings.serverless.added"))
-      }, tone=.Primary, busy=creating, disabled=creating, wrap=true, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-      r.box(fn(slot) {
-        sf::button_node(slot, fn() { sf::t("web-pages.settings.l4es.manage") }, fn() {
-          ws_l4es_panel(core, signals::untracked(here), .Node(slot))
-        }, tone=.Ghost, wrap=true, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-      }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+      }, tone=.Ink, busy=creating, disabled=creating, across=narrow, wrap=true, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
     }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
   }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
 }
@@ -400,19 +504,33 @@ pub fn first_station_l4es_node(v : view::View, core : settings::Core, here : () 
   }
   v.pick(mode, at_once=true, fn(b, state) {
     b.width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+    let narrow = sf::look_node(b) is .Narrow
     match state {
       0 => {
         let connect_busy = fn() { settings::is_doing(core, ["workspace.connectL4es"], [("workspace", here().workspace)]) }
         b.box(fn(c) {
-          sf::style_node(c, fn() { l4es_first_card() }, loc="src/sfpages/workspace_l4es.pion@stillfail")
-          sf::words_node(c, fn() { sf::t("web-pages.settings.l4es.firstTitle") }, fn() { l4es_card_title }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-          sf::words_node(c, fn() { sf::t("web-pages.settings.l4es.firstLead") }, fn() { l4es_card_note }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-          c.box(fn(r) {
-            sf::style_node(r, fn() { l4es_first_acts() }, loc="src/sfpages/workspace_l4es.pion@stillfail")
-            r.wraps(.Is(Some(8.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-            sf::button_node(r, fn() { sf::t("web-pages.settings.l4es.connect") }, fn() {
+          sf::style_node(c, fn() { l4es_card_shell() }, loc="src/sfpages/workspace_l4es.pion@stillfail")
+          c.clips(.Is(true), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+          c.box(fn(inner) {
+            sf::style_node(inner, fn() { if narrow { l4es_connect_narrow() } else { l4es_connect_wide() } }, loc="src/sfpages/workspace_l4es.pion@stillfail")
+            if !narrow {
+              inner.wraps(.Is(Some(12.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+            }
+            inner.box(fn(lead) {
+              sf::style_node(lead, fn() { l4es_lead_row() }, loc="src/sfpages/workspace_l4es.pion@stillfail")
+              lead.grow(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+              l4es_icon_first_line_node(lead, 16.0, fn(ic) {
+                sf::icon_node(ic, "server", 16.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+              })
+              lead.box(fn(words) {
+                words.grow(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail").gap(.Is(ui::Space::px(.S0_5)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+                sf::words_node(words, fn() { sf::t("web-pages.settings.l4es.firstTitle") }, fn() { l4es_card_title }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+                sf::words_node(words, fn() { sf::t("web-pages.settings.l4es.firstLead") }, fn() { l4es_card_note }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+              }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+            }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+            sf::button_node(inner, fn() { sf::t("web-pages.settings.l4es.connect") }, fn() {
               l4es_connect(core, signals::untracked(here))
-            }, tone=.Primary, busy=connect_busy, disabled=connect_busy, wrap=true, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+            }, tone=.Ink, busy=connect_busy, disabled=connect_busy, across=narrow, wrap=true, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
           }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
         }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
       }
@@ -420,31 +538,60 @@ pub fn first_station_l4es_node(v : view::View, core : settings::Core, here : () 
       2 | 3 => {
         b.gap(.Is(ui::Space::px(.S3)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
         b.box(fn(c) {
-          sf::style_node(c, fn() { l4es_first_card() }, loc="src/sfpages/workspace_l4es.pion@stillfail")
-          c.gap(.Is(ui::Space::px(.S3)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+          sf::style_node(c, fn() { l4es_card_shell() }, loc="src/sfpages/workspace_l4es.pion@stillfail")
+          c.clips(.Is(true), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+          sf::settings_rows_rule_node(c, 0.0)
           c.each_of(pending, fn(item, m) {
-            item.width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").gap(.Is(ui::Space::px(.S1_5)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+            let failed = settings::flag(Some(m), "failed")
+            sf::style_node(item, fn() { if narrow { l4es_pending_item_narrow() } else { l4es_pending_item_wide() } }, loc="src/sfpages/workspace_l4es.pion@stillfail")
             item.box(fn(head) {
               sf::style_node(head, fn() { l4es_pending_head() }, loc="src/sfpages/workspace_l4es.pion@stillfail")
-              head.box(fn(info) {
-                info.grow(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail").gap(.Is(ui::Space::px(.S0_5)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-                sf::words_node(info, fn() { settings::text(Some(m), "name") }, fn() { l4es_card_title }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-                sf::words_node(info, fn() { l4es_spec_label(m) }, fn() { l4es_card_note }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+              head.box(fn(lead) {
+                sf::style_node(lead, fn() { l4es_pending_lead() }, loc="src/sfpages/workspace_l4es.pion@stillfail")
+                lead.grow(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+                l4es_icon_first_line_node(lead, 16.0, fn(ic) {
+                  if failed {
+                    sf::icon_node(ic, "exclamation-triangle", 16.0, .By(fn() { sf::theme().p.red }), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+                  } else {
+                    sf::spinner_node(ic, size=14.0, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+                  }
+                })
+                lead.box(fn(info) {
+                  info.grow(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail").gap(.Is(ui::Space::px(.S0_5)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+                  if failed {
+                    // Compact single-line header for failed state: name + failed status + spec (native baseline alignment)
+                    info.box(fn(title_row) {
+                      title_row.row(.Is(true), loc="src/sfpages/workspace_l4es.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").gap(.Is(ui::Space::px(.S2)), loc="src/sfpages/workspace_l4es.pion@stillfail").lines_up_baseline(.Is(true), loc="src/sfpages/workspace_l4es.pion@stillfail").wraps(.Is(Some(2.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+                      sf::words_node(title_row, fn() { settings::text(Some(m), "name") }, fn() { l4es_card_title_inline }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+                      sf::words_node(title_row, fn() { sf::t("web-pages.settings.serverless.failedTitle") }, fn() { l4es_card_danger_inline }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+                      sf::words_node(title_row, fn() { l4es_spec_label(m) }, fn() { l4es_card_meta_inline }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+                    }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+                  } else {
+                    sf::words_node(info, fn() { settings::text(Some(m), "name") }, fn() { l4es_card_title }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+                    sf::words_node(info, fn() { l4es_spec_label(m) }, fn() { l4es_card_note }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+                  }
+                }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
               }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
               head.show(manager, fn(act) {
+                act.shrink(.Is(0.0), loc="src/sfpages/workspace_l4es.pion@stillfail").margin(.Is((0.0, -4.0, -6.0, 0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
                 let deleting = fn() { serverless_deleting(core, here(), m) }
                 sf::button_node(act, fn() { sf::t("common.delete") }, fn() {
                   serverless_delete_ask(core, signals::untracked(here), m)
-                }, tone=.GhostDanger, busy=deleting, disabled=deleting, compact=true, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+                }, tone=.GhostDanger, busy=deleting, disabled=deleting, compact=true, pad_x=6.0, min_width=0.0, wrap=false, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
               }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
             }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-            if settings::flag(Some(m), "failed") {
-              sf::words_node(item, fn() { sf::t("web-pages.settings.serverless.failedTitle") }, fn() { l4es_card_danger }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+            // Full-width status/error detail below head, aligned to the title's left edge (16pt icon + S2_5 gap)
+            let detail_in = 16.0 + ui::Space::px(.S2_5)
+            if failed {
               item.show(fn() { serverless_why(m) != "" }, fn(w) {
+                w.width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").padding(.Is((detail_in, 0.0, 0.0, 0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
                 sf::words_node(w, fn() { serverless_why(m) }, fn() { l4es_card_note }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
               }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
             } else {
-              sf::wait_line_node(item, fn() { sf::t("web-pages.settings.serverless.startingNote") }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+              item.box(fn(w) {
+                w.width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").padding(.Is((detail_in, 0.0, 0.0, 0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+                sf::words_node(w, fn() { sf::t("web-pages.settings.serverless.startingNote") }, fn() { l4es_card_note }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+              }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
             }
           }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
         }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore

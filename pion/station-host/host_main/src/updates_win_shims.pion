@@ -136,7 +136,7 @@ fn no_update_program_label(program : String) -> String {
   }
 }
 
-/// The latest version a registry (npm's, Devin's manifest) says.
-fn latest_of(w : World, stop : host_runtime::CancelToken, kind : String) -> Option[String] {
+/// The latest version a registry (npm's, Devin's manifest) says; `Err` where it was not read.
+fn latest_of(w : World, stop : host_runtime::CancelToken, kind : String) -> Result[Option[String], String] {
   host_connects::latest_of(w, stop, kind, None)
 }

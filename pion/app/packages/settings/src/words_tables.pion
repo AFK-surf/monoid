@@ -476,6 +476,7 @@ let words_keys : String =
 "android-settings.station.namePlaceholder\u{1e}" +
 "android-settings.station.orgBound\u{1e}" +
 "android-settings.station.otherWays\u{1e}" +
+"android-settings.station.otherWaysHeading\u{1e}" +
 "android-settings.station.otherWaysNote\u{1e}" +
 "android-settings.station.pairAbout\u{1e}" +
 "android-settings.station.pairAgain\u{1e}" +
@@ -495,6 +496,7 @@ let words_keys : String =
 "android-settings.station.pairUser\u{1e}" +
 "android-settings.station.pairWaiting\u{1e}" +
 "android-settings.station.pairWrong\u{1e}" +
+"android-settings.station.phoneDesktopRow\u{1e}" +
 "android-settings.station.phoneDesktopTip\u{1e}" +
 "android-settings.station.pictures\u{1e}" +
 "android-settings.station.protectSkip\u{1e}" +
@@ -1471,6 +1473,7 @@ let words_keys : String =
 "web-pages.plugins.ask.perm.schedSignal\u{1e}" +
 "web-pages.plugins.ask.perm.secretInject\u{1e}" +
 "web-pages.plugins.ask.perm.secretRaw\u{1e}" +
+"web-pages.plugins.ask.perm.secretSignin\u{1e}" +
 "web-pages.plugins.ask.perm.tool\u{1e}" +
 "web-pages.plugins.ask.perm.uiFile\u{1e}" +
 "web-pages.plugins.ask.perm.uiService\u{1e}" +
@@ -2733,6 +2736,7 @@ let zh_packed : String =
 "例如机器名：willow、cedar\u{1e}" +
 "这个工作区的 station 由企业统一绑定，请联系企业管理员在企业后台添加\u{1e}" +
 "无人值守安装\u{1e}" +
+"其他方式\u{1e}" +
 "生成 1 小时有效的命令，可以写进脚本\u{1e}" +
 "配置\u{1e}" +
 "获取新的配对码\u{1e}" +
@@ -2752,6 +2756,7 @@ let zh_packed : String =
 "用户\u{1e}" +
 "等待连接\u{1e}" +
 "那台机器上输入的配对码不对，请对照这里重新输入\u{1e}" +
+"在桌面端一键添加电脑\u{1e}" +
 "也可以在 Mac 或 Windows 桌面端登录当前账号，一键添加那台电脑\u{1e}" +
 "图片\u{1e}" +
 "跳过\u{1e}" +
@@ -3728,6 +3733,7 @@ let zh_packed : String =
 "写入调度信号（前缀 {prefix}）\u{1e}" +
 "使用密钥「{label}」（只由宿主代为发往 {hosts}，插件看不到明文）\u{1e}" +
 "读取密钥「{label}」的明文\u{1e}" +
+"让每个人用自己的账号登录 {site}，再以本人的身份访问 {hosts}（登录只留在各人的设备上，插件和其他成员都看不到）\u{1e}" +
 "向智能体提供工具 {name}\u{1e}" +
 "内嵌 {station}（{root}）的文件 `{path}`\u{1e}" +
 "内嵌 {station} 的 Web 服务「{job}」\u{1e}" +
@@ -4990,6 +4996,7 @@ let zh_tw_packed : String =
 "例如機器名：willow、cedar\u{1e}" +
 "這個工作區的 station 由企業統一綁定，請聯絡企業管理員在企業後台新增\u{1e}" +
 "無人值守安裝\u{1e}" +
+"其他方式\u{1e}" +
 "產生 1 小時有效的命令，可以寫進腳本\u{1e}" +
 "配置\u{1e}" +
 "取得新的配對碼\u{1e}" +
@@ -5009,6 +5016,7 @@ let zh_tw_packed : String =
 "使用者\u{1e}" +
 "等待連線\u{1e}" +
 "那台機器上輸入的配對碼不對，請對照這裡重新輸入\u{1e}" +
+"在桌面端一鍵新增電腦\u{1e}" +
 "也可以在 Mac 或 Windows 桌面端登入目前帳號，一鍵加入那台電腦\u{1e}" +
 "圖片\u{1e}" +
 "跳過\u{1e}" +
@@ -5985,6 +5993,7 @@ let zh_tw_packed : String =
 "寫入排程訊號（前綴 {prefix}）\u{1e}" +
 "使用金鑰「{label}」（只由宿主代為傳往 {hosts}，外掛看不到明文）\u{1e}" +
 "讀取金鑰「{label}」的明文\u{1e}" +
+"讓每個人用自己的帳號登入 {site}，再以本人的身分存取 {hosts}（登入只留在各人的裝置上，外掛和其他成員都看不到）\u{1e}" +
 "向智慧體提供工具 {name}\u{1e}" +
 "內嵌 {station}（{root}）的檔案 `{path}`\u{1e}" +
 "內嵌 {station} 的 Web 服務「{job}」\u{1e}" +
@@ -7247,6 +7256,7 @@ let en_packed : String =
 "e.g. willow, cedar\u{1e}" +
 "Your organization binds this workspace's stations: ask its admins to add one in the organization's console\u{1e}" +
 "Unattended install\u{1e}" +
+"Other ways\u{1e}" +
 "A command that lasts 1 hour, for scripts\u{1e}" +
 "Hardware\u{1e}" +
 "Get a new code\u{1e}" +
@@ -7266,6 +7276,7 @@ let en_packed : String =
 "User\u{1e}" +
 "Waiting for the machine\u{1e}" +
 "The code entered on that machine is wrong. Check it here and enter it again\u{1e}" +
+"Add on desktop app\u{1e}" +
 "Or sign in on the Mac or Windows desktop app to add that computer in one click.\u{1e}" +
 "Picture\u{1e}" +
 "Skip\u{1e}" +
@@ -8242,6 +8253,7 @@ let en_packed : String =
 "Write scheduling signals (prefix {prefix})\u{1e}" +
 "Use the secret “{label}” (sent for it to {hosts} alone, never shown to the plugin)\u{1e}" +
 "Read the secret “{label}” in plain text\u{1e}" +
+"Have each person sign in to {site} with their own account and reach {hosts} as them (the sign-in stays on their own devices; the plugin and other members never see it)\u{1e}" +
 "Give agents the tool {name}\u{1e}" +
 "Embed file `{path}` from {station} ({root})\u{1e}" +
 "Embed web service “{job}” from {station}\u{1e}" +
@@ -8640,7 +8652,7 @@ let en_packed : String =
 "Relays\u{1e}" +
 "Pick a station from another workspace\u{1e}" +
 "Pick a station from another workspace (tasks only)\u{1e}" +
-"Add one from another workspace\u{1e}" +
+"From another workspace\u{1e}" +
 "Add to this workspace\u{1e}" +
 "Join mode\u{1e}" +
 "Tasks only, no chats; you approve which chats can use it.\u{1e}" +
@@ -9504,6 +9516,7 @@ let ja_packed : String =
 "例：willow、cedar\u{1e}" +
 "このワークスペースの station は組織が管理しています。組織の管理者に管理コンソールでの追加を依頼してください\u{1e}" +
 "無人インストール\u{1e}" +
+"その他の方法\u{1e}" +
 "1 時間有効なコマンドを作成し、スクリプトで使えます\u{1e}" +
 "構成\u{1e}" +
 "新しいコードを取得\u{1e}" +
@@ -9523,6 +9536,7 @@ let ja_packed : String =
 "ユーザー\u{1e}" +
 "接続を待っています\u{1e}" +
 "そのマシンで入力されたコードが正しくありません。ここで確認して入力し直してください\u{1e}" +
+"デスクトップアプリでパソコンを追加\u{1e}" +
 "Mac または Windows のデスクトップアプリにサインインして、ワンクリックで追加することもできます。\u{1e}" +
 "画像\u{1e}" +
 "スキップ\u{1e}" +
@@ -10499,6 +10513,7 @@ let ja_packed : String =
 "スケジューリング信号を書き込み（接頭辞 {prefix}）\u{1e}" +
 "シークレット「{label}」を使用（ホストが {hosts} にだけ送信し、プラグインには平文が見えません）\u{1e}" +
 "シークレット「{label}」の平文を読み取り\u{1e}" +
+"各自のアカウントで {site} にサインインし、本人として {hosts} にアクセスします（サインインは各自のデバイスにだけ残り、プラグインやほかのメンバーには見えません）\u{1e}" +
 "エージェントにツール {name} を提供\u{1e}" +
 "{station}（{root}）のファイル `{path}` を埋め込む\u{1e}" +
 "{station} の Web サービス「{job}」を埋め込む\u{1e}" +
@@ -11761,6 +11776,7 @@ let ko_packed : String =
 "예: willow, cedar\u{1e}" +
 "이 워크스페이스의 station은 조직이 관리합니다. 조직 관리자에게 관리 콘솔에서 추가해 달라고 요청하세요\u{1e}" +
 "무인 설치\u{1e}" +
+"다른 방법\u{1e}" +
 "1시간 동안 유효한 명령을 만들어 스크립트에 쓸 수 있습니다\u{1e}" +
 "사양\u{1e}" +
 "새 코드 받기\u{1e}" +
@@ -11780,6 +11796,7 @@ let ko_packed : String =
 "사용자\u{1e}" +
 "연결을 기다리는 중\u{1e}" +
 "해당 기기에 입력한 코드가 올바르지 않습니다. 여기서 확인하고 다시 입력하세요\u{1e}" +
+"데스크톱 앱에서 컴퓨터 추가\u{1e}" +
 "Mac 또는 Windows 데스크톱 앱에 로그인해 원클릭으로 추가할 수도 있습니다.\u{1e}" +
 "이미지\u{1e}" +
 "건너뛰기\u{1e}" +
@@ -12756,6 +12773,7 @@ let ko_packed : String =
 "스케줄링 신호 쓰기(접두사 {prefix})\u{1e}" +
 "시크릿 “{label}” 사용({hosts}에만 호스트가 대신 보내며 플러그인은 평문을 볼 수 없음)\u{1e}" +
 "시크릿 “{label}”을(를) 평문으로 읽기\u{1e}" +
+"각자 자신의 계정으로 {site}에 로그인하고 본인으로 {hosts}에 접근합니다(로그인은 각자의 기기에만 남으며 플러그인과 다른 멤버는 볼 수 없습니다)\u{1e}" +
 "에이전트에게 도구 {name} 제공\u{1e}" +
 "{station}({root})의 파일 `{path}` 임베드\u{1e}" +
 "{station}의 웹 서비스 “{job}” 임베드\u{1e}" +

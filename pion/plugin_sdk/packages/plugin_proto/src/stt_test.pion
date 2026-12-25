@@ -184,14 +184,14 @@ test "stt: a station never lets a plugin reach the loopback; an app reaches only
     Ok(u) => u
     Err(e) => panic(e)
   }
-  ck(check_resolved_for(m, NetKind::Http, named, "127.0.0.1", app) is Err(_), "rebinding to the loopback refused")
+  ck(check_resolved_for(m, NetKind::Http, named, ["127.0.0.1"], app) is Err(_), "rebinding to the loopback refused")
   let lit = match check_outbound_with(m, NetKind::Http, "http://127.0.0.1:8080/v1/x", app) {
     Ok(u) => u
     Err(e) => panic(e.message)
   }
-  ck(check_resolved_for(m, NetKind::Http, lit, "127.0.0.1", app) is Ok(_), "the literal address")
-  ck(check_resolved_for(m, NetKind::Http, lit, "10.0.0.1", app) is Err(_), "a literal URL connecting elsewhere")
-  ck(check_resolved_for(m, NetKind::Http, lit, "127.0.0.1", NetOpts::station()) is Err(_), "a station's options")
+  ck(check_resolved_for(m, NetKind::Http, lit, ["127.0.0.1"], app) is Ok(_), "the literal address")
+  ck(check_resolved_for(m, NetKind::Http, lit, ["10.0.0.1"], app) is Err(_), "a literal URL connecting elsewhere")
+  ck(check_resolved_for(m, NetKind::Http, lit, ["127.0.0.1"], NetOpts::station()) is Err(_), "a station's options")
   // (a secret is never sent in the clear, so a local service is reached without one)
   ck(pol(check_effect_with(m, OpClass::Stt, Effect::HttpRequest(1L, "POST", "http://127.0.0.1:8080/v1/x", [], "", "k", BODY_UTF8), app)) == "secret_plaintext", "no key in the clear")
   ck(pol(check_effect_with(m, OpClass::Stt, Effect::HttpRequest(1L, "POST", "http://127.0.0.1:8080/v1/x", [], "", "", BODY_UTF8), app)) == "ok", "no key: reached")

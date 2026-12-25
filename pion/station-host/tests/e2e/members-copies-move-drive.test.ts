@@ -125,8 +125,9 @@ test("members' copies, retire, move stop and drive watch over the member door; s
     assert.ok(!saved.body.toString().includes("very-secret"), "the secret never answered back");
     const cfg = JSON.parse(readFileSync(join(a.data, "config.json"), "utf8"));
     assert.equal(cfg.language, "en", "the rest of config.json kept");
+    // (what nobody set is left out, `stations` here)
     assert.deepEqual(cfg.backup, {
-      stations: [], acceptOthers: false,
+      acceptOthers: false,
       s3: [],
       uploadMbps: 4,
     });

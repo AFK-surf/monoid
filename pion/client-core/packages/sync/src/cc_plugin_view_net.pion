@@ -1,0 +1,408 @@
+import "base_codec"
+import "i18n"
+import "protocol"
+import "plugin_proto" as proto
+import "plugin_registry" as reg
+
+// What a workspace plugin's view reaches from this person's own device (`plugin_proto`'s views `v1alpha2`): the
+// `plugin.view.http` and `plugin.view.signin.*` calls the app's view host makes for it. The app says which installed
+// plugin asks (its station, id and module's hash) and what; the manifest and grants it is held to are the registry's
+// own entry's as this core reads it (`plugin_module_entry`: in safe mode one an owner signed, turned on and ready),
+// never the app's word. The host that makes the request and signs the person in (`PluginNetHost`, core_runtime's
+// `plugin_view_net.pion`) answers no token to anyone: a sign-in is this person's, on this device, for this workspace's
+// plugin, and only whether there is one is ever said. It goes with what it was for: an account signed out, a workspace
+// left (`plugin_modules_signed_out`, `plugin_modules_drop_workspace`) and a plugin a newer registry no longer lists
+// (`plugins_held_now`). A core whose host gave none (a browser: no site answers its requests, nowhere to keep a token)
+// refuses all of them (`unsupported`).
+
+/// Which plugin asks, for whom, held to what (`manifest` cut to `granted`), with experiments (`plugins`) on or not, and
+/// the epoch of the registry that lists it.
+pub struct PluginNetAsk {
+  pub account : String
+  pub ws : String
+  pub plugin : String
+  pub manifest : String
+  pub granted : String
+  pub alpha : Bool
+  pub epoch : Int64
+}
+
+/// A view's HTTP request as its effect says it (`secret_ref` the `signin` secret it goes with, "" for none; `encoding`
+/// of its body, `utf8` or `base64`).
+pub struct PluginNetRequest {
+  pub http_method : String
+  pub url : String
+  pub headers : Array[(String, String)]
+  pub body : String
+  pub secret_ref : String
+  pub encoding : String
+}
+
+pub struct PluginNetAnswer {
+  pub status : Int
+  pub headers : Array[(String, String)]
+  pub body : Bytes
+}
+
+/// A sign-in begun: its id, the code the person types at `uri` (https, on `site`), and when it runs out.
+pub struct PluginSigninPrompt {
+  pub flow : String
+  pub user_code : String
+  pub uri : String
+  pub site : String
+  pub expires_at : Int64
+}
+
+/// Whether the person is signed in, and where that is kept: `device` (its secure store), `run` (in memory until the app
+/// ends, as this device has nowhere safe to keep it) or "" signed out.
+pub struct PluginSigninState {
+  pub signed_in : Bool
+  pub kept : String
+}
+
+/// What makes a view's requests on this device, every failure a code and words. `wait_k` answers as sign-in `flow` ends;
+/// `cancel` ends one. `forget` lets go of what is kept for `(account, workspace, plugin)`, "" any; `forget_unlisted` of
+/// the workspace's plugins that its registry, at an epoch after they were signed in to, no longer lists.
+pub struct PluginNetHost {
+  pub http_k : (PluginNetAsk, PluginNetRequest, (Result[PluginNetAnswer, (String, String)]) -> Unit) -> Unit
+  pub status_k : (PluginNetAsk, String, (Result[PluginSigninState, (String, String)]) -> Unit) -> Unit
+  pub begin_k : (PluginNetAsk, String, (Result[PluginSigninPrompt, (String, String)]) -> Unit) -> Unit
+  pub wait_k : (String, (Result[PluginSigninState, (String, String)]) -> Unit) -> Unit
+  pub cancel : (String) -> Unit
+  pub out_k : (PluginNetAsk, String, (Result[Unit, (String, String)]) -> Unit) -> Unit
+  pub forget : (String, String, String) -> Unit
+  pub forget_unlisted : (String, String, Int64, Array[String]) -> Unit
+}
+
+/// The most headers a view's request says (`check_effect` holds the rest of it to its bounds).
+let plugin_net_headers_most : Int = 32
+
+/// The host's runner handed to the core as it starts (core_runtime's `wire_plugin_hosts`).
+pub fn ClientCore::set_plugin_net_host(self : ClientCore, host : PluginNetHost) -> Unit {
+  self.plugins.net = Some(host)
+}
+
+/// A slot beside the primary asks through the primary's runner: one a device, so one record of a sign-in has one writer.
+pub fn ClientCore::plugin_net_share(self : ClientCore, primary : ClientCore) -> Unit {
+  self.plugins.net = primary.plugins.net
+}
+
+/// What is kept of `account`'s sign-ins to plugins let go of: in workspace `ws` alone where said.
+fn ClientCore::plugin_signins_forget(self : ClientCore, account : String, ws : String) -> Unit {
+  match self.plugins.net {
+    Some(host) => if account.length() > 0 { (host.forget)(account, ws, "") }
+    None => ()
+  }
+}
+
+/// Workspace `ws`'s registry read: the sign-ins to plugins it no longer lists let go of (in safe mode only on the word
+/// of a registry an owner signed).
+fn ClientCore::plugin_signins_settle(self : ClientCore, ws : String, read : PluginsRead) -> Unit {
+  match (self.plugins.net, self.db_account_sub) {
+    (Some(host), Some(sub)) => {
+      if sub.length() == 0 {
+        return
+      }
+      if self.rig_signs_as(ws).0 && !(reg::verify_registry(read.registry, reg::SafeModePolicy::Locked(self.plugins_owner_keys(ws))) is Ok(_)) {
+        return
+      }
+      let ids : Array[String] = []
+      for e in read.registry.entries {
+        ids.push(e.id)
+      }
+      (host.forget_unlisted)(sub, ws, read.registry.epoch, ids)
+    }
+    _ => ()
+  }
+}
+
+/// The sign-ins under way here ended with the account's turn (`PluginsStore::clear`).
+fn PluginsStore::net_clear(self : PluginsStore) -> Unit {
+  let flows = self.net_flows.keys()
+  self.net_flows.clear()
+  match self.net {
+    Some(host) => {
+      for f in flows {
+        (host.cancel)(f)
+      }
+    }
+    None => ()
+  }
+}
+
+/// What a call is answered under: the fence it was asked under, the workspace's authorization and the account.
+struct PluginNetStand {
+  f : PluginFence
+  ws : String
+  gen : Int
+  sub : String
+}
+
+fn ClientCore::plugin_net_moved(self : ClientCore, s : PluginNetStand) -> Bool {
+  self.plugin_fence_err(s.f).is_some() || self.auth.workspace_auth_gen(s.ws) != s.gen || self.db_account_sub != Some(s.sub)
+}
+
+fn ClientCore::plugin_net_stale(self : ClientCore) -> protocol::CoreError {
+  plugins_err("auth_stale", i18n::tr(self.lang, "core-misc.auth.stale"))
+}
+
+/// Call `id` answered with `r` under what it was asked under, else as stale.
+fn ClientCore::plugin_net_said(self : ClientCore, id : Int64, s : PluginNetStand, r : Result[(base_codec::Json, Option[Bytes]), (String, String)]) -> Unit {
+  if self.plugin_net_moved(s) {
+    return self.reply_later(protocol::CoreEvent::Err(id, self.plugin_net_stale()))
+  }
+  match r {
+    Ok((value, bytes)) => self.reply_later(protocol::CoreEvent::Ok(id, value, bytes))
+    Err((code, message)) => self.reply_later(protocol::CoreEvent::Err(id, plugins_err(code, message)))
+  }
+}
+
+fn plugin_signin_json(s : PluginSigninState) -> base_codec::Json {
+  base_codec::json_obj([("signedIn", base_codec::json_bool(s.signed_in)), ("kept", base_codec::json_str(s.kept))])
+}
+
+/// The registry's entry `a` names, as `plugin.module` finds it, handed on as what the host holds the plugin to.
+fn ClientCore::plugin_net_ask_k(self : ClientCore, a : PluginAsk, s : PluginNetStand, k : (Result[PluginNetAsk, protocol::CoreError]) -> Unit) -> Unit {
+  let st = a.ws + "/" + a.station
+  let (viewer, _) = self.plugins_viewer(a.ws)
+  let go = fn(read : PluginsRead) -> Unit {
+    match self.plugin_module_entry(read, a, viewer.locked) {
+      Ok(e) =>
+      k(
+        Ok(
+          PluginNetAsk::{
+            account: s.sub,
+            ws: a.ws,
+            plugin: a.id,
+            manifest: e.manifest_json,
+            granted: e.granted_caps,
+            alpha: self.stt_device_alpha(),
+            epoch: read.registry.epoch,
+          },
+        ),
+      )
+      Err(e) => k(Err(e))
+    }
+  }
+  match self.plugins_held_read(st) {
+    Some(read) => go(read)
+    None =>
+    self.plugins_fresh_k(a, s.f, fn(r : Result[PluginsRead, protocol::CoreError]) -> Unit {
+      match r {
+        Err(e) => k(Err(e))
+        Ok(read) =>
+        if self.plugin_net_moved(s) {
+          k(Err(self.plugin_net_stale()))
+        } else {
+          self.plugins_held_now(st, a.ws, Some(read), s.gen)
+          go(read)
+        }
+      }
+    })
+  }
+}
+
+/// A request's params as `PluginNetRequest`; the name of the first one missing or misshapen otherwise.
+fn plugin_net_request_of(params : base_codec::Json) -> Result[PluginNetRequest, String] {
+  let text = fn(field : String, dflt : Option[String]) -> Result[String, String] {
+    match base_codec::json_get(params, field) {
+      Some(base_codec::Json::Str(s)) => Ok(s)
+      None | Some(base_codec::Json::Null) =>
+      match dflt {
+        Some(d) => Ok(d)
+        None => Err(field)
+      }
+      _ => Err(field)
+    }
+  }
+  let headers : Array[(String, String)] = []
+  match base_codec::json_get(params, "headers") {
+    None | Some(base_codec::Json::Null) => ()
+    Some(base_codec::Json::Arr(xs)) if xs.length() <= plugin_net_headers_most => {
+      for x in xs {
+        match x {
+          base_codec::Json::Arr(nv) if nv.length() == 2 =>
+          match (nv[0], nv[1]) {
+            (base_codec::Json::Str(n), base_codec::Json::Str(v)) => headers.push((n, v))
+            _ => return Err("headers")
+          }
+          _ => return Err("headers")
+        }
+      }
+    }
+    _ => return Err("headers")
+  }
+  Ok(
+    PluginNetRequest::{
+      http_method: text("method", None)?,
+      url: text("url", None)?,
+      headers,
+      body: text("body", Some(""))?,
+      secret_ref: text("secretRef", Some(""))?,
+      encoding: text("bodyEncoding", Some(proto::BODY_UTF8))?,
+    },
+  )
+}
+
+/// `plugin.view.http` (`station`, `id`, `sha256`, the request: `method`, `url`, `headers` as pairs, `body`,
+/// `bodyEncoding`, `secretRef`; answered `{ status, headers }` with the body's bytes beside it) and
+/// `plugin.view.signin.status`, `.begin` and `.out` (the plugin and `key`), `.wait` and `.cancel` (`flow`).
+fn ClientCore::call_plugin_view_net(self : ClientCore, id : Int64, name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let refused = fn(e : protocol::CoreError) -> Option[protocol::CoreEvent] { Some(protocol::CoreEvent::Err(id, e)) }
+  let text = fn(field : String) -> Option[String] {
+    match base_codec::json_get(params, field) {
+      Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+      _ => None
+    }
+  }
+  let ws = match text("workspace") {
+    Some(w) => w
+    None => return refused(self.rig_missing("workspace"))
+  }
+  let host = match self.plugins.net {
+    // (a browser keeps no token and reaches no address its page may not: a person signs in in the app)
+    Some(h) if self.device_app != "web" => h
+    _ => return refused(plugins_err("unsupported", i18n::tr(self.lang, "core-misc.plugin.viewNetUnsupported")))
+  }
+  let f = self.plugin_fence(ws)
+  match self.plugin_fence_err(f) {
+    Some(e) => return refused(e)
+    None => ()
+  }
+  let sub = match self.db_account_sub {
+    Some(s) if s.length() > 0 => s
+    _ => return refused(self.plugin_net_stale())
+  }
+  let s = PluginNetStand::{ f, ws, gen: self.auth.workspace_auth_gen(ws), sub }
+  if name == "plugin.view.signin.wait" || name == "plugin.view.signin.cancel" {
+    let flow = match text("flow") {
+      Some(v) => v
+      None => return refused(self.rig_missing("flow"))
+    }
+    // (one begun here, for this workspace; another says it is over)
+    if self.plugins.net_flows.get(flow) != Some(ws) {
+      return refused(plugins_err("signin_cancelled", i18n::tr(self.lang, "core-misc.plugin.signinOver")))
+    }
+    if name == "plugin.view.signin.cancel" {
+      self.plugins.net_flows.remove(flow)
+      (host.cancel)(flow)
+      return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("ok", base_codec::json_bool(true))]), None))
+    }
+    (host.wait_k)(flow, fn(r) {
+      self.plugins.net_flows.remove(flow)
+      self.plugin_net_said(
+        id,
+        s,
+        match r {
+          Ok(st) => Ok((plugin_signin_json(st), None))
+          Err(e) => Err(e)
+        },
+      )
+    })
+    return None
+  }
+  let station = match text("station") {
+    Some(v) if v.index_of("/") < 0 => v
+    _ => return refused(self.rig_missing("station"))
+  }
+  let pid = match text("id") {
+    Some(p) if proto::is_valid_plugin_id(p) => p
+    _ => return refused(self.rig_missing("id"))
+  }
+  let sha = match text("sha256") {
+    Some(v) if plugin_hex64(v) => v
+    _ => return refused(self.rig_missing("sha256"))
+  }
+  let a = self.stt_device_ask(ws, station, pid, sha)
+  if name == "plugin.view.http" {
+    let req = match plugin_net_request_of(params) {
+      Ok(r) => r
+      Err(field) => return refused(self.rig_missing(field))
+    }
+    self.plugin_net_ask_k(a, s, fn(r) {
+      match r {
+        Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+        Ok(ask) =>
+        (host.http_k)(ask, req, fn(got) {
+          self.plugin_net_said(
+            id,
+            s,
+            match got {
+              Ok(ans) => {
+                let hs : Array[base_codec::Json] = []
+                for h in ans.headers {
+                  hs.push(base_codec::Json::Arr([base_codec::json_str(h.0), base_codec::json_str(h.1)]))
+                }
+                Ok((base_codec::json_obj([("status", base_codec::json_int(ans.status)), ("headers", base_codec::Json::Arr(hs))]), Some(ans.body)))
+              }
+              Err(e) => Err(e)
+            },
+          )
+        })
+      }
+    })
+    return None
+  }
+  let key = match text("key") {
+    Some(k) if stt_secret_key_ok(k) => k
+    _ => return refused(self.rig_missing("key"))
+  }
+  self.plugin_net_ask_k(a, s, fn(r) {
+    let ask = match r {
+      Err(e) => return self.reply_later(protocol::CoreEvent::Err(id, e))
+      Ok(ask) => ask
+    }
+    match name {
+      "plugin.view.signin.begin" =>
+      (host.begin_k)(ask, key, fn(got) {
+        match got {
+          Ok(p) => {
+            if self.plugin_net_moved(s) {
+              (host.cancel)(p.flow)
+            } else {
+              self.plugins.net_flows.set(p.flow, ws)
+            }
+            self.plugin_net_said(
+              id,
+              s,
+              Ok((
+                base_codec::json_obj([
+                  ("flow", base_codec::json_str(p.flow)),
+                  ("userCode", base_codec::json_str(p.user_code)),
+                  ("verificationUri", base_codec::json_str(p.uri)),
+                  ("site", base_codec::json_str(p.site)),
+                  ("expiresAt", base_codec::json_int64(p.expires_at)),
+                ]),
+                None,
+              )),
+            )
+          }
+          Err(e) => self.plugin_net_said(id, s, Err(e))
+        }
+      })
+      "plugin.view.signin.out" =>
+      (host.out_k)(ask, key, fn(got) {
+        self.plugin_net_said(
+          id,
+          s,
+          match got {
+            Ok(_) => Ok((plugin_signin_json(PluginSigninState::{ signed_in: false, kept: "" }), None))
+            Err(e) => Err(e)
+          },
+        )
+      })
+      _ =>
+      (host.status_k)(ask, key, fn(got) {
+        self.plugin_net_said(
+          id,
+          s,
+          match got {
+            Ok(st) => Ok((plugin_signin_json(st), None))
+            Err(e) => Err(e)
+          },
+        )
+      })
+    }
+  })
+  None
+}

@@ -54,8 +54,11 @@ release() {
   cp "$work/fake" "$1/station/stillfail-station-pion"
   cp "$work/fake" "$1/node/bin/node"
   cp "$cli" "$1/station/stillfail-cli"
-  : > "$1/station/main.js"
-  : > "$1/station/admin-cli.js"
+}
+# clone <app>: a checkout with a Node: the source, and no Pion station.
+clone() {
+  release "$1"; rm "$1/station/stillfail-station-pion"
+  mkdir -p "$1/station/src"; : > "$1/station/src/main.ts"; : > "$1/bin/admin-cli.ts"
 }
 release "$home/.stillfail/app"
 release "$home/.monoid/app"
@@ -65,13 +68,11 @@ release "$home/plain/app"                           # in no product's directory
 release "$home/.deep/er/app"
 release "$home/.../app"                            # a folder named `...`
 release "$home/.no-pion/app"; rm "$home/.no-pion/app/station/stillfail-station-pion"
-release "$home/.no-node/app"; rm -r "$home/.no-node/app/node" "$home/.no-node/app/station/stillfail-station-pion"
-release "$home/.no-entry/app"; rm "$home/.no-entry/app/station/"{main.js,admin-cli.js,stillfail-station-pion}
+: > "$home/.no-pion/app/station/main.js"; : > "$home/.no-pion/app/station/admin-cli.js" # (an older release's: no station)
 release "$home/.no-station/app"; rm "$home/.no-station/app/mesh/target/release/stillfail-station"
-release "$home/.bare/app"; rm -r "$home/.bare/app/node" "$home/.bare/app/mesh/target/release/stillfail-station"
-release "$home/a clone"; rm -r "$home/a clone/node" "$home/a clone/station/"{main.js,admin-cli.js,stillfail-station-pion}
-mkdir -p "$home/a clone/station/src"; : > "$home/a clone/station/src/main.ts"; : > "$home/a clone/bin/admin-cli.ts"
-apps=("$home/.stillfail/app" "$home/.monoid/app" "$work/disk/acme/app" "$home/plain/app" "$home/.deep/er/app" "$home/.../app" "$home/.no-pion/app" "$home/.no-node/app" "$home/.no-entry/app" "$home/.no-station/app" "$home/.bare/app" "$home/a clone")
+clone "$home/a clone"
+clone "$home/a clone without Node"; rm -r "$home/a clone without Node/node"
+apps=("$home/.stillfail/app" "$home/.monoid/app" "$work/disk/acme/app" "$home/plain/app" "$home/.deep/er/app" "$home/.../app" "$home/.no-pion/app" "$home/.no-station/app" "$home/a clone" "$home/a clone without Node")
 bin="$home/.local/bin"
 ln -s "$home/.stillfail/app/bin/stillfail" "$bin/stillfail"
 ln -s "$home/.stillfail/app/bin/stillfail" "$bin/ember"
@@ -138,7 +139,7 @@ cases() {
   c "engine" -- "$sf" engine
   c "heap" -- "$sf" heap
   c "heap --json" -- "$sf" heap --json
-  # worktree: the Pion station, else Node.
+  # worktree: the Pion station, else a clone's source by Node.
   c "worktree" -- "$sf" worktree add --detach "a path/x" HEAD
   c "worktree with nothing more" -- "$sf" worktree
   c "-C <repo> worktree" -- "$sf" -C "$home/a dir" worktree add -b topic x
@@ -150,17 +151,17 @@ cases() {
   c "worktree, STILLFAIL_STATION_ENGINE=node" STILLFAIL_STATION_ENGINE=node -- "$sf" -C repo worktree add x
   c "worktree, STILLFAIL_STATION_ENGINE=pion" STILLFAIL_STATION_ENGINE=pion -- "$sf" worktree add x
   c "worktree, a release without the Pion station" -- "$home/.no-pion/app/bin/stillfail" worktree add x
-  path="$work/path:" c "worktree, a clone (main.ts, PATH's Node)" -- "$home/a clone/bin/stillfail" worktree add x
-  c "worktree, STILLFAIL_NODE" "STILLFAIL_NODE=$work/other-node" STILLFAIL_STATION_ENGINE=node -- "$sf" worktree add x
-  c "worktree with neither" -- "$home/.no-node/app/bin/stillfail" worktree add x
-  c "worktree with Node and no entry" -- "$home/.no-entry/app/bin/stillfail" worktree add x
+  c "worktree, a clone (main.ts)" -- "$home/a clone/bin/stillfail" worktree add x
+  path="$work/path:" c "worktree, a clone (main.ts, PATH's Node)" -- "$home/a clone without Node/bin/stillfail" worktree add x
+  c "worktree, STILLFAIL_NODE" "STILLFAIL_NODE=$work/other-node" -- "$home/a clone/bin/stillfail" worktree add x
+  c "worktree, a clone with no Node" -- "$home/a clone without Node/bin/stillfail" worktree add x
   c "worktree's exit code" FAKE_EXIT=128 -- "$sf" worktree add x
   c "-C <repo> something else" -- "$sf" -C repo status
   c "-C <repo> alone" -- "$sf" -C repo
   c "-C alone" -- "$sf" -C
   c "-C<repo> alone" -- "$sf" -Crepo
   c "-C<repo> something else" -- "$sf" -Crepo status
-  # admin: the Pion station, else Node's admin CLI.
+  # admin: the Pion station, else a clone's admin CLI by Node.
   c "admin" -- "$sf" admin
   c "admin, every kind of argument" -- "$sf" admin users get '' 'a b' 'say "hi"' "it's" 'back\slash\' $'a\nline' '*' '$HOME' '--json' -- 'é 中文'
   c "admin as monoid" -- "$bin/monoid" admin whoami
@@ -173,14 +174,13 @@ cases() {
   c "admin, STILLFAIL_STATION_ENGINE=node" STILLFAIL_STATION_ENGINE=node -- "$sf" admin whoami
   c "admin, a release without the Pion station" -- "$home/.no-pion/app/bin/stillfail" admin users get 'a b' ''
   c "admin, its stdin and exit code" FAKE_STDIN=1 FAKE_EXIT=9 -- "$sf" admin whoami
-  c "admin, STILLFAIL_NODE" "STILLFAIL_NODE=$work/other-node" -- "$home/.no-pion/app/bin/stillfail" admin whoami
-  path="$work/path:" c "admin, STILLFAIL_NODE not there: the release's, not PATH's" "STILLFAIL_NODE=$work/none" -- "$home/.no-pion/app/bin/stillfail" admin whoami
-  c "admin, STILLFAIL_NODE a folder" "STILLFAIL_NODE=$work" -- "$home/.no-pion/app/bin/stillfail" admin whoami
-  path="$work/path:" c "admin, PATH's Node" -- "$home/.no-node/app/bin/stillfail" admin whoami
-  path="$work/path:" c "admin, a clone (admin-cli.ts)" -- "$home/a clone/bin/stillfail" admin whoami
-  c "admin with no Node" -- "$home/.no-node/app/bin/stillfail" admin whoami
-  c "admin with no Node, STILLFAIL_CMD" STILLFAIL_CMD=acme -- "$home/.no-node/app/bin/stillfail" admin whoami
-  c "admin with no admin CLI" -- "$home/.no-entry/app/bin/stillfail" admin whoami
+  c "admin, STILLFAIL_NODE" "STILLFAIL_NODE=$work/other-node" -- "$home/a clone/bin/stillfail" admin whoami
+  path="$work/path:" c "admin, STILLFAIL_NODE not there: the clone's own, not PATH's" "STILLFAIL_NODE=$work/none" -- "$home/a clone/bin/stillfail" admin whoami
+  c "admin, STILLFAIL_NODE a folder" "STILLFAIL_NODE=$work" -- "$home/a clone/bin/stillfail" admin whoami
+  path="$work/path:" c "admin, PATH's Node" -- "$home/a clone without Node/bin/stillfail" admin whoami
+  c "admin, a clone (admin-cli.ts)" -- "$home/a clone/bin/stillfail" admin whoami
+  c "admin, a clone with no Node" -- "$home/a clone without Node/bin/stillfail" admin whoami
+  c "admin, a clone with no Node, STILLFAIL_CMD" STILLFAIL_CMD=acme -- "$home/a clone without Node/bin/stillfail" admin whoami
   # update: the launcher's word for the installer, which it becomes, told the data and what the launcher said.
   c "update" FAKE_PLAN="$work/plan" -- "$sf" update
   c "update --beta" FAKE_PLAN="$work/plan" -- "$sf" update --beta
@@ -188,10 +188,7 @@ cases() {
   c "update, STILLFAIL_DATA and STILLFAIL_STATION_BIN" FAKE_PLAN="$work/plan" "STILLFAIL_DATA=$work/d" "STILLFAIL_STATION_BIN=$work/other-station" -- "$sf" update
   c "update, the launcher's exit code" FAKE_PLAN="$work/plan" FAKE_EXIT=7 -- "$sf" update
   c "update, no installer named" FAKE_PLAN="$work/plan-none" -- "$sf" update
-  c "update, a clone with no launcher: Node's station" FAKE_PLAN="$work/plan" -- "$home/.no-station/app/bin/stillfail" update
-  c "update, STILLFAIL_NODE" FAKE_PLAN="$work/plan" "STILLFAIL_NODE=$work/other-node" -- "$home/.no-station/app/bin/stillfail" update
-  path="$work/path:" c "update, the PATH's Node" FAKE_PLAN="$work/plan" -- "$home/.bare/app/bin/stillfail" update
-  c "update with neither launcher nor Node" -- "$home/.bare/app/bin/stillfail" update
+  c "update with no launcher" FAKE_PLAN="$work/plan" -- "$home/.no-station/app/bin/stillfail" update
   c "update --nightly" -- "$sf" update --nightly
   c "update --Beta" -- "$sf" update --Beta
   c "update --beta and more" -- "$sf" update --beta x
@@ -202,8 +199,7 @@ cases() {
   c "child: replace --status, its exit code" FAKE_EXIT=4 -- "$sf" replace --status
   c "child: replace --wait" -- "$sf" replace --wait --until-pr 8270 --until-fix FB-1 --until-commit abc --until-version 1.2 --until-after 1.1 --hold --clear
   c "child: replace --status, monoid's, STILLFAIL_DATA" "STILLFAIL_DATA=$work/d" -- "$bin/monoid" replace --status
-  c "child: replace --status, Node's station" -- "$home/.no-station/app/bin/stillfail" replace --status
-  c "replace --status with neither launcher nor Node" -- "$home/.bare/app/bin/stillfail" replace --status
+  c "replace --status with no launcher" -- "$home/.no-station/app/bin/stillfail" replace --status
   c "replace --wait alone" -- "$sf" replace --wait
   c "replace --wait --no-hold" -- "$sf" replace --wait --no-hold
   c "replace --restore" FAKE_PLAN="$work/plan" -- "$sf" replace --restore
@@ -273,7 +269,7 @@ ran="$(grep -l '^ran ' "$work"/out/new/*.stdout | wc -l | tr -d ' ')"
 grep -L 'the process started' $(grep -l '^ran ' "$work"/out/new/*.stdout) | grep . >&2 && { echo "FAIL: not the process started" >&2; failed=1; }
 # (and each launcher's `update` asked the same of it)
 asked="$(cat "$work"/out/new/*.stderr | grep -c '^asked=<update>$' || true)"
-[ "$asked" -ge 10 ] || { echo "FAIL: the launcher's update asked $asked times" >&2; failed=1; }
+[ "$asked" -ge 8 ] || { echo "FAIL: the launcher's update asked $asked times" >&2; failed=1; }
 [ "$failed" = 0 ] || exit 1
 [ "$count" -ge 40 ] && [ "$ran" -ge 40 ] || { echo "FAIL: $count cases, $ran of them run" >&2; exit 1; }
 echo "[PASS] bin/stillfail and stillfail-cli: $count calls as they were ($ran run a program, the others answer by themselves)"

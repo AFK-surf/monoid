@@ -19,13 +19,14 @@ import "utf16"
 // picked of its words.
 
 ///|
-/// 关于 on a large screen (`platform`'s input), `w` × 900, in the window's tree's frame: its page made once.
-fn large_about_tester(_tree : Bool, platform : Int, w? : Double, mode? : String, wait? : Double, scale? : Double, window_inset? : Bool, lang? : signals::Signal[String], topics? : collections::OrderedMap[String, signals::Signal[codec::Json]]) -> ui::Tester {
+/// 关于 on a large screen (`platform`'s input), `w` × 900 (or `h`), in the window's tree's frame: its page made once.
+fn large_about_tester(_tree : Bool, platform : Int, w? : Double, mode? : String, wait? : Double, scale? : Double, window_inset? : Bool, h? : Double, lang? : signals::Signal[String], topics? : collections::OrderedMap[String, signals::Signal[codec::Json]]) -> ui::Tester {
   let w = match w { Some(x) => x, None => 1280.0 }
   let mode = match mode { Some(x) => x, None => "settings-about" }
   let wait = match wait { Some(x) => x, None => ui::move_most_ms }
   let scale = match scale { Some(x) => x, None => 1.0 }
   let window_inset = match window_inset { Some(x) => x, None => false }
+  let h = match h { Some(x) => x, None => 900.0 }
   let lang = match lang { Some(x) => x, None => signals::signal("") }
   let topics = match topics { Some(x) => x, None => collections::ordered_map_new() }
 
@@ -47,7 +48,7 @@ fn large_about_tester(_tree : Bool, platform : Int, w? : Double, mode? : String,
     o.set("lang", codec::Json::String(lang.get()))
     sfbase::Topic::{ ..got, value: Some(codec::Json::Object(o)) }
   } }
-  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=900.0, platform=platform, window_inset=window_inset, loc="src/sfapp_pages_test/large_about_test.mbt:39:11-39:109@stillfail")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=h, platform=platform, window_inset=window_inset, loc="src/sfapp_pages_test/large_about_test.mbt:39:11-39:109@stillfail")
   t.set_font_scale(scale)
   t.run_for(wait)
   t
@@ -428,21 +429,22 @@ test "更新日志 made once, a change come on the first day and the last day le
 // moved to 00_init_order_test.pion: held_past_ms
 
 ///|
-/// 更新日志 of long_changelog made once in the tape's page narrow (600 by 900, keyboard and mouse): a
+/// 更新日志 of long_changelog made once in the tape's page narrow (600 by 960, keyboard and mouse; the account page
+/// it is left for ends clear of its panel's corners there): a
 /// press on the first change's line, held past the page's foot a while (its list brought on under it), let go and a
 /// while after, ⌘C, the page left. What was seen: the first day's place before, held, let go and after; the words
 /// picked held and let go; what was copied; the words picked once the page is left.
 fn changelog_dragged_past() -> (Array[Double], String, String, String, String) {
-  let t = large_about_tester(true, 0, w=600.0, mode="settings-changelog", topics=({ let pairs : Array[(String, signals::Signal[codec::Json])] = [("changelog", signals::signal(long_changelog()))]; collections::ordered_map_from_array(pairs) }))
+  let t = large_about_tester(true, 0, w=600.0, h=960.0, mode="settings-changelog", topics=({ let pairs : Array[(String, signals::Signal[codec::Json])] = [("changelog", signals::signal(long_changelog()))]; collections::ordered_map_from_array(pairs) }))
   let line = "修复甲 的第 1 天第 1 处修正，说得长一些好占满一行"
   let (x, y, _, h) = collections::opt_unwrap(t.rect_of(line))
   let ys = [first_day_y(t, "甲")]
   t.press_at(x + 4.0, y + h / 2.0)
-  t.move_to(x + 40.0, 898.0)
+  t.move_to(x + 40.0, 958.0)
   t.run_for(held_past_ms)
   ys.push(first_day_y(t, "甲"))
   let held = t.ctx().selected_text()
-  t.release(x + 40.0, 898.0)
+  t.release(x + 40.0, 958.0)
   ys.push(first_day_y(t, "甲"))
   t.run_for(held_past_ms)
   ys.push(first_day_y(t, "甲"))

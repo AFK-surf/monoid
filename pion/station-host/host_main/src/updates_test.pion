@@ -223,6 +223,8 @@ test "override-replace parity: Updates::to_update_to_state holds override, gates
     kinds: ["station"],
     checked_at: None,
     last_check: None,
+    unread: false,
+    read_retry: 0L,
     checking: false,
     checking_runtimes: false,
     startup_shell_keep: true,
@@ -254,6 +256,7 @@ test "override-replace parity: Updates::to_update_to_state holds override, gates
     next_look: -1L,
     following: None, following_run: None,
     follow_at: -1L,
+    native_fallback: None,
     done_until: -1L,
     until_at: -1L,
     last_setting: "",
@@ -345,4 +348,39 @@ test "stale RuntimeRead started before uninstall ends cannot overwrite uninstall
     Some(cur) => debug_assert(cur.installed && cur.version == Some("1.2.4"), "fresh read must apply")
     None => panic("missing dsh item")
   }
+}
+
+// A registry not reached (a slow network) took the latest read before away, and with it the page's update button,
+// until a reading EVERY_MS (6 h) later reached it.
+test "a runtime's latest version not read keeps the one read before; a read saying none takes it away" {
+  let door = host_upkeep::UpdatesDoor::new()
+  let u = up_test_state(door, "0.1.1300", None)
+  let codex = empty_item()
+  codex.installed = true
+  codex.version = Some("0.46.0")
+  codex.latest = Some("0.47.0")
+  u.items.set("codex", codex)
+  let seen = fn(latest : Option[String], unread : Bool) -> Seen {
+    Seen::{ installed: true, version: Some("0.46.0"), latest: latest, latest_unread: unread, how: None, uninstall: None, unremovable: None, at: None, repairable: false, unusable: false, note: None }
+  }
+  u.apply_runtime_read("codex", 0, u.seen_item("codex", seen(None, true)))
+  match u.items.get("codex") { Some(i) => debug_assert(i.latest == Some("0.47.0") && version_newer("0.46.0", i.latest.unwrap_or("")), "kept while not read"); None => panic("no codex") }
+  u.apply_runtime_read("codex", 0, u.seen_item("codex", seen(None, false)))
+  match u.items.get("codex") { Some(i) => debug_assert(i.latest is None, "a read saying none"); None => panic("no codex") }
+}
+
+test "a reading whose latest versions were not read is due within a minute, backing off to EVERY_MS, and EVERY_MS once read" {
+  let door = host_upkeep::UpdatesDoor::new()
+  let u = up_test_state(door, "0.1.1300", None)
+  debug_assert(u.reading_every() == FIRST_RETRY_MS, "none read yet")
+  u.checked_at = Some(1L)
+  debug_assert(u.reading_every() == EVERY_MS, "all read")
+  u.read_retry = next_read_retry(u.read_retry, true)
+  debug_assert(u.reading_every() == FIRST_RETRY_MS, "not read: a minute later")
+  u.read_retry = next_read_retry(u.read_retry, true)
+  debug_assert(u.reading_every() == 2L * FIRST_RETRY_MS, "not read again: two minutes later")
+  for _ in 0..<20 { u.read_retry = next_read_retry(u.read_retry, true) }
+  debug_assert(u.reading_every() == EVERY_MS, "at most EVERY_MS")
+  u.read_retry = next_read_retry(u.read_retry, false)
+  debug_assert(u.reading_every() == EVERY_MS, "read: EVERY_MS again")
 }

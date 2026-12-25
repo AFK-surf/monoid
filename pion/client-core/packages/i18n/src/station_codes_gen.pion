@@ -69,6 +69,7 @@ pub fn notice_code_class(key : String) -> Option[NoticeCodeClass] {
     "station.notice.refused" => Some(NoticeCodeClass::{ external: "true", profile_action: "refused", software: "", prefer_repair: false, pill: "", short: "", mark: "", opened_chat: false })
     "station.notice.retryCanceled" => Some(NoticeCodeClass::{ external: "", profile_action: "", software: "", prefer_repair: false, pill: "", short: "", mark: "", opened_chat: false })
     "station.notice.runtimeMissing" => Some(NoticeCodeClass::{ external: "", profile_action: "", software: "", prefer_repair: false, pill: "", short: "", mark: "", opened_chat: false })
+    "station.notice.silentRetrying" => Some(NoticeCodeClass::{ external: "true", profile_action: "", software: "", prefer_repair: false, pill: "", short: "", mark: "", opened_chat: false })
     "station.notice.startUnanswered" => Some(NoticeCodeClass::{ external: "", profile_action: "", software: "", prefer_repair: false, pill: "", short: "", mark: "", opened_chat: false })
     "station.notice.stopped" => Some(NoticeCodeClass::{ external: "", profile_action: "", software: "", prefer_repair: false, pill: "", short: "", mark: "", opened_chat: false })
     "station.notice.toolsOutOfReach" => Some(NoticeCodeClass::{ external: "", profile_action: "", software: "", prefer_repair: false, pill: "", short: "", mark: "", opened_chat: false })

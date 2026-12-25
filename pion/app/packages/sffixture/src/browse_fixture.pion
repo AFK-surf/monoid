@@ -95,8 +95,7 @@ pub fn fix_browse_folder(mode : String, root : String, path : String) -> codec::
     return codec::Json::Null
   }
   codec::Json::Array(collections::arr_map(fix_folder(root, path), fn(e) {
-    let e = Some(e)
-    codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(settings::text(e, "name"))), ("dir", (if settings::flag(e, "dir") { codec::Json::True } else { codec::Json::False })), ("size", codec::Json::Number(settings::number(e, "size"), Option::None)), ("mtime", codec::Json::Number(settings::number(e, "mtime"), Option::None)), ("kind", codec::Json::String(settings::text(e, "kind")))]))
+    codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(e.name)), ("dir", (if e.dir { codec::Json::True } else { codec::Json::False })), ("size", codec::Json::Number(e.size, Option::None)), ("mtime", codec::Json::Number(e.mtime, Option::None)), ("kind", codec::Json::String(e.kind))]))
   }))
 }
 

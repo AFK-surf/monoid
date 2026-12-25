@@ -86,6 +86,10 @@ export type NormalizedBackupConfig = {
   mode: "auto" | "manual";
   stations: string[];
   acceptOthers: boolean;
+  /// `readBackupConfig` always sets both: false where the config says nothing of `stations`, or of `acceptOthers` (a station
+  /// nobody set it on takes no copies, yet keeps those it holds).
+  stationsSet?: boolean;
+  acceptOthersSet?: boolean;
   s3: NormalizedS3Target[];
   /// The entries of `backup.s3` this build does not read (`KeptTarget`).
   unread?: KeptTarget[];
@@ -315,7 +319,7 @@ export function readBackupConfig(rawConfig: unknown, home: string | null = null)
   }
   const uploadMbps = isMbps(b.uploadMbps) ? b.uploadMbps : DEFAULT_UPLOAD_MBPS;
   const evictArchivedAfterDays = isEvictDays(b.evictArchivedAfterDays) ? b.evictArchivedAfterDays : DEFAULT_EVICT_ARCHIVED_AFTER_DAYS;
-  return { includeAttachments: b.includeAttachments !== false, includeTranscripts: b.includeTranscripts === true, mode: isManual ? "manual" : "auto", stations, acceptOthers, s3, unread, unreadOwn, uploadMbps, evictArchivedAfterDays };
+  return { includeAttachments: b.includeAttachments !== false, includeTranscripts: b.includeTranscripts === true, mode: isManual ? "manual" : "auto", stations, acceptOthers, stationsSet: isAuto || Array.isArray(b.stations), acceptOthersSet: typeof b.acceptOthers === "boolean", s3, unread, unreadOwn, uploadMbps, evictArchivedAfterDays };
 }
 
 /// config.json's `workspaceBackups` as it is there (an object, its parts not checked).
@@ -523,8 +527,9 @@ export function applyBackupUpdate(
   const backup: BackupConfig = {
     ...((input.includeAttachments ?? cur.includeAttachments) === false ? { includeAttachments: false } : {}),
     ...((input.includeTranscripts ?? cur.includeTranscripts) === true ? { includeTranscripts: true } : {}),
-    stations: mode === "manual" ? stations : "auto",
-    acceptOthers,
+    // (not set stays so: a save of anything else would turn copies off)
+    ...(input.mode !== undefined || input.stations !== undefined || cur.stationsSet !== false ? { stations: mode === "manual" ? stations : "auto" as const } : {}),
+    ...(input.acceptOthers !== undefined || cur.acceptOthersSet !== false ? { acceptOthers } : {}),
     s3: [...targetsRaw([...others, ...s3].filter((t) => t.legacy).sort((a, b) => place(a.id) - place(b.id))), ...(cur.unread ?? [])],
     ...(uploadMbps !== DEFAULT_UPLOAD_MBPS ? { uploadMbps } : {}),
     ...(evictArchivedAfterDays !== DEFAULT_EVICT_ARCHIVED_AFTER_DAYS ? { evictArchivedAfterDays } : {}),

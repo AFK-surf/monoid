@@ -68,6 +68,7 @@ test "word_allows_collect_raw_prefilter enforces zero-false-negative safety rule
   cf_expect(cf_all_words_allow(["collect_ms", "p3c", "timeout", "error", "station"]), "multi normal words")
   cf_expect(cf_all_words_allow(["_edge", "edge_", "foo-bar", "v2beta"]), "single edge underscore allowed globally")
   cf_expect(cf_all_words_allow(["a,b", "foo:"]), "normal punctuation words stay prefilterable")
+  cf_expect(cf_all_words_allow(["a/b", "src/foo.pion", "/", "https://example"]), "slash words stay prefilterable")
   cf_expect(cf_all_words_allow(["中文", "部署", "性能优化", "SQLite索引", "デプロイ", "배포", "中文！", "_索引", "索引_"]), "safe non-ASCII and mixed words allowed")
 
   let blocked = [
@@ -92,7 +93,6 @@ test "word_allows_collect_raw_prefilter enforces zero-false-negative safety rule
     "\u{2029}",
     "a\"b",
     "a\\b",
-    "a/b",
     "a b",
     "a\tb",
     "a\nb",
@@ -168,6 +168,8 @@ test "contains_ascii_ci_bmh_range respects exact slice bounds and word_prefilter
   cf_expect(word_prefilter_flags(compile_ascii_ci_pattern("部署")) == 8, "non-ascii flag")
   cf_expect(word_prefilter_flags(compile_ascii_ci_pattern("SQLite索引")) == 10, "i + non-ascii flags")
   cf_expect(word_prefilter_flags(compile_ascii_ci_pattern("_k索引")) == 13, "k + edge_ + non-ascii flags")
+  cf_expect(word_prefilter_flags(compile_ascii_ci_pattern("a/b")) == 16, "slash flag")
+  cf_expect(word_prefilter_flags(compile_ascii_ci_pattern("src/k.pion")) == 19, "k + i + slash flags")
 }
 
 test "mar can_skip_record_bytes and can_skip_record_str_range match mar_entry_with" {
@@ -273,7 +275,7 @@ test "try_count_line_entries_fast matches expected counts and conservative fallb
   cf_check_expect("grok", "{\"type\":\"tool_result\",\"content\":\"" + big_pad + "\"}", [], Some(1), "grok tool_result")
   cf_check_expect("grok", "{\"type\":\"assistant\",\"content\":\"hi\",\"tool_calls\":[{\"name\":\"use_tool\"}]}", [], None, "grok tool_calls edge_us")
   let grok_tc = "{\"type\":\"assistant\",\"content\":\"hi\",\"tool_calls\":[{\"name\":\"bash\"},{\"name\":\"read\"}]}"
-  cf_expect(try_count_line_entries_fast_with("grok", grok_tc, 0, grok_tc.length(), ReadState::new(), [], false, false, false, false) == Some(3), "grok tool_calls without edge_us")
+  cf_expect(try_count_line_entries_fast_with("grok", grok_tc, 0, grok_tc.length(), ReadState::new(), [], false, false, false, false, false) == Some(3), "grok tool_calls without edge_us")
 
   // Escapes, special Unicode, malformed JSON, trailing garbage, depth 1024/1025
   cf_check_expect("claude", "{\"type\":\"assistant\",\"message\":{\"content\":\"\\u0066oo\"}}", [], None, "backslash-u")
@@ -305,9 +307,9 @@ test "try_count_line_entries_fast matches expected counts and conservative fallb
   let grok_u2 = "{\"type\":\"assistant\",\"content\":\"hi\",\"tool_calls\":[{\"name\":\"bash\",\"arguments\":\"{\\\"cmd\\\":\\\"f\\\\u006fo\\\"}\"}]}"
   let grok_u4 = "{\"type\":\"assistant\",\"content\":\"hi\",\"tool_calls\":[{\"name\":\"bash\",\"arguments\":\"{\\\"cmd\\\":\\\"f\\\\\\\\u006fo\\\"}\"}]}"
   let grok_plain = "{\"type\":\"assistant\",\"content\":\"hi\",\"tool_calls\":[{\"name\":\"bash\",\"arguments\":\"{\\\"cmd\\\":\\\"plain\\\\n\\\"}\"}]}"
-  cf_expect(try_count_line_entries_fast_with("grok", grok_u2, 0, grok_u2.length(), ReadState::new(), [], false, false, false, false) == None, "grok tool_calls double-encoded \\\\u")
-  cf_expect(try_count_line_entries_fast_with("grok", grok_u4, 0, grok_u4.length(), ReadState::new(), [], false, false, false, false) == None, "grok tool_calls deeper \\\\\\\\u")
-  cf_expect(try_count_line_entries_fast_with("grok", grok_plain, 0, grok_plain.length(), ReadState::new(), [], false, false, false, false) == Some(2), "grok tool_calls normal escapes stay fast")
+  cf_expect(try_count_line_entries_fast_with("grok", grok_u2, 0, grok_u2.length(), ReadState::new(), [], false, false, false, false, false) == None, "grok tool_calls double-encoded \\\\u")
+  cf_expect(try_count_line_entries_fast_with("grok", grok_u4, 0, grok_u4.length(), ReadState::new(), [], false, false, false, false, false) == None, "grok tool_calls deeper \\\\\\\\u")
+  cf_expect(try_count_line_entries_fast_with("grok", grok_plain, 0, grok_plain.length(), ReadState::new(), [], false, false, false, false, false) == Some(2), "grok tool_calls normal escapes stay fast")
   for rt in ["cursor", "agy"] {
     cf_check_expect(rt, "{\"type\":\"tool\",\"time\":1766527800123,\"result\":\"{\\\"out\\\":\\\"f\\\\u006fo\\\"}\"}", [], None, rt + " result double-encoded \\\\u")
     cf_check_expect(rt, "{\"type\":\"tool\",\"time\":1766527800123,\"result\":\"{\\\"out\\\":\\\"f\\\\\\\\u006fo\\\"}\"}", [], None, rt + " result deeper \\\\\\\\u")
@@ -340,7 +342,7 @@ test "try_count_line_entries_fast matches expected counts and conservative fallb
     want : Option[Int],
     label : String,
   ) -> Unit {
-    let got = try_count_line_entries_fast_with(runtime, line, 0, line.length(), ReadState::new(), [], ck, ci, ce, na)
+    let got = try_count_line_entries_fast_with(runtime, line, 0, line.length(), ReadState::new(), [], ck, ci, ce, na, false)
     cf_expect(got == want, label + " got=" + cf_opt_int_str(got) + " want=" + cf_opt_int_str(want))
   }
   // Safe control/space/DEL escapes (allowed for both ASCII and non-ASCII queries).

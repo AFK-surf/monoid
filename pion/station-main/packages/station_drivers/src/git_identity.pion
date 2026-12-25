@@ -1,5 +1,7 @@
 // Per-workspace, per-member Git commit identity storage & env injection for Pion runtime drivers.
-// 1:1 aligned with `station/src/ops/git-identity.ts` (keyed strictly by `(workspace, email)` under `workspaces`).
+// 1:1 aligned with `station/src/ops/git-identity.ts` (keyed strictly by `(workspace, email)` under `workspaces`), and
+// beside it what the member uses in every workspace of theirs (`personal`, by `(workspace, email)` too, as a member's
+// devices bring it to each workspace apart): a workspace's own name or email stands over it, each by itself.
 
 import "base_codec"
 import "crypto"
@@ -199,7 +201,10 @@ fn git_sorted_fields(fields : Array[(String, base_codec::Json)]) -> Array[(Strin
   out
 }
 
-fn serialize_git_workspaces_map(ws_map : Array[(String, Array[(String, base_codec::Json)])]) -> base_codec::Json {
+fn serialize_git_workspaces_map(
+  ws_map : Array[(String, Array[(String, base_codec::Json)])],
+  personal : Array[(String, Array[(String, base_codec::Json)])],
+) -> base_codec::Json {
   let ws_fields : Array[(String, base_codec::Json)] = []
   for i in 0..<ws_map.length() {
     let (ws, members) = ws_map[i]
@@ -207,14 +212,178 @@ fn serialize_git_workspaces_map(ws_map : Array[(String, Array[(String, base_code
       ws_fields.push((ws, base_codec::json_obj(git_sorted_fields(members))))
     }
   }
-  base_codec::json_obj([
+  let fields : Array[(String, base_codec::Json)] = [
     ("version", base_codec::json_int(2)),
     ("workspaces", base_codec::json_obj(git_sorted_fields(ws_fields))),
+  ]
+  let personal_fields : Array[(String, base_codec::Json)] = []
+  for p in personal {
+    if p.1.length() > 0 {
+      personal_fields.push((p.0, base_codec::json_obj(git_sorted_fields(p.1))))
+    }
+  }
+  if personal_fields.length() > 0 {
+    fields.push(("personal", base_codec::json_obj(git_sorted_fields(personal_fields))))
+  }
+  base_codec::json_obj(fields)
+}
+
+/// What a member uses in every workspace of theirs, as their devices carry it: the higher `rev` stands. Both words
+/// empty: cleared, kept so an older one never comes back.
+pub struct GitPersonal {
+  pub git_name : String
+  pub git_email : String
+  pub rev : Int64
+  pub at : Int64
+}
+
+fn git_whole(obj : base_codec::Json, key : String, least : Double) -> Option[Int64] {
+  match base_codec::json_get(obj, key) {
+    Some(base_codec::Json::Num(n, _)) => if n == n.floor() && n >= least && n <= 9007199254740991.0 { Some(n.to_int64()) } else { None }
+    _ => None
+  }
+}
+
+/// `{gitName, gitEmail, rev, at}`, its words trimmed and held to the limits a workspace's are.
+pub fn git_personal_of(raw : base_codec::Json) -> Result[GitPersonal, String] {
+  let git_name = match base_codec::json_get(raw, "gitName") {
+    Some(base_codec::Json::Str(s)) => jscase::trim(s)
+    _ => return Err("personal: gitName is a string")
+  }
+  let git_email = match base_codec::json_get(raw, "gitEmail") {
+    Some(base_codec::Json::Str(s)) => jscase::trim(s)
+    _ => return Err("personal: gitEmail is a string")
+  }
+  if git_name.length() > 0 {
+    let _ = git_name_checked(git_name)?
+  }
+  if git_email.length() > 0 {
+    let _ = git_email_checked(git_email)?
+  }
+  match (git_whole(raw, "rev", 1.0), git_whole(raw, "at", 0.0)) {
+    (Some(rev), Some(at)) => Ok(GitPersonal::{ git_name, git_email, rev, at })
+    _ => Err("personal: rev and at are whole numbers")
+  }
+}
+
+pub fn git_personal_json(p : GitPersonal) -> base_codec::Json {
+  base_codec::json_obj([
+    ("gitName", base_codec::json_str(p.git_name)),
+    ("gitEmail", base_codec::json_str(p.git_email)),
+    ("rev", base_codec::json_int64(p.rev)),
+    ("at", base_codec::json_int64(p.at)),
   ])
 }
 
+/// Whether `a` stands over `b`: the higher `rev`, then the later `at`, then the larger words (the core's
+/// `git_personal_over`, the same).
+pub fn git_personal_over(a : GitPersonal, b : GitPersonal) -> Bool {
+  if a.rev != b.rev {
+    return a.rev > b.rev
+  }
+  if a.at != b.at {
+    return a.at > b.at
+  }
+  if a.git_name != b.git_name {
+    return a.git_name > b.git_name
+  }
+  a.git_email > b.git_email
+}
+
+fn parse_git_personal_map(raw_json : String) -> Array[(String, Array[(String, base_codec::Json)])] {
+  let out : Array[(String, Array[(String, base_codec::Json)])] = []
+  let fields = match json_parse_opt(raw_json) {
+    Some(root) => match base_codec::json_get(root, "personal") {
+      Some(base_codec::Json::Obj(fs)) => fs
+      _ => return out
+    }
+    None => return out
+  }
+  for f in fields {
+    let (raw_ws, members) = f
+    match (normalize_git_workspace(raw_ws), members) {
+      (Some(ws), base_codec::Json::Obj(ms)) => {
+        let kept : Array[(String, base_codec::Json)] = []
+        for m in ms {
+          match (normalize_member_email(m.0), git_personal_of(m.1)) {
+            (Some(email), Ok(p)) => base_codec::json_obj_set(kept, email, git_personal_json(p))
+            _ => ()
+          }
+        }
+        out.push((ws, kept))
+      }
+      _ => ()
+    }
+  }
+  out
+}
+
+/// What is kept of the member's own for every workspace, as brought to `workspace`.
+pub fn git_personal_get(raw_json : String, workspace : String, email : String) -> Option[GitPersonal] {
+  match (normalize_git_workspace(workspace), normalize_member_email(email)) {
+    (Some(ws), Some(em)) => {
+      for p in parse_git_personal_map(raw_json) {
+        if p.0 == ws {
+          return match base_codec::json_obj_get(p.1, em) {
+            Some(j) => match git_personal_of(j) { Ok(v) => Some(v); Err(_) => None }
+            None => None
+          }
+        }
+      }
+      None
+    }
+    _ => None
+  }
+}
+
+/// `given` kept for the member where it stands over what is: `(the file to write, None where nothing moved; what stands)`.
+pub fn git_personal_set_json(raw_json : String, workspace : String, email : String, given : GitPersonal) -> Result[(Option[base_codec::Json], GitPersonal), String] {
+  let ws = match normalize_git_workspace(workspace) { Some(w) => w; None => return Err("workspace is required") }
+  let em = match normalize_member_email(email) { Some(e) => e; None => return Err("invalid member email: " + email) }
+  match git_personal_get(raw_json, ws, em) {
+    Some(was) => if !git_personal_over(given, was) { return Ok((None, was)) }
+    None => ()
+  }
+  let next : Array[(String, Array[(String, base_codec::Json)])] = []
+  let mut placed = false
+  for p in parse_git_personal_map(raw_json) {
+    if p.0 == ws {
+      base_codec::json_obj_set(p.1, em, git_personal_json(given))
+      placed = true
+    }
+    next.push(p)
+  }
+  if !placed {
+    next.push((ws, [(em, git_personal_json(given))]))
+  }
+  Ok((Some(serialize_git_workspaces_map(parse_git_workspaces_map(raw_json), next)), given))
+}
+
+fn git_name_checked(raw : String) -> Result[String, String] {
+  let t = jscase::trim(raw)
+  if t.length() == 0 {
+    return Err("gitName cannot be empty")
+  }
+  if js_json::utf16_len(t) > 256 || str_has_line_break_or_nul(t) {
+    return Err("gitName must be a single line of at most 256 characters")
+  }
+  Ok(t)
+}
+
+fn git_email_checked(raw : String) -> Result[String, String] {
+  let t = jscase::trim(raw)
+  if t.length() == 0 {
+    return Err("gitEmail cannot be empty")
+  }
+  if js_json::utf16_len(t) > 256 || str_has_line_break_or_nul(t) || normalize_member_email(t).is_none() {
+    return Err("invalid gitEmail: " + t)
+  }
+  Ok(t)
+}
+
 /// Resolve the effective per-session Git commit identity for `(workspace, member_email)` from `<data>/git-identities.json`.
-/// Entries without a workspace are ignored; returns `None` if workspace or member is absent/unconfigured.
+/// The workspace's own name and email, each else the member's `personal` one. Entries without a workspace are ignored;
+/// returns `None` if workspace or member is absent/unconfigured.
 pub fn resolve_session_git_identity_from_json(
   raw_json : String,
   workspace : Option[String],
@@ -234,24 +403,34 @@ pub fn resolve_session_git_identity_from_json(
     }
     None => return None
   }
-  let ws_map = parse_git_workspaces_map(raw_json)
-  for i in 0..<ws_map.length() {
-    let (k, members) = ws_map[i]
-    if k == ws {
-      match base_codec::json_obj_get(members, email) {
+  let mut git_name : Option[String] = None
+  let mut git_email : Option[String] = None
+  for w in parse_git_workspaces_map(raw_json) {
+    if w.0 == ws {
+      match base_codec::json_obj_get(w.1, email) {
         Some(entry) => {
-          let gn = git_opt_str_field(entry, "gitName")
-          let ge = git_opt_str_field(entry, "gitEmail")
-          if gn.is_none() && ge.is_none() {
-            return None
-          }
-          return Some(SessionGitIdentity::{ email: email, git_name: gn, git_email: ge, garden_config_path: None })
+          git_name = git_opt_str_field(entry, "gitName")
+          git_email = git_opt_str_field(entry, "gitEmail")
         }
-        None => return None
+        None => ()
       }
     }
   }
-  None
+  match git_personal_get(raw_json, ws, email) {
+    Some(p) => {
+      if git_name.is_none() && p.git_name.length() > 0 {
+        git_name = Some(p.git_name)
+      }
+      if git_email.is_none() && p.git_email.length() > 0 {
+        git_email = Some(p.git_email)
+      }
+    }
+    None => ()
+  }
+  if git_name.is_none() && git_email.is_none() {
+    return None
+  }
+  Some(SessionGitIdentity::{ email, git_name, git_email, garden_config_path: None })
 }
 
 /// Resolve per-session Git config environment: member commit identity (when configured)
@@ -317,7 +496,11 @@ pub fn git_identities_get_response(
     ("members", base_codec::json_arr(members_arr)),
   ]
   match me_email {
-    Some(em) => fields.push(("me", git_entry_status_json(em, me_entry)))
+    Some(em) => {
+      fields.push(("me", git_entry_status_json(em, me_entry)))
+      // (said even where none is kept: a station that does not say it is from before)
+      fields.push(("personal", match git_personal_get(raw_json, ws, em) { Some(p) => git_personal_json(p); None => base_codec::json_null() }))
+    }
     None => ()
   }
   base_codec::json_obj(fields)
@@ -355,31 +538,13 @@ pub fn git_identities_set_json(
   let git_name = match base_codec::json_get(body, "gitName") {
     None => prev_name
     Some(base_codec::Json::Null) => ""
-    Some(base_codec::Json::Str(s)) => {
-      let t = jscase::trim(s)
-      if t.length() == 0 {
-        return Err("gitName cannot be empty")
-      }
-      if t.length() > 256 || str_has_line_break_or_nul(t) {
-        return Err("gitName must be a single line of at most 256 characters")
-      }
-      t
-    }
+    Some(base_codec::Json::Str(s)) => git_name_checked(s)?
     Some(_) => ""
   }
   let git_email = match base_codec::json_get(body, "gitEmail") {
     None => prev_email
     Some(base_codec::Json::Null) => ""
-    Some(base_codec::Json::Str(s)) => {
-      let t = jscase::trim(s)
-      if t.length() == 0 {
-        return Err("gitEmail cannot be empty")
-      }
-      if js_json::utf16_len(t) > 256 || str_has_line_break_or_nul(t) || normalize_member_email(t).is_none() {
-        return Err("invalid gitEmail: " + t)
-      }
-      t
-    }
+    Some(base_codec::Json::Str(s)) => git_email_checked(s)?
     Some(_) => ""
   }
   if git_name.length() == 0 && git_email.length() == 0 {
@@ -395,7 +560,7 @@ pub fn git_identities_set_json(
   if found_idx < 0 {
     ws_map.push((ws, members))
   }
-  Ok((serialize_git_workspaces_map(ws_map), git_entry_status_json(norm_email, Some(entry))))
+  Ok((serialize_git_workspaces_map(ws_map, parse_git_personal_map(raw_json)), git_entry_status_json(norm_email, Some(entry))))
 }
 
 /// Remove `(workspace, email)` from `git-identities.json`; returns `(next_file_json, removed)`.
@@ -433,7 +598,7 @@ pub fn git_identities_delete_json(
       next_map.push((k, members))
     }
   }
-  Ok((serialize_git_workspaces_map(next_map), removed))
+  Ok((serialize_git_workspaces_map(next_map, parse_git_personal_map(raw_json)), removed))
 }
 
 fn parse_nonneg_int(s : String) -> Int {

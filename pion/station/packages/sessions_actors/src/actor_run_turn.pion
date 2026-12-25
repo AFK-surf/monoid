@@ -7196,7 +7196,13 @@ fn ActorsGen::on_turn_ended_notices_k(
     // (waiting to try again, at capacity or with its model not reached: its chat told once for a run of them)
     let net_wait = is_some(retry) && reason == "network"
     if overloaded || net_wait {
-      let notice_key = if overloaded { "station.notice.overloaded" } else { "station.notice.networkRetrying" }
+      let notice_key = if overloaded {
+        "station.notice.overloaded"
+      } else if is_opt_json_true(sessions_core::jget(outcome, "silent")) {
+        "station.notice.silentRetrying"
+      } else {
+        "station.notice.networkRetrying"
+      }
       a.nudges = 0
       self.t_k(a, notice_key, base_codec::json_null(), fn(ex_t : effect::Exit[String]) -> Unit {
         match ex_t {

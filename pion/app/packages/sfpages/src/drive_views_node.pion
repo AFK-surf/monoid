@@ -520,7 +520,10 @@ pub fn rows_sample_node(parent : view::View, s : Shown, at : sfbase::DriveAt, co
       let (dir, name) = rows_sample_names[i % rows_sample_names.length()]
       let size_n = 2 + (i % 2)
       let time_n = 3 + (i % 3)
-      let e = sfbase::dv_entry(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(sf::sample_words(name) + (if dir { "" } else { ".md" }))), ("dir", (if dir { codec::Json::True } else { codec::Json::False })), ("sizeText", codec::Json::String(if dir { "" } else { sf::sample_words(size_n) })), ("timeText", codec::Json::String(sf::sample_words(time_n)))])))
+      let e = core_bus::TypedDriveEntry::{
+        name: sf::sample_words(name) + (if dir { "" } else { ".md" }), dir, size: 0.0, mtime: 0.0, mime: "", kind: if dir { "folder" } else { "other" },
+        size_text: if dir { "" } else { sf::sample_words(size_n) }, time_text: sf::sample_words(time_n),
+      }
       let row = fn(r : view::View) {
         drive_row_node(r, Shown::{ ..s, src: sfbase::sample_source, row_of: fn(_, _) { rows_sample_props } }, at, fn() { e }, compact=compact)
       }

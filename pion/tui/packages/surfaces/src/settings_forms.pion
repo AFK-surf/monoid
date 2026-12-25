@@ -240,6 +240,15 @@ fn Settings::rebuild_form(self : Settings) -> Unit {
       if safe_link(self.ctx.app_url) {
         buttons.push(action(tui_words::tr("tui.ui.settings.forms.openInMonoid"), SurfaceEffect::OpenLink(self.ctx.app_url), true))
       }
+      // (what this account commits as in every workspace; the core brings it to each one's stations)
+      match lookup(self.data("settings"), "gitPersonal") {
+        Some(git) if ws != "" => {
+          widgets.push(f(git, "gitName", tui_words::tr("tui.ui.settings.forms.gitName"), FieldType::Text))
+          widgets.push(f(git, "gitEmail", tui_words::tr("tui.ui.settings.forms.gitEmail"), FieldType::Text))
+          panel.submit = Some(command("gitIdentity.setPersonal", w))
+        }
+        _ => ()
+      }
     }
     Route::Appearance => {
       let local = self.data("terminalPrefs")

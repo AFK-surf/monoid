@@ -152,6 +152,11 @@ const SAID = [
   ["pion/station-host/host_sessions/src/member_reads.pion", read("pion/station-host/host_sessions/src/member_reads.pion"), [
     'if path == "/switchable-chats" && changed.is_none()',
   ]],
+  ["pion/station-host/host_sessions/src/git_identities.pion", read("pion/station-host/host_sessions/src/git_identities.pion"), [
+    'if path != "/git-identities"',
+    'match base_codec::json_get(parsed,"personal") {',
+    '[("personal",station_drivers::git_personal_json(now))]',
+  ]],
   ["cloud/src/api.ts", apiTs, ['path === "/v1/telemetry/traces" && method === "POST"', "receiveTraces(request, env, claims?.sub ?? null, ctx)"]],
   ["cloud/src/tracing.ts", read("cloud/src/tracing.ts"), ['request.headers.get("content-type")?.split(";")[0] !== "application/json"', "if (!Array.isArray(value.resourceSpans))"]],
 
@@ -1188,6 +1193,14 @@ class Loopback {
     if (method === "GET" && p === "/threads/1/entries" && this.threadPage) {
       return this.#json(res, 200, this.threadPage, headers);
     }
+    // the person's own Git identity for every workspace (pion/station-host git_identities.pion)
+    if (method === "GET" && p === "/git-identities") return this.#json(res, 200, { workspace: WS, me: { email: "lin@example.com", active: false }, personal: this.gitPersonal ?? null, members: [] }, headers);
+    if (method === "PUT" && p === "/git-identities") {
+      const { personal } = JSON.parse(raw);
+      if (typeof personal?.gitName !== "string" || typeof personal.gitEmail !== "string" || !Number.isInteger(personal.rev) || personal.rev < 1 || !Number.isInteger(personal.at)) return this.#refuse(res, `PUT /git-identities: ${raw}`, 400, "bad_request");
+      this.gitPersonal = personal;
+      return this.#json(res, 200, { personal }, headers);
+    }
     // what may be said next (pion/station-host member_suggest.pion)
     if (method === "POST" && p === "/threads/1/suggest") return this.#json(res, 200, { items: ["Go ahead"] }, headers);
     if (method === "GET" && p === "/suggest/preference") return this.#json(res, 200, { available: true, enabled: true }, headers);
@@ -2163,6 +2176,49 @@ test("live contract: where a monoid.link chat stands is read as it shows, and ag
     station.pushSse("link_rooms", {}, "rc.0");
     await core.waitFor((m) => m.id === 10 && JSON.stringify(m).includes("哪天切过去"), "the chats read again");
     assert.equal(asked(), before + 1, "read once for one change");
+    assert.deepEqual(station.broken, []);
+  } finally {
+    state.ended = true;
+    await core.stop();
+    await station.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("live contract: the Git identity used in every workspace is brought to a station that lacks it, and read again as the station tells of a newer one", { timeout: 60_000 }, async (t) => {
+  const station = await new Loopback().listen();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-git-personal-"));
+  signedIn(dataDir, station);
+  let core = new Core(dataDir, "");
+  const state = { step: "keep the roster" };
+  try {
+    // (the workspace and its station kept from before, so the station attached is the workspace's by its name)
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    core.proc.stdin.end();
+    await core.exited;
+    const db = new DatabaseSync(path.join(dataDir, "databases", "account-u-live.db"));
+    try {
+      db.prepare("INSERT INTO workspace(id,json) VALUES (?,?)").run(WS, JSON.stringify({ id: WS, role: "owner", stations: [{ id: STATION_ID, name: "Contract Station", online: true }] }));
+    } finally {
+      db.close();
+    }
+    core = new Core(dataDir, station.origin);
+    onAbort(t, core, station, state);
+    state.step = "the Git identity";
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    assert.ok(!(await core.call(1, "client.device", { app: "desktop", build: BUILD, locale: "zh" })).error);
+    core.send({ id: 9, subscribe: { topic: "workspace", workspace: WS } });
+    await core.waitFor((m) => m.id === 9 && viewOf(core, 9)?.name === "Contract Workspace", "the workspace");
+    assert.equal((await core.call(2, "station.connect", { station: `${WS}/${STATION_ID}` })).ok?.connecting, true);
+    await station.heard((e) => e.method === "GET" && e.path === "/events");
+    await station.heard((e) => e.method === "GET" && e.path === "/station-marks");
+    core.send({ id: 10, subscribe: { topic: "settings", scope: WS } });
+    assert.equal((await core.call(3, "gitIdentity.setPersonal", { workspace: WS, gitName: "Lin", gitEmail: "lin@example.com" })).ok?.ok, true);
+    await station.heard((e) => e.method === "PUT" && e.path === "/git-identities");
+    assert.deepEqual({ gitName: station.gitPersonal.gitName, gitEmail: station.gitPersonal.gitEmail }, { gitName: "Lin", gitEmail: "lin@example.com" });
+    station.gitPersonal = { gitName: "Ash", gitEmail: "ash@example.com", rev: station.gitPersonal.rev + 1, at: 1 };
+    station.pushSse("gitIdentity", { workspace: WS }, "git.0");
+    await core.waitFor((m) => m.id === 10 && JSON.stringify(m).includes("ash@example.com"), "the newer one read");
     assert.deepEqual(station.broken, []);
   } finally {
     state.ended = true;

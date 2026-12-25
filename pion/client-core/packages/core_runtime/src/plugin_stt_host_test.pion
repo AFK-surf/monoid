@@ -278,6 +278,26 @@ test "stt host: a name is resolved once and the request goes to the address chec
   sth_must(net2.opened.length() == 0 && said2.ends == ["error:stt_unavailable"], "one loopback answer among public ones: refused whole")
 }
 
+test "stt host: a proxy that makes up each name's address is gone through, by a request and a socket over TLS" {
+  for ips in [["fc00::21", "198.18.0.21"], ["198.18.0.21", "10.0.0.1"], ["fc00::21"]] {
+    let good = ips.contains("198.18.0.21") && !ips.contains("10.0.0.1")
+    let net = SthNet::new()
+    net.turns.push(ips)
+    let said = SthSaid::{ heard: [], ends: [] }
+    let h = sth_host(stt_batch_manifest, stt_batch_wasm_b64, net, said)
+    h.begin("wav", 16000L, 1L, "", [])
+    h.audio(sth_pcm(64, 2), 10L)
+    h.end("commit", "")
+    let net2 = SthNet::new()
+    net2.turns.push(ips)
+    let said2 = SthSaid::{ heard: [], ends: [] }
+    let h2 = sth_host(stt_stream_manifest, stt_stream_wasm_b64, net2, said2)
+    h2.begin("pcm_s16le", 16000L, 1L, "", [])
+    let want : Array[String] = if good { ["198.18.0.21"] } else { [] }
+    sth_must(net.pinned == want && net2.pinned == want, ips.join(",") + ": " + net.pinned.join(",") + " / " + net2.pinned.join(","))
+  }
+}
+
 test "stt host: a session ended while its name resolves sends nothing" {
   let net = SthNet::new()
   net.hold = true

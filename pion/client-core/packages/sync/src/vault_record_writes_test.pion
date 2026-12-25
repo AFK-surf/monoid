@@ -1,0 +1,547 @@
+// How often the workspace's `vault` record is written, each write the whole of it: the copies brought to a station, its
+// events told in one go, one thing said in two orders, and two signed records of one time, which every device must come
+// out at the same one of, since another's certificate is the key a vault is sealed to.
+import "base_codec"
+import "effect"
+import "form"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "vault"
+import "vault_core"
+import "views"
+import "wire"
+
+fn vrw_iid(n : Int) -> String { vss_iid(100 + n) }
+
+fn vrw_item(n : Int, version : Int64) -> base_codec::Json {
+  vss_item(vss_vid(1), vrw_iid(n), lw_keys().a1_sign, lw_seed(642), version, 1L, "x-" + n.to_string() + "-" + version.to_string())
+}
+
+/// The writes said of `name` in what `core.held` is told.
+fn vrw_count(said : String, name : String) -> Int {
+  for part in said.split(",") {
+    if part.starts_with(name + "=") {
+      let rest = part.slice(name.length() + 1, part.length())
+      return base_codec::parse_int64_str(rest.slice(0, rest.index_of("/"))).unwrap_or(-1L).to_int()
+    }
+  }
+  0
+}
+
+struct Vrw {
+  core : ClientCore
+  a : VtStation
+  b : VtStation
+}
+
+/// Two stations, both holding a vault, the second without `lacks` of its items, and refusing them till told otherwise:
+/// both are read, and nothing is counted yet.
+fn vrw_world(lacks : Int) -> Vrw {
+  let rt = effect::Runtime::new()
+  let (core, a) = vss_build_world_of(rt, sqlite_shell::SqliteShell::new(rt), 1)
+  let short : Map[String, base_codec::Json] = Map::new()
+  for k in a.items.keys() { match a.items.get(k) { Some(i) => short.set(k, i); None => () } }
+  for n in 0..<lacks { a.items.set(vss_vid(1) + "/" + vrw_iid(n), vrw_item(n, 1L)) }
+  let b = VtStation::{ ..a, items: short, plain: Map::new(), boxes: a.boxes.copy(), boxes_more: a.boxes_more.copy(), requests: [], seen: [], held: [], refuse_items: true }
+  let second = LW_WS + "/" + v2s_second()
+  v2s_view(core, [("u-alice", "owner"), ("u-mem-000", "admin"), ("u-mem-001", "member")], [LW_ST, v2s_second()])
+  core.attach_station_transport(second, b.transport(), workspace=LW_WS)
+  core.note_station_link(second, ConnectionState::Connected)
+  let _ = rt.run_ready()
+  let w = Vrw::{ core, a, b }
+  w.read(LW_ST)
+  w.read(v2s_second())
+  b.refuse_items = false
+  core.db.write_stats = true
+  let _ = w.said()
+  w
+}
+
+fn Vrw::read(w : Vrw, station : String) -> Unit { V2sWorld::{ core: w.core, a: w.a, b: w.b }.read(station) }
+
+fn Vrw::said(w : Vrw) -> String { take_vault_field_writes_all([w.core]) }
+
+fn Vrw::writes(w : Vrw) -> Int64 { w.core.db.table_generation("workspace_pref").to_int64() }
+
+/// Of the items the second station lacked, how many the record says it holds.
+fn Vrw::held_on(w : Vrw, station : String, version : Int64 = 1L) -> Int {
+  let on = vjm_held(w.core).get_in("on", vss_vid(1))
+  let at = match on { Some(o) => base_codec::json_get(o, station); None => None }
+  let mut n = 0
+  for f in vj_fields(match at { Some(x) => base_codec::json_get(x, "items"); None => None }) {
+    if f.0 >= vrw_iid(0) && vj_int(Some(f.1)) == version { n += 1 }
+  }
+  n
+}
+
+fn vj_int(j : Option[base_codec::Json]) -> Int64 {
+  match j { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => -1L }
+}
+
+/// The copies sent on now, one answered at a time; `answer` lets the next `n` come.
+fn Vrw::bring(w : Vrw, done : Array[Int], may : () -> Bool = fn() -> Bool { true }) -> Unit {
+  w.b.hold_request = Some("PUT /vault/items?copy=1")
+  w.core.vault_spread_k(LW_WS + "/" + v2s_second(), None, fn() -> Unit { done[0] += 1 }, may~)
+  let _ = w.core.rt.run_ready()
+}
+
+fn Vrw::answer(w : Vrw, n : Int) -> Unit {
+  for _ in 0..<n {
+    vt_must(w.b.held.length() == 1, "one copy on its way, " + w.b.held.length().to_string())
+    let k = w.b.held[0]
+    w.b.held.clear()
+    k()
+    let _ = w.core.rt.run_ready()
+  }
+}
+
+test "vault_record_writes: the copies a station lacks are written down every 16 receipts, and the rest as the run ends" {
+  for lacks in [1, 15, 16, 17, 32, 33] {
+    let why = lacks.to_string() + " lacked"
+    let w = vrw_world(lacks)
+    vt_must(w.held_on(v2s_second()) == 0, why + ": none there yet")
+    let done = [0]
+    w.core.vault_spread_k(LW_WS + "/" + v2s_second(), None, fn() -> Unit {
+      // (whoever waited for the run reads what it brought)
+      vt_must(w.held_on(v2s_second()) == lacks, why + ": all written before it is told")
+      done[0] += 1
+    })
+    let _ = w.core.rt.run_ready()
+    vt_must(done[0] == 1, why + ": ended once")
+    let said = w.said()
+    vt_must(vrw_count(said, "on:copy") == (lacks + 15) / 16 && vrw_count(said, "on") == (lacks + 15) / 16, why + ": " + said)
+    let g = w.writes()
+    for _ in 0..<2 { w.read(v2s_second()); w.read(LW_ST) }
+    vt_must(w.writes() == g, why + ": read again, nothing to write: " + w.said())
+    w.core.stop()
+  }
+}
+
+test "vault_record_writes: a run let go of, refused or cut off part way writes what was received, and nothing else" {
+  for how in ["may", "refused", "offline", "detached"] {
+    let w = vrw_world(20)
+    let done = [0]
+    let may = [true]
+    w.bring(done, may=fn() -> Bool { may[0] })
+    w.answer(5)
+    vt_must(w.held_on(v2s_second()) == 0 && vrw_count(w.said(), "on") == 0, how + ": five wait")
+    match how {
+      "may" => may[0] = false
+      "refused" => w.b.refuse_items = true
+      "offline" => w.b.down = true
+      _ => w.core.detach_station_transport(LW_WS + "/" + v2s_second())
+    }
+    w.b.hold_request = None
+    // (the sixth, already on its way: taken where the run still may)
+    w.answer(1)
+    let _ = w.core.rt.run_ready()
+    let kept = if how == "may" { 5 } else { 6 }
+    vt_must(done[0] == 1, how + ": ended once, " + done[0].to_string())
+    vt_must(w.held_on(v2s_second()) == kept, how + ": " + w.held_on(v2s_second()).to_string() + " written")
+    let said = w.said()
+    vt_must(vrw_count(said, "on:copy") == 1, how + ": in one write: " + said)
+    vt_must(w.core.vault.copied.length() == 0, how + ": none left waiting")
+    w.core.stop()
+  }
+}
+
+test "vault_record_writes: the account let go of part way writes nothing of the run, and nothing waits for the next" {
+  let w = vrw_world(20)
+  let done = [0]
+  w.bring(done)
+  w.answer(5)
+  let g = w.writes()
+  w.core.clear_account_scoped_runtime_state()
+  vt_must(w.core.vault.copied.length() == 0, "let go of with the account")
+  let k = w.b.held[0]
+  w.b.held.clear()
+  k()
+  let _ = w.core.rt.run_ready()
+  vt_must(done[0] == 1 && w.writes() == g, "ended, nothing written")
+  w.core.stop()
+}
+
+test "vault_record_writes: the workspace let go of part way takes its receipts with it" {
+  let w = vrw_world(20)
+  w.bring([0])
+  w.answer(5)
+  w.core.vault_let_go_workspace(LW_WS)
+  vt_must(w.core.vault.copied.length() == 0, "let go of")
+  w.core.stop()
+}
+
+test "vault_record_writes: what is said after a receipt stands over it, and takes it along in its one write" {
+  let w = vrw_world(20)
+  w.bring([0])
+  w.answer(5)
+  // the station tells a later version of one received
+  let mut got = -1
+  for n in 0..<20 { if w.b.items.contains(vss_vid(1) + "/" + vrw_iid(n)) { got = n } }
+  w.core.station_memory_told(LW_WS + "/" + v2s_second(), "vault-item", vrw_item(got, 2L))
+  let said = w.said()
+  vt_must(vrw_count(said, "on") == 1 && vrw_count(said, "on:copy") == 1 && vrw_count(said, "on:event") == 1, "one write: " + said)
+  vt_must(w.core.vault.copied.length() == 0, "taken along, they wait no more")
+  vt_must(w.held_on(v2s_second(), version=2L) == 1 && w.held_on(v2s_second()) == 4, "the later version stands: " + w.held_on(v2s_second()).to_string())
+  w.b.hold_request = None
+  w.answer(1)
+  let _ = w.core.rt.run_ready()
+  vt_must(w.held_on(v2s_second(), version=2L) == 1 && w.held_on(v2s_second()) == 19, "still, as the run ends")
+  w.core.stop()
+}
+
+test "vault_record_writes: receipts of two stations written together are each its own station's" {
+  let w = vrw_world(3)
+  w.read(LW_ST)
+  let gone = w.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    for st in [LW_ST, v2s_second()] { vault_holds_items(h, vss_vid(1), st, [], anew=true) }
+  })
+  vt_must(gone && w.held_on(LW_ST) == 0, "none held")
+  w.core.vault_copied_said(LW_WS, LW_ST, vss_vid(1), vrw_item(0, 1L))
+  w.core.vault_copied_said(LW_WS, v2s_second(), vss_vid(1), vrw_item(1, 1L))
+  w.core.vault_copied_said(LW_WS, LW_ST, vss_vid(1), vrw_item(2, 1L))
+  w.core.vault_copied_flush(LW_WS)
+  vt_must(w.held_on(LW_ST) == 2 && w.held_on(v2s_second()) == 1, "each its own")
+  w.core.stop()
+}
+
+test "vault_record_writes: receipts that cannot be written are let go of, and those copies are brought again" {
+  let w = vrw_world(5)
+  mt_run(w.core.db, "CREATE TRIGGER vrw_full BEFORE UPDATE ON workspace_pref BEGIN SELECT RAISE(ABORT, 'full'); END")
+  let done = [0]
+  let bring = fn() -> Unit {
+    w.core.vault_spread_k(LW_WS + "/" + v2s_second(), None, fn() -> Unit { done[0] += 1 })
+    let _ = w.core.rt.run_ready()
+  }
+  bring()
+  vt_must(done[0] == 1 && w.held_on(v2s_second()) == 0 && w.core.vault.copied.length() == 0, "not written, not kept")
+  mt_run(w.core.db, "DROP TRIGGER vrw_full")
+  bring()
+  vt_must(done[0] == 2 && w.held_on(v2s_second()) == 5, "brought again")
+  w.core.stop()
+}
+
+fn vrw_event(name : String, data : base_codec::Json) -> wire::Event {
+  wire::Event::{ id: None, name, data: base_codec::json_stringify(data) }
+}
+
+/// The record's text, and each item held of the vault.
+fn Vrw::kept(w : Vrw) -> String {
+  vjm_held(w.core).held.text() + base_codec::json_stringify(base_codec::json_obj(w.core.vault_items_or_none(LW_WS, vss_vid(1))))
+}
+
+test "vault_record_writes: a vault's items told in one go are one write of the record and one of the items, as if told apart" {
+  let n = 20
+  let kept : Array[String] = []
+  for together in [true, false] {
+    let w = vrw_world(n)
+    w.core.vault_spread(LW_WS + "/" + v2s_second(), None)
+    let _ = w.core.rt.run_ready()
+    let _ = w.said()
+    let evs : Array[wire::Event] = []
+    for i in 0..<n {
+      w.a.items.set(vss_vid(1) + "/" + vrw_iid(i), vrw_item(i, 2L))
+      evs.push(vrw_event("vault-item", vrw_item(i, 2L)))
+    }
+    // (one told twice, the later last: it is the later that stands)
+    evs.push(vrw_event("vault-item", vrw_item(0, 3L)))
+    w.a.items.set(vss_vid(1) + "/" + vrw_iid(0), vrw_item(0, 3L))
+    w.b.hold_request = Some("PUT /vault/items?copy=1")
+    let g = w.writes()
+    if together {
+      let _ = w.core.events.apply_sse_batch(evs)
+    } else {
+      for e in evs { let _ = w.core.events.apply_sse_batch([e]) }
+    }
+    let wrote = w.writes() - g
+    let said = w.said()
+    vt_must(vrw_count(said, "on:event") == (if together { 1 } else { n + 1 }), "record writes: " + said)
+    if together { vt_must(wrote == 2L, "the items' one and the record's one, " + wrote.to_string()) }
+    vt_must(w.held_on(LW_ST, version=2L) == n - 1 && w.held_on(LW_ST, version=3L) == 1, "each at its version")
+    kept.push(w.kept())
+    // (then the other station is brought them, each once)
+    let _ = w.core.rt.run_ready()
+    w.b.seen.clear()
+    w.b.hold_request = None
+    w.answer(1)
+    let _ = w.core.rt.run_ready()
+    vt_must(w.held_on(v2s_second(), version=2L) == n - 1 && w.held_on(v2s_second(), version=3L) == 1, "brought there")
+    if together {
+      vt_must(w.b.count("PUT /vault/items?copy=1") == n - 1, "each once, " + w.b.count("PUT /vault/items?copy=1").to_string())
+    }
+    w.core.stop()
+  }
+  vt_must(kept[0] == kept[1], "the same kept either way")
+}
+
+test "vault_record_writes: only items next to each other are joined, in their order, and never under a name a station sends" {
+  let it = fn(n : Int) -> (String, base_codec::Json, Bool) { ("vault-item", base_codec::json_int(n), n == 5) }
+  let box = ("vault-box", base_codec::json_int(9), false)
+  let out : Array[String] = []
+  for e in joined_vault_items([it(1), box, it(2), it(3), box, it(4), it(5)]) { out.push(e.0 + base_codec::json_stringify(e.1) + e.2.to_string()) }
+  vt_must(out.join(" ") == "vault-item1false vault-box9false vault-items{\"items\":[2,3]}false vault-box9false vault-items{\"items\":[4,5]}true", out.join(" "))
+  let w = vrw_world(1)
+  let before = w.kept()
+  let forged = base_codec::json_obj([("items", base_codec::json_arr([vrw_item(0, 7L)]))])
+  let _ = w.core.events.apply_sse_batch([vrw_event("vault-items", forged)])
+  let _ = w.core.rt.run_ready()
+  vt_must(w.kept() == before, "a station's own `vault-items` is nothing")
+  w.core.stop()
+}
+
+test "vault_record_writes: what a station holds is written in one order, and one kept in another is no reason to write" {
+  let w = vrw_world(3)
+  w.core.vault_spread(LW_WS + "/" + v2s_second(), None)
+  let _ = w.core.rt.run_ready()
+  let items_read = fn() -> Unit {
+    w.core.vault_read_items(LW_WS + "/" + LW_ST, vss_vid(1))
+    w.core.vault_read_items(LW_WS + "/" + v2s_second(), vss_vid(1))
+    let _ = w.core.rt.run_ready()
+  }
+  let level = fn(why : String) -> Unit {
+    let g = w.writes()
+    for _ in 0..<3 { items_read(); w.read(LW_ST); w.read(v2s_second()) }
+    vt_must(w.writes() == g, why + ": " + w.said())
+  }
+  level("read whole and a vault at a time")
+  // as an app from before left it: the fields, and the items, in another order
+  let _ = w.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    let on : Array[(String, base_codec::Json)] = []
+    for f in vj_fields(h.get_in("on", vss_vid(1))) {
+      let fs : Array[(String, base_codec::Json)] = []
+      for g in vj_fields(Some(vt_reordered(f.1))) { fs.push((g.0, if g.0 == "items" || g.0 == "sigs" { vt_reordered(g.1) } else { g.1 })) }
+      on.push((f.0, base_codec::json_obj(fs)))
+    }
+    h.set_in("on", vss_vid(1), Some(base_codec::json_obj(on)))
+  })
+  let _ = w.said()
+  level("kept in another order")
+  let fs = vj_fields(Some(vault_holding_with(vt_reordered(cue_json("{\"seq\":1,\"items\":{\"i\":1},\"sig\":\"s\",\"sigs\":{\"i\":\"x\"},\"more\":1}")), [vrw_item(0, 1L)])))
+  let names : Array[String] = []
+  for f in fs { names.push(f.0) }
+  vt_must(names.join(",") == "seq,items,sig,sigs,more", names.join(","))
+  w.core.stop()
+}
+
+// ── two signed records of one time ──
+
+/// Every order of `xs`.
+fn vrw_orders(xs : Array[base_codec::Json]) -> Array[Array[base_codec::Json]] {
+  if xs.length() <= 1 { return [xs] }
+  let out : Array[Array[base_codec::Json]] = []
+  for i in 0..<xs.length() {
+    let rest : Array[base_codec::Json] = []
+    for j in 0..<xs.length() { if j != i { rest.push(xs[j]) } }
+    for o in vrw_orders(rest) {
+      let one = [xs[i]]
+      for x in o { one.push(x) }
+      out.push(one)
+    }
+  }
+  out
+}
+
+fn vrw_text(j : base_codec::Json) -> String { vault_canonical(j).unwrap_or("none") }
+
+/// The one of `xs` every device must come out at: the latest, of one time the greatest text.
+fn vrw_most(xs : Array[base_codec::Json]) -> String {
+  let mut best = xs[0]
+  for x in xs {
+    if vj_num(x, "at") > vj_num(best, "at") || (vj_num(x, "at") == vj_num(best, "at") && form::utf16_cmp(vrw_text(x), vrw_text(best)) > 0) { best = x }
+  }
+  vrw_text(best)
+}
+
+/// `xs` put with what is held by `put` in every order, each device beginning at the same record: all come out at the one
+/// `at` reads, and the same said again, in any order and any order of its fields, writes nothing.
+fn vrw_converges(core : ClientCore, why : String, xs : Array[base_codec::Json], want : String, put : (VaultHeldEdit, base_codec::Json) -> Unit, at : (VaultHeldEdit) -> String) -> Unit {
+  let from = vjm_held(core).held
+  for order in vrw_orders(xs) {
+    let h = VaultHeldEdit::of(from)
+    for x in order { put(h, x) }
+    vt_must(at(h) == want, why + ": came out at " + at(h) + ", not " + want)
+    let text = h.held.text()
+    for x in xs { put(h, x); put(h, vt_reordered(x)) }
+    vt_must(h.held.text() == text, why + ": said again, it moves")
+  }
+}
+
+/// `c` with its box another's, its signature no longer of it.
+fn vrw_forged(c : base_codec::Json) -> base_codec::Json {
+  let fs = vj_fields(Some(c)).copy()
+  base_codec::json_obj_set(fs, "box", base_codec::json_str("zzzz" + vj_text(c, "box")))
+  base_codec::json_obj(fs)
+}
+
+test "vault_record_writes: certificates of one time come out at the same one whichever station is read first" {
+  let w = vrw_world(1)
+  let k = lw_keys()
+  let dev = lw_pub_hex(k.a1_base)
+  let fit = w.core.vault_fits(LW_WS)
+  let cs : Array[base_codec::Json] = []
+  for n in 0..<4 { cs.push(vs_cert(k.a1_sign, dev, 50 + n, 100)) }
+  let held = match vjm_held(w.core).get_in("boxes", dev) { Some(x) => x; None => panic("no box") }
+  let all = [held]
+  for c in cs { all.push(c) }
+  let put = fn(h : VaultHeldEdit, c : base_codec::Json) -> Unit { vault_merge_box(h, c, fit) }
+  let at = fn(h : VaultHeldEdit) -> String { match h.get_in("boxes", dev) { Some(x) => vrw_text(x); None => "none" } }
+  vrw_converges(w.core, "one time", cs, vrw_most(all), put, at)
+  // a later one stands over the greatest text, one not signed over none whatever its text
+  let later = vs_cert(k.a1_sign, dev, 60, 101)
+  vrw_converges(w.core, "a later one", [cs[0], cs[1], later], vrw_text(later), put, at)
+  // (later by its number, though its text is the lesser: "at":1000 before "at":999)
+  let (early, late) = (vs_cert(k.a1_sign, dev, 61, 999), vs_cert(k.a1_sign, dev, 62, 1000))
+  vt_must(form::utf16_cmp(vrw_text(early), vrw_text(late)) > 0, "the earlier one's text is the greater")
+  vrw_converges(w.core, "a later one of a lesser text", [cs[0], early, late], vrw_text(late), put, at)
+  let forged = vrw_forged(cs[0])
+  vt_must(vault_signed_after(forged, cs[0]) && !fit.cert(forged), "its text the greater, its signature none")
+  vrw_converges(w.core, "one not signed", [cs[0], cs[1], forged], vrw_most([held, cs[0], cs[1]]), put, at)
+  w.core.stop()
+}
+
+test "vault_record_writes: certificates of one device signed by two keys come out the same whichever comes first" {
+  let w = vrw_world(1)
+  // (the first member's first device, that id named twice with a key each)
+  let dev = lw_pub_hex(lw_seed(701))
+  let was = vjm_lock(w.core)
+  let d = match was.devices.get(dev) { Some(x) => x; None => panic("no device") }
+  let second = Some(ed25519_key_id(lw_seed(700)))
+  let lock = vault::LockView::{ ..was, extra_devices: [(dev, vault::Device::{ ..d, sign_key: second }, [])] }
+  let fit = VaultFits::{ ..w.core.vault_fits(LW_WS), lock: Some(lock) }
+  let xs = [
+    vs_cert(lw_seed(700), dev, 70, 200), vs_cert(lw_seed(700), dev, 71, 200),
+    vs_cert(lw_seed(702), dev, 72, 200), vs_cert(lw_seed(702), dev, 73, 200),
+  ]
+  for x in xs { vt_must(fit.cert(x) && vault_cert_owners(lock, x, false).contains("u-mem-000"), "vouched for") }
+  let _ = w.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit { h.set_in("boxes", dev, None) })
+  let put = fn(h : VaultHeldEdit, c : base_codec::Json) -> Unit { vault_merge_box(h, c, fit) }
+  // the certificate a vault is sealed to for them
+  vrw_converges(w.core, "two keys", xs, vrw_most(xs), put, fn(h) {
+    match vault_box_for(h, lock, dev, "u-mem-000") { Some(x) => vrw_text(x); None => "none" }
+  })
+  // each key's own kept apart, the greatest of each
+  vrw_converges(w.core, "each key's", xs, vrw_most([xs[0], xs[1]]) + vrw_most([xs[2], xs[3]]), put, fn(h) {
+    let out = ["", ""]
+    for c in vault_all_boxes(h) {
+      if vj_text(c, "device") == dev { out[if vj_sig_key(c) == vj_sig_key(xs[0]) { 0 } else { 1 }] = vrw_text(c) }
+    }
+    out[0] + out[1]
+  })
+  // the one set apart said again is no tie, another of its time is
+  let h = VaultHeldEdit::of(vjm_held(w.core).held)
+  let (less, more) = if vrw_most([xs[2], xs[3]]) == vrw_text(xs[3]) { (xs[2], xs[3]) } else { (xs[3], xs[2]) }
+  for c in [xs[0], more, more, vt_reordered(more)] { put(h, c) }
+  vt_must(h.map("extraBoxes").length() == 1 && h.box_ties == 0, "said again: " + h.box_ties.to_string())
+  put(h, less)
+  vt_must(h.box_ties == 1, "another of its time")
+  // a record left with one key's certificate in both places: the same one of the two
+  for pair in [(less, more), (more, less)] {
+    let both = VaultHeldEdit::of(h.held)
+    both.put("boxes", base_codec::json_obj([(dev, pair.0)]))
+    both.put("extraBoxes", base_codec::json_obj([(dev, base_codec::json_obj([(vj_sig_key(less), pair.1)]))]))
+    let all = vault_all_boxes(both)
+    vt_must(all.length() == 1 && vrw_text(all[0]) == vrw_text(more), "one of the two")
+  }
+  w.core.stop()
+}
+
+test "vault_record_writes: asks, joins and dismissals of one time come out the same whichever comes first" {
+  let w = vrw_world(1)
+  let vid = vss_vid(1)
+  let fit = w.core.vault_fits(LW_WS)
+  let lock = Some(vjm_lock(w.core))
+  let ask = fn(box : Int) -> base_codec::Json {
+    vs_signed(lw_seed(702), vault_core::tag_ask, [
+      ("v", form::Json::Num(1.0)), ("ws", lw_s(LW_WS)), ("vault", lw_s(vid)), ("device", lw_s(lw_pub_hex(lw_seed(701)))),
+      ("box", lw_s(vs_box_of(box))), ("at", form::Json::Num(900.0)),
+    ])
+  }
+  let asks = [ask(800), ask(810), ask(811)]
+  for a in asks { vt_must(fit.ask(a), "an ask that holds") }
+  vrw_converges(w.core, "asks", asks, vrw_most(asks), fn(h, a) { vault_merge_ask(h, a, fit) }, fn(h) {
+    match h.get_in("asks", vid) { Some(m) => vrw_text(base_codec::json_get(m, vj_text(asks[0], "device")).unwrap_or(m)); None => "none" }
+  })
+  let join = fn(box : Int) -> base_codec::Json {
+    vs_signed(lw_seed(702 + 4), vault_core::tag_join, [
+      ("v", form::Json::Num(1.0)), ("ws", lw_s(LW_WS)), ("vault", lw_s(vid)), ("sub", lw_s("u-mem-001")),
+      ("device", lw_s(lw_pub_hex(lw_seed(701 + 4)))), ("box", lw_s(vs_box_of(box))), ("state", lw_s("pending")), ("at", form::Json::Num(900.0)),
+    ])
+  }
+  let joins = [join(802), join(820), join(821)]
+  for j in joins { vt_must(w.core.vault_join_fits(lock, j), "a join that holds") }
+  vrw_converges(w.core, "joins", joins, vrw_most(joins), fn(h, j) { w.core.vault_merge_join(h, j, lock) }, fn(h) {
+    match h.get_in("joins", vid) { Some(m) => vrw_text(base_codec::json_get(m, "u-mem-001").unwrap_or(m)); None => "none" }
+  })
+  let dismiss = fn(at : Int) -> base_codec::Json {
+    vs_signed(lw_keys().a1_sign, vault_core::tag_join_dismiss, [
+      ("v", form::Json::Num(1.0)), ("ws", lw_s(LW_WS)), ("vault", lw_s(vid)), ("sub", lw_s("u-mem-001")),
+      ("upTo", form::Json::Num(900.0)), ("at", form::Json::Num(at.to_double())),
+    ])
+  }
+  let gone = [dismiss(901), dismiss(902), dismiss(903)]
+  let want = [vrw_text(gone[0])]
+  for d in gone { if form::utf16_cmp(vrw_text(d), want[0]) > 0 { want[0] = vrw_text(d) } }
+  vrw_converges(w.core, "dismissals", gone, want[0], fn(h, d) { w.core.vault_merge_join_dismiss(h, d, lock) }, fn(h) {
+    match h.get_in("joinDismisses", vid) { Some(m) => vrw_text(base_codec::json_get(m, "u-mem-001").unwrap_or(m)); None => "none" }
+  })
+  w.core.stop()
+}
+
+test "vault_record_writes: two stations keeping two certificates of one time write once at most, read in either order" {
+  let k = lw_keys()
+  let dev = lw_pub_hex(k.a1_base)
+  let came : Array[String] = []
+  for first in [LW_ST, v2s_second()] {
+    let w = vrw_world(1)
+    w.b.boxes[0] = vs_cert(k.a1_sign, dev, 43, 100)
+    let other = if first == LW_ST { v2s_second() } else { LW_ST }
+    w.read(first)
+    w.read(other)
+    let said = w.said()
+    vt_must(vrw_count(said, "boxes") <= 1 && vrw_count(said, "boxes") == vrw_count(said, "boxes:same_at"), "settling: " + said)
+    let g = w.writes()
+    for _ in 0..<5 { w.read(first); w.read(other) }
+    let level = w.said()
+    vt_must(w.writes() == g && vrw_count(level, "boxes") == 0, "level: " + level)
+    vt_must(vrw_count(level, "boxes:same_at_kept") == 5, "the tie met is still said: " + level)
+    came.push(match vjm_held(w.core).get_in("boxes", dev) { Some(x) => vrw_text(x); None => "none" })
+    w.core.stop()
+  }
+  vt_must(came[0] == came[1] && came[0] != "none", "the same certificate")
+}
+
+test "vault_record_writes: how certificates moved is said by fixed names, and never whose or which" {
+  let w = vrw_world(1)
+  let k = lw_keys()
+  let dev = lw_pub_hex(k.a1_base)
+  let fit = w.core.vault_fits(LW_WS)
+  let put = fn(c : base_codec::Json) -> String {
+    let _ = w.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit { vault_merge_box(h, c, fit) })
+    w.said()
+  }
+  let kinds = fn(said : String) -> String {
+    let out : Array[String] = []
+    for p in said.split(",") { if p.starts_with("boxes:") { out.push(p.slice(0, p.index_of("/"))) } }
+    out.join(",")
+  }
+  let newer = put(vs_cert(k.a1_sign, dev, 61, 300))
+  vt_must(kinds(newer) == "boxes:newer_at=1" && vrw_count(newer, "boxes") == 1, newer)
+  let one = vs_cert(k.a1_sign, dev, 62, 400)
+  let two = vs_cert(k.a1_sign, dev, 63, 400)
+  let (less, more) = if form::utf16_cmp(vrw_text(one), vrw_text(two)) > 0 { (two, one) } else { (one, two) }
+  let _ = put(less)
+  let same = put(more)
+  vt_must(kinds(same) == "boxes:same_at=1", same)
+  vt_must(put(less) == "boxes:same_at_kept=1/0", "a tie kept writes nothing")
+  vt_must(put(more) == "" && put(vt_reordered(more)) == "", "the same again is no tie")
+  vt_must(put(vs_cert(k.a1_sign, dev, 64, 399)) == "", "nor an earlier one")
+  let _ = w.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit { h.set_in("boxes", dev, None) })
+  vt_must(kinds(w.said()) == "boxes:gone=1", "gone")
+  let anew = put(more)
+  vt_must(kinds(anew) == "boxes:new=1", anew)
+  for said in [newer, same, anew] {
+    for part in said.split(",") { vt_must(VAULT_FIELDS_SAID.contains(part.slice(0, part.index_of("="))), "a fixed name: " + part) }
+    vt_must(!said.contains(dev) && !said.contains(vj_text(more, "box")), said)
+  }
+  w.core.stop()
+}

@@ -517,7 +517,7 @@ await import(${JSON.stringify(pathToFileURL(nodeMain).href)});
   }
 
   /// The launcher started on a station's release and data, and a member let in to it on the mesh.
-  async launch(s: Station, extraEnv: Record<string, string> = {}) {
+  async launch(s: Station, extraEnv: Record<string, string> = {}, iat?: number) {
     const env: Record<string, string> = {
       PATH: s.bin, HOME: s.data, TMPDIR: tmpdir(), FAKE_OUT: s.out, FAKE_SCRIPTS: this.scripts,
       STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_MESH_BIND_ADDR: s.bind, FAKE_STATION: s.kind,
@@ -542,11 +542,11 @@ await import(${JSON.stringify(pathToFileURL(nodeMain).href)});
     // (its mesh bound where the system put it: dialled only once it listens there)
     await until(`${s.kind}: mesh listening`, () => s.meshPorts()[0], s.tail, 30_000, s.exited);
     if (s.kind === "pion") await until(`${s.kind}: member door serving`, () => s.memberDoorServing() > 0, s.tail, 30_000, s.exited);
-    await this.connect(s);
+    await this.connect(s, "owner", "w1", undefined, iat);
   }
 
   /// A member let in on the mesh, each try's handshake given up after 5 s (iroh's own wait is its idle timeout's).
-  async connect(s: Station, role = "owner", ws = "w1", viewer?: { sub?: string; email?: string; name?: string }) {
+  async connect(s: Station, role = "owner", ws = "w1", viewer?: { sub?: string; email?: string; name?: string }, iat?: number) {
     const now = Math.floor(Date.now() / 1000);
     const credential = this.grant.credential(
       { typ: "stillfail-member+jwt" },
@@ -559,7 +559,7 @@ await import(${JSON.stringify(pathToFileURL(nodeMain).href)});
         role,
         device: this.client.id(),
         sid: "s1",
-        iat: now,
+        iat: iat ?? now,
         exp: now + 3600,
       },
     );

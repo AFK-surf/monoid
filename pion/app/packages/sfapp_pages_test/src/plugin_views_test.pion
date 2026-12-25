@@ -53,6 +53,16 @@ fn pvw_said(t : ui::Tester) -> String {
   collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ")
 }
 
+/// Taps the words `said` standing alone (tap_text takes the first that has them).
+fn pvw_tap(t : ui::Tester, said : String) -> Unit {
+  for w in t.words() {
+    if w.0 == said {
+      return t.tap(w.1 + w.3 / 2.0, w.2 + w.4 / 2.0)
+    }
+  }
+  panic("no " + said + ": " + pvw_said(t))
+}
+
 fn pvw_view() -> sfbase::PluginView {
   sfbase::plugin_view_of("ws1", "st1", pvw_plugin, "counter")
 }
@@ -170,6 +180,30 @@ test "plugin views: another module named, or the core refusing it as stale, stop
     _ => panic("not stopped")
   }
   if sfbase::plugin_view_memory(v) != 0L { panic("memory let go of") }
+}
+
+///|
+test "plugin views: the same module installed again with another manifest is loaded anew, once" {
+  let calls : Array[String] = []
+  let (_, src) = pvw_tester("plugin-view-side", 1440.0, [], calls)
+  let v = pvw_view()
+  let sha = v.sha_now()
+  let read = fn(epoch : Double) {
+    pvw_read(Some(codec::Json::Object(collections::ordered_map_from_array([
+      ("id", codec::Json::String(pvw_plugin)),
+      ("enabled", codec::Json::True),
+      ("state", codec::Json::String("ready")),
+      ("views", codec::Json::Array([codec::Json::String("counter")])),
+      ("wasmSha256", codec::Json::String(sha)),
+      ("installedEpoch", codec::Json::Number(epoch, Option::None)),
+    ]))), Option::None)
+  }
+  calls.clear()
+  for c in [(41.0, 1), (41.0, 1), (42.0, 2)] {
+    sfbase::plugin_view_follow(src, v, "ws1", "st1", read(c.0))
+    let asked = collections::arr_filter(calls, fn(n) { n == "plugin.module" }).length()
+    if asked != c.1 || v.state.untracked() != sfbase::PluginViewState::Live || v.sha_now() != sha { panic("epoch " + c.0.to_string() + ": asked " + asked.to_string()) }
+  }
 }
 
 ///|
@@ -548,4 +582,101 @@ test "plugin views: rail and view station selection skips non-plugin stations an
   if asked_stations.contains("st-node") { panic("must not query non-plugin station: " + asked_stations.join(",")) }
   if sfbase::plugin_views_station(src, "ws1") != "st1" { panic("fallback station: " + sfbase::plugin_views_station(src, "ws1")) }
   if !sfdesk::rail_items(src, "ws1").contains(place) { panic("rail place shown after fallback: " + sfdesk::rail_items(src, "ws1").join(",")) }
+}
+
+///|
+test "plugin views: a page that signs its person in shows the app's own code in its place, narrow and wide, and goes back" {
+  for c in [("plugin-view-signin", 1440.0), ("settings-plugin-view:st1#monoid.example.view-signin/who", 390.0), ("settings-plugin-view:st1#monoid.example.view-signin/who", 320.0)] {
+    let calls : Array[String] = []
+    let (t, _) = pvw_tester(c.0, c.1, [], calls)
+    if t.find("没有登录") is Option::None { panic(c.0 + ": its page signed out: " + pvw_said(t)) }
+    pvw_tap(t, "登录")
+    t.run_for(ui::move_most_ms)
+    if t.find("WDJB-") is Option::None || t.find("MJHT") is Option::None || !pvw_said(t).contains("example.com") || t.find("没有登录") is Some(_) { panic(c.0 + ": the code in its place: " + pvw_said(t)) }
+    if !(pvw_audit(t) == []) { panic(c.0 + " audit: " + pvw_audit(t).join(" ; ")) }
+    // (another request of the plugin's fails meanwhile, in words of its own: not beside the app's)
+    let v = sfbase::plugin_view_of("ws1", "st1", "monoid.example.view-signin", "who")
+    v.state.set(sfbase::PluginViewState::Failed("type it at evil.test"))
+    t.run_for(ui::move_most_ms)
+    if pvw_said(t).contains("evil.test") || t.find("MJHT") is Option::None { panic(c.0 + ": the panel alone: " + pvw_said(t)) }
+    v.state.set(sfbase::PluginViewState::Live)
+    t.tap_text("取消")
+    t.run_for(ui::move_most_ms)
+    if t.find("MJHT") is Some(_) || !pvw_said(t).contains("signin_cancelled") || !calls.contains("plugin.view.signin.cancel") { panic(c.0 + ": closed: " + pvw_said(t)) }
+  }
+  let (t, _) = pvw_tester("plugin-view-signin-web", 1440.0, [], [])
+  pvw_tap(t, "登录")
+  t.run_for(ui::move_most_ms)
+  if !pvw_said(t).contains("浏览器里不能登录") || t.find("关闭") is Option::None { panic("in a browser: " + pvw_said(t)) }
+  if !(pvw_audit(t) == []) { panic("web audit: " + pvw_audit(t).join(" ; ")) }
+}
+
+///|
+test "plugin views: a plugin's page says whose account it uses and where it goes" {
+  let (t, _) = pvw_tester("settings-plugin:st1#monoid.example.view-signin", 390.0, [], [])
+  if !pvw_said(t).contains("使用各人自己的账号") || !pvw_said(t).contains("api.example.com") { panic("its permissions: " + pvw_said(t)) }
+  if !(pvw_audit(t) == []) { panic("audit: " + pvw_audit(t).join(" ; ")) }
+}
+
+///|
+test "plugin views: on a phone, Settings > Plugins lists main_page views by title and opens them" {
+  let rewrite_json = fn(j : codec::Json) -> codec::Json {
+    let s = j.stringify()
+    if !s.contains(pvw_plugin) { return j }
+    let s2 = s.replace("\"views\":[\"counter\"]", "\"views\":[],\"mainPages\":[{\"id\":\"counter\",\"title\":\"计数主视图\",\"icon\":\"chart\"}]")
+    match codec::parse_json(s2) {
+      Ok(v) => v
+      Err(_) => j
+    }
+  }
+  let base_fx = sffixture::fixture("settings-plugin:st1#" + pvw_plugin)
+  let src : sfbase::Source = sfbase::Source::{
+    ..base_fx,
+    topic_read: fn(name, params) {
+      let r = (base_fx.topic_read)(name, params)
+      if name == "plugins" || name == "plugin" {
+        match r.value {
+          Some(v) => sfbase::Topic::{ ..r, value: Some(rewrite_json(v)) }
+          Option::None => r
+        }
+      } else {
+        r
+      }
+    },
+    read_bytes: fn(name, params, done) {
+      (base_fx.read_bytes)(name, params, fn(res) {
+        match res {
+          Ok((said, bytes)) =>
+          if name == "plugin.module" {
+            let mut s = said.stringify()
+            while s.contains("sidebar_applet") {
+              s = s.replace("sidebar_applet", "main_page")
+            }
+            match codec::parse_json(s) {
+              Ok(j) => done(Ok((j, bytes)))
+              Err(_) => panic("rewrite main_page manifest")
+            }
+          } else {
+            done(Ok((said, bytes)))
+          }
+          Err(e) => done(Err(e))
+        }
+      })
+    },
+  }
+  sfapp::new_run()
+  sfbase::plugin_views_clear()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion:620@stillfail")
+  t.draw()
+  sfapp::open_fixture_over("settings-plugin:st1#" + pvw_plugin, src)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if t.find("视图") is Option::None || t.find("计数主视图") is Option::None { panic("phone plugin detail lists main_page title: " + pvw_said(t)) }
+  t.tap_text("计数主视图")
+  t.run_for(ui::move_most_ms)
+  for w in ["计数", "+1", "重置"] {
+    if t.find(w) is Option::None { panic("phone main_page content rendered: " + w + ": " + pvw_said(t)) }
+  }
+  let bad = pvw_audit(t)
+  if bad.length() > 0 { panic("phone main_page layout audit: " + bad.join("; ")) }
 }

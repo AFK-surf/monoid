@@ -726,7 +726,7 @@ test "patience: a session not open in time is started again three times, then le
     let _ = owner.waiting.remove("s4")
     at = at + secs * 1000L
   }
-  debug_assert(cp_notices(db, "s4", "station.notice.networkRetrying") == 1, "s4 retrying notice told once")
+  debug_assert(cp_notices(db, "s4", "station.notice.silentRetrying") == 1, "s4 retrying notice told once")
   debug_assert(!fails("s4", "v-s4-3", at, TurnFailKind::Silent, false, false), "s4 left for a person after 2 retries")
   debug_assert(owner.waiting.get("s4").is_none(), "s4 no longer waiting")
   debug_assert(cp_notices(db, "s4", "station.notice.network") == 1, "s4 says station.notice.network")

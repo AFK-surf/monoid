@@ -1297,6 +1297,9 @@ jobs:
               updater)
                 grep -q stillfail-updater scripts/station-bundle.sh || { echo "$want: not bundled by this revision"; continue; }
                 ;;
+              mesh)
+                grep -q 'fail\.still\.mesh' scripts/station-bundle.sh || { echo "$want: not bundled by this revision"; continue; }
+                ;;
               station-pion|shell-apple-station)
                 grep -q stillfail-station-pion scripts/station-bundle.sh || { echo "$want: not bundled by this revision"; continue; }
                 ;;

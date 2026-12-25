@@ -56,9 +56,10 @@ pub fn choice_row_node(parent : view::View, label : () -> String, chosen : () ->
   list_row_rule_node(parent)
   parent.box(made_for=loc, fn(o) {
     if reach {
+      let out_y = link_pane_out_now()
       o
-      .margin(.Is((0.0, -link_pane_out, 0.0, -link_pane_out)), loc="src/controls/choice_row_node.pion@ui")
-      .padding(.Is((0.0, link_pane_out, 0.0, link_pane_out)), loc="src/controls/choice_row_node.pion@ui")
+      .margin(.Is((0.0, -out_y, 0.0, -out_y)), loc="src/controls/choice_row_node.pion@ui")
+      .padding(.Is((0.0, out_y, 0.0, out_y)), loc="src/controls/choice_row_node.pion@ui")
       .radius(.By(fn() { list_row_corner(o) }), loc="src/controls/choice_row_node.pion@ui")
       |> ignore
     }
