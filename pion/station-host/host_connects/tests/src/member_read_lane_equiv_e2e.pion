@@ -339,6 +339,7 @@ fn eqv_kind(m : host_mesh::PlaneMessage, tok : Int64, data : String) -> String {
     host_mesh::PlaneMessage::Watch(_) => "watch"
     host_mesh::PlaneMessage::WatchRostersLatch(_) => "watch"
     host_mesh::PlaneMessage::WatchMemberAuthority(_) => "watch"
+    host_mesh::PlaneMessage::WatchSlots(_) => "watch"
     host_mesh::PlaneMessage::WatchSaid(_) => "watch"
     host_mesh::PlaneMessage::Own(what) => "own " + eqv_clean(what, data)
     host_mesh::PlaneMessage::Fanout(a, b, _, _) => "fanout " + a + " " + eqv_clean(b, data)
@@ -581,7 +582,7 @@ fn eqv_run(w : World, base : String, name : String, inline : Bool, wrong : Array
               }
               let k = eqv_event_ids(eqv_unhandled(kind))
               // (the plane asked for rosters or registered startup watches (Watch, WatchRostersLatch,
-              // WatchMemberAuthority, WatchSaid) at its own time: no ask's doing)
+              // WatchMemberAuthority, WatchSlots, WatchSaid) at its own time: no ask's doing)
               if k != "roster" && k != "rosters" && k != "watch" { seen.push(k) }
               if k.starts_with("told ") || k.starts_with("more true") { done = true }
               if k.starts_with("streamed ") && path == "/events" { done = true }

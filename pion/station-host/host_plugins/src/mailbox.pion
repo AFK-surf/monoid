@@ -101,7 +101,8 @@ pub struct TrapRec {
 }
 
 /// One entry of the state, by key: `o:<ws>` an offer, `d:<ws>` dirty, `f:<ws>` in flight, `p:<ws>` pruned,
-/// `r:<ws>\n<peer>` a retry, `s:<ws>\n<peer>` a failure said, `t:<ws>` plugins' runs to write, `l:<ws>\n<seq>` a member's
+/// `r:<ws>\n<peer>` a retry, `b:<ws>\n<peer>` that retry waiting for a slot of this station's (`turned_away`), `room` slots
+/// freed that no such retry took yet, `s:<ws>\n<peer>` a failure said, `t:<ws>` plugins' runs to write, `l:<ws>\n<seq>` a member's
 /// ask, `rosters` the rosters' word not yet taken.
 pub enum Item {
   Offer(Pending)
@@ -465,6 +466,7 @@ pub fn SyncBox::worked(self : SyncBox, ws : String, peer : String) -> Bool {
   let k = pair_key(ws, peer)
   let was = self.state.with_lock(fn(st) {
     let _ = st.remove("r:" + k)
+    let _ = st.remove("b:" + k)
     let was = st.contains("s:" + k)
     let _ = st.remove("s:" + k)
     was
@@ -487,6 +489,7 @@ pub fn SyncBox::failed(self : SyncBox, ws : String, peer : String, now_ms : Int6
     }
     // timer: a failure's retry with backoff
     st.set("r:" + k, Item::Due(Retry::{ wait, due: now_ms + wait }))
+    let _ = st.remove("b:" + k)
     let say = !quiet && !st.contains("s:" + k)
     if say {
       st.set("s:" + k, Item::Mark)
@@ -495,11 +498,54 @@ pub fn SyncBox::failed(self : SyncBox, ws : String, peer : String, now_ms : Int6
   })
 }
 
+/// An ask of `peer` was not sent, this station having no slot free for it (`host_mesh::PEER_TRANSPORT_BUSY`): no failure
+/// of `peer`'s, so its backoff does not grow; due again as slots free (`slots_freed`), else after the backoff it had.
+/// Whether to say it, as `failed` does.
+pub fn SyncBox::turned_away(self : SyncBox, ws : String, peer : String, now_ms : Int64) -> Bool {
+  let k = pair_key(ws, peer)
+  self.state.with_lock(fn(st) {
+    let wait = match retry_of(st, k) {
+      Some(x) => x.wait
+      None => RETRY_FIRST_MS
+    }
+    // (slots freed between the refusal and here: at once, that word taken so it brings one ask alone)
+    let room = st.contains("room")
+    let _ = st.remove("room")
+    // timer: a failure's retry with backoff, when no slot is told freed
+    st.set("r:" + k, Item::Due(Retry::{ wait, due: if room { now_ms } else { now_ms + wait } }))
+    st.set("b:" + k, Item::Mark)
+    let say = !st.contains("s:" + k)
+    if say {
+      st.set("s:" + k, Item::Mark)
+    }
+    say
+  })
+}
+
+/// Slots this station was short of freed (`PlaneInbox::watch_slots`): what was turned away for them is due now.
+pub fn SyncBox::slots_freed(self : SyncBox, now_ms : Int64) -> Unit {
+  self.state.with_lock(fn(st) {
+    st.set("room", Item::Mark)
+    for k in under(st, "b:") {
+      match retry_of(st, k) {
+        Some(x) => st.set("r:" + k, Item::Due(Retry::{ wait: x.wait, due: now_ms }))
+        None => ()
+      }
+      let _ = st.remove("b:" + k)
+      let _ = st.remove("room")
+    }
+  })
+  self.wake.notify()
+}
+
 /// Forgets every retry and said failure of workspace `ws` (no longer one of this station's).
 pub fn SyncBox::forget_workspace(self : SyncBox, ws : String) -> Unit {
   self.state.with_lock(fn(st) {
     for peer in under(st, "r:" + ws + "\n") {
       let _ = st.remove("r:" + pair_key(ws, peer))
+    }
+    for peer in under(st, "b:" + ws + "\n") {
+      let _ = st.remove("b:" + pair_key(ws, peer))
     }
     for peer in under(st, "s:" + ws + "\n") {
       let _ = st.remove("s:" + pair_key(ws, peer))

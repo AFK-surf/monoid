@@ -1,0 +1,61 @@
+// A sync this station had no slot for goes again as one frees (`PlaneInbox::watch_slots`): the real `PluginsHandle` with a
+// plane this plays, on the mesh with one other station. Each head it asks is refused for a slot, then a slot is said free.
+// Counted as that station's failures, the refusals would be waited out for 5, 10, 20 and 40 s, long after a slot freed.
+
+import "host_mesh"
+import "host_plugins"
+import "station_sys"
+
+let SLOT_ASKS : Int = 5
+// Under what the refusals' backoffs add up to (75 s), far over what a loaded machine takes.
+let SLOT_ASKS_MS : Int64 = 30000L
+
+pub fn slots_e2e(world : World) -> Result[Unit, String] {
+  let data = station_sys::tmpdir() + "/host-plugins-slots-" + clock_monotonic_us().to_string()
+  if !fs_mkdir_p(world, data + "/mesh") {
+    return Err("mkdir")
+  }
+  let (me, other) = (hex_of(9), hex_of(2))
+  fs_write(world, data + "/mesh/cloud.json", "{\"origin\":\"http://127.0.0.1:9\",\"station\":\"" + me + "\",\"workspace\":\"" + WS + "\",\"workspace_name\":\"T\",\"name\":\"here\",\"relay_urls\":[],\"peers\":[{\"id\":\"" + other + "\",\"name\":\"there\",\"ips\":[]}],\"revocations\":[]}")?
+  let plane = host_mesh::PlaneInbox::new()
+  plane.listening.store(1)
+  let mut out : Result[Unit, String] = Ok(())
+  scope(world, fn(s : Scope) -> Unit {
+    let h = host_plugins::PluginsHandle::start(world, s, data, plane)
+    let mut slots : Option[host_mesh::RosterLatch] = None
+    let mut asked = 0
+    let end = clock_monotonic_us() / 1000L + SLOT_ASKS_MS
+    while asked < SLOT_ASKS {
+      let left = end - clock_monotonic_us() / 1000L
+      if left <= 0L {
+        out = Err("asked " + asked.to_string() + " of " + SLOT_ASKS.to_string() + " times in " + SLOT_ASKS_MS.to_string() + " ms: a refusal for a slot was waited out as a failure")
+        break
+      }
+      match plane.input.recv_timeout(left) {
+        Ok(Some(host_mesh::PlaneMessage::WatchSlots(l))) => slots = Some(l)
+        Ok(Some(host_mesh::PlaneMessage::Ask(_, peer, rq, _, _, to))) => {
+          if peer != other || !rq.contains("plugin.registry.head") {
+            out = Err("asked " + peer + ": " + rq)
+            break
+          }
+          asked = asked + 1
+          to.tell_unreached(host_mesh::PEER_TRANSPORT_BUSY)
+          match slots {
+            Some(l) => l.notify()
+            None => {
+              out = Err("the plugins do not watch the slots")
+              break
+            }
+          }
+        }
+        Ok(None) => {
+          out = Err("the plane closed")
+          break
+        }
+        _ => ()
+      }
+    }
+    h.stop()
+  })
+  out
+}
