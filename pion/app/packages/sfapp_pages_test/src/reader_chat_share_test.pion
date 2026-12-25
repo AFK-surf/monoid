@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "hostapi"
 import "settings"
 import "sf"
 import "sfapp"
@@ -218,5 +219,33 @@ test "chat attachment card menu offers Share on iOS and starts a share download"
       }
     }
     None => panic("expected build.log attachment card on screen")
+  }
+}
+
+///|
+test "iOS native overlay bar emits Share for chat video and starts a share download when triggered" {
+  let calls : Array[(String, codec::Json)] = []
+  sfapp::new_run()
+  let src = (watch_calls(calls))(sffixture::fixture("chat-preview-video"))
+  let t = ui::Tester::new(
+    fn(c) { sfapp::view(c, src) },
+    tree=sfapp::app_tree(src),
+    w=951.0,
+    h=669.0,
+    platform=1,
+    nav_able=true,
+    loc="src/sfapp_pages_test/reader_chat_share_test.pion:218:11-218:70@stillfail",
+  )
+  t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":84}}")
+  t.run_for(ui::move_most_ms)
+  let said = t.nav_said()
+  if !said.contains("over/share") {
+    panic("expected native overlay bar to emit Share action for chat video, got: " + said)
+  }
+  let nav_id = if said.contains("\"act/over/share\"") { "act/over/share" } else { "over/share" }
+  t.post(hostapi::system_channel, "{\"nav\":\"\{nav_id}\"}")
+  t.run_for(ui::move_most_ms)
+  if share_call_count(calls) != 1 {
+    panic("expected 1 download.start with purpose=share from native media overlay bar, got \{share_call_count(calls)}")
   }
 }
