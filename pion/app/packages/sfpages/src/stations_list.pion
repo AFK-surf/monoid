@@ -453,7 +453,8 @@ pub fn stations_first_scene_node(b : view::View, core : settings::Core, here : (
   // (where the workspace's org binds its stations itself, no first one asked for over what says so under it: that
   // there is none, no lead)
   let byod = fn() { settings::station_byod_here(core, here()) }
-  sf::first_one_node(b, fn() { if byod() { sf::t("android-settings.station.first") } else { sf::t("web-pages.remote.noStations") } }, lead=fn() { if byod() { sf::t("android-settings.station.firstNote") } else { "" } }, balance_lead=true, art=fn(a) {
+  let l4es_offered = fn() { byod() && !ws_org(ws().value) && settings::manages(core, here()) == Some(true) }
+  sf::first_one_node(b, fn() { if byod() { sf::t("android-settings.station.first") } else { sf::t("web-pages.remote.noStations") } }, lead=fn() { if l4es_offered() { sf::t("android-settings.station.firstNoteCloud") } else if byod() { sf::t("android-settings.station.firstNote") } else { "" } }, balance_lead=true, art=fn(a) {
     a.pick(fn() { sf::theme().dark }, fn(x, dark) {
       sf::drawable_node(x, if dark { "illus_no_station_dark" } else { "illus_no_station" }, sl_first_art_w, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
     }, loc="src/sfpages/stations_list.pion@stillfail")
@@ -469,20 +470,39 @@ pub fn stations_first_scene_node(b : view::View, core : settings::Core, here : (
           None
         } else {
           let byod = settings::station_byod_here(core, here())
-          Some((here().workspace, byod && settings::manages(core, here()) == Some(true), add(), byod))
+          Some((here().workspace, byod && settings::manages(core, here()) == Some(true), add(), byod, ws_org(ws().value)))
         }
       }, fn(e, can) {
         match can {
-          Some((_, true, _, _)) => settings::first_station_steps_node(e, core, signals::untracked(here))
-          Some((_, false, true, _)) =>
-          sf::button_opens_node(e, fn() { sf::t("web-pages.settings.stations.add") }, adding, tone=.Primary, icon="plus", loc="src/sfpages/stations_list.pion@stillfail") |> ignore
-          Some((_, false, false, byod)) =>
-          e.box(fn(w) {
-            sf::style_node(w, fn() { sl_wait_box() }, loc="src/sfpages/stations_list.pion@stillfail")
-            w.ground(.By(fn() { sf::alpha(sl_warn, 0.12) }), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
-            sf::words_node(w, fn() { sf::t(if byod { "android-settings.station.wait" } else { "android-settings.station.orgBound" }) }, fn() { sl_wait_words }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
-          }, loc="src/sfpages/stations_list.pion@stillfail")
-          |> ignore
+          Some((_, true, _, _, false)) => {
+            e.width_share(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail").padding(.Is((0.0, ui::Space::px(.S2), 0.0, 0.0)), loc="src/sfpages/stations_list.pion@stillfail").gap(.Is(ui::Space::px(.S3)), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+            first_station_l4es_node(e, core, here)
+            settings::first_station_steps_node(e, core, signals::untracked(here), has_cloud=true)
+          }
+          Some((_, true, _, _, true)) => settings::first_station_steps_node(e, core, signals::untracked(here))
+          Some((_, false, true, _, org)) => {
+            if !org {
+              e.width_share(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail").gap(.Is(ui::Space::px(.S3)), loc="src/sfpages/stations_list.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+              e.show(fn() { !serverless_pending(core, here()).is_empty() }, fn(p) {
+                first_station_l4es_node(p, core, here)
+              }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+            }
+            sf::button_opens_node(e, fn() { sf::t("web-pages.settings.stations.add") }, adding, tone=.Primary, icon="plus", loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+          }
+          Some((_, false, false, byod, org)) => {
+            if !org {
+              e.width_share(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail").gap(.Is(ui::Space::px(.S3)), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+              e.show(fn() { !serverless_pending(core, here()).is_empty() }, fn(p) {
+                first_station_l4es_node(p, core, here)
+              }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+            }
+            e.box(fn(w) {
+              sf::style_node(w, fn() { sl_wait_box() }, loc="src/sfpages/stations_list.pion@stillfail")
+              w.ground(.By(fn() { sf::alpha(sl_warn, 0.12) }), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+              sf::words_node(w, fn() { sf::t(if byod { "android-settings.station.wait" } else { "android-settings.station.orgBound" }) }, fn() { sl_wait_words }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+            }, loc="src/sfpages/stations_list.pion@stillfail")
+            |> ignore
+          }
           None =>
           sf::wait_line_node(e, fn() {
             match ws().error {

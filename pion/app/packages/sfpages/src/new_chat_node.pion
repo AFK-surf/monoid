@@ -220,10 +220,39 @@ pub fn new_chat_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace
           // and says why each of those there is not reached)
           // (where none is added from here, the org binding its stations or hiding them, none is asked for: that there is
           // none, and who adds one, as the chats' list says)
+          let here = fn() { settings::here_of(frame.core, w.id, w.name) }
+          let starting = fn() { serverless_starting(frame.core, here()) }
           let adds = fn() { sfbase::workspace_feature_allowed(w.id, "stations") && (frame.core.stations_own)() }
-          new_alone_node(p, "illus_no_station", fn() { if adds() { sf::t("android-settings.station.first") } else { sf::t("web-pages.remote.noStations") } }, fn() {
-            if adds() { sf::t("android-settings.station.firstNote") } else { no_station_said(frame.core) }
-          }, fn(a) { first_station_acts_node(a, frame.core, fn() { settings::here_of(frame.core, w.id, w.name) }) })
+          let stations_shown = fn() { sfbase::workspace_feature_allowed(w.id, "stations") }
+          new_alone_node(p, "illus_no_station", fn() {
+            if starting() is Some(_) {
+              sf::t("web-main.newChat.serverlessStartingTitle")
+            } else if adds() {
+              sf::t("android-settings.station.first")
+            } else {
+              sf::t("web-pages.remote.noStations")
+            }
+          }, fn() {
+            match starting() {
+              Some(m) => sf::t("web-main.newChat.serverlessStartingNote", args=[("name", settings::text(Some(m), "name"))])
+              Option::None => if adds() { sf::t("android-settings.station.firstNote") } else { no_station_said(frame.core) }
+            }
+          }, fn(a) {
+            a.pick(fn() { (starting() is Some(_), stations_shown()) }, fn(b, k) {
+              let (is_starting, can_see) = k
+              if is_starting {
+                b.box(fn(col) {
+                  col.gap(.Is(ui::Space::px(.S3)), loc="src/sfpages/new_chat_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+                  sf::wait_line_node(col, fn() { sf::t("web-pages.settings.serverless.startingNote") }, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+                  if can_see {
+                    sf::button_node(col, fn() { sf::t("web-main.newChat.seeStations") }, fn() { sfbase::open_page(.Place("stations")) }, tone=.Plain, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+                  }
+                }, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+              } else {
+                first_station_acts_node(b, frame.core, here)
+              }
+            }, loc="src/sfpages/new_chat_node.pion@stillfail")
+          })
         }
         .NoneUp => {
           // (this machine's own station among them, stopped: started here, its name said; how it stands read again
