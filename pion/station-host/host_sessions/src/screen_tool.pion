@@ -5,6 +5,7 @@ import "host_runtime"
 import "host_shim"
 import "host_upkeep"
 import "sql_db"
+import "station_ops"
 import "station_sys"
 import "station_common"
 
@@ -16,7 +17,19 @@ fn screen_agent_name(db : sql_db::Db, session : String) -> String {
   "agent: "+title
 }
 
-fn screen_tool_view(screen : base_codec::Json, link : base_codec::Json) -> base_codec::Json {
+/// Where a person's view is, for an agent to name it to them: the app, the device (its id's start), how long it has been
+/// open (screens/hub.ts `viewOn`).
+fn screen_view_on(view : base_codec::Json, now_ms : Int64) -> String {
+  let client = field(view,"client")
+  let device = field(view,"device")
+  let gone = now_ms-station_common::json_int64_field(view,"at").unwrap_or(now_ms)
+  let minutes = if gone > 0L { (gone+30000L)/60000L } else { 0L }
+  let opened = if minutes < 1L { "just now" } else if minutes < 120L { minutes.to_string()+" min ago" } else { ((minutes+30L)/60L).to_string()+" h ago" }
+  (if client != "" { client } else { "an app that does not say its name" })+
+  (if device != "" { ", device "+(if device.length() > 12 { device.slice(0,12) } else { device }) } else { "" })+", opened "+opened
+}
+
+fn screen_tool_view(screen : base_codec::Json, link : base_codec::Json, now_ms : Int64) -> base_codec::Json {
   let fields = [("link",link)]
   let on : Array[base_codec::Json] = []
   if let Obj(from) = screen {
@@ -25,12 +38,9 @@ fn screen_tool_view(screen : base_codec::Json, link : base_codec::Json) -> base_
       if pair.0 != "views" { fields.push(pair); continue }
       if let Arr(rows) = pair.1 {
         for view in rows {
-          let shaped = [("view",prop(view,"id")),("who",prop(view,"name")),("controlling",prop(view,"control"))]
-          if !(prop(view,"agent") is Bool(true)) {
-            let client = field(view,"client")
-            let app = field(view,"app")
-            shaped.push(("where",base_codec::json_str(if client != "" { client } else if app != "" { app } else { "still.fail" })))
-          }
+          let shaped = [("view",prop(view,"id")),("who",prop(view,"name"))]
+          if !(prop(view,"agent") is Bool(true)) { shaped.push(("where",base_codec::json_str(screen_view_on(view,now_ms)))) }
+          shaped.push(("controlling",prop(view,"control")))
           on.push(base_codec::json_obj(shaped))
         }
       }
@@ -60,7 +70,8 @@ fn screen_pages_json(data : String, ws : Option[String], now_secs : Double) -> O
 
 fn screen_tool_list(screens : Array[base_codec::Json], ids : Array[String], data : String, id : String, ws~ : Option[String] = None) -> base_codec::Json {
   if id != "" && !ids.contains(id) { return text_result("no screen "+id+" on this station (it has: "+ids.join(", ")+")",true) }
-  let pages = screen_pages_json(data, ws, host_shim::wall_ms().to_double() / 1000.0)
+  let now_ms = host_shim::wall_ms()
+  let pages = screen_pages_json(data, ws, now_ms.to_double() / 1000.0)
   let shown : Array[base_codec::Json] = []
   for screen in screens {
     let key = field(screen,"id")
@@ -69,7 +80,7 @@ fn screen_tool_list(screens : Array[base_codec::Json], ids : Array[String], data
       Some(link) => base_codec::json_str(link)
       None => base_codec::json_null()
     }
-    shown.push(screen_tool_view(screen,link))
+    shown.push(screen_tool_view(screen,link,now_ms))
   }
   let listing = base_codec::json_stringify(base_codec::json_arr(shown))
   let how = if pages.is_some() {
@@ -110,6 +121,7 @@ fn handle_live_screen_tool(w : World, db : sql_db::Db, session : String, connect
   }
   let ids : Array[String] = []
   for screen in screens { ids.push(field(screen,"id")) }
+  if id != "" && connects.user_screens.owns(id) { return text_result(station_ops::tr(station_ops::Lang::En,"station.screen.userOnly",[]),true) }
   if action == "" || action == "list" { return screen_tool_list(screens,ids,data,id,ws=caller_ws) }
   if id == "" { return text_result(action+" needs id, the screen",true) }
   if !ids.contains(id) { return text_result("This screen is no longer on this station",true) }
@@ -123,12 +135,15 @@ fn handle_live_screen_tool(w : World, db : sql_db::Db, session : String, connect
   match views.change_view(id,view,op,screen_agent_name(db,session)) {
     Err((404,_)) => text_result("This connection has already ended",true)
     Err((_,e)) => text_result(e,true)
-    Ok(n) => text_result(match action {
-      "take_control" => n.to_string()+" people's views of "+id+" now only look; your input goes through until one of them takes it back. Tell them when you are done."
-      "disconnect" => "View "+view+" of "+id+" disconnected; it is not opened again by itself."
-      "watch_only" => "View "+view+" of "+id+" now only looks."
-      _ => n.to_string()+" people's views of "+id+" disconnected."
-    },false)
+    Ok(n) => {
+      host_upkeep::station_log_info(w,"screens","an agent let go of a view",[("session",base_codec::json_str(session)),("screen",base_codec::json_str(id)),("action",base_codec::json_str(action)),("view",base_codec::json_str(view))])
+      text_result(match action {
+        "take_control" => n.to_string()+" people's views of "+id+" now only look; your input goes through until one of them takes it back. Tell them when you are done."
+        "disconnect" => "View "+view+" of "+id+" disconnected; it is not opened again by itself."
+        "watch_only" => "View "+view+" of "+id+" now only looks."
+        _ => n.to_string()+" people's views of "+id+" disconnected."
+      },false)
+    }
   }
 }
 

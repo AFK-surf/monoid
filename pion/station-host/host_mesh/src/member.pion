@@ -444,6 +444,8 @@ struct Members {
   streams : Map[Int64,MemberStream]
   // Full-duplex member streams (Terminal, Phone), by their token.
   duplex : Map[Int64,MemberDuplex]
+  // The lent phones' connections, asked whether they are there, by their offer's token (phone_silence.pion).
+  phone_beats : Map[Int64,PhoneBeat]
   mut duplex_sink : Option[DuplexQueue[MemberDuplexOpen]]
   // Pending reverse conn.openBi() requests from authorized Phone actors.
   reverse_reqs : Channel[ReverseBiReq]
@@ -483,7 +485,7 @@ struct Members {
   mut busy_suppressed : Int
 }
 
-fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),tool_asks:Map::new(),local:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,refused:[],recheck:false,authority:[],quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new(),seen:SeenDevices::new(),device_keys:DeviceKeysHolder::new(),leaves:MemberLeaves::new(),lock_events:LockEvents::new(),refusal_watching:Map::new(),refusal_stopped:Map::new(),door_meta:Map::new(),door_came:Map::new(),door_cause:Map::new(),closing_why:Map::new(),busy_warn_at:-1L,busy_suppressed:0} }
+fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),tool_asks:Map::new(),local:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),phone_beats:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,refused:[],recheck:false,authority:[],quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new(),seen:SeenDevices::new(),device_keys:DeviceKeysHolder::new(),leaves:MemberLeaves::new(),lock_events:LockEvents::new(),refusal_watching:Map::new(),refusal_stopped:Map::new(),door_meta:Map::new(),door_came:Map::new(),door_cause:Map::new(),closing_why:Map::new(),busy_warn_at:-1L,busy_suppressed:0} }
 
 fn Plane::warn_member_busy(self : Plane, via : String, path : String, queue : MemberQueue, now_ms : Int64 = -1L) -> Unit {
   let at = if now_ms >= 0L { now_ms } else { clock_monotonic_us() / 1000L }
@@ -537,6 +539,7 @@ fn Plane::member_accepted(self : Plane, handle : Int64, device : String, secs : 
   self.members.doors.set(handle,door)
   self.members.door_came.set(handle,clock_now_ms_host())
   self.member_issue(handle,Credentials,mesh_door::direct_conn_accept_bi(handle))
+  self.ask_older(handle,device)
 }
 
 fn refused(why : String, reason : String) -> mesh_door::Refusal {
@@ -906,6 +909,7 @@ fn Plane::member_completed(self : Plane, w : Option[World], d : host_shim::Shell
     DuplexMedia(token,answer) => { self.duplex_media_done(token,answer,d.error == "" && decoded(d.json) is Bool(true)); return true }
     DuplexPathsReply(answer) => { let _ = answer.send(if d.error == "" { d.json } else { "[]" }); return true }
     ReverseOpen(req_id) => { match w { Some(world) => self.reverse_open_done(world,req_id,read_handle(decoded(d.json)),d.error); None => () }; return true }
+    PhoneAnswers(token) => { self.phone_beat_answered(token,d.error != "" || decoded(d.json) is Bool(true),now); return true }
     StreamZstdOpen(token) => { self.stream_zstd_opened(token, d); return true }
     StreamZstdPush(token, finishing) => { self.stream_zstd_pushed(token, finishing, d); return true }
     _ => ()
@@ -914,6 +918,7 @@ fn Plane::member_completed(self : Plane, w : Option[World], d : host_shim::Shell
   let handle = read_handle(decoded(d.json))
   match call.step {
     Closing => ()
+    OlderAnswers => self.older_answered(door,d)
     ClosedWhy => { self.member_closed_why(door,d); return true }
     Credentials => {
       if d.error != "" || handle < 0L {
@@ -1025,7 +1030,7 @@ fn Plane::member_completed(self : Plane, w : Option[World], d : host_shim::Shell
     StreamZstdOpen(_) | StreamZstdPush(_, _) => ()
     StreamWrite(token) => self.stream_written(token,d.error == "")
     StreamEnd(token) => { match self.members.streams.get(token) { Some(st) => { self.stream_close_zstd(st); door.state.finish_request_stream(st.sid) }; None => () }; let _ = self.members.streams.remove(token) }
-    DuplexRead(_) | DuplexWrite(_) | DuplexEnd(_) | DuplexMedia(_,_) | DuplexPathsReply(_) | ReverseOpen(_) => ()
+    DuplexRead(_) | DuplexWrite(_) | DuplexEnd(_) | DuplexMedia(_,_) | DuplexPathsReply(_) | ReverseOpen(_) | PhoneAnswers(_) => ()
   }
   true
 }

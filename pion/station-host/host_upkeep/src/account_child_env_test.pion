@@ -13,6 +13,7 @@ test "account command: agentEnv reaches the program, and what the call sets and 
     Err(e) => panic(e)
   }
   debug_assert(account_command(w, t, data, ["env", "/bin/sh", "-c", "exit 7"], 10000) == Err("exit 7"), "its exit")
+  debug_assert(account_command(w, t, data, ["env", "/bin/sh", "-c", "echo out; exit 1"], 10000, any_exit=true) == Ok("out\n"), "what it said as it exited 1")
   debug_assert(account_command(w, t, data, ["env", "no-such-program-here"], 10000) is Err(_), "not there")
   host_runtime::cancel(t)
   debug_assert(account_command(w, t, data, ["env", "/bin/sh", "-c", "echo late"], 10000) is Err(_), "stopping")

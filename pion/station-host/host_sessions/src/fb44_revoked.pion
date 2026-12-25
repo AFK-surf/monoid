@@ -112,6 +112,8 @@ fn ProfileDoor::mark_borrow_unavailable(
   not_renewed~ : Bool = false,
 ) -> Unit {
   self.tokens.borrowed.borrow_failed.set(id, true)
+  let orders = self.tokens.borrowed.orders
+  orders.keep(id, Some(orders.start(id)))
   let (prev_check, _) = status_of(db, id)
   let detail = if not_renewed { words.tr("station.share.notRenewed", []) } else { words.tr("station.share.hostOffline", [("host", host_name)]) }
   let failed = borrowed_offline_check(prev_check, detail, if not_renewed { "auth" } else { "transient" })

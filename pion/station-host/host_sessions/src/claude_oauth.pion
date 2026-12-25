@@ -389,12 +389,12 @@ fn claude_renew_with(
 let CLAUDE_UNSAVED : String = "the renewed Claude login could not be saved"
 let CLAUDE_NO_ACCOUNT : String = "the renewed Claude login's Keychain account could not be told"
 
-fn claude_creds_save(w : World, stop : host_runtime::CancelToken, dir : String, keychain : Bool, text : String) -> Result[Unit, String] {
+fn claude_creds_save(w : World, stop : host_runtime::CancelToken, dir : String, keychain : Bool, text : String, security~ : String = "security") -> Result[Unit, String] {
   if !keychain { return if station_sys::write_file_atomic(dir + "/.credentials.json", text.to_bytes(), mode=384) { Ok(()) } else { Err(CLAUDE_UNSAVED) } }
   let account = match run_status_cmd(w, stop, ["/usr/bin/id", "-un"], Map::new(), [], dir) { Some((0, out, _)) => out.trim(); _ => return Err(CLAUDE_NO_ACCOUNT) }
   if account == "" || account.contains("\"") || account.contains("\\") || account.contains("\n") || account.contains("\r") { return Err(CLAUDE_NO_ACCOUNT) }
   let input = "add-generic-password -U -a \"" + account + "\" -s \"" + CLAUDE_KEYCHAIN + "\" -X \"" + base_codec::hex_encode(text.to_bytes()) + "\"\n"
-  let child = match proc::child_spawn(w, ["security", "-i"], proc::SpawnOptions::{ ..proc::spawn_options(), cwd: dir }) { Ok(c) => c; Err(_) => return Err("the renewed Claude login could not be saved in the Keychain") }
+  let child = match proc::child_spawn(w, [security, "-i"], proc::SpawnOptions::{ ..proc::spawn_options(), cwd: dir }) { Ok(c) => c; Err(_) => return Err("the renewed Claude login could not be saved in the Keychain") }
   let wrote = match proc::child_write_stdin_str(w, child, input) { Ok(n) => n == input.length(); Err(_) => false }
   proc::child_close_stdin(w, child)
   let deadline = clock_monotonic_us() / 1000L + 10000L

@@ -1013,10 +1013,8 @@ fn check_profile_checked(
               }
               return check_result(w, "failed", words.tr("station.profile.checkError", [("error", "kiro-cli whoami")]), None, None)
             }
-            if email != "" {
-              let _ = fs_mkdir_p(w, home + "/kiro")
-              let _ = host_upkeep::write_private(home + "/kiro/account.json", base_codec::json_stringify(base_codec::json_obj([("email", base_codec::json_str(email))])) + "\n")
-            }
+            // (beside the way it signs in, which signing in again reads: never the email alone)
+            kiro_note_account(home, email, kiro_method_in(stdout))
             let models = match run_status_cmd(w, stop, ["kiro-cli", "chat", "--list-models", "--format", "json"], env_set, unset, home) {
               Some((0, ms_out, _)) => {
                 let ms = parse_model_ids(ms_out, false)

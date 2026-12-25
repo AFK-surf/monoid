@@ -1,0 +1,84 @@
+// The directory someone named for a chat (one continued from a terminal, one opened in a folder of this machine) looked
+// at before its agent starts there, as actor.ts `openAgent` does: a runtime started where the station may not read exits
+// at once with nothing to say why, so its turn says it instead and no agent is started. The look is ops/places.ts
+// `directory`'s, on the wait pool and never on the sessions actor (a folder macOS protects waits for still.fail Helper,
+// one on a network disk for its server); the start is held meanwhile as one waiting for its login is (claude_handed.pion).
+
+import "base_codec"
+import "host_connects"
+import "host_native"
+import "host_runtime"
+
+// What is known of the directory of a start held for it.
+enum LaunchDir {
+  Looking
+  // (why no agent may start there, "" where one may)
+  Looked(String)
+}
+
+struct LaunchDirJob {
+  session : String
+  profile : String
+  dir : String
+  data : String
+  drive : Option[host_connects::DriveHttpState]
+  box : host_runtime::Mailbox[Request]
+}
+
+fn LaunchDirJob::run(self : LaunchDirJob, w : World, stop : host_runtime::CancelToken) -> Unit {
+  let places = places_for_session(w, stop, self.data, self.drive)
+  self.tell(launch_dir_refused(places, self.dir, launch_dir_lang(self.data)))
+}
+
+// (a pool that takes no more, or stops: the start goes on as if it had not been asked)
+fn LaunchDirJob::refuse(self : LaunchDirJob) -> Unit { self.tell("") }
+
+fn LaunchDirJob::tell(self : LaunchDirJob, why : String) -> Unit {
+  if self.box.send(Request::LaunchDirLooked(self.session, self.profile, why)) { wake() }
+}
+
+fn launch_dir_lang(data : String) -> String { match host_native::config_snapshot(data) { Ok(cfg) => cfg.language; Err(_) => "" } }
+
+// Why no agent may start in `dir`, in the station's language; "" where one may.
+fn launch_dir_refused(places : host_connects::Places, dir : String, lang : String) -> String {
+  match places.directory(dir, host_connects::PlaceAsker::person(lang~)) {
+    Ok(_) => ""
+    Err(r) => r.message
+  }
+}
+
+// Whether a start of the session `row` waits for its directory to be looked at, asked for here where it is not yet. None
+// where nobody named one (its room is the station's own), where its agent is running there already, and where no pool can
+// take the look.
+fn launch_dir_waiting(owner : TurnOwner, row : Map[String, base_codec::Json]) -> Bool {
+  let (key, dir) = (text_column(row, "key"), text_column(row, "cwd").trim())
+  if dir == "" || owner.warm.contains(key) { return false }
+  match owner.failover.launch_dirs.get(key) {
+    Some(Looking) => return true
+    Some(Looked(_)) => return false
+    None => ()
+  }
+  match owner.failover.waits {
+    Some(pool) => {
+      let job = LaunchDirJob::{ session: key, profile: text_column(row, "profile"), dir, data: owner.data, drive: owner.failover.launch_drive, box: owner.box }
+      if !pool.submit(Job::LaunchDir(job)) { return false }
+      owner.failover.launch_dirs.set(key, LaunchDir::Looking)
+      true
+    }
+    None => false
+  }
+}
+
+// Why the session `row`'s agent may not start, as the look it waited for found.
+fn launch_dir_refusal(owner : TurnOwner, row : Map[String, base_codec::Json]) -> Result[Unit, String] {
+  match owner.failover.launch_dirs.get(text_column(row, "key")) { Some(Looked(why)) if why != "" => Err(why); _ => Ok(()) }
+}
+
+// The look at `key`'s directory came: every start held on `profile` goes on (`resume`, `replay`), each asking again what
+// it waits for, and what was found is let go of, so the next start looks anew.
+fn launch_dir_looked(owner : TurnOwner, key : String, why : String, resume : () -> Unit, replay : () -> Unit) -> Unit {
+  owner.failover.launch_dirs.set(key, LaunchDir::Looked(why))
+  resume()
+  replay()
+  let _ = owner.failover.launch_dirs.remove(key)
+}

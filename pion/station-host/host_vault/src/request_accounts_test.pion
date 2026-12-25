@@ -236,11 +236,15 @@ test "encrypted vault: a request of a station from before, decided before anythi
   w.p.done()
 }
 
-test "encrypted vault: a secret is not kept where its owner has no device for it, though another with their email has" (world : World) {
+test "encrypted vault: a secret kept before its owner had a device for it is sealed to theirs alone as it comes" (world : World) {
   station_sys::set_world(world)
   let w = ra_world(PA_OLD, PA_OLD)
+  let id = ra_saved(w.save(w.p.chat("s1", PA_OLD, "alice")))
+  pa_must(w.sealed_to(id).length() == 0, "to nobody yet")
   w.boxes("bob", PA_OLD)
-  match w.save(w.p.chat("s1", PA_OLD, "alice")) { Err(e) => pa_must(grant_error(e).contains("is registered for this owner"), grant_error(e)); Ok(_) => panic("sealed to nobody of theirs") }
+  pa_must(w.sealed_to(id).length() == 0, "not to Mei's, whose email the request says")
+  w.boxes("alice", PA_NEW)
+  pa_must(w.sealed_to(id) == [VM_ALICE_DEV], "sealed to Lin's device alone")
   w.p.done()
 }
 

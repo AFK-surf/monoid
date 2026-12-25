@@ -4,6 +4,7 @@ import "host_runtime"
 import "station_sys"
 
 extern "C" fn upkeep_command_stdin(packed : Ptr, len : Int, argc : Int, stdin_path : Ptr, cancel : Int, timeout : Int, size : Ptr) -> Ptr
+extern "C" fn upkeep_command_said(packed : Ptr, len : Int, argc : Int, cancel : Int, timeout : Int, size : Ptr, exit_code : Ptr) -> Ptr
 extern "C" fn upkeep_git_query(packed : Ptr, len : Int, argc : Int, timeout : Int, size : Ptr, exit_code : Ptr) -> Ptr
 
 fn pack_command(args : Array[String]) -> Result[String, String] {
@@ -80,6 +81,26 @@ pub fn command_with_stdin(w : World, token : host_runtime::CancelToken, args : A
   let res = command_with_stdin_fd(args, stdin_path, fd, timeout)
   host_runtime::unsubscribe(w,token,fd)
   res
+}
+
+// What `args` writes to its standard output within `timeout` ms however it exits: a status command that exits non-zero
+// to say no (`claude auth status`, signed out) still says it in what it writes.
+fn command_said(w : World, token : host_runtime::CancelToken, args : Array[String], timeout : Int) -> Result[String,String] {
+  let buf = pack_command(args)?
+  if host_runtime::cancelled(token) { return Err(args[0] + " failed or was cancelled") }
+  let fd = host_runtime::subscribe(token)
+  if fd < 0 { return Err("cannot subscribe to process cancellation") }
+  let size = ptr_alloc(4L)
+  let exit_code = ptr_alloc(4L)
+  let p = upkeep_command_said(buf.as_cstr(),buf.to_bytes().length(),args.length(),fd,timeout,size,exit_code)
+  let n = ptr_read_i32(size,0L)
+  ptr_free(size)
+  ptr_free(exit_code)
+  host_runtime::unsubscribe(w,token,fd)
+  if ptr_is_null(p) { return Err(args[0] + " failed or was cancelled") }
+  let text = bytes_from_ptr(p,n).to_string()
+  ptr_free(p)
+  Ok(text)
 }
 
 /// What `args` writes to its standard output once it exits 0 within `timeout` ms (8 MiB at most), the station stopping

@@ -215,7 +215,7 @@ test "claude-pacing: submit_quota deduplicates in-flight Claude and preserves cl
   // Clear in-flight and saturate WaitPool: submit_quota returns false and preserves claude_due.
   let _ = door.tokens.quota_in_flight.remove("cc")
   door.tokens.claude_due.set("cc", now)
-  while door.submit(AskHost("x", true, 0L, 0L, false, ""), None) { () }
+  while door.submit(AskHost("x", true, 0L, 0L, false, "", LentRead::Host), None) { () }
   debug_assert(!door.submit_quota("cc", cc, None), "pool full rejects submit")
   debug_assert(door.tokens.claude_due.get("cc") == Some(now), "claude_due preserved when pool is full")
   while ajq_drain_pool_jobs(pool).length() > 0 { () }

@@ -893,10 +893,10 @@ test "Written and Read re-trigger deliver_pending for queued user steer messages
   let _ = enqueue("steer-1", 1010L)
   deliver_once(1010L)
   debug_assert(!(run.input.try_recv() is Ok(Some(_))), "steer-1 skipped while pending is Some")
-  // Only an unread message in the runner holds a post. A queued message alone cannot keep it held.
+  // A post is held for a message still queued as for one the runner has not read: it would answer neither.
   let to = base_codec::json_str("CHAT/" + key)
   let post = base_codec::json_obj([("to", to), ("text", base_codec::json_str("Update"))])
-  debug_assert(hold_or_resolve_post(db, owner, key, post) is PostGuard::Dispatch(_, None), "queued only")
+  debug_assert(hold_or_resolve_post(db, owner, key, post) is PostGuard::Immediate(_) && run.held.contains("held-1"), "held for the queued steer-1")
   // Wrong turn ID is ignored and does not trigger redelivery.
   debug_assert(handle_turn_written(db, owner, key, "wrong-turn", 1015L) is Ok(false), "wrong turn ignored on Written")
   debug_assert(run.pending.is_some(), "wrong turn leaves pending intact")
@@ -922,14 +922,13 @@ test "Written and Read re-trigger deliver_pending for queued user steer messages
   debug_assert(handle_turn_read(db, owner, key, "wrong-turn") is Ok(false), "wrong turn ignored on Read")
   debug_assert(run.unread, "wrong turn leaves unread intact")
   let resend = base_codec::json_obj([("to", to), ("send", base_codec::json_str("held-1"))])
-  debug_assert(hold_or_resolve_post(db, owner, key, post) is PostGuard::Immediate(_), "unread steer-1 holds the post")
   debug_assert(hold_or_resolve_post(db, owner, key, resend) is PostGuard::Immediate(_), "still unread")
   debug_assert(run.held.length() == 1 && run.held.contains("held-1"), "resend keeps the same held post")
 
   // `Request::Read` runs `handle_turn_read`: commits steer-1, clears `unread`, and signals redelivery for queued steer-2.
   let wake_read = match handle_turn_read(db, owner, key, "t1", at_ms=1050L) { Ok(b) => b; Err(e) => panic(e.message) }
   debug_assert(wake_read, "handle_turn_read must signal redelivery for queued steer-2")
-  debug_assert(hold_or_resolve_post(db, owner, key, resend) is PostGuard::Dispatch(_, Some("held-1")), "Read releases the post while steer-2 is still queued")
+  debug_assert(hold_or_resolve_post(db, owner, key, resend) is PostGuard::Immediate(_), "still held for the queued steer-2")
   if wake_read { deliver_once(1050L) }
   match run.input.try_recv() {
     Ok(Some(msg)) => debug_assert(msg.contains("steer-2"), "steer-2 delivered after Read: " + msg)
@@ -940,10 +939,17 @@ test "Written and Read re-trigger deliver_pending for queued user steer messages
   // 3) Once acknowledged and read with no remaining deliveries, both handlers return false; non-steerable also returns false.
   debug_assert(handle_turn_written(db, owner, key, "t1", 1060L) is Ok(false), "no pending deliveries -> Written false")
   debug_assert(handle_turn_read(db, owner, key, "t1") is Ok(false), "no pending deliveries -> Read false")
+  debug_assert(hold_or_resolve_post(db, owner, key, resend) is PostGuard::Dispatch(_, Some("held-1")), "all read: sent as written")
   let _ = enqueue("steer-3", 1070L)
   owner.active.set(key, Running::{ ..run, steerable: false, pending: None, unread: true })
   debug_assert(handle_turn_read(db, owner, key, "t1") is Ok(false), "non-steerable run -> Read false")
-  debug_assert(hold_or_resolve_post(db, owner, key, post) is PostGuard::Dispatch(_, None), "a non-steerable turn cannot read queued steer-3")
+  match hold_or_resolve_post(db, owner, key, post) {
+    PostGuard::Immediate(res) => {
+      let said = gcc_result_text(res)
+      debug_assert(said.contains("This turn cannot receive the pending messages") && said.contains("end this turn normally") && !said.contains("handover"), said)
+    }
+    _ => panic("held for steer-3, which only the next turn reads")
+  }
 
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)

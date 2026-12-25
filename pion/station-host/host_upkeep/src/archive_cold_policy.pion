@@ -123,7 +123,10 @@ fn pack_archived_room_with(
   pack_history : () -> Result[Unit, String],
   remove_retiring : () -> Result[Unit, String] = fn() -> Result[Unit, String] { Ok(()) },
   has_cwd : Bool = false,
+  stop_left : () -> Unit = fn() -> Unit { () },
 ) -> Result[Unit, String] {
+  if host_runtime::cancelled(t) { return Err("archive upkeep cancelled") }
+  stop_left()
   if host_runtime::cancelled(t) { return Err("archive upkeep cancelled") }
   if !has_cwd { drop_session_tmp(ws, stopped=fn() -> Bool { host_runtime::cancelled(t) }) }
   // (a room with no `cold` mark is packed again: what is left of its scratch goes then)

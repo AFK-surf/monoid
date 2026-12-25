@@ -23,6 +23,8 @@ enum BrowserCmd {
   SweepArchives
   FarviewNotice(String,String,FarviewTabEvent)
   ChromeTargets(String,ChromeTargetNotice)
+  /// The station's Chrome's connection (its address) ended by itself.
+  ChromeGone(String)
   BrowserUserViewClosed(String)
   SweepLoginPages
   LoginScreens(String,Channel[Result[ImmArray[BrowserScreenInfo],String]])
@@ -60,7 +62,11 @@ fn run_browser_actor(w : World, data : String, farview : String, sink : Option[S
     while !host_runtime::cancelled(stop) {
       let grants = browser.sweep_browser_grants(w,proc_scope)
       let idle = browser.sweep_chrome_user_tabs(w,proc_scope)
-      let next = if grants < 0 || (idle >= 0 && idle < grants) { idle } else { grants }
+      let ran = browser.chrome.life.since
+      let life = browser.sweep_chrome_life(w,proc_scope,hc_wall_ms())
+      // (started again: its tabs heard of from here)
+      if browser.chrome.life.since != ran { browser.watch_chrome_targets(w,proc_scope,box) }
+      let next = sooner_wait(sooner_wait(grants,idle),life)
       let batch = match reactor.wait(w,next) { Ok(xs) => xs; Err(_) => break }
       for event in batch {
         if host_runtime::cancelled(stop) { break }
@@ -183,7 +189,8 @@ fn dispatch_browser_cmd(w : World, proc_scope : Scope, browser : BrowserManager,
       let _ = browser.touch_browser_grants(w,session,target,engine,url)
     }
     OpenLoginPage(ask,reply) => { let _ = reply.send(browser.chrome.login_page(w,proc_scope,ask)) }
-    BrowserUserViewClosed(id) => browser.chrome.user_idle.remove(id)
+    ChromeGone(address) => browser.chrome.connection_ended(w,address)
+    BrowserUserViewClosed(id) => { browser.chrome.user_idle.remove(id); browser.chrome.note_use() }
     SweepArchives | SweepLoginPages | SweepBrowserGrants => ()
     LoginScreens(workspace,reply) => { let _ = reply.send(browser.chrome.login_screens(w,workspace)) }
     CloseLoginScreen(target,workspace,reply) => { let _ = reply.send(browser.chrome.close_login_screen(w,target,workspace)) }
@@ -249,7 +256,7 @@ fn reject_browser_cmd(cmd : BrowserCmd) -> Unit {
     CaptureBrowserState(_,_,_,reply) => { let _ = reply.send(Err(error)) }
     InstallBrowserGrant(_,reply) => { let _ = reply.send(Err(error)) }
     BrowserGrantAvailable(_,reply) => { let _ = reply.send(false) }
-    SweepArchives | SweepLoginPages | SweepBrowserGrants | BrowserGrantActivity(_,_,_,_) | ChromeTargets(_,_) | BrowserUserViewClosed(_) => ()
+    SweepArchives | SweepLoginPages | SweepBrowserGrants | BrowserGrantActivity(_,_,_,_) | ChromeTargets(_,_) | ChromeGone(_) | BrowserUserViewClosed(_) => ()
     LoginScreens(_,reply) => { let _ = reply.send(Err(error)) }
     CloseLoginScreen(_,_,reply) => { let _ = reply.send(Err(error)) }
     CloseAgentScreen(_,_,reply) => { let _ = reply.send(Err((503,error))) }

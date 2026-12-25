@@ -1,0 +1,28 @@
+import "base_codec"
+
+// A process that was there before its chat began (`station/test/resources-watch.test.ts`): what it used until then is
+// no chat's, so it counts from the next look, never whole.
+test "parity(resources-watch): a process there before but no one's counts from the next look, not whole" {
+  let table = [wp(11, 1, 11, "host"), wp(30, 1, 30, "runner"), wp(31, 30, 31, "claude")]
+  let nobody = whose_of(table, [], [], [11], [], Map::new())
+  debug_assert(key_of(nobody, 31) == "", "no one's yet")
+  let own : Map[Int, Bool] = Map::new()
+  let watch = ProcessWatch::new()
+  watch.look(1000L, table, nobody, own, [table[0]], [used_of(1.0)], None)
+  let whose = whose_of(table, [], [RunnerSeen::{runner:30,pid:31,session:Some("s9")}], [11], [], Map::new())
+  debug_assert(key_of(whose, 31) == "chat:s9", "its chat began")
+  watch.look(6000L, table, whose, own, table, [used_of(1.0), used_of(700.0), used_of(900.0)], None)
+  let then = base_codec::json_stringify(watch.snapshot())
+  debug_assert(then.contains("\"at\":6000") && !then.contains("chat:s9"), "nothing of what it used before: " + then)
+  watch.look(11000L, table, whose, own, table, [used_of(1.0), used_of(700.0), used_of(905.0)], None)
+  let groups = match base_codec::json_get(watch.snapshot(), "groups") { Some(Arr(g)) => g; _ => [] }
+  let mut cpu = -1.0
+  for g in groups {
+    match (base_codec::json_get(g, "key"), base_codec::json_get(g, "cpu")) {
+      (Some(Str(k)), Some(Num(d, _))) => if k == "chat:s9" { cpu = d }
+      _ => ()
+    }
+  }
+  // (5 s of one core in the 5 s between the two looks)
+  debug_assert(cpu > 99.0 && cpu < 101.0, "what it used since: " + cpu.to_string())
+}
