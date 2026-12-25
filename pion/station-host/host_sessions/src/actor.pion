@@ -1604,6 +1604,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               Some(ConnectRouteChosen(route_key, cid, ch, tts, station, attempt)) => connect_route_chosen_in_actor(w, db, connect_pool, waits, route_key, cid, ch, tts, station, attempt, clock_now_ms(w))
               Some(CrossStationHandoffDone(outcome)) => handle_cross_station_handoff_done(w, s, engine, db, owner, data, slack_live, outcome, remoting=Some(remoting), passwords=passwords, devices=devices)
+              Some(NativeChatHandoffStage(token, key, st)) => handle_native_chat_handoff_stage(owner, key, token, st)
               Some(NativeChatHandoffPrepared(outcome)) => handle_native_chat_handoff_prepared(w, s, engine, db, owner, data, slack_live, outcome)
               Some(HandoffChatActivateDone(sk, ws, hws, to, ta, tb, link, ok, pend, tok)) => handle_native_chat_activate_done(w, db, owner, remoting, data, sk, ws, hws, to, ta, tb, link, ok, pend, tok, passwords=passwords, devices=devices)
               Some(CancelHandoff(key)) => cancel_in_flight_handoff(owner, key)

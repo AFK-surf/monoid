@@ -3350,6 +3350,9 @@ pub fn fixture(mode : String) -> sfbase::Source {
           ]))))
         }
         "session.handoff" => {
+          if f.mode == "chat-stuck-switching" {
+            return
+          }
           done(Ok(codec::Json::Object(collections::ordered_map_from_array([("ok", codec::Json::True)]))))
         }
         "session.unlockAuto" => {

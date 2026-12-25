@@ -257,6 +257,20 @@ fn chat_stuck_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
 }
 
 ///|
+fn switch_stage_words(st : Option[sfbase::ChatHandoffStage]) -> String {
+  match st {
+    Some(s) => match s.stage {
+      "contacting" if s.to_name != "" => sf::t("web-main.chat.switchStation.stage.contacting", args=[("station", s.to_name)])
+      "transferring" if s.total > 0 => sf::t("web-main.chat.switchStation.stage.transferringProgress", args=[("done", s.done.to_string()), ("total", s.total.to_string())])
+      "transferring" => sf::t("web-main.chat.switchStation.stage.transferring")
+      "committing" if s.to_name != "" => sf::t("web-main.chat.switchStation.stage.committing", args=[("station", s.to_name)])
+      _ => sf::t("web-main.chat.switchStation.stage.preparing")
+    }
+    Option::None => sf::t("web-main.chat.switchStation.stage.preparing")
+  }
+}
+
+///|
 /// Which of `sw`'s stations a stuck chat goes on at, asked in a dialog: the stations as cards, each with the quota left
 /// there (read again as the dialog opens), the best one picked till the person picks, and whether the chat may change
 /// station by itself from now on. 切换并继续 is busy while it runs and shuts the dialog as it
@@ -387,6 +401,9 @@ fn open_chat_stuck_switch(src : sfbase::Source, here : MessageNodeHere, sw : sfb
     }, loc=loc)
     // (its box under the stations' marks, on its words' first line)
     sf::check_row_node(v, fn() { sf::t("web-main.chat.switchStation.auto") }, fn() { auto_on.get() }, fn(on) { auto_on.set(on) }, disabled=fn() { running.get() }, card_words=true, loc=loc)
+    v.show(fn() { running.get() }, fn(n) {
+      sf::words_node(n, fn() { switch_stage_words((here.view)().handoff_stage) }, fn() { sf::ask_note }, loc=loc) |> ignore
+    }, loc=loc)
     v.show(fn() { refused.get() != "" }, fn(n) {
       sf::words_node(n, fn() { refused.get() }, fn() { refusal_words }, loc=loc) |> ignore
     }, loc=loc)

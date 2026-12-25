@@ -318,7 +318,16 @@ fn ClientCore::with_chat_station(
   // (stuck on this station alone: the card that switches it, only where its station can)
   if store::station_switches_chats(overview) {
     match self.switch_station_view(station, out, row_agents, host) {
-      Some(sw) => out = present::cj_with(out, "switchStation", sw)
+      Some(sw) => {
+        out = present::cj_with(out, "switchStation", sw)
+        match cj_string(sw, "session") {
+          Some(sw_key) if sw_key != "" => match self.handoff_stage_view(station, sw_key) {
+            Some(st) => out = present::cj_with(out, "handoffStage", st)
+            None => ()
+          }
+          _ => ()
+        }
+      }
       None => ()
     }
   } else {

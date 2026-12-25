@@ -503,3 +503,50 @@ test "switch_station: a station with no account for the chat is told in the pers
     sws_must(e.code == "http_409" && e.message == words, e.message)
   }
 }
+
+test "switch_station: handoffStage projects onto ChatView without setting moving or hiding switchStation" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let sim_db = SimAccountDb::new(rt)
+  sim_db.user_version = None
+  let core = sws_core_with_peer(rt, st, sim_db, OPS_WS, true, "[{\"id\":\"p2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"}}]")
+  let row_raw = "{\"id\":\"k-hs\",\"session\":\"k-hs\",\"thread\":1,\"title\":\"Switching chat\",\"connect\":\"chat\",\"lastActiveAt\":2000,\"agents\":[{\"key\":\"k-hs\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota exhausted\",\"startedAt\":4000,\"endedAt\":5000}}]}"
+  let row = match base_codec::json_parse(row_raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad chat json")
+  }
+  let _ = core.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([row]))]))
+  let topic = "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-hs\"}"
+
+  // Idle summary: no handoffStage key emitted.
+  let idle_sum = "{\"key\":\"k-hs\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false}"
+  sim_db.sessions.set(DL_ST + ":k-hs", idle_sum)
+  let idle_page = lt_page(core, 80, topic)
+  sws_must(idle_page.contains("\"switchStation\":{"), "idle stuck chat shows switchStation: " + idle_page)
+  sws_must(!idle_page.contains("handoffStage"), "idle stuck chat omits handoffStage: " + idle_page)
+
+  // Active handoffStage: emitted alongside switchStation, moving stays absent.
+  let tr_sum = "{\"key\":\"k-hs\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false,\"handoffStage\":{\"stage\":\"transferring\",\"done\":1,\"total\":2,\"toName\":\"Maple\"}}"
+  sim_db.sessions.set(DL_ST + ":k-hs", tr_sum)
+  let tr_page = lt_page(core, 81, topic)
+  sws_must(tr_page.contains("\"switchStation\":{"), "handoffStage keeps switchStation visible: " + tr_page)
+  sws_must(!tr_page.contains("\"moving\":{"), "handoffStage must not set moving: " + tr_page)
+  sws_must(tr_page.contains("\"handoffStage\":{\"stage\":\"transferring\",\"done\":1,\"total\":2,\"toName\":\"Maple\"}"), "handoffStage projected: " + tr_page)
+
+  // Cleared when omitted from the next summary.
+  sim_db.sessions.set(DL_ST + ":k-hs", idle_sum)
+  let cleared_page = lt_page(core, 82, topic)
+  sws_must(cleared_page.contains("\"switchStation\":{"), "switchStation stays after stage clear")
+  sws_must(!cleared_page.contains("handoffStage"), "handoffStage removed once omitted: " + cleared_page)
+
+  // Summary diff treats handoffStage as durable (not silently dropped as unknown).
+  sws_must(summary_diff_key("handoffStage") == "handoffStage", "summary_diff_key knows handoffStage")
+  let incoming = match base_codec::json_parse(tr_sum) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad incoming json")
+  }
+  match summary_volatile_diff(idle_sum, incoming) {
+    VolatileDiff::Durable(reason) => sws_must(reason.contains("handoffStage"), "durable diff mentions handoffStage: " + reason)
+    VolatileDiff::VolatileOnly(_, _) => sws_must(false, "handoffStage must be Durable, not VolatileOnly")
+  }
+}

@@ -4041,6 +4041,11 @@ let words_keys : String =
 "web-main.chat.switchStation.refillDays\u{1e}" +
 "web-main.chat.switchStation.refillHours\u{1e}" +
 "web-main.chat.switchStation.refillMinutes\u{1e}" +
+"web-main.chat.switchStation.stage.committing\u{1e}" +
+"web-main.chat.switchStation.stage.contacting\u{1e}" +
+"web-main.chat.switchStation.stage.preparing\u{1e}" +
+"web-main.chat.switchStation.stage.transferring\u{1e}" +
+"web-main.chat.switchStation.stage.transferringProgress\u{1e}" +
 "web-main.chat.switchStation.switched\u{1e}" +
 "web-main.chat.switchStation.unlocked\u{1e}" +
 "web-main.chat.switchStation.unread\u{1e}" +
@@ -9624,6 +9629,11 @@ let en_packed : String =
 "Quota refills in {d}d {h}h\u{1e}" +
 "Quota refills in {h}h {m}m\u{1e}" +
 "Quota refills in {m}m\u{1e}" +
+"Waiting for “{station}”…\u{1e}" +
+"Contacting “{station}”…\u{1e}" +
+"Preparing switch…\u{1e}" +
+"Transferring chat…\u{1e}" +
+"Transferring chat ({done}/{total})…\u{1e}" +
 "Continuing on “{station}”\u{1e}" +
 "Auto-handoff unlocked\u{1e}" +
 "Quota unknown\u{1e}" +
@@ -15195,6 +15205,11 @@ let ja_packed : String =
 "{d} 日 {h} 時間後に回復します\u{1e}" +
 "{h} 時間 {m} 分後に回復します\u{1e}" +
 "{m} 分後に回復します\u{1e}" +
+"「{station}」の確認待ち…\u{1e}" +
+"「{station}」に接続中…\u{1e}" +
+"切り替えを準備中…\u{1e}" +
+"履歴を転送中…\u{1e}" +
+"履歴を転送中（{done}/{total}）…\u{1e}" +
 "「{station}」で続行します\u{1e}" +
 "自動引き継ぎを解除しました\u{1e}" +
 "残量不明\u{1e}" +
@@ -20766,6 +20781,11 @@ let ko_packed : String =
 "{d}일 {h}시간 후 한도 회복\u{1e}" +
 "{h}시간 {m}분 후 한도 회복\u{1e}" +
 "{m}분 후 한도 회복\u{1e}" +
+"“{station}” 확인 대기 중…\u{1e}" +
+"“{station}”에 연결 중…\u{1e}" +
+"전환 준비 중…\u{1e}" +
+"기록 전송 중…\u{1e}" +
+"기록 전송 중 ({done}/{total})…\u{1e}" +
 "“{station}”에서 계속합니다\u{1e}" +
 "자동 인계를 해제했습니다\u{1e}" +
 "한도 알 수 없음\u{1e}" +
@@ -26337,6 +26357,11 @@ let zh_packed : String =
 "额度将在 {d} 天 {h} 小时后恢复\u{1e}" +
 "额度将在 {h} 小时 {m} 分钟后恢复\u{1e}" +
 "额度将在 {m} 分钟后恢复\u{1e}" +
+"等待「{station}」确认…\u{1e}" +
+"正在联系「{station}」…\u{1e}" +
+"正在准备切换…\u{1e}" +
+"正在传输记录…\u{1e}" +
+"正在传输记录（{done}/{total}）…\u{1e}" +
 "已切换到「{station}」继续\u{1e}" +
 "已解锁自动交接\u{1e}" +
 "额度未知\u{1e}" +
@@ -31908,6 +31933,11 @@ let zh_tw_packed : String =
 "額度將在 {d} 天 {h} 小時後恢復\u{1e}" +
 "額度將在 {h} 小時 {m} 分鐘後恢復\u{1e}" +
 "額度將在 {m} 分鐘後恢復\u{1e}" +
+"等待「{station}」確認…\u{1e}" +
+"正在聯繫「{station}」…\u{1e}" +
+"正在準備切換…\u{1e}" +
+"正在傳輸紀錄…\u{1e}" +
+"正在傳輸紀錄（{done}/{total}）…\u{1e}" +
 "已切換到「{station}」繼續\u{1e}" +
 "已解鎖自動交接\u{1e}" +
 "額度未知\u{1e}" +

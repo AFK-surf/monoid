@@ -553,6 +553,32 @@ fn local_has_usable_account(
   false
 }
 
+/// Project an in-flight native chat handoff stage from the session summary onto `ChatView.handoffStage`.
+/// Kept separate from `moving` so pre-commit handoffs never lock the composer or hide `switchStation`.
+fn ClientCore::handoff_stage_view(self : ClientCore, station : String, key : String) -> Option[base_codec::Json] {
+  let sum = match store::session_summary(self.db, station, key) {
+    Some(s) => s
+    None => return None
+  }
+  let hs = match switch_obj_or_none(sum, "handoffStage") {
+    Some(j) => j
+    None => return None
+  }
+  let stage = cj_string(hs, "stage").unwrap_or("")
+  if stage != "preparing" && stage != "contacting" && stage != "transferring" && stage != "committing" {
+    return None
+  }
+  let done = present::cj_num(hs, "done").unwrap_or(0.0)
+  let total = present::cj_num(hs, "total").unwrap_or(0.0)
+  let to_name = cj_string(hs, "toName").unwrap_or("")
+  Some(base_codec::json_obj([
+    ("stage", base_codec::json_str(stage)),
+    ("done", base_codec::json_num(done)),
+    ("total", base_codec::json_num(total)),
+    ("toName", base_codec::json_str(to_name)),
+  ]))
+}
+
 /// Derive `ChatView.switchStation` when all preconditions hold (the caller asks only where the station can switch,
 /// `store::station_switches_chats`):
 /// - live, non-archived, non-offline, non-moving native chat
