@@ -138,10 +138,22 @@ let OWNER_THREADS : ShutdownTracker = ShutdownTracker::new(always="sessions")
 
 pub fn owner_threads() -> ShutdownTracker { OWNER_THREADS }
 
+// The parts the station's stop may leave behind (host_main loose.pion), apart from those it joins.
+let LOOSE_THREADS : ShutdownTracker = ShutdownTracker::new(prefix="loose")
+
+pub fn loose_threads() -> ShutdownTracker { LOOSE_THREADS }
+
 /// `body`, a thread's whole work in the `owners` scope, run under `name`: what it is alone, never whom or what it serves
 /// (no station, session, address or path), as it is said in the log.
 pub fn owner_thread(name : String, body : () -> Unit) -> Unit {
   OWNER_THREADS.enter(name)
   body()
   OWNER_THREADS.leave(name)
+}
+
+/// `body`, the whole work of a thread a stop may leave behind, run under `name` (as `owner_thread`'s).
+pub fn loose_thread(name : String, body : () -> Unit) -> Unit {
+  LOOSE_THREADS.enter(name)
+  body()
+  LOOSE_THREADS.leave(name)
 }

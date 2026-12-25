@@ -30,7 +30,7 @@ fn SstRig::sync(self : SstRig, w : World, stop : host_runtime::CancelToken, stor
   let send = self.rig.bucket.send(self.target.bucket)
   let mut puts = 0
   let client = station_replica::S3Client::new(self.target, fn() { 1700000000000L }, fn(method, url, headers, body) {
-    for n in host_mesh::owner_threads().still_running() { seen.push(n) }
+    for n in host_mesh::loose_threads().still_running() { seen.push(n) }
     let got = send(method, url, headers, body)
     if method == "PUT" && url.contains("fence.enc") { puts += 1; at_put(puts) }
     got
@@ -93,7 +93,7 @@ test "copies s3 stop: what a sync asks of its target is always within a named st
   ca_round_must(sst_said(got) == "ok 0", sst_said(got))
   let names = seen.join(",")
   for step in ["catalog", "commit"] { ca_round_must(names.contains("copies_s3:" + step), step + " in " + names) }
-  ca_round_must(COPIES_S3_STEPS.during("again", fn() { host_mesh::owner_threads().still_running() }).join(",").contains("copies_s3:again"), "and out of them")
+  ca_round_must(COPIES_S3_STEPS.during("again", fn() { host_mesh::loose_threads().still_running() }).join(",").contains("copies_s3:again"), "and out of them")
   r.rig.db.close()
   ca_cleanup(r.rig.root)
 }
@@ -112,7 +112,7 @@ test "copies s3 stop: a cut upload's parts are let go of with the rest of the st
     spawn(s, fn() -> Unit {
       let fd = tcp_accept(w, lfd)
       let _ = running.lock()
-      running.set(host_mesh::owner_threads().still_running().join(","))
+      running.set(host_mesh::loose_threads().still_running().join(","))
       running.unlock()
       store.say_now()
       let _ = done.recv()

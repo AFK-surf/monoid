@@ -4,6 +4,7 @@
 // `NaN`/`Inf` to `None` (or `0.0` for non-optional doubles) and `-0.0` to `0.0`.
 
 import "base_codec"
+import "json"
 
 #derive(Eq)
 pub struct TypedStrEntry {
@@ -277,7 +278,7 @@ pub struct TypedProfileTrouble {
   pub label : String
 }
 
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedMaker {
   pub id : String
 }

@@ -7,6 +7,7 @@
 // readability and its workspace's `authGen` stand.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "i18n"
 import "protocol"
@@ -68,7 +69,7 @@ fn ClientCore::read_station_presets(self : ClientCore, st : String) -> Unit {
 }
 
 /// The `presets` topic (`client/core-ts/src/station/topics.ts` `presets`): what station `st` said last in this
-/// authorization (`views::project_station_presets`), its refusal, else `offline` where it has no transport mounted and
+/// authorization (`present::station_presets_view`), its refusal, else `offline` where it has no transport mounted and
 /// `Waiting` till it answers; nothing of a station that may not be read, `Waiting` while its workspace's permissions are
 /// confirmed again.
 fn ClientCore::evaluate_presets_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
@@ -84,7 +85,7 @@ fn ClientCore::evaluate_presets_topic(self : ClientCore, id : Int64, topic : pro
     None => ()
   }
   match self.station_presets.get(st) {
-    Some(said) => return Some(protocol::CoreEvent::Value(id, views::project_station_presets(said), None))
+    Some(said) => return Some(protocol::CoreEvent::View(id, core_bus::TypedView::Presets(present::station_presets_view(said))))
     None => ()
   }
   if self.station_transport_of(st).is_none() {

@@ -100,6 +100,28 @@ test "stop_run: run/ is let go before the last logs are flushed, so the next sta
   let _ = station_sys::unlink(dir + "/hub.json")
 }
 
+test "let_go_doors: run/ is cleared and the sockets closed with the lock still held, until the process is dead" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let close = fn(fd : Int) -> Unit { let _ = host_close_fd_raw(fd) }
+  let dir = run_test_dir("doors")
+  let pid = getpid().to_int64()
+  let lock = host_run_lock(dir.as_cstr())
+  debug_assert(lock >= 0, "this station holds run/")
+  let (control, status_id, mcp_unix_id) = run_test_mine(dir, pid, -1)
+  let hold = RunHold::new(dir, lock)
+  hold.status_id = status_id
+  hold.mcp_unix_id = mcp_unix_id
+  let_go_doors(hold, pid, control, close)
+  for f in ["hub.json", "health.json", "status.sock", "mcp.sock"] { debug_assert(!run_test_has(dir, f), f + " left") }
+  debug_assert(hold.lock == lock && hold.status == -1 && hold.mcp_unix == -1, "the sockets let go, the lock kept")
+  debug_assert(host_run_lock(dir.as_cstr()) == -2, "no other station takes run/ over yet")
+  let_go_run(hold, pid, control, close)
+  let next = host_run_lock(dir.as_cstr())
+  debug_assert(next >= 0, "let go whole, the next takes it")
+  if next >= 0 { close(next) }
+}
+
 test "launcher_ports: Windows' launcher's `<mcp>,<admin>`, else none" {
   debug_assert(launcher_ports(Some("4761,4760")) == (4761, 4760), "both ports")
   for bad in ["", "4761", "4761,", ",4760", "0,4760", "4761,0", "4761,4760,1", "-1,4760", "a,4760", "65536,4760", "4761, 4760"] {

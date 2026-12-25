@@ -1,0 +1,336 @@
+import "base_codec"
+import "crypto"
+import "host_upkeep"
+import "station_cli"
+import "station_sys"
+
+fn udl_write_u16_le(out : Array[Byte], v : Int) -> Unit {
+  out.push((v & 0xFF).to_byte())
+  out.push(((v >> 8) & 0xFF).to_byte())
+}
+
+fn udl_write_u32_le(out : Array[Byte], v : Int64) -> Unit {
+  out.push((v & 0xFFL).to_int().to_byte())
+  out.push(((v >> 8) & 0xFFL).to_int().to_byte())
+  out.push(((v >> 16) & 0xFFL).to_int().to_byte())
+  out.push(((v >> 24) & 0xFFL).to_int().to_byte())
+}
+
+fn udl_write_u64_le(out : Array[Byte], v : Int64) -> Unit {
+  udl_write_u32_le(out, v & 0xFFFFFFFFL)
+  udl_write_u32_le(out, (v >> 32) & 0xFFFFFFFFL)
+}
+
+fn udl_pattern(n : Int, seed : Int) -> Bytes {
+  let b = Bytes::new(n)
+  for i in 0..<n { b[i] = ((i * 31 + seed * 7 + (i / 13)) & 0xFF).to_byte() }
+  b
+}
+
+fn udl_arr_to_bytes(arr : Array[Byte]) -> Bytes {
+  let out = Bytes::new(arr.length())
+  for i in 0..<arr.length() { out[i] = arr[i] }
+  out
+}
+
+fn udl_make_delta(files : Array[(String, Bytes)], recs : Array[(Int, Int, Int64)], diff : Bytes, extra : Bytes) -> (Bytes, Bytes) {
+  let old_parts : Array[Byte] = []
+  for f in files {
+    for i in 0..<f.1.length() { old_parts.push(f.1[i]) }
+  }
+  let old = udl_arr_to_bytes(old_parts)
+  let want : Array[Byte] = []
+  let stream : Array[Byte] = []
+  let mut p = 0L
+  let mut di = 0
+  let mut ei = 0
+  for r in recs {
+    udl_write_u64_le(stream, r.0.to_int64())
+    udl_write_u64_le(stream, r.1.to_int64())
+    udl_write_u64_le(stream, r.2)
+    for _ in 0..<r.0 {
+      let db = diff[di]
+      let ob = if p >= 0L && p < old.length().to_int64() { old[p.to_int()].to_int() & 0xFF } else { 0 }
+      stream.push(db)
+      want.push((((db.to_int() & 0xFF) + ob) & 0xFF).to_byte())
+      di = di + 1
+      p = p + 1L
+    }
+    for _ in 0..<r.1 {
+      stream.push(extra[ei])
+      want.push(extra[ei])
+      ei = ei + 1
+    }
+    p = p + r.2
+  }
+  let d : Array[Byte] = []
+  let magic = "SFDELTA1".to_bytes()
+  for i in 0..<magic.length() { d.push(magic[i]) }
+  udl_write_u32_le(d, files.length().to_int64())
+  for f in files {
+    let nb = f.0.to_bytes()
+    udl_write_u16_le(d, nb.length())
+    for i in 0..<nb.length() { d.push(nb[i]) }
+  }
+  udl_write_u32_le(d, 0L)
+  udl_write_u64_le(d, old.length().to_int64())
+  let old_hash = crypto::sha256(old)
+  for i in 0..<32 { d.push(old_hash[i]) }
+  udl_write_u32_le(d, 0L)
+  udl_write_u64_le(d, want.length().to_int64())
+  let raw = udl_arr_to_bytes(stream)
+  if raw.length() > 0 {
+    // Emit valid RFC 1951 stored deflate block (no `flate` dependency needed in host_main tests).
+    let n = raw.length()
+    let packed : Array[Byte] = [0x01.to_byte()]
+    udl_write_u16_le(packed, n)
+    udl_write_u16_le(packed, n ^ 0xFFFF)
+    for i in 0..<n { packed.push(raw[i]) }
+    udl_write_u32_le(d, n.to_int64())
+    udl_write_u32_le(d, packed.length().to_int64())
+    for i in 0..<packed.length() { d.push(packed[i]) }
+  }
+  udl_write_u32_le(d, 0L)
+  udl_write_u32_le(d, 0L)
+  (udl_arr_to_bytes(d), udl_arr_to_bytes(want))
+}
+
+fn otlp_attr_int_str(rec : base_codec::Json, key : String) -> Option[String] {
+  match base_codec::json_get(rec, "attributes") {
+    Some(base_codec::Json::Arr(attrs)) => {
+      for a in attrs {
+        let matched = match base_codec::json_get(a, "key") {
+          Some(base_codec::Json::Str(k)) => k == key
+          _ => false
+        }
+        if matched {
+          match base_codec::json_get(a, "value") {
+            Some(v) => match base_codec::json_get(v, "intValue") {
+              Some(base_codec::Json::Str(s)) => return Some(s)
+              _ => return None
+            }
+            None => return None
+          }
+        }
+      }
+      None
+    }
+    _ => None
+  }
+}
+
+test "delta report logs INFO on hit, INFO when no delta, and WARN on fallback failures" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-updates-delta-log-" + station_sys::random_hex(4).unwrap_or("0000")
+  debug_assert(station_sys::mkdir_p(root + "/mesh"), "root/mesh dir")
+  debug_assert(station_sys::write_file_atomic(root + "/mesh/cloud.json", "{\"origin\":\"http://127.0.0.1:9\",\"station\":\"st-delta-log\"}".to_bytes()), "cloud.json")
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", "{\"telemetry\":{\"logs\":true}}".to_bytes()), "config.json")
+
+  let logs = host_upkeep::new_log_export_handle(root, "0.1.9700", "/home/test", "linux", "x64", "pion", "station")
+  host_upkeep::set_station_log(Some(logs))
+
+  // 1. Hit
+  log_delta_report(w, station_cli::DeltaReport::{
+    env: [("STILLFAIL_ARCHIVE", "/tmp/a.tar.gz"), ("STILLFAIL_RELEASE_SHA256", "abc")],
+    used: true,
+    from: Some(18271L),
+    delta_bytes: 3885674L,
+    archive_bytes: 94976000L,
+    reason: "",
+    why: "",
+    ms: 1120L,
+    download_ms: 810L,
+    apply_ms: 310L,
+  })
+  // 2. No delta available (INFO)
+  log_delta_report(w, station_cli::DeltaReport::{
+    env: [],
+    used: false,
+    from: None,
+    delta_bytes: 0L,
+    archive_bytes: 0L,
+    reason: "none",
+    why: "no delta in update plan",
+    ms: 0L,
+    download_ms: 0L,
+    apply_ms: 0L,
+  })
+  // 3. Failure fallbacks (WARN)
+  for pair in [
+    ("download", "503"),
+    ("apply", "the old blob's sha256 is not the delta's"),
+    ("verify", "output size or sha256 mismatch"),
+    ("timeout", "delta apply timed out"),
+  ] {
+    log_delta_report(w, station_cli::DeltaReport::{
+      env: [],
+      used: false,
+      from: Some(18271L),
+      delta_bytes: 3885674L,
+      archive_bytes: 0L,
+      reason: pair.0,
+      why: pair.1,
+      ms: 90010L,
+      download_ms: 1200L,
+      apply_ms: 88810L,
+    })
+  }
+
+  let sent : Array[String] = []
+  let drained = host_upkeep::drain_handle_with(logs, fn() -> Int64 { 1700000000000L }, 0L, fn(body : String, _now : Int64, _tms : Int) -> host_upkeep::LogSendResult {
+    sent.push(body)
+    host_upkeep::LogSendResult::Sent
+  })
+  host_upkeep::set_station_log(None)
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+  debug_assert(drained, "drained")
+
+  let mut hits = 0
+  let mut none_info = 0
+  let warn_reasons : Array[String] = []
+  for rec in collect_otlp_records(sent) {
+    let body = otlp_record_body_str(rec)
+    let sev = otlp_record_severity(rec)
+    if body == "the release made from a delta" {
+      hits += 1
+      debug_assert(sev == "INFO", "hit severity must be INFO, got " + sev)
+      debug_assert(otlp_record_attr_str(rec, "log.target") == Some("updates"), "target updates")
+      debug_assert(otlp_attr_int_str(rec, "log.from") == Some("18271"), "from")
+      debug_assert(otlp_attr_int_str(rec, "log.delta") == Some("3885674"), "delta")
+      debug_assert(otlp_attr_int_str(rec, "log.archive") == Some("94976000"), "archive")
+      debug_assert(otlp_attr_int_str(rec, "log.ms") == Some("1120"), "ms")
+      debug_assert(otlp_attr_int_str(rec, "log.downloadMs") == Some("810"), "downloadMs")
+      debug_assert(otlp_attr_int_str(rec, "log.applyMs") == Some("310"), "applyMs")
+    } else if body == "delta not used, falling back to full download" {
+      debug_assert(otlp_record_attr_str(rec, "log.target") == Some("updates"), "target updates")
+      let reason = otlp_record_attr_str(rec, "log.reason").unwrap_or("")
+      if reason == "none" {
+        none_info += 1
+        debug_assert(sev == "INFO", "no-delta severity must be INFO, got " + sev)
+        debug_assert(otlp_record_attr_str(rec, "log.why") == Some("no delta in update plan"), "none why")
+        debug_assert(otlp_attr_int_str(rec, "log.ms") == Some("0"), "none ms")
+      } else {
+        debug_assert(sev == "WARN", "fallback failure severity must be WARN for " + reason + ", got " + sev)
+        debug_assert(otlp_attr_int_str(rec, "log.from") == Some("18271"), "warn from")
+        debug_assert(otlp_attr_int_str(rec, "log.ms") == Some("90010"), "warn ms")
+        debug_assert(otlp_record_attr_str(rec, "log.why").unwrap_or("") != "", "warn why non-empty")
+        warn_reasons.push(reason)
+      }
+    }
+  }
+  debug_assert(hits == 1, "expected 1 hit record")
+  debug_assert(none_info == 1, "expected 1 no-delta INFO record")
+  debug_assert(warn_reasons.length() == 4, "expected 4 WARN fallback records")
+  for want in ["download", "apply", "verify", "timeout"] {
+    let mut found = false
+    for got in warn_reasons {
+      if got == want { found = true }
+    }
+    debug_assert(found, "missing WARN reason " + want)
+  }
+}
+
+test "native_io apply_delta_file reuses handles across >16 files, respects errors, and writes empty output" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-delta-native-" + station_sys::random_hex(4).unwrap_or("0000")
+  debug_assert(station_sys::mkdir_p(root + "/app/sub"), "dirs")
+  let files : Array[(String, Bytes)] = []
+  let mut total = 0L
+  for i in 0..<20 {
+    let name = if i == 5 { "sub/f5.bin" } else { "f" + i.to_string() + ".bin" }
+    let size = if i == 3 { 0 } else { 17 + i * 3 }
+    let data = udl_pattern(size, i + 1)
+    debug_assert(station_sys::write_file_mode(root + "/app/" + name, data, mode=420), "write old")
+    files.push((name, data))
+    total = total + size.to_int64()
+  }
+  let recs : Array[(Int, Int, Int64)] = [
+    (total.to_int(), 5, -total - 5L),
+    (25, 3, total - 30L),
+    (40, 0, -total),
+    (18, 2, 0L),
+  ]
+  let mut nd = 0
+  let mut ne = 0
+  for r in recs {
+    nd = nd + r.0
+    ne = ne + r.1
+  }
+  let (delta, want) = udl_make_delta(files, recs, udl_pattern(nd, 31), udl_pattern(ne, 37))
+  debug_assert(station_sys::write_file_mode(root + "/d.bin", delta, mode=420), "write delta")
+  let ops = build_host_ops_fs(w)
+
+  for io in [1L, 7L, 8L, 64L, 1048576L] {
+    match station_cli::apply_delta_file(ops, root + "/app", root + "/d.bin", root + "/out.bin", expected_raw_size=Some(want.length().to_int64()), io_bytes=io, native_io=true) {
+      Ok(m) => {
+        debug_assert(m.size == want.length().to_int64(), "size io=" + io.to_string())
+        debug_assert(m.sha256 == crypto::sha256_hex(want), "sha io=" + io.to_string())
+      }
+      Err(e) => {
+        let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+        panic("native_io io=" + io.to_string() + ": " + e)
+      }
+    }
+    match station_sys::read_file_strict(root + "/out.bin") {
+      Ok(got) => debug_assert(got == want, "bytes io=" + io.to_string())
+      Err(_) => {
+        let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+        panic("missing out.bin")
+      }
+    }
+  }
+
+  let (empty_delta, empty_want) = udl_make_delta([("f0.bin", files[0].1)], [], Bytes::new(0), Bytes::new(0))
+  debug_assert(empty_want.length() == 0, "empty want")
+  debug_assert(station_sys::write_file_mode(root + "/empty.delta", empty_delta, mode=420), "write empty delta")
+  match station_cli::apply_delta_file(ops, root + "/app", root + "/empty.delta", root + "/empty.out", expected_raw_size=Some(0L), native_io=true) {
+    Ok(m) => debug_assert(m.size == 0L && m.sha256 == crypto::sha256_hex(Bytes::new(0)), "empty made")
+    Err(e) => {
+      let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+      panic("empty native_io: " + e)
+    }
+  }
+  match station_sys::read_file_strict(root + "/empty.out") {
+    Ok(b) => debug_assert(b.length() == 0, "empty file exists")
+    Err(_) => {
+      let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+      panic("empty.out must exist")
+    }
+  }
+
+  let _ = station_sys::unlink(root + "/out.bin")
+  match station_cli::apply_delta_file(ops, root + "/app", root + "/d.bin", root + "/out.bin", expected_raw_size=Some(want.length().to_int64()), deadline_ms=Some(100L), now_ms=fn() -> Int64 { 100L }, native_io=true) {
+    Ok(_) => {
+      let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+      panic("expired deadline must fail")
+    }
+    Err(e) => debug_assert(e.contains("timed out"), e)
+  }
+  debug_assert(station_sys::read_file_strict(root + "/out.bin").is_err(), "no out after timeout")
+
+  let mut ticks = 0
+  match station_cli::apply_delta_file(ops, root + "/app", root + "/d.bin", root + "/out.bin", expected_raw_size=Some(want.length().to_int64()), io_bytes=1L, deadline_ms=Some(100L), now_ms=fn() -> Int64 {
+    ticks = ticks + 1
+    if ticks >= 30 { 100L } else { 0L }
+  }, native_io=true) {
+    Ok(_) => {
+      let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+      panic("mid-apply deadline must fail")
+    }
+    Err(e) => debug_assert(e.contains("timed out"), e)
+  }
+  debug_assert(station_sys::read_file_strict(root + "/out.bin").is_err(), "no out after mid-apply timeout")
+
+  let _ = station_sys::unlink(root + "/out.bin")
+  debug_assert(station_sys::write_file_mode(root + "/app/f0.bin", udl_pattern(files[0].1.length() - 1, 9), mode=420), "shrink f0")
+  match station_cli::apply_delta_file(ops, root + "/app", root + "/d.bin", root + "/out.bin", expected_raw_size=Some(want.length().to_int64()), native_io=true) {
+    Ok(_) => {
+      let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+      panic("changed old file must fail")
+    }
+    Err(e) => debug_assert(e.contains("bytes") || e.contains("sha256") || e.contains("changed"), e)
+  }
+  debug_assert(station_sys::read_file_strict(root + "/out.bin").is_err(), "no out after changed old file")
+
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+}

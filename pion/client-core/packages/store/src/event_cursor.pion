@@ -1,11 +1,9 @@
 // Where this device is in a station's log of what it tells everyone, 1:1 with `client/core-ts/src/station/cursor.ts`:
 // the last id heard of it (`<run>.<n>`), which the next stream to that station goes on from (`since`). The id is
-// written down with what its events changed (`to_keep`), in the same transaction, as the account's
-// `workspace_pref(<workspace>, "heard:<address>")` (`client/core-ts/src/data.ts` `record("heard", …)`, a JSON string),
-// so a core started again goes on from it (`restored`). Not while the station is being read afresh (`reading`), and
-// not while a list of that reading could not be read (`owe`) until a read of it begun since brings it (`paid`).
+// written down with what its events changed (`to_keep`), in the same transaction (`station_heard.pion`), so a core
+// started again goes on from it (`restored`). Not while the station is being read afresh (`reading`), and not while a list
+// of that reading could not be read (`owe`) until a read of it begun since brings it (`paid`).
 
-import "base_codec"
 import "sql"
 
 /// One id of a station's log: its run (lowercase hex) and its number in it.
@@ -195,48 +193,22 @@ pub fn EventCursor::read(self : EventCursor) -> Option[String] {
   self.to_keep()
 }
 
-/// The key a station's cursor is kept by in its workspace's `workspace_pref` (`data.ts` `#recordAt`'s `heard`).
-pub fn heard_pref_key(address : String) -> String {
-  "heard:" + address
-}
-
-/// The id a core before this one wrote down of station `address` (a JSON string; anything else is none).
-pub fn heard_read(db : sql::Sql, workspace : String, address : String) -> Option[String] {
-  match get_workspace_pref(db, workspace, heard_pref_key(address)) {
-    sql::SqlResult::Ok(Some(raw)) => match base_codec::json_parse(raw) {
-      base_codec::JsonParseResult::Ok(base_codec::Json::Str(s)) => Some(s)
-      _ => None
-    }
-    _ => None
-  }
-}
-
 /// Write the position with the records that its events changed.
-/// A `heard:` key is neither a vault, lock nor usual-choice key, so the preference row cache and those keys' logical
-/// generations are kept across the write as `put_workspace_pref` keeps them (a later rollback drops all of them).
 pub fn heard_put_in_burst(b : sql::Burst, workspace : String, address : String, id : String) -> sql::SqlResult[Unit] {
-  let before_gen = b.db.table_generation("workspace_pref")
-  let key = heard_pref_key(address)
-  let raw = base_codec::json_stringify(base_codec::json_str(id))
   // (one held for the commit is older than this one: never written over it)
   let db = b.db
+  let key = heard_pref_key(address)
   let mark = heard_batch_mark(db)
   let old_heard = heard_pending_take(db, workspace, key)
-  match b.run(sql_pref_put(), params=[base_codec::json_str(workspace), base_codec::json_str(key), base_codec::json_str(raw)]) {
+  match station_heard_write(b, [(workspace, address, id)]) {
     sql::SqlResult::Err(e) => {
       if let Some(prev) = old_heard { heard_pending_restore(db, mark, workspace, key, prev) }
       sql::SqlResult::Err(e)
     }
-    sql::SqlResult::Ok(n) => {
-      if n > 0 {
-        note_pref_write(b.db, workspace, key, raw)
-      }
+    sql::SqlResult::Ok(_) => {
       if let Some(prev) = old_heard {
         db.on_savepoint_rollback(fn() -> Unit { heard_pending_restore(db, mark, workspace, key, prev) })
       }
-      logical_pref_cache_preserved(b.db, "vault_pref_gen", before_gen)
-      logical_pref_cache_preserved(b.db, "choice_usual_pref_gen", before_gen)
-      row_cache_on_workspace_pref_write(b.db, before_gen, workspace, key, Some(raw))
       sql::SqlResult::Ok(())
     }
   }
@@ -247,9 +219,8 @@ pub fn heard_put_in_burst(b : sql::Burst, workspace : String, address : String, 
 // A station moves its position with every burst of events, and every station's goes in the account's one deferred
 // batch (`run_soon`): only the last of each is ever committed. So, while a batch is open (and no burst's savepoint
 // is), a position is held in memory, by workspace and key, and written once, all of them together, just before the
-// batch commits (`Sql::on_soon_before_commit`), in its transaction. Read back from memory meanwhile
-// (`get_workspace_pref`), written for a read of a workspace's preferences whole (`list_workspace_prefs`), let go of
-// where its key is written or deleted otherwise (or its workspace dropped: `heard_pending_forget_workspace`), and gone
+// batch commits (`Sql::on_soon_before_commit`), in its transaction. Read back from memory meanwhile (`heard_read`), let
+// go of where its key is written or deleted otherwise (or its workspace dropped: `heard_pending_forget_workspace`), and gone
 // with the batch rolled back: what is held belongs to the batch it was held in (`heard_batch_mark`).
 
 /// The most positions one statement writes as a deferred batch commits (3 parameters a row, under SQLite's 999).
@@ -282,7 +253,7 @@ fn pending_map(db : sql::Sql, name : String) -> Option[Map[String, (Option[Int64
   }
 }
 
-/// The preference held for the open batch's commit under `workspace` and `key` (raw JSON), if any.
+/// The position held for the open batch's commit under `workspace` and `key` (`heard_pref_key`), if any.
 pub fn heard_pending_get(db : sql::Sql, workspace : String, key : String) -> Option[String] {
   match pending_map(db, HEARD_PENDING) {
     Some(map) => match map.get(heard_pending_key(workspace, key)) {
@@ -363,8 +334,7 @@ pub fn heard_stage_in_soon(db : sql::Sql, workspace : String, address : String, 
   if !heard_can_hold(db) {
     return heard_put_in_burst(sql::Burst::in_step(db), workspace, address, id)
   }
-  let raw = base_codec::json_stringify(base_codec::json_str(id))
-  heard_pending_restore(db, heard_batch_mark(db), workspace, heard_pref_key(address), raw)
+  heard_pending_restore(db, heard_batch_mark(db), workspace, heard_pref_key(address), id)
   sql::SqlResult::Ok(())
 }
 
@@ -386,13 +356,12 @@ fn heard_flush_before_commit(b : sql::Burst) -> sql::SqlResult[Unit] {
   heard_flush_pending(b)
 }
 
-fn heard_put_many_sql(n : Int) -> String {
-  sql_guarded_upsert("workspace_pref", ["workspace", "key"], ["json"], rows=n)
+fn pref_put_many_sql(n : Int) -> String {
+  if n == 1 { sql_pref_put() } else { sql_guarded_upsert("workspace_pref", ["workspace", "key"], ["json"], rows=n) }
 }
 
-/// Write every position held for the open batch, `HEARD_BATCH_ROWS` a statement (one alone as `put_workspace_pref`
-/// writes it), in key order. `keep`: hold them still (written inside a savepoint that may go back; the commit writes
-/// them again); otherwise let go of once written.
+/// Write every position held for the open batch, `HEARD_BATCH_ROWS` a statement, in key order. `keep`: hold them still
+/// (written inside a savepoint that may go back; the commit writes them again); otherwise let go of once written.
 pub fn heard_flush_pending(b : sql::Burst, keep : Bool = false) -> sql::SqlResult[Unit] {
   let map = match pending_map(b.db, HEARD_PENDING) {
     Some(m) => m
@@ -404,46 +373,15 @@ pub fn heard_flush_pending(b : sql::Burst, keep : Bool = false) -> sql::SqlResul
   let keys = map.keys()
   keys.sort()
   let rows : Array[(String, String, String)] = []
+  let named = heard_pref_key("").length()
   for k in keys {
     let cut = k.index_of("\u{0}")
-    match map.get(k) {
-      Some((_, raw)) if cut > 0 => rows.push((k.slice(0, cut), k.slice(cut + 1, k.length()), raw))
-      _ => ()
-    }
+    if cut > 0 && map.get(k) is Some((_, id)) { rows.push((k.slice(0, cut), k.slice(cut + 1 + named, k.length()), id)) }
   }
-  let before_gen = pref_table_gen(b.db)
-  let mut at = 0
-  while at < rows.length() {
-    let end = if at + HEARD_BATCH_ROWS < rows.length() { at + HEARD_BATCH_ROWS } else { rows.length() }
-    let params : Array[sql::SqlParam] = []
-    for i in at..<end {
-      let (ws, key, raw) = rows[i]
-      params.push(sql::SqlParam::Text(ws))
-      params.push(sql::SqlParam::Text(key))
-      params.push(sql::SqlParam::Text(raw))
-    }
-    let stmt = if end - at == 1 { sql_pref_put() } else { heard_put_many_sql(end - at) }
-    match b.run_typed(stmt, params) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(n) => {
-        // When SQLite reports `n > 0`, attribute all input rows and bound bytes of this mutating chunk
-        // (and keep executed chunks counted if a later chunk or outer COMMIT fails), matching `sql_native` `write_top` 1:1.
-        if n > 0 {
-          for i in at..<end {
-            let (ws, key, raw) = rows[i]
-            note_pref_write(b.db, ws, key, raw)
-          }
-        }
-      }
-    }
-    at = end
-  }
+  if station_heard_write(b, rows) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   if !keep {
     b.db.row_caches.remove(HEARD_PENDING)
   }
-  logical_pref_cache_preserved(b.db, "vault_pref_gen", before_gen)
-  logical_pref_cache_preserved(b.db, "choice_usual_pref_gen", before_gen)
-  row_cache_on_workspace_pref_writes(b.db, before_gen, rows)
   sql::SqlResult::Ok(())
 }
 
@@ -463,10 +401,15 @@ pub fn heard_put_soon(
 
 /// Station `address`'s cursor written down alone (a reading done, a list paid): its own transaction.
 pub fn heard_put(db : sql::Sql, workspace : String, address : String, id : String) -> sql::SqlResult[Unit] {
-  put_workspace_pref(db, workspace, heard_pref_key(address), base_codec::json_stringify(base_codec::json_str(id)))
+  if db.in_savepoint() { return heard_put_in_burst(sql::Burst::in_step(db), workspace, address, id) }
+  // (one held for the open batch stays held where this one is refused)
+  let write = fn(b : sql::Burst) -> sql::SqlResult[Unit] { heard_put_in_burst(b, workspace, address, id) }
+  if !db.has_soon_open() && !db.is_closed() && db.in_transaction() is sql::SqlResult::Ok(true) { return sql::Burst::in_host_tx(db, write) }
+  sql::Burst::new(db).in_tx(write)
 }
 
-/// What was written down of station `address` let go of: it is being read afresh (`snapshot`'s `forgetRecord`).
+/// What was written down of station `address` let go of: it is being read afresh (`snapshot`'s `forgetRecord`). Its mark
+/// goes, and with it what the table's row says (`station_heard.pion`).
 pub fn heard_forget(db : sql::Sql, workspace : String, address : String) -> sql::SqlResult[Unit] {
   delete_workspace_pref(db, workspace, heard_pref_key(address))
 }
@@ -510,14 +453,6 @@ fn pending_has_in_range(db : sql::Sql, cache_key : String, workspace : String, p
     }
   }
   false
-}
-
-fn heard_pending_has_workspace(db : sql::Sql, workspace : String) -> Bool {
-  pending_has_workspace(db, HEARD_PENDING, workspace)
-}
-
-fn heard_pending_has_in_range(db : sql::Sql, workspace : String, prefix : String, end_exclusive : String) -> Bool {
-  pending_has_in_range(db, HEARD_PENDING, workspace, prefix, end_exclusive)
 }
 
 fn pref_pending_has_workspace(db : sql::Sql, workspace : String) -> Bool {
@@ -700,8 +635,7 @@ pub fn pref_flush_pending(b : sql::Burst, keep : Bool = false, batch_rows : Int 
         params.push(sql::SqlParam::Text(key))
         params.push(sql::SqlParam::Text(raw))
       }
-      let stmt = if count == 1 { sql_pref_put() } else { heard_put_many_sql(count) }
-      match b.run_typed(stmt, params) {
+      match b.run_typed(pref_put_many_sql(count), params) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(n) => {
           // Match `sql_native` `write_top` 1:1: when a chunk changes >= 1 row, count all input rows & bound bytes

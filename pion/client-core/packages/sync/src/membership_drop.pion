@@ -51,13 +51,14 @@ pub fn drop_workspace_optional_tables() -> Array[String] {
     "ws_record_meta",
     store::WS_CHAT_REF_TABLE,
     store::INBOX_ITEM_TABLE,
+    store::STATION_HEARD_TABLE,
     store::NOTICE_ITEM_TABLE,
   ]
 }
 
 /// Whether an optional table's rows are a workspace's (`ws`), no station's.
 fn table_of_ws(t : String) -> Bool {
-  store::WS_RECORD_TABLES_OF_WS.contains(t) || t == store::WS_CHAT_REF_TABLE || t == store::INBOX_ITEM_TABLE || t == store::NOTICE_ITEM_TABLE
+  store::WS_RECORD_TABLES_OF_WS.contains(t) || t == store::WS_CHAT_REF_TABLE || t == store::INBOX_ITEM_TABLE || t == store::STATION_HEARD_TABLE || t == store::NOTICE_ITEM_TABLE
 }
 
 /// Delete workspace records and each station in the BINARY range [ws + "/", ws + "0").

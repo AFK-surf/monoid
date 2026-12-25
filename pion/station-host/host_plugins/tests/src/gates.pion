@@ -73,7 +73,7 @@ pub fn gates_e2e(world : World) -> Result[Unit, String] {
   let plane = host_mesh::PlaneInbox::new()
   let mut out : Result[Unit, String] = Ok(())
   scope(world, fn(s : Scope) -> Unit {
-    let h = host_plugins::PluginsHandle::start(world, s, data, plane)
+    let h = host_plugins::PluginsHandle::start(world, s, s, data, plane)
     let mut authority : Option[host_mesh::RosterLatch] = None
     while true {
       match plane.input.try_recv() {

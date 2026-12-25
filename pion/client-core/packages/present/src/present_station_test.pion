@@ -122,6 +122,31 @@ test "present_profile: #9773's sign-in, its kind of account, its check and troub
   )
 }
 
+test "present_profile: a provider not reached names the station's proxy setting, to who may set it" {
+  let raw = fn(quota : String, share : String) -> base_codec::Json {
+    pst_parse("{\"id\":\"a\",\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\"}," + share + "\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"unavailable\",\"windows\":[],\"detail\":\"the station's words\"" + quota + "}}")
+  }
+  let trouble = fn(p : base_codec::Json, lang : String, may_set : Bool) -> base_codec::Json { cj_at(present_profile(p, lang, may_set~), "trouble") }
+  let lost = raw(",\"unreachable\":true", "")
+  for x in [
+    ("zh", "额度查询失败", "连不上服务商。要走代理的话，在这台 station 的设置里填「Agent 环境变量」。"),
+    ("zh-TW", "額度查詢失敗", "連不上服務商。要走代理的話，在這台 station 的設定裡填「Agent 環境變數」。"),
+    ("en", "Quota check failed", "Couldn't reach the provider. To go through a proxy, set it in this station's settings under “Agent environment variables”."),
+  ] {
+    let t = trouble(lost, x.0, true)
+    pst_must(cj_string(t, "title") == Some(x.1) && cj_string(t, "detail") == Some(x.2), x.0 + ": " + base_codec::json_stringify(t))
+    pst_must(cj_string(t, "next") == Some("") && cj_string(t, "action") == Some("quota"), "nothing said twice, the check again offered")
+  }
+  // As before: who may not set it, one answered with an error, one its host asked for, a station from before.
+  let as_before = fn(p : base_codec::Json, may_set : Bool, what : String) -> Unit {
+    let t = trouble(p, "en", may_set)
+    pst_must(cj_string(t, "detail") == Some("the station's words") && cj_string(t, "next") != Some(""), what + ": " + base_codec::json_stringify(t))
+  }
+  as_before(lost, false, "a member")
+  as_before(raw("", ""), true, "answered, or an older station")
+  as_before(raw(",\"unreachable\":true", "\"share\":{\"role\":\"user\"},"), true, "lent")
+}
+
 test "present_connect: a connect's state and how it runs, in words" {
   pst_has(
     present_connect(pst_parse("{\"kind\":\"comma\",\"name\":\"Comma for Teams\",\"comma\":{\"server\":\"https://Comma.Example.com/x\"},\"connection\":{\"state\":\"connected\"}}"), "en"),
