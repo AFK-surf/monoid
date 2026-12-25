@@ -32,9 +32,17 @@ fn ClientCore::station_link_of(self : ClientCore, st : String) -> (String, Optio
   }
 }
 
+/// The minutes a station down for `update_late` has not been reached for (0 of any other).
+fn ClientCore::station_late(self : ClientCore, st : String) -> Int {
+  match self.station_links.get(st) {
+    Some(seen) => seen.late
+    None => 0
+  }
+}
+
 /// Older stations used this credential refusal while waiting for a moved lock.
 fn ClientCore::station_legacy_lock_wait(self : ClientCore, st : String, cause : Option[String], message : Option[String]) -> Bool {
-  if cause == Some("network") || cause == Some("updating") || cause == Some("lock") ||
+  if cause == Some("network") || cause == Some("updating") || cause == Some("update_late") || cause == Some("lock") ||
   !message.unwrap_or("").contains("unknown credential key") {
     return false
   }
@@ -236,6 +244,7 @@ fn ClientCore::evaluate_station_topic(self : ClientCore, id : Int64, topic : pro
         link_state: state,
         link_last: last,
         link_cause: cause,
+        link_late: self.station_late(address),
         link_message,
         legacy_lock_wait: !online && !present::cj_none(safe_mode_block) && self.station_legacy_lock_wait(address, cause, link_message),
         link_retrying: match self.station_links.get(s.address) { Some(seen) => seen.retrying; None => false },

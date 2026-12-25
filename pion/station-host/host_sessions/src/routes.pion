@@ -215,6 +215,8 @@ pub enum Request {
   TranscriptLengthRead(String, Int64, Int64)
   // A new session's tier asked of a decision model (model_tiers.pion): put on it, and let go.
   TierDecided(TierDecided)
+  // A runner that holds a session's messages unread asked to end (written_held.pion): (session, runner, whether it is over).
+  HeldEnded(String, String, Bool)
   // Where the scheduler placed a station_task with no station named (scheduling_task.pion): sent there, or refused.
   TaskPlaced(TaskPlaced)
   // A proposed scheduling policy compared with the one that stands (scheduling_tool.pion).
@@ -289,6 +291,8 @@ pub enum Request {
   // (post_said.pion)
   PostSaid(PostSaid)
   RelayOriginPosted(RelayOriginPostedReq)
+  // A keyed write done outside the store, kept as begun or answered (write_receipts.pion).
+  KeptWrite(host_mesh::WriteReceipt,KeptWriteStep)
   // These connects (\n-joined ids) to stop taking what their platforms say, told true once they did and what they
   // took before is in the store (a whole move's, before its chats go).
   ConnectsPause(String,Channel[Bool])

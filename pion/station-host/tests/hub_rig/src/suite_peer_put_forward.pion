@@ -163,7 +163,7 @@ fn verify_real_put_and_message_forwarding(w : World) -> Unit {
       }
     })
 
-    let mv_a = host_sessions::MoveHandle::start(w, s, data_a, plane_a, box_a)
+    let mv_a = host_sessions::MoveHandle::start(w, s, s, data_a, plane_a, box_a)
     let done_a : Channel[Result[Unit, String]] = Channel::new(1)
     spawn(s, fn() -> Unit {
       let _ = done_a.send(host_sessions::run(w, data_a, "", 1, admin_a, events_a, box_a, ready_a, stop_a, plane=Some(plane_a)))
@@ -457,7 +457,7 @@ fn verify_real_put_and_message_forwarding(w : World) -> Unit {
       }
     })
 
-    let mv_b = host_sessions::MoveHandle::start(w, s, data_b, plane_b, box_b)
+    let mv_b = host_sessions::MoveHandle::start(w, s, s, data_b, plane_b, box_b)
     let done_b : Channel[Result[Unit, String]] = Channel::new(1)
     spawn(s, fn() -> Unit {
       let _ = done_b.send(host_sessions::run(w, data_b, "", 1, admin_b, events_b, box_b, ready_b, stop_b, plane=Some(plane_b)))

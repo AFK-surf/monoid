@@ -808,7 +808,7 @@ fn bus_frame_sized(frame : core_bus::CoreBusFrame) -> (codec::Json, Int) {
         core_bus::TypedView::VaultUses(snap) => (bus_json_sized(snap.head, n), None)
         core_bus::TypedView::VaultItems(snap) => (bus_json_sized(snap.head, n), None)
         core_bus::TypedView::Drive(snap) => (bus_json_sized(snap.head, n), None)
-        core_bus::TypedView::UsageWorkload(_) | core_bus::TypedView::Usage(_) | core_bus::TypedView::UsageRecap(_) | core_bus::TypedView::StationMove(_) | core_bus::TypedView::ProfilesOverview(_) | core_bus::TypedView::ModelCache(_) | core_bus::TypedView::ConnectCandidates(_) | core_bus::TypedView::WsRecords(_) | core_bus::TypedView::StationRecords(_) | core_bus::TypedView::Connects(_) | core_bus::TypedView::Connect(_) => (view_mark(), None)
+        core_bus::TypedView::UsageWorkload(_) | core_bus::TypedView::Usage(_) | core_bus::TypedView::UsageRecap(_) | core_bus::TypedView::StationMove(_) | core_bus::TypedView::ProfilesOverview(_) | core_bus::TypedView::ModelCache(_) | core_bus::TypedView::Fleet(_) | core_bus::TypedView::StationUpdates(_) | core_bus::TypedView::ConnectCandidates(_) | core_bus::TypedView::WsRecords(_) | core_bus::TypedView::StationRecords(_) | core_bus::TypedView::Connects(_) | core_bus::TypedView::Connect(_) => (view_mark(), None)
         core_bus::TypedView::Station(snap) => (bus_json_sized(snap.head, n), None)
         core_bus::TypedView::StationPart(snap) => (bus_json_sized(snap.head, n), None)
         core_bus::TypedView::Notices(snap) => (bus_json_sized(snap.head, n), None)

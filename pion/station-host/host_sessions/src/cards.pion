@@ -642,13 +642,15 @@ fn choices(
   resolve_author : Option[(String) -> Result[Option[String], String]] = None,
   running~ : Option[Running] = None,
   name_in~ : Option[(String, String) -> Option[String]] = None,
+  held~ : Map[String, HeldRunner] = Map::new(),
 ) -> Result[(String, Array[Map[String, base_codec::Json]]), String] {
   let has_idx = match db.has_schema("index", "card_choices_untold") { Ok(b) => b; Err(_) => false }
   let sql = if has_idx { UNTOLD_CARD_CHOICES_SQL } else { UNTOLD_CARD_CHOICES_FALLBACK_SQL }
   let all_rows = match db.all(sql, [key]) { Ok(xs) => xs; Err(e) => return Err(e.message) }
   let rows : Array[Map[String, base_codec::Json]] = []
+  let with_process = match written_steers_with(db, held, only=Some(key)) { Ok(m) => m; Err(e) => return Err(e.message) }
   for row in all_rows {
-    if !in_flight_row(running, row, false, choice=true) { rows.push(row) }
+    if !in_flight_row(running, row, false, choice=true) && !with_process.contains(written_ref_key(key, 2, row)) { rows.push(row) }
   }
   if rows.length() == 0 {
     return Ok(("", rows))
@@ -705,6 +707,6 @@ fn prepare_and_format_choices(
   // (in memory alone on the sessions actor: no disk or network)
   let data = owner.data
   let people = owner.people
-  let res = choices(db, keyarg, now_ms, running=owner.active.get(match keyarg { Str(s) => s; _ => "" }), name_in=Some(fn(c : String, u : String) -> Option[String] { person_name_in(c, u, data, people) }))?
+  let res = choices(db, keyarg, now_ms, running=owner.active.get(match keyarg { Str(s) => s; _ => "" }), name_in=Some(fn(c : String, u : String) -> Option[String] { person_name_in(c, u, data, people) }), held=owner.failover.held_runners)?
   Ok(Some(res))
 }

@@ -149,6 +149,7 @@ fn check_station_refusal(result : Option[host_http::Reply], key : String, messag
 
 test "station operations explain organization control and keep ordinary member errors" (w : World) {
   station_sys::set_world(w)
+  let db = match sql_db::Db::create(scratch("restart") + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
   for role in ["admin", "owner"] {
     let local = ur_ask(role, "POST", "/updates/check", "{}")
@@ -158,25 +159,25 @@ test "station operations explain organization control and keep ordinary member e
     let key = "station.refused.org.managedStation"
     let it = "this station is managed by an organization; manage it in the organization console"
     check_station_refusal(updates_check_gate(ask, true, words), key, "this station is managed by an organization; manage updates in the organization console")
-    check_station_refusal(Some(member_station_restart(w, -1, ask, words)), key, it)
+    check_station_refusal(Some(member_station_restart(w, db, -1, ask, words)), key, it)
     check_station_refusal(cloud_origin_refusal(agent, words), key, "this station is managed by an organization; manage its cloud origin in the organization console")
     check_station_refusal(move_station_refusal(w, "", ask, "/move"), key, it)
     let get = host_mesh::MemberAsk::{ ..ask, method: "GET" }
     check_station_refusal(move_station_refusal(w, "", get, "/retire/preview"), key, it)
     debug_assert(move_station_refusal(w, "", get, "/moved") is None, "read access")
-    debug_assert(member_station_restart(w, -1, local, words).status == 409, "local manager reaches launcher")
+    debug_assert(member_station_restart(w, db, -1, local, words).status == 409, "local manager reaches launcher")
   }
   let member = ur_ask("member", "POST", "/updates/check", "{}")
   let data = scratch("move-refusal")
   check_station_refusal(updates_check_gate(member, true, words), "", words.tr("station.admin.updatesManagersOnly", []))
-  check_station_refusal(Some(member_station_restart(w, -1, member, words)), "", words.tr("station.restart.managersOnly", []))
+  check_station_refusal(Some(member_station_restart(w, db, -1, member, words)), "", words.tr("station.restart.managersOnly", []))
   for home in [true, false] {
     let of_role = fn(role : String) -> host_mesh::Viewer { host_mesh::Viewer::{ ..ur_ask(role, "POST", "/station/cloud-origin", "{}").viewer, home: home } }
     check_station_refusal(cloud_origin_refusal(of_role("member"), words), "", words.tr("station.cloudOrigin.ownersAdminsOnly", []))
     debug_assert(cloud_origin_refusal(of_role("admin"), words) is None && cloud_origin_refusal(of_role("owner"), words) is None, "every workspace's managers")
     for role in ["admin", "owner", "member"] {
       let ask = host_mesh::MemberAsk::{ ..member, viewer: of_role(role) }
-      let status = member_station_restart(w, -1, ask, words).status
+      let status = member_station_restart(w, db, -1, ask, words).status
       // (409: it reached the launcher, and there is none here)
       if status != (if role == "member" { 403 } else { 409 }) { panic(role + " restarts: " + status.to_string()) }
     }

@@ -453,10 +453,9 @@ fn every_changed(owner : TurnOwner) -> Unit {
     }
   }
   // (and those left running by the process before, idle by then: never taken up with what they started with)
-  let runners = station_drivers::runners_dir(owner.data,"/")
   let now = owner.mono_ms()
   for id in owner.left.keys() {
-    if end_left_on_actor(runners,id).kept().is_none() { owner.left_drop(id) } else { owner.keep_left(id,now) }
+    if !owner.end_left_one(id) { owner.keep_left(id,now) }
   }
 }
 

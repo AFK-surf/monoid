@@ -1,0 +1,102 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "proc"
+
+// The parts a stop may leave behind. Every other thread is started in the `owners` scope of `serve_doors`, or of a rig's
+// `serve_rig`, and joined however long it takes (shutdown_watch.pion). One is started here instead only where ending the
+// process under it loses nothing: it reads, passes on what it hears, or keeps its progress on the disk so that the next
+// process goes on from it. Which those are is the list of host_static_guards' loose_thread_guard_test.pion: a thread not
+// in it belongs to `owners`.
+//
+// They are told to stop with the others, and get `LOOSE_MOST_MS` from then, most of it gone while `owners` is joined.
+// Where one still runs after that, the process ends with run/'s lock in its hand: the system frees it as the process is
+// dead, so the next station never runs beside a thread of this one.
+
+let LOOSE_MOST_MS : Int64 = 1000L
+
+struct LooseParts {
+  parts : Scope
+  // When all of them had been told to stop (`clock_monotonic_us`; 0: not told).
+  told_us : Mutex[Int64]
+}
+
+// All of them told to stop, now.
+fn LooseParts::told(self : LooseParts) -> Unit {
+  let was = self.told_us.lock()
+  if was == 0L { self.told_us.set(clock_monotonic_us()) }
+  self.told_us.unlock()
+}
+
+fn LooseParts::told_at(self : LooseParts) -> Int64 {
+  let at = self.told_us.lock()
+  self.told_us.unlock()
+  at
+}
+
+// How long is still waited at `now_us` for parts told to stop at `told_us` (0: never told, so none was started and what
+// is waited for is the scope's own end).
+fn loose_left_ms(told_us : Int64, now_us : Int64, most_ms : Int64) -> Int64 {
+  if told_us <= 0L { return most_ms }
+  let left = most_ms - (now_us - told_us) / 1000L
+  if left > 0L { left } else { 0L }
+}
+
+// `body` given the parts' scope, then the parts waited for: at most `most_ms` from when they were told to stop. Where one
+// still runs (`still`: their names), `leave` is called with them and how long since then: it ends the process. The scope
+// is a thread's of its own, as a scope's end waits for its threads without a deadline. It stays open until `body` is
+// over, for a part joined by then may start one in it: so with the time gone and none running, its end is under way and
+// is waited for, never taken for a part that hangs.
+fn with_loose(w : World, still : () -> Array[String], body : (LooseParts) -> Unit, leave : (Array[String], Int64) -> Unit, most_ms~ : Int64 = LOOSE_MOST_MS) -> Unit {
+  scope(w, fn(outer : Scope) -> Unit {
+    let given : Channel[Scope] = Channel::new(1)
+    let over : Channel[Unit] = Channel::new(1)
+    let gone : Channel[Unit] = Channel::new(1)
+    spawn(outer, fn() -> Unit {
+      scope(w, fn(loose : Scope) -> Unit {
+        let _ = given.send(loose)
+        let _ = over.recv()
+      })
+      gone.close()
+    })
+    if let Some(s) = given.recv() {
+      let parts = LooseParts::{ parts: s, told_us: Mutex::new(0L) }
+      body(parts)
+      over.close()
+      let told = parts.told_at()
+      if gone.recv_timeout(loose_left_ms(told, clock_monotonic_us(), most_ms)).is_ok() { return }
+      let mut names = still()
+      if names.length() == 0 {
+        if gone.recv_timeout(most_ms).is_ok() { return }
+        names = still()
+      }
+      leave(names, if told > 0L { (clock_monotonic_us() - told) / 1000L } else { most_ms })
+    }
+  })
+}
+
+fn say_loose_left(w : World, still : Array[String], elapsed_ms : Int64) -> Unit {
+  host_upkeep::station_log_warn(w, "station", "parts a stop may leave still running; the process ends without them", [
+    ("stillRunning", host_upkeep::names_json(still)),
+    ("elapsedMs", base_codec::json_int64(elapsed_ms)),
+  ])
+}
+
+// A test's part that never stops, waiting on a program of its own.
+fn stuck_part(w : World) -> Unit {
+  let _ = host_runtime::with_child(w, ["sleep", "600"], proc::spawn_options(), fn(_child : proc::Child) -> Result[Unit, String] {
+    let never : Channel[Unit] = Channel::new(1)
+    let _ = never.recv()
+    Ok(())
+  })
+}
+
+// `STILLFAIL_TEST_STUCK_PART`: `loose` or `owners`, which of the two scopes a test's stuck part is started in.
+fn start_stuck_part(w : World, owners : Scope, loose : LooseParts) -> Unit {
+  match env_get(w, "STILLFAIL_TEST_STUCK_PART") {
+    Some("loose") => spawn(loose.parts, fn() -> Unit { host_mesh::loose_thread("test_stuck_loose", fn() -> Unit { stuck_part(w) }) })
+    Some("owners") => spawn(owners, fn() -> Unit { host_mesh::owner_thread("test_stuck_owner", fn() -> Unit { stuck_part(w) }) })
+    _ => ()
+  }
+}

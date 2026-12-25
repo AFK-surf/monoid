@@ -125,6 +125,8 @@ function act(action: BootAction): void {
       bootShow();
       location.replace(action.loginUrl);
       return;
+    case "join":
+      return handoff((page) => page.showJoin(action.plan), fallback);
     case "handoff":
       // (the page drawn before the desktop app is asked: nothing blank behind the browser's prompt, and the page's
       // script not left fetching as the address goes; handed over all the same where it did not come)

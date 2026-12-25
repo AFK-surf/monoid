@@ -129,8 +129,8 @@ enum GrantJob {
   Ask(host_vault::Caller,String,String,String,String,host_http::Pending,Option[host_connects::BrowserVault])
   // secret_save / secret_describe / secret_delete persisted via host_vault + card posted in chat.
   Mutate(String,String,host_vault::Caller,String,String,String,host_http::Pending,Option[host_connects::BrowserVault])
-  // secret_save whose secret a command prints: as Mutate's, its workspace held while the command runs there (its directory).
-  Keep(String,host_vault::Caller,String,String,String,String,host_http::Pending,RoomUses)
+  // secret_save whose secret a command prints: as Mutate's, its workspace held while the command runs there.
+  Keep(String,host_vault::Caller,String,String,String,host_http::Pending,RoomUses)
   // secret_cancel persisted via host_vault.
   Cancel(host_vault::Caller,String,String,String,host_http::Pending)
   // secret_list { other_workspaces }: the caller, home workspace, arguments.
@@ -147,7 +147,7 @@ fn GrantJob::refuse(self : GrantJob, why : String) -> Unit {
     Run(ask,box,rooms,rid,done) => { release_room(box,rooms,ask.session,"secret_run"); answer(rid,Err(why),done) }
     Ask(_,_,_,_,rid,done,_) => answer(rid,Err(why),done)
     Mutate(_,_,_,_,_,rid,done,_) => answer(rid,Err(why),done)
-    Keep(session,_,_,_,_,rid,done,rooms) => { rooms.holds.let_go(session,"secret_save"); rooms.end(session); answer(rid,Err(why),done) }
+    Keep(session,_,_,_,rid,done,rooms) => { rooms.holds.let_go(session,"secret_save"); rooms.end(session); answer(rid,Err(why),done) }
     Cancel(_,_,_,rid,done) => answer(rid,Err(why),done)
     Browse(_,_,_,rid,done) => answer(rid,Err(why),done)
     Reask(_,_,_,rid,done) => answer(rid,Err(why),done)
@@ -165,10 +165,10 @@ fn VaultRuns::run_said(self : VaultRuns, ask : RunAsk, box : host_runtime::Mailb
 
 // secret_save, secret_describe or secret_delete: its request made and its card posted. One whose card cannot be posted is
 // withdrawn: no one could decide it, and a secret to keep would stay here unseen.
-fn VaultRuns::mutate(self : VaultRuns, w : World, op : String, session : String, caller : host_vault::Caller, home : String, args : String, browser : Option[host_connects::BrowserVault], cwd : String = "") -> Result[String, String] {
+fn VaultRuns::mutate(self : VaultRuns, w : World, op : String, session : String, caller : host_vault::Caller, home : String, args : String, browser : Option[host_connects::BrowserVault]) -> Result[String, String] {
   let parsed = match base_codec::json_parse(args) { Ok(v) => v; Err(_) => base_codec::json_null() }
   let card = match op {
-    "secret_save" => self.save_secret(w, session, caller, home, parsed, browser, cwd=cwd)?
+    "secret_save" => self.save_secret(w, session, caller, home, parsed, browser)?
     "secret_describe" => self.door.describe(w, caller, home, parsed, said=vault_card_said(w, self.door.data))?
     "secret_delete" => self.door.delete(w, caller, home, parsed, said=vault_card_said(w, self.door.data))?
     _ => return Err("unknown vault tool: " + op)
@@ -224,8 +224,8 @@ fn VaultRuns::run(self : VaultRuns, w : World, job : GrantJob, forwards : PeerFo
       answer(rid,said,done)
     }
     Mutate(op,session,caller,home,args,rid,done,browser) => answer(rid,self.mutate(w,op,session,caller,home,args,browser),done)
-    Keep(session,caller,home,args,cwd,rid,done,rooms) => {
-      let kept = self.mutate(w,"secret_save",session,caller,home,args,None,cwd=cwd)
+    Keep(session,caller,home,args,rid,done,rooms) => {
+      let kept = self.mutate(w,"secret_save",session,caller,home,args,None)
       release_room(self.box,rooms,session,"secret_save")
       answer(rid,kept,done)
     }
@@ -423,9 +423,8 @@ fn vault_command(w : Option[World],waits : WaitPool,pool : WaitPool,box : host_r
     return Ok(())
   }
   if name == "secret_save" && (field(args,"command") != "" || field(args,"path") != "") {
-    let cwd = session_root(db,session)?
     if !rooms.start(session,false,what="secret_save") { return Err("workspace maintenance in progress") }
-    if !pool.submit(Grant(Keep(session,caller,home,base_codec::json_stringify(args),cwd,rid,done,rooms))) {
+    if !pool.submit(Grant(Keep(session,caller,home,base_codec::json_stringify(args),rid,done,rooms))) {
       release_room(box,rooms,session,"secret_save")
       return Err("the station is busy with grant commands; ask again shortly")
     }

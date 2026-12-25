@@ -18,6 +18,9 @@ struct StationBackTrace {
 }
 
 pub fn ClientCore::start_station_back(self : ClientCore, st : String, events : StationEvents, away : Int64, network : Bool, retry : Bool) -> Unit {
+  if network || away >= BACK_AWAY_MS {
+    self.update_down_woke(st)
+  }
   let r = self.client_reports
   if r.consent() == Some(false) || retry || (!network && away < BACK_AWAY_MS) {
     return

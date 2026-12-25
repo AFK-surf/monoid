@@ -37,8 +37,8 @@ pub enum MoveAsk {
   Drain(String,String,host_http::Pending)
   // station_retire's arguments, the asking session and its workspace ("": the home one), the JSON-RPC id it answers.
   RetireTool(String,String,String,String,host_http::Pending)
-  // POST /move/stop: workspace and who asked.
-  Stop(String,String,host_http::Pending)
+  // POST /move/stop: workspace, who asked, and the chat whose move is to stop ("": the turn under way, whatever it moves).
+  Stop(String,String,String,host_http::Pending)
   Pause(Bool,String,String,host_http::Pending)
   // Confirmed `station_move { action: "move", to, all: true }` card: ws, to_id, to_name, session, viewer, wait.
   ConfirmWhole(String,String,String,String,String,Bool)
@@ -268,7 +268,8 @@ fn MoveHandle::wake_sizes(self : MoveHandle) -> Unit {
 // Methods of other stations' requests the mover answers (kept explicit so `move.vault.*` stays routed to `remote.pion`).
 let MOVE_SERVED : ImmArray[String] = ["handover.", "retire.", "move.open", "move.arrived", "move.accounts", "move.uses", "move.setting.values", "move.chats.live", "move.back", "move.told", "move.tool", "move.result", "move.unused", "session.message", "connect.take", "connect.holds", "connect.moved", "connect.list", "connect.claim", "connect.directory", "connect.threadsOwned"]
 
-pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], share : Option[host_upkeep::ShareHandle] = None, leaving~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> MoveHandle {
+// `s`: the threads whose work is waited for as the station stops. `loose`: those a stop may leave.
+pub fn MoveHandle::start(w : World, s : Scope, loose : Scope, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], share : Option[host_upkeep::ShareHandle] = None, leaving~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> MoveHandle {
   let h = MoveHandle::{asks:Channel::new(64),peers:host_mesh::PeerQueue::new(),turns:Channel::new(64),state:Mutex::new(Map::new()),share:share,waiting:Mutex::new(Map::new()),pending:Mutex::new(Map::new()),logins:host_upkeep::MachineLogins::start(w,s,data=data),rosters:host_mesh::RosterLatch::new(),exchanging:Mutex::new(Map::new()),exchanging_waiter:Mutex::new(Map::new()),unanswered:Mutex::new(Map::new()),sizes:host_upkeep::MoveSizes::open(data),sizes_wake:host_mesh::RosterLatch::new(),size_wake:host_mesh::RosterLatch::new(),usage_wake:host_mesh::RosterLatch::new(),usage_stop:AtomicInt::new(0),usage_pending:Mutex::new([]),held_plan:host_upkeep::HeldMovePlans::new(),stop_token:host_runtime::CancelToken::new(),leaving:leaving,once:host_mesh::OnceBook::new(data=data),move_off:AtomicInt::new(0),turn_wait_ch:Mutex::new(Map::new()),shown:MovingOut::new(actor=Some(box))}
   match h.once.take_up() { Some(e) => io_eprintln(w,e); None => () }
   for kv in turns_at_start(data,clock_now_ms(w),move_words(host_upkeep::config_lang(w,data),"station.move.restarted",[])) { let (ws,l) = kv; h.state.with_lock(fn(m) { m.set("last:" + ws,base_codec::json_stringify(l)) }) }
@@ -277,16 +278,16 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
   h.start_usage_sync(w,s,data,plane)
   // Dedicated background sizing worker (sizes.ts `#start`): wakes non-blockingly from plan reads and settle_all,
   // yields immediately when `sizes.set_quiet(true)` marks a move turn active, and exits when `sizes_wake` closes.
-  spawn(s, fn() -> Unit { host_mesh::owner_thread("move_sizes", fn() -> Unit {
+  spawn(loose, fn() -> Unit { host_mesh::loose_thread("move_sizes", fn() -> Unit {
     let warn = Some(fn(msg : String) -> Unit { io_eprintln(w,msg) })
     while h.sizes_wake.wait() {
       h.sizes.read_pass(data + "/stillfail.db",prune_gone=true,log_warn=warn,cancelled=h.told_stop())
     }
   }) })
-  spawn(s, fn() -> Unit { host_mesh::owner_thread("move_sizes_asked", fn() -> Unit { h.measure_sizes_asked(w,data,box) }) })
+  spawn(loose, fn() -> Unit { host_mesh::loose_thread("move_sizes_asked", fn() -> Unit { h.measure_sizes_asked(w,data,box) }) })
   // (a station come into a roster or its addresses known after this one fenced: told this one's connect directory on
   // the turns' thread, not only once heard from, which two that both started at once may never be)
-  spawn(s, fn() -> Unit { host_mesh::owner_thread("move_rosters", fn() -> Unit { while h.rosters.wait() { h.note("rosters","") } }) })
+  spawn(loose, fn() -> Unit { host_mesh::loose_thread("move_rosters", fn() -> Unit { while h.rosters.wait() { h.note("rosters","") } }) })
   let _ = plane.watch_rosters_latch(h.rosters)
   // (which hand-overs' files the mesh writes as they come: only those begun here and still taking them, so a request of
   // any other has nothing of it written, as handover.ts reads none of its bytes)
@@ -352,7 +353,7 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
         } else if method.starts_with("retire.") {
           // (a preview asks the station picked how it stands: on a thread of its own, the peers' never waiting on it)
           let retire_hold = host_runtime::UpdateHold::acquire()
-          spawn(s, fn() -> Unit { host_mesh::owner_thread("move_retire", fn() -> Unit {
+          spawn(loose, fn() -> Unit { host_mesh::loose_thread("move_retire", fn() -> Unit {
             match retire_asked(w,data,plane,req,lang) {
               Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None)))
               // (one told is never taken here, however often it comes: refused for good, or it stays in the Hub's mailbox)
@@ -452,10 +453,10 @@ fn MoveHandle::front(self : MoveHandle, w : World, s : Scope, data : String, pla
         let current = if ws == "" { home } else { ws }
         let _ = done.send(if pause { self.pause_reply(lang,current,by) } else { self.resume_reply(lang,current) })
       }
-      Some(MoveAsk::Stop(ws,by,done)) => {
+      Some(MoveAsk::Stop(ws,by,item,done)) => {
         let (_,home) = here_of(plane)
         let eff_ws = if ws == "" { home } else { ws }
-        let _ = done.send(self.stop_reply(lang,eff_ws,by))
+        let _ = done.send(self.stop_reply(lang,eff_ws,by,item~))
       }
       Some(MoveAsk::ConfirmWhole(ws,to_id,to_name,session,by,wait_busy)) => {
         let body = base_codec::json_stringify(base_codec::json_obj([("to",base_codec::json_str(to_id)),("all",base_codec::json_bool(true)),("wait",base_codec::json_bool(wait_busy))]))
@@ -744,15 +745,19 @@ fn MoveHandle::begin(self : MoveHandle, w : World, data : String, lang : host_up
     }
   }
   if !may_ask(tried,stop) { return move_error(503,"station is stopping") }
-  if !self.take(home) { return move_error(409,move_words(lang,"station.move.running",[])) }
-  // (one chat asked to move: said moving from now on, with every session going with it, while what it needs goes first)
-  let one_chat = !back && !all && module == "chats"
-  if one_chat { self.shown.prepare(data,home0,home,item,to,name) }
-  let sent = if back { self.turns.send(Back(to,name,home,module,item,by,with_needs,wait_done,ask_history,history)) } else {
-    // (a move back brings an item stopped where what it needs stays there by itself: routes.ts)
-    let arrive_stopped = match base_codec::json_get(b,"arriveStopped") { Some(Bool(true)) => true; _ => false }
-    self.turns.send(Go(to,name,home,if all { "" } else { module },if all { "" } else { item },by,with_needs,arrive_stopped,wait_done,ask_history,history,wait_busy,light))
+  // (a move back brings an item stopped where what it needs stays there by itself: routes.ts)
+  let arrive_stopped = match base_codec::json_get(b,"arriveStopped") { Some(Bool(true)) => true; _ => false }
+  let turn = if back { Back(to,name,home,module,item,by,with_needs,wait_done,ask_history,history) } else {
+    Go(to,name,home,if all { "" } else { module },if all { "" } else { item },by,with_needs,arrive_stopped,wait_done,ask_history,history,wait_busy,light)
   }
+  // (one chat asked to move: said moving from now on, with every session going with it, while what it needs goes first
+  // or the move under way ends)
+  if !back && !all && module == "chats" {
+    let queued = QueuedMove::{data:data,ws:home,item:item,to:to,to_name:name,turn:turn,wait_done:wait_done,cut:move_words(lang,"station.move.restarted",[])}
+    return self.take_or_queue(lang,queued,movable_group(data,home0,home,item))
+  }
+  if !self.take(home) { return move_error(409,move_words(lang,"station.move.why.anotherRunning",[])) }
+  let sent = self.turns.send(turn)
   if !sent {
     self.release_turn()
     return move_error(503,"station is stopping")
@@ -800,6 +805,7 @@ fn MoveHandle::ended(self : MoveHandle, w : World, data : String, ws : String, h
   })
   // (its end told whatever moved: what failed of it is said to those who manage the station)
   self.shown.tell()
+  self.start_next()
   match wait_done { Some(ch) => { let _ = ch.send(base_codec::json_stringify(last)) }; None => () }
 }
 

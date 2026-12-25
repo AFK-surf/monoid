@@ -113,6 +113,8 @@ test "chat looks: a move under way, and the latest failed one not let be" {
   clt_must(off.contains("\"detail\":\"Can't reach its station: confirming how the move stands\"") && !off.contains("progress"), "not reached: confirming, nothing past: " + off)
   let paused = clt_text(moving_of(clt_j("[{\"sessions\":[\"s1\"],\"stage\":\"put\",\"paused\":true,\"progress\":{\"done\":1,\"total\":2,\"unit\":\"files\"}}]"), ["s1"], named, "en"))
   clt_must(paused.contains("File transfer paused") && paused.contains("progress") && paused.contains("canPause"), "paused: " + paused)
+  let queued = clt_text(moving_of(clt_j("[{\"sessions\":[\"s1\"],\"stage\":\"queued\"}]"), ["s1"], named, "en"))
+  clt_must(queued.contains("detail") && !queued.contains("canPause"), "waiting for its turn, nothing of it to pause: " + queued)
   let stopping = clt_text(moving_of(clt_j("[{\"sessions\":[\"s1\"],\"stage\":\"put\",\"stopping\":true,\"progress\":{\"done\":1,\"total\":2,\"unit\":\"files\"}}]"), ["s1"], named, "en"))
   clt_must(stopping.contains("\"detail\":\"Stopping the move\"") && !stopping.contains("progress"), "stopping: " + stopping)
   let later = clt_text(moving_of(clt_j("[{\"sessions\":[\"s1\"],\"stage\":\"later\",\"progress\":{\"done\":1,\"total\":2,\"unit\":\"files\"}}]"), ["s1"], named, "en"))

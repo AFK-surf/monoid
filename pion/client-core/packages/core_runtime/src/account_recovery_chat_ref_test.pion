@@ -58,6 +58,8 @@ test "account rebuild rescues migrated workspace_chat_ref and inbox_item rows an
     store::InboxItemRow::{ sub: "u-alice", kind: "station", key: "st2", json: "{\"owed\":true}" },
   ]
   arc_must(store::inbox_items_write(sql::Burst::in_step(db), ws, "u-alice", kept, [], true) is sql::SqlResult::Ok(_), "seed inbox rows")
+  arc_must(db.exec(store::NOTICE_ITEM_DDL) is sql::SqlResult::Ok(_), "notice rows")
+  arc_must(db.exec("INSERT INTO notice_item (ws, slot, n, json) VALUES ('ws-rec', 2, 52, '{\"id\":\"n1\",\"kind\":\"done\"}'), ('ws-rec', 3, 4, '{\"id\":\"n2\",\"kind\":\"done\"}'), ('ws-rec', 5, 5, '{')") is sql::SqlResult::Ok(_), "seed notices")
   db.close()
 
   let (rebuilt, ro) = match rebuild_account(bridge, name, "") {
@@ -75,6 +77,10 @@ test "account rebuild rescues migrated workspace_chat_ref and inbox_item rows an
     sql::SqlResult::Err(e) => panic(e.message)
   }
   arc_must(frec.length() == 3 && frec.get(st + "\u{1}c1") == Some((3, 120L)) && frec.get(st + "\u{1}c3") == Some((2, 110L)) && frec.get(st + "\u{1}c4") == Some((1, 200L)), "frecency rescued")
+  match store::notice_items_kept(rebuilt, ws) {
+    sql::SqlResult::Ok(xs) => arc_must(base_codec::json_stringify(base_codec::json_arr(xs)) == "[{\"id\":\"n1\",\"kind\":\"done\"}]", "notices rescued, those not of their shape skipped")
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
   let total = match rebuilt.all("SELECT count(*) FROM workspace_chat_ref") {
     sql::SqlResult::Ok(rows) => sql::col_int(rows[0], 0)
     sql::SqlResult::Err(e) => panic(e.message)

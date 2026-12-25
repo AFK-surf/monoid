@@ -21,6 +21,20 @@ fn MovingOut::includes_session(self : MovingOut, key : String) -> Bool {
   found
 }
 
+// Whether `key` goes with the turn under way of `ws`: not one waiting for its turn, nor one already gone whose show is
+// still owed.
+fn MovingOut::in_turn(self : MovingOut, ws : String, key : String) -> Bool {
+  self.chats.with_lock(fn(m) {
+    for id in m.keys() {
+      match m.get(id) {
+        Some(c) if c.ws == ws && c.stage != "queued" && c.stage != "show" && c.sessions.contains(key) => return true
+        _ => ()
+      }
+    }
+    false
+  })
+}
+
 fn station_moving_here(owner : TurnOwner, key : String) -> Bool {
   match owner.moves { Some(h) => h.shown.includes_session(key); None => false }
 }
@@ -110,10 +124,14 @@ fn write_targets(db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk,
   Ok(targets)
 }
 
-fn admit_member_write(db : sql_db::Db, owner : TurnOwner, raw : host_mesh::MemberAsk) -> Option[host_mesh::MemberAsk] {
+fn admit_member_write(w : World, db : sql_db::Db, owner : TurnOwner, raw : host_mesh::MemberAsk) -> Option[host_mesh::MemberAsk] {
   let path = path_of(raw)
   let ask = match owner.once.take(raw, path, project=Some(once_compat_project)) { Some(a) => a; None => return None }
   if ask.method == "GET" || ask.method == "HEAD" { return Some(ask) }
+  if let Some(r) = outcome_unknown_before(w, owner.data, ask, path) {
+    ask.answer(r.status, "application/json", r.body)
+    return None
+  }
   let targets = match write_targets(db,owner,ask,path) {
     Ok(ks) => ks
     Err(e) => {

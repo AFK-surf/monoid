@@ -63,6 +63,7 @@ fn drop_pending(db : sql_db::Db, key : String, at : Int64, upto~ : Option[statio
     written_steers_let_go(t, key, upto=upto)?
     Ok(done)
   })?
+  match owner { Some(o) => if !written_held_waits(db, o, key) { written_unhold(o, key) }; None => () }
   match (owner, left) { (Some(o), Some(n)) => told_session_pending(o, key, n); _ => () }
   Ok(marked > 0)
 }

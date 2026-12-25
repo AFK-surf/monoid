@@ -615,7 +615,7 @@ test "B7 F-36: PUT /sessions/:key/xshare is refused with 409 station.refused.cha
   let path = "/sessions/" + key + "/xshare"
 
   // 0) Admitted PUT xshare holds the member write admission lock across async execution until answered:
-  let admitted = match admit_member_write(db, owner, move_ask(inbox, 10L, path, method="PUT", body="{\"enabled\":true}")) {
+  let admitted = match admit_member_write(w, db, owner, move_ask(inbox, 10L, path, method="PUT", body="{\"enabled\":true}")) {
     Some(a) => a
     None => panic("expected PUT xshare to be admitted when not moving")
   }
@@ -644,7 +644,7 @@ test "B7 F-36: PUT /sessions/:key/xshare is refused with 409 station.refused.cha
 
   // 2) Guard in `admit_member_write` while moving:
   h.shown.begin("one", "ws1", "B", "Office", [key])
-  b7s_check(admit_member_write(db, owner, move_ask(inbox, 11L, path, method="PUT", body="{\"enabled\":true}")).is_none(), "admit_member_write blocks PUT xshare while moving")
+  b7s_check(admit_member_write(w, db, owner, move_ask(inbox, 11L, path, method="PUT", body="{\"enabled\":true}")).is_none(), "admit_member_write blocks PUT xshare while moving")
   moving_answer(inbox, 11L)
 
   // 3) Independent defense-in-depth guard in `member_request` when `handed_over` row exists and chat is NOT moving:

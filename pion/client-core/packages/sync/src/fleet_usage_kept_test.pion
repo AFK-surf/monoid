@@ -57,7 +57,7 @@ fn fuk_kept_and_anew(core : ClientCore) -> (String, String) {
   let topic = fuk_topic(core)
   let text = fn() -> String {
     match core.evaluate_fleet_topic(1L, topic) {
-      Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+      Some(protocol::CoreEvent::View(_, v)) => core_bus::view_text(v).1
       _ => panic("fleet made no value")
     }
   }
@@ -127,7 +127,7 @@ fn fuk_mark(core : ClientCore) -> Unit {
 
 fn fuk_made(core : ClientCore) -> String {
   match core.evaluate_fleet_topic(1L, fuk_topic(core)) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+    Some(protocol::CoreEvent::View(_, v)) => core_bus::view_text(v).1
     _ => panic("fleet made no value")
   }
 }
@@ -181,27 +181,28 @@ test "fleet usage kept: the week kept is what fleet is made of; made anew as a s
   fuk_must(k3 == a3, "another offset, kept == anew: " + k3 + " | " + a3)
 }
 
-test "fleet usage kept: the minute's making again of fleet says its clock alone, as a change of at" {
+test "fleet usage kept: the minute's making again of fleet moves its clock alone" {
   let now = 1796990400000L + 7L * 3600000L + 1000L
   let (rt, core) = fuk_core(4, now)
   core.keep_time()
   let _ = core.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"fleet\",\"scope\":\"" + CH_WS + "\"}}")
   let _ = rt.run_ready()
+  let before = fuk_made(core)
   let _ = core.drain_pending_wire_events()
   rt.advance(60000)
   let said = core.drain_pending_wire_events()
   fuk_must(said.length() == 1, "the minute said once: " + said.length().to_string())
-  // (what changed of it is its clock alone: a change of `at`, nothing of the week, the spending or the chats)
+  // (told whole, and what changed of it is its clock alone: nothing of the week, the spending or the chats)
+  let view = fn(text : String) -> core_bus::TypedFleetView {
+    match core_bus::view_read("fleet", text) { Some(core_bus::TypedView::Fleet(v)) => v; _ => panic("not the fleet: " + text) }
+  }
   let text = said[0].0
-  // (a delta of one change alone, set at the path `["at"]`)
-  let said_j = match base_codec::json_parse(text) {
-    base_codec::JsonParseResult::Ok(j) => j
+  let now_said = match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => view(base_codec::json_stringify(present::cj_at(j, "value")))
     _ => panic("not JSON: " + text)
   }
-  let delta = present::cj_arr(said_j, "delta")
-  fuk_must(delta.length() == 1, "one change: " + text)
-  fuk_must(base_codec::json_stringify(present::cj_at(delta[0], "path")) == "[\"at\"]", "at the clock: " + text)
-  fuk_must(present::cj_string(delta[0], "set").is_some(), "the clock set: " + text)
+  let was = view(before)
+  fuk_must(now_said.at != was.at && core_bus::TypedFleetView::{ ..now_said, at: was.at } == was, "the clock alone moved: " + before + " | " + text)
   let (kept, anew) = fuk_kept_and_anew(core)
   fuk_must(kept == anew, "kept == anew after the minute")
 }

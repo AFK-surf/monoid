@@ -935,6 +935,7 @@ fn ClientCore::choose_lent_now_run(self : ClientCore, station : String) -> Unit 
 /// asked to be checked, once a run (a sync task, whatever is shown); and its pages read again.
 pub fn ClientCore::choose_overview_came(self : ClientCore, station : String, changed : Option[Array[String]] = None, delta : Option[OverviewDelta] = None) -> Unit {
   self.logins_moved(station)
+  self.note_update_ended(station)
   let cols = match changed { Some(c) => c; None => [] }
   if changed.is_none() || cols.contains("software") || overview_changes_model(cols, delta=delta) {
     self.arm_station_updates_stale_wake()

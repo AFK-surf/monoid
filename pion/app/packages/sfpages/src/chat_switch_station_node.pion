@@ -195,6 +195,7 @@ fn chat_stuck_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
     slot.fills_across(.Is(true), loc=loc).padding(.Is((0.0, 8.0, 0.0, 0.0)), loc=loc) |> ignore
     slot.box(fn(room) {
       sf::style_node(room, fn() { stuck_card_room }, loc=loc)
+      sfbase::toast_keeps_off(room, chat=Some((here.station, here.session)))
       let foot = fn(tray : view::View) {
         let comma = sf::comma_look_now()
         let quiet_tone : sf::Tone = if comma { .Plain } else { .Ghost }

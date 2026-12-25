@@ -176,6 +176,8 @@ jobs:
             /pion/app/TOOLCHAIN
             /pion/ui/pion.lock
             /pion/app/pion.lock
+            /pion/client-core/test/ci-sqlite.sh
+            /client/Cargo.lock
             /.github/workflows/pion-ui.yml
         id: checkout
         timeout-minutes: 1
@@ -793,6 +795,45 @@ jobs:
             echo "::warning title=CI duration > 60s::plan took ${ELAPSED}s (> 60s budget)"
           fi
 
+      # The SQLite pion-client-core-test runs on, saved here before that job starts: this job runs on every push to main
+      # and has the time, which that one has not. A minute once for each version, else a look at the cache.
+      - name: Key the apps' SQLite (main)
+        id: sqlite-key
+        if: github.workflow == 'pion-ui' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule')
+        continue-on-error: true
+        run: echo "key=pion-ui-core-sqlite-linux-x64-v1-$(bash pion/client-core/test/ci-sqlite.sh key)" >> "$GITHUB_OUTPUT"
+
+      - name: Look for the apps' SQLite (main)
+        id: sqlite-cache
+        if: steps.sqlite-key.outputs.key != ''
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion-core-sqlite
+          key: ${{ steps.sqlite-key.outputs.key }}
+          lookup-only: true
+
+      - name: Build the apps' SQLite (main, cache miss only)
+        id: sqlite-build
+        if: steps.sqlite-key.outputs.key != '' && steps.sqlite-cache.outcome == 'success' && steps.sqlite-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: |
+          # (never so late that the job is cut at its 3 minutes, which would run every job: the next push builds it)
+          left=$(( JOB_START_EPOCH + 160 - $(date +%s) ))
+          [ "$left" -ge 80 ] || { echo "::warning::${left}s left: the apps' SQLite is not built"; exit 0; }
+          timeout -k 5 "$left" bash pion/client-core/test/ci-sqlite.sh build "$HOME/.cache/pion-core-sqlite"
+          echo "built=true" >> "$GITHUB_OUTPUT"
+
+      - name: Save the apps' SQLite (main)
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && steps.sqlite-build.outputs.built == 'true'
+        uses: actions/cache/save@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion-core-sqlite
+          key: ${{ steps.sqlite-key.outputs.key }}
+
   pion-ui-check:
     needs: [plan]
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_check == 'true')) }}
@@ -873,6 +914,7 @@ jobs:
             /pion/app/e2e/traces/wide-send.trace
             !/pion/client-core/test/**
             /pion/client-core/test/shell-contract-parity.test.mjs
+            /pion/client-core/test/ci-sqlite.sh
             !/pion/app/ios/**
           INPUT_REF: ${{ github.sha }}
           INPUT_TOKEN: ${{ github.token }}
@@ -6876,6 +6918,20 @@ jobs:
           nohup setsid env -u GITHUB_ENV timeout -k 1 15 python3 -B pion/app/scripts/ci_core_reach.py take \
             "$RUNNER_TEMP/queue-reach.json" > "$RUNNER_TEMP/queue-reach.log" 2>&1 < /dev/null &
 
+      # The SQLite the tests run on: the apps' own, which `plan` builds and saves on main. A run without it takes the
+      # runner's and says so: a build here (some 40 s before the first test) takes the job past its 3 minutes.
+      - name: Key the apps' SQLite
+        id: sqlite-key
+        run: echo "key=pion-ui-core-sqlite-linux-x64-v1-$(bash pion/client-core/test/ci-sqlite.sh key)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the apps' SQLite
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion-core-sqlite
+          key: ${{ steps.sqlite-key.outputs.key }}
+
       # Pure source/Node/system-cc checks (zero dependency on pionc, linker, git-cache, cas-cache or reach-cache):
       # start them right after node so they overlap toolchain, linker and cache restores (~7.9s).
       - name: Start structure gate, generators' checks and secure natives in background
@@ -7208,7 +7264,7 @@ jobs:
           trap 'rm -rf "$test_root"' EXIT
           # (and what the client core's sync links, with the workspaces their pion.toml names deps of)
           cp -a pion/{base,client-core,rules,plugin_registry,plugin_sdk} "$test_root/pion/"
-          # (the station's SQLite bridge: what the tests' real-SQLite shell `sqlite_shell` links with the system's SQLite)
+          # (the station's SQLite bridge: what the tests' real-SQLite shell `sqlite_shell` links with SQLite)
           mkdir -p "$test_root/pion/station/packages"
           cp -a pion/station/packages/sqlite_ffi "$test_root/pion/station/packages/"
           awk '
@@ -7247,6 +7303,15 @@ jobs:
             [[ "$rc" =~ ^[0-9]+$ ]] || { echo "::error::$label wrote invalid status '$rc'"; return 1; }
             return "$rc"
           }
+          sqlite_dir="$HOME/.cache/pion-core-sqlite"
+          sqlite_env=()
+          if [ -s "$sqlite_dir/libsqlite3.so.0" ]; then
+            sqlite_env=("LD_LIBRARY_PATH=$sqlite_dir")
+          else
+            echo "::warning title=client-core tests on the runner's SQLite::the apps' is in no cache yet: main's next plan saves it"
+          fi
+          # (asked of the library the loader takes for them: Python's sqlite3 links the same libsqlite3.so.0)
+          echo "The tests run on SQLite $(env "${sqlite_env[@]}" python3 -c 'import sqlite3; print(sqlite3.sqlite_version)' || echo unknown)"
           (
             set -euo pipefail
             lane_begin core
@@ -7310,7 +7375,7 @@ jobs:
             # machine took 281 s so and 137 s with --jobs 4: branches and main had this job cut at its 3 minutes)
             # Keep glibc from repeatedly shrinking and growing the heap between tests. Each cycle
             # calls brk and incurs minor page faults when the next test writes to the pages again.
-            time GLIBC_TUNABLES=glibc.malloc.top_pad=2097152:glibc.malloc.trim_threshold=8388608:glibc.malloc.mmap_threshold=8388608 \
+            time env "${sqlite_env[@]}" GLIBC_TUNABLES=glibc.malloc.top_pad=2097152:glibc.malloc.trim_threshold=8388608:glibc.malloc.mmap_threshold=8388608 \
               python3 -B "$GITHUB_WORKSPACE/pion/app/scripts/ci_core_tests.py" "${test_args[@]}" pion/client-core
           ) &
           PID_CORE=$!

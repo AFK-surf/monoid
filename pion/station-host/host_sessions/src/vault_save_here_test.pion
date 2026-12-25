@@ -24,27 +24,31 @@ test "vault save here: a command's secret is kept unseen, a file's bytes in base
   let st = ds_open_station("station-A", root + "/a", [2000000L], 0L, 1L)
   let away : Mutex[Map[String, Away]] = Mutex::new(Map::new())
   let stop = host_runtime::CancelToken::new()
-  let given : Array[base_codec::Json] = []
+  let given : Array[host_vault::CapturedSave] = []
+  let args_given : Array[base_codec::Json] = []
   let save = fn(more : Array[(String, String)]) -> Result[host_vault::MutationCard, String] {
-    let asked = match base_codec::json_parse(vsh_args(more)) { Ok(j) => j; Err(_) => panic("args") }
-    let args = host_vault::save_source(asked)?
+    let args = match base_codec::json_parse(vsh_args(more)) { Ok(j) => j; Err(_) => panic("args") }
     save_secret_non_browser(
       away, AtomicInt::new(0), "s1", "ws1", field(args, "kind"), args,
       fn(_ : String) -> Result[Option[(String, String)], String] { Ok(None) },
       fn(_ : String, _ : base_codec::Json) -> Result[base_codec::Json, String] { Err("asked another station") },
-      fn(command : String) -> host_vault::Captured { host_vault::capture_command(w, command, root, [("PATH", "/usr/bin:/bin")], 10000L, stop) },
-      fn(j : base_codec::Json) -> Result[host_vault::MutationCard, String] {
-        given.push(j)
+      fn(j : base_codec::Json, captured : Option[host_vault::CapturedSave]) -> Result[host_vault::MutationCard, String] {
+        args_given.push(j)
+        match captured { Some(c) => given.push(c); None => panic("nothing captured") }
         Ok(host_vault::MutationCard::{ request_id: "r_1", owner: "alice@example.com", text: "", card_json: "{}", reply_text: "ok" })
       },
+      local_capture=fn(command : String, kind : String, from_path : Bool) -> Result[String, String] {
+        format_local_capture(host_vault::capture_command(w, command, root, [("PATH", "/usr/bin:/bin")], 10000L, stop), kind, from_path)
+      },
+      require_about=true,
     )
   }
   let said = fn(more : Array[(String, String)]) -> String { match save(more) { Err(e) => e; Ok(_) => "" } }
   vsh_must(said([("command", "printf 'sk-%s\\n' 12345678")]) == "", "kept")
-  vsh_must(field(given[0], "value") == "sk-12345678" && field(given[0], "command") != "", "what it printed, less the line's end")
+  vsh_must(given[0].secret == "sk-12345678" && given[0].command != "", "what it printed, less the line's end")
   let _ = station_sys::write_file_atomic(root + "/key one.json", "{\"a\":1}\n".to_bytes())
   vsh_must(said([("kind", "file"), ("path", "key one.json")]) == "", "a file")
-  vsh_must(field(given[1], "content") == "eyJhIjoxfQo=" && field(given[1], "filename") == "key one.json" && field(given[1], "value") == "", "its bytes under its name")
+  vsh_must(given[1].secret == "eyJhIjoxfQo=" && given[1].filename == "key one.json", "its bytes under its name")
   let failed = said([("command", "printf sk-12345678; echo 'bad sk-12345678' >&2; exit 3")])
   vsh_must(failed.contains("exit code 3") && failed.contains("nothing was kept") && failed.contains("bad ") && !failed.contains("sk-12345678"), "failed: " + failed)
   vsh_must(said([("command", "true")]).contains("The secret is empty"), "nothing printed")
@@ -53,10 +57,10 @@ test "vault save here: a command's secret is kept unseen, a file's bytes in base
   vsh_must(given.length() == 2, "nothing else asked to be kept")
   // (a secret written in the command itself: kept, and hidden in the command the request, its card and the audit say)
   vsh_must(said([("command", "true && printf '%s' 'sk-12345678'")]) == "", "a command holding its secret")
-  vsh_must(field(given[2], "value") == "sk-12345678" && field(given[2], "command") == "true && printf '%s' '[已隐藏]'", "its command: " + field(given[2], "command")) // non-ui: the mark a hidden secret leaves
+  vsh_must(given[2].secret == "sk-12345678" && given[2].command == "true && printf '%s' '[已隐藏]'" && field(args_given[2], "command") == given[2].command, "its command: " + given[2].command) // non-ui: the mark a hidden secret leaves
   vsh_must(said([("kind", "file"), ("filename", "key.pem"), ("command", "echo 'pem-12345678'")]) == "", "a file's command holding it")
-  vsh_must(field(given[3], "content") == "cGVtLTEyMzQ1Njc4Cg==" && field(given[3], "command") == "echo '[已隐藏]'", "its command: " + field(given[3], "command")) // non-ui: the mark a hidden secret leaves
-  vsh_must(field(given[0], "command") == "printf 'sk-%s\\n' 12345678", "one without it as it came")
+  vsh_must(given[3].secret == "cGVtLTEyMzQ1Njc4Cg==" && given[3].command == "echo '[已隐藏]'" && field(args_given[3], "command") == given[3].command, "its command: " + given[3].command) // non-ui: the mark a hidden secret leaves
+  vsh_must(given[0].command == "printf 'sk-%s\\n' 12345678", "one without it as it came")
   st.db.close()
   host_native::release_shell()
 }

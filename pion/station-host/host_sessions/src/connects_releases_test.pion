@@ -418,7 +418,7 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
 
   // P1-2: Unreachable runner socket while runner PID is verified alive MUST return Err and KEEP tracking in owner.left!
   let unreach_res = apply_rig_downgrade_in_actor(db, jobs, owner, d1, ["ws-a"], "ws-a", false, "{\"ws-a\":\"" + person + "\"}", warm_wait_ms=20L)
-  debug_assert(unreach_res.is_err(), "P1-2: live runner with unreachable socket returns retryable error")
+  debug_assert(unreach_res.is_err() && end_left_for_downgrade(owner, station_drivers::runners_dir(d1, "/"), long_rid).is_err(), "P1-2: live runner with unreachable socket returns retryable error")
   debug_assert(owner.left.contains(long_rid), "P1-2: live runner stays tracked in owner.left when socket unreachable")
   // R8 P1-1: trim_warm (trim_left_runners) expiring a live runner with unreachable socket MUST keep owner.left & metadata on disk!
   owner.keep_left(long_rid, 1000L)
@@ -541,7 +541,7 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
 
   // P1-5: Timeout waiting on warm runner MUST preserve tracking entry in owner.warm for retry!
   let timeout_res = apply_rig_downgrade_in_actor(db, jobs, owner, d1, ["ws-a"], "ws-a", false, "{\"ws-a\":\"" + person + "\"}", warm_wait_ms=20L)
-  debug_assert(timeout_res.is_err() && owner.warm.contains("s-home") && !owner.left.contains(long_rid), "P1-5: timeout keeps owner.warm; exited long_rid cleaned")
+  debug_assert(timeout_res.is_err() && owner.warm.contains("s-home") && owner.left.contains(long_rid), "P1-5: timeout keeps owner.warm, and ends none left over yet")
   // Now runner finishes exiting cleanly -> retry succeeds and removes it from owner.warm!
   let _ = warm_joined.send(true)
 
@@ -566,7 +566,7 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
       host_mesh::commit_rig_due_in_store(live_store, due_ws, rig_only_cleaned)
     },
   )
-  debug_assert(match out1 { MixedMode => true; _ => false }, "mixed mode outcome")
+  debug_assert(match out1 { MixedMode => !owner.left.contains(long_rid); _ => false }, "mixed mode outcome, exited long_rid cleaned")
   debug_assert(host_runtime::cancelled(stop_home) && !host_runtime::cancelled(stop_b), "only ws-a active session cancelled")
   debug_assert(host_runtime::cancelled(warm_stop) && !host_runtime::cancelled(warm_leave), "P1-1: warm runner stop cancelled and leave MUST NOT be cancelled")
   debug_assert(station_sys::proc_kill_is_esrch(station_sys::proc_kill(rpid, station_sys::SIG_PROBE, false)), "P1-1: real runner process actually exited")

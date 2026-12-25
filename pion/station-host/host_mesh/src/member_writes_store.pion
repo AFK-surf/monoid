@@ -1,0 +1,205 @@
+import "base_codec"
+import "sql_db"
+import "station_store"
+
+// Members' keyed writes whose effect must not come twice, kept in the store across processes (`kept_writes`: viewer,
+// workspace, method and path, key, each a column of its own), as a message's answer is (member_once_store.pion):
+//
+// - What is done in the store (a schedule run now, a relay's target) puts its answer in the transaction that does it.
+// - What is done elsewhere (a call to Slack, a file) is kept as begun just before, and its answer once known. A process
+//   ended between the two leaves a row begun with no answer: the next cannot say what came of it, so a retry under that
+//   key is never done again but told so (host_sessions `admit_member_write`). One asked again by the person has another
+//   key and is done.
+// - A refusal that did nothing takes its row away, so a retry is asked anew.
+//
+// Only an answer a member was given is kept, never what they sent, and no answer of these routes holds a credential.
+// Node's station keeps the same table by the same rules (station/src/api/kept-writes.ts): either takes up the other's.
+
+/// The writes kept so, by their route.
+pub enum KeptWriteKind {
+  ScheduleRun
+  Relay
+  SlackApp
+  SlackToken
+  StationRestart
+  DriveRemove
+}
+
+/// Which of them `method` on `path` is, if any.
+pub fn kept_write_kind(method : String, path : String) -> Option[KeptWriteKind] {
+  if method != "POST" { return None }
+  let p = path.split("/")
+  match p.length() {
+    3 => match path {
+      "/slack/apps" => Some(KeptWriteKind::SlackApp)
+      "/slack/config-tokens" => Some(KeptWriteKind::SlackToken)
+      "/station/restart" => Some(KeptWriteKind::StationRestart)
+      "/drive/remove" => Some(KeptWriteKind::DriveRemove)
+      _ => None
+    }
+    4 if p[0] == "" && p[2] != "" => match (p[1], p[3]) {
+      ("jobs", "trigger") => Some(KeptWriteKind::ScheduleRun)
+      ("threads", "relay") => Some(KeptWriteKind::Relay)
+      ("connects", "slack-app") => Some(KeptWriteKind::SlackApp)
+      _ => None
+    }
+    _ => None
+  }
+}
+
+// The status of a row begun and not answered.
+let WRITE_BEGUN : Int = 0
+let KEPT_WRITE_PUT : String = "INSERT INTO kept_writes(viewer, workspace, path, key, at, status, body) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(viewer, workspace, path, key) DO UPDATE SET at=excluded.at, status=excluded.status, body=excluded.body"
+let KEPT_WRITE_DROP : String = "DELETE FROM kept_writes WHERE viewer = ?1 AND workspace = ?2 AND path = ?3 AND key = ?4"
+let KEPT_WRITE_BEGUN_AT : String = "SELECT at FROM kept_writes WHERE viewer = ?1 AND workspace = ?2 AND path = ?3 AND key = ?4 AND status = 0"
+let KEPT_WRITES_PAGE : String = "SELECT rowid AS r, viewer, workspace, path, key, at, status, body FROM kept_writes INDEXED BY kept_writes_at WHERE at >= ?1 AND (at > ?1 OR rowid > ?2) ORDER BY at, rowid LIMIT ?3"
+let KEPT_WRITES_SWEEP : String = "DELETE FROM kept_writes WHERE rowid IN (SELECT rowid FROM kept_writes INDEXED BY kept_writes_at WHERE at <= ?1 ORDER BY at LIMIT ?2)"
+
+/// The table and its index made where the store has none (one from before it).
+pub fn kept_writes_ensure(db : sql_db::Db) -> Result[Unit, String] {
+  match db.has_schemas([("table", "kept_writes"), ("index", "kept_writes_at")]) {
+    Ok(has) if has[0] && has[1] => return Ok(())
+    Ok(_) => ()
+    Err(e) => return Err("cannot make the kept writes' table: " + e.message)
+  }
+  match db.exec(station_store::KEPT_WRITES_DDL) { Ok(_) => Ok(()); Err(e) => Err("cannot make the kept writes' table: " + e.message) }
+}
+
+// A kept write's slot as its columns: viewer, workspace, method and path, key; None for any other write.
+fn write_slot_columns(slot : String) -> Option[Array[base_codec::Json]] {
+  let p = slot.split("\u{0}")
+  if p.length() != 5 || p[0] == "" || p[4] == "" || kept_write_kind(p[2], p[3]).is_none() { return None }
+  Some([base_codec::json_str(p[0]), base_codec::json_str(p[1]), base_codec::json_str(p[2] + " " + p[3]), base_codec::json_str(p[4])])
+}
+
+/// A kept write under way under its key, for whoever does it: what came of it goes in the store by this.
+pub struct WriteReceipt {
+  slot : String
+  book : OnceBook
+}
+
+/// The receipt of this ask, when it is a keyed write the store keeps (`OnceBook::take` gave it its slot).
+pub fn MemberAsk::write_receipt(self : MemberAsk) -> Option[WriteReceipt] {
+  match self.once {
+    Some((slot, book)) if write_slot_columns(slot).is_some() => Some(WriteReceipt::{ slot: slot, book: book })
+    _ => None
+  }
+}
+
+/// Whether this ask's write was begun before under the same key and what came of it is not known: by a process before
+/// this one that never answered, or in this one, answered a 5xx or `outcome_unknown` (`WriteReceipt::settle`).
+pub fn MemberAsk::begun_before(self : MemberAsk) -> Bool {
+  let (slot, book) = match self.once { Some(o) => o; None => return false }
+  let at = book.begun.with_lock(fn(m) { m.get(slot) })
+  match at { Some(t) => clock_now_ms_host() - t < ONCE_KEEP_MS; None => false }
+}
+
+fn WriteReceipt::write(self : WriteReceipt, t : sql_db::Db, at : Int64, status : Int, body : String) -> Result[Unit, sql_db::SqlError] {
+  match write_slot_columns(self.slot) {
+    Some(params) => {
+      params.push(sql_db::int64_to_json(at))
+      params.push(base_codec::json_int(status))
+      params.push(base_codec::json_str(body))
+      let _ = t.run(KEPT_WRITE_PUT, params)?
+      self.book.due_by(at)
+      Ok(())
+    }
+    None => Ok(())
+  }
+}
+
+/// Kept as begun, just before what is done elsewhere: an error means it is not to be done.
+pub fn WriteReceipt::begin(self : WriteReceipt, db : sql_db::Db, at : Int64) -> Result[Unit, String] {
+  match self.write(db, at, WRITE_BEGUN, "") { Ok(_) => Ok(()); Err(e) => Err(e.message) }
+}
+
+/// Its answer (a JSON body) kept, in the transaction `t` that does it where the store alone does.
+pub fn WriteReceipt::put(self : WriteReceipt, t : sql_db::Db, at : Int64, status : Int, body : String) -> Result[Unit, sql_db::SqlError] {
+  self.write(t, at, status, body)
+}
+
+/// Nothing was done: its row gone.
+pub fn WriteReceipt::drop(self : WriteReceipt, db : sql_db::Db) -> Result[Unit, String] {
+  match write_slot_columns(self.slot) {
+    Some(params) => match db.run(KEPT_WRITE_DROP, params) { Ok(_) => { self.forget_begun(); Ok(()) }; Err(e) => Err(e.message) }
+    None => Ok(())
+  }
+}
+
+/// A begun write answered: a success is kept, a refusal takes its row away, and what may have been done or not (a 5xx,
+/// or `outcome_unknown`) leaves it begun, known so in this process too: a retry here is told as the next one's is.
+pub fn WriteReceipt::settle(self : WriteReceipt, db : sql_db::Db, at : Int64, status : Int, body : String) -> Result[Unit, String] {
+  if status >= 200 && status < 300 {
+    return match self.put(db, at, status, body) { Ok(_) => { self.forget_begun(); Ok(()) }; Err(e) => Err(e.message) }
+  }
+  if status < 400 || status >= 500 { return self.left_begun(db) }
+  let code = match base_codec::json_parse(body) { Ok(j) => once_field(j, "code"); Err(_) => "" }
+  if code == "outcome_unknown" { self.left_begun(db) } else { self.drop(db) }
+}
+
+// Left as it is in the store, and in `begun` from when it began: by its row, since one refused before it was begun
+// ("the station is busy") has none, and its retry is to be done.
+fn WriteReceipt::left_begun(self : WriteReceipt, db : sql_db::Db) -> Result[Unit, String] {
+  let params = match write_slot_columns(self.slot) { Some(p) => p; None => return Ok(()) }
+  match db.first(KEPT_WRITE_BEGUN_AT, params) {
+    Ok(Some(row)) => {
+      let at = match sql_db::row_val(row, "at") { Num(n, _) => n.to_int64(); _ => return Err("a begun write's row has no time") }
+      self.book.begun.with_lock(fn(b) { b.set(self.slot, at) })
+      Ok(())
+    }
+    Ok(None) => Ok(())
+    Err(e) => Err(e.message)
+  }
+}
+
+fn WriteReceipt::forget_begun(self : WriteReceipt) -> Unit {
+  self.book.begun.with_lock(fn(b) { let _ = b.remove(self.slot) })
+}
+
+// The store's kept writes within their time read into the book as the sessions actor starts: an answer among its kept
+// ones, a write begun with none in `begun`.
+fn OnceBook::recover_writes(self : OnceBook, db : sql_db::Db, now : Int64) -> Result[Unit, String] {
+  kept_writes_ensure(db)?
+  let mut lo = now - ONCE_KEEP_MS + 1L
+  let mut after = -1L
+  while true {
+    let rows = match db.all(KEPT_WRITES_PAGE, [sql_db::int64_to_json(lo), sql_db::int64_to_json(after), base_codec::json_int(KEPT_SENDS_PAGE_MOST)]) {
+      Ok(r) => r
+      Err(e) => return Err("the kept writes do not read: " + e.message)
+    }
+    self.slots.with_lock(fn(m) {
+      self.ages.with_lock(fn(a) {
+        for row in rows {
+          let num = fn(name : String) -> Int64 { match sql_db::row_val(row, name) { Num(n, _) => n.to_int64(); _ => -1L } }
+          let text = fn(name : String) -> String { match sql_db::row_val(row, name) { Str(v) => v; _ => "" } }
+          lo = num("at")
+          after = num("r")
+          let path = text("path")
+          let gap = path.index_of(" ")
+          if gap < 0 { continue }
+          let slot = [text("viewer"), text("workspace"), path.slice(0, gap), path.slice(gap + 1, path.length()), text("key")].join("\u{0}")
+          let status = num("status").to_int()
+          if status == WRITE_BEGUN {
+            self.begun.with_lock(fn(b) { b.set(slot, lo) })
+          } else {
+            m.set(slot, KeptWrite::{ at: lo, status: status, kind: "application/json", body: text("body"), body_hash: "" })
+            a.push(lo, slot)
+          }
+        }
+      })
+    })
+    if rows.length() < KEPT_SENDS_PAGE_MOST { break }
+  }
+  Ok(())
+}
+
+// Those past their ten minutes gone from the store, a few at a time by the `at` index, and from `begun`: how many the
+// store let go of.
+fn OnceBook::sweep_writes(self : OnceBook, db : sql_db::Db, now : Int64) -> Result[Int, sql_db::SqlError] {
+  self.begun.with_lock(fn(b) {
+    let gone : Array[String] = []
+    for slot in b.keys() { if now - b[slot] >= ONCE_KEEP_MS { gone.push(slot) } }
+    for slot in gone { let _ = b.remove(slot) }
+  })
+  db.run(KEPT_WRITES_SWEEP, [sql_db::int64_to_json(now - ONCE_KEEP_MS), base_codec::json_int(KEPT_SENDS_SWEEP_MOST)])
+}

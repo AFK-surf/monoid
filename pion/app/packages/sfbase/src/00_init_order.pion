@@ -6386,6 +6386,10 @@ let words_keys : String =
 "web-pages.drive.view.label\u{1e}" +
 "web-pages.drive.view.list\u{1e}" +
 "web-pages.drive.view.tree\u{1e}" +
+"web-pages.experimental.monoidLink.ask.open\u{1e}" +
+"web-pages.experimental.monoidLink.ask.title\u{1e}" +
+"web-pages.experimental.monoidLink.ask.words\u{1e}" +
+"web-pages.experimental.monoidLink.needsBeta\u{1e}" +
 "web-pages.files.addFavorite\u{1e}" +
 "web-pages.files.alreadyFavorite\u{1e}" +
 "web-pages.files.applyAll\u{1e}" +
@@ -7986,6 +7990,7 @@ let words_keys : String =
 "web-pages.stations.move.full\u{1e}" +
 "web-pages.stations.move.fullNote\u{1e}" +
 "web-pages.stations.move.fullNoteSize\u{1e}" +
+"web-pages.stations.move.fullOnly\u{1e}" +
 "web-pages.stations.move.fullSize\u{1e}" +
 "web-pages.stations.move.measuring\u{1e}" +
 "web-pages.stations.move.menu\u{1e}" +
@@ -11983,6 +11988,10 @@ let en_packed : String =
 "View\u{1e}" +
 "List\u{1e}" +
 "Tree\u{1e}" +
+"Open\u{1e}" +
+"Open this chat with monoid.link?\u{1e}" +
+"Someone invited you and your AI to a chat. This feature is still in beta.\u{1e}" +
+"You need the Monoid beta to open this\u{1e}" +
 "Add to favorites\u{1e}" +
 "Already in favorites\u{1e}" +
 "Do this for the other {n}\u{1f}Do this for the other {n}\u{1e}" +
@@ -13583,6 +13592,7 @@ let en_packed : String =
 "Full move (with files and jobs)\u{1e}" +
 "Takes files, execution history and background jobs too; slower\u{1e}" +
 "{size} in all, with files, execution history and background jobs; slower\u{1e}" +
+"This chat's station is an older version and can only move it with its files. Update it to move the chat alone\u{1e}" +
 "Full move (with files and jobs, {size})\u{1e}" +
 "Working out the size…\u{1e}" +
 "Move to another station\u{1e}" +
@@ -17568,6 +17578,10 @@ let ja_packed : String =
 "表示形式\u{1e}" +
 "リスト\u{1e}" +
 "ツリー\u{1e}" +
+"開く\u{1e}" +
+"monoid.link でこのチャットを開きますか？\u{1e}" +
+"あなたとあなたの AI がチャットに招待されています。この機能はまだベータ版です。\u{1e}" +
+"開くには Monoid のベータ版が必要です\u{1e}" +
 "お気に入りに追加\u{1e}" +
 "お気に入りに追加済み\u{1e}" +
 "残り {n} 項目にも同じ操作を適用\u{1f}残り {n} 項目にも同じ操作を適用\u{1e}" +
@@ -19168,6 +19182,7 @@ let ja_packed : String =
 "完全移行（ファイルとジョブも）\u{1e}" +
 "ファイル、実行履歴、バックグラウンドジョブも移します。時間がかかります\u{1e}" +
 "合計 {size}。ファイル、実行履歴、バックグラウンドジョブも移すため時間がかかります\u{1e}" +
+"元の station のバージョンが古いため、ファイルごとの移行のみ可能です。更新するとチャットだけを移せます\u{1e}" +
 "完全移行（ファイルとジョブも、{size}）\u{1e}" +
 "サイズを計算中…\u{1e}" +
 "別の station へ移行\u{1e}" +
@@ -23153,6 +23168,10 @@ let ko_packed : String =
 "보기\u{1e}" +
 "목록\u{1e}" +
 "파일 트리\u{1e}" +
+"열기\u{1e}" +
+"monoid.link로 이 채팅을 열까요?\u{1e}" +
+"누군가 당신과 당신의 AI를 채팅에 초대했습니다. 이 기능은 아직 베타입니다.\u{1e}" +
+"열려면 Monoid 베타가 필요합니다\u{1e}" +
 "즐겨찾기에 추가\u{1e}" +
 "이미 즐겨찾기에 있음\u{1e}" +
 "나머지 {n}개 항목에도 동일하게 적용\u{1f}나머지 {n}개 항목에도 동일하게 적용\u{1e}" +
@@ -24753,6 +24772,7 @@ let ko_packed : String =
 "전체 이전(파일과 작업 포함)\u{1e}" +
 "파일, 실행 기록, 백그라운드 작업까지 옮기며 더 오래 걸립니다\u{1e}" +
 "총 {size}. 파일, 실행 기록, 백그라운드 작업까지 옮기며 더 오래 걸립니다\u{1e}" +
+"원래 station의 버전이 오래되어 파일까지 함께만 옮길 수 있습니다. 업데이트하면 대화만 옮길 수 있습니다\u{1e}" +
 "전체 이전(파일과 작업 포함, {size})\u{1e}" +
 "크기를 계산하는 중…\u{1e}" +
 "다른 station으로 이전\u{1e}" +
@@ -28738,6 +28758,10 @@ let zh_packed : String =
 "显示方式\u{1e}" +
 "列表\u{1e}" +
 "文件树\u{1e}" +
+"打开\u{1e}" +
+"用 monoid.link 打开这个聊天？\u{1e}" +
+"有人请你和你的 AI 一起聊。这个功能还在测试。\u{1e}" +
+"要用 Monoid 测试版才能打开\u{1e}" +
 "添加到收藏\u{1e}" +
 "已收藏\u{1e}" +
 "对其余 {n} 项都这样做\u{1f}对其余 {n} 项都这样做\u{1e}" +
@@ -30338,6 +30362,7 @@ let zh_packed : String =
 "全量迁移（含文件和后台任务）\u{1e}" +
 "连文件、执行历史和后台任务一起迁，比较慢\u{1e}" +
 "共 {size}，含文件、执行历史和后台任务，较慢\u{1e}" +
+"原 station 版本较旧，只能连文件一起迁；更新后可只迁对话\u{1e}" +
 "全量迁移（含文件和后台任务，{size}）\u{1e}" +
 "正在计算大小…\u{1e}" +
 "迁移到另一台 station\u{1e}" +
@@ -34323,6 +34348,10 @@ let zh_tw_packed : String =
 "顯示方式\u{1e}" +
 "列表\u{1e}" +
 "檔案樹\u{1e}" +
+"開啟\u{1e}" +
+"用 monoid.link 開啟這個聊天？\u{1e}" +
+"有人請你和你的 AI 一起聊。這個功能還在測試。\u{1e}" +
+"要用 Monoid 測試版才能開啟\u{1e}" +
 "加入個人收藏\u{1e}" +
 "已收藏\u{1e}" +
 "對其餘 {n} 項都這樣做\u{1f}對其餘 {n} 項都這樣做\u{1e}" +
@@ -35923,6 +35952,7 @@ let zh_tw_packed : String =
 "全量遷移（含檔案和背景任務）\u{1e}" +
 "連檔案、執行歷史和背景任務一起遷，比較慢\u{1e}" +
 "共 {size}，含檔案、執行歷史和背景任務，較慢\u{1e}" +
+"原 station 版本較舊，只能連檔案一起遷；更新後可只遷對話\u{1e}" +
 "全量遷移（含檔案和背景任務，{size}）\u{1e}" +
 "正在計算大小…\u{1e}" +
 "遷移到另一台 station\u{1e}" +

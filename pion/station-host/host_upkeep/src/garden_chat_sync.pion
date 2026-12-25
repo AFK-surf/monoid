@@ -102,7 +102,7 @@ fn gc_has_watermarks(s : GardenCursorState) -> Bool {
 
 pub fn GardenChatSync::start_with_debounce(
   w : World,
-  s : Scope,
+  loose : Scope,
   data : String,
   stop : host_runtime::CancelToken,
   debounce_ms : Int64,
@@ -129,18 +129,18 @@ pub fn GardenChatSync::start_with_debounce(
     debounce_ms: if debounce_ms < 0L { 0L } else { debounce_ms },
     memory: memory,
   }
-  spawn(s, fn() -> Unit { host_mesh::owner_thread("garden_chat_sync", fn() -> Unit { sync.run(w) }) })
+  spawn(loose, fn() -> Unit { host_mesh::loose_thread("garden_chat_sync", fn() -> Unit { sync.run(w) }) })
   sync
 }
 
 pub fn GardenChatSync::start(
   w : World,
-  s : Scope,
+  loose : Scope,
   data : String,
   stop : host_runtime::CancelToken,
   memory : Option[MemoryWatch] = None,
 ) -> GardenChatSync {
-  GardenChatSync::start_with_debounce(w, s, data, stop, GARDEN_CHAT_SYNC_DEBOUNCE_MS, memory=memory)
+  GardenChatSync::start_with_debounce(w, loose, data, stop, GARDEN_CHAT_SYNC_DEBOUNCE_MS, memory=memory)
 }
 
 pub fn GardenChatSync::stop(self : GardenChatSync) -> Unit {

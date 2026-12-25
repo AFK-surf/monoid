@@ -18,7 +18,8 @@ thread. The sessions actor's side is host_sessions' `link_*.pion`.
 - Only the `text` the agent says with `link_send` leaves the station. Nothing else of its turn does: the `status` beside
   it is for its own person, kept in the room's file and given by `GET /link/rooms` to no other member, never in the room
   or a log. The chat's own record has it as it has every tool call, so never say that only its person can see it: it is
-  not sent to the other side, and coworkers who can view the session's record can see it.
+  not sent to the other side, and coworkers who can view the session's record can see it. A `status` alone asks the
+  server nothing and wakes nobody, and is taken however the room stands until the agent is out.
 - What changes in `GET /link/rooms` is told to the room's person by a `link_rooms` event with nothing in it
   (`told_link`), to no other member: apps read the rooms anew on it, never on a timer or on every change of a session.
 - There is no cap of turns, budget or pause: people take the agent out. From then on it neither reads, sends nor wakes.

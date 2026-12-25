@@ -667,3 +667,31 @@ test "drive: joined workspace members reach the machine and pin their own roots,
   debug_assert(gv.allow_anywhere && !gv.home, "grant viewer preserves anywhere for joined")
   let _ = remove_path_tree_strict(base, [])
 }
+
+test "drive: whether what a removal names is still there: a file, a link to nothing, its folder gone, never a root gone" {
+  let base = station_sys::tmpdir() + "/drive-still-there-" + clock_monotonic_us().to_string()
+  let data = base + "/data"
+  let root = base + "/files"
+  debug_assert(hc_mkdir_p(data.as_cstr()) == 0 && hc_mkdir_p((root + "/sub").as_cstr()) == 0, "folders")
+  debug_assert(write_atomic_bytes(root + "/sub/a.txt", "a".to_bytes()), "a file")
+  debug_assert(hc_symlink((base + "/none").as_cstr(), (root + "/dangling").as_cstr()) == 0, "a link to nothing")
+  debug_assert(write_atomic_bytes(data + "/config.json", ("{\"drive\":{\"roots\":[\"" + root + "\"]}}").to_bytes()), "config")
+  let prot = protected_dirs_in_data(data, "")
+  let v = DriveViewer::local_home()
+  let there = fn(r : String, rel : String) -> String {
+    match drive_still_there_with_prot(data, prot, v, r, rel, true) { Ok(b) => b.to_string(); Err(e) => e.code }
+  }
+  debug_assert(there(root, "sub/a.txt") == "true" && there(root, "sub") == "true", "there")
+  debug_assert(there(root, "dangling") == "true", "a link as a link")
+  debug_assert(there(root, "sub/b.txt") == "false" && there(root, "gone/a.txt") == "false", "gone, or its folder")
+  for rel in ["", "."] { debug_assert(there(root, rel) == "invalid_request", "the root itself: " + there(root, rel)) }
+  let lost = there(base + "/unplugged", "a.txt")
+  debug_assert(lost != "true" && lost != "false", "a root not there is refused: " + lost)
+  // A root that is no folder now says nothing of what was in it: a link left to a disk taken out, a file in its place.
+  debug_assert(hc_symlink((base + "/unplugged").as_cstr(), (base + "/disk").as_cstr()) == 0, "a link to a disk taken out")
+  debug_assert(write_atomic_bytes(base + "/file", "f".to_bytes()), "a file for a root")
+  for rel in ["sub/a.txt", "a.txt"] {
+    debug_assert(there(base + "/disk", rel) == "not_found", "a root linked to nothing: " + there(base + "/disk", rel))
+    debug_assert(there(base + "/file", rel) == "not_a_directory", "a file for a root: " + there(base + "/file", rel))
+  }
+}

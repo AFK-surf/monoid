@@ -1,0 +1,77 @@
+// The parts a stop may leave (loose.pion): waited for a second from when they were told to stop, never past it, and the
+// process ended only where one of them still runs.
+import "host_mesh"
+
+test "loose parts: the second they get is counted from when they were told to stop" {
+  debug_assert(loose_left_ms(5000000L, 5000000L, 1000L) == 1000L, "told now: the whole of it")
+  debug_assert(loose_left_ms(5000000L, 5400000L, 1000L) == 600L, "400 ms of it gone while the others were joined")
+  debug_assert(loose_left_ms(5000000L, 6000000L, 1000L) == 0L, "all of it gone")
+  debug_assert(loose_left_ms(5000000L, 60000000L, 1000L) == 0L, "gone long ago")
+  debug_assert(loose_left_ms(0L, 60000000L, 1000L) == 1000L, "never told: none was started")
+}
+
+test "loose parts: all ended, nothing is left and the scope is joined" (w : World) {
+  let t = host_mesh::ShutdownTracker::new(prefix="loose")
+  let ended = AtomicInt::new(0)
+  let mut left = false
+  with_loose(w, fn() -> Array[String] { t.still_running() }, fn(loose : LooseParts) -> Unit {
+    let stop : Channel[Unit] = Channel::new(1)
+    for _ in 0..<3 {
+      spawn(loose.parts, fn() -> Unit { t.enter("part"); let _ = stop.recv(); let _ = ended.fetch_add(1); t.leave("part") })
+    }
+    stop.close()
+    loose.told()
+  }, fn(_names : Array[String], _ms : Int64) -> Unit { left = true })
+  debug_assert(!left && ended.load() == 3, "each joined: " + ended.load().to_string())
+}
+
+test "loose parts: ended while the others were joined for longer than their second, none is taken for one that hangs" (w : World) {
+  let t = host_mesh::ShutdownTracker::new(prefix="loose")
+  let mut left = false
+  with_loose(w, fn() -> Array[String] { t.still_running() }, fn(loose : LooseParts) -> Unit {
+    let ended : Channel[Unit] = Channel::new(1)
+    spawn(loose.parts, fn() -> Unit { t.enter("part"); t.leave("part"); ended.close() })
+    let _ = ended.recv()
+    // (told to stop long before now)
+    let _ = loose.told_us.lock()
+    loose.told_us.set(1L)
+    loose.told_us.unlock()
+  }, fn(_names : Array[String], _ms : Int64) -> Unit { left = true })
+  debug_assert(!left, "its scope's end waited for")
+}
+
+test "loose parts: one that hangs is left by its name, and only once `body` is over" (w : World) {
+  let t = host_mesh::ShutdownTracker::new(prefix="loose")
+  let hang : Channel[Unit] = Channel::new(1)
+  let said : Array[String] = []
+  let mut over = false
+  let mut ms = -1L
+  with_loose(w, fn() -> Array[String] { t.still_running() }, fn(loose : LooseParts) -> Unit {
+    let up : Channel[Unit] = Channel::new(1)
+    spawn(loose.parts, fn() -> Unit { t.enter("hangs"); up.close(); let _ = hang.recv(); t.leave("hangs") })
+    let _ = up.recv()
+    loose.told()
+    over = true
+  }, fn(names : Array[String], elapsed : Int64) -> Unit {
+    debug_assert(over, "the parts that must end were joined first")
+    for n in names { said.push(n) }
+    ms = elapsed
+    // (production ends the process here; the test lets it go)
+    hang.close()
+  }, most_ms=30L)
+  debug_assert(said == ["hangs"], "named: " + said.join(","))
+  debug_assert(ms >= 30L, "not before its time: " + ms.to_string())
+}
+
+test "loose parts: a part being joined may still start one, which is waited for too" (w : World) {
+  let t = host_mesh::ShutdownTracker::new(prefix="loose")
+  let ran = AtomicInt::new(0)
+  let mut left = false
+  with_loose(w, fn() -> Array[String] { t.still_running() }, fn(loose : LooseParts) -> Unit {
+    scope(w, fn(owners : Scope) -> Unit {
+      loose.told()
+      spawn(owners, fn() -> Unit { spawn(loose.parts, fn() -> Unit { t.enter("late"); ran.store(1); t.leave("late") }) })
+    })
+  }, fn(_names : Array[String], _ms : Int64) -> Unit { left = true })
+  debug_assert(!left && ran.load() == 1, "it ran and was joined")
+}

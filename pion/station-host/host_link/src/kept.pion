@@ -54,6 +54,12 @@ pub fn Kept::take_in(self : Kept, page : link_agent::Page) -> Unit {
 
 pub fn Kept::unread(self : Kept) -> Bool { self.items.length() > self.shown || !same(self.tail, self.held) }
 
+/// The last message the last reading showed, none once it is taken.
+pub fn Kept::shown_to(self : Kept) -> Option[Int64] {
+  if self.shown == 0 { return None }
+  match self.items[self.shown - 1] { Said(m) => Some(m.seq); Lost(_, c) => Some(c.seq) }
+}
+
 /// The next reading: as many as fit, each with what `name` calls its writer.
 pub fn Kept::read(self : Kept, name : (String) -> String) -> (Array[(link_agent::RoomEvent, String)], Array[(link_agent::Message, String)], Int, Bool) {
   let messages : Array[(link_agent::Message, String)] = []

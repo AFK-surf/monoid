@@ -277,6 +277,30 @@ test "light move stop and timeout send CancelHandoff pre-commit, preserve Unknow
     debug_assert(out is LightMoveOutcome::Unknown(_), "neither moved nor failed where the store is not read")
   }
 
+  // A cancelled handoff that replies with an error while stopping (and still here) settles Stopped, not Failed.
+  let out_stopped_reply = run_light_move_outcome(
+    lang,
+    fn() -> Result[Unit, String] { Ok(()) },
+    fn() -> Result[Unit, String] { Ok(()) },
+    fn() -> Unit { () },
+    fn() -> LightMoveSendResult { LightMoveSendResult::Replied(host_http::Reply::{ status: 500, body: "{\"error\":\"station stopping\"}" }) },
+    fn() -> Option[Bool] { Some(true) },
+    fn() -> Unit { () },
+    stopping=fn() -> Bool { true },
+  )
+  debug_assert(out_stopped_reply is LightMoveOutcome::Stopped, "error reply while stopping and still here settles Stopped")
+  let out_failed_reply = run_light_move_outcome(
+    lang,
+    fn() -> Result[Unit, String] { Ok(()) },
+    fn() -> Result[Unit, String] { Ok(()) },
+    fn() -> Unit { () },
+    fn() -> LightMoveSendResult { LightMoveSendResult::Replied(host_http::Reply::{ status: 500, body: "{\"error\":\"station stopping\"}" }) },
+    fn() -> Option[Bool] { Some(true) },
+    fn() -> Unit { () },
+    stopping=fn() -> Bool { false },
+  )
+  debug_assert(out_failed_reply is LightMoveOutcome::Failed(_), "error reply when not stopping settles Failed")
+
   // cancel_in_flight_handoff cancels pre-commit token and is a no-op once cleared post-commit.
   let owner = wt_test_owner(dir)
   let ctok = host_runtime::CancelToken::child(owner.stop)
@@ -372,4 +396,11 @@ test "cancel during prepare retains out_path with retain_in_flight=true and skip
   debug_assert(p2_preps.length() == 1 && p2_preps[0] == "st-b", "Phase 2 must not try candidate st-c after cancel")
   debug_assert(handoff_read_json(handoff_out_path(dir, "chat:cp2")).is_some(), "Phase 2 out_path must remain for recovery abort")
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "a light move refused for want of an account says so in people's words" {
+  let lang = w18s_en_words()
+  let said = light_failed(lang, NO_ACCOUNT_THERE)
+  debug_assert(!said.contains(NO_ACCOUNT_THERE) && said == move_words(lang, "station.move.why.lightFailed", [("why", unmoved_words(lang, NO_ACCOUNT_THERE))]), said)
+  debug_assert(light_failed(lang, "timed out") == move_words(lang, "station.move.why.lightFailed", [("why", "timed out")]), "any other as before")
 }

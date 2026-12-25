@@ -6,7 +6,7 @@ import "base_codec"
 import "sql"
 
 fn b10a_co_brief(address : String) -> StationBrief {
-  StationBrief::{ address, id: address, name: address, emoji: None, icon: None, online: true, updating: false, offline_text: None, reconnecting_text: None, running: 0 }
+  StationBrief::{ address, id: address, name: address, emoji: None, icon: None, online: true, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0 }
 }
 
 fn b10a_co_add(fake : ViewsFakeDb, station : String, id : String, thread : Int, at : Int64, ord : Double, pinned : Option[Int64] = None) -> Unit {

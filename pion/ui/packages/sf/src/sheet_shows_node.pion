@@ -482,7 +482,7 @@ fn sheet_pick_node(col : view::View, choices : Array[Choice], chosen : String, l
       Some(k) => {
         all.box(fn(r) { style_node(r, fn() { sheet_rule_across() }, loc="src/controls/sheet_shows_node.pion@ui") }, loc="src/controls/sheet_shows_node.pion@ui") |> ignore
         all.box(fn(cell) {
-          sheet_row_node(cell, fn() { k.label }, k.on, fn() { (k.turn)(!signals::untracked(k.on)) }, note_by=k.note, mark=fn(b, _) { check_mark_node(b, k.on, loc="src/controls/sheet_shows_node.pion@ui") }, boxed=true, loc="src/controls/sheet_shows_node.pion@ui")
+          sheet_row_node(cell, fn() { k.label }, k.on, fn() { (k.turn)(!signals::untracked(k.on)) }, note_by=k.note, disabled=k.fixed, mark=fn(b, _) { check_mark_node(b, k.on, loc="src/controls/sheet_shows_node.pion@ui") }, boxed=true, loc="src/controls/sheet_shows_node.pion@ui")
         }, loc="src/controls/sheet_shows_node.pion@ui")
         |> ignore
       }

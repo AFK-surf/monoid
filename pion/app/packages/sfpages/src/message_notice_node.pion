@@ -342,6 +342,7 @@ fn notice_pill_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
             notice_action_node(e, fn() { sw().action }, ink, fn() { software_notice_busy(src, (row.offline)(), here.station, sw()) }, strut=strut, fn() { software_notice_act(src, (row.offline)(), here.station, signals::untracked(sw)) })
           }
           Act(action, thread, seq, layout) => {
+            sfbase::toast_keeps_off(e, chat=Some((here.station, here.session)))
             let session = action.session
             let has_second = action.second_call != ""
             let key = "notice/" + here.station + "/" + session

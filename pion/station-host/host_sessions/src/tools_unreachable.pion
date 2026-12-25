@@ -470,7 +470,7 @@ fn fire_due_tools_retry_with(
   now_mono_ms : Int64,
   on_start~ : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]] = None,
 ) -> Int {
-  let due = owner.failover.tools.take_due_retries(now_mono_ms, is_held=fn(k : String) -> Bool { owner.rooms.held(k) })
+  let due = owner.failover.tools.take_due_retries(now_mono_ms, is_held=fn(k : String) -> Bool { begins_held(owner, k) })
   let mut fired = 0
   for item in due {
     if owner.active.contains(item.key) || has_suspended_turn(owner, item.key) { continue }

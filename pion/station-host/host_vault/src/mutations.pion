@@ -5,6 +5,7 @@ import "lock"
 import "sql_db"
 import "station_ops"
 import "station_rules_bridge"
+import "station_sys"
 import "station_vault"
 import "vault"
 
@@ -50,39 +51,26 @@ fn normalize_secret_kind(raw : String) -> Option[String] {
   }
 }
 
-fn build_staged_fields(kind : String, args : base_codec::Json) -> base_codec::Json {
-  let out : Array[(String, base_codec::Json)] = []
-  let raw_val = field(args, "value")
-  let secret = field(args, "secret")
-  let chosen = if raw_val != "" { raw_val } else { secret }
+fn default_modes_for_kind(kind : String) -> Array[String] {
   match kind {
-    "token" => if chosen != "" { out.push(("value", text(chosen))) }
-    "login" => {
-      let u = field(args, "username")
-      if u != "" { out.push(("username", text(u))) }
-      let pw = if field(args, "password") != "" { field(args, "password") } else { chosen }
-      if pw != "" { out.push(("password", text(pw))) }
-    }
-    "ssh_key" => {
-      let pk = if field(args, "private_key") != "" { field(args, "private_key") } else { chosen }
-      if pk != "" { out.push(("private_key", text(pk))) }
-      // (its public half, when given: secrets.ts `fieldsOf`)
-      if pk != "" && field(args, "public_key") != "" { out.push(("public_key", text(field(args, "public_key")))) }
-    }
-    "file" => {
-      let fnm = field(args, "filename").trim()
-      if fnm != "" { out.push(("filename", text(fnm))) }
-      // (its bytes in base64: `content` those a command printed, else the text given)
-      let content = if field(args, "content") != "" { field(args, "content") } else if chosen != "" { base_codec::base64_encode(chosen.to_bytes()) } else { "" }
-      if content != "" { out.push(("content", text(content))) }
-    }
-    "browser" => {
-      let ck = if field(args, "cookies") != "" { field(args, "cookies") } else { chosen }
-      if ck != "" { out.push(("cookies", text(ck))) }
-    }
-    _ => ()
+    "token" => ["env", "proxy"]
+    "login" => ["env", "proxy"]
+    "ssh_key" => ["ssh"]
+    "file" => ["file"]
+    "browser" => ["browser"]
+    _ => ["env"]
   }
-  base_codec::json_obj(out)
+}
+
+fn valid_mode_for_kind(kind : String, mode : String) -> Bool {
+  match kind {
+    "token" => mode == "env" || mode == "proxy"
+    "login" => mode == "env" || mode == "proxy" || mode == "browser"
+    "ssh_key" => mode == "ssh" || mode == "env"
+    "file" => mode == "file"
+    "browser" => mode == "browser"
+    _ => false
+  }
 }
 
 fn merge_fields(staged : base_codec::Json, given : base_codec::Json) -> base_codec::Json {
@@ -352,14 +340,29 @@ pub fn request_save_in_db(
   person_chains : Array[(String, Array[form::Json])] = [],
   said~ : Option[(String, Array[(String, String)]) -> String] = None,
   handover : Option[VaultHandover] = None,
+  captured~ : Option[CapturedSave] = None,
 ) -> Result[MutationCard, GrantError] {
-  let asked = save_asked(args)?
-  let (kind, name, about, reason) = (asked.kind, asked.name, asked.about, asked.reason)
-  let (modes, hosts, oauth) = (asked.modes, asked.hosts, asked.oauth)
-  let (env_name, username, filename) = (asked.env, asked.username, asked.filename)
-  // (what printed it: said on its card, and kept with the request)
-  let command = field(args, "command").trim()
-  let staged_fields = build_staged_fields(kind, args)
+  let v = validate_save_input(args, allow_captured=captured.is_some())?
+  if captured.is_none() && v.command != "" {
+    return Err(Refused(400, "command must be captured before saving"))
+  }
+  let kind = v.kind
+  let name = v.name
+  let about = v.about
+  let reason = v.reason
+  let modes = v.modes
+  let hosts = v.hosts
+  let oauth = v.oauth
+  let env_name = v.env_name
+  let username = v.username
+  let filename = if v.filename != "" {
+    v.filename
+  } else {
+    match captured { Some(c) => c.filename; None => "" }
+  }
+  if kind == "file" { validate_save_filename(filename)? }
+  let effective_command = match captured { Some(c) => c.command; None => "" }
+  let staged_fields = build_staged_fields_checked(kind, args, filename, captured)?
   let is_typed = !has_staged_value(kind, staged_fields)
   let req_id = "r_" + ulid(now_ms)
   let item_id = "i_" + ulid(now_ms + 1L)
@@ -381,7 +384,7 @@ pub fn request_save_in_db(
       let starter = listing_owner(tx, session, field(args,"person"))?
       if expected_owner != "" && starter != expected_owner { return Err(Refused(409,"This chat's owner or workspace changed; nothing was kept.")) }
       if starter == "" {
-        return Err(Refused(403, "No one started this chat who could keep a credential."))
+        return Err(Refused(403, NO_ONE_TO_KEEP_FOR))
       }
       if is_platform_starter(starter) {
         return Err(Refused(403, PLATFORM_STARTER_UNKNOWN))
@@ -462,18 +465,25 @@ pub fn request_save_in_db(
         ("at", base_codec::json_int64(now)),
         ("status", text("pending")),
       ]
-      if command != "" { body_pairs.push(("command", text(command))) }
       if account != "" { body_pairs.push(("ownerSub", text(account))) }
       kept_sub = account
-      match base_codec::json_get(args, "runOn") {
-        Some(Obj(rfs)) => {
-          let rid = field(base_codec::json_obj(rfs), "id")
-          let rname = field(base_codec::json_obj(rfs), "name")
-          if rid != "" && rname != "" {
-            body_pairs.push(("runOn", base_codec::json_obj([("id", text(rid)), ("name", text(rname))])))
+      if effective_command != "" {
+        body_pairs.push(("command", text(effective_command)))
+      }
+      let run_on_opt : Option[(String, String)] = match captured {
+        Some(c) if c.run_on.is_some() => c.run_on
+        _ => match base_codec::json_get(args, "runOn") {
+          Some(Obj(rfs)) => {
+            let rid = field(base_codec::json_obj(rfs), "id")
+            let rname = field(base_codec::json_obj(rfs), "name")
+            if rid != "" && rname != "" { Some((rid, rname)) } else { None }
           }
+          _ => None
         }
-        _ => ()
+      }
+      match run_on_opt {
+        Some((rid, rname)) => body_pairs.push(("runOn", base_codec::json_obj([("id", text(rid)), ("name", text(rname))])))
+        None => ()
       }
       match sealed_opt {
         Some(xs) => body_pairs.push(("sealed", base_codec::json_arr(xs)))
@@ -543,15 +553,16 @@ pub fn request_save_in_db(
     ("hosts", strings(card_hosts)),
     ("save", base_codec::json_obj(card_save_pairs)),
   ]
-  if command != "" { card_vault_pairs.push(("command", text(command))) }
+  if effective_command != "" { card_vault_pairs.push(("command", text(effective_command))) }
   if about != "" { card_vault_pairs.push(("about", text(about))) }
-  match base_codec::json_get(args, "runOn") {
-    Some(Obj(rfs)) => {
-      let rname = field(base_codec::json_obj(rfs), "name")
-      if rname != "" { card_vault_pairs.push(("station", text(rname))) }
+  let card_station = match captured {
+    Some(c) => match c.run_on { Some((_, rname)) => rname; None => "" }
+    None => match base_codec::json_get(args, "runOn") {
+      Some(Obj(rfs)) => field(base_codec::json_obj(rfs), "name")
+      _ => ""
     }
-    _ => ()
   }
+  if card_station != "" { card_vault_pairs.push(("station", text(card_station))) }
   let card = base_codec::json_obj([
     ("type", text("options")),
     ("options", base_codec::json_arr([
@@ -754,7 +765,7 @@ pub fn request_delete_in_db(
   })
 }
 
-pub fn VaultDoor::save(self : VaultDoor, w : World, caller : Caller, home : String, args : base_codec::Json, expected_owner : String = "", said~ : Option[(String, Array[(String, String)]) -> String] = None) -> Result[MutationCard, String] {
+pub fn VaultDoor::save(self : VaultDoor, w : World, caller : Caller, home : String, args : base_codec::Json, expected_owner : String = "", said~ : Option[(String, Array[(String, String)]) -> String] = None, captured~ : Option[CapturedSave] = None) -> Result[MutationCard, String] {
   let (is_plain, lock_opt) = self.access(w, caller.workspace).split()
   let person_chains = if !is_plain {
     match lock_opt {
@@ -763,10 +774,66 @@ pub fn VaultDoor::save(self : VaultDoor, w : World, caller : Caller, home : Stri
     }
   } else { [] }
   let db = match self.foreground_db() { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
-  let res = request_save_in_db(db, caller, home, args, clock_now_ms(w), is_plain, Some(self.actor.unsaved), lock_state=lock_opt, held=Some(self.actor.held), handover=Some(self.actor.handover), expected_owner=expected_owner, frozen=Some(self.actor.handover.frozen), person_chains=person_chains, said=said)
+  let res = request_save_in_db(db, caller, home, args, clock_now_ms(w), is_plain, Some(self.actor.unsaved), lock_state=lock_opt, held=Some(self.actor.held), handover=Some(self.actor.handover), expected_owner=expected_owner, frozen=Some(self.actor.handover.frozen), person_chains=person_chains, said=said, captured=captured)
   match res { Ok(c) => self.actor.publish_vault_request_from_db(db, caller.workspace, c.request_id); Err(_) => () }
   db.close()
   match res { Ok(c) => Ok(c); Err(e) => Err(grant_error(e)) }
+}
+
+pub fn VaultDoor::prepare_save(
+  self : VaultDoor,
+  w : World,
+  caller : Caller,
+  home : String,
+  person : String,
+  want_cwd : Bool,
+) -> Result[(String, String), String] {
+  let (is_plain, lock_opt) = self.access(w, caller.workspace).split()
+  let db = match self.foreground_db() { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
+  let res = db.read_snapshot_err(storage, fn() -> Result[(String, String), GrantError] {
+    let session = authenticate(db, caller, home)?
+    let starter = listing_owner(db, session, person)?
+    if starter == "" {
+      return Err(Refused(403, NO_ONE_TO_KEEP_FOR))
+    }
+    if is_platform_starter(starter) {
+      return Err(Refused(403, PLATFORM_STARTER_UNKNOWN))
+    }
+    if !is_plain {
+      let _ = save_lock_owner(db, lock_opt, caller.workspace, session, starter)?
+    }
+    let cwd = if want_cwd {
+      let row = match db.first("SELECT workspace FROM sessions WHERE key=? AND archived_at IS NULL", [text(session)]) {
+        Ok(Some(r)) => r
+        Ok(None) => return Err(Refused(400, "session workspace unavailable"))
+        Err(_) => return Err(Storage)
+      }
+      match station_sys::realpath(row_text(row, "workspace")) {
+        Some(p) => p
+        None => return Err(Refused(400, "session workspace unavailable"))
+      }
+    } else {
+      ""
+    }
+    Ok((starter, cwd))
+  })
+  db.close()
+  match res { Ok(v) => Ok(v); Err(e) => Err(grant_error(e)) }
+}
+
+pub fn VaultDoor::owner_for_save(self : VaultDoor, caller : Caller, home : String, person : String) -> Result[String,String] {
+  let db = match self.foreground_db() { Ok(db) => db; Err(_) => return Err("vault storage unavailable") }
+  let listed = db.read_snapshot_err(storage,fn() -> Result[String,GrantError] {
+    let session = authenticate(db,caller,home)?
+    listing_owner(db,session,person)
+  })
+  db.close()
+  match listed {
+    Ok(owner) if owner != "" && !is_platform_starter(owner) => Ok(owner)
+    Ok(owner) if is_platform_starter(owner) => Err(PLATFORM_STARTER_UNKNOWN)
+    Ok(_) => Err(NO_ONE_TO_KEEP_FOR)
+    Err(why) => Err(grant_error(why))
+  }
 }
 
 pub fn VaultDoor::describe(self : VaultDoor, w : World, caller : Caller, home : String, args : base_codec::Json, said~ : Option[(String, Array[(String, String)]) -> String] = None) -> Result[MutationCard, String] {

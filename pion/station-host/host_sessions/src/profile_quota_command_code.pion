@@ -120,7 +120,7 @@ pub fn check_command_code_quota_core(
       Err(_) => ""
     }
     Ok((st, text)) => return quota_refused_saying("Command Code ", st, text, words, now)
-    Err(_) => return quota_unanswered(words.tr("station.quota.unreachable", []), now)
+    Err(_) => return quota_unreachable(words, now)
   }
   let qs = if org_id != "" { "?orgId=" + station_common::encode_uri_component(org_id) } else { "" }
   let credits_body = match http_fn("GET", base + "/v1/billing/credits" + qs, hdrs, "", 15000) {
@@ -129,7 +129,7 @@ pub fn check_command_code_quota_core(
       Err(_) => return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.planUnavailable", [])), now))
     }
     Ok((st, text)) => return quota_refused_saying("Command Code ", st, text, words, now)
-    Err(_) => return quota_unanswered(words.tr("station.quota.unreachable", []), now)
+    Err(_) => return quota_unreachable(words, now)
   }
   let sub_body = match http_fn("GET", base + "/v1/billing/subscriptions" + qs, hdrs, "", 15000) {
     Ok((st, body)) if st >= 200 && st < 300 => match base_codec::json_parse(body) { Ok(j) => j; Err(_) => base_codec::json_null() }

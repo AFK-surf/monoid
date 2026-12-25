@@ -354,6 +354,12 @@ test "chat move: a light one goes only to a station that says it knows one, and 
   let addr = ch_st("st1")
   let light = b6b_params(addr, fields=",\"to\":\"st2\",\"module\":\"chats\",\"item\":\"c1\",\"files\":\"without\"")
   let full = b6b_params(addr, fields=",\"to\":\"st2\",\"module\":\"chats\",\"item\":\"c1\",\"files\":\"with\"")
+  // (Elm: listed, its overview never read)
+  let unread = b6b_params(ch_st("st2"), fields=",\"to\":\"st1\",\"module\":\"chats\",\"item\":\"c1\",\"files\":\"without\"")
+  match core.light_move_gate(1L, "move.start", lmg_params(unread)) {
+    Some(protocol::CoreEvent::Err(_, e)) => ch_must(e.code == "offline", "a station never read is not called old: " + e.code)
+    _ => panic("not read: held back")
+  }
   ch_overview(core, "st1", "{\"features\":[\"stationMove\"],\"move\":{\"offered\":true}}")
   let _ = rt.run_ready()
   let (code, words) = ch_refused(core, 1, "move.start", light)

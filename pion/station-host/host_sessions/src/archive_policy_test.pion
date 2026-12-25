@@ -86,7 +86,7 @@ test "archived_workspace waits for an admitted member write to settle" (w : Worl
     [base_codec::json_str(ws)],
   ).is_ok(), "session")
   let box = host_mesh::PlaneInbox::new()
-  let ask = match admit_member_write(db, owner, move_ask(box, 1L, "/sessions/first/archive")) {
+  let ask = match admit_member_write(w, db, owner, move_ask(box, 1L, "/sessions/first/archive")) {
     Some(a) => a
     None => panic("write must be admitted")
   }

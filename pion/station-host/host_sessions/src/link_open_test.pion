@@ -303,6 +303,15 @@ test "link room: what the agent tells its person is listed for no other member, 
   debug_assert(send("{\"text\":\"Hello\",\"status\":{\"waiting\":[\"旧行留不留\"]}}").is_none(), "taken")
   let said = "{\"waiting\":[\"旧行留不留\"],\"done\":[],\"open\":[]}"
   debug_assert(asked() == "Hello|" + said, "with the message")
+  // With no words it is told alone; one of the two there has to be.
+  for text in ["", "\"text\":\"\",", "\"text\":\" \\n\","] {
+    debug_assert(send("{" + text + "\"status\":{\"waiting\":[\"旧行留不留\"]}}").is_none() && asked() == "|" + said, "alone: " + text)
+  }
+  debug_assert(send("{\"status\":{\"waiting\":[]}}").is_none() && asked() == "|{\"waiting\":[],\"done\":[],\"open\":[]}", "taken back")
+  for none in ["{}", "{\"text\":\" \"}", "{\"status\":null}", "{\"text\":\"\",\"status\":{}}"] {
+    match send(none) { Some(body) => debug_assert(body.contains("\"isError\":true") && body.contains("没有要发的内容"), body); None => panic("taken: " + none) }
+    debug_assert(asked() == "nothing", none)
+  }
   let _ = s.hear(room, host_link::RoomWord::Status(host_link::RoomStatus::{ said, at: 5L, up_to: 7L }))
   let mine = listed("lin@example.com")
   debug_assert(mine.contains("\"status\":{\"waiting\":[\"旧行留不留\"],\"done\":[],\"open\":[],\"at\":5,\"upTo\":7}"), mine)
@@ -311,6 +320,12 @@ test "link room: what the agent tells its person is listed for no other member, 
   debug_assert(other.contains(room.session) && !other.contains("status") && !other.contains("旧行"), other)
   // (a chat never used goes with its room)
   s.exec("INSERT INTO turns(session_key,id,kind,started_at) VALUES('" + room.session + "','t1','chat',1);")
+  // Answered, it is gone; with nothing left there is none.
+  let _ = s.hear(room, host_link::RoomWord::Status(host_link::RoomStatus::{ said: "{\"waiting\":[],\"done\":[\"留\"],\"open\":[]}", at: 6L, up_to: 7L }))
+  debug_assert(listed("lin@example.com").contains("\"status\":{\"waiting\":[],\"done\":[\"留\"],\"open\":[],\"at\":6,\"upTo\":7}"), "what waited is gone")
+  let _ = s.hear(room, host_link::RoomWord::Status(host_link::RoomStatus::{ said: "{\"waiting\":[],\"done\":[],\"open\":[]}", at: 7L, up_to: 7L }))
+  debug_assert(!listed("lin@example.com").contains("\"status\""), "none is listed")
+  let _ = s.hear(room, host_link::RoomWord::Status(host_link::RoomStatus::{ said, at: 8L, up_to: 7L }))
   let _ = s.hear(room, host_link::RoomWord::Stands(host_link::Standing::Out("removed")))
   debug_assert(listed("lin@example.com").contains("旧行留不留"), "it stays once the agent is out")
   s.over(w)

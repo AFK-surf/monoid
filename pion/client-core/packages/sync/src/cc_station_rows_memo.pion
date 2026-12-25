@@ -100,7 +100,7 @@ fn ClientCore::station_row_ask(
   let home = if s.joined { homes.get(s.id) } else { None }
   let key = ws_prefix + address + "\u{1}" + online.to_string()
   let info = rows_info(s)
-  let link = state + "\u{1}" + cause.unwrap_or("\u{2}") + "\u{1}" + link_message.unwrap_or("\u{2}")
+  let link = state + "\u{1}" + cause.unwrap_or("\u{2}") + "\u{1}" + self.station_late(address).to_string() + "\u{1}" + link_message.unwrap_or("\u{2}")
   let row_version = self.overview_cache.row_versions.get(address).unwrap_or(0L)
   let minute = rows_clock(s, host.now_ms, host.utc_offset_min, host.lang)
   let memo = self.overview_cache.station_rows

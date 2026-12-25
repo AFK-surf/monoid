@@ -116,9 +116,10 @@ let END_TREE_MS : Int64 = 2000L
 // A command ended with all it started. Its own exit says nothing of its children, killed with it but maybe still going:
 // its group is waited for until none is left (END_TREE_MS at most), so what runs next does not meet them. (Windows has no
 // groups: an error, at once)
-fn end_tree(w : World, child : proc::Child) -> Unit {
+fn end_tree(w : World, child : proc::Child, held : host_runtime::HeldChild) -> Unit {
   let group = proc::child_pid(child)
   let _ = proc::child_kill_tree(w, child)
+  held.reaping()
   let _ = proc::child_wait(w, child)
   proc::child_close(w, child)
   let until = clock_monotonic_us() + END_TREE_MS * 1000L
@@ -130,7 +131,7 @@ fn end_tree(w : World, child : proc::Child) -> Unit {
 // Shared by runtime updates and the MAR probe before a new runner starts.
 pub fn run_lines(w : World, stop : host_runtime::CancelToken, argv : Array[String], opts : proc::SpawnOptions, limit_ms : Int64, on_line : (String) -> Unit) -> (Bool, String, Int) {
   if host_runtime::cancelled(stop) { return (false, "", -1) }
-  let child = match proc::child_spawn(w, argv, opts) { Ok(c) => c; Err(e) => return (false, e.to_string() + "\n", -1) }
+  let (child, held) = match host_runtime::spawn_held(w, argv, opts) { Ok(c) => c; Err(e) => return (false, e + "\n", -1) }
   proc::child_close_stdin(w, child)
   let said_all = StringBuilder()
   let carry = ["", ""]
@@ -145,7 +146,7 @@ pub fn run_lines(w : World, stop : host_runtime::CancelToken, argv : Array[Strin
   while open[0] || open[1] {
     if host_runtime::cancelled(stop) || clock_now_ms(w) >= deadline {
       let timed_out = !host_runtime::cancelled(stop)
-      end_tree(w, child)
+      end_tree(w, child, held)
       return (false, said_all.to_string(), if timed_out { -2 } else { -1 })
     }
     for which in [0, 1] {
@@ -159,7 +160,7 @@ pub fn run_lines(w : World, stop : host_runtime::CancelToken, argv : Array[Strin
   for which in [0, 1] { if carry[which] != "" { on_line(carry[which]); said_all.write_string(carry[which] + "\n") } }
   // Wait for exit with deadline + stop polling so a child that closed stdout/stderr but stays alive cannot hang shutdown.
   while true {
-    match proc::child_try_wait(w, child) {
+    match held.try_wait(w, child) {
       Ok(Some(Exited(c))) => { proc::child_close(w, child); return (c == 0, said_all.to_string(), c) }
       Ok(Some(_)) => { proc::child_close(w, child); return (false, said_all.to_string(), -1) }
       Err(_) => { proc::child_close(w, child); return (false, said_all.to_string(), -1) }
@@ -167,7 +168,7 @@ pub fn run_lines(w : World, stop : host_runtime::CancelToken, argv : Array[Strin
     }
     if host_runtime::cancelled(stop) || clock_now_ms(w) >= deadline {
       let timed_out = !host_runtime::cancelled(stop)
-      end_tree(w, child)
+      end_tree(w, child, held)
       return (false, said_all.to_string(), if timed_out { -2 } else { -1 })
     }
     sleep_ms(w, 50) // timer: poll child exit after stdout/stderr EOF until stop or deadline

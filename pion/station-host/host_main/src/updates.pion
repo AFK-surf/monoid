@@ -166,6 +166,8 @@ fn Works::take(self : Works) -> Array[Work] {
 
 /// The actor's state.
 struct Updates {
+  // Where what only reads runs, which a stop may leave (loose.pion); none in a test, which joins it with the rest.
+  mut loose : Option[Scope]
   logins : host_upkeep::MachineLogins
   data : String
   app : String
@@ -239,6 +241,8 @@ struct Updates {
   mut repaired : Option[(Int, String)]
   old_codex : OldCodexWaits
 }
+
+fn Updates::reads_in(self : Updates, s : Scope) -> Scope { self.loose.unwrap_or(s) }
 
 fn kind_name(kind : String) -> String {
   if kind == "station" { return "Station" }
