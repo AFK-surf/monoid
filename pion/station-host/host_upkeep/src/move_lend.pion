@@ -336,6 +336,7 @@ pub struct ChatLend {
   pub names : Array[String]
   pub fresh : Array[String]
   pub added : Array[String]
+  pub deferred : Bool
 }
 
 // How a hand-over that answered with an error ended (handover_out: `handed_over` is written as it goes, in one step):
@@ -396,8 +397,9 @@ fn probe_console_only_runtime(
 // `to` has none of it (`move.accounts`, asked by `ask`) and it can be lent, lent by `lend` for `ws` and kept lent for
 // it; one `to` borrows already from this station kept lent for it too. One lent to another station for a move is not
 // lent to a second: refused in words. The lend is noted begun first (`p:`), so a stop before it is kept is put right.
-pub fn lend_for_chat(w : World, data : String, db : sql_db::Db, here : String, home : String, ws : String, to : String, key : String, ask : (base_codec::Json) -> Result[base_codec::Json,String], lend : (String) -> Result[LentShare,String], unlend : (LentShare) -> Bool, lang~ : Option[Words] = None) -> Result[ChatLend,String] {
-  let none = ChatLend::{names:[],fresh:[],added:[]}
+pub fn lend_for_chat(w : World, data : String, db : sql_db::Db, here : String, home : String, ws : String, to : String, key : String, ask : (base_codec::Json) -> Result[base_codec::Json,String], lend : (String) -> Result[LentShare,String], unlend : (LentShare) -> Bool, lang~ : Option[Words] = None, defer_unshared~ : Bool = false) -> Result[ChatLend,String] {
+  let none = ChatLend::{names:[],fresh:[],added:[],deferred:false}
+  let defer = ChatLend::{names:[],fresh:[],added:[],deferred:true}
   let (pid, session_rt) = match db.first("SELECT profile, runtime FROM sessions WHERE key=?1",[base_codec::json_str(key)]) {
     Ok(Some(r)) => (
       match sql_db::row_val(r,"profile") { Str(p) => p; _ => "" },
@@ -453,7 +455,7 @@ pub fn lend_for_chat(w : World, data : String, db : sql_db::Db, here : String, h
       if share != "" && log.lent_to(share) == Some(to) && !log.shares_for(chat).contains(share) {
         log.lent_for(share,chat)
         log.save(w)?
-        return Ok(ChatLend::{names:[],fresh:[],added:[share]})
+        return Ok(ChatLend::{names:[],fresh:[],added:[share],deferred:false})
       }
       return Ok(none)
     }
@@ -464,16 +466,19 @@ pub fn lend_for_chat(w : World, data : String, db : sql_db::Db, here : String, h
     return Err(words.tr("station.share.moveBorrowed",[]))
   }
   if share_refusal(p).is_some() {
+    if defer_unshared { return Ok(defer) }
     let words = match lang { Some(l) => l; None => config_lang(w,data) }
     return Err(words.tr("station.move.why.accountNeedsCard",[]))
   }
   if share == "" {
+    if defer_unshared { return Ok(defer) }
     let words = match lang { Some(l) => l; None => config_lang(w,data) }
     return Err(words.tr("station.move.why.accountNeedsShare",[]))
   }
   if !jtrue(jget(p,"share"),"allowAuto") {
     match jget(jget(p,"share"),"allow") {
       Arr(_) if !station_common::str_array_contains(json_strings(jget(jget(p,"share"),"allow")),to) => {
+        if defer_unshared { return Ok(defer) }
         let words = match lang { Some(l) => l; None => config_lang(w,data) }
         return Err(words.tr("station.move.why.accountNeedsShare",[]))
       }
@@ -481,6 +486,7 @@ pub fn lend_for_chat(w : World, data : String, db : sql_db::Db, here : String, h
     }
   }
   if !account_lendable(p) {
+    if defer_unshared { return Ok(defer) }
     let words = match lang { Some(l) => l; None => config_lang(w,data) }
     return Err(words.tr("station.move.why.accountNeedsShare",[]))
   }
@@ -500,6 +506,10 @@ pub fn lend_for_chat(w : World, data : String, db : sql_db::Db, here : String, h
       // `lend_to` never enables sharing or widens `allow`, so clearing this intent on refusal leaves no stale record.
       log.intended(pid)
       let _ = log.save(w)
+      if defer_unshared {
+        let words = match lang { Some(l) => l; None => config_lang(w,data) }
+        if e == words.tr("station.move.why.accountNeedsShare",[]) { return Ok(defer) }
+      }
       return Err(e)
     }
   }
@@ -511,7 +521,7 @@ pub fn lend_for_chat(w : World, data : String, db : sql_db::Db, here : String, h
   log.lent_for(r.share,chat)
   log.intended(pid)
   match log.save(w) {
-    Ok(_) => Ok(ChatLend::{names:["accounts " + item],fresh:if fresh { [r.share] } else { [] },added:if added { [r.share] } else { [] }})
+    Ok(_) => Ok(ChatLend::{names:["accounts " + item],fresh:if fresh { [r.share] } else { [] },added:if added { [r.share] } else { [] },deferred:false})
     // (not kept: the begun lend, still noted, put right as the station settles)
     Err(e) => { let _ = unlend; Err(e) }
   }
