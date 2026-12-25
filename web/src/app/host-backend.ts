@@ -29,15 +29,20 @@ export interface HostBackendTracker {
   ): boolean;
 }
 
+function validBackendName(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  return trimmed === "" || trimmed === "pending" ? "" : trimmed;
+}
+
 function parseBackendDetail(detail: unknown): GraphicsBackendState | null {
   if (typeof detail !== "object" || detail === null) return null;
   const d = detail as { backend?: unknown; kind?: unknown; fallbackReason?: unknown; gen?: unknown };
-  const raw = typeof d.backend === "string" ? d.backend : typeof d.kind === "string" ? d.kind : "";
-  const backend = raw.trim();
-  if (backend === "" || backend === "pending") return null;
+  const backend = validBackendName(d.backend) || validBackendName(d.kind);
+  if (backend === "") return null;
   const fallbackReason =
     typeof d.fallbackReason === "string" && d.fallbackReason !== "" ? d.fallbackReason : null;
-  const gen = typeof d.gen === "number" ? d.gen : null;
+  const gen = typeof d.gen === "number" && Number.isFinite(d.gen) ? d.gen : null;
   return { backend, fallbackReason, gen };
 }
 
@@ -49,7 +54,11 @@ export function createHostBackendTracker(
 
   const set = (next: GraphicsBackendState, fromEvent: boolean): void => {
     state = next;
-    onUpdate?.(next, fromEvent);
+    try {
+      onUpdate?.(next, fromEvent);
+    } catch {
+      // Keep tracked state updated even if an observer fails.
+    }
   };
 
   const seedIfUnset = (candidate: unknown): void => {
@@ -58,11 +67,33 @@ export function createHostBackendTracker(
     if (parsed !== null) set(parsed, false);
   };
 
+  const probeHost = (host: HostBackendLike): void => {
+    if (!seenEvent && state === null && typeof host.backendInfo === "function") {
+      try {
+        seedIfUnset(host.backendInfo());
+      } catch {
+        // Fall through to backendKind or H.ready.
+      }
+    }
+    if (!seenEvent && state === null && typeof host.backendKind === "function") {
+      try {
+        seedIfUnset({ backend: host.backendKind() });
+      } catch {
+        // Ignore probe failure; H.ready or invar:backend can still report.
+      }
+    }
+  };
+
   return {
     current: () => state,
     serialized: () => (state ? JSON.stringify(state) : ""),
     onBackendEvent(event: Event): void {
-      const detail = (event as CustomEvent<unknown>).detail;
+      let detail: unknown;
+      try {
+        detail = (event as CustomEvent<unknown>).detail;
+      } catch {
+        return;
+      }
       const parsed = parseBackendDetail(detail);
       if (parsed === null) return;
       seenEvent = true;
@@ -70,36 +101,31 @@ export function createHostBackendTracker(
     },
     seedFromHost(host: HostBackendLike | undefined): void {
       if (!host) return;
-      try {
-        if (typeof host.backendInfo === "function") {
-          seedIfUnset(host.backendInfo());
-        } else if (typeof host.backendKind === "function") {
-          seedIfUnset({ backend: host.backendKind() });
-        }
-      } catch {
-        // Ignore synchronous probe failure; H.ready or invar:backend can still report.
-      }
+      probeHost(host);
       if (host.ready && typeof host.ready.then === "function") {
         void host.ready.then(
           (resolved) => {
             seedIfUnset(resolved);
-            if (!seenEvent && state === null && typeof host.backendInfo === "function") {
-              try {
-                seedIfUnset(host.backendInfo());
-              } catch {
-                // Ignore
-              }
-            }
+            probeHost(host);
           },
           () => undefined,
         );
       }
     },
     onFatalEvent(event, { firstFrameDrawn, reportFatal, onBootFailed }): boolean {
-      const text = fatalText(event);
-      if (text !== null) reportFatal(text);
-      const detail = (event as CustomEvent<{ backend?: unknown }>).detail;
-      const backendFailed = detail?.backend === "none";
+      try {
+        const text = fatalText(event);
+        if (text !== null) reportFatal(text);
+      } catch {
+        // Reporting failure must never block boot recovery on fatal errors.
+      }
+      let backendFailed = false;
+      try {
+        const detail = (event as CustomEvent<{ backend?: unknown }>).detail;
+        backendFailed = detail?.backend === "none";
+      } catch {
+        backendFailed = false;
+      }
       if (backendFailed || !firstFrameDrawn) {
         onBootFailed();
         return true;
