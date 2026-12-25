@@ -109,3 +109,54 @@ test "a member opening a Mac's screen it does not allow is answered with what is
     debug_assert(mac.shown.load() == 1, "its window is up")
   })
 }
+
+test "read_helper_screen aggregates beyond 16 KiB and handles EOF and IO_AGAIN" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  let (rfd, wfd) = match host_mesh::open_screen_duplex_socketpair() {
+    Ok(p) => p
+    Err(e) => panic(e)
+  }
+  debug_assert(tcp_set_nonblock(w, rfd, true), "set rfd nonblocking")
+  let stop = host_runtime::CancelToken::new()
+  let opened_r : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
+  let reactor = match opened_r {
+    Ok(r) => r
+    Err(e) => panic(e)
+  }
+  debug_assert(reactor.add(w, rfd, 0, net::EV_READ), "add rfd to reactor")
+  // Empty non-blocking read returns Ok(None) (IO_AGAIN).
+  match read_helper_screen(w, reactor, rfd, 0) {
+    Ok(None) => ()
+    _ => panic("expected Ok(None) when helper socket is empty")
+  }
+  // Write 64 KiB + shutdown_write (256 KiB socket buffer guarantees non-blocking completion) then read once.
+  let total = 65536
+  let sb = StringBuilder()
+  for i in 0..<total { sb.write_char((65 + (i % 26)).unsafe_to_char()) }
+  let payload = sb.to_string()
+  let mut off = 0
+  while off < total {
+    let n = tcp_write(w, wfd, payload.slice(off, total))
+    if n <= 0 { panic("write to helper test socketpair failed") }
+    off += n
+  }
+  let _ = host_runtime::shutdown_write(wfd)
+  tcp_close(w, wfd)
+
+  match read_helper_screen(w, reactor, rfd, 0) {
+    Ok(Some(bytes)) => {
+      debug_assert(bytes.length() == total, "single read_helper_screen must aggregate all 64 KiB, got: " + bytes.length().to_string())
+      debug_assert(bytes.to_string() == payload, "aggregated 64 KiB matches byte-for-byte")
+    }
+    Ok(None) => panic("expected buffered 64 KiB, got None")
+    Err(e) => panic("read_helper_screen failed: " + e)
+  }
+  // Next call observes clean persistent EOF.
+  match read_helper_screen(w, reactor, rfd, 0) {
+    Ok(Some(bytes)) => debug_assert(bytes.length() == 0, "subsequent read cleanly returns empty EOF")
+    Ok(None) => panic("expected EOF, got None")
+    Err(e) => panic("expected EOF, got Err: " + e)
+  }
+  reactor.close(w)
+  tcp_close(w, rfd)
+}

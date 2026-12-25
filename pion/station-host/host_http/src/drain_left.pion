@@ -14,6 +14,13 @@ pub struct DrainLeft {
   pub oldest_ms : Int64
 }
 
+// A request's route found: its own, with no name a handler gave another.
+fn Client::routed(self : Client, template : String, now_us : Int64) -> Unit {
+  self.route = template
+  self.named = None
+  self.asked_us = now_us
+}
+
 fn drain_kind(c : Client) -> String {
   if c.route == "" { return "other" }
   let named = match c.named { Some(n) => n.with_lock(fn(s : String) -> String { s }); None => "" }

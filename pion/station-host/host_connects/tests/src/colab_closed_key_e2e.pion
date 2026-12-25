@@ -104,6 +104,10 @@ fn test_colab_closed_key_e2e(w : World, base : String) -> Result[Unit, String] {
   "          res = {'targetId': tid}\n" +
   "          if auto_attach:\n" +
   "            ws_send(conn, {'method': 'Target.attachedToTarget', 'params': {'sessionId': 'sid-' + tid, 'targetInfo': targets[tid], 'waitingForDebugger': True}})\n" +
+  "          if ctx == 'ctx-3':\n" +
+  "            # Before the reply: opening the pool tab handles what came by then, so closing the login cannot come first.\n" +
+  "            service = {'targetId': '3'*32, 'type': 'service_worker', 'url': 'https://login.example.com/service.js', 'browserContextId': ctx}\n" +
+  "            ws_send(conn, {'method': 'Target.attachedToTarget', 'params': {'sessionId': 'service-3', 'targetInfo': service, 'waitingForDebugger': True}})\n" +
   "      elif m == 'Target.getTargets':\n" +
   "        with lock:\n" +
   "          res = {'targetInfos': list(targets.values())}\n" +
@@ -111,9 +115,6 @@ fn test_colab_closed_key_e2e(w : World, base : String) -> Result[Unit, String] {
   "        res = {'sessionId': 'sid-' + p.get('targetId', '')}\n" +
   "      elif m == 'WebAuthn.addVirtualAuthenticator':\n" +
   "        res = {'authenticatorId': 'auth-1'}\n" +
-  "      elif m == 'Page.navigate' and sid == 'sid-' + '1'*30 + '33':\n" +
-  "        service = {'targetId': '33333333333333333333333333333333', 'type': 'service_worker', 'url': 'https://login.example.com/service.js', 'browserContextId': 'ctx-3'}\n" +
-  "        ws_send(conn, {'method': 'Target.attachedToTarget', 'params': {'sessionId': 'service-3', 'targetInfo': service, 'waitingForDebugger': True}})\n" +
   "      elif m == 'Target.closeTarget':\n" +
   "        res = {'success': True}\n" +
   "      elif m == 'Storage.getCookies':\n" +

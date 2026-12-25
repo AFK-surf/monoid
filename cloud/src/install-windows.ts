@@ -951,8 +951,11 @@ if ($haveTask) {
 # Handed over without stopping (as install.sh does): the new release goes where the old one was, and the launcher,
 # which stays, starts it beside the one serving; that one hands its sessions over once the new one is up, and the
 # station's ports stay the launcher's throughout. Said done when station.json says a new start of the same launcher.
+# As in install.sh, only a launcher that becomes the release's own as it hands over (\`renew\`) is handed over to: one
+# from before that goes on under the new release, starting what it knows, a release's main.js, which a release without
+# Node does not have. That one is stopped and started once, by the restart below, which goes back if it fails.
 $handed = ''
-if (-not $joining -and $station -and $sameTask -and $said.handoff -eq 1) {
+if (-not $joining -and $station -and $sameTask -and $said.handoff -eq 1 -and $said.renew -eq 1) {
   $started = $said.startedAt
   Remove-Item (Join-Path $run 'handoff-failed') -ErrorAction SilentlyContinue
   Remove-Item (Join-Path $run 'handoff-error') -ErrorAction SilentlyContinue

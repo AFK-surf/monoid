@@ -230,3 +230,28 @@ test "search window reorder ignores headers and removals" {
   if finder_late_delta([a, b], [.Head("Chats"), b]) != 0 { panic("Removed row") }
   if finder_late_delta([a, b], [b, a]) != -1 { panic("Reordered rows") }
 }
+
+///|
+test "finder search tabs keep room for two figures from the start, three once more was read until the field is empty" {
+  finder_cleared()
+  let rooms = fn() { signals::untracked(fn() { collections::arr_map(finder_tabs(), finder_tab_room).join(",") }) }
+  if rooms() != ",00,00,00," { panic("no room before a count: \{rooms()}") }
+  for n in ["2", "12", "50+", ""] {
+    finder.tab_counts.file.set(n)
+    finder_keep_room()
+    if rooms() != ",00,00,00," { panic("a tab's room changed with a count of \{n}: \{rooms()}") }
+  }
+  for n in ["100+", "3"] {
+    finder.tab_counts.file.set(n)
+    finder_keep_room()
+    if rooms() != ",00,00,000," { panic("no room kept for more read, then \{n}: \{rooms()}") }
+  }
+  for n in ["2", "2+"] {
+    finder.tab_counts.job.set(n)
+    if rooms() != ",00,00,000,0+" { panic("the last tab's room is not its own count's and a plus's, with \{n}: \{rooms()}") }
+  }
+  finder.tab_counts.job.set("")
+  finder_update_counts(finder_filter_key(""), 0)
+  if rooms() != ",00,00,00," { panic("more room left once the words went: \{rooms()}") }
+  finder_cleared()
+}
