@@ -806,3 +806,36 @@ test "an updater's failure that may pass: 更新没装上 with 重试, never the
     if !(sfbase::update_now() is sfbase::UpdateNow::LeftOut(_)) { panic("\{why}: got by hand") }
   }
 }
+
+///|
+test "a build left out for its mark is said so at the next start too: the host's status 3 with other words, 去下载 and never 重试" {
+  let (t, _) = left_out_tester([], signals::ref_new(true), [("STILLFAIL_UPDATE_FEED", "mac"), ("STILLFAIL_APP_CLOUD", "https://app.monoid.build")])
+  t.tells_update("{\"phase\":\"failed\",\"percent\":-1,\"error\":\"updater helper left this build out: its quarantine mark stays\",\"file\":\"stillfail-2.apk\",\"code\":3}")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::update_now() is sfbase::UpdateNow::LeftOut(_)) { panic("left out, as in the run before") }
+  if sfbase::update_put_why() != "refused_3" { panic("told by the updater's record alone: \{sfbase::update_put_why()}") }
+  t.click(.Button, label="更新没装上")
+  t.frame()
+  if !(t.opened() == ["https://app.monoid.build/releases/latest/mac-beta"] && t.update_asked().is_empty()) { panic("its key opens the download: \{t.opened().join("|")} \{t.update_asked().join("|")}") }
+}
+
+///|
+test "a folder that could not be written as an update downloads: a failed download, its path never shown nor reported" {
+  for why in [
+    "can't create staging dir /Users/lin/Library/Application Support/x/updater/staged: No space left",
+    "can't write stage /Users/lin/Library/Application Support/x/updater/staged/stage-1-2: No space left",
+  ] {
+    let (t, _) = left_out_tester([], signals::ref_new(false), [("STILLFAIL_UPDATE_FEED", "mac")])
+    t.post(hostapi::system_channel, "{\"menu\":\"update.check\"}")
+    t.draw()
+    t.run_for(motion::dialog_ms)
+    t.tells_update("{\"phase\":\"failed\",\"percent\":-1,\"error\":\"\{why}\",\"file\":\"stillfail-2.apk\"}")
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    let words = collections::arr_map(t.words(), fn(w) { w.0 }).join("|")
+    if !(sfbase::update_now() is sfbase::UpdateNow::Failed(_, "更新下载失败")) { panic("a failed download: \{words}") }
+    if words.contains("/Users") || words.contains("staging") || words.contains("更新没装上") || !words.contains("更新下载失败") { panic("shown as: \{words}") }
+    if sfbase::update_put_why() != "" { panic("not reported as one not put in place: \{sfbase::update_put_why()}") }
+  }
+}

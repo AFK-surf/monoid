@@ -3202,8 +3202,9 @@ let update_how : signals::Computed[UpdateHow] = signals::computed(fn(_) {
       error: settings::text(v, "error"),
       file: settings::text(v, "file"),
       away: settings::flag(v, "away"),
+      code: settings::number(v, "code").to_int(),
     }
-    None => UpdateHow::{ phase: "idle", percent: -1, error: "", file: "", away: false }
+    None => UpdateHow::{ phase: "idle", percent: -1, error: "", file: "", away: false, code: 0 }
   }
 }, same=fn(a, b) { a == b }, loc="src/sfbase/updates.mbt:530:49-547:2@stillfail")
 

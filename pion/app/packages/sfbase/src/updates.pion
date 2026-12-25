@@ -443,7 +443,7 @@ fn update_known() -> UpdateNow {
         "ready" => .Ready(v, how.away)
         "allow" => .Allow(v)
         "installing" => .Installing(v)
-        "failed" if update_left_out_error(how.error) => .LeftOut(v)
+        "failed" if update_left_out_error(how.error, how.code) => .LeftOut(v)
         "failed" => UpdateNow::Failed(v, update_error(how.error))
         "waiting" => .Offered(v, true)
         _ => known()
@@ -609,19 +609,11 @@ pub fn update_download_url() -> String {
 }
 
 ///|
-/// Whether `e`, a failure as the host says it, is of putting the downloaded build in this one's place (its updater not
-/// started, refusing or not answering in time, the installer not run), not of the download.
-fn update_put_error(e : String) -> Bool {
-  e.contains("updater") || e == "staged update bundle missing" || e == "system is shutting down" || e == "its installer failed" || e.starts_with("the installer did not start") || e.starts_with("cannot write to ") || e.starts_with("can't replace ")
-}
-
-///|
-/// Whether `e`, a failure as a Mac's host says it, is one that trying again here does not mend: the updater could not take
-/// the quarantine mark off the build (its exit status 3), or the app has no updater in it. Every other one may pass (an
-/// update under way, a lock held, a slow disk), so it stays a failure to try again.
-// (read of the host's words while the pinned one gives no `code` in its update_state: read that once it does)
-fn update_left_out_error(e : String) -> Bool {
-  ui::platform() == 0 && (e == "updater helper rejected handoff (status 3)" || e == "updater helper missing from app bundle")
+/// Whether a failure as a Mac's host says it is one that trying again here does not mend: the updater could not take the
+/// quarantine mark off the build, or the app has no updater in it. Every other one may pass (an update under way, a lock
+/// held, a slow disk), so it stays a failure to try again.
+fn update_left_out_error(e : String, code : Int) -> Bool {
+  ui::platform() == 0 && (match update_put_kind(e, code) { "refused_3" | "updater_missing" => true, _ => false })
 }
 
 ///|
@@ -629,33 +621,46 @@ fn update_left_out_error(e : String) -> Bool {
 /// failed): a word of this app's own for each kind, for the reports. The host's words may name files, so none goes there.
 pub fn update_put_why() -> String {
   let how = update_how.get()
-  if how.phase == "failed" && update_put_error(how.error) { update_put_kind(how.error) } else { "" }
+  if how.phase == "failed" { update_put_kind(how.error, how.code) } else { "" }
 }
 
 ///|
-/// The kind of `e` (update_put_error's), as update_put_why says it.
-fn update_put_kind(e : String) -> String {
-  if e.contains("rejected handoff") {
-    for n in ["1", "2", "3"] {
-      if e.contains("(status " + n + ")") {
-        return "refused_" + n
-      }
-    }
+/// The kind of a failure to put the downloaded build in this one's place, from the host's words `e` and its updater's
+/// status `code`; "" where `e` is of the download or of unpacking it. Each is one of the hosts' own sentences, whole or
+/// from its start (the test's table lists every one the hosts say): a download's failure may name a file or an address,
+/// whose words say nothing of the kind.
+fn update_put_kind(e : String, code : Int) -> String {
+  let says = fn(start : String) { e.starts_with(start) }
+  if ui::platform() == 0 && (code == 3 || e == "updater helper rejected handoff (status 3)") {
+    "refused_3"
+  } else if e == "updater helper rejected handoff (status 1)" {
+    "refused_1"
+  } else if e == "updater helper rejected handoff (status 2)" {
+    "refused_2"
+  } else if says("updater helper rejected handoff (") || e == "updater rejected update" {
     "refused"
-  } else if e.contains("in time") {
+  } else if e == "updater helper did not confirm preflight in time" {
     "no_answer"
-  } else if e.contains("helper missing") {
+  } else if says("updater helper missing") {
     "updater_missing"
-  } else if e.contains("launch") || e.starts_with("the installer did not start") {
+  } else if says("failed to launch updater helper (") || e == "could not launch updater" || says("the installer did not start (") || e == "the install was not started" {
     "not_started"
-  } else if e.contains("exited with status") || e == "its installer failed" {
+  } else if says("updater helper exited with status ") || e == "its installer failed" || e == "the install failed" || e == "the install was ended" {
     "ended_early"
-  } else if e.starts_with("cannot copy") || e.starts_with("cannot install") || e.starts_with("cannot create") {
+  } else if says("cannot create updater bin dir") || says("cannot copy updater helper") || says("cannot install updater helper") {
     "updater_not_copied"
-  } else if e.starts_with("cannot write to ") || e.starts_with("can't replace ") {
+  } else if says("cannot write to ") || says("can't replace ") {
     "place_not_writable"
-  } else {
+  } else if e == "installer changed before apply (SHA-256)" || e == "archive changed before apply (SHA-256)" || e == "missing expected SHA-256" {
+    "package_changed"
+  } else if e == "staged update bundle missing" {
+    "package_missing"
+  } else if e == "update archive missing valid newer build number" || says("not this app (no ") || e == "not this app" || (e == "not newer" && ui::platform() == 5) {
+    "package_not_newer"
+  } else if says("updater helper ") || e == "updater state path too long" || e == "update command too long" || e == "system is shutting down" || e == "out of memory" {
     "other"
+  } else {
+    ""
   }
 }
 
@@ -676,8 +681,9 @@ pub fn update_put_report(why : String, record : () -> String) -> String {
 /// short, bytes that are not the feed's file (every host's "mismatch": another size or SHA-256 than the feed's, asked
 /// again whole past caches and still so, FB-138; a Windows host from before said its SHA-256 so), a build quarantined
 /// after it did not start (the hosts' "quarantined", said only at the person's press), the download's answer
-/// ("status 404", as Updates.java says it: 下载返回 404), a downloaded build not put in place (更新没装上, the host's own
-/// words left to the reports), else as said.
+/// ("status 404", as Updates.java says it: 下载返回 404), a downloaded build not put in place (更新没装上), a place on this
+/// device that could not be written while it downloads or is unpacked (更新下载失败: the host's words name the folder), else
+/// as said.
 pub fn update_error(e : String) -> String {
   match e {
     "incomplete" => sf::t("android-misc.updates.incomplete")
@@ -685,9 +691,11 @@ pub fn update_error(e : String) -> String {
     // (a build the updater took back after it did not start, which the host no longer fetches: the person's press
     // told so, and what to wait for)
     "quarantined" => sf::t("android-misc.updates.quarantined")
+    e if e.ends_with("quarantined after a previous failed update") => sf::t("android-misc.updates.quarantined")
     e if e.starts_with("status ") =>
     sf::t("android-misc.updates.httpStatus", args=[("status", utf16::exact_view(e, start=7))])
-    e if update_put_error(e) => sf::t("android-misc.updates.leftOut")
+    e if update_put_kind(e, 0) != "" => sf::t("android-misc.updates.leftOut")
+    e if e.starts_with("can't create staging dir ") || e.starts_with("can't write ") => sf::t("android-misc.updates.card.failed")
     e => e
   }
 }
@@ -695,7 +703,8 @@ pub fn update_error(e : String) -> String {
 ///|
 /// How the update goes as the host tells it (@ui.update_state's JSON): its phase (idle, waiting, downloading,
 /// retrying, ready, allow, installing, failed), how far (-1 not known), what went wrong, the build it is about (its
-/// file's name), and whether one ready is put in place by itself while the app is out of sight.
+/// file's name), whether one ready is put in place by itself while the app is out of sight, and the status a Mac's
+/// updater ended with where it refused the build (0 none, or a host that does not say it).
 
 #derive(Eq)
 struct UpdateHow {
@@ -704,6 +713,7 @@ struct UpdateHow {
   error : String
   file : String
   away : Bool
+  code : Int
 }
 
 ///|
