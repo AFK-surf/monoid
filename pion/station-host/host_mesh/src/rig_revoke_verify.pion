@@ -211,48 +211,9 @@ pub fn verify_rig_revoke_in_store(
         let chosen = check_anchored_revoke_key(anchor_hint, rig.owner, s.sig.key, store.person_chain_by_genesis(anchor_hint), brought_opt, lc)?
         return Ok((b.request, serialize_chain_opt(chosen)))
       }
-      // Unlocked workspace with no heard/request genesis anchor: never self-anchor from an unverified request chain.
-      // Require an already-kept personal lock chain for `rig.owner`; if none is kept yet, wait transiently.
-      let owner_chains : Array[(String, Array[form::Json])] = []
-      for pc in store.person_chains {
-        let es = pc.1
-        if es.length() == 0 { continue }
-        if lock::fold_person(es, rig.owner, lc) is Ok(_) {
-          owner_chains.push((pc.0, es))
-        }
-      }
-      if owner_chains.length() == 0 {
-        return Err((true, "waiting for owner's personal lock"))
-      }
-      match brought_opt {
-        Some(brought) => {
-          let genesis = match lock::entry_hash(brought[0], lc) {
-            Ok(h) => h
-            Err(_) => return Err((false, "the lock brought is malformed"))
-          }
-          let mut matched : Option[Array[form::Json]] = None
-          for oc in owner_chains {
-            if oc.0 == genesis { matched = Some(oc.1); break }
-          }
-          let kept = match matched {
-            Some(k) => k
-            None => return Err((false, "the lock brought is not the one this rig's person pinned on it"))
-          }
-          let chosen = check_anchored_revoke_key(genesis, rig.owner, s.sig.key, Some(kept), Some(brought), lc)?
-          return Ok((b.request, serialize_chain_opt(chosen)))
-        }
-        None => {
-          for oc in owner_chains {
-            match station_rig::active_person_keys(oc.1, rig.owner, lc) {
-              Ok(active_keys) => {
-                for k in active_keys { if k == s.sig.key { return Ok((b.request, serialize_chain_opt(oc.1))) } }
-              }
-              Err(_) => ()
-            }
-          }
-          return Err((false, "signed by a key that is not on this rig's person's own lock"))
-        }
-      }
+      // Unlocked workspace with no trusted anchor (`heard_person` or local active request chain genesis):
+      // never trust unanchored incoming chains or `store.person_chains` (which accepts self-signed `lock.person.offer`).
+      Err((true, "waiting for owner's personal lock"))
     }
   }
 }

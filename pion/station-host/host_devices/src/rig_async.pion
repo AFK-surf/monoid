@@ -62,7 +62,7 @@ fn handle_rig_outbox_enqueue_async_with(
   reply : Channel[Result[Bool, String]],
   dispatch_fn : (String, String, ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant], Channel[RigHostOp]) -> Unit,
 ) -> Unit {
-  if !rig_change_queue(store, ws, rig_id, kind, body_json) {
+  if !rig_change_queue(store, ws, rig_id, kind, body_json, carry_first_failed_ms=Some(rig_reqs.outbox.carry_first_failed_ms)) {
     let _ = reply.send(Err("failed to persist rig_outbox item"))
     return
   }

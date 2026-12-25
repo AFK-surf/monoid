@@ -220,10 +220,10 @@ test "verify_rig_revoke_in_store P1-1/P1-5/P1-6: no self-anchor, merged chain re
     _ => panic("P1-5: expected merged chain returned")
   }
 
-  // P1-1: With kept owner chain, unlocked unanchored mismatched chain is permanently refused.
+  // P1-R: Even with store.person_chains populated, unlocked unanchored calls NEVER trust store.person_chains -> transient wait.
   match verify_rig_revoke_in_store(store, ws, rig_id, evil_rev_str, Some(evil_chain_str), "", "", 1700000000L) {
-    Err((false, _)) => ()
-    _ => panic("P1-1: mismatched chain against kept owner chain must be permanently refused")
+    Err((true, msg)) => debug_assert(msg == "waiting for owner's personal lock", "P1-R: unanchored unlocked must wait transiently, got: " + msg)
+    _ => panic("P1-R: unlocked unanchored store must never trust store.person_chains")
   }
 
   // P1-6: Diverging shorter fork reconciles back to `kept` (same_as_kept == true) -> MUST succeed with kept chain!
@@ -241,6 +241,28 @@ test "verify_rig_revoke_in_store P1-1/P1-5/P1-6: no self-anchor, merged chain re
   match verify_rig_revoke_in_store(store, ws, rig_id, rev_str, Some(chain1_str), genesis, "", 1700000000L) {
     Err((false, _)) => ()
     _ => panic("removed key rollback must be permanently refused")
+  }
+}
+
+test "P1-R adversarial: poisoned store.person_chains (simulating lock.person.offer) on unlocked unanchored store returns transient wait for chain=None and chain=evil" {
+  let ws = "ws-p1r-poison"
+  let rig_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let self_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let (evil_seed, evil_key_id, evil_gen, evil_chain) = rrv_make_person(77, "pat")
+  let evil_chain_str = form::json_stringify(form::Json::Arr(evil_chain))
+  let evil_rev_str = rrv_sign_revoke(evil_seed, evil_key_id, "pat", ws, rig_id, "rq-poison-1")
+
+  let store = rrv_test_store(ws, self_id, rig_id, "pat", false)
+  // Simulate malicious in-roster station poisoning store.person_chains via lock.person.offer.
+  store.set_person_chains([(evil_gen, evil_chain)])
+
+  match verify_rig_revoke_in_store(store, ws, rig_id, evil_rev_str, None, "", "", 1700000000L) {
+    Err((true, msg)) => debug_assert(msg == "waiting for owner's personal lock", "chain=None expected transient wait, got: " + msg)
+    _ => panic("P1-R: poisoned store.person_chains with chain=None must wait transiently")
+  }
+  match verify_rig_revoke_in_store(store, ws, rig_id, evil_rev_str, Some(evil_chain_str), "", "", 1700000000L) {
+    Err((true, msg)) => debug_assert(msg == "waiting for owner's personal lock", "chain=evil expected transient wait, got: " + msg)
+    _ => panic("P1-R: poisoned store.person_chains with chain=evil must wait transiently")
   }
 }
 

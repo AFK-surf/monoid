@@ -158,9 +158,9 @@ function reconcileAnchoredPersonChain(
 
 /// Pure cryptographic & trust verification for an inbound `rig.revoke.carry` peer RPC on Station B.
 /// Never trusts the peer station blindly: requires a full-station peer, valid signature over a well-formed
-/// `RevokeBody` matching a roster rig in `ws`, and key authorization anchored to the workspace lock, the rig's
-/// heard/existing personal-lock genesis, or an already-kept owner personal chain. Returns the reconciled chain
-/// to forward to the rig so offline rigs receive any newer device entries.
+/// `RevokeBody` matching a roster rig in `ws`, and key authorization anchored to the workspace lock or the rig's
+/// trusted personal-lock genesis (`heard.person` or local active request chain genesis). Returns the reconciled
+/// chain to forward to the rig so offline rigs receive any newer device entries.
 export function verifyCarriedRigRevoke(opts: {
   isRigPeer: boolean;
   isSelfRigInWs: boolean;
@@ -175,7 +175,6 @@ export function verifyCarriedRigRevoke(opts: {
   heardPerson: string;
   requestChainGenesis: string;
   keptChain: (genesis: string) => unknown[] | null;
-  ownerChains: (owner: string) => [string, unknown[]][];
 }): { ok: true; signed: Signed<RevokeBody>; chain: unknown[] | null } | { ok: false; transient: boolean; error: string } {
   if (opts.isRigPeer) return { ok: false, transient: false, error: "tasks-only stations cannot carry rig revocations" };
   if (opts.isSelfRigInWs) return { ok: false, transient: false, error: "this station is a tasks-only station in this workspace" };
@@ -229,37 +228,9 @@ export function verifyCarriedRigRevoke(opts: {
     return { ok: true, signed: s, chain: rec.chain };
   }
 
-  // Unlocked workspace with no heard/request genesis anchor: never self-anchor from an unverified request chain.
-  // Require an already-kept personal lock chain for `rig.owner`; if none is kept yet, wait transiently.
-  const keptList = opts.ownerChains(opts.rig.owner);
-  if (keptList.length === 0) {
-    return { ok: false, transient: true, error: "waiting for owner's personal lock" };
-  }
-  if (opts.chain !== undefined && opts.chain !== null) {
-    if (!Array.isArray(opts.chain) || opts.chain.length === 0) {
-      return { ok: false, transient: false, error: "the lock brought is malformed" };
-    }
-    let genesis: string;
-    try {
-      genesis = entryHash(opts.chain[0] as Entry);
-    } catch {
-      return { ok: false, transient: false, error: "the lock brought is malformed" };
-    }
-    const matched = keptList.find(([g]) => g === genesis);
-    if (matched === undefined) {
-      return { ok: false, transient: false, error: "the lock brought is not the one this rig's person pinned on it" };
-    }
-    const rec = reconcileAnchoredPersonChain(genesis, opts.rig.owner, matched[1], opts.chain);
-    if (!rec.ok) return { ok: false, transient: false, error: rec.error };
-    if (rec.chain === null || !activePersonKeys(rec.chain, opts.rig.owner).has(s.sig.key)) {
-      return { ok: false, transient: false, error: "signed by a key that is not on this rig's person's own lock" };
-    }
-    return { ok: true, signed: s, chain: rec.chain };
-  }
-  for (const [, c] of keptList) {
-    if (activePersonKeys(c, opts.rig.owner).has(s.sig.key)) return { ok: true, signed: s, chain: c };
-  }
-  return { ok: false, transient: false, error: "signed by a key that is not on this rig's person's own lock" };
+  // Unlocked workspace with no trusted anchor (`heard.person` or local active request chain genesis):
+  // never trust unanchored incoming chains or `ownerChains` (which accepts self-signed `lock.person.offer`).
+  return { ok: false, transient: true, error: "waiting for owner's personal lock" };
 }
 
 /// Production body of `remote.bus.on("rig.revoke.carry")`: validates byte size, treats `{ state: null }`
@@ -310,7 +281,6 @@ export function handleCarriedRigRevokeRpc(deps: {
     heardPerson: deps.heardPerson,
     requestChainGenesis,
     keptChain: (genesis) => chains.kept(genesis),
-    ownerChains: (owner) => chains.of(owner),
   });
   if (!checked.ok) throw new PeerRefused(checked.error);
   const forwardChain = checked.chain ?? (Array.isArray(request?.chain) ? request.chain : null);
@@ -630,6 +600,7 @@ export const RigsLive = Layer.effectDiscard(
           tell(ws);
         }
       },
+      () => time.now(),
     );
     const queue = outbox.queue.bind(outbox);
     const flush = outbox.flush.bind(outbox);

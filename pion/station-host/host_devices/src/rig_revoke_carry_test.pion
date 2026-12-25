@@ -183,18 +183,19 @@ test "receiver apply_rig_revoke_carry ends live grant, detects TOCTOU anchor cha
   g1a_rm_db(db_path)
 }
 
-test "P1-2 & P2-A: transient revoke.carry never HOL-blocks delegate.release, drops after retry cap, and body-guarded delete preserves upgraded chain" (w : World) {
+test "P1-2, P2-2 & P2-A: transient revoke.carry never HOL-blocks delegate.release, expires by elapsed TTL, resets timer on upgrade, and aligns sync drain" (w : World) {
   station_sys::set_world(w)
   let db_path = g1a_tmp_db("hol")
   let store = match DevicesStore::open(db_path, "ws-g1a", station_id=G1A_PARENT) { Ok(v) => v; Err(e) => panic(e) }
   let state = build_host_rig_requests(store, fn() -> Int64 { 1700000000000L }, [0L])
   let rev_str = g1a_revoke_json("ws-g1a", G1A_RIG, "rq-hol-1")
   let carry_body = "{\"rig\":\"" + G1A_RIG + "\",\"signed\":" + rev_str + "}"
+  let carry_upgraded = "{\"rig\":\"" + G1A_RIG + "\",\"signed\":" + rev_str + ",\"chain\":[{\"seq\":0}]}"
   let rel_body = "{\"session\":\"child-s\",\"rig\":\"" + G1A_RIG + "\",\"request\":\"rq-del-1\"}"
 
   // Queue revoke.carry FIRST, delegate.release SECOND.
-  debug_assert(rig_change_queue(store, "ws-g1a", G1A_CHILD, "revoke.carry", carry_body), "queue carry")
-  debug_assert(rig_change_queue(store, "ws-g1a", G1A_CHILD, "delegate.release", rel_body), "queue delegate.release")
+  debug_assert(rig_change_queue(store, "ws-g1a", G1A_CHILD, "revoke.carry", carry_body, carry_first_failed_ms=Some(state.outbox.carry_first_failed_ms)), "queue carry")
+  debug_assert(rig_change_queue(store, "ws-g1a", G1A_CHILD, "delegate.release", rel_body, carry_first_failed_ms=Some(state.outbox.carry_first_failed_ms)), "queue delegate.release")
   let rows = rig_outbox_rows(store.db, "ws-g1a", G1A_CHILD)
   debug_assert(rows.length() == 2 && rows[0].1 == "delegate.release" && rows[1].1 == "revoke.carry", "P1-2: delegate.release ordered ahead of revoke.carry")
 
@@ -209,18 +210,42 @@ test "P1-2 & P2-A: transient revoke.carry never HOL-blocks delegate.release, dro
   }
   let dummy_dispatch = fn(_w : String, _r : String, _rs : ImmArray[(Int64, String, String)], _gs : ImmArray[RigPendingGrant], _b : Channel[RigHostOp]) -> Unit { () }
 
-  // Attempt 1: delegate.release accepted & deleted; revoke.carry kept in carry_transient (count=1).
+  // Attempt 1 (t=1000ms): delegate.release accepted & deleted; revoke.carry records first_failed_ms=1000ms.
   let batch1 = run_rig_outbox_worker_batch_full("ws-g1a", G1A_CHILD, rows.to_imm(), [].to_imm(), rpc, fn(_w, _r, _s) { () })
   debug_assert(batch1.accepted.length() == 1 && batch1.carry_transient.length() == 1, "delegate.release accepted while carry transient")
-  handle_rig_outbox_async_done_with(store, state, "ws-g1a", G1A_CHILD, batch1.accepted, batch1.outcomes, batch1.had_transient, 1700000001000L, dummy_dispatch, refused_bodies=batch1.refused, carry_transient=batch1.carry_transient, max_carry_retries=2)
+  handle_rig_outbox_async_done_with(store, state, "ws-g1a", G1A_CHILD, batch1.accepted, batch1.outcomes, batch1.had_transient, 1700000001000L, dummy_dispatch, refused_bodies=batch1.refused, carry_transient=batch1.carry_transient, carry_ttl_ms=60000L)
   let rem1 = rig_outbox_rows(store.db, "ws-g1a", G1A_CHILD)
   debug_assert(rem1.length() == 1 && rem1[0].1 == "revoke.carry", "delegate.release drained, only revoke.carry remains")
 
-  // Attempt 2 (hits cap=2): revoke.carry dropped and carry cleared!
-  let batch2 = run_rig_outbox_worker_batch_full("ws-g1a", G1A_CHILD, rem1.to_imm(), [].to_imm(), rpc, fn(_w, _r, _s) { () })
-  handle_rig_outbox_async_done_with(store, state, "ws-g1a", G1A_CHILD, batch2.accepted, batch2.outcomes, batch2.had_transient, 1700000006000L, dummy_dispatch, refused_bodies=batch2.refused, carry_transient=batch2.carry_transient, max_carry_retries=2)
-  debug_assert(rig_outbox_rows(store.db, "ws-g1a", G1A_CHILD).length() == 0, "P1-2: revoke.carry dropped after retry cap")
-  debug_assert(!state.outbox.carry.contains(rig_pair_key("ws-g1a", G1A_CHILD)), "carry timer cleared once cap drops last row")
+  // P2-2: 15 rapid retries within 15s (simulating heard bursts) must NOT drop revoke.carry before TTL (60s).
+  for i in 1..<16 {
+    let batch_i = run_rig_outbox_worker_batch_full("ws-g1a", G1A_CHILD, rem1.to_imm(), [].to_imm(), rpc, fn(_w, _r, _s) { () })
+    handle_rig_outbox_async_done_with(store, state, "ws-g1a", G1A_CHILD, batch_i.accepted, batch_i.outcomes, batch_i.had_transient, 1700000001000L + i.to_int64() * 1000L, dummy_dispatch, refused_bodies=batch_i.refused, carry_transient=batch_i.carry_transient, carry_ttl_ms=60000L)
+  }
+  debug_assert(rig_outbox_rows(store.db, "ws-g1a", G1A_CHILD).length() == 1, "P2-2: rapid bursts within TTL keep revoke.carry")
+
+  // P2-2: in-place UPDATE upgrade clears first_failed_ms so a fresh 60s window starts on next failure.
+  debug_assert(rig_change_queue(store, "ws-g1a", G1A_CHILD, "revoke.carry", carry_upgraded, carry_first_failed_ms=Some(state.outbox.carry_first_failed_ms)), "upgrade carry body in place")
+  let rem_up = rig_outbox_rows(store.db, "ws-g1a", G1A_CHILD)
+  let batch_u1 = run_rig_outbox_worker_batch_full("ws-g1a", G1A_CHILD, rem_up.to_imm(), [].to_imm(), rpc, fn(_w, _r, _s) { () })
+  handle_rig_outbox_async_done_with(store, state, "ws-g1a", G1A_CHILD, batch_u1.accepted, batch_u1.outcomes, batch_u1.had_transient, 1700000055000L, dummy_dispatch, refused_bodies=batch_u1.refused, carry_transient=batch_u1.carry_transient, carry_ttl_ms=60000L)
+  debug_assert(rig_outbox_rows(store.db, "ws-g1a", G1A_CHILD).length() == 1, "P2-2: upgraded row starts fresh TTL at t=55s")
+  let batch_u2 = run_rig_outbox_worker_batch_full("ws-g1a", G1A_CHILD, rem_up.to_imm(), [].to_imm(), rpc, fn(_w, _r, _s) { () })
+  handle_rig_outbox_async_done_with(store, state, "ws-g1a", G1A_CHILD, batch_u2.accepted, batch_u2.outcomes, batch_u2.had_transient, 1700000105000L, dummy_dispatch, refused_bodies=batch_u2.refused, carry_transient=batch_u2.carry_transient, carry_ttl_ms=60000L)
+  debug_assert(rig_outbox_rows(store.db, "ws-g1a", G1A_CHILD).length() == 1, "P2-2: 50s after upgrade still kept")
+
+  // Once >= 60s elapsed from first failure after upgrade (t=115s), revoke.carry drops and carry timer clears!
+  let batch_drop = run_rig_outbox_worker_batch_full("ws-g1a", G1A_CHILD, rem_up.to_imm(), [].to_imm(), rpc, fn(_w, _r, _s) { () })
+  handle_rig_outbox_async_done_with(store, state, "ws-g1a", G1A_CHILD, batch_drop.accepted, batch_drop.outcomes, batch_drop.had_transient, 1700000115000L, dummy_dispatch, refused_bodies=batch_drop.refused, carry_transient=batch_drop.carry_transient, carry_ttl_ms=60000L)
+  debug_assert(rig_outbox_rows(store.db, "ws-g1a", G1A_CHILD).length() == 0, "P2-2: revoke.carry dropped after elapsed TTL")
+  debug_assert(!state.outbox.carry.contains(rig_pair_key("ws-g1a", G1A_CHILD)), "carry timer cleared once TTL drops last row")
+
+  // Sync rig_outbox_drain_rows_with obeys the exact same elapsed TTL.
+  debug_assert(rig_change_queue(store, "ws-g1a", G1A_CHILD, "revoke.carry", carry_body, carry_first_failed_ms=Some(state.outbox.carry_first_failed_ms)), "queue carry for sync drain")
+  debug_assert(!rig_outbox_drain_rows_with(store, "ws-g1a", G1A_CHILD, rpc, carry_first_failed_ms=Some(state.outbox.carry_first_failed_ms), now_ms=1700000200000L, carry_ttl_ms=60000L), "sync drain records first failure")
+  debug_assert(rig_outbox_rows(store.db, "ws-g1a", G1A_CHILD).length() == 1, "sync drain keeps row within TTL")
+  debug_assert(rig_outbox_drain_rows_with(store, "ws-g1a", G1A_CHILD, rpc, carry_first_failed_ms=Some(state.outbox.carry_first_failed_ms), now_ms=1700000260000L, carry_ttl_ms=60000L), "sync drain drops row at elapsed TTL")
+  debug_assert(rig_outbox_rows(store.db, "ws-g1a", G1A_CHILD).length() == 0, "sync drain deleted expired carry row")
 
   // P2-A: concurrent in-place upgrade with chain survives body-guarded delete of old refused body.
   let old_rev_body = "{\"signed\":" + rev_str + "}"

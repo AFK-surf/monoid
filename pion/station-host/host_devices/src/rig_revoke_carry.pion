@@ -133,12 +133,12 @@ fn queue_delegated_revoke_carry_host(
       let carry_fields : Array[(String, base_codec::Json)] = [("rig", base_codec::json_str(rig_id))]
       for kv in body_fields { carry_fields.push(kv) }
       let carry_body = base_codec::json_stringify(base_codec::json_obj(carry_fields))
-      if rig_change_queue(store, ws, ts, "revoke.carry", carry_body) {
+      if rig_change_queue(store, ws, ts, "revoke.carry", carry_body, carry_first_failed_ms=Some(outbox.carry_first_failed_ms)) {
         if defer_flush {
           rig_carry_schedule_later(outbox, ws, ts, now_ms)
         } else if outbox.async_flush is Some(flush) && store.rig_host_bridge.is_some() {
           flush(ws, ts)
-        } else if !rig_outbox_drain_rows(store, ws, ts) {
+        } else if !rig_outbox_drain_rows(store, ws, ts, carry_first_failed_ms=Some(outbox.carry_first_failed_ms), now_ms=now_ms) {
           rig_carry_schedule_later(outbox, ws, ts, now_ms)
         }
       } else {
@@ -159,7 +159,7 @@ fn handle_queue_rig_revoke_carry_with(
   reply : Channel[Result[Unit, String]],
   dispatch_fn : (String, String, ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant], Channel[RigHostOp]) -> Unit,
 ) -> Unit {
-  if !rig_change_queue(store, ws, target_station, "revoke.carry", body_json) {
+  if !rig_change_queue(store, ws, target_station, "revoke.carry", body_json, carry_first_failed_ms=Some(rig_reqs.outbox.carry_first_failed_ms)) {
     let _ = reply.send(Err("failed to persist rig_outbox item"))
     return
   }
@@ -209,7 +209,7 @@ fn handle_apply_rig_revoke_carry_with(
     _ => ()
   }
   let ob_body = base_codec::json_stringify(base_codec::json_obj(ob_fields))
-  if !rig_change_queue(store, ws, rig_id, "revoke", ob_body) {
+  if !rig_change_queue(store, ws, rig_id, "revoke", ob_body, carry_first_failed_ms=Some(rig_reqs.outbox.carry_first_failed_ms)) {
     let _ = reply.send(Err("station busy"))
     return
   }

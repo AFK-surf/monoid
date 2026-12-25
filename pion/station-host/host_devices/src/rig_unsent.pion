@@ -18,9 +18,16 @@ fn rig_outbox_peer_clear(store : DevicesStore, ws : String, rig : String) -> Uni
 }
 
 // Queues a change for a rig. An end of a grant is marked before anyone is answered, so nothing asked after goes first.
-fn rig_change_queue(store : DevicesStore, ws : String, rig : String, kind : String, body : String) -> Bool {
+fn rig_change_queue(
+  store : DevicesStore,
+  ws : String,
+  rig : String,
+  kind : String,
+  body : String,
+  carry_first_failed_ms~ : Option[Map[Int64, Int64]] = None,
+) -> Bool {
   if rig_change_ends(kind) { store.rig_unsent.mark(ws, rig) }
-  let ok = rig_outbox_queue(store.db, ws, rig, kind, body)
+  let ok = rig_outbox_queue(store.db, ws, rig, kind, body, carry_first_failed_ms=carry_first_failed_ms)
   if ok { rig_outbox_peer_mark(store, ws, rig) } else { rig_unsent_look(store, ws, rig) }
   ok
 }

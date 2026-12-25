@@ -15,8 +15,6 @@ import type { RigRequests } from "./requests.ts";
 
 /// The waits between tries after a failure: then a minute apart.
 export const CARRY_RETRY_MS = [5_000, 10_000, 20_000, 40_000, 60_000] as const;
-/// Maximum transient retry attempts for best-effort station-to-station `revoke.carry` rows before dropping.
-export const REVOKE_CARRY_MAX_RETRIES = 12;
 /// How long failures are tried again before what waits is left to the rig's next word (`rig.hello`), station_list or
 /// the chat asking again: as long as a rig tries to tell a station it changed (rig/module.ts `AGAIN_FOR_MS`).
 export const CARRY_FOR_MS = 3_600_000;
@@ -175,9 +173,11 @@ export class RigOutbox {
   /// In-memory index of peers that currently have at least one queued `rig_outbox` row (peer -> workspaces),
   /// so inbound peer traffic and `station_list` wakeups skip SQLite when nothing waits for that peer.
   readonly #peers = new Map<string, Set<string>>();
-  /// Bounded per-row transient retry counter for best-effort `revoke.carry` rows so they never loop forever.
-  readonly #carryRetries = new Map<number, number>();
-  readonly #maxCarryRetries: number;
+  /// Timestamp (`ms`) of the first retryable failure per `revoke.carry` row so transient retries expire by
+  /// elapsed wall/clock time (`#carryTtlMs`, default `CARRY_FOR_MS = 1h`) rather than raw flush count.
+  readonly #carryFirstFailedAt = new Map<number, number>();
+  readonly #now: () => number;
+  readonly #carryTtlMs: number;
 
   /// `failed`: a flush that did not get through (brought again later).
   constructor(
@@ -185,13 +185,15 @@ export class RigOutbox {
     ask: (rig: string, request: Json) => Promise<Json>,
     failed: (ws: string, rig: string) => void,
     onRefused?: (ws: string, rig: string, kind: string, body: Json, error: string) => void,
-    maxCarryRetries = REVOKE_CARRY_MAX_RETRIES,
+    now: () => number = () => Date.now(),
+    carryTtlMs = CARRY_FOR_MS,
   ) {
     this.#db = db;
     this.#ask = ask;
     this.#failed = failed;
     this.#onRefused = onRefused;
-    this.#maxCarryRetries = Math.max(1, maxCarryRetries);
+    this.#now = now;
+    this.#carryTtlMs = Math.max(1, carryTtlMs);
     db.exec(SCHEMA);
     this.#end = db.prepare("SELECT 1 FROM rig_outbox WHERE ws = ? AND rig = ? AND kind IN ('revoke', 'release') LIMIT 1");
     for (const row of db.prepare("SELECT DISTINCT ws, rig FROM rig_outbox").all() as { ws: string; rig: string }[]) {
@@ -228,7 +230,7 @@ export class RigOutbox {
         if (existing !== undefined) {
           if (Array.isArray(body?.chain) && body.chain.length > 0 && existing.body !== serialized) {
             this.#db.prepare("UPDATE rig_outbox SET body = ? WHERE n = ?").run(serialized, existing.n);
-            this.#carryRetries.delete(existing.n);
+            this.#carryFirstFailedAt.delete(existing.n);
           }
           this.#markPeer(ws, rig);
           return;
@@ -300,16 +302,17 @@ export class RigOutbox {
             const isRefused = error instanceof PeerRefused;
             const msg = (error as Error).message;
             // Best-effort `revoke.carry` rows retry transiently (including roster lag `no such rig in this workspace`)
-            // up to a bounded cap without blocking sibling rows for the same peer.
+            // for up to `#carryTtlMs` (`CARRY_FOR_MS`) from their first retryable failure without blocking sibling rows.
             if (row.kind === "revoke.carry" && (!isRefused || isTransientRigRefusal(msg) || msg === "no such rig in this workspace")) {
-              const tries = (this.#carryRetries.get(row.n) ?? 0) + 1;
-              if (tries >= this.#maxCarryRetries) {
-                this.#carryRetries.delete(row.n);
-                log.warn("rigs", "dropping revoke.carry after bounded transient retries", { rig: rig.slice(0, 12), tries, error: msg });
+              const now = this.#now();
+              const firstAt = this.#carryFirstFailedAt.get(row.n) ?? now;
+              if (now - firstAt >= this.#carryTtlMs) {
+                this.#carryFirstFailedAt.delete(row.n);
+                log.warn("rigs", "dropping revoke.carry after transient retry window elapsed", { rig: rig.slice(0, 12), elapsedMs: now - firstAt, error: msg });
                 this.#db.prepare("DELETE FROM rig_outbox WHERE n = ? AND body = ?").run(row.n, row.body);
                 continue;
               }
-              this.#carryRetries.set(row.n, tries);
+              this.#carryFirstFailedAt.set(row.n, firstAt);
               skipped.add(row.n);
               hadTransient = true;
               continue;
@@ -319,7 +322,7 @@ export class RigOutbox {
             log.warn("rigs", "a rig refused what its person signed", { rig: rig.slice(0, 12), kind: row.kind, error: msg });
             this.#onRefused?.(ws, rig, row.kind, parsed, msg);
           }
-          this.#carryRetries.delete(row.n);
+          this.#carryFirstFailedAt.delete(row.n);
           if (accepted) {
             this.#db.prepare("DELETE FROM rig_outbox WHERE n = ?").run(row.n);
           } else {

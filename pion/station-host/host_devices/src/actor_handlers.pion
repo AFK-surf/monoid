@@ -252,8 +252,7 @@ fn handle_command(
         Some(e) => io_eprintln(w, "rig undelivered grant recovery failed: " + e)
         None => ()
       }
-      rig_reqs.cloud_revokes.needs_full_sync = true
-      rig_reqs.cloud_revokes.rig_synced_on_conn = false
+      rig_reqs.cloud_revokes.needs_full_sync = true; rig_reqs.cloud_revokes.rig_synced_on_conn = false
       rig_cloud_revoke_resync(store, rigs, rig_mod, rig_reqs, now_ms)
     }
     DeviceCommand::SyncRigsFromCloud(data_dir, reply) => {
@@ -269,21 +268,11 @@ fn handle_command(
       rig_cloud_revoke_resync(store, rigs, rig_mod, rig_reqs, now_ms)
       let _ = reply.send(sub_reply.recv().unwrap_or(Err("sync_rigs_from_cloud failed")))
     }
-    DeviceCommand::GetRigs(workspace, reply) => {
-      handle_get_rigs(rigs, now_secs, workspace, reply)
-    }
-    DeviceCommand::AskStationUse(req, owner, reply) => {
-      handle_ask_station_use(store, seq, now_secs, req, owner, "fixed", reply)
-    }
-    DeviceCommand::AskStationUseForMcp(session, workspace, station, device, reason, timeout_kind, timeout_secs, resolved, delegate, reply) => {
-      handle_ask_station_use_for_mcp(store, rigs, rig_reqs, seq, now_secs, session, workspace, station, device, reason, timeout_kind, timeout_secs, resolved, delegate, reply)
-    }
-    DeviceCommand::ReleaseStationUseMcp(session, rig_id_opt, device_opt, target_station, req_id_opt, ws_opt, tell, reply) => {
-      handle_release_station_use_mcp(store, rig_reqs, session, rig_id_opt, device_opt, target_station, req_id_opt, ws_opt, tell, reply)
-    }
-    DeviceCommand::QueueDelegateRelease(ws, target_station, session, rig_id_opt, reply) => {
-      handle_queue_delegate_release(store, rig_reqs, ws, target_station, session, rig_id_opt, now_ms, reply)
-    }
+    DeviceCommand::GetRigs(workspace, reply) => handle_get_rigs(rigs, now_secs, workspace, reply)
+    DeviceCommand::AskStationUse(req, owner, reply) => handle_ask_station_use(store, seq, now_secs, req, owner, "fixed", reply)
+    DeviceCommand::AskStationUseForMcp(session, workspace, station, device, reason, timeout_kind, timeout_secs, resolved, delegate, reply) => handle_ask_station_use_for_mcp(store, rigs, rig_reqs, seq, now_secs, session, workspace, station, device, reason, timeout_kind, timeout_secs, resolved, delegate, reply)
+    DeviceCommand::ReleaseStationUseMcp(session, rig_id_opt, device_opt, target_station, req_id_opt, ws_opt, tell, reply) => handle_release_station_use_mcp(store, rig_reqs, session, rig_id_opt, device_opt, target_station, req_id_opt, ws_opt, tell, reply)
+    DeviceCommand::QueueDelegateRelease(ws, target_station, session, rig_id_opt, reply) => handle_queue_delegate_release(store, rig_reqs, ws, target_station, session, rig_id_opt, now_ms, reply)
     DeviceCommand::AdoptDelegatedRigGrant(ws, raw_req, reply) => handle_adopt_delegated_rig_grant(store, rig_reqs, ws, raw_req, reply)
     DeviceCommand::DecideStationUse(dec_json, owner, reply) => {
       match rig_use_proto::StationUseDecision::from_json(dec_json) {

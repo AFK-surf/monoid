@@ -11,7 +11,6 @@ let RIG_OUTBOX_DDL : String =
 "CREATE INDEX IF NOT EXISTS rig_outbox_by_rig ON rig_outbox (ws, rig, n);"
 
 let CARRY_FOR_MS : Int64 = 3600000L
-let REVOKE_CARRY_MAX_RETRIES : Int = 12
 
 struct RigCarryEntry {
   ws : String
@@ -49,11 +48,11 @@ struct RigOutboxState {
   in_flight : Map[String, Bool]
   rescan : Map[String, Bool]
   proof_healed : Map[String, Bool]
-  carry_retries : Map[Int64, Int]
+  carry_first_failed_ms : Map[Int64, Int64]
 }
 
 fn RigOutboxState::new() -> RigOutboxState {
-  RigOutboxState::{ async_flush: None, carry: Map::new(), heard: Map::new(), order: Map::new(), describe_in_flight: Map::new(), flush_waiters: Map::new(), bring_asked: Map::new(), in_flight: Map::new(), rescan: Map::new(), proof_healed: Map::new(), carry_retries: Map::new() }
+  RigOutboxState::{ async_flush: None, carry: Map::new(), heard: Map::new(), order: Map::new(), describe_in_flight: Map::new(), flush_waiters: Map::new(), bring_asked: Map::new(), in_flight: Map::new(), rescan: Map::new(), proof_healed: Map::new(), carry_first_failed_ms: Map::new() }
 }
 
 /// 1:1 with Node `station/src/rigs/module.ts` (`RigSnapshotOrder::accept`):
@@ -474,30 +473,33 @@ fn handle_rig_outbox_async_done_with(
   dispatch_fn : (String, String, ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant], Channel[RigHostOp]) -> Unit,
   refused_bodies~ : ImmArray[(Int64, String)] = [].to_imm(),
   carry_transient~ : ImmArray[(Int64, String)] = [].to_imm(),
-  max_carry_retries~ : Int = REVOKE_CARRY_MAX_RETRIES,
+  carry_ttl_ms~ : Int64 = CARRY_FOR_MS,
 ) -> Unit {
   let k = rig_pair_key(ws, rig_id)
   let _ = rig_reqs.outbox.in_flight.remove(k)
   let needs_rescan = rig_reqs.outbox.rescan.contains(k)
   let _ = rig_reqs.outbox.rescan.remove(k)
   for n in deleted {
-    let _ = rig_reqs.outbox.carry_retries.remove(n)
+    let _ = rig_reqs.outbox.carry_first_failed_ms.remove(n)
     rig_change_done(store, ws, rig_id, n)
   }
   for pair in refused_bodies {
-    let _ = rig_reqs.outbox.carry_retries.remove(pair.0)
+    let _ = rig_reqs.outbox.carry_first_failed_ms.remove(pair.0)
     rig_change_done(store, ws, rig_id, pair.0, expected_body=Some(pair.1))
   }
-  let limit = if max_carry_retries < 1 { 1 } else { max_carry_retries }
+  let ttl = if carry_ttl_ms < 1L { 1L } else { carry_ttl_ms }
   let mut dropped_carry = false
   for pair in carry_transient {
-    let tries = rig_reqs.outbox.carry_retries.get(pair.0).unwrap_or(0) + 1
-    if tries >= limit {
-      let _ = rig_reqs.outbox.carry_retries.remove(pair.0)
+    let first_at = match rig_reqs.outbox.carry_first_failed_ms.get(pair.0) {
+      Some(t) => t
+      None => now_ms
+    }
+    if now_ms - first_at >= ttl {
+      let _ = rig_reqs.outbox.carry_first_failed_ms.remove(pair.0)
       rig_change_done(store, ws, rig_id, pair.0, expected_body=Some(pair.1))
       dropped_carry = true
     } else {
-      rig_reqs.outbox.carry_retries.set(pair.0, tries)
+      rig_reqs.outbox.carry_first_failed_ms.set(pair.0, first_at)
     }
   }
   for outcome in grant_outcomes {
@@ -565,10 +567,25 @@ fn handle_rig_outbox_async_done_with(
   }
 }
 
-fn rig_outbox_drain_rows(store : DevicesStore, ws : String, rig_id : String) -> Bool {
-  rig_outbox_drain_rows_with(store, ws, rig_id, fn(w : String, r : String, fields : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, RigRpcError] {
-    forward_rig_rpc_raw(store.rig_host_bridge, w, r, fields)
-  })
+fn rig_outbox_drain_rows(
+  store : DevicesStore,
+  ws : String,
+  rig_id : String,
+  carry_first_failed_ms~ : Option[Map[Int64, Int64]] = None,
+  now_ms~ : Int64 = 0L,
+  carry_ttl_ms~ : Int64 = CARRY_FOR_MS,
+) -> Bool {
+  rig_outbox_drain_rows_with(
+    store,
+    ws,
+    rig_id,
+    fn(w : String, r : String, fields : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, RigRpcError] {
+      forward_rig_rpc_raw(store.rig_host_bridge, w, r, fields)
+    },
+    carry_first_failed_ms=carry_first_failed_ms,
+    now_ms=now_ms,
+    carry_ttl_ms=carry_ttl_ms,
+  )
 }
 
 fn rig_outbox_drain_rows_with(
@@ -577,11 +594,15 @@ fn rig_outbox_drain_rows_with(
   rig_id : String,
   rpc_fn : (String, String, Array[(String, base_codec::Json)]) -> Result[base_codec::Json, RigRpcError],
   drop_fn : Option[(String, String, String) -> Unit] = None,
+  carry_first_failed_ms~ : Option[Map[Int64, Int64]] = None,
+  now_ms~ : Int64 = 0L,
+  carry_ttl_ms~ : Int64 = CARRY_FOR_MS,
 ) -> Bool {
   let rows = match rig_outbox_rows_checked(store.db, ws, rig_id) {
     Ok(rs) => rs
     Err(_) => return false
   }
+  let ttl = if carry_ttl_ms < 1L { 1L } else { carry_ttl_ms }
   let mut had_carry_transient = false
   for row in rows {
     let (n, kind, body_str) = row
@@ -598,15 +619,31 @@ fn rig_outbox_drain_rows_with(
       _ => ()
     }
     match rpc_fn(ws, rig_id, rpc_fields) {
-      Ok(_) => rig_change_done(store, ws, rig_id, n)
+      Ok(_) => {
+        match carry_first_failed_ms { Some(m) => { let _ = m.remove(n) }; None => () }
+        rig_change_done(store, ws, rig_id, n)
+      }
       Err(err) => {
         if kind == "revoke.carry" && is_revoke_carry_transient_err(err) {
-          had_carry_transient = true
+          match carry_first_failed_ms {
+            Some(m) => {
+              let first_at = match m.get(n) { Some(t) => t; None => now_ms }
+              if now_ms - first_at >= ttl {
+                let _ = m.remove(n)
+                rig_change_done(store, ws, rig_id, n, expected_body=Some(body_str))
+              } else {
+                m.set(n, first_at)
+                had_carry_transient = true
+              }
+            }
+            None => { had_carry_transient = true }
+          }
           continue
         }
         if !is_permanent_rig_rpc_refusal(err) {
           return false
         } else {
+          match carry_first_failed_ms { Some(m) => { let _ = m.remove(n) }; None => () }
           match drop_fn {
             Some(df) => on_rig_outbox_permanent_refusal_with(ws, rig_id, kind, body_str, err.message, df)
             None => on_rig_outbox_permanent_refusal(store.rig_host_bridge, ws, rig_id, kind, body_str, err.message)
