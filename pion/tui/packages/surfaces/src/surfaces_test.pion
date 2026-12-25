@@ -1128,3 +1128,75 @@ test "a connect's page and the connects draw of what the core says, every field 
   for word in ["still.fail", "在线", "slack", "multi-session", "Beta channel", "Reconnect"] { require(shown.contains(word), "a connect's page lost " + word) }
   require(!shown.contains("null"), "a field left empty is drawn")
 }
+
+// `stationPart` is made by the core as a struct (`core_bus::TypedStationPart`) and read here as its JSON wire text.
+test "stationPart archiving, copies, profiles and updates render from the core's typed wire text" {
+  say(tui_words::Lang::En)
+  let ctx = test_context(120, 42).settings
+  let show_part = fn(route : Route, sp : core_bus::TypedStationPart) -> String {
+    let settings = Settings::new(route, ctx)
+    let (_, text) = core_bus::view_text(core_bus::TypedView::StationPart(sp))
+    settings.receive("stationPart", decode(text)) |> ignore
+    scene_roundtrip(Surface::Configuration(settings), 120, 42)
+  }
+  let arch = core_bus::TypedStationPart::Archiving(core_bus::TypedArchivingView::{
+    days: 7.0,
+    slack_days: 3.0,
+    can_edit: true,
+    mode: "idle",
+    days_offered: core_bus::Rows::of([1.0, 7.0]),
+    slack_days_offered: core_bus::Rows::of([0.0, 3.0]),
+    days_offered_text: core_bus::Rows::of(["1d", "7d"]),
+    slack_days_offered_text: core_bus::Rows::of(["off", "3d"]),
+    line_text: "Idle 7d",
+    modes: core_bus::Rows::of([]),
+    mode_note: "Archives idle chats",
+  })
+  let drawn_arch = show_part(Route::StationArchiving("example/station-a"), arch)
+  require(drawn_arch.contains("7") && drawn_arch.contains("3") && !drawn_arch.contains("null"), "archiving: " + drawn_arch)
+  let copies = core_bus::TypedStationPart::Copies(core_bus::TypedStationCopies::{
+    light_only: Some(false),
+    line: "Copies healthy",
+    level: "ok",
+    keepers: core_bus::Rows::of([]),
+    offers: core_bus::Rows::of([]),
+    can_restore: true,
+    formerly: core_bus::Rows::of([]),
+    can_retire: false,
+    retire: None,
+    taking: core_bus::Rows::of([]),
+    backup: Some(core_bus::TypedCopyBackup::{
+      include_attachments: Some(true),
+      include_transcripts: Some(false),
+      mode: "auto",
+      stations: core_bus::Rows::of(["station-b"]),
+      accept_others: true,
+      upload_mbps: Some(25.0),
+      evict_archived_after_days: None,
+      can_compact: Some(false),
+      can_edit_s3: Some(true),
+      s3_stopped: None,
+      s3_returning: None,
+      s3_version: None,
+      peers: core_bus::Rows::of([]),
+      s3: core_bus::Rows::of([]),
+      settings_summary: "auto",
+    }),
+  })
+  let drawn_copies = show_part(Route::StationBackup("example/station-a"), copies)
+  require(drawn_copies.contains("Auto") && drawn_copies.contains("station-b") && drawn_copies.contains("25") && drawn_copies.contains("Copies healthy") && !drawn_copies.contains("null"), "copies: " + drawn_copies)
+  let prof_raw = "[{\"labels\":null,\"id\":\"p1\",\"name\":\"Lin Work\",\"email\":null,\"account\":null,\"runtime\":\"claude\",\"service\":null,\"runtimes\":[\"claude\"],\"access\":{\"kind\":\"subscription\",\"key\":\"\",\"provider\":null,\"service\":null,\"endpoint\":null,\"protocol\":null,\"login\":false},\"acp\":null,\"home\":\"/h\",\"homeExists\":true,\"model\":null,\"models\":[\"claude-opus-5-5\"],\"named\":[],\"disabledModels\":[],\"modelsSaving\":null,\"env\":[],\"usedBy\":[],\"loginCommand\":\"claude /login\",\"machine\":false,\"backgroundOnMessage\":null,\"claudeArtifacts\":null,\"maxConcurrentSessions\":null,\"contextDefault\":null,\"newAccountProtection\":null,\"priority\":null,\"directQuota\":null,\"enabled\":null,\"fast\":null,\"check\":null,\"login\":null,\"quota\":null,\"teamLimit\":null,\"checkText\":\"Ready\",\"checkTone\":\"green\",\"trouble\":null,\"group\":\"claude\",\"groupTitle\":\"Claude\",\"makers\":{},\"names\":{},\"series\":[],\"modelsText\":\"1 model\",\"available\":[],\"added\":[],\"modelsReading\":false,\"uses\":[\"claude\"],\"usesText\":\"\",\"providerName\":null,\"providerMark\":null,\"canAddModel\":false,\"decisionOnly\":false,\"decisionModels\":[],\"decisionText\":null,\"share\":null,\"shareable\":null,\"workspaces\":[],\"withheld\":[],\"serves\":null,\"kindText\":\"Sub\",\"planText\":\"Max 20x\",\"signInProvider\":\"Claude\",\"signInKind\":\"claude\",\"checkLine\":\"\",\"reauthAt\":null,\"reauthText\":null,\"reauthShort\":null}]"
+  guard core_bus::view_read("stationPart profiles", prof_raw) is Some(core_bus::TypedView::StationPart(profs)) else { panic("profiles view_read") }
+  let prof_settings = Settings::new(Route::ProfilesManage("example/station-a"), ctx)
+  let (_, prof_text) = core_bus::view_text(core_bus::TypedView::StationPart(profs))
+  prof_settings.receive("stationPart", decode(prof_text)) |> ignore
+  prof_settings.handle(press(106), 120, 42) |> ignore
+  let drawn_profs = scene_roundtrip(Surface::Configuration(prof_settings), 120, 42)
+  require(drawn_profs.contains("Lin Work") && drawn_profs.contains("Max 20x") && drawn_profs.contains("Ready") && !drawn_profs.contains("null"), "profiles: " + drawn_profs)
+  let up_raw = "[{\"id\":\"station\",\"name\":\"Station\",\"installed\":true,\"latest\":\"2.0\",\"newer\":true,\"downgrade\":false,\"earlier\":[],\"channel\":null,\"auto\":null,\"autoAfter\":null,\"overridden\":null,\"overrideBase\":null,\"overrideKind\":null,\"overrideNote\":null,\"autoWhen\":[],\"autoHeld\":null,\"idleOnly\":null,\"updatable\":true,\"uninstallable\":false,\"repairable\":false,\"note\":null,\"state\":\"idle\",\"percent\":null,\"done\":null,\"message\":null,\"checkedAt\":null,\"shownText\":\"1.9\",\"tipText\":\"\",\"updatingText\":\"\",\"failedText\":\"\"}]"
+  guard core_bus::view_read("stationPart updates", up_raw) is Some(core_bus::TypedView::StationPart(ups)) else { panic("updates view_read") }
+  let (_, up_text) = core_bus::view_text(core_bus::TypedView::StationPart(ups))
+  let up_settings = Settings::new(Route::Station("example/station-a"), ctx)
+  up_settings.receive("stationPart", decode(up_text)) |> ignore
+  require(up_text.contains("\"shownText\":\"1.9\"") && up_text.contains("\"latest\":\"2.0\""), "updates wire: " + up_text)
+}
