@@ -358,6 +358,9 @@ test "parity(chat-handover-steps): MoveHandle peer_back told step states, heard_
   let out = move_tool_outcome(last)
   debug_assert(match prop(prop(out, "counts"), "done") { Num(n, _) => n == 1.0; _ => false }, "counts.done == 1")
   debug_assert(match prop(prop(out, "counts"), "refused") { Num(n, _) => n == 1.0; _ => false }, "counts.refused == 1")
+  // (a Chinese refusal's cause and path come whole: counted in letters)
+  let why = "对话没有迁到「afk-pool」，在这里继续：unsafe carry path outside session room: /data/station/sessions/chat/chat_c-1/workspace/notes.txt"
+  if outcome_short(why) != why { panic("cut: " + outcome_short(why)) }
   let said = move_tool_outcome_words(last, "moved to", "B")
   debug_assert(said.contains("Moved to B (1): chats chat:c1") && said.contains("Not moved (1)"), "outcome words: " + said)
 }

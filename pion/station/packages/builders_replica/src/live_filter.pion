@@ -125,8 +125,7 @@ fn live_upload_dir(files : Files, data : String, key : String, workspace : Strin
     Some(tag) => return Some(files.join([data,"session-uploads",tag]))
     None => ()
   }
-  let room = match files.session_room_of_path(data,workspace) { Some(r) => r; None => return None }
-  if files.base_of(room) != key && files.session_room_dir_of(data,key) != Some(room) { return None }
+  let room = match files.own_session_room(data,key,workspace) { Some(r) => r; None => return None }
   if files.join([room,"workspace"]) != workspace { return None }
   Some(files.join([workspace,"uploads"]))
 }

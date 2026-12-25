@@ -3,6 +3,7 @@ import "host_http"
 import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
+import "js_json"
 import "sql_db"
 import "station_common"
 import "station_store"
@@ -203,8 +204,9 @@ fn outcome_need_list(v : base_codec::Json) -> Array[base_codec::Json] {
   out
 }
 
-fn outcome_short(s : String) -> String {
-  if s.length() > 80 { s.slice(0, 79) + "…" } else { s }
+// (counted in letters, long enough for the path a refusal ends with: cut at 80 bytes, a Chinese one lost its cause)
+fn outcome_short(s : String, most~ : Int = 400) -> String {
+  if js_json::utf16_len(s) > most { js_json::utf16_slice(s, 0, most - 1) + "…" } else { s }
 }
 
 fn outcome_take_page(xs : Array[base_codec::Json]) -> Array[base_codec::Json] {
@@ -323,7 +325,7 @@ fn move_tool_outcome_words(last : base_codec::Json, how : String, station : Stri
       if !counts.contains(raw_why) { order.push(raw_why) }
       counts.set(raw_why, counts.get(raw_why).unwrap_or(0) + 1)
       let arr = exs.get(raw_why).unwrap_or([])
-      if arr.length() < 3 { arr.push(outcome_short(outcome_named(prop(r, "item")))); exs.set(raw_why, arr) }
+      if arr.length() < 3 { arr.push(outcome_short(outcome_named(prop(r, "item")), most=80)); exs.set(raw_why, arr) }
     }
     // Stable descending sort by group count, top OUTCOME_WORDS_MOST (20).
     for i in 1..<order.length() {
