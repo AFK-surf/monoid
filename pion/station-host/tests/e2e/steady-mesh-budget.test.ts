@@ -10,7 +10,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { type Entry, entryHash, genesis, signedBytes } from "../../../../shared/lock.ts";
-import { Store } from "../../../../station/src/store/store.ts";
+import { TestStore } from "./test-store.ts";
 import { binOf, fresh, given, launch, plane, readJson, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";
 import { LineReader, makeGrantKeysAndSigner, writeLine } from "./member-door.ts";
 
@@ -97,13 +97,13 @@ test("steady: a station of five workspaces opens no mesh file and stays within i
     const meshPort = await given("mesh listening", () => station.meshPort(), station.err);
     await given("online", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
     const now = Date.now();
-    const store = Store.open(join(a.data, "stillfail.db"), join(a.data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
+    const store = new TestStore(a.data);
     try {
-      store.insertSession({ key: "s1", connect: "ember", runtime: "claude", profile: "cc", workspace: fresh("work"), token: "t1", createdAt: now, lastActiveAt: now });
+      store.insertSession({ key: "s1", workspace: fresh("work"), token: "t1" });
       // Chats past autoArchiveDays: archived once, never again each pass.
       for (let i = 0; i < 200; i++) {
         const at = now - (5 + (i % 20)) * 86_400_000;
-        store.insertSession({ key: `old${i}`, connect: "ember", runtime: "claude", profile: "cc", workspace: fresh("w"), token: `old-${i}`, createdAt: at, lastActiveAt: at });
+        store.insertSession({ key: `old${i}`, workspace: fresh("w"), token: `old-${i}`, at });
       }
     } finally { store.close(); }
 

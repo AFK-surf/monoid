@@ -887,7 +887,8 @@ test "S3 snapshot forceRemovePending closes a refused confirmation and a fresh r
           }
           3 => {
             if settings::text(Some(params), "expectedS3Version") != current.v.1 { panic("fixture needs the current version") }
-            current.v = (settings::items(Some(params), "s3"), "snapshot-3")
+            let kept_ids = collections::arr_map(settings::items(Some(params), "s3"), fn(x) { settings::text(Some(x), "id") })
+            current.v = (collections::arr_filter(current.v.0, fn(x) { kept_ids.contains(settings::text(Some(x), "id")) }), "snapshot-3")
             visible.set(current.v)
             done(Ok(settings::obj([])))
           }
@@ -3431,12 +3432,13 @@ test "MCP: the page and its add dialog draw the same, clean, at 60, 120, 24 and 
 
 ///|
 test "MCP: what the page knows of the stations, told apart: hosted, away with none known, up and unread" {
-  let st = fn(addr : String, up : Bool) { settings::obj([("station", settings::str(addr)), ("name", settings::str(addr)), ("online", if up { codec::Json::True } else { codec::Json::False })]) }
-  let srv = fn(name : String, shared : Bool) { settings::obj([("name", settings::str(name)), ("shared", if shared { codec::Json::True } else { codec::Json::False })]) }
+  let st = fn(addr : String, up : Bool) { settings::obj([("station", settings::str(addr)), ("id", settings::str(addr)), ("name", settings::str(addr)), ("summary", settings::str("")), ("stateText", settings::str("")), ("online", if up { codec::Json::True } else { codec::Json::False })]) }
+  let srv = fn(name : String, shared : Bool) { settings::obj([("name", settings::str(name)), ("transport", settings::str("stdio")), ("enabled", codec::Json::True), ("shared", if shared { codec::Json::True } else { codec::Json::False }), ("status", settings::str("ready")), ("toolCount", codec::Json::Number(0.0, Option::None))]) }
   let wholes : Map[String, codec::Json] = Map::new()
-  wholes.set("a", settings::obj([("overview", settings::obj([("mcpServers", codec::Json::Array([srv("x", true), srv("y", false)]))]))]))
-  wholes.set("b", settings::obj([("overview", settings::obj([("mcpServers", codec::Json::Array([]))]))]))
-  wholes.set("d", settings::obj([("overview", settings::obj([("mcpServers", codec::Json::Array([srv("z", false)]))]))]))
+  let whole_of = fn(addr : String, srvs : Array[codec::Json]) { settings::obj([("station", settings::str(addr)), ("id", settings::str(addr)), ("name", settings::str(addr)), ("summary", settings::str("")), ("stateText", settings::str("")), ("online", codec::Json::True), ("overview", settings::obj([("mcpServers", codec::Json::Array(srvs))]))]) }
+  wholes.set("a", whole_of("a", [srv("x", true), srv("y", false)]))
+  wholes.set("b", whole_of("b", []))
+  wholes.set("d", whole_of("d", [srv("z", false)]))
   let rows = [st("a", true), st("b", true), st("c", true), st("d", false), st("e", false)]
   let t = mcp_tally(rows, fn(a) { settings::Read::{ value: wholes.get(a), error: Option::None, version: 0 } })
   if collections::arr_map(t.served, fn(x) { x.key }) != ["a/x", "a/y", "d/z"] { panic("served wrong") }
@@ -4319,7 +4321,7 @@ test "expanded station variables fit inside the settings card in both looks" {
     let core = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
     let station = settings::obj([("overview", settings::obj([("agentEnv", codec::Json::Array([]))]))])
     let t = station_part_tester(fn(p) {
-      station_system_node(p, core, "ws1/st1", fn() { Some(sfbase::station_view_from_json(station)) }, true, fn() { true })
+      station_system_node(p, core, "ws1/st1", fn() { Some(typed_station_fill(station)) }, true, fn() { true })
     }, w=390.0, h=900.0, platform=1)
     t.tap_text("Agent 环境变量")
     t.run_for(ui::move_most_ms)

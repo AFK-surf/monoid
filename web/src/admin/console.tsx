@@ -77,6 +77,8 @@ export function Console({ account }: { account: Account }) {
   const { navItem: item, route } = useAdminEnterprise();
   const { EnterprisePage, RelaysPage, HubPage, MetricsPage } = useMemo(() => pagesOf(round, route), [round, route]);
   const signOut = useSignOut();
+  // Keep the last results while searching the same list, never as rows and links of another list.
+  const listPage = (list: List) => <ListPage key={list} account={account} list={list} />;
   // (this console, one sign-in's: what was asked of it and outlives its page is done only while it is the one shown)
   const active = useMemo(() => ({ current: true }), []);
   useLayoutEffect(() => {
@@ -114,16 +116,16 @@ export function Console({ account }: { account: Account }) {
         <PageFailed path={location} retry={() => setRound((n) => n + 1)}><Suspense fallback={<div className={shellCss.gate}><WaitLine /></div>}><Routes>
           <Route path="/">{narrow() ? null : <Redirect to="/overview" replace />}</Route>
           <Route path="/overview"><OverviewPage account={account} /></Route>
-          <Route path="/users/:id?"><ListPage account={account} list="users" /></Route>
-          <Route path="/workspaces/:id?"><ListPage account={account} list="workspaces" /></Route>
-          <Route path="/codes"><ListPage account={account} list="invite-codes" /></Route>
-          <Route path="/feedback/:id?"><ListPage account={account} list="feedback" /></Route>
+          <Route path="/users/:id?">{listPage("users")}</Route>
+          <Route path="/workspaces/:id?">{listPage("workspaces")}</Route>
+          <Route path="/codes">{listPage("invite-codes")}</Route>
+          <Route path="/feedback/:id?">{listPage("feedback")}</Route>
           <Route path="/relays"><RelaysPage account={account} /></Route>
           {route && EnterprisePage && <Route path={route.path}><EnterprisePage account={account} /></Route>}
           <Route path="/hub"><HubPage account={account} /></Route>
           <Route path="/metrics"><MetricsPage account={account} /></Route>
-          <Route path="/keys"><ListPage account={account} list="keys" /></Route>
-          <Route path="/audit"><ListPage account={account} list="audit" /></Route>
+          <Route path="/keys">{listPage("keys")}</Route>
+          <Route path="/audit">{listPage("audit")}</Route>
           <Route><Redirect to="/" replace /></Route>
         </Routes></Suspense></PageFailed>
       </main>

@@ -14,7 +14,7 @@ async function loadCloudBundle(): Promise<{
   Directory: new (ctx: unknown, env: unknown) => unknown;
   Station: new (ctx: unknown, env: unknown) => {
     fetch: (request: Request) => Promise<Response>;
-    deliver: (station: string, body: { state?: boolean; frame?: string | null }) => Promise<{ live: boolean }>;
+    deliver: (station: string, body: { state?: boolean; frame?: string | null; frames?: string[] }) => Promise<{ live: boolean }>;
   };
 }> {
   const cloudSrc = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
@@ -165,4 +165,85 @@ test("Station rejects connect with 409 capabilities_changed and drops open socke
 
   await obj.deliver("a".repeat(64), { state: true, frame: ctrlFrame });
   assert.deepEqual(oldWs.closed, { code: 4000, reason: "station capabilities changed" });
+});
+
+test("Station 409 capabilities_changed early return clears opening state", async () => {
+  const { Station } = await loadCloudBundle();
+  const ctrlFrame = JSON.stringify({
+    type: "state",
+    workspace: "ws_a",
+    workspace_name: "A",
+    peers: [],
+    workspaces: [],
+    controlled_workspaces: [{ workspace: "ws_b", workspace_name: "B", peers: [{ id: "st_b", name: "b", version: "1.0.0" }] }],
+  });
+  const g = globalThis as Record<string, unknown>;
+  if (typeof g.WebSocketRequestResponsePair === "undefined") {
+    g.WebSocketRequestResponsePair = class WebSocketRequestResponsePair {
+      request: string;
+      response: string;
+      constructor(request: string, response: string) {
+        this.request = request;
+        this.response = response;
+      }
+    };
+  }
+  const kv = new Map<string, unknown>();
+  const ctx = {
+    storage: {
+      kv: { get: (k: string) => kv.get(k), put: (k: string, v: unknown) => { kv.set(k, v); } },
+      getAlarm: async () => Date.now() + 60_000,
+      setAlarm: async () => {},
+      deleteAlarm: async () => {},
+    },
+    setWebSocketAutoResponse: () => {},
+    getWebSockets: () => [],
+    acceptWebSocket: () => {},
+  };
+  let releaseConnected!: () => void;
+  const connectedHeld = new Promise<void>((resolve) => {
+    releaseConnected = resolve;
+  });
+  let markConnectedReached!: () => void;
+  const connectedReached = new Promise<void>((resolve) => {
+    markConnectedReached = resolve;
+  });
+  const dirStub = {
+    stationConnected: async () => {
+      markConnectedReached();
+      await connectedHeld;
+      return { frame: ctrlFrame, gen: 2 };
+    },
+    stationState: async () => ctrlFrame,
+    stationDisconnected: async () => {},
+    stationSaid: async () => [],
+    stationPersonLockAsks: async () => [],
+  };
+  const env = {
+    PUBLIC_ORIGIN: "https://app.example.com",
+    STATION_GRANT_KEY: "",
+    DIRECTORY: {
+      idFromName: (n: string) => n,
+      get: () => dirStub,
+      getByName: () => dirStub,
+    },
+  };
+  const stationId = "b".repeat(64);
+  const obj = new Station(ctx, env);
+  const pending = obj.fetch(new Request("https://app.example.com/v1/stations/connect", {
+    headers: {
+      upgrade: "websocket",
+      "x-stillfail-station": stationId,
+      "x-stillfail-caps": "org-oneway,org-rpc",
+    },
+  }));
+  await connectedReached;
+
+  assert.deepEqual(await obj.deliver(stationId, { state: true, frame: ctrlFrame, frames: ['{"type":"models","etag":"stale"}'] }), { live: true });
+  releaseConnected();
+  const res = await pending;
+  assert.equal(res.status, 409);
+  assert.deepEqual(await res.json(), { error: "capabilities_changed" });
+
+  assert.deepEqual(await obj.deliver(stationId, { frames: ['{"type":"release"}'] }), { live: false });
 });

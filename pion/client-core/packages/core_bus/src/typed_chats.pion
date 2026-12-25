@@ -359,15 +359,15 @@ pub fn TypedChatItem::empty(id : String, session : String, station : String, sta
 
 /// Compact JSON text of a `TypedChatItem` (`None` fields omitted), for SQLite `chat_row.sent` and `chatRow` boundary exit.
 pub fn chat_item_to_json(row : TypedChatItem) -> String {
-  strip_null_fields(json::to_string(row), [], [])
+  strip_null_fields_keeping(json::to_string(row), [], [])
 }
 
 pub fn chat_moving_to_json(m : TypedChatMoving) -> String {
-  strip_null_fields(json::to_string(m), [], [])
+  strip_null_fields_keeping(json::to_string(m), [], [])
 }
 
 pub fn move_failed_to_json(f : TypedMoveFailed) -> String {
-  strip_null_fields(json::to_string(f), [], [])
+  strip_null_fields_keeping(json::to_string(f), [], [])
 }
 
 /// Decode a `TypedChatItem` directly from JSON text (SQLite `chat_row.sent`), without building a `base_codec::Json` tree.
@@ -381,7 +381,7 @@ pub fn chat_item_from_json(text : String) -> Option[TypedChatItem] {
 
 /// Compact JSON text of a `TypedChatsView` (`keepNone` keys and `note.text` preserved).
 pub fn chats_view_to_json(v : TypedChatsView) -> String {
-  strip_null_fields(
+  strip_null_fields_keeping(
     json::to_string(v),
     ["note"],
     ["groups", "more", "trouble", "members", "leading", "glyph", "note", "syncing", "interrupted", "projects", "projectsWritable"],

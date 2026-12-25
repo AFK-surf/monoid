@@ -14,7 +14,12 @@ let OPEN_WAITS_MS : Array[Int64] = [100L, 300L, 700L, 1500L, 2000L, 2000L]
 /// How long a build that did not open is not fetched again by itself, by how many times running it did not open.
 let OPEN_HOLDS_S : Array[Int64] = [1800L, 7200L, 28800L, 86400L]
 
-/// `<state-dir>/open-failures.json`: the last update macOS refused to open at least once. The app reads it (the hold, and
+/// How long no build is fetched by itself after one kept its quarantine mark: what puts the mark on, or keeps it on, is
+/// this Mac's and not the build's, so the next build would be downloaded for nothing too.
+let MARKED_HOLD_S : Int64 = 86400L
+
+/// `<state-dir>/open-failures.json`: the last update macOS refused to open at least once, or that was not put in place
+/// because macOS would have stopped it with a question (its quarantine mark stayed). The app reads it (the hold, and
 /// what to report); an updater that does not know it leaves it alone.
 struct OpenRecord {
   pub build : Int64
@@ -31,6 +36,8 @@ struct OpenRecord {
   /// When this was, and until when the build is not fetched by itself (0: no hold), in Unix seconds.
   pub at : Int64
   pub retry_at : Int64
+  /// Whether the hold is on every build, not this one alone.
+  pub any_build : Bool
 }
 
 fn open_hold_s(count : Int) -> Int64 {
@@ -70,6 +77,17 @@ fn open_recorded(
     reason: reason,
     at: now,
     retry_at: if opened { 0L } else { now + open_hold_s(count) },
+    any_build: false,
+  }
+}
+
+/// The record of an update to `build` that was not put in place because its quarantine mark stayed (`why`), after
+/// `before`: the system was never asked for it.
+fn mark_recorded(before : Option[OpenRecord], build : Int64, from : Int64, why : String, now : Int64) -> OpenRecord {
+  OpenRecord::{
+    ..open_recorded(before, build, from, false, 0, "quarantine mark left " + why, now),
+    retry_at: now + MARKED_HOLD_S,
+    any_build: true,
   }
 }
 
@@ -84,6 +102,7 @@ fn open_record_text(r : OpenRecord) -> String {
       ("reason", base_codec::json_str(sanitize_json_text(r.reason))),
       ("at", base_codec::json_int64(r.at)),
       ("retryAt", base_codec::json_int64(r.retry_at)),
+      ("anyBuild", base_codec::json_bool(r.any_build)),
     ]),
   )
 }
@@ -106,6 +125,7 @@ fn open_record_of(text : String) -> Option[OpenRecord] {
           reason: j_str(j, "reason"),
           at: j_i64(j, "at", 0L),
           retry_at: j_i64(j, "retryAt", 0L),
+          any_build: base_codec::json_get(j, "anyBuild") is Some(base_codec::Json::Bool(true)),
         },
       )
     }

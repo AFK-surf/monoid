@@ -346,3 +346,60 @@ test "tag counts keep both a populated and an empty station until authorization 
   pj_must(read(1) == 1, "both stations cached")
   pj_must(read(2) == 3, "authorization changed")
 }
+
+test "project detail overflowing cursors do not panic and respect Int32 bounds" {
+  let d = PjDb::new()
+  d.projects.set("ws/a", [pj_row("Alpha", 1, 0, 50, 0, 0, 0)])
+  d.info.set("ws", "{\"Alpha\":{\"note\":\"hello\",\"refs\":[\"https://example.com/1\"]}}")
+  let db = pj_open(d)
+  // r:<overflow> falls back to refs start (offset 0) instead of negative-index panic.
+  let r_over = pj_ok(project_detail(db, ["ws/a"], "ws", "Alpha", cursor="r:3000000000"))
+  pj_must(pj_field(r_over, "refs") == "[\"https://example.com/1\"]" && pj_field(r_over, "note") == "absent", "r:3000000000 falls back to refs start")
+  let r_edge = pj_ok(project_detail(db, ["ws/a"], "ws", "Alpha", cursor="r:2147483648"))
+  pj_must(pj_field(r_edge, "refs") == "[\"https://example.com/1\"]", "r:2147483648 falls back to refs start")
+  // r:2147483647 is valid and past the end of refs -> empty refs, no panic.
+  let r_max = pj_ok(project_detail(db, ["ws/a"], "ws", "Alpha", cursor="r:2147483647"))
+  pj_must(pj_field(r_max, "refs") == "[]" && pj_field(r_max, "nextCursor") == "absent", "r:2147483647 clamps to refs end")
+  // Bare overflowing cursor falls back to note start instead of negative-index panic.
+  let bare_over = pj_ok(project_detail(db, ["ws/a"], "ws", "Alpha", cursor="3000000000"))
+  pj_must(pj_field(bare_over, "note") == "\"hello\"" && pj_field(bare_over, "refs") == "[\"https://example.com/1\"]", "3000000000 falls back to note start")
+  let bare_max = pj_ok(project_detail(db, ["ws/a"], "ws", "Alpha", cursor="2147483647"))
+  pj_must(pj_field(bare_max, "refs") == "[]" && pj_field(bare_max, "note") == "absent", "2147483647 clamps to refs end")
+  // n:<overflow> falls back to note start cleanly.
+  let n_over = pj_ok(project_detail(db, ["ws/a"], "ws", "Alpha", cursor="n:3000000000"))
+  pj_must(pj_field(n_over, "note") == "\"hello\"", "n:3000000000 falls back to note start")
+  let n_max = pj_ok(project_detail(db, ["ws/a"], "ws", "Alpha", cursor="n:2147483647"))
+  pj_must(pj_field(n_max, "note") == "absent" && pj_field(n_max, "refs") == "[\"https://example.com/1\"]", "n:2147483647 skips note cleanly")
+  pj_must(digits_of("2147483647") == Some(2147483647), "max Int32 parses")
+  pj_must(digits_of("2147483648") == None, "Int32 max + 1 rejected")
+  pj_must(digits_of("3000000000") == None, "overflowing 10-digit cursor rejected")
+  pj_must(digits_of("999999999999999") == None, "15-digit cursor rejected")
+}
+
+test "projects snapshot cursor rejects overflowing offsets without panicking" {
+  let d = PjDb::new()
+  d.projects.set("ws/a", [pj_row("Alpha", 2, 0, 50, 0, 0, 0), pj_row("Beta", 1, 0, 40, 0, 0, 0)])
+  let db = pj_open(d)
+  let p_pages = ProjectPages::new()
+  let p_id = p_pages.save("projects:ws:", ["Alpha", "Beta"])
+  let p_over = pj_ok(project_projects(db, ["ws/a"], "ws", p_pages, cursor="s:" + p_id + ":3000000000"))
+  pj_must(pj_field(p_over, "staleCursor") == "true" && pj_names(p_over).length() == 0, "projects s:<id>:3000000000 treated as stale cursor")
+  let p_edge = pj_ok(project_projects(db, ["ws/a"], "ws", p_pages, cursor="s:" + p_id + ":2147483648"))
+  pj_must(pj_field(p_edge, "staleCursor") == "true" && pj_names(p_edge).length() == 0, "projects s:<id>:2147483648 treated as stale cursor")
+  let p_max = pj_ok(project_projects(db, ["ws/a"], "ws", p_pages, cursor="s:" + p_id + ":2147483647"))
+  pj_must(pj_field(p_max, "staleCursor") == "absent" && pj_names(p_max).length() == 0, "projects s:<id>:2147483647 clamps to end without staleCursor")
+}
+
+test "tags snapshot cursor rejects overflowing offsets without panicking" {
+  let d = PjDb::new()
+  d.tags.set("ws/a", [base_codec::json_arr([base_codec::json_str("urgent"), base_codec::json_int(2)])])
+  let db = pj_open(d)
+  let t_pages = ProjectPages::new()
+  let t_id = t_pages.save("tags:ws/a:", ["urgent"])
+  let t_over = pj_ok(project_tags(db, ["ws/a"], t_pages, cursor="s:" + t_id + ":3000000000"))
+  pj_must(pj_field(t_over, "staleCursor") == "true" && pj_names(t_over).length() == 0, "tags s:<id>:3000000000 treated as stale cursor")
+  let t_edge = pj_ok(project_tags(db, ["ws/a"], t_pages, cursor="s:" + t_id + ":2147483648"))
+  pj_must(pj_field(t_edge, "staleCursor") == "true" && pj_names(t_edge).length() == 0, "tags s:<id>:2147483648 treated as stale cursor")
+  let t_max = pj_ok(project_tags(db, ["ws/a"], t_pages, cursor="s:" + t_id + ":2147483647"))
+  pj_must(pj_field(t_max, "staleCursor") == "absent" && pj_names(t_max).length() == 0, "tags s:<id>:2147483647 clamps to end without staleCursor")
+}

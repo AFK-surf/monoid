@@ -52,8 +52,13 @@ pub let cached_theme_pref : signals::Ref[String] = signals::ref_new("system")
 
 // origin: app_frame.mbt:98:5:52:69
 /// Whether the host asks that the build of this version code not be fetched by itself yet: macOS would not open it, the
-/// updater put the old one back, and fetching it at once again would only repeat that (`pion/updater`'s holds).
-pub let update_held : signals::Ref[Option[(Int) -> Bool]] = signals::ref_new(Option::None) // monoid-process-global: the host's updater holds a build for the whole app
+/// updater put the old one back, and fetching it at once again would only repeat that (`pion/updater`'s holds). Told the
+/// one running too, the second: a hold may be of an update from that one alone.
+pub let update_held : signals::Ref[Option[(Int, Int) -> Bool]] = signals::ref_new(Option::None) // monoid-process-global: the host's updater holds a build for the whole app
+
+/// Whether the host's updater could not put the build of the first version code in the place of this one, the second
+/// (macOS would not open it, or would have asked about it first): the person gets it by hand (`UpdateNow::LeftOut`).
+pub let update_left_out : signals::Ref[Option[(Int, Int) -> Bool]] = signals::ref_new(Option::None) // monoid-process-global: the host's updater keeps one record for the whole app
 pub let on_theme_pref : signals::Ref[Option[(String) -> Unit]] = signals::ref_new(Option::None)
 
 // origin: app_frame.mbt:101:1:38:57
@@ -3197,10 +3202,25 @@ let update_how : signals::Computed[UpdateHow] = signals::computed(fn(_) {
       error: settings::text(v, "error"),
       file: settings::text(v, "file"),
       away: settings::flag(v, "away"),
+      code: settings::number(v, "code").to_int(),
     }
-    None => UpdateHow::{ phase: "idle", percent: -1, error: "", file: "", away: false }
+    None => UpdateHow::{ phase: "idle", percent: -1, error: "", file: "", away: false, code: 0 }
   }
 }, same=fn(a, b) { a == b }, loc="src/sfbase/updates.mbt:530:49-547:2@stillfail")
+
+/// Whether the newer build known was left out by the host's updater (`update_left_out`), read once each time a build is
+/// known: what the updater writes while the app runs, the host says too (`update_how`'s failure).
+// monoid-process-global: worked out of the one update of the whole app
+let update_left_out_known : signals::Computed[Bool] = signals::computed(fn(_) {
+  match update.available.get() {
+    Some(v) =>
+    match update_left_out.v {
+      Some(left_out) => left_out(settings::number(Some(v), "versionCode").to_int(), this_version())
+      None => false
+    }
+    None => false
+  }
+}, same=fn(a, b) { a == b }, loc="src/sfbase/updates.pion@stillfail")
 
 // origin: updates.mbt:562:5:36:36
 pub let update_again_ms : Double = 60.0 * 60.0 * 1000.0

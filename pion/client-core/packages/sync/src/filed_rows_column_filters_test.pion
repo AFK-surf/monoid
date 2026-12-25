@@ -1,0 +1,262 @@
+// Column filters (`mine`, `watching`, `hidden`) on personal Arc lists use the `narrow` path (`views::FiledAsk`),
+// matching `filed_whole=true` byte for byte while leaving collapsed folders' records unread.
+
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn fcf_watched(row : base_codec::Json, at : Int64) -> base_codec::Json {
+  let id = present::cj_string(row, "id").unwrap_or("")
+  let agent = base_codec::json_obj([
+    ("key", base_codec::json_str("ag-" + id)),
+    ("process", base_codec::json_str("idle")),
+    ("lastTurn", base_codec::json_obj([
+      ("ending", base_codec::json_str("waiting")),
+      ("declared", base_codec::json_str("waiting")),
+      ("outcome", base_codec::json_str("completed")),
+      ("endedAt", base_codec::json_int64(at)),
+      ("need", base_codec::json_str("CI")),
+    ])),
+    ("watch", base_codec::json_obj([("names", base_codec::json_arr([base_codec::json_str("ci")]))])),
+  ])
+  present::cj_with(row, "agents", base_codec::json_arr([agent]))
+}
+
+fn fcf_ask(
+  core : ClientCore,
+  shell : sqlite_shell::SqliteShell,
+  extra : Array[(String, base_codec::Json)],
+  window : Int,
+  whole : Bool,
+) -> (String, String, Int, Int, Int, Int64) {
+  core.rows_memo = views::RowsMemo::new()
+  core.chats_windows.forget_made()
+  core.chats_windows.filed_whole = whole
+  let params = [("scope", base_codec::json_str(OPS_WS)), ("groupBy", base_codec::json_str("arc"))]
+  for p in extra { params.push(p) }
+  let from = shell.ran.length()
+  let work = ChatListWork::new(fn() -> Int64 { 0L })
+  let value = match core.answer_chats_topic(0L, protocol::Topic::{ name: "chats", params }, core.own_topic_host(), window=Some(window), work=Some(work)) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chats(v))) => core_bus::view_text(core_bus::TypedView::Chats(v)).1
+    _ => panic("no list")
+  }
+  let sql_count = shell.ran.length() - from
+  let mut other_steps = 0L
+  for i in from..<shell.ran.length() {
+    let q = shell.ran[i]
+    if q.contains("INDEXED BY chat_pin_folder") { continue }
+    other_steps += shell.ran_steps[i]
+  }
+  let reads = core.rows_memo.json_reads
+  core.chats_windows.filed_whole = false
+  (value, CHATS_PATHS[work.path], work.makes, reads, sql_count, other_steps)
+}
+
+fn fcf_group(v : base_codec::Json, key : String) -> Option[base_codec::Json] {
+  for g in present::cj_arr(v, "groups") {
+    if present::cj_string(g, "key") == Some(key) { return Some(g) }
+  }
+  None
+}
+
+fn fcf_rows_200(n : Int) -> Array[base_codec::Json] {
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<n {
+    let at = FC_NOW - i.to_int64() * 1000L
+    let mut row = gp_chat("f" + i.to_string(), i + 1, "f1", at, mine=i % 3 == 0)
+    if i % 5 == 0 { row = fcf_watched(row, at) }
+    if i % 7 == 0 { row = present::cj_with(row, "hidden", base_codec::json_bool(true)) }
+    rows.push(row)
+  }
+  rows
+}
+
+fn fcf_setup(rows : Array[base_codec::Json], collapsed : String) -> (ClientCore, sqlite_shell::SqliteShell) {
+  let rt = effect::Runtime::new()
+  let (core, shell) = personal_kept(rt, rows)
+  if collapsed.length() > 0 { pa_collapse(core, 910, collapsed) }
+  rt.run_ready()
+  let _ = core.drain_frame()
+  let _ = core.drain_pending_wire_events()
+  (core, shell)
+}
+
+test "filed rows column filters: mine, watching, and hidden take narrow on 200 collapsed chats and match whole" {
+  let (core, shell) = fcf_setup(fcf_rows_200(200), "\\\"folder:f1\\\"")
+  for case in [
+    ("mine", [("mine", base_codec::json_bool(true))]),
+    ("watching", [("watching", base_codec::json_bool(true))]),
+    ("hidden", [("hidden", base_codec::json_bool(true))]),
+    ("mine+watching", [("mine", base_codec::json_bool(true)), ("watching", base_codec::json_bool(true))]),
+    ("mine+hidden", [("mine", base_codec::json_bool(true)), ("hidden", base_codec::json_bool(true))]),
+  ] {
+    let (narrow, path, makes, reads, _, _) = fcf_ask(core, shell, case.1, 30, false)
+    let (whole, wpath, _, wreads, _, _) = fcf_ask(core, shell, case.1, 30, true)
+    gp_must(path == "narrow" && makes == 1, case.0 + ": " + path + ", makes " + makes.to_string())
+    gp_must(wpath == "stub", case.0 + ": whole path " + wpath)
+    gp_must(narrow == whole, case.0 + ": " + fc_differ(narrow, whole))
+    gp_must(reads == 0 && wreads > 0, case.0 + ": json reads " + reads.to_string() + " of " + wreads.to_string())
+  }
+  shell.dispose()
+}
+
+test "filed rows column filters: SQL count and record reads stay flat from 120 to 240 collapsed chats" {
+  // Both sizes exceed lcm(3, 5, 7) = 105 so both populate the same chat_counts buckets.
+  let (c120, s120) = fcf_setup(fcf_rows_200(120), "\\\"folder:f1\\\"")
+  let (c240, s240) = fcf_setup(fcf_rows_200(240), "\\\"folder:f1\\\"")
+  for case in [
+    ("mine", [("mine", base_codec::json_bool(true))]),
+    ("watching", [("watching", base_codec::json_bool(true))]),
+    ("hidden", [("hidden", base_codec::json_bool(true))]),
+  ] {
+    let from120 = s120.ran.length()
+    let (v120, p120, _, r120, q120, st120) = fcf_ask(c120, s120, case.1, 30, false)
+    let from240 = s240.ran.length()
+    let (v240, p240, _, r240, q240, st240) = fcf_ask(c240, s240, case.1, 30, false)
+    let end240 = s240.ran.length()
+    let (w240, _, _, wr240, _, _) = fcf_ask(c240, s240, case.1, 30, true)
+    let mut diff = ""
+    let mut record_sql = 0
+    let mut record_sql_text = ""
+    for i in from240..<end240 {
+      let q = s240.ran[i]
+      if q.contains("INDEXED BY chat_pin_folder") { continue }
+      if q.contains("WHERE c.rowid IN (") || q.contains("c.json") || q.contains("o.json") {
+        record_sql += 1
+        record_sql_text += "\n  " + s240.ran_steps[i].to_string() + " " + q
+      }
+    }
+    if case.0 == "mine" && st240 > st120 + 8L {
+      let n = if q120 < q240 { q120 } else { q240 }
+      for i in 0..<n {
+        if s120.ran_steps[from120 + i] != s240.ran_steps[from240 + i] {
+          diff += "\n  #" + i.to_string() + " " + s120.ran_steps[from120 + i].to_string() + "->" + s240.ran_steps[from240 + i].to_string() + " " + s240.ran[from240 + i]
+        }
+      }
+    }
+    gp_must(p120 == "narrow" && p240 == "narrow", case.0 + ": paths " + p120 + "/" + p240)
+    gp_must(v240 == w240, case.0 + ": " + fc_differ(v240, w240))
+    gp_must(r120 == 0 && r240 == 0 && wr240 > 0, case.0 + ": reads " + r120.to_string() + "/" + r240.to_string() + " whole " + wr240.to_string())
+    gp_must(record_sql == 0, case.0 + ": record sql " + record_sql.to_string() + record_sql_text)
+    gp_must(q120 == q240, case.0 + ": sql count " + q120.to_string() + " vs " + q240.to_string())
+    // `visible_window` handles `mine` with flat steps; `watching`/`hidden` still scan their covering index
+    // (`chat_watched`/`chat_hidden`) for `apart_threads` with 0 record reads (same as `filter`).
+    if case.0 == "mine" {
+      gp_must(st240 <= st120 + 8L, case.0 + ": non-folder steps " + st120.to_string() + " vs " + st240.to_string() + diff)
+    }
+    gp_must(v120.contains("folder:f1") && v240.contains("folder:f1"), case.0 + ": folder shown")
+  }
+  s120.dispose()
+  s240.dispose()
+}
+
+test "filed rows column filters: mine hides empty and non-mine folders and counts a single collapsed mine chat" {
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<10 {
+    rows.push(gp_chat("o" + i.to_string(), i + 1, "f_other", FC_NOW - i.to_int64() * 1000L, mine=false))
+    rows.push(gp_chat("n" + i.to_string(), 100 + i, "f_one", FC_NOW - i.to_int64() * 1000L, mine=false))
+  }
+  rows.push(gp_chat("m0", 200, "f_one", FC_NOW - 50000L, mine=true))
+  let (core, shell) = fcf_setup(rows, "\\\"folder:f_empty\\\",\\\"folder:f_other\\\",\\\"folder:f_one\\\"")
+  let _ = gp_call(core, 810, "folder.create", "{\"scope\":\"" + OPS_WS + "\",\"id\":\"f_empty\",\"name\":\"empty\"}")
+  let mine = [("mine", base_codec::json_bool(true))]
+  let (narrow, path, makes, reads, _, _) = fcf_ask(core, shell, mine, 30, false)
+  let (whole, _, _, wreads, _, _) = fcf_ask(core, shell, mine, 30, true)
+  gp_must(path == "narrow" && makes == 1, path + ", makes " + makes.to_string())
+  gp_must(narrow == whole, fc_differ(narrow, whole))
+  gp_must(reads == 0 && wreads == 1, "reads " + reads.to_string() + " of " + wreads.to_string())
+  let doc = gp_parse(narrow)
+  gp_must(fcf_group(doc, "folder:f_empty").is_none(), "empty folder hidden")
+  gp_must(fcf_group(doc, "folder:f_other").is_none(), "non-mine folder hidden")
+  match fcf_group(doc, "folder:f_one") {
+    Some(g) => gp_must(present::cj_num(g, "chatCount").unwrap_or(-1.0).to_int() == 1, "f_one count")
+    None => panic("f_one missing")
+  }
+  shell.dispose()
+}
+
+test "filed rows column filters: expanded folder builds only window mine rows and skips non-mine slots" {
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<40 {
+    let is_mine = i >= 20
+    let at = FC_NOW - i.to_int64() * 1000L
+    let mut row = present::cj_with(gp_chat("e" + i.to_string(), i + 1, "f1", at, mine=is_mine), "createdAt", base_codec::json_int64(at))
+    if i == 20 {
+      row = present::cj_with(row, "agents", gp_parse("[{\"key\":\"ag-n\",\"runtime\":\"nova\",\"agentText\":\"Nova\"}]"))
+    } else if i == 30 {
+      row = present::cj_with(row, "agents", gp_parse("[{\"key\":\"ag-v\",\"runtime\":\"vega\",\"agentText\":\"Vega\"}]"))
+    }
+    rows.push(row)
+  }
+  let (core, shell) = fcf_setup(rows, "")
+  let mine = [("mine", base_codec::json_bool(true))]
+  let (narrow, path, makes, reads, _, _) = fcf_ask(core, shell, mine, 5, false)
+  let (whole, _, _, wreads, _, _) = fcf_ask(core, shell, mine, 5, true)
+  gp_must(path == "narrow" && makes == 1, path + ", makes " + makes.to_string())
+  gp_must(narrow == whole, fc_differ(narrow, whole))
+  gp_must(reads <= 5 && wreads == 20, "reads " + reads.to_string() + " of " + wreads.to_string())
+  let doc = gp_parse(narrow)
+  let trouble = match base_codec::json_get(doc, "trouble") { Some(t) => present::cj_string(t, "text").unwrap_or(""); None => "" }
+  gp_must(trouble.contains("nova") && !trouble.contains("vega"), "trouble: " + trouble)
+  match fcf_group(doc, "folder:f1") {
+    Some(g) => {
+      gp_must(present::cj_num(g, "chatCount").unwrap_or(-1.0).to_int() == 20, "chatCount 20")
+      let items = present::cj_arr(g, "items")
+      gp_must(items.length() == 5, "items " + items.length().to_string())
+      for d in items {
+        let id = present::cj_string(d, "id").unwrap_or("")
+        gp_must(id.starts_with("e2"), "non-mine occupied slot: " + id)
+      }
+    }
+    None => panic("f1 missing")
+  }
+  shell.dispose()
+}
+
+test "filed rows column filters: hidden_mode 2 takes narrow and matches whole" {
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<24 {
+    let mut row = gp_chat("h" + i.to_string(), i + 1, "f1", FC_NOW - i.to_int64() * 1000L, mine=true)
+    if i % 2 == 0 { row = present::cj_with(row, "hidden", base_codec::json_bool(true)) }
+    if i == 22 {
+      row = present::cj_with(row, "agents", gp_parse("[{\"key\":\"ag-n\",\"runtime\":\"nova\",\"agentText\":\"Nova\"}]"))
+    }
+    rows.push(row)
+  }
+  let (core, shell) = fcf_setup(rows, "\\\"folder:f1\\\"")
+  let run_direct = fn(whole : Bool) -> (String, String, Int) {
+    core.rows_memo = views::RowsMemo::new()
+    core.chats_windows.forget_made()
+    core.chats_windows.filed_whole = whole
+    let host = core.own_topic_host()
+    let briefs = core.confirmed_station_briefs(OPS_WS, is_online=host.is_online, lang=Some(host.lang))
+    let topic = protocol::Topic::{ name: "chats", params: [("scope", base_codec::json_str(OPS_WS)), ("groupBy", base_codec::json_str("arc"))] }
+    let filter = chats_filter_of(topic, false)
+    let work = ChatListWork::new(fn() -> Int64 { 0L })
+    let lists = ChatsAsk::{ ws: OPS_WS, briefs, host, marks: core.viewer_marks, mine_only: false, watching_only: false, hidden_mode: 2, unread_only: false, moves: [], move_parts: base_codec::json_obj([]), work: Some(work) }
+    let working : Array[String] = []
+    let made = match core.chats_project_arc(lists, topic, filter, None, false, working, core.chats_paging_of(OPS_WS, filter, topic, false), window=Some(5)) {
+      sql::SqlResult::Ok(v) => core_bus::view_text(core_bus::TypedView::Chats(v)).1
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    let reads = core.rows_memo.json_reads
+    core.chats_windows.filed_whole = false
+    (made, CHATS_PATHS[work.path], reads)
+  }
+  let (folded_n, folded_p, folded_r) = run_direct(false)
+  let (folded_w, _, folded_wr) = run_direct(true)
+  gp_must(folded_p == "narrow" && folded_r == 0 && folded_wr == 24, "folded: " + folded_p + " " + folded_r.to_string() + "/" + folded_wr.to_string())
+  gp_must(folded_n == folded_w, "folded: " + fc_differ(folded_n, folded_w))
+  pa_collapse(core, 911, "")
+  let (open_n, open_p, open_r) = run_direct(false)
+  let (open_w, _, open_wr) = run_direct(true)
+  gp_must(open_p == "narrow" && open_r <= 5 && open_wr == 24, "open: " + open_p + " " + open_r.to_string() + "/" + open_wr.to_string())
+  gp_must(open_n == open_w, "open: " + fc_differ(open_n, open_w))
+  gp_must(open_n.contains("nova"), "hidden row kept in hidden_mode=2: " + open_n)
+  shell.dispose()
+}

@@ -1072,6 +1072,25 @@ export class Directory extends ProductionDirectory {
   resetProvisionKeysMigration() {
     this.ctx.storage.sql.exec("DELETE FROM migrations WHERE name = 'provision_keys_workspace_level'");
   }
+  /** Simulates pre-migration feedback rows lacking `chat_workspace` (plus an optional raw truncated-context row). */
+  resetFeedbackChatWorkspaceMigration(rawRow?: { station: string; workspace: string; context: string | null }) {
+    this.ctx.storage.sql.exec("UPDATE feedback SET chat_workspace = NULL");
+    if (rawRow) {
+      const nextNum = ((this.ctx.storage.sql.exec("SELECT MAX(number) AS n FROM feedback").toArray()[0]?.n as number | null) ?? 0) + 1;
+      const now = nowSeconds();
+      const id = `01LEGACYFB${String(nextNum).padStart(16, "0")}`;
+      this.ctx.storage.sql.exec(
+        `INSERT INTO feedback (id, number, key, channel, sender, station, workspace, chat_workspace, account, title, body, area, reporter, context, logs, status, created_at, updated_at)
+         VALUES (?, ?, ?, 'stable', 'legacy-raw', ?, ?, NULL, NULL, 'truncated context', 'body', 'station', '', ?, NULL, 'new', ?, ?)`,
+        id, nextNum, `legacy-raw-${nextNum}`, rawRow.station, rawRow.workspace, rawRow.context, now, now,
+      );
+      this.ctx.storage.sql.exec(
+        "INSERT INTO feedback_replies (id, feedback, author, by, text, created_at) VALUES (?, ?, 'team', 'team@example.test', 'reply', ?)",
+        `01LEGACYRP${String(nextNum).padStart(16, "0")}`, id, now,
+      );
+    }
+    this.ctx.storage.sql.exec("DELETE FROM migrations WHERE name = 'feedback-chat-workspace'");
+  }
   /** `n` stations more listed in a workspace (none of them a machine), to reach its limit without enrolling each. */
   fillStations(workspace: string, n: number) {
     for (let i = 0; i < n; i++) this.ctx.storage.sql.exec("INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by) VALUES (?, ?, ?, ?, ?)", workspace, String(i).padStart(64, "f"), `filler ${i}`, nowSeconds(), "test");
@@ -1079,6 +1098,31 @@ export class Directory extends ProductionDirectory {
   /** `n` rigs more listed in a workspace (none of them a machine), to reach its rig limit without enrolling each. */
   fillRigs(workspace: string, n: number, by = "test") {
     for (let i = 0; i < n; i++) this.ctx.storage.sql.exec("INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by, rig) VALUES (?, ?, ?, ?, ?, 1)", workspace, String(i).padStart(64, "e"), `filler-rig ${i}`, nowSeconds(), by);
+  }
+  /** Seeds `n` team-replied station feedback reports in one DO RPC using real `addFeedback` + `replyToFeedback`. */
+  seedRepliedFeedback(station: string, homeWorkspace: string, chatWorkspace: string, n: number, prefix = "seed") {
+    const replies: { id: string; number: number; replyId: string }[] = [];
+    for (let i = 0; i < n; i++) {
+      const made = this.addFeedback({
+        key: `${prefix}-${i}`,
+        channel: "stable",
+        sender: `${prefix}-sender-${Math.floor(i / 20)}`,
+        station,
+        workspace: homeWorkspace,
+        account: null,
+        title: `${prefix} report ${i}`,
+        body: `body ${i}`,
+        area: "station",
+        reporter: "",
+        context: JSON.stringify({ session: `chat:${prefix}-${i}`, workspace: chatWorkspace }),
+        logs: null,
+      });
+      if (!made) throw new Error(`seedRepliedFeedback rate-limited at ${i}`);
+      const ans = this.replyToFeedback(made.id, "team@example.test", `reply ${i}`);
+      if ("undeliverable" in ans) throw new Error(`seedRepliedFeedback undeliverable: ${ans.undeliverable}`);
+      replies.push({ id: made.id, number: made.number, replyId: ans.id });
+    }
+    return replies;
   }
   /** A member-mail reservation made `secs` ago, against the fixed test clock. */
   ageAddedMail(workspace: string, email: string, secs: number) {
@@ -1325,6 +1369,27 @@ export class Station extends ProductionStation {
   }
   protected override state(station: string) {
     return this.#lateState.through(super.state(station));
+  }
+  #lateRelayToken = new LateOpening();
+  #failRelayToken = false;
+  /** Holds signing of the initial `relay_token` frame during socket opening until `letRelayToken`. */
+  holdRelayToken() {
+    this.#lateRelayToken.hold();
+  }
+  relayTokenHeld() {
+    return this.#lateRelayToken.held();
+  }
+  letRelayToken(fail = false) {
+    this.#failRelayToken = fail;
+    this.#lateRelayToken.go();
+  }
+  protected override async relayToken(station: string) {
+    const token = await this.#lateRelayToken.through(super.relayToken(station));
+    if (this.#failRelayToken) {
+      this.#failRelayToken = false;
+      throw new Error("relay token failed (test)");
+    }
+    return token;
   }
   // How its membership tokens are signed (membership.ts): the next `n` failing, or the next held until let go.
   #signFails = 0;

@@ -507,6 +507,9 @@ let words_keys : String =
 "android-misc.updates.httpStatus\u{1e}" +
 "android-misc.updates.incomplete\u{1e}" +
 "android-misc.updates.installingVersion\u{1e}" +
+"android-misc.updates.leftOut\u{1e}" +
+"android-misc.updates.leftOutGet\u{1e}" +
+"android-misc.updates.leftOutNote\u{1e}" +
 "android-misc.updates.mismatch\u{1e}" +
 "android-misc.updates.quarantined\u{1e}" +
 "android-misc.updates.ready\u{1e}" +
@@ -5593,6 +5596,9 @@ let words_keys : String =
 "web-pages.viz.detailsTitle\u{1e}" +
 "web-pages.viz.diffAdded\u{1e}" +
 "web-pages.viz.diffRemoved\u{1e}" +
+"web-pages.viz.moreParts\u{1e}" +
+"web-pages.viz.notAll\u{1e}" +
+"web-pages.viz.patchMore\u{1e}" +
 "web-pages.viz.rangeOverlap\u{1e}" +
 "web-pages.viz.stepperDecrease\u{1e}" +
 "web-pages.viz.stepperIncrease\u{1e}" +
@@ -6181,6 +6187,9 @@ let zh_packed : String =
 "下载返回 {status}\u{1e}" +
 "下载的文件不完整，请重试\u{1e}" +
 "正在安装 {version}\u{1e}" +
+"更新没装上\u{1e}" +
+"去下载\u{1e}" +
+"现在的版本可以继续用。想用新版，请到官网下载后替换。\u{1e}" +
 "下载的更新包校验失败（与发布的版本不一致），请稍后重试\u{1e}" +
 "这个版本上次安装后没能正常启动，已退回当前版本。等下一个版本发布后再更新\u{1e}" +
 "重启以更新到 {version}\u{1e}" +
@@ -11267,6 +11276,9 @@ let zh_packed : String =
 "详情\u{1e}" +
 "新增\u{1e}" +
 "删除\u{1e}" +
+"还有 {n} 项\u{1e}" +
+"内容太多，后面的没有显示\u{1e}" +
+"再显示 {n} 行\u{1e}" +
 "重叠区间\u{1e}" +
 "减少\u{1e}" +
 "增加\u{1e}" +
@@ -11855,6 +11867,9 @@ let zh_tw_packed : String =
 "下載回傳 {status}\u{1e}" +
 "下載的檔案不完整，請重試\u{1e}" +
 "正在安裝 {version}\u{1e}" +
+"更新沒裝上\u{1e}" +
+"去下載\u{1e}" +
+"現在的版本可以繼續用。想用新版，請到官網下載後替換。\u{1e}" +
 "下載的更新包驗證失敗（與發布的版本不一致），請稍後重試\u{1e}" +
 "這個版本上次安裝後沒能正常啟動，已退回目前版本。等下一個版本發布後再更新\u{1e}" +
 "重新啟動以更新到 {version}\u{1e}" +
@@ -16941,6 +16956,9 @@ let zh_tw_packed : String =
 "詳情\u{1e}" +
 "新增\u{1e}" +
 "刪除\u{1e}" +
+"還有 {n} 項\u{1e}" +
+"內容太多，後面的沒有顯示\u{1e}" +
+"再顯示 {n} 行\u{1e}" +
 "重疊區間\u{1e}" +
 "減少\u{1e}" +
 "增加\u{1e}" +
@@ -17529,6 +17547,9 @@ let en_packed : String =
 "Download failed: {status}\u{1e}" +
 "Download incomplete. Try again.\u{1e}" +
 "Installing {version}\u{1e}" +
+"Update not installed\u{1e}" +
+"Go to download\u{1e}" +
+"You can keep using this version. To get the new one, download it from our website and replace this app.\u{1e}" +
 "The downloaded update failed verification (it doesn't match the release). Try again later.\u{1e}" +
 "This version didn't start properly after it was last installed, so the app went back to the current version. Update again once the next version is out.\u{1e}" +
 "Restart to update to {version}\u{1e}" +
@@ -22615,6 +22636,9 @@ let en_packed : String =
 "Details\u{1e}" +
 "Added\u{1e}" +
 "Removed\u{1e}" +
+"{n} more\u{1e}" +
+"Too much to show: the rest is left out\u{1e}" +
+"Show {n} more lines\u{1e}" +
 "Overlap\u{1e}" +
 "Decrease\u{1e}" +
 "Increase\u{1e}" +
@@ -23203,6 +23227,9 @@ let ja_packed : String =
 "ダウンロードエラー：{status}\u{1e}" +
 "ダウンロードしたファイルが不完全です。もう一度お試しください。\u{1e}" +
 "{version} をインストール中\u{1e}" +
+"アップデートをインストールできませんでした\u{1e}" +
+"ダウンロードへ\u{1e}" +
+"今のバージョンはそのまま使えます。新しいバージョンを使うには、公式サイトからダウンロードして置き換えてください。\u{1e}" +
 "ダウンロードした更新の検証に失敗しました（リリースと一致しません）。しばらくしてからもう一度お試しください。\u{1e}" +
 "このバージョンは前回のインストール後に正常に起動できなかったため、現在のバージョンに戻しました。次のバージョンが公開されてから更新してください。\u{1e}" +
 "再起動して {version} にアップデート\u{1e}" +
@@ -28289,6 +28316,9 @@ let ja_packed : String =
 "詳細\u{1e}" +
 "追加\u{1e}" +
 "削除\u{1e}" +
+"ほか {n} 件\u{1e}" +
+"内容が多いため、この先は表示していません\u{1e}" +
+"さらに {n} 行を表示\u{1e}" +
 "重複区間\u{1e}" +
 "減らす\u{1e}" +
 "増やす\u{1e}" +
@@ -28877,6 +28907,9 @@ let ko_packed : String =
 "다운로드 실패: {status}\u{1e}" +
 "다운로드한 파일이 불완전합니다. 다시 시도하세요.\u{1e}" +
 "{version} 설치 중\u{1e}" +
+"업데이트가 설치되지 않았습니다\u{1e}" +
+"다운로드하러 가기\u{1e}" +
+"지금 버전은 계속 쓸 수 있습니다. 새 버전을 쓰려면 공식 사이트에서 다운로드해 교체하세요.\u{1e}" +
 "다운로드한 업데이트의 검증에 실패했습니다(릴리스와 일치하지 않음). 잠시 후 다시 시도하세요.\u{1e}" +
 "이 버전은 지난번 설치 후 정상적으로 시작되지 않아 현재 버전으로 되돌렸습니다. 다음 버전이 나오면 다시 업데이트하세요.\u{1e}" +
 "재시작하여 {version} 버전으로 업데이트\u{1e}" +
@@ -33963,6 +33996,9 @@ let ko_packed : String =
 "상세 정보\u{1e}" +
 "추가\u{1e}" +
 "삭제\u{1e}" +
+"{n}개 더 있음\u{1e}" +
+"내용이 많아 나머지는 표시하지 않았어요\u{1e}" +
+"{n}줄 더 보기\u{1e}" +
 "겹치는 구간\u{1e}" +
 "감소\u{1e}" +
 "증가\u{1e}" +

@@ -101,11 +101,11 @@ pub struct TypedChatSearchView {
 }
 
 pub fn search_view_to_json(v : TypedSearchView) -> String {
-  strip_null_fields(json::to_string(v), ["wait"], ["note"])
+  strip_null_fields_keeping(json::to_string(v), ["wait"], ["note"])
 }
 
 pub fn chat_search_view_to_json(v : TypedChatSearchView) -> String {
-  strip_null_fields(json::to_string(v), [], [])
+  strip_null_fields_keeping(json::to_string(v), [], [])
 }
 
 pub fn typed_search_same(a : TypedSearchView, b : TypedSearchView) -> Bool {

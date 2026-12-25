@@ -379,7 +379,7 @@ const R22_UNTYPED_TOPICS = new Set([
 // How many those are, held exactly: a topic added there fails, and one made typed lowers it.
 const R22_UNTYPED_MOST = 91;
 // How many functions of `core_bus` still read a view's struct back out of JSON (`typed_*_from_base`), held exactly.
-const R22_BRIDGE_MOST = 4;
+const R22_BRIDGE_MOST = 3;
 const BRIDGE_DIR = "packages/core_bus/src/";
 const R22_BRIDGE = /\bfn\s+(typed_\w*_from_base)\b/g;
 const BUS_OUT_SRC = "packages/core_runtime/src/bus_out.pion";
@@ -506,7 +506,6 @@ const R24_UNGUARDED_UPSERT_MOST = {
   "packages/store/src/count_fill.pion#chat_tag_counts": 1,
   "packages/store/src/entry_span.pion#entry_span": 5,
   "packages/store/src/maint_gen.pion#chat_counts": 4,
-  "packages/store/src/maint_gen.pion#chat_ws_counts": 4,
   "packages/store/src/maint_gen.pion#md_kept_v2": 2,
   "packages/store/src/md_kept_bytes.pion#log_bytes": 4,
   "packages/store/src/schema.pion#*": 1,
@@ -3013,7 +3012,7 @@ function fnNames(text, fn) {
 }
 
 /// Rule 22: each function saying a topic typed, the one making its view, and the topic that one's `else` makes.
-const R22_TYPED_VIEWS = [["router_typed_topic", "bus_router_sub_said", ""], ["typed_sub", "emit_typed", ""]];
+const R22_TYPED_VIEWS = [["router_typed_topic", "bus_router_sub_said", ""], ["typed_sub", "emit_typed", "chat"]];
 
 /// Rule 22: each topic `protocolText` (`topic_spec_fields`) knows that `busText` (`router_typed_topic`, `typed_sub`)
 /// says typed nowhere, `viewText` (`is_view_topic`) makes as no struct and `allowed` does not name (which only falls: a

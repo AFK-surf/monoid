@@ -19,6 +19,7 @@
 #import <Foundation/Foundation.h>
 #import <Speech/Speech.h>
 #include <TargetConditionals.h>
+#include <os/lock.h>
 #include <stdatomic.h>
 
 #include "speech_calls_utf8.h"
@@ -43,8 +44,7 @@ static dispatch_queue_t sf_speech_q(void) {
   return q;
 }
 
-// (what runs now, touched on sf_speech_q alone, but the tap's framer, which the tap owns while the engine runs; the
-// generation also as an atomic, for the tap and the start's own thread)
+// (what runs now, touched on sf_speech_q alone; the generation also as an atomic, for the tap and the start's own thread)
 static atomic_uint_fast64_t g_speech_gen;
 static sf_speech_gate g_gate;
 static AVAudioEngine *g_engine;
@@ -54,6 +54,12 @@ static SFSpeechRecognizer *g_recognizer;
 static SFSpeechAudioBufferRecognitionRequest *g_request;
 static SFSpeechRecognitionTask *g_task;
 static int g_native;
+
+// The unfinished 100 ms piece belongs to the recording, across engine replacements. Retire the old tap under
+// the same lock as its writes: a late buffer from it has the same speech generation as the new tap.
+static sf_speech_framer g_framer;
+static uint64_t g_tap;
+static os_unfair_lock g_framer_lock = OS_UNFAIR_LOCK_INIT;
 
 static void sf_speech_post(const char *json, int len) {
   if (len > 0) mb_post("speech", json, (size_t)len, NULL, 0);
@@ -85,7 +91,7 @@ static void sf_speech_post_words(const char *event, NSString *text) {
 }
 
 // (on sf_speech_q) stop the audio engine and its configuration observer
-static void sf_speech_stop_engine(void) {
+static void sf_speech_stop_engine(BOOL restarting) {
   if (g_config_obs) {
     [[NSNotificationCenter defaultCenter] removeObserver:g_config_obs];
     g_config_obs = nil;
@@ -95,11 +101,15 @@ static void sf_speech_stop_engine(void) {
     [g_engine stop];
     g_engine = nil;
   }
+  os_unfair_lock_lock(&g_framer_lock);
+  g_tap++;
+  if (!restarting) sf_speech_framer_reset(&g_framer, 0);
+  os_unfair_lock_unlock(&g_framer_lock);
 }
 
 // (on sf_speech_q) the engine and the recognizer let go of, nothing said
 static void sf_speech_teardown(void) {
-  sf_speech_stop_engine();
+  sf_speech_stop_engine(NO);
   if (g_task) {
     [g_task cancel];
     g_task = nil;
@@ -150,7 +160,7 @@ static BOOL sf_speech_format_valid(AVAudioFormat *fmt) {
 // (on sf_speech_q) create a fresh audio engine, tap its input node with the current hardware format, and start it;
 // re-entered on AVAudioEngineConfigurationChangeNotification when the route switches (built-in mic <-> Bluetooth HFP)
 static int sf_speech_start_engine(uint64_t gen, int native) {
-  sf_speech_stop_engine();
+  sf_speech_stop_engine(YES);
   AVAudioEngine *engine = [[AVAudioEngine alloc] init];
   AVAudioInputNode *input = engine.inputNode;
   AVAudioFormat *hwFmt = [input inputFormatForBus:0];
@@ -159,23 +169,10 @@ static int sf_speech_start_engine(uint64_t gen, int native) {
     sf_speech_fail(gen, "unavailable", nil);
     return 0;
   }
-  sf_speech_framer *framer = calloc(1, sizeof(sf_speech_framer));
-  sf_speech_piece_ctx *pctx = calloc(1, sizeof(sf_speech_piece_ctx));
-  if (!framer || !pctx) {
-    free(framer);
-    free(pctx);
-    sf_speech_fail(gen, "failed", nil);
-    return 0;
-  }
-  sf_speech_framer_reset(framer, outFmt.sampleRate);
-  pctx->gen = gen;
-  pctx->native = native;
+  uint64_t tap = g_tap;
   SFSpeechAudioBufferRecognitionRequest *request = g_request;
   if (request && !g_req_fmt) g_req_fmt = outFmt;
   AVAudioFormat *reqFmt = g_req_fmt;
-  // (the tap's own: the framer and its context are its to the end, freed as the block goes)
-  NSData *keep = [NSData dataWithBytesNoCopy:framer length:sizeof(sf_speech_framer) freeWhenDone:YES];
-  NSData *keep_ctx = [NSData dataWithBytesNoCopy:pctx length:sizeof(sf_speech_piece_ctx) freeWhenDone:YES];
   __block AVAudioConverter *converter = nil;
   __block AVAudioFormat *convSrcFmt = nil;
   @try {
@@ -186,8 +183,6 @@ static int sf_speech_start_engine(uint64_t gen, int native) {
                     format:nil
                      block:^(AVAudioPCMBuffer *buffer, AVAudioTime *when) {
                        (void)when;
-                       (void)keep;
-                       (void)keep_ctx;
                        if (gen != atomic_load(&g_speech_gen)) return;
                        AVAudioFormat *bufFmt = buffer.format;
                        AVAudioFrameCount frames = buffer.frameLength;
@@ -234,7 +229,7 @@ static int sf_speech_start_engine(uint64_t gen, int native) {
                        }
                        const AVAudioChannelCount ch = bufFmt.channelCount;
                        const BOOL interleaved = bufFmt.isInterleaved;
-                       sf_speech_framer_set_rate(framer, bufFmt.sampleRate);
+                       sf_speech_piece_ctx ctx = {gen, native};
                        float *const *f = buffer.floatChannelData;
                        int16_t *const *s16 = buffer.int16ChannelData;
                        if (!f && !s16) return;
@@ -275,7 +270,14 @@ static int sf_speech_start_engine(uint64_t gen, int native) {
                              }
                            }
                          }
-                         sf_speech_framer_push_f32(framer, mono, (int)k, sf_speech_piece, pctx);
+                         os_unfair_lock_lock(&g_framer_lock);
+                         if (tap != g_tap) {
+                           os_unfair_lock_unlock(&g_framer_lock);
+                           return;
+                         }
+                         sf_speech_framer_set_rate(&g_framer, bufFmt.sampleRate);
+                         sf_speech_framer_push_f32(&g_framer, mono, (int)k, sf_speech_piece, &ctx);
+                         os_unfair_lock_unlock(&g_framer_lock);
                          at += k;
                        }
                      }];
@@ -421,7 +423,7 @@ static void sf_speech_stop(int commit) {
     switch (sf_speech_gate_stop(&g_gate, commit, g_native && g_task != nil)) {
       case SF_SPEECH_STOP_AWAIT:
         // (its last words come as the recognizer finishes what it was handed: `final`, then `ended`)
-        sf_speech_stop_engine();
+        sf_speech_stop_engine(NO);
         [g_request endAudio];
         return;
       case SF_SPEECH_STOP_END:

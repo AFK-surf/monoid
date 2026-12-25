@@ -101,12 +101,11 @@ fn peek_name_of(stations : Option[codec::Json], address : String) -> String {
 ///|
 /// A station down, why and what comes of it, as the core says it: down for a security mode, why (its `blocked`); gone
 /// for its update, that it comes back by itself (its first problem's words); else how to bring it back.
-fn peek_down(s : Option[core_bus::TypedStationView]) -> String {
+fn peek_down(s : Option[PeekStation]) -> String {
   match s {
     Some(v) => {
-      let blocked = v.blocked.unwrap_or("")
-      if blocked != "" {
-        return blocked
+      if v.blocked != "" {
+        return v.blocked
       }
       if v.problems.length() > 0 && v.problems[0].key == "updating" {
         return v.problems[0].text
@@ -337,19 +336,19 @@ fn peek_screen_items(core : Core, address : String, screens : Option[codec::Json
 ///|
 /// Its files as its card's 文件 offers them (`drive`, its overview's): all of them; where it lends only some folders,
 /// under a heading each of those. Pressed, opened (the card closed first).
-fn peek_file_items(core : Core, address : String, drive : Option[core_bus::TypedDriveRoots], close : () -> Unit) -> Array[Option[sf::MenuItem]] {
+fn peek_file_items(core : Core, address : String, drive : Option[(Bool, Array[(String, String)])], close : () -> Unit) -> Array[Option[sf::MenuItem]] {
   let files : Array[Option[sf::MenuItem]] = [Some(sf::menu_item_of(tr("web-pages.drive.viewAll"), icon="folder", fn() {
     close()
     (core.open_drive)(address)
   }))]
   match drive {
-    Some(d) if d.anywhere != Some(true) && d.roots.length() > 0 => {
+    Some((anywhere, roots)) if !anywhere && roots.length() > 0 => {
       files.push(Option::None)
       files.push(Some(sf::menu_item_of(tr("web-pages.drive.pinnedFolders"), heading=true, fn() { })))
-      for r in d.roots {
-        files.push(Some(sf::menu_item_of(r.name, icon="folder", fn() {
+      for r in roots {
+        files.push(Some(sf::menu_item_of(r.0, icon="folder", fn() {
           close()
-          (core.open_folder)(address, r.path)
+          (core.open_folder)(address, r.1)
         })))
       }
     }
@@ -375,7 +374,7 @@ fn peek_file_items(core : Core, address : String, drive : Option[core_bus::Typed
 
 ///|
 /// It said what this core cannot read: no reading is on its way, so nothing shows as if one were.
-fn unreadable(s : Option[core_bus::TypedStationView]) -> Bool {
+fn unreadable(s : Option[PeekStation]) -> Bool {
   peek_has_problem(s, "incompatible")
 }
 
@@ -404,9 +403,9 @@ pub fn station_via(s : Option[codec::Json]) -> String {
 
 ///|
 /// The same of a station read (station_via).
-fn station_view_via(s : Option[core_bus::TypedStationView]) -> String {
+fn station_view_via(s : Option[PeekStation]) -> String {
   match s {
-    Some(v) => via_of(v.online, peek_has_problem(s, "updating"), v.reconnecting, collections::opt_bind(v.way, fn(w) { w.via }).unwrap_or(""))
+    Some(v) => via_of(v.online, peek_has_problem(s, "updating"), v.reconnecting, v.way_via)
     Option::None => via_of(false, false, false, "")
   }
 }
@@ -444,7 +443,8 @@ fn station_peek_node(
   let stations = (core.topic)("stations", ({ let pairs : Array[(String, codec::Json)] = [("scope", str(peek_scope(address)))]; collections::ordered_map_from_array(pairs) }))
   let screens = (core.topic)("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", str(address))]; collections::ordered_map_from_array(pairs) }))
   let row = fn() { peek_station_of(stations.get().value, address) }
-  let read = signals::computed(fn(_) { (station_view_read.v)(row()) }, loc="src/sfapp/settings/station_peek.pion@stillfail")
+  // `stations` yields `StationRow` (trimmed `HostRow` / `OverviewRow`), never full `StationView`.
+  let read = signals::computed(fn(_) { peek_station_of_row(row()) }, loc="src/sfapp/settings/station_peek.pion@stillfail")
   let s = fn() { read.get() }
   let online = fn() { peek_online(s()) && offline_note() == "" }
   let stations_err = fn() {
@@ -486,7 +486,7 @@ fn station_peek_node(
             peek_alert_node(col, s)
             col.show(fn() { peek_running(s()) > 0 }, at_once=true, fn(busy) {
               busy.row(.Is(true), loc="src/sfapp/settings/station_peek.pion@stillfail").gap(.Is(6.0), loc="src/sfapp/settings/station_peek.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/settings/station_peek.pion@stillfail") |> ignore
-              sf::state_dot_node(busy, fn() { station_peek_dot(s(), offline_note()) }, loc="src/sfapp/settings/station_peek.pion@stillfail")
+              sf::state_dot_node(busy, fn() { peek_dot_of(s(), offline_note()) }, loc="src/sfapp/settings/station_peek.pion@stillfail")
               busy.box(fn(rn) {
                 rn
                 .words(.By(fn() {

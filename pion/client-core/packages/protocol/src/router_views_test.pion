@@ -334,3 +334,54 @@ test "router views: a quiet refresh of all tells nothing where it is alike, and 
   go()
   rv_must(told == ["whole"], "changed: told " + told.join(","))
 }
+
+fn rv_station_view(summary : String, with_login : Bool) -> core_bus::TypedView {
+  let ml = if with_login { "[{\"runtime\":\"claude\",\"offered\":true,\"usable\":true,\"email\":\"lin@example.com\"}]" } else { "[]" }
+  let lg = if with_login { ",\"login\":{\"profile\":\"p1\",\"state\":\"needs_code\",\"startedAt\":1,\"expiresAt\":2}" } else { "" }
+  let text = "{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"summary\":\"" + summary + "\",\"online\":true,\"stateText\":\"idle\",\"overview\":{\"machineLogins\":" + ml + ",\"profiles\":[{\"id\":\"p1\",\"name\":\"Work\"" + lg + "}]}}"
+  match core_bus::view_read("station", text) {
+    Some(v) => v
+    None => panic("made-up station")
+  }
+}
+
+test "router views: wire station converts View to Value for diff_at, force_read updates last_value, and unsubscribe sanitizes kept logins" {
+  let value = [rv_station_view("one", true)]
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  r.set_topic_evaluator(fn(id : Int64, _topic : Topic) -> Option[CoreEvent] {
+    Some(CoreEvent::View(id, value[0]))
+  })
+  r.set_gen_of(fn(_ : Topic) -> (Int64, Int64) { (1L, 0L) })
+  let topic = Topic::{ name: "station", params: [("scope", base_codec::json_str("ws1")), ("station", base_codec::json_str("ws1/st1"))] }
+  match r.handle(CoreRequest::Subscribe(1L, topic, true, None, None, SubGen::none())) {
+    Some(CoreEvent::Value(1L, _, None)) => ()
+    _ => panic("subscribe must emit Wire Value for station")
+  }
+  value[0] = rv_station_view("two", true)
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, _, _, _)) => ()
+    _ => panic("refresh must emit Delta for station on Wire")
+  }
+  value[0] = rv_station_view("three", true)
+  match r.refresh_sub_force(1L) {
+    Some((_, CoreEvent::Value(1L, _, None))) => ()
+    _ => panic("force_read must emit Wire Value for station")
+  }
+  rv_must(r.refresh_sub(1L).is_none(), "refresh after force_read must not resend duplicate whole value")
+  let tok = rv_kept(r, 1L)
+  let (kept_opt, _) = r.kept.take(topic, Some(tok), 1L, 0L, base_codec::Json::Null)
+  let kept = match kept_opt {
+    Some(v) => v
+    None => panic("kept wire station missing")
+  }
+  let kept_text = base_codec::json_stringify(kept)
+  rv_must(!kept_text.contains("machineLogins") && !kept_text.contains("needs_code") && !kept_text.contains("\"login\":"), "kept wire station leaked logins: " + kept_text)
+  rv_must(kept_text.contains("\"summary\":\"three\""), "kept wire station lost summary: " + kept_text)
+  // Re-subscribing with live logins after unsubscribe must send Value, not Same.
+  match r.handle(CoreRequest::Subscribe(2L, topic, true, None, Some(tok), SubGen::none())) {
+    Some(CoreEvent::Value(2L, _, None)) => ()
+    _ => panic("consumed/sanitized kept token must emit Value")
+  }
+}

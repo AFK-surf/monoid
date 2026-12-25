@@ -610,27 +610,39 @@ pub fn workspace_plugin_node(v : view::View, core : settings::Core, here : () ->
 ///|
 /// A workspace plugin's sidebar applet as a page of its own (`设置 › 插件 › … › <view>`, `.WorkspacePluginView`): its
 /// plugin (`<station>#<id>`, sfbase's plugin_route_of) and view, drawn by sfbase's plugin_view_node, titled as its
-/// manifest titles it once its module is here, its plugin's name before.
-pub fn plugin_view_page_node(v : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, plugin : String, view : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
+/// manifest titles it once its module is here, its plugin's name before. `over`: its second page
+/// (`.WorkspacePluginLayer`), which the first puts over itself (sfbase's plugin_view_pages.pion). On a phone (no `width`)
+/// the plugin's tree is the page's own, on no card: its lists and its code reach the page's sides.
+pub fn plugin_view_page_node(v : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, plugin : String, view : String, over? : Bool, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
   let (station, id) = match sfbase::plugin_route_of(plugin) {
     Some(p) => p
     Option::None => ("", plugin)
   }
+  let over = match over { Some(o) => o, None => false }
   let ws = fn() { here().workspace }
   let pv = fn() {
     let (name, params) = sfbase::plugin_ask(ws(), station, id)
     (core.topic)(name, params).get().value
   }
+  v.pick(at_once=true, fn() { if sfbase::plugins_on(ws()) && station != "" { ws() } else { "" } }, fn(at, w) {
+    if w != "" {
+      let seen = sfbase::plugin_view_of(w, station, id, view)
+      if !over {
+        sfbase::plugin_layer_opens_node(at, seen, .Setting(.WorkspacePluginView(plugin, view)), fn() { (core.push)(.WorkspacePluginLayer(plugin, view)) })
+      }
+    }
+  }, loc="src/sfpages/plugin_workspace.pion@stillfail")
   let title = fn() {
     // (the workspace's plugins off: nothing of it read)
     if !sfbase::plugins_on(ws()) || ws() == "" || station == "" {
       return view
     }
-    let t = sfbase::plugin_view_of(ws(), station, id, view).title.get()
+    let t = sfbase::plugin_view_title(sfbase::plugin_view_of(ws(), station, id, view), over)
     if t != "" { t } else if pv() is Some(codec::Json::Object(_)) { plugin_name(pv()) } else { view }
   }
+  let which = if over { sfbase::PluginViewPage::Second } else { sfbase::PluginViewPage::First }
   let has_embed = fn() {
-    if !sfbase::plugins_on(ws()) || ws() == "" || station == "" {
+    if over || !sfbase::plugins_on(ws()) || ws() == "" || station == "" {
       false
     } else {
       !(sfbase::plugin_view_of(ws(), station, id, view).embed.get() is sfbase::PluginViewEmbed::None)
@@ -641,10 +653,18 @@ pub fn plugin_view_page_node(v : view::View, src : sfbase::Source, core : settin
     if !embedded {
       // Pure .mbui / sidebar-applet / loading view: keep standard sf::page_node layout (`width`, `tips`, `said`, safe-area `frame().foot`).
       sf::page_node(host, title, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, fn() { ["view"] }, fn(b, _key) {
+        if width is Option::None {
+          b.box(fn(pad) {
+            sf::style_node(pad, fn() { ui::style(w=.Full, px=.S0, py=.S2) }, loc="src/sfpages/plugin_workspace.pion@stillfail")
+            sfbase::plugin_view_node(pad, src, ws, id, view, of=station, page=which)
+          }, loc="src/sfpages/plugin_workspace.pion@stillfail")
+          |> ignore
+          return
+        }
         sf::page_card_node(b, fn(k) {
           k.box(fn(pad) {
             sf::style_node(pad, fn() { ui::style(px=.S3, py=.S2_5) }, loc="src/sfpages/plugin_workspace.pion@stillfail")
-            sfbase::plugin_view_node(pad, src, ws, id, view, of=station)
+            sfbase::plugin_view_node(pad, src, ws, id, view, of=station, page=which)
           }, loc="src/sfpages/plugin_workspace.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/plugin_workspace.pion@stillfail")
@@ -684,8 +704,9 @@ pub fn plugin_view_page_node(v : view::View, src : sfbase::Source, core : settin
       page.box(fn(body) {
         body.grow(.Is(1.0), loc="src/sfpages/plugin_workspace.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/plugin_workspace.pion@stillfail") |> ignore
         body.padding(.By(fn() { (12.0, if said is Some(_) { frame().top + 10.0 } else { 10.0 }, 12.0, frame().foot + 10.0) }), loc="src/sfpages/plugin_workspace.pion@stillfail") |> ignore
-        sfbase::plugin_view_node(body, src, ws, id, view, of=station, embed=fn(eb, emb) {
-          plugin_embed_node(eb, src, ws(), emb)
+        sfbase::plugin_view_node(body, src, ws, id, view, of=station, page=which, embed=fn(eb, emb) {
+          // (the view's own workspace: another one makes it all anew)
+          plugin_embed_node(eb, src, signals::untracked(ws), emb)
         })
       }, loc="src/sfpages/plugin_workspace.pion@stillfail")
       |> ignore

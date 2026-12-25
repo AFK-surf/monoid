@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { loadAddon, type Endpoint } from "../../../../station/test/support/mesh/endpoint.ts";
-import { Store } from "../../../../station/src/store/store.ts";
+import { TestStore } from "./test-store.ts";
 import { adminRaw, LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
 import { binOf, chat, closers, fresh, given, launch, plane, readJson, rows, setupRetireHarness, skip, stationDir, type Launched } from "./fault-replica-retire-harness.ts";
 
@@ -59,7 +59,7 @@ async function memberAsk(conn: any, method: string, path: string, body?: unknown
   return { status: r.status, text, json };
 }
 
-async function memberChat(conn: any, store: Store, profile: string, text: string, detail: () => string): Promise<{ key: string; thread: number }> {
+async function memberChat(conn: any, store: TestStore, profile: string, text: string, detail: () => string): Promise<{ key: string; thread: number }> {
   const made = await memberAsk(conn, "POST", "/sessions", { runtime: "claude", profile });
   assert.equal(made.status, 200, made.text);
   const key: string = made.json.key;
@@ -91,11 +91,11 @@ async function ask(ep: Endpoint, station: string, addr: string, workspace: strin
 }
 
 const openStore = (data: string) => {
-  const s = Store.open(join(data, "stillfail.db"), join(data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
+  const s = new TestStore(data);
   closers.push(() => s.close());
   return s;
 };
-const tokenOf = (s: Store, key: string) => (s.getSession(key) as any).token as string;
+const tokenOf = (s: TestStore, key: string) => s.getSession(key)!.token;
 const borrowedOf = (data: string) => Object.values(readJson(join(data, "xshare", "state.json"))?.borrowed ?? {}) as any[];
 const lettersOf = (data: string) => rows<{ thread: number; author: string; text: string; way: string }>(data, "SELECT thread, author, text, json_extract(letter, '$.way') AS way FROM letters ORDER BY rowid");
 

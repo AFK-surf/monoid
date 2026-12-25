@@ -1,13 +1,22 @@
 // A group number selects candidates. Verify each live member before sending a signal.
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { win32 } from "node:path";
-import { runnerBinary } from "../src/platform/processes.ts";
+import { fileURLToPath } from "node:url";
 import { type Processes, type ProcessRow, safe, same, signalVerified, unix, unverifiedError, validPid } from "./left-running.ts";
 
 // Windows keeps a whole job in the object owned by its runner. Only that direct child's PID is a target.
 // Query one PID at a time. A reused ID must not keep a different runner alive.
 export function runnerPath(path: string) {
   return win32.resolve(path);
+}
+
+/// The runner this run's stations and tests start: STILLFAIL_RUNNER, else the one cargo built here.
+function runner(): string {
+  const built = fileURLToPath(new URL("../native/runner/target/release/stillfail-runner.exe", import.meta.url));
+  const found = [process.env.STILLFAIL_RUNNER, built].find((p) => p && existsSync(p));
+  if (!found) throw new Error("stillfail-runner is not there");
+  return found;
 }
 
 function windows(id: number): Processes {
@@ -21,7 +30,7 @@ function windows(id: number): Processes {
       "[IO.Path]::GetFullPath($_.ExecutablePath) -ne $env:TEST_RUNNER -or " +
       "$_.CommandLine -notmatch ' --job -- ') { throw 'unknown job' } " +
       "Write-Output $_.CreationDate.Ticks }",
-    ], { encoding: "utf8", windowsHide: true, env: { ...process.env, TEST_RUNNER: runnerPath(runnerBinary()) } });
+    ], { encoding: "utf8", windowsHide: true, env: { ...process.env, TEST_RUNNER: runnerPath(runner()) } });
     if (result.status !== 0) throw new Error("could not verify job runner " + pid);
     const start = result.stdout.trim();
     if (/^\d+$/.test(start)) return { pid, ppid: process.pid, pgid: pid, start };

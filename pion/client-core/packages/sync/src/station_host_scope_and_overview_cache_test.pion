@@ -299,6 +299,10 @@ test "station page: twelve pages made again in turn decorate nothing and read no
     let out : Array[String] = []
     for t in pages {
       match core.evaluate_station_topic(1L, t) {
+        Some(protocol::CoreEvent::View(_, core_bus::TypedView::Station(sv))) => {
+          let (_, text) = core_bus::view_text(core_bus::TypedView::Station(sv))
+          out.push(text)
+        }
         Some(protocol::CoreEvent::Value(_, v, _)) => out.push(base_codec::json_stringify(v))
         _ => panic("no station page")
       }

@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join as joinPath } from "node:path";
 import test from "node:test";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { harness } from "./harness.ts";
@@ -1664,5 +1667,149 @@ test("GET /v1/me includes feedback_latest revision tokens only for workspaces wi
     assert.deepEqual(me3.feedback_latest, { [ws1]: `1:1:2:${maxReplyId}` });
   } finally {
     await h.close();
+  }
+});
+
+test("shared-station feedback in another workspace past FEEDBACK_SHOWN does not hide a workspace's own feedback or feedback_latest", async () => {
+  const h = await harness();
+  try {
+    const { id: wsA, station: s1, aliceTokens } = await workspace(h);
+    const alice = h.as(aliceTokens);
+    const admin = h.as(aliceTokens, "admin");
+    const wsB = ((await (await alice("POST", "/v1/workspaces", { name: "Beta Workspace" })).json()) as { id: string }).id;
+    await join(h, alice, wsB, s1);
+
+    // Enroll a second station S2 dedicated to wsB.
+    const s2Enroll = (await (await alice("POST", `/v1/workspaces/${wsB}/enrollments`, { name: "cedar" })).json()) as { token: string };
+    const s2 = await key();
+    assert.equal(
+      (await h.fetch("/v1/stations/enroll", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ token: s2Enroll.token, station: s2.id, signature: await s2.sign(`stillfail-station-enroll-v1:${h.origin}:${s2Enroll.token}:${s2.id}`) }),
+      })).status,
+      200,
+    );
+
+    // Two older team-replied reports in wsB: #1 on shared station S1 (context.workspace), #2 on dedicated station S2 (legacy context.link).
+    const r1 = (await (await send(h, s1, report({ key: "wsB-s1", title: "wsB on shared", context: { session: "chat:b-1", workspace: wsB } }))).json()) as { id: string; number: number };
+    const r2 = (await (await send(h, s2, report({ key: "wsB-s2", title: "wsB on dedicated", context: { session: "chat:b-2", link: `${h.origin}/o/${wsB}/${s2.id}/chat%3Ab-2` } }))).json()) as { id: string; number: number };
+    const rep1 = (await (await admin("POST", `/v1/admin/feedback/${r1.id}/reply`, { text: "reply wsB 1" })).json()) as { id: string };
+    const rep2 = (await (await admin("POST", `/v1/admin/feedback/${r2.id}/reply`, { text: "reply wsB 2" })).json()) as { id: string };
+
+    // 200 (= FEEDBACK_SHOWN) newer team-replied reports in wsA on shared station S1.
+    const dir = (await h.object("DIRECTORY", "primary")) as unknown as {
+      seedRepliedFeedback(station: string, homeWs: string, chatWs: string, n: number, prefix?: string): Promise<{ id: string; number: number; replyId: string }[]>;
+    };
+    const wsAReports = await dir.seedRepliedFeedback(s1.id, wsA, wsA, 200, "wsA-flood");
+    const wsAMaxNum = wsAReports.at(-1)!.number;
+    const wsAMaxReplyId = wsAReports.map((r) => r.replyId).sort().at(-1)!;
+    const wsBMaxReplyId = [rep1.id, rep2.id].sort().at(-1)!;
+
+    // wsB's own feedback endpoint must still return both wsB reports.
+    const shownB = ((await (await alice("GET", `/v1/workspaces/${wsB}/feedback`)).json()) as { feedback: { number: number; title: string }[] }).feedback;
+    assert.deepEqual(shownB.map((f) => [f.number, f.title]), [[r2.number, "wsB on dedicated"], [r1.number, "wsB on shared"]]);
+
+    // GET /v1/me must include both wsB and wsA in feedback_latest with exact counts.
+    const me = (await (await alice("GET", "/v1/me")).json()) as { feedback_latest: Record<string, string> };
+    assert.equal(me.feedback_latest[wsB], `2:${r2.number}:2:${wsBMaxReplyId}`);
+    assert.equal(me.feedback_latest[wsA], `200:${wsAMaxNum}:200:${wsAMaxReplyId}`);
+
+    // Removing shared station S1 from wsB hides S1's wsB report while keeping S2's wsB report.
+    assert.equal((await alice("DELETE", `/v1/workspaces/${wsB}/stations/${s1.id}`)).status, 200);
+    const shownBAfter = ((await (await alice("GET", `/v1/workspaces/${wsB}/feedback`)).json()) as { feedback: { number: number; title: string }[] }).feedback;
+    assert.deepEqual(shownBAfter.map((f) => [f.number, f.title]), [[r2.number, "wsB on dedicated"]]);
+    const meAfter = (await (await alice("GET", "/v1/me")).json()) as { feedback_latest: Record<string, string> };
+    assert.equal(meAfter.feedback_latest[wsB], `1:${r2.number}:1:${rep2.id}`);
+  } finally {
+    await h.close();
+  }
+});
+
+test("initSchema backfills feedback.chat_workspace on pre-existing rows (including legacy links and truncated context) and moveImport recomputes it", async () => {
+  const dir = await mkdtemp(joinPath(tmpdir(), "sf-feedback-chat-ws-"));
+  let signingKey = "";
+  let wsA = "";
+  let wsB = "";
+  let rWorkspaceNum = 0;
+  let rLinkNum = 0;
+  let expectedWsBLatest = "";
+  let exported: unknown = null;
+  try {
+    {
+      const h = await harness({ persist: dir });
+      try {
+        signingKey = h.signingKey;
+        const { id, station, aliceTokens } = await workspace(h);
+        wsA = id;
+        const alice = h.as(aliceTokens);
+        const admin = h.as(aliceTokens, "admin");
+        wsB = ((await (await alice("POST", "/v1/workspaces", { name: "Legacy Target" })).json()) as { id: string }).id;
+        await join(h, alice, wsB, station);
+
+        const r1 = (await (await send(h, station, report({ key: "legacy-ws", title: "context workspace", context: { session: "chat:l-1", workspace: wsB } }))).json()) as { id: string; number: number };
+        const r2 = (await (await send(h, station, report({ key: "legacy-link", title: "context link", context: { session: "chat:l-2", link: `${h.origin}/o/${wsB}/${station.id}/chat%3Al-2` } }))).json()) as { id: string; number: number };
+        rWorkspaceNum = r1.number;
+        rLinkNum = r2.number;
+        const rep1 = (await (await admin("POST", `/v1/admin/feedback/${r1.id}/reply`, { text: "reply 1" })).json()) as { id: string };
+        const rep2 = (await (await admin("POST", `/v1/admin/feedback/${r2.id}/reply`, { text: "reply 2" })).json()) as { id: string };
+        expectedWsBLatest = `2:${r2.number}:2:${[rep1.id, rep2.id].sort().at(-1)!}`;
+
+        const dirObj = (await h.object("DIRECTORY", "primary")) as unknown as {
+          seedRepliedFeedback(station: string, homeWs: string, chatWs: string, n: number, prefix?: string): Promise<{ id: string; number: number; replyId: string }[]>;
+          resetFeedbackChatWorkspaceMigration(rawRow?: { station: string; workspace: string; context: string | null }): Promise<void>;
+        };
+        await dirObj.seedRepliedFeedback(station.id, wsA, wsA, 200, "legacy-flood");
+        // Clear chat_workspace, remove migration marker, and add a truncated non-JSON context row to simulate pre-column storage.
+        await dirObj.resetFeedbackChatWorkspaceMigration({
+          station: station.id,
+          workspace: wsB,
+          context: `{"session":"chat:cut","workspace":"${wsB}`,
+        });
+      } finally {
+        await h.close();
+      }
+    }
+    {
+      // Reopen on the same storage: initSchema runs migrateFeedbackChatWorkspace once.
+      const h = await harness({ persist: dir, signingKey });
+      try {
+        const alice = h.as(await h.login("alice"));
+        const shownB = ((await (await alice("GET", `/v1/workspaces/${wsB}/feedback`)).json()) as { feedback: { number: number; title: string }[] }).feedback;
+        assert.deepEqual(shownB.map((f) => [f.number, f.title]), [[rLinkNum, "context link"], [rWorkspaceNum, "context workspace"]]);
+        const me = (await (await alice("GET", "/v1/me")).json()) as { feedback_latest: Record<string, string> };
+        assert.equal(me.feedback_latest[wsB], expectedWsBLatest);
+
+        // moveExport omits derived chat_workspace; moveImport recomputes it on the destination cloud.
+        await h.setMoving(true);
+        exported = await (await h.fetch("/v1/admin/move/export", { method: "POST", headers: { authorization: `Bearer ${h.adminToken}` } })).json();
+        const exportedFeedback = (exported as { directory: { feedback: Record<string, unknown>[] } }).directory.feedback;
+        assert.ok(exportedFeedback.length >= 203);
+        assert.ok(exportedFeedback.every((row) => !("chat_workspace" in row)), "moveExport omits derived chat_workspace");
+      } finally {
+        await h.close();
+      }
+    }
+    {
+      const dest = await harness({ moving: true, signingKey });
+      try {
+        const imp = await dest.fetch("/v1/admin/move/import", {
+          method: "POST",
+          headers: { authorization: `Bearer ${dest.adminToken}`, "content-type": "application/json" },
+          body: JSON.stringify(exported),
+        });
+        assert.equal(imp.status, 200);
+        await dest.setMoving(false);
+        const alice = dest.as(await dest.login("alice"));
+        const shownB = ((await (await alice("GET", `/v1/workspaces/${wsB}/feedback`)).json()) as { feedback: { number: number; title: string }[] }).feedback;
+        assert.deepEqual(shownB.map((f) => [f.number, f.title]), [[rLinkNum, "context link"], [rWorkspaceNum, "context workspace"]]);
+        const me = (await (await alice("GET", "/v1/me")).json()) as { feedback_latest: Record<string, string> };
+        assert.equal(me.feedback_latest[wsB], expectedWsBLatest);
+      } finally {
+        await dest.close();
+      }
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });

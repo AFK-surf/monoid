@@ -1419,8 +1419,7 @@ fn ClientCore::evaluate_chat_peek_topic(self : ClientCore, id : Int64, topic : p
                 fails_gone=self.current_fails_gone_for_station(final_st),
               )
               let raw_j = row.as_json()
-              let at = match base_codec::json_get(raw_j, "lastActiveAt") { Some(v) => Some(v); None => base_codec::json_get(raw_j, "lastActive") }
-              return Some(protocol::CoreEvent::Value(id, self.chat_item_shown(row_j, raw_j, last_active_at=at), None))
+              return Some(protocol::CoreEvent::Value(id, self.chat_item_shown(row_j, raw_j, last_active_at=match base_codec::json_get(raw_j, "lastActiveAt") { Some(v) => Some(v); None => base_codec::json_get(raw_j, "lastActive") }), None))
             }
             None => ()
           }
@@ -1446,10 +1445,7 @@ fn ClientCore::evaluate_chat_peek_topic(self : ClientCore, id : Int64, topic : p
       }
       return Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None))
     }
-    sql::SqlResult::Ok((Some(j), raw)) => {
-      let at = match base_codec::json_get(raw, "lastActiveAt") { Some(v) => Some(v); None => base_codec::json_get(raw, "lastActive") }
-      return Some(protocol::CoreEvent::Value(id, self.chat_item_shown(j, raw, last_active_at=at), None))
-    }
+    sql::SqlResult::Ok((Some(j), raw)) => return Some(protocol::CoreEvent::Value(id, self.chat_item_shown(j, raw, last_active_at=match base_codec::json_get(raw, "lastActiveAt") { Some(v) => Some(v); None => base_codec::json_get(raw, "lastActive") }), None))
   }
 }
 
@@ -1463,9 +1459,7 @@ fn ClientCore::chat_row_opener(self : ClientCore, row : core_bus::TypedChatItem)
 }
 
 fn brief_addresses(briefs : Array[views::StationBrief]) -> Array[String] {
-  let out : Array[String] = []
-  for b in briefs { out.push(b.address) }
-  out
+  let out : Array[String] = []; for b in briefs { out.push(b.address) }; out
 }
 
 /// A chat's whole row with where its Slack, Feishu or Comma thread opens (`#rowMenu`'s `#whereIn`), by its connect as
@@ -1473,26 +1467,22 @@ fn brief_addresses(briefs : Array[views::StationBrief]) -> Array[String] {
 fn with_row_origin_links(row : core_bus::TypedChatItem, raw : base_codec::Json, part : base_codec::Json) -> core_bus::TypedChatItem {
   let origin = present::cj_at(raw, "origin")
   let mut shown = row
-  match present::cj_string(raw, "connect") {
-    Some(key) if present::cj_is_obj(origin) && !present::cj_true(raw, "pending") => {
-      for c in present::cj_arr(part, "connects") {
-        if present::cj_string(c, "id") != Some(key) { continue }
-        let kind = present::cj_string(c, "kind").unwrap_or("slack")
-        let surface = if kind == "slack" { "slack" } else { kind + ":" + key }
-        for link in present::chat_origin_links(surface, origin, [c]) {
-          match link {
-            ("slackUrl", base_codec::Json::Str(s)) => shown = core_bus::TypedChatItem::{ ..shown, slack_url: Some(s) }
-            ("slackApp", base_codec::Json::Str(s)) => shown = core_bus::TypedChatItem::{ ..shown, slack_app: Some(s) }
-            ("feishuUrl", base_codec::Json::Str(s)) => shown = core_bus::TypedChatItem::{ ..shown, feishu_url: Some(s) }
-            ("commaUrl", base_codec::Json::Str(s)) => shown = core_bus::TypedChatItem::{ ..shown, comma_url: Some(s) }
-            ("commaApp", base_codec::Json::Str(s)) => shown = core_bus::TypedChatItem::{ ..shown, comma_app: Some(s) }
-            _ => ()
-          }
+  if present::cj_string(raw, "connect") is Some(key) && present::cj_is_obj(origin) && !present::cj_true(raw, "pending") {
+    for c in present::cj_arr(part, "connects") {
+      if present::cj_string(c, "id") != Some(key) { continue }
+      let kind = present::cj_string(c, "kind").unwrap_or("slack")
+      for link in present::chat_origin_links(if kind == "slack" { "slack" } else { kind + ":" + key }, origin, [c]) {
+        match link {
+          ("slackUrl", base_codec::Json::Str(s)) => shown = core_bus::TypedChatItem::{ ..shown, slack_url: Some(s) }
+          ("slackApp", base_codec::Json::Str(s)) => shown = core_bus::TypedChatItem::{ ..shown, slack_app: Some(s) }
+          ("feishuUrl", base_codec::Json::Str(s)) => shown = core_bus::TypedChatItem::{ ..shown, feishu_url: Some(s) }
+          ("commaUrl", base_codec::Json::Str(s)) => shown = core_bus::TypedChatItem::{ ..shown, comma_url: Some(s) }
+          ("commaApp", base_codec::Json::Str(s)) => shown = core_bus::TypedChatItem::{ ..shown, comma_app: Some(s) }
+          _ => ()
         }
-        break
       }
+      break
     }
-    _ => ()
   }
   shown
 }
@@ -1500,10 +1490,7 @@ fn with_row_origin_links(row : core_bus::TypedChatItem, raw : base_codec::Json, 
 /// `Boolean(row.archived)` of a chat's row as its station said it (`sync.ts` `chatPeekShown`).
 fn peek_row_archived(row : base_codec::Json) -> Bool {
   match base_codec::json_get(row, "archived") {
-    Some(base_codec::Json::Bool(b)) => b
-    Some(base_codec::Json::Num(n, _)) => n != 0.0
-    Some(base_codec::Json::Str(s)) => s.length() > 0
-    Some(base_codec::Json::Obj(_)) | Some(base_codec::Json::Arr(_)) => true
-    _ => false
+    Some(base_codec::Json::Bool(b)) => b; Some(base_codec::Json::Num(n, _)) => n != 0.0; Some(base_codec::Json::Str(s)) => s.length() > 0
+    Some(base_codec::Json::Obj(_)) | Some(base_codec::Json::Arr(_)) => true; _ => false
   }
 }

@@ -149,6 +149,7 @@ fn active_progress_live(db : sql_db::Db, owner : TurnOwner, key : String, home :
   if kind == "start" && field(ev,"step") == "tool" {
     let _ = slide_mid_turn_wait(owner, key, owner.mono_ms())
     owner.failover.spans.tool(key)
+    if !run.compact { ledger_note_tool_call(owner, key, run.turn) }
     if !ap.open_tools.contains(id) { ap.open_tools.push(id) }
     return
   }

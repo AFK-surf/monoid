@@ -841,7 +841,7 @@ pub fn project_chats(
   let need_totals = filter.group_by_project || personal_collapsed
   let groups_first = need_totals && !db.verified_tables.contains("chat_counts")
   if groups_first {
-    match memo.reading(db, fn() { list.group_totals(db, wq, store_filter, 0, totals) }) {
+    match memo.reading(db, fn() { list.group_totals(db, wq, store_filter, totals) }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
@@ -853,8 +853,7 @@ pub fn project_chats(
   }
   if memo.stops() { return memo.stopped() }
   if need_totals && !groups_first {
-    let all = total
-    match memo.reading(db, fn() { list.group_totals(db, wq, store_filter, all, totals) }) {
+    match memo.reading(db, fn() { list.group_totals(db, wq, store_filter, totals) }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }

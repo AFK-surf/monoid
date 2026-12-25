@@ -153,9 +153,9 @@ fn install_bus_sinks(core : sync::ClientCore, state : RouterTyped) -> Unit {
   })
 }
 
-/// The router's topics whose values go typed (`station`, `chatLetters`, `history`).
+/// The router's topics whose values go typed (`chatLetters`, `history`).
 fn router_typed_topic(topic : protocol::Topic) -> Bool {
-  topic.name == "station" || topic.name == "chatLetters" || topic.name == "history"
+  topic.name == "chatLetters" || topic.name == "history"
 }
 
 /// A value of a router's typed topic (`router_typed_topic`) said typed and whole, nothing where the page would show
@@ -170,15 +170,6 @@ fn bus_router_sub_said(state : RouterTyped, trees : store::MdTrees, topic : prot
   }
   let prev = state.views.get(id)
   let view = match topic.name {
-    "station" =>
-    match v {
-      base_codec::Json::Obj(_) => core_bus::TypedView::Station(match prev { Some((core_bus::TypedView::Station(p), was)) => core_bus::typed_station_from_base(v, prev=p, was=was); _ => core_bus::typed_station_from_base(v) })
-      _ => {
-        // (what went typed is not what the app holds now: the same come back must be said)
-        state.forget(Some(id))
-        return false
-      }
-    }
     "chatLetters" => core_bus::TypedView::ChatLetters(core_bus::typed_chat_letters_from_base(v))
     "history" => {
       let raw = fn(text : String, md : base_codec::Json) -> Option[String] { trees.raw_of(text, md) }

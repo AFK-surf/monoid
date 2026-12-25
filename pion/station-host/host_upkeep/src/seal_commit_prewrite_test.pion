@@ -1,0 +1,580 @@
+// Tests proving Wave 7A: unlocked P1 leaf prewriting in `seal_batch_stage`, content-addressed
+// adoption in `Catalog::commit`, unpaced control-plane `write_page`, `SEAL_LOADED_LIMIT`,
+// partial contention fallback, fail-closed rejection on sweep/`previous`/expiry, and orphan
+// handling on `SealRetry`, pre-commit failure, and uncertain `fence.commit`.
+import "crypto"
+import "station_replica"
+import "station_store"
+import "station_sys"
+
+fn w7a_custom_cloud(
+  rig : CaRig,
+  send : (String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String],
+  pace : Option[station_replica::S3Pace],
+  is_stopping : () -> Bool = fn() -> Bool { false },
+) -> CloudArchive {
+  ca_archive(CloudArchiveConfig::{
+    joined: fn() { None }, disk: fn() { None }, changed: fn() { }, home_again_most: 16,
+    data: rig.root,
+    origin: CA_ORIGIN,
+    home: fn() -> Option[String] { Some("ws") },
+    formerly: fn() -> Array[String] { [] },
+    backup: fn() -> station_replica::NormalizedBackupConfig { ca_backup_cfg(true, true, 15, "kept") },
+    now: fn() -> Int64 { rig.now_ref[0] },
+    send: send,
+    abort_send: None,
+    pace: fn() -> Option[station_replica::S3Pace] { pace },
+    config_held: fn(f : () -> Result[Bool, String]) -> Result[Bool, String] { f() },
+    restoring: fn(_ : String) -> Bool { false },
+    profiles: fn() -> Array[(String, String)] { [("cc", rig.home_dir)] },
+    locate_fn: ca_test_locate(rig.home_dir),
+    is_stopping: is_stopping,
+    yield_asks: fn() -> Unit {},
+    on_evicted: fn(_ : Array[Int64], _ : Array[String]) -> Unit {},
+    log_info: fn(_ : String) -> Unit {},
+    log_warn: fn(_ : String) -> Unit {},
+    check_most: CLOUD_CHECK_MOST,
+    seal_most: CLOUD_SEAL_MOST,
+    seal_wait_ms: CLOUD_SEAL_WAIT_MS,
+    evict_most: CLOUD_EVICT_MOST,
+    seal_step_ms: 60000L,
+    evict_every_ms: CLOUD_EVICT_EVERY_MS,
+    disk_low: fn() -> Bool { false },
+    disk_low_evict_most: CLOUD_DISK_LOW_EVICT_MOST,
+    disk_low_evict_every_ms: CLOUD_DISK_LOW_EVICT_EVERY_MS,
+  })
+}
+
+fn w7a_floor_pace(
+  locked_sleeps : Array[Int],
+  unlocked_sleeps : Array[Int],
+  taken_total : Array[Int],
+) -> station_replica::S3Pace {
+  station_replica::S3Pace::{
+    take_wait: fn(n : Int, _c : Double, _at : Double, _r : Array[station_replica::RttSample]) -> Double {
+      taken_total[0] = taken_total[0] + n
+      1000.0
+    },
+    rate: fn() -> Double { 1000000.0 },
+    now_ms: fn() -> Double { 0.0 },
+    rtts: fn() -> Array[station_replica::RttSample] { [] },
+    sleep: fn(_ms : Double) -> Bool {
+      if catalog_write_locks_held() > 0 {
+        locked_sleeps[0] = locked_sleeps[0] + 1
+      } else {
+        unlocked_sleeps[0] = unlocked_sleeps[0] + 1
+      }
+      true
+    },
+  }
+}
+
+fn w7a_split_catalog_ab(rig : CaRig, t : station_replica::NormalizedS3Target) -> Unit {
+  let plain_cloud = rig.cloud()
+  let seed_cat = live_ok(plain_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let a_rows : Map[String, String] = Map::new()
+  let b_buckets : Map[String, Map[String, String]] = Map::new()
+  let hex_digits = "0123456789abcdef"
+  for i in 0..<16 {
+    b_buckets.set("B" + hex_digits.slice(i, i + 1), Map::new())
+  }
+  let orig_page = live_ok(seed_cat.page(""))
+  for k in orig_page.keys() {
+    if catalog_family(k) == "A" {
+      a_rows.set(k, orig_page[k])
+    } else {
+      let bp = catalog_route(k).slice(0, 2)
+      b_buckets[bp].set(k, orig_page[k])
+    }
+  }
+  seed_cat.remove_page("")
+  let a_wire = live_ok(catalog_pack_page(catalog_encode("P1", a_rows)))
+  seed_cat.set_page("A", live_ok(seed_cat.write_page("P1", a_wire)))
+  for i in 0..<16 {
+    let p = "B" + hex_digits.slice(i, i + 1)
+    let b_wire = live_ok(catalog_pack_page(catalog_encode("P1", b_buckets[p])))
+    seed_cat.set_page(p, live_ok(seed_cat.write_page("P1", b_wire)))
+  }
+  seed_cat.root_dirty = true
+  live_ok(seed_cat.commit([], rig.now_ref[0]))
+  let check_cat = live_ok(plain_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(check_cat.pages.length() == 17, "expected A + B0..Bf split catalog, got " + check_cat.pages.length().to_string())
+}
+
+// Seeds s0, splits catalog into A + B0..Bf, and creates 12 sessions s1..s12 whose incompressible CAS
+// objects land in exact buckets B0..Bb (one per bucket), returning (anchors, restore_sets, cas_hashes).
+fn w7a_seed_multi_leaf(
+  rig : CaRig,
+  t : station_replica::NormalizedS3Target,
+) -> (Array[String], Array[(String, Array[(String, Bytes)])], Array[String]) {
+  let _ = rig.add_archived("s0", 1L, 1000L, "rt-0")
+  let plain_cloud = rig.cloud()
+  rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+  debug_assert(
+    match plain_cloud.seal_batch_taking(rig.db, t, "ws", ["s0"]) {
+      Ok((rs, _)) => rs.length() == 1
+      Err(e) => panic("seed s0 failed: " + e)
+    },
+    "seed s0",
+  )
+  w7a_split_catalog_ab(rig, t)
+
+  let hex_digits = "0123456789abcdef"
+  let base_noise = sbu_noise(707L, 614400)
+  let anchors : Array[String] = []
+  let restores : Array[(String, Array[(String, Bytes)])] = []
+  let cas_hashes : Array[String] = []
+  let mut seed_idx = 0
+  for i in 0..<12 {
+    let target_bucket = "B" + hex_digits.slice(i, i + 1)
+    let mut candidate = bytes_concat([base_noise], base_noise.length())
+    let mut stored = ""
+    while true {
+      candidate = bytes_concat([base_noise], base_noise.length())
+      candidate[0] = (seed_idx & 0xFF).to_byte()
+      candidate[1] = ((seed_idx >> 8) & 0xFF).to_byte()
+      candidate[2] = ((seed_idx >> 16) & 0xFF).to_byte()
+      seed_idx += 1
+      stored = crypto::sha256_hex(candidate)
+      if catalog_route("c:" + stored).slice(0, 2) == target_bucket { break }
+    }
+    let anchor = "s" + (i + 1).to_string()
+    let (tr, small, ws_dir) = rig.add_archived(anchor, (i + 2).to_int64(), 1000L, "rt-" + (i + 1).to_string())
+    let tr_bytes = ("{\"type\":\"user\",\"text\":\"w7a transcript " + anchor + "\"}\n").to_bytes()
+    let small_bytes = ("w7a small upload " + anchor).to_bytes()
+    let big_path = ws_dir + "/uploads/payload-" + anchor + ".bin"
+    debug_assert(station_sys::write_file_mode(tr, tr_bytes), "write tr " + anchor)
+    debug_assert(station_sys::write_file_mode(small, small_bytes), "write small " + anchor)
+    debug_assert(station_sys::write_file_mode(big_path, candidate), "write big " + anchor)
+    anchors.push(anchor)
+    restores.push((anchor, [(tr, tr_bytes), (small, small_bytes), (big_path, candidate)]))
+    cas_hashes.push(stored)
+  }
+  (anchors, restores, cas_hashes)
+}
+
+fn w7a_marker_in_bucket(target_bucket : String, tag : String) -> String {
+  let mut idx = 0
+  while true {
+    let id = crypto::sha256_hex((tag + "-" + idx.to_string()).to_bytes()).slice(0, 32)
+    idx += 1
+    if catalog_route("x:" + id).slice(0, 2) == target_bucket { return id }
+  }
+  ""
+}
+
+fn w7a_inject_previous_path(
+  rig : CaRig,
+  t : station_replica::NormalizedS3Target,
+  prev_path : String,
+) -> Unit {
+  let cat = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let state = match cat.state { Some(s) => s; None => panic("missing state") }
+  let rows : Map[String, String] = Map::new()
+  for k in cat.pages.keys() { rows.set(k, cat.pages[k]) }
+  for k in cat.root_rows.keys() { rows.set(k, cat.root_rows[k]) }
+  for k in cat.previous { rows.set("-" + k, "") }
+  rows.set("-" + prev_path, "")
+  let new_root = live_ok(cat.write_page("C1", catalog_encode("C1", rows)))
+  let next_state = live_ok(catalog_s3(cat.fence.commit(state, CA_ORIGIN, Some(new_root), [])))
+  match cat.access {
+    Some(a) => live_ok((a.save)(next_state.pin, false))
+    None => panic("missing access")
+  }
+  catalog_note_mod(t, "ws", CA_ORIGIN)
+}
+
+test "wave7a: uncontended multi-leaf seal_batch does 1 locked C1 PUT, 0 P1 PUTs, 0 idx GETs, 0 pace sleeps" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let t = rig.cloud().targets(true)[0]
+  let (anchors, restores, cas_hashes) = w7a_seed_multi_leaf(rig, t)
+
+  let locked_sleeps : Array[Int] = [0]
+  let unlocked_sleeps : Array[Int] = [0]
+  let taken_total : Array[Int] = [0]
+  let locked_idx_puts : Array[String] = []
+  let unlocked_idx_puts : Array[String] = []
+  let phase1a_locked_idx_gets : Array[String] = []
+  let phase2_locked_idx_gets : Array[String] = []
+  let mut saw_phase1b = false
+  let base_send = rig.bucket.send("kept")
+  let pace = w7a_floor_pace(locked_sleeps, unlocked_sleeps, taken_total)
+  let cloud = w7a_custom_cloud(rig, fn(method, url, headers, body) {
+    let named = sbu_key_from_url("kept", url)
+    if method == "PUT" && catalog_write_locks_held() == 0 { saw_phase1b = true }
+    if named.contains("/idx/") {
+      if method == "PUT" {
+        if catalog_write_locks_held() > 0 { locked_idx_puts.push(named) } else { unlocked_idx_puts.push(named) }
+      } else if method == "GET" && catalog_write_locks_held() > 0 {
+        if saw_phase1b { phase2_locked_idx_gets.push(named) } else { phase1a_locked_idx_gets.push(named) }
+      }
+    }
+    base_send(method, url, headers, body)
+  }, Some(pace))
+
+  let (receipts, took) = match cloud.seal_batch_taking(rig.db, t, "ws", anchors) {
+    Ok(v) => v
+    Err(e) => panic("wave7a seal_batch_taking failed: " + e)
+  }
+  debug_assert(receipts.length() == 12 && took == 12, "all 12 sessions sealed")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  debug_assert(locked_idx_puts.length() == 1,
+    "expected exactly 1 locked /idx/ PUT (C1 root only), got " + locked_idx_puts.length().to_string())
+  debug_assert(unlocked_idx_puts.length() >= 13,
+    "expected >=13 unlocked P1 leaf PUTs (A + B0..Bb), got " + unlocked_idx_puts.length().to_string())
+  debug_assert(phase1a_locked_idx_gets.length() == 1,
+    "expected only the single C1 root GET in Phase 1A, got " + phase1a_locked_idx_gets.length().to_string())
+  debug_assert(phase2_locked_idx_gets.length() == 0,
+    "expected 0 locked /idx/ GETs in Phase 2, got " + phase2_locked_idx_gets.length().to_string())
+  debug_assert(locked_sleeps[0] == 0,
+    "expected 0 pace.sleep calls under lock, got " + locked_sleeps[0].to_string())
+  debug_assert(unlocked_sleeps[0] > 0 && taken_total[0] > 0,
+    "expected unlocked uploads and prewrites to run through S3Pace")
+
+  let reopened = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let root_id = match reopened.state {
+    Some(s) => s.root.unwrap_or("")
+    None => ""
+  }
+  debug_assert(root_id != "" && locked_idx_puts[0] == reopened.path(root_id),
+    "the single locked /idx/ PUT must be the committed C1 root page")
+  for p in unlocked_idx_puts {
+    debug_assert(rig.bucket.objects.contains(p), "adopted prewritten leaf missing: " + p)
+  }
+  for r in receipts {
+    debug_assert(live_ok(reopened.get(r.manifest_key)).is_some(), "missing manifest " + r.manifest_key)
+    debug_assert(live_ok(reopened.get("m:" + r.archive_id)).is_some(), "missing tag m:" + r.archive_id)
+  }
+  for h in cas_hashes {
+    debug_assert(live_ok(reopened.get("c:" + h)).is_some(), "missing CAS c:" + h)
+  }
+  for pair in restores {
+    sbu_verify_restore(rig, pair.0, pair.1, 2)
+  }
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "wave7a: partial contention adopts unchanged prewritten leaves and falls back only on rotated leaf" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let t = rig.cloud().targets(true)[0]
+  let (anchors, restores, _) = w7a_seed_multi_leaf(rig, t)
+
+  let b0_marker = w7a_marker_in_bucket("B0", "w7a-b0-race")
+  let marker_val = crypto::sha256_hex("concurrent-b0-marker".to_bytes())
+  let locked_sleeps : Array[Int] = [0]
+  let unlocked_sleeps : Array[Int] = [0]
+  let taken_total : Array[Int] = [0]
+  let locked_idx_puts : Array[String] = []
+  let unlocked_idx_puts : Array[String] = []
+  let mut mutated_b0 = false
+  let mut stale_b0_pw_path = ""
+  let mut in_side_commit = false
+  let base_send = rig.bucket.send("kept")
+  let pace = w7a_floor_pace(locked_sleeps, unlocked_sleeps, taken_total)
+  let cloud = w7a_custom_cloud(rig, fn(method, url, headers, body) {
+    let named = sbu_key_from_url("kept", url)
+    let resp = base_send(method, url, headers, body)
+    if method == "PUT" && named.contains("/idx/") {
+      if catalog_write_locks_held() > 0 {
+        if !in_side_commit { locked_idx_puts.push(named) }
+      } else {
+        unlocked_idx_puts.push(named)
+        // Sorted bucket order visits "A" (#1) then "B0" (#2). Mutate B0 immediately after B0 is prewritten.
+        if unlocked_idx_puts.length() == 2 && !mutated_b0 {
+          mutated_b0 = true
+          stale_b0_pw_path = named
+          in_side_commit = true
+          let r = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+            let side = rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)?
+            side.set("x:" + b0_marker, Some(marker_val))?
+            side.commit([], rig.now_ref[0] + 1000L)
+          }, try_only=true, op="live_publish")
+          in_side_commit = false
+          debug_assert(r.is_ok(), "concurrent B0 rotation succeeded")
+        }
+      }
+    }
+    resp
+  }, Some(pace))
+
+  let (receipts, took) = match cloud.seal_batch_taking(rig.db, t, "ws", anchors) {
+    Ok(v) => v
+    Err(e) => panic("wave7a partial contention failed: " + e)
+  }
+  debug_assert(mutated_b0 && stale_b0_pw_path != "", "triggered B0 race after prewrite")
+  debug_assert(receipts.length() == 12 && took == 12, "all 12 sessions sealed")
+  // Strictly 2 locked /idx/ PUTs: 1 fallback P1 write for B0 + 1 C1 root page.
+  debug_assert(locked_idx_puts.length() == 2,
+    "expected exactly 2 locked /idx/ PUTs (1 rotated B0 + 1 C1), got " + locked_idx_puts.length().to_string())
+  debug_assert(locked_sleeps[0] == 0, "expected 0 locked pace.sleep calls")
+  debug_assert(!rig.bucket.objects.contains(stale_b0_pw_path),
+    "unadopted B0 prewritten leaf must be deleted outside lock")
+  let adopted_count = unlocked_idx_puts.length() - 1
+  let mut kept_pw = 0
+  for p in unlocked_idx_puts {
+    if p != stale_b0_pw_path && rig.bucket.objects.contains(p) { kept_pw += 1 }
+  }
+  debug_assert(kept_pw == adopted_count && adopted_count >= 12,
+    "all unchanged prewritten leaves must be adopted and kept")
+  let reopened = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(live_ok(reopened.get("x:" + b0_marker)) == Some(marker_val), "concurrent B0 marker preserved")
+  sbu_verify_restore(rig, restores[0].0, restores[0].1, 2)
+  sbu_verify_restore(rig, restores[11].0, restores[11].1, 2)
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "wave7a: sweep, previous-list, and expiry reject prewritten leaves fail-closed with 0 pace sleeps" (w : World) {
+  station_sys::set_world(w)
+  // Subcase A: concurrent sweep marks swept=true -> reject all prewritten leaves, 0 locked sleeps, 0 orphans.
+  let rig_a = CaRig::new()
+  let t_a = rig_a.cloud().targets(true)[0]
+  let (anchors_a, _, _) = w7a_seed_multi_leaf(rig_a, t_a)
+  let ls_a : Array[Int] = [0]
+  let us_a : Array[Int] = [0]
+  let tk_a : Array[Int] = [0]
+  let lip_a : Array[String] = []
+  let uip_a : Array[String] = []
+  let mut swept_once = false
+  let mut in_side_a = false
+  let send_a = rig_a.bucket.send("kept")
+  let cloud_a = w7a_custom_cloud(rig_a, fn(method, url, headers, body) {
+    let named = sbu_key_from_url("kept", url)
+    let resp = send_a(method, url, headers, body)
+    if method == "PUT" && named.contains("/idx/") {
+      if catalog_write_locks_held() > 0 {
+        if !in_side_a { lip_a.push(named) }
+      } else {
+        uip_a.push(named)
+        if uip_a.length() == 2 && !swept_once {
+          swept_once = true
+          in_side_a = true
+          let r = with_catalog_write_lock(t_a, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+            let side = rig_a.cloud().catalog(rig_a.db, t_a, "ws", CA_ORIGIN)?
+            let _ = side.sweep(rig_a.now_ref[0])?
+            side.commit([], rig_a.now_ref[0])
+          }, try_only=true, op="sweep_race")
+          in_side_a = false
+          debug_assert(r.is_ok(), "concurrent sweep succeeded")
+        }
+      }
+    }
+    resp
+  }, Some(w7a_floor_pace(ls_a, us_a, tk_a)))
+  let (rs_a, _) = match cloud_a.seal_batch_taking(rig_a.db, t_a, "ws", anchors_a) {
+    Ok(v) => v
+    Err(e) => panic("wave7a sweep fail-closed failed: " + e)
+  }
+  debug_assert(swept_once && rs_a.length() == 12, "sweep subcase sealed")
+  debug_assert(ls_a[0] == 0, "sweep fallback must have 0 locked sleeps")
+  debug_assert(lip_a.length() >= uip_a.length() + 1,
+    "expected all dirty leaves + C1 written under lock after sweep, got locked=" + lip_a.length().to_string() + " unlocked=" + uip_a.length().to_string())
+  for p in uip_a {
+    debug_assert(!rig_a.bucket.objects.contains(p), "rejected prewritten leaf after sweep must be deleted: " + p)
+  }
+  rig_a.db.close()
+  ca_cleanup(rig_a.root)
+
+  // Subcase B: prewritten path listed in cat.previous -> rejected and deleted outside lock.
+  let rig_b = CaRig::new()
+  let t_b = rig_b.cloud().targets(true)[0]
+  let (anchors_b, _, _) = w7a_seed_multi_leaf(rig_b, t_b)
+  let ls_b : Array[Int] = [0]
+  let us_b : Array[Int] = [0]
+  let tk_b : Array[Int] = [0]
+  let lip_b : Array[String] = []
+  let uip_b : Array[String] = []
+  let mut injected_prev = false
+  let mut blocked_path = ""
+  let mut in_side_b = false
+  let send_b = rig_b.bucket.send("kept")
+  let cloud_b = w7a_custom_cloud(rig_b, fn(method, url, headers, body) {
+    let named = sbu_key_from_url("kept", url)
+    let resp = send_b(method, url, headers, body)
+    if method == "PUT" && named.contains("/idx/") {
+      if catalog_write_locks_held() > 0 {
+        if !in_side_b { lip_b.push(named) }
+      } else {
+        uip_b.push(named)
+        if uip_b.length() == 2 && !injected_prev {
+          injected_prev = true
+          blocked_path = named
+          in_side_b = true
+          let r = with_catalog_write_lock(t_b, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+            w7a_inject_previous_path(rig_b, t_b, named)
+            Ok(())
+          }, try_only=true, op="inject_prev")
+          in_side_b = false
+          debug_assert(r.is_ok(), "inject previous succeeded")
+        }
+      }
+    }
+    resp
+  }, Some(w7a_floor_pace(ls_b, us_b, tk_b)))
+  let (rs_b, _) = match cloud_b.seal_batch_taking(rig_b.db, t_b, "ws", anchors_b) {
+    Ok(v) => v
+    Err(e) => panic("wave7a previous fail-closed failed: " + e)
+  }
+  debug_assert(injected_prev && rs_b.length() == 12, "previous subcase sealed")
+  debug_assert(ls_b[0] == 0, "previous fallback must have 0 locked sleeps")
+  debug_assert(lip_b.length() == 2, "expected 1 fallback P1 + 1 C1 under lock, got " + lip_b.length().to_string())
+  debug_assert(!rig_b.bucket.objects.contains(blocked_path), "previous-blocked prewritten leaf must be deleted")
+  rig_b.db.close()
+  ca_cleanup(rig_b.root)
+
+  // Subcase C: prewritten leaves aged >= LIVE_SWEEP_VERIFY_MS -> rejected and deleted outside lock.
+  let rig_c = CaRig::new()
+  let t_c = rig_c.cloud().targets(true)[0]
+  let (anchors_c, _, _) = w7a_seed_multi_leaf(rig_c, t_c)
+  let ls_c : Array[Int] = [0]
+  let us_c : Array[Int] = [0]
+  let tk_c : Array[Int] = [0]
+  let lip_c : Array[String] = []
+  let uip_c : Array[String] = []
+  let mut aged_once = false
+  let send_c = rig_c.bucket.send("kept")
+  let cloud_c = w7a_custom_cloud(rig_c, fn(method, url, headers, body) {
+    let named = sbu_key_from_url("kept", url)
+    let resp = send_c(method, url, headers, body)
+    if method == "PUT" && named.contains("/idx/") {
+      if catalog_write_locks_held() > 0 {
+        lip_c.push(named)
+      } else {
+        uip_c.push(named)
+        if uip_c.length() == 2 && !aged_once {
+          aged_once = true
+          rig_c.now_ref[0] = rig_c.now_ref[0] + LIVE_SWEEP_VERIFY_MS + 1000L
+        }
+      }
+    }
+    resp
+  }, Some(w7a_floor_pace(ls_c, us_c, tk_c)))
+  let (rs_c, _) = match cloud_c.seal_batch_taking(rig_c.db, t_c, "ws", anchors_c) {
+    Ok(v) => v
+    Err(e) => panic("wave7a expiry fail-closed failed: " + e)
+  }
+  debug_assert(aged_once && rs_c.length() == 12, "expiry subcase sealed")
+  debug_assert(ls_c[0] == 0, "expiry fallback must have 0 locked sleeps")
+  debug_assert(lip_c.length() == 3,
+    "expected 2 expired fallback P1 leaves + 1 C1 under lock, got " + lip_c.length().to_string())
+  debug_assert(!rig_c.bucket.objects.contains(uip_c[0]) && !rig_c.bucket.objects.contains(uip_c[1]),
+    "expired prewritten leaves must be deleted outside lock")
+  rig_c.db.close()
+  ca_cleanup(rig_c.root)
+}
+
+test "wave7a: SealRetry and pre-commit failure delete prewritten idx objects while uncertain fence.commit keeps them" (w : World) {
+  station_sys::set_world(w)
+  // Subcase A: SealRetry cleans up Pass 1 prewritten idx paths.
+  let rig_a = CaRig::new()
+  let (tr0, small0, ws0) = rig_a.add_archived("s0", 1L, 1000L, "rt-0")
+  let shared_big = sbu_noise(808L, 614400)
+  let shared_hash = crypto::sha256_hex(shared_big)
+  let (tr1, small1, ws1) = rig_a.add_archived("s1", 2L, 1000L, "rt-1")
+  let tr1_bytes = "{\"type\":\"user\",\"text\":\"w7a retry tr1\"}\n".to_bytes()
+  let small1_bytes = "w7a retry small1".to_bytes()
+  let uniq_big = sbu_noise(809L, 614400)
+  debug_assert(station_sys::write_file_mode(ws0 + "/uploads/shared.bin", shared_big), "s0 shared")
+  debug_assert(station_sys::write_file_mode(tr1, tr1_bytes), "tr1")
+  debug_assert(station_sys::write_file_mode(small1, small1_bytes), "small1")
+  debug_assert(station_sys::write_file_mode(ws1 + "/uploads/shared.bin", shared_big), "s1 shared")
+  debug_assert(station_sys::write_file_mode(ws1 + "/uploads/uniq.bin", uniq_big), "s1 uniq")
+  let _ = tr0
+  let _ = small0
+  rig_a.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+  let t_a = rig_a.cloud().targets(true)[0]
+  let s0_rs = match rig_a.cloud().seal_batch_taking(rig_a.db, t_a, "ws", ["s0"]) {
+    Ok((rs, _)) => rs
+    Err(e) => panic("seed s0: " + e)
+  }
+  let seed_cat = live_ok(rig_a.cloud().catalog(rig_a.db, t_a, "ws", CA_ORIGIN))
+  let shared_key = live_ok(seed_cat.get("c:" + shared_hash)).unwrap_or("")
+  let pass1_pw : Array[String] = []
+  let mut retried = false
+  let send_a = rig_a.bucket.send("kept")
+  let cloud_a = w7a_custom_cloud(rig_a, fn(method, url, headers, body) {
+    let named = sbu_key_from_url("kept", url)
+    let resp = send_a(method, url, headers, body)
+    if method == "PUT" && named.contains("/idx/") && catalog_write_locks_held() == 0 && !retried {
+      retried = true
+      pass1_pw.push(named)
+      let del = with_catalog_write_lock(t_a, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+        let dc = rig_a.cloud().catalog(rig_a.db, t_a, "ws", CA_ORIGIN)?
+        dc.set(s0_rs[0].manifest_key, None)?
+        dc.set("m:" + s0_rs[0].archive_id, None)?
+        dc.set("c:" + shared_hash, None)?
+        dc.retire(shared_key)?
+        dc.commit([], rig_a.now_ref[0] + 1000L)
+      }, try_only=true, op="delete_reused")
+      debug_assert(del.is_ok(), "deleted reused shared CAS for SealRetry")
+    }
+    resp
+  }, None)
+  let (rs_a, _) = match cloud_a.seal_batch_taking(rig_a.db, t_a, "ws", ["s1"]) {
+    Ok(v) => v
+    Err(e) => panic("wave7a SealRetry failed: " + e)
+  }
+  debug_assert(retried && pass1_pw.length() == 1 && rs_a.length() == 1, "SealRetry committed")
+  debug_assert(!rig_a.bucket.objects.contains(pass1_pw[0]), "Pass 1 prewritten idx leaf must be deleted on SealRetry")
+  sbu_verify_restore(rig_a, "s1", [
+    (tr1, tr1_bytes),
+    (small1, small1_bytes),
+    (ws1 + "/uploads/shared.bin", shared_big),
+    (ws1 + "/uploads/uniq.bin", uniq_big),
+  ], 2)
+  rig_a.db.close()
+  ca_cleanup(rig_a.root)
+
+  // Subcase B: C1 PUT HTTP 500 (before fence.commit) deletes all prewritten idx paths.
+  let rig_b = CaRig::new()
+  let t_b = rig_b.cloud().targets(true)[0]
+  let (anchors_b, _, _) = w7a_seed_multi_leaf(rig_b, t_b)
+  let pw_b : Array[String] = []
+  let send_b = rig_b.bucket.send("kept")
+  let cloud_b = w7a_custom_cloud(rig_b, fn(method, url, headers, body) {
+    let named = sbu_key_from_url("kept", url)
+    if method == "PUT" && named.contains("/idx/") {
+      if catalog_write_locks_held() > 0 {
+        return Ok(station_replica::S3HttpResponse::{ status: 500, headers: Map::new(), body: "c1 fail".to_bytes() })
+      }
+      pw_b.push(named)
+    }
+    send_b(method, url, headers, body)
+  }, None)
+  debug_assert(cloud_b.seal_batch_taking(rig_b.db, t_b, "ws", anchors_b).is_err(), "C1 500 must fail")
+  debug_assert(pw_b.length() >= 13, "prewritten leaves existed before C1 failure")
+  for p in pw_b {
+    debug_assert(!rig_b.bucket.objects.contains(p), "prewritten idx leaf must be deleted on C1 failure: " + p)
+  }
+  rig_b.db.close()
+  ca_cleanup(rig_b.root)
+
+  // Subcase C: uncertain fence.commit error must NEVER delete prewritten idx paths.
+  let rig_c = CaRig::new()
+  let t_c = rig_c.cloud().targets(true)[0]
+  let (anchors_c, _, _) = w7a_seed_multi_leaf(rig_c, t_c)
+  let pw_c : Array[String] = []
+  let mut fence_failed = false
+  let send_c = rig_c.bucket.send("kept")
+  let cloud_c = w7a_custom_cloud(rig_c, fn(method, url, headers, body) {
+    let named = sbu_key_from_url("kept", url)
+    if method == "PUT" && named.contains("/idx/") && catalog_write_locks_held() == 0 {
+      pw_c.push(named)
+    }
+    if method == "PUT" && url.split("?")[0].ends_with("/fence.enc") && catalog_write_locks_held() > 0 {
+      fence_failed = true
+      return Err("simulated uncertain fence timeout")
+    }
+    send_c(method, url, headers, body)
+  }, None)
+  debug_assert(cloud_c.seal_batch_taking(rig_c.db, t_c, "ws", anchors_c).is_err(), "uncertain fence.commit must return Err")
+  debug_assert(fence_failed && pw_c.length() >= 13, "prewritten leaves existed before uncertain fence.commit")
+  for p in pw_c {
+    debug_assert(rig_c.bucket.objects.contains(p), "uncertain fence.commit must NEVER delete prewritten idx leaf: " + p)
+  }
+  rig_c.db.close()
+  ca_cleanup(rig_c.root)
+}

@@ -172,6 +172,7 @@ fn resume_deferred_failover(
   let open = db.first("SELECT 1 FROM sessions s JOIN turns t ON s.key=t.session_key WHERE s.key=?1 AND s.profile=?2 AND s.archived_at IS NULL AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%')) AND t.id=?3 AND t.ended_at IS NULL AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key)",
     [base_codec::json_str(key), base_codec::json_str(profile), base_codec::json_str(launch.turn)]) is Ok(Some(_))
   if !open || !valid {
+    ledger_clear(owner, key, turn=launch.turn)
     settle_waiting_turn(db, owner, key, launch.turn, "aborted", "other: account or session changed", now)
     return
   }
@@ -180,9 +181,23 @@ fn resume_deferred_failover(
     Ok(_) => return
     Err(e) => e
   }
-  if borrow_open_failed(w, engine, db, owner, key, launch.turn, launch.pending, err, now, owner.mono_ms()) { return }
+  let (eff_pending, borrow_report) = if is_share_not_lent_error(err) {
+    requeue_zero_output_for_borrow(w, db, owner, key, launch.turn, profile, err, launch.pending)
+  } else {
+    (launch.pending, None)
+  }
+  if borrow_open_failed(w, engine, db, owner, key, launch.turn, eff_pending, err, now, owner.mono_ms()) {
+    emit_borrow_zero_output_log(w, db, owner, key, launch.turn, profile, err, borrow_report)
+    ledger_clear(owner, key, turn=launch.turn)
+    return
+  }
   borrow_forget(owner, key)
-  match launch.pending { Some(p) => fail_input(owner, key, p.newest); None => () }
+  let requeued = requeue_zero_output_failed_turn(w, db, owner, key, launch.turn, profile, err, failure[0])
+  ledger_clear(owner, key, turn=launch.turn)
+  match requeued {
+    Some(rep) if rep.requeued => match rep.newest { Some(newest) => fail_input(owner, key, newest); None => () }
+    _ => match launch.pending { Some(p) => fail_input(owner, key, p.newest); None => () }
+  }
   let _ = owner.nudging.remove(key)
   owner.failover.tools.reset_restarts(key)
   let user_err = if is_missing_or_disabled_profile_error(err) {
@@ -194,6 +209,7 @@ fn resume_deferred_failover(
     Err(e) => match w { Some(world) => io_eprintln(world, e); None => () }
     _ => ()
   }
+  arm_waiting_after_turn(db, owner, key, launch.turn, owner.mono_ms(), w_opt=w, now_wall_ms=now)
   surface_asked(db, owner, key)
   wake_turn_waiters(owner, key)
   owner.inbox_changed = true

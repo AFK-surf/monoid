@@ -1,10 +1,10 @@
 test "strip_null_fields omits nulls, preserves keep_null_keys at root, keep_null_objects values, arrays, numbers, and escapes" {
   let src = "{\"a\":null,\"b\":1,\"note\":{\"reading\":false,\"text\":null,\"failing\":[{\"station\":\"s\",\"text\":\"e\",\"message\":null}]},\"nested\":{\"note\":null,\"a\":null,\"x\":true},\"arr\":[1,null,{\"k\":null,\"v\":\"hi:null\"}],\"makers\":{\"m1\":null,\"m2\":{\"id\":\"x\",\"extra\":null}},\"big\":9007199254740993,\"neg\":-0.0,\"exp\":1e5,\"u\":\"中文\\\"\\\\\\n\"}"
-  let got = strip_null_fields(src, ["note", "makers"], ["a", "note"])
+  let got = strip_null_fields_keeping(src, ["note", "makers"], ["a", "note"])
   let want = "{\"a\":null,\"b\":1,\"note\":{\"reading\":false,\"text\":null,\"failing\":[{\"station\":\"s\",\"text\":\"e\"}]},\"nested\":{\"x\":true},\"arr\":[1,null,{\"v\":\"hi:null\"}],\"makers\":{\"m1\":null,\"m2\":{\"id\":\"x\"}},\"big\":9007199254740993,\"neg\":-0.0,\"exp\":1e5,\"u\":\"中文\\\"\\\\\\n\"}"
   if got != want { panic("got=" + got + " want=" + want) }
-  if strip_null_fields("{\"x\":null,\"y\":null}", [], []) != "{}" { panic("all null") }
-  if strip_null_fields("{\"\\u006eote\":null,\"x\":null}", [], ["note"]) != "{\"\\u006eote\":null}" { panic("escaped key") }
+  if strip_null_fields_keeping("{\"x\":null,\"y\":null}", [], []) != "{}" { panic("all null") }
+  if strip_null_fields_keeping("{\"\\u006eote\":null,\"x\":null}", [], ["note"]) != "{\"\\u006eote\":null}" { panic("escaped key") }
   let bad = "{\"a\":null"
-  if strip_null_fields(bad, [], []) != bad { panic("malformed should fail open") }
+  if strip_null_fields_keeping(bad, [], []) != bad { panic("malformed should fail open") }
 }

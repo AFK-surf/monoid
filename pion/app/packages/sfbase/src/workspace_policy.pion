@@ -271,7 +271,7 @@ pub fn route_feature(r : settings::Route) -> String {
     .McpServers => "mcp"
     .Jobs => "jobs"
     .Plugin("monoid-link") => ""
-    .Plugins | .WsPlugins | .Plugin(_) | .WorkspacePluginView(_, _) => "plugins"
+    .Plugins | .WsPlugins | .Plugin(_) | .WorkspacePluginView(_, _) | .WorkspacePluginLayer(_, _) => "plugins"
     .Presets => "presets"
     .Memories | .Memory(_) | .MemoryDoc(_, _, _) => "memory"
     .Tags => "tags"

@@ -269,20 +269,40 @@ test("the queue runs affected Linux suites and platform checks on the combined t
   const outputs = { station: "true", api: "true", bundle: "true", check_base: "true", check_linux: "true",
     station_tests: "true", check_rust: "true", win_installer_test: "true", station_win_arm64_tests: "true",
     station_host_sessions: "true", pion_scale: "true", side_core: "true" };
-  for (const job of ["ui-windows", "station-win-arm64", "station-win-arm64-tests", "station-win-arm64-installer", "mac-build"]) {
+  for (const job of ["ui-windows", "station-win-arm64", "station-win-arm64-installer", "mac-build"]) {
     assert.equal(evalJob(job, {}, { ...pr, outputs }), false, job);
     assert.equal(evalJob(job, {}, { ...queue, outputs }), true, job);
   }
   assert.equal(
-    evalJob("station-win-arm64-tests", {}, { ...queue, outputs: { station: "true", station_win_arm64_tests: "false" } }),
-    false,
-    "station-win-arm64-tests skipped when only station=true and station_win_arm64_tests=false",
+    evalJob("station-win-arm64", {}, { ...queue, outputs: { station: "true", station_win_arm64_tests: "false" } }),
+    true,
+    "station-win-arm64 runs bundle/lifecycle when station=true and station_win_arm64_tests=false",
   );
   assert.equal(
-    evalJob("station-win-arm64-tests", {}, { ...queue, outputs: { station: "false", station_win_arm64_tests: "true" } }),
+    evalJob("station-win-arm64", {}, { ...queue, outputs: { station: "false", station_windows_test: "false", station_win_arm64_tests: "true" } }),
     true,
-    "station-win-arm64-tests runs in merge_group when station_win_arm64_tests=true",
+    "station-win-arm64 runs in merge_group when only station_win_arm64_tests=true",
   );
+  {
+    const armSteps = docs[".github/workflows/pipeline.yml"]!.jobs!["station-win-arm64"]!.steps!;
+    const bundleStep = armSteps.find((s) => s.name === "The release laid out for win32-arm64")!;
+    const programsStep = armSteps.find((s) => s.name === "Programs and Pion station lifecycle on Windows on ARM64")!;
+    const launcherStep = armSteps.find((s) => s.name === "The release's station run by its launcher, as installed")!;
+    const testsStep = armSteps.find((s) => s.name === "Agents' runners and terminals on Windows on ARM64")!;
+    assert.ok(bundleStep && programsStep && launcherStep && testsStep, "station-win-arm64 holds bundle, lifecycle, launcher, and arm64 tests");
+    const evalPlanStep = (cond: string, planOutputs: Record<string, string>) =>
+      truthy(evaluate(cond, {
+        needs: [],
+        cancelled: false,
+        lookup: (k) => k.startsWith("needs.plan.outputs.") ? (planOutputs[k.slice("needs.plan.outputs.".length)] ?? "") : "",
+      }).value);
+    for (const s of [bundleStep, programsStep, launcherStep]) {
+      assert.equal(evalPlanStep(String(s.if), { station: "false", station_windows_test: "false", station_win_arm64_tests: "true" }), false, `${s.name} skipped when only station_win_arm64_tests=true`);
+      assert.equal(evalPlanStep(String(s.if), { station: "true", station_windows_test: "false", station_win_arm64_tests: "false" }), true, `${s.name} runs when station=true`);
+    }
+    assert.equal(evalPlanStep(String(testsStep.if), { station: "true", station_win_arm64_tests: "false" }), false, "arm64 tests step skipped when station_win_arm64_tests=false");
+    assert.equal(evalPlanStep(String(testsStep.if), { station: "false", station_win_arm64_tests: "true" }), true, "arm64 tests step runs when station_win_arm64_tests=true");
+  }
   assert.equal(
     evalJob("station-win-arm64-installer", {}, { ...queue, outputs: { station: "true", win_installer_test: "false" } }),
     false,
@@ -1035,7 +1055,7 @@ test("the clients wait for no native build, and check-linux for its own", () => 
 
 test("jobs independent of Wasm restore only their platform's receipts", () => {
   for (const job of ["check-base", "check-station", "check-station-pr", "check-side-core", "station-host-sessions",
-    "ui-windows", "station-win-arm64", "station-win-arm64-tests"]) {
+    "ui-windows", "station-win-arm64"]) {
     const target = job === "ui-windows" ? "win32-x64" : job.startsWith("station-win") ? "win32-arm64" : "linux-x64";
     const expected = job === "station-host-sessions"
       ? `with: { targets: ${target}, exclude-parts: 'pion-reader,station-pion', manifests:`
@@ -3082,7 +3102,7 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
             }
           }
           if (workflow === ".github/workflows/pipeline.yml" &&
-              ["check-station", "check-station-pr", "station-win-arm64", "station-win-arm64-tests", "mac-build"].includes(job)) {
+              ["check-station", "check-station-pr", "station-win-arm64", "mac-build"].includes(job)) {
             assert.equal(cone, false, job);
             assert.equal(typeof paths, "string", job);
             selectedFiles = selected(String(paths));
@@ -3111,8 +3131,6 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
                 "pion/station-main/packages/", "pion/rules/packages/", "client/i18n/catalog/", "scripts/station-slice.sh",
                 ".github/workflows/pion-station-main.yml", "pion/app/scripts/check-hygiene.sh",
                 "pion/app/native/station_uninstall.h", "pion/app/native/station_uninstall_test.c"]) visit(file);
-            } else if (job === "station-win-arm64-tests") {
-              for (const name of ["runner-windows", "terminals", "job-cli"]) visit("station/test/" + name + ".test.ts");
             } else {
               for (const file of ["station/src/main.ts", "station/assets/", "bin/", "scripts/installers.ts"]) visit(file);
               if (job === "mac-build") {
@@ -3120,7 +3138,10 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
                 visit("scripts/mq-mac-station-pion.sh");
                 visit("scripts/ci_mq_native_artifact.py");
                 visit("station/test/station-bundle-builders.test.ts");
-              } else visit("pion/station-host/tests/windows_lifecycle.mjs");
+              } else {
+                visit("pion/station-host/tests/windows_lifecycle.mjs");
+                for (const name of ["runner-windows", "terminals", "job-cli"]) visit("station/test/" + name + ".test.ts");
+              }
             }
           }
           if (workflow === ".github/workflows/pipeline.yml" && typeof paths === "string" &&

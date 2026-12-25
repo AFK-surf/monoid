@@ -36,6 +36,8 @@ base_codec = { workspace = true }
 [targets]
 "src/adb_texts_android.pion" = ["android"]
 "src/adb_texts_other.pion" = ["macos", "linux", "windows", "ios", "wasm"]
+"src/plugin_view_reach.pion" = ["native"]
+"src/plugin_view_reach_web.pion" = ["wasm32", "wasm"]
 "src/push_lang_ios.pion" = ["ios"]
 "src/push_lang_other.pion" = ["android", "macos", "linux", "windows", "wasm"]
 "src/push_texts_android.pion" = ["android"]

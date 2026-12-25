@@ -12,8 +12,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { Store } from "../../../../station/src/store/store.ts";
-import { setupRetireHarness, binary, skip, fresh, given, readJson, sha, binOf, http, rows, pair, texts, chat, attach } from "./fault-replica-retire-harness.ts";
+import { setupRetireHarness, binary, skip, fresh, given, readJson, sha, binOf, emptyStore, http, rows, pair, texts, chat, attach } from "./fault-replica-retire-harness.ts";
 
 setupRetireHarness();
 
@@ -37,7 +36,7 @@ function newestHead(dir: string): { gen: string; dir: string; head: any } | null
 /// where its messages say. The keeper goes on writing while it is read (a newer head put, batches folded, files
 /// dropped): the head is read once and only what it names is taken, and null is answered when that is gone already
 /// (a newer head took its place; asked again, it is taken).
-function restoreFrom(keeper: string, origin: string, name: string, from: string, bin: string) {
+async function restoreFrom(keeper: string, origin: string, name: string, from: string, bin: string) {
   const kept = join(keeper, "replicas", "w1", origin);
   const newest = newestHead(kept);
   assert.ok(newest !== null, `no copy of ${origin} kept at ${keeper}`);
@@ -60,7 +59,7 @@ function restoreFrom(keeper: string, origin: string, name: string, from: string,
   writeFileSync(join(copy, newest.gen, "head.json"), headRaw);
   for (const [p, bytes] of taken) writeFileSync(join(copy, p), bytes);
   writeFileSync(join(to, "restore", "ready.json"), JSON.stringify({ origin, workspace: "w1", gen: newest.gen, name, from }));
-  Store.open(join(to, "stillfail.db"), join(to, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never).close();
+  await emptyStore(to);
   const r = spawnSync(binary!, ["--builder", "replica-restore", "--db", join(to, "stillfail.db"), "--data", to, "--now", "1000", "--sep", "/"], { encoding: "utf8", env: { PATH: bin, HOME: to, TMPDIR: tmpdir() } });
   assert.equal(r.status, 0, r.stderr);
   const said = JSON.parse(r.stdout.trim().split("\n").at(-1)!);
@@ -102,13 +101,13 @@ test("a station's chats copied to the other as it keeps them, their files with t
 
   // ── kept on beta: a head naming the three chats and both files, what a fresh station takes back of it the chats as
   // they are on alpha (each head taken back once) ──
-  const tried = new Map<string, NonNullable<ReturnType<typeof restoreFrom>>>();
-  const first = await given("alpha's copy kept on beta with its three chats as they are, and both files", () => {
+  const tried = new Map<string, NonNullable<Awaited<ReturnType<typeof restoreFrom>>>>();
+  const first = await given("alpha's copy kept on beta with its three chats as they are, and both files", async () => {
     const h = newestHead(kept);
     if (h === null || h.head.chats !== 3 || !(oneSha in h.head.files) || !(goneSha in h.head.files) || !existsSync(join(kept, "files", oneSha)) || !existsSync(join(kept, "files", goneSha))) return null;
     const at = `${h.gen}:${h.head.to}`;
     if (!tried.has(at)) {
-      const r = restoreFrom(b.data, a.id, "alpha", b.id, bin);
+      const r = await restoreFrom(b.data, a.id, "alpha", b.id, bin);
       if (r === null) return null;
       tried.set(at, r);
     }

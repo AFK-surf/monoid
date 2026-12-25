@@ -21,7 +21,7 @@ fn stt_parse_app(s : String) -> codec::Json {
 test "station_view_of matches core_bus decoder and preserves baseline empty-string vs absent semantics" {
   let raw =
   #|{
-  #|  "station": "ws1/st1", "id": "st1", "name": "Willow",
+  #|  "station": "ws1/st1", "id": "st1", "name": "Willow", "summary": "",
   #|  "emoji": "", "icon": null, "online": true, "reconnecting": false,
   #|  "stateText": "空闲", "stateBusy": false,
   #|  "problems": [{"key": "silent", "level": "amber", "text": "Silent"}],
@@ -59,20 +59,26 @@ test "station_view_of matches core_bus decoder and preserves baseline empty-stri
   #|  "way": {"path": "direct", "via": "direct"},
   #|  "joined": true, "home": "", "mine": true
   #|}
-  let from_core = core_bus::typed_station_from_base(stt_parse_base(raw))
-  let from_json = station_view_from_json(stt_parse_app(raw))
-  if !core_bus::typed_station_same(from_core, from_json) { panic("station parity mismatch") }
+  let raw_view = match core_bus::view_read("station", raw) {
+    Some(core_bus::TypedView::Station(sv)) => sv
+    _ => panic("station view_read failed")
+  }
+  let from_json = match station_view_of(Some(stt_parse_app(raw))) {
+    Some(sv) => sv
+    Option::None => panic("station_view_of failed")
+  }
+  if !core_bus::typed_station_same(raw_view, from_json) { panic("station parity mismatch") }
   // Hardcoded baseline checks (not merely decoder-vs-decoder)
   if from_json.name != "Willow" || from_json.emoji != Some("") || from_json.icon != None || from_json.home != Some("") { panic("hardcoded station fields") }
-  guard from_json.overview is Some(ov) && ov.agent_env == Some([].take_imm()) && ov.disabled_runtimes == Some([].take_imm()) else { panic("hardcoded empty arrays") }
-  if ov.connects[0].team != Some("") || ov.profiles[0].email != Some("") || ov.profiles[0].enabled != Some(false) { panic("hardcoded nested fields") }
+  guard from_json.overview is Some(ov) && ov.agent_env == Some(core_bus::Rows::of([])) && ov.disabled_runtimes == Some(core_bus::Rows::of([])) else { panic("hardcoded empty arrays") }
+  if ov.connects.items[0].team != Some("") || ov.profiles.items[0].email != Some("") || ov.profiles.items[0].enabled != Some(false) { panic("hardcoded nested fields") }
   // Lookup prefers stripped typed head over JSON fallback
   let old_lookup = chats_typed_lookup.v
-  let head = codec::Json::Object(collections::ordered_map_new())
-  chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::Station(from_core)) } else { Option::None } }
+  let head = codec::Json::String("view 1")
+  chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::Station(raw_view)) } else { Option::None } }
   let looked = station_view_of(Some(head))
   chats_typed_lookup.v = old_lookup
-  guard looked is Some(lv) && physical_equal(lv, from_core) else { panic("station typed lookup") }
+  guard looked is Some(lv) && physical_equal(lv, raw_view) else { panic("station typed lookup") }
 }
 
 test "station_part_view_of matches core_bus across all 6 parts and leaves unknown/null as None" {
@@ -119,9 +125,10 @@ test "station_part_view_of matches core_bus across all 6 parts and leaves unknow
 
 ///|
 test "a station saying its accounts' states empty is not one that says none of them" {
-  if station_view_from_json(stt_parse_app("{}")).profile_states is Some(_) { panic("absent") }
-  if station_view_from_json(stt_parse_app("{\"profileStates\":null}")).profile_states is Some(_) { panic("null") }
-  guard station_view_from_json(stt_parse_app("{\"profileStates\":{}}")).profile_states is Some(xs) && xs.length() == 0 else { panic("empty") }
+  let base = "{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"summary\":\"\",\"online\":true,\"stateText\":\"idle\""
+  guard station_view_of(Some(stt_parse_app(base + "}"))) is Some(s1) && s1.profile_states is None else { panic("absent") }
+  guard station_view_of(Some(stt_parse_app(base + ",\"profileStates\":null}"))) is Some(s2) && s2.profile_states is None else { panic("null") }
+  guard station_view_of(Some(stt_parse_app(base + ",\"profileStates\":{}}"))) is Some(s3) && s3.profile_states is Some(xs) && xs.length() == 0 else { panic("empty") }
 }
 
 ///|
@@ -163,8 +170,12 @@ test "an allowance's windows that do not say what is left are left out, as core_
   let quota = "{\"state\": \"ok\", \"windows\": [{\"mark\": \"5H\", \"level\": \"ok\"}, {\"mark\": \"D\", \"left\": null}, {\"mark\": \"M\", \"left\": \"12\"}, {\"mark\": \"W\", \"left\": 0, \"level\": \"red\"}]}"
   let marks = fn(q : Option[core_bus::TypedProfileQuota]) { collections::arr_map(quota_windows(q), fn(w) { w.mark }).join(",") }
   if marks(profile_quota_of(Some(stt_parse_app(quota)))) != "W" { panic("a workspace's profile: " + marks(profile_quota_of(Some(stt_parse_app(quota))))) }
-  let page = "{\"overview\": {\"profiles\": [{\"id\": \"p\", \"quota\": " + quota + "}]}}"
-  if station_view_from_json(stt_parse_app(page)) != core_bus::typed_station_from_base(stt_parse_base(page)) { panic("a station's overview read otherwise") }
+  let page = "{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"summary\":\"\",\"online\":true,\"stateText\":\"idle\",\"overview\": {\"profiles\": [{\"id\": \"p\", \"name\": \"P\", \"access\": {\"kind\": \"subscription\", \"key\": \"\"}, \"home\": \"/h\", \"homeExists\": true, \"runtimes\": [\"claude\"], \"quota\": " + quota + "}]}}"
+  if core_bus::view_read("station", page) is Some(_) { panic("strict station view_read must reject malformed quota windows") }
+  if station_view_of(Some(stt_parse_app(page))) is Some(_) { panic("station_view_of must reject malformed quota windows") }
+  let good_page = "{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"summary\":\"\",\"online\":true,\"stateText\":\"idle\",\"overview\": {\"profiles\": [{\"id\": \"p\", \"name\": \"P\", \"access\": {\"kind\": \"subscription\", \"key\": \"\"}, \"home\": \"/h\", \"homeExists\": true, \"runtimes\": [\"claude\"], \"quota\": {\"state\": \"ok\", \"windows\": [{\"label\": \"W\", \"mark\": \"W\", \"left\": 0, \"level\": \"red\"}]}}]}}"
+  guard core_bus::view_read("station", good_page) is Some(core_bus::TypedView::Station(pv)) else { panic("page view_read") }
+  if station_view_of(Some(stt_parse_app(good_page))) != Some(pv) { panic("a station's overview read otherwise") }
   let part = "[{\"id\": \"p\", \"quota\": " + quota + "}]"
   let own = profiles_from_json(stt_parse_app(part))
   if marks(collections::opt_map(own[0].quota, quota_shown_of)) != "W" { panic("a station's profiles") }

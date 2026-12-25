@@ -111,6 +111,8 @@ test "widget contract: views.sidebar_applet v1alpha1's node types and their keys
     "diff: after before items items[].kind items[].text items[].type label legend segments segments[].kind segments[].text segments[].type title",
     "range_bar|timeline: highlight_overlap items label lanes lanes[].color lanes[].detail lanes[].end lanes[].label lanes[].start lanes[].tone lanes[].value_text max min overlap rows ticks title unit",
     "link: detail href label subtitle title url",
+    "rows: items items[].children items[].detail items[].icon items[].id items[].meta items[].meta[].icon items[].meta[].text items[].meta[].tone items[].note items[].open items[].openUrl items[].stats items[].stats[].text items[].stats[].tone items[].title items[].tone",
+    "patch: patch", "pages: items items[].children items[].title items[].width",
   ]
   let said = viz_widget_vocabulary()
   pvt_must(said.length() == golden.length(), "the types' count")
@@ -183,6 +185,9 @@ test "widget contract: every type of the vocabulary, by each of its names, is dr
   samples.set("segmented", "\"key\":\"m\",\"options\":[\"A\",\"B\"],")
   samples.set("diff", "\"before\":\"old text\",\"after\":\"new text\",")
   samples.set("range_bar", "\"title\":\"Plan\",\"min\":0,\"max\":10,\"lanes\":[{\"label\":\"L1\",\"start\":2,\"end\":6}],")
+  samples.set("rows", "\"items\":[{\"id\":\"a\",\"title\":\"T\"}],")
+  samples.set("patch", "\"patch\":\"@@ -1 +1 @@\\n-a\\n+b\",")
+  samples.set("pages", "\"items\":[{\"title\":\"P\",\"children\":[\"a\"]}],")
   samples.set("link", "\"url\":\"https://example.com\",\"label\":\"Docs\",")
   for t in viz_widget_vocabulary() {
     let names = t.0.split("|")

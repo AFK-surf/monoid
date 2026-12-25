@@ -567,6 +567,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   if kind is Vibe { restore_vibe_queue(adopted_run, said_json) }
   match written_steers_taken_up(db, key, adopted_run, steer) { Ok(_) => (); Err(err) => io_eprintln(w, "handover: messages not read not taken up: " + err.message) }
   owner.active_put(key, adopted_run)
+  if !compact { ledger_mark_adopted(owner, key, adopted_run.turn) }
   sync_owner_read_procs(owner)
   if !compact { cmft_adopt_running_turn(w, db, owner, key, row, turn_id=turn) }
   owner.borrow.adopt_slot(w, owner.data, key, profile, ws=text_column(row, "ws"))

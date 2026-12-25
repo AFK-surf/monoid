@@ -38,7 +38,7 @@ fn StrippedSaid::strip(self : StrippedSaid, topic : String, part : String, v : c
     _ => panic("not JSON: " + text)
   }
   let view = if topic == "station" {
-    if v is codec::Json::Object(_) { Some(core_bus::TypedView::Station(core_bus::typed_station_from_base(base))) } else { Option::None }
+    if v is codec::Json::Object(_) { core_bus::view_read("station", text) } else { Option::None }
   } else {
     match part {
       "archiving" => collections::opt_map(core_bus::archiving_of(base), fn(a) { core_bus::TypedView::StationPart(core_bus::TypedStationPart::Archiving(a)) })
@@ -52,7 +52,7 @@ fn StrippedSaid::strip(self : StrippedSaid, topic : String, part : String, v : c
   }
   let head = match view {
     Some(tv) => {
-      let h = if v is codec::Json::Array(_) { codec::Json::Array([]) } else { codec::Json::Object(collections::ordered_map_new()) }
+      let h = codec::Json::String("view \{self.heads.length() + 1}")
       self.heads.push((h, tv))
       h
     }
@@ -212,6 +212,51 @@ test "opening a stripped station's page waits for what opening its JSON waits fo
     if json != typed { panic("\{part}: JSON " + json.join(" ") + " / stripped " + typed.join(" ")) }
     if part == "overview" && json.is_empty() { panic(part + ": nothing asked") }
   }
+  // Also cover settings::station_of and sfbase::route_open_then(.Station) with a real view_mark() string head.
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::set_words(sfbase::fill)
+  let src = sffixture::fixture("settings")
+  settings::station_parts.put("ws1/st1", "overview")
+  let base_core = sfbase::settings_core(src, rig_workspace)
+  let base_here = settings::here_of(base_core, rig_workspace.id, rig_workspace.name)
+  guard settings::station_of(base_core, base_here, "ws1/st1") is Some(whole) else { panic("fixture station whole") }
+  let said = StrippedSaid::new()
+  let mark = said.strip("station", "", whole)
+  if !(mark is codec::Json::String(_)) { panic("expected view_mark string head") }
+  said.found(fn() {
+    let mark_src = sfbase::Source::{
+      ..src,
+      gates_opens: fn() { true },
+      topic_read: fn(name, params) {
+        let got = (src.topic_read)(name, params)
+        if name == "station" && settings::text(Some(codec::Json::Object(params)), "station") == "ws1/st1" {
+          sfbase::Topic::{ ..got, value: Some(mark) }
+        } else {
+          got
+        }
+      },
+    }
+    let mark_core = sfbase::settings_core(mark_src, rig_workspace)
+    let mark_here = settings::here_of(mark_core, rig_workspace.id, rig_workspace.name)
+    guard settings::station_of(mark_core, mark_here, "ws1/st1") is Some(got_s) && physical_equal(got_s, mark) else { panic("station_of dropped view_mark head") }
+    let ask = settings::station_ask(mark_here, "ws1/st1")
+    guard sfbase::route_open_then(mark_src, rig_workspace, .Station("ws1/st1")) is Some(then_fn) else { panic("route_open_then missing") }
+    let sub_asks = then_fn(fn(a) { if a.0 == ask.0 { Some(mark) } else { Option::None } })
+    if sub_asks.is_empty() { panic("route_open_then dropped view_mark head") }
+    let null_asks = then_fn(fn(_) { Some(codec::Json::Null) })
+    if !null_asks.is_empty() { panic("route_open_then must skip null") }
+    let unknown_asks = then_fn(fn(_) { Some(codec::Json::String("view unknown")) })
+    if !unknown_asks.is_empty() { panic("route_open_then must skip unregistered view mark") }
+    // Verify station_all_screens_node reads sv.station from a view_mark() string head.
+    let ts = station_part_tester(fn(p) {
+      station_all_screens_node(p, mark_core, fn() { mark_here }, fn() { Some(mark) })
+    }, w=640.0, h=400.0, platform=0)
+    ts.run_for(ui::move_most_ms)
+    if ts.find("Willow 的屏幕") is Option::None { panic("station_all_screens_node missed Willow screen on view_mark head: " + str_words_joined(ts)) }
+  })
 }
 
 ///|
@@ -236,7 +281,7 @@ test "a station's archiving: still connecting until its part comes, an older sta
 ///|
 test "a joined station's home said empty is a name, one not said is another workspace's" {
   sf::set_words(sfbase::fill)
-  let of = fn(kv : Array[(String, codec::Json)]) { joined_text(typed_station_of(settings::obj(kv))) }
+  let of = fn(kv : Array[(String, codec::Json)]) { joined_text(Some(typed_station_fill(settings::obj(kv)))) }
   let joined = ("joined", codec::Json::True)
   if of([joined, ("home", settings::str(""))]) != sf::t("web-pages.stations.joinedFrom", args=[("name", "")]) { panic("home said empty") }
   if of([joined, ("home", settings::str("Maple"))]) != sf::t("web-pages.stations.joinedFrom", args=[("name", "Maple")]) { panic("home named") }

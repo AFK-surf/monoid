@@ -2709,6 +2709,7 @@ test "sink_get_ranges_s3 enforces ETag, size bounds, and mid-read error semantic
       head_object: head_fn,
       list_prefix: fn(_p : String, _a : String, _t : Option[String]) -> Result[Bytes, S3ErrorKind] { Ok(Bytes::new(0)) },
       put_immutable: fn(_k : String, _b : Bytes) -> Result[S3Write, S3ErrorKind] { Err(S3ErrorKind::Offline) },
+      put_control: fn(_k : String, _b : Bytes) -> Result[S3Write, S3ErrorKind] { Err(S3ErrorKind::Offline) },
       put_conditional: fn(_k : String, _b : Bytes, _e : Option[String]) -> Result[String, S3ErrorKind] { Err(S3ErrorKind::Offline) },
       publish_fence: fn(_r : FencePublishRequest) -> Result[String, S3ErrorKind] { Err(S3ErrorKind::Offline) },
       delete_retired: fn(_r : FenceDeleteRequest) -> Result[S3DeleteResult, S3ErrorKind] { Err(S3ErrorKind::Offline) },

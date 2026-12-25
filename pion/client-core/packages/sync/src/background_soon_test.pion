@@ -87,7 +87,7 @@ test "background soon: pages read alone, session details and session lists commi
   let due = sh.ran.length()
   bgs_burst(core, 2, 2, 1, 201)
   bgs_must(sbs_count(sh, due, "COMMIT") == 0, "deferred again")
-  heard_elapsed(core, 2000)
+  heard_elapsed(core, 4000)
   bgs_must(sbs_count(sh, due, "COMMIT") == 1, "committed once at its deadline, got " + sbs_count(sh, due, "COMMIT").to_string())
   sh.dispose()
 }

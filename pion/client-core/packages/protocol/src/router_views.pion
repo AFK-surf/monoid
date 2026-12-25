@@ -47,17 +47,16 @@ fn ActiveSub::holds(self : ActiveSub) -> Bool {
   self.last_value.is_some() || self.last_view.is_some()
 }
 
-/// A typed view rendered as JSON tree for wire clients reusing `diff_keyed` + `CoreEvent::Delta`.
+/// A typed view rendered as JSON tree for wire clients reusing `diff_keyed` / `diff_at` + `CoreEvent::Delta`.
 pub fn view_as_json(view : core_bus::TypedView) -> base_codec::Json {
   parse_json_or_str(core_bus::view_text(view).1)
 }
 
 /// Whether off-bus `CoreEvent::View` for `topic_name` should normalize to `CoreEvent::Value`
-/// so wire clients (Web Wasm / TUI / `core_gate`) reuse `diff` / `diff_keyed` + `CoreEvent::Delta`.
-/// `chats`, `search` and `chatSearch` also normalize unkeyed so existing unkeyed wire callers keep deltas;
-/// `jobLog` keeps its unkeyed `CoreEvent::View` framing.
+/// so wire clients (Web Wasm / TUI / `core_gate`) reuse `diff` / `diff_keyed` / `diff_at` + `CoreEvent::Delta`.
+/// `chats`, `search`, `chatSearch` and `station` also normalize unkeyed; `jobLog` keeps its unkeyed `CoreEvent::View` framing.
 pub fn wire_delta_view(topic_name : String, keyed : Bool) -> Bool {
-  if topic_name == "chats" || topic_name == "search" || topic_name == "chatSearch" {
+  if topic_name == "chats" || topic_name == "search" || topic_name == "chatSearch" || topic_name == "station" {
     true
   } else {
     keyed && spec_for_topic(topic_name).is_some()
