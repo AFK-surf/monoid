@@ -290,3 +290,23 @@ test "the time between rounds letting conversations go is one row, read and writ
   expect(CLOUD_LAST_EVICT_AT_SQL == "SELECT at FROM cloud_evict_cooldown WHERE id = 1", "read by its key")
   expect(CLOUD_SET_LAST_EVICT_AT_SQL.contains("VALUES (1, ?1) ON CONFLICT(id) DO UPDATE SET at = excluded.at"), "written over")
 }
+
+test "open_proposals_triggers_sql guards entries insert on proposal_outcomes and purges resolved rows" {
+  let sql = open_proposals_triggers_sql()
+  let start = sql.index_of("CREATE TRIGGER open_proposals_entries_ai")
+  let next = sql.index_of("CREATE TRIGGER open_proposals_sidecar_ai")
+  expect(start >= 0 && next > start, "entries_ai trigger appears before sidecar_ai")
+  let entries_ai = sql.slice(start, next)
+  expect(
+    entries_ai.contains("WHERE NOT EXISTS (SELECT 1 FROM proposal_outcomes WHERE thread = NEW.thread AND n = NEW.n)"),
+    "entries_ai must guard on proposal_outcomes",
+  )
+  expect(
+    sql.contains("DELETE FROM open_proposals WHERE EXISTS (SELECT 1 FROM proposal_outcomes po WHERE po.thread = open_proposals.thread AND po.n = open_proposals.n);"),
+    "upgrade purges resolved open_proposals rows",
+  )
+  expect(
+    sql.contains("VALUES ('open_proposals_v2', '1'), ('open_proposals_v3', '1');"),
+    "upgrade records both v2 and v3 markers",
+  )
+}

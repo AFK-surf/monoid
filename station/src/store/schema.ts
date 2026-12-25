@@ -2229,7 +2229,7 @@ export function addProjectColumns(db: DatabaseSync): void {
     }
   }
 
-  const openProposalsReady = db.prepare("SELECT val FROM _project_index_meta WHERE key = 'open_proposals_v2'").get() as { val: string } | undefined;
+  const openProposalsReady = db.prepare("SELECT val FROM _project_index_meta WHERE key = 'open_proposals_v3'").get() as { val: string } | undefined;
   if (openProposalsReady?.val !== "1") {
     db.exec("BEGIN IMMEDIATE");
     try {
@@ -2243,12 +2243,12 @@ export function addProjectColumns(db: DatabaseSync): void {
         CREATE TRIGGER open_proposals_entries_ai AFTER INSERT ON entries
         WHEN NEW.proposal IS NOT NULL AND json_valid(NEW.proposal) AND json_extract(NEW.proposal, '$.status') = 'pending' BEGIN
           INSERT OR IGNORE INTO open_proposals (thread, proposer, name, n)
-          VALUES (
+          SELECT
             NEW.thread,
             COALESCE(NULLIF(json_extract(NEW.proposal, '$.proposer'), ''), NEW.author),
             COALESCE(json_extract(NEW.proposal, '$.name'), ''),
             NEW.n
-          );
+          WHERE NOT EXISTS (SELECT 1 FROM proposal_outcomes WHERE thread = NEW.thread AND n = NEW.n);
         END;
         CREATE TRIGGER open_proposals_sidecar_ai AFTER INSERT ON entry_proposals
         WHEN json_valid(NEW.proposal) AND json_extract(NEW.proposal, '$.status') = 'pending' BEGIN
@@ -2296,6 +2296,8 @@ export function addProjectColumns(db: DatabaseSync): void {
         WHEN EXISTS (SELECT 1 FROM open_proposals WHERE thread = OLD.thread AND n = OLD.n) BEGIN
           DELETE FROM open_proposals WHERE thread = OLD.thread AND n = OLD.n;
         END;
+        DELETE FROM open_proposals
+        WHERE EXISTS (SELECT 1 FROM proposal_outcomes po WHERE po.thread = open_proposals.thread AND po.n = open_proposals.n);
         INSERT OR IGNORE INTO open_proposals (thread, proposer, name, n)
         SELECT
           ep.thread,
@@ -2306,7 +2308,7 @@ export function addProjectColumns(db: DatabaseSync): void {
         LEFT JOIN entries e ON e.thread = ep.thread AND e.n = ep.n
         LEFT JOIN proposal_outcomes po ON po.thread = ep.thread AND po.n = ep.n
         WHERE po.thread IS NULL AND json_valid(ep.proposal) AND json_extract(ep.proposal, '$.status') = 'pending';
-        INSERT OR REPLACE INTO _project_index_meta (key, val) VALUES ('open_proposals_v2', '1');
+        INSERT OR REPLACE INTO _project_index_meta (key, val) VALUES ('open_proposals_v2', '1'), ('open_proposals_v3', '1');
       `);
       db.exec("COMMIT");
     } catch (e) {

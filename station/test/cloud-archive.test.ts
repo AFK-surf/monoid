@@ -31,8 +31,8 @@ import { packed } from "../src/sessions/archive.ts";
 import { ColdRooms } from "../src/sessions/cold.ts";
 import { sessionKey } from "../src/sessions/hub.ts";
 import { archive, archiveBy, expireArchived, transcriptCopy } from "../src/sessions/lifecycle.ts";
-import { AUTO } from "../src/store/store.ts";
-import { CLOUD_ROWS_PAGE, setCloudLastEvictAt, type CloudEvictPlan } from "../src/store/cloud-archive.ts";
+import { AUTO, Store } from "../src/store/store.ts";
+import { CLOUD_ROWS_PAGE, cloudRestoreInTx, setCloudLastEvictAt, type CloudEvictPlan } from "../src/store/cloud-archive.ts";
 import { targetsMoved } from "../src/replica/backup-config.ts";
 import { takeTranscriptHints } from "../src/read/transcript.ts";
 import { transcriptPathsSoon } from "../src/read/transcript-soon.ts";
@@ -1333,5 +1333,110 @@ test("a cloud 4K PNG serves a WebP preview and rechecks the fence for each part"
     await cloud.transcripts([key]);
     assert.deepEqual(readFileSync(path),original);
   } finally { readers.close(); await r.close(); }
+});
+
+test("open_proposals_entries_ai never resurrects resolved inline proposals on cloud restore (fresh and upgraded DB)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "stillfail-cloud-open-proposals-"));
+  const p1 = JSON.stringify({ id: "prop-id-1", status: "pending", proposer: "chat:s1", name: "prop-resolved", reason: "r1" });
+  const p2 = JSON.stringify({ id: "prop-id-2", status: "pending", proposer: "chat:s1", name: "prop-still-open", reason: "r2" });
+  try {
+    // 1. Fresh DB: evict and restore both resolved (n=1) and unresolved (n=2) inline proposals.
+    const freshPath = join(dir, "fresh.db");
+    const sFresh = Store.open(freshPath);
+    try {
+      const tid = 101;
+      sFresh.db.prepare("INSERT INTO threads (id, surface, channel, thread_ts, title, created_at) VALUES (?, 'web', 'CHAT', 'ts-101', 'open-proposals-restore', 1000)").run(tid);
+      sFresh.db.prepare("INSERT INTO entries (thread, n, kind, author_kind, author, text, at, proposal) VALUES (?, 1, 'message', 'agent', 'agent:a1', 'p1', 1001, ?)").run(tid, p1);
+      sFresh.db.prepare("INSERT INTO entries (thread, n, kind, author_kind, author, text, at, proposal) VALUES (?, 2, 'message', 'agent', 'agent:a1', 'p2', 1002, ?)").run(tid, p2);
+      sFresh.db.prepare("INSERT INTO entries (thread, n, kind, author_kind, author, text, at) VALUES (?, 3, 'message', 'person', 'u@example.com', 'tail', 1003)").run(tid);
+      sFresh.db.prepare("INSERT INTO proposal_outcomes (thread, n, status, project, resolved_by, resolved_at) VALUES (?, 1, 'approved', 'proj-1', 'u@example.com', 1010)").run(tid);
+      assert.equal(sFresh.findPendingProposal(tid, "chat:s1", "prop-resolved"), null);
+      assert.equal(sFresh.findPendingProposal(tid, "chat:s1", "prop-still-open")?.n, 2);
+
+      // Cloud eviction removes entries n < 3 while keeping proposal_outcomes.
+      sFresh.db.prepare("DELETE FROM entries WHERE thread = ? AND n < 3").run(tid);
+      const countOpen = (n: number) =>
+        (sFresh.db.prepare("SELECT COUNT(*) AS c FROM open_proposals WHERE thread = ? AND n = ?").get(tid, n) as { c: number }).c;
+      assert.equal(countOpen(1), 0);
+      assert.equal(countOpen(2), 0);
+
+      sFresh.db.exec("BEGIN IMMEDIATE");
+      try {
+        const put = cloudRestoreInTx(sFresh.db, [tid], [
+          { t: "entries", r: { thread: tid, n: 1, kind: "message", author_kind: "agent", author: "agent:a1", text: "p1", at: 1001, proposal: p1 } },
+          { t: "entries", r: { thread: tid, n: 2, kind: "message", author_kind: "agent", author: "agent:a1", text: "p2", at: 1002, proposal: p2 } },
+        ]);
+        sFresh.db.exec("COMMIT");
+        assert.equal(put, 2);
+      } catch (e) {
+        sFresh.db.exec("ROLLBACK");
+        throw e;
+      }
+      assert.equal(countOpen(1), 0, "resolved proposal n=1 must not resurrect into open_proposals on restore");
+      assert.equal(sFresh.findPendingProposal(tid, "chat:s1", "prop-resolved"), null);
+      assert.equal(countOpen(2), 1, "unresolved proposal n=2 must be restored into open_proposals");
+      assert.equal(sFresh.findPendingProposal(tid, "chat:s1", "prop-still-open")?.n, 2);
+    } finally {
+      sFresh.close();
+    }
+
+    // 2. Existing v2 DB upgrade on Store.open: replaces old unguarded trigger, purges zombie row, and guards future restores.
+    const upPath = join(dir, "upgrade.db");
+    const threadId = 202;
+    const sOld = Store.open(upPath);
+    try {
+      sOld.db.prepare("INSERT INTO threads (id, surface, channel, thread_ts, title, created_at) VALUES (?, 'web', 'CHAT', 'ts-202', 'open-proposals-upgrade', 2000)").run(threadId);
+      // Downgrade to old v2 trigger & metadata, then seed a resolved proposal with a zombie open_proposals row.
+      sOld.db.exec(`
+        DROP TRIGGER IF EXISTS open_proposals_entries_ai;
+        CREATE TRIGGER open_proposals_entries_ai AFTER INSERT ON entries
+        WHEN NEW.proposal IS NOT NULL AND json_valid(NEW.proposal) AND json_extract(NEW.proposal, '$.status') = 'pending' BEGIN
+          INSERT OR IGNORE INTO open_proposals (thread, proposer, name, n)
+          VALUES (
+            NEW.thread,
+            COALESCE(NULLIF(json_extract(NEW.proposal, '$.proposer'), ''), NEW.author),
+            COALESCE(json_extract(NEW.proposal, '$.name'), ''),
+            NEW.n
+          );
+        END;
+        DELETE FROM _project_index_meta WHERE key = 'open_proposals_v3';
+        INSERT OR REPLACE INTO _project_index_meta (key, val) VALUES ('open_proposals_v2', '1');
+      `);
+      sOld.db.prepare("INSERT INTO entries (thread, n, kind, author_kind, author, text, at, proposal) VALUES (?, 1, 'message', 'agent', 'agent:a1', 'p1', 2001, ?)").run(threadId, p1);
+      sOld.db.prepare("INSERT INTO entries (thread, n, kind, author_kind, author, text, at, proposal) VALUES (?, 2, 'message', 'agent', 'agent:a1', 'p2', 2002, ?)").run(threadId, p2);
+      sOld.db.prepare("INSERT INTO proposal_outcomes (thread, n, status, project, resolved_by, resolved_at) VALUES (?, 1, 'approved', 'proj-1', 'u@example.com', 2010)").run(threadId);
+      sOld.db.prepare("INSERT OR IGNORE INTO open_proposals (thread, proposer, name, n) VALUES (?, 'chat:s1', 'prop-resolved', 1)").run(threadId);
+    } finally {
+      sOld.close();
+    }
+
+    const sUp = Store.open(upPath);
+    try {
+      const trig = sUp.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'open_proposals_entries_ai'").get() as { sql: string } | undefined;
+      assert.ok(trig?.sql.includes("NOT EXISTS (SELECT 1 FROM proposal_outcomes"), `upgraded trigger must guard on proposal_outcomes: ${trig?.sql}`);
+      const countOpen = (n: number) =>
+        (sUp.db.prepare("SELECT COUNT(*) AS c FROM open_proposals WHERE thread = ? AND n = ?").get(threadId, n) as { c: number }).c;
+      assert.equal(countOpen(1), 0, "upgrade must purge pre-existing zombie open_proposals row");
+      assert.equal(countOpen(2), 1, "upgrade must keep unresolved open_proposals row");
+
+      sUp.db.prepare("DELETE FROM entries WHERE thread = ? AND n = 1").run(threadId);
+      sUp.db.exec("BEGIN IMMEDIATE");
+      try {
+        cloudRestoreInTx(sUp.db, [threadId], [
+          { t: "entries", r: { thread: threadId, n: 1, kind: "message", author_kind: "agent", author: "agent:a1", text: "p1", at: 2001, proposal: p1 } },
+        ]);
+        sUp.db.exec("COMMIT");
+      } catch (e) {
+        sUp.db.exec("ROLLBACK");
+        throw e;
+      }
+      assert.equal(countOpen(1), 0, "restoring resolved entry n=1 after upgrade must not resurrect open_proposals");
+      assert.equal(sUp.findPendingProposal(threadId, "chat:s1", "prop-resolved"), null);
+    } finally {
+      sUp.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 

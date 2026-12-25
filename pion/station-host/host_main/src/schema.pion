@@ -389,6 +389,14 @@ fn open_schema_db_detail(
           return Err("open entries from_bot: " + e.message)
         }
       }
+      match station_store::ensure_open_proposals_triggers(db) {
+        Ok(_) => ()
+        Err(e) =>
+        if !sql_db::is_busy(e) {
+          db.close()
+          return Err("open open_proposals triggers: " + e.message)
+        }
+      }
       if !existing.contains("session_compactions") {
         match db.exec(station_store::SESSION_COMPACTIONS_DDL) {
           Ok(_) => ()
