@@ -1089,6 +1089,7 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/crash-symbols.ts",
     "scripts/delta-fast.c",
     "scripts/deployed-marker.py",
+    "scripts/orphan-tests.ts",
     "scripts/pion-station-gaps.allow",
     "scripts/pion-station-gaps.ts",
     "scripts/pion-station-uncalled.allow",
