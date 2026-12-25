@@ -20,10 +20,18 @@ export class Handover {
     const list = handedOn();
     if (!list?.length) return Promise.resolve();
     this.#handing = list;
-    return new Promise<void>((done) => {
-      this.#waiting = done;
-      post({ id: HANDOVER, call: "migrate", params: { accounts: list } });
+    let done!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      done = resolve;
     });
+    this.#waiting = done;
+    try {
+      post({ id: HANDOVER, call: "migrate", params: { accounts: list } });
+    } catch (error) {
+      this.#end();
+      throw error;
+    }
+    return waiting;
   }
 
   /**

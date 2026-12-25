@@ -15,6 +15,7 @@ export interface WorkerLike {
 export class CoreWorker<W extends WorkerLike> {
   #current: W | null = null;
   #make: (() => W) | null = null;
+  #deferredStart = false;
   #suspended = false;
   #handover = new Handover();
   #readyResolve: (() => void) | null = null;
@@ -43,25 +44,47 @@ export class CoreWorker<W extends WorkerLike> {
     return this.#current;
   }
 
+  #ensurePendingReady(): void {
+    if (this.#readyResolve !== null) return;
+    this.#isReady = false;
+    this.ready = new Promise<void>((resolve) => {
+      this.#readyResolve = resolve;
+    });
+  }
+
   /** Start once while the page can run and hand the worker the accounts. */
   start(make: () => W): W | null {
-    if (this.#current || this.#suspended) return null;
+    if (this.#current) return null;
+    if (this.#suspended) {
+      if (!this.#make) {
+        this.#make = make;
+        this.#deferredStart = true;
+        this.#ensurePendingReady();
+      }
+      return null;
+    }
     const w = make();
     this.#make = make;
+    this.#deferredStart = false;
     this.#current = w;
     this.#isReady = false;
     this.ready = new Promise<void>((resolve) => {
       this.#readyResolve = resolve;
     });
-    this.handOver = this.#handover.start((m) => w.postMessage(m));
+    try {
+      this.handOver = this.#handover.start((m) => w.postMessage(m));
+    } catch (error) {
+      this.#end();
+      throw error;
+    }
     return w;
   }
 
   /** Mark the current worker ready once its core is up (or followed another tab's leader). */
   markReady(from: W): void {
     if (from === this.#current) {
-      this.#markLiveReady();
       this.#resolveReady();
+      this.#markLiveReady();
     }
   }
 
@@ -82,12 +105,23 @@ export class CoreWorker<W extends WorkerLike> {
   resume(rejoin: (rejoinId: string) => void): void {
     if (!this.#suspended) return;
     this.#suspended = false;
+    const deferred = this.#deferredStart;
+    this.#deferredStart = false;
     if (!this.#make) return;
+    this.#ensurePendingReady();
     try {
-      this.#current = this.#make();
+      const w = this.#make();
+      this.#current = w;
       const id = this.#nextRejoinId();
       rejoin(id);
-      this.rejoined(id);
+      if (deferred) {
+        if (this.#current === w) {
+          w.postMessage({ join: true, rejoinId: id });
+          this.handOver = this.#handover.start((m) => w.postMessage(m));
+        }
+      } else {
+        this.rejoined(id);
+      }
     } catch (error) {
       this.#end();
       throw error;
@@ -105,9 +139,9 @@ export class CoreWorker<W extends WorkerLike> {
     }
     if (d.fatal !== undefined) this.ended(from);
     if (d.rejoin === true && from === this.#current) {
-      this.#markLiveReady();
       this.#resolveReady();
       this.#handover.rejoin((m) => from.postMessage(m));
+      this.#markLiveReady();
     }
     return false;
   }
@@ -126,7 +160,13 @@ export class CoreWorker<W extends WorkerLike> {
   #markLiveReady(): void {
     if (this.#isReady) return;
     this.#isReady = true;
-    for (const cb of [...this.#readyListeners]) cb();
+    for (const cb of [...this.#readyListeners]) {
+      try {
+        cb();
+      } catch {
+        // Isolate subscriber failures so other readiness listeners still run.
+      }
+    }
   }
 
   #end(): void {
@@ -134,6 +174,7 @@ export class CoreWorker<W extends WorkerLike> {
     const w = this.#current;
     this.#current = null;
     this.#make = null;
+    this.#deferredStart = false;
     w?.terminate();
     this.#handover.gone();
     this.#resolveReady();
