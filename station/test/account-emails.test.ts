@@ -103,3 +103,48 @@ test("a store that cannot be written refuses no request, and is tried again", (t
   emails.came(lin, 61_000);
   assert.deepEqual(rows(), ["w1 acct-lin lin@example.com 61000 61000"]);
 });
+
+test("retry backoff is not bypassed by a newer credential iat", (t) => {
+  const { store, rows } = world(t);
+  const credIat = () => store.db.prepare("SELECT cred_iat FROM account_emails ORDER BY ws,sub,email").all().map((r) => (r as { cred_iat: number }).cred_iat);
+  const emails = new AccountEmails(store.db);
+  store.db.exec("PRAGMA query_only=ON");
+  emails.came(lin, 1000, 100);
+  store.db.exec("PRAGMA query_only=OFF");
+  emails.came(lin, 2000, 200);
+  assert.deepEqual(rows(), [], "newer iat must not bypass 60s retry backoff");
+  emails.came(lin, 61_000, 300);
+  assert.deepEqual(rows(), ["w1 acct-lin lin@example.com 61000 61000"]);
+  assert.deepEqual(credIat(), [300]);
+});
+
+test("a newer credential iat still refreshes cred_iat within the success debounce window", (t) => {
+  const { store } = world(t);
+  const credIat = () => store.db.prepare("SELECT cred_iat FROM account_emails ORDER BY ws,sub,email").all().map((r) => (r as { cred_iat: number }).cred_iat);
+  const emails = new AccountEmails(store.db);
+  emails.came(lin, 10 * HOUR, 100);
+  assert.deepEqual(credIat(), [100]);
+  emails.came(lin, 10 * HOUR + 1000, 200);
+  assert.deepEqual(credIat(), [200], "newer iat must refresh cred_iat within AGAIN_MS");
+});
+
+test("takeSeen with no account rows marks taken without opening a write transaction", (t) => {
+  const { store } = world(t);
+  store.db.exec("PRAGMA query_only=ON");
+  let reads = 0;
+  const emails = new AccountEmails(store.db, () => {
+    reads += 1;
+    return { rows: [{ ws: "w1", sub: "lin@example.com", email: "lin@example.com", at: 20 }] };
+  });
+  emails.takeSeen();
+  emails.takeSeen();
+  assert.equal(reads, 1, "filtered-empty seen-devices must mark taken without writing under query_only");
+  let emptyReads = 0;
+  const emptyEmails = new AccountEmails(store.db, () => {
+    emptyReads += 1;
+    return { rows: [] };
+  });
+  emptyEmails.takeSeen();
+  emptyEmails.takeSeen();
+  assert.equal(emptyReads, 1, "empty seen-devices must mark taken without writing under query_only");
+});

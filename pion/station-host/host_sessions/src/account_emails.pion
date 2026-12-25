@@ -16,8 +16,9 @@ let ACCOUNT_EMAIL_AGAIN_MS : Int64 = 3600000L
 let ACCOUNT_EMAIL_RETRY_MS : Int64 = 60000L
 
 struct AccountEmails {
-  // When each (workspace, account, email) is written next, and the newest credential it was written with.
-  next : Map[String, (Int64, Int64)]
+  // When each (workspace, account, email) is written next, and the newest credential it was written with
+  // (None after a failed write so retry backoff is never bypassed by a newer credential).
+  next : Map[String, (Int64, Option[Int64])]
   // Whether what the mesh saw before (`seen-devices.json`, which lets go of a device after a month) was taken.
   mut taken : Bool
 }
@@ -50,11 +51,21 @@ fn AccountEmails::take_seen(self : AccountEmails, db : sql_db::Db, data : String
   // (one account on several devices: seen first and last by any)
   let newest : Map[String, Int64] = Map::new()
   let of = fn(r : host_vault::SeenAccount) -> String { r.ws + "\u{0}" + r.sub + "\u{0}" + r.email }
-  for r in seen.rows { if r.at > newest.get(of(r)).unwrap_or(-1L) { newest.set(of(r), r.at) } }
+  let mut any = false
+  for r in seen.rows {
+    if names_account(r.ws, r.sub, r.email) {
+      any = true
+      if r.at > newest.get(of(r)).unwrap_or(-1L) { newest.set(of(r), r.at) }
+    }
+  }
+  if !any {
+    self.taken = true
+    return ()
+  }
   let kept = db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     for first in [false, true] {
       for r in seen.rows {
-        if (r.at == newest[of(r)]) != first && names_account(r.ws, r.sub, r.email) { keep_account_email(tx, r.ws, r.sub, r.email, r.at * 1000L)? }
+        if names_account(r.ws, r.sub, r.email) && (r.at == newest[of(r)]) != first { keep_account_email(tx, r.ws, r.sub, r.email, r.at * 1000L)? }
       }
     }
     Ok(())
@@ -69,11 +80,16 @@ fn AccountEmails::came(self : AccountEmails, db : sql_db::Db, data : String, vie
   let email = jscase::lower(viewer.email.trim())
   if !names_account(viewer.workspace, viewer.sub, email) { return [] }
   let key = viewer.workspace + "\u{0}" + viewer.sub + "\u{0}" + email
-  match self.next.get(key) { Some((at, with)) if now < at && iat <= with => return []; _ => () }
+  match self.next.get(key) {
+    Some((at, None)) if now < at => return []
+    Some((at, Some(with))) if now < at && iat <= with => return []
+    _ => ()
+  }
   self.take_seen(db, data)
   let home_ws = home()
   let refused = match identity_optout_read(data) { Ok(m) => Some(m); Err(_) => None }
   let told = db.tx(fn(tx : sql_db::Db) -> Result[Array[String], sql_db::SqlError] { settle_account(tx, viewer.workspace, viewer.sub, viewer.email.trim(), email, now, iat, home_ws, refused) })
-  self.next.set(key, (now + (if told.is_ok() { ACCOUNT_EMAIL_AGAIN_MS } else { ACCOUNT_EMAIL_RETRY_MS }), iat))
+  let next_entry = if told.is_ok() { (now + ACCOUNT_EMAIL_AGAIN_MS, Some(iat)) } else { (now + ACCOUNT_EMAIL_RETRY_MS, None) }
+  self.next.set(key, next_entry)
   told.unwrap_or([])
 }
