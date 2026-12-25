@@ -420,6 +420,7 @@ pub fn ClientCore::close_chat_open_slot(self : ClientCore, station : String, thr
     Some(s) => {
       s.cancel_all()
       self.sync_page_waiting_hook(station)
+      self.inbox_carry_resume()
     }
     None => ()
   }

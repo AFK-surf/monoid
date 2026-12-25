@@ -283,6 +283,13 @@ test "stationMove of a chat to go on with from its backup: answered with its sta
   let used = said(",\"profiles\":[" + one("p", spent) + "]")
   ch_must(used == "额度已用完：恢复后可选", "used up: " + used)
   ch_must(said(",\"profiles\":[" + one("p", spent) + "," + one("q", ok) + "]") == "", "one with some left")
+  // (an account of two windows: used up only where both are)
+  let two = fn(gemini : Int, rest : Int) -> String {
+    let w = fn(scope : String, used : Int) -> String { "{\"scope\":\"" + scope + "\",\"usedPercent\":" + used.to_string() + ",\"resetsAt\":99999999999999}" }
+    ",\"profiles\":[" + one("p", ok + ",\"quota\":{\"state\":\"ok\",\"windows\":[" + w("gemini", gemini) + "," + w("3p", rest) + "]}") + "]"
+  }
+  ch_must(said(two(100, 10)) == "" && said(two(10, 100)) == "", "one of its windows left")
+  ch_must(said(two(100, 100)) == used, "both used up")
   let none = "没有可用的账号：添加后可选"
   ch_must(said(",\"profiles\":[" + one("p", ",\"check\":{\"state\":\"login\"}") + "]") == none, "signed out")
   ch_must(said(",\"profiles\":[]") == none, "none at all: " + said(",\"profiles\":[]"))

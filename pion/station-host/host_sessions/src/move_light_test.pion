@@ -102,6 +102,13 @@ test "a light move holds, sends and lets go in order, and an answer lost is sett
   debug_assert(run(Err("jobs"), Ok(()), Ok(ok), false) == Err("jobs") && did.join(",") == "check", "refused before it is held")
   debug_assert(run(Ok(()), Err("in a turn"), Ok(ok), false) == Err("in a turn") && did.join(",") == "check,hold", "not held, not sent")
   debug_assert(run(Ok(()), Ok(()), Ok(no), false) == failed("no account there") && did.join(",") == "check,hold,held,send,release", "refused there, let go here")
+  // (a station stopping answers so before the chat went and after it)
+  let stopping = host_http::Reply::{ status: 503, body: "{\"error\":\"station stopping\"}" }
+  debug_assert(run(Ok(()), Ok(()), Ok(stopping), true) == Ok(()), "gone before the station stopped")
+  match run(Ok(()), Ok(()), Ok(stopping), false) {
+    Err(why) => debug_assert(!why.contains("station stopping"), "said in words: " + why)
+    Ok(_) => panic("a move the stop cut short went")
+  }
   // (what the hand-over refuses by its own words is said in the station's, with one full stop)
   let raw = "session is currently running a turn"
   let busy = host_http::Reply::{ status: 409, body: "{\"error\":\"" + raw + "\"}" }

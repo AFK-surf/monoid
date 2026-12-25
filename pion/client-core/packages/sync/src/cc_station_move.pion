@@ -369,7 +369,9 @@ fn ClientCore::handoff_why(self : ClientCore, to : String) -> String {
   let mut taken = false
   for p in profiles {
     if !profile_may_take(p, "", "") { continue }
-    if !profile_quota_exhausted(present::profile_quota(p), "", now_ms) { return "" }
+    // (an account of two windows, one for Gemini and one for the rest, is used up only where both are)
+    let quota = present::profile_quota(p)
+    if !profile_quota_exhausted(quota, "gemini", now_ms) || !profile_quota_exhausted(quota, "claude", now_ms) { return "" }
     taken = true
   }
   if taken { i18n::tr(self.lang, "core-views.move.why.quota") } else { i18n::tr(self.lang, "core-views.move.why.noAccount") }

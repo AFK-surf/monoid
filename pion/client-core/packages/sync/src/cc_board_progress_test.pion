@@ -261,6 +261,44 @@ test "board.drafts: carried one at a time a station, once more for all asked mea
   bp_must(st.seen.length() == writes, "the first, answered late, brings nothing: " + st.seen.join(" | "))
 }
 
+test "board.drafts: a read or a write let go of with no answer is owed, and carried as the stream comes back with nothing missed" {
+  let rt = effect::Runtime::new()
+  let st = CarryStation::new()
+  let core = bp_core(rt, st)
+  let at = OPS_WS + "/st1"
+  let none = "{\"drafts\":[],\"files\":[]}"
+  let reads = fn() -> Int {
+    let mut n = 0
+    for x in st.seen { if x == "GET /board/drafts" { n += 1 } }
+    n
+  }
+  let put = fn(id : Int, title : String) -> Unit {
+    let _ = bp_call(core, id, "board.drafts", "{\"workspace\":\"" + OPS_WS + "\",\"drafts\":[{\"id\":\"d1\",\"title\":\"" + title + "\",\"station\":\"" + at + "\"}]}")
+    let _ = rt.run_ready()
+  }
+  put(1, "one")
+  st.answer("GET /board/drafts", 200, none)
+  let _ = rt.run_ready()
+  st.answer("PUT /board/drafts", 200, none)
+  let _ = rt.run_ready()
+  bp_must(!core.board_owed_to(at), "carried")
+  put(2, "two")
+  let _ = core.auth.bump_workspace(OPS_WS)
+  st.answer("GET /board/drafts", 200, none)
+  let _ = rt.run_ready()
+  bp_must(core.board_owed_to(at), "its read let go of: owed")
+  let before = reads()
+  core.run_reconnect_bg_block(at, true)
+  let _ = rt.run_ready()
+  bp_must(reads() == before + 1, "read again: " + st.seen.join(" | "))
+  st.answer("GET /board/drafts", 200, none)
+  let _ = rt.run_ready()
+  let _ = core.auth.bump_workspace(OPS_WS)
+  st.answer("PUT /board/drafts", 200, none)
+  let _ = rt.run_ready()
+  bp_must(core.board_owed_to(at), "its write let go of: owed")
+}
+
 test "B1a board.drafts: what the prefs kept taken in once as the person's; a station from before owed nothing" {
   let rt = effect::Runtime::new()
   let st = CarryStation::new()

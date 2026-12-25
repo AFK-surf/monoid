@@ -218,7 +218,8 @@ fn run_light_move_outcome(
   let sent = send()
   let out = match sent {
     Replied(rep) => match light_move_error(rep) {
-      Some(e) => LightMoveOutcome::Failed(light_failed(lang, e))
+      // (a station stopping answers so after the chat went too; any other refusal is of one that stayed)
+      Some(e) => if rep.status >= 500 && left() { LightMoveOutcome::Moved } else { LightMoveOutcome::Failed(light_failed(lang, e)) }
       None => LightMoveOutcome::Moved
     }
     Failed(e) => if left() { LightMoveOutcome::Moved } else { LightMoveOutcome::Failed(light_failed(lang, e)) }

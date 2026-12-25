@@ -112,7 +112,7 @@ fn unmoved_code(error : String) -> Option[String] {
     "handoff pool unavailable" | "mesh plane unavailable" | "station identity unavailable" => Some("station.refused.station.starting")
     "station connect pool is full; retry shortly" | "the station is busy or stopping; try again shortly" => Some("station.refused.busy")
     "scheduling policy changed during model selection" => Some("station.refused.conflict")
-    "move stopped" | "station is stopping" => Some("station.refused.station.stopping")
+    "move stopped" | "station is stopping" | "station stopping" => Some("station.refused.station.stopping")
     // (asked and not answered: it may have gone, so none of these says it stayed)
     "station is stopping while handoff outcome is still unknown" | "move stopped while handoff outcome is still unknown" => Some("station.refused.station.stoppingUnsure")
     "timed out waiting for zero-file handoff; outcome is still unknown" => Some("station.refused.chat.moveUnsure")

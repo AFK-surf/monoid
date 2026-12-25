@@ -388,6 +388,7 @@ test "what a hand-over ends in with no answer, or is refused for, is said in the
   for row in [
     ("move stopped", "station.refused.station.stopping"),
     ("station is stopping", "station.refused.station.stopping"),
+    ("station stopping", "station.refused.station.stopping"),
     ("the station is busy or stopping; try again shortly", "station.refused.busy"),
     ("station is stopping while handoff outcome is still unknown", "station.refused.station.stoppingUnsure"),
     ("move stopped while handoff outcome is still unknown", "station.refused.station.stoppingUnsure"),
