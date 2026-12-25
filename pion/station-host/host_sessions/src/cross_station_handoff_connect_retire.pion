@@ -107,7 +107,7 @@ fn handoff_connect_retire_in_actor(db : sql_db::Db, owner : TurnOwner, key : Str
   }
   abandon_waiting(owner, key)
   detach_warm_for_retry(owner, key)
-  forget_session_retries(owner, key)
+  abandon_session_retries(owner, key)
   let rows = [comma_session_row(key)]
   for tid in tids { rows.push(comma_thread_row(sql_db::int64_to_json(tid))) }
   for sib in moved { rows.push(comma_session_row(sib)) }
