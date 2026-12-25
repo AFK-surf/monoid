@@ -1,0 +1,332 @@
+// Deterministic tests proving live_publish releases with_catalog_write_lock during slow S3 object uploads,
+// merges cleanly with concurrent catalog commits without re-uploading immutable objects, and leaves no lock
+// or partial catalog state on cancellation or PUT failure.
+import "crypto"
+import "host_runtime"
+import "station_replica"
+import "station_sys"
+
+struct LpuRig {
+  root : String
+  bucket : CaBucket
+  target : station_replica::NormalizedS3Target
+  paths : Map[String, String]
+}
+
+fn LpuRig::new(prefix : String = "lpu") -> LpuRig {
+  let (_, root) = rw3_tmp(prefix)
+  let logs = root + "/replica/own/w1/" + GEN + "/log"
+  debug_assert(station_sys::mkdir_p(logs) && station_sys::write_file_atomic(logs + "/" + S3_BATCH, "log".to_bytes()), "batch")
+  let bucket = CaBucket::new()
+  let t = test_s3_target()
+  LpuRig::{ root: root, bucket: bucket, target: t, paths: Map::new() }
+}
+
+fn LpuRig::parts(self : LpuRig, what : String, n : Int, small : Bool = false) -> Map[String, Int64] {
+  let files : Map[String, Int64] = Map::new()
+  for i in 0..<n {
+    let name = what + " " + i.to_string() + " "
+    let text = StringBuilder::new()
+    for _ in 0..<(if small { 1 } else { 614400 / name.length() + 1 }) { text.write_string(name) }
+    let bytes = text.to_bytes()
+    let hash = crypto::sha256_hex(bytes)
+    let path = self.root + "/" + hash
+    debug_assert(station_sys::write_file_atomic(path, bytes), "write part")
+    self.paths.set(hash, path)
+    files.set(hash, bytes.length().to_int64())
+  }
+  files
+}
+
+fn lpu_level(t : station_replica::NormalizedS3Target,
+  send : (String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String]) -> S3Level {
+  let client = station_replica::S3Client::new(t, fn() { 1700000000000L }, send)
+  let key = live_ok(ca_key_bytes(t))
+  S3Level::{
+    client: client, key: key,
+    base: station_replica::s3_known_base(t.prefix, key, "w1", ORIGIN),
+    stop: host_runtime::CancelToken::new(), sink: None,
+  }
+}
+
+fn lpu_open(client : station_replica::S3Client) -> Catalog {
+  let access = CatalogAccess::{ owner: ORIGIN, formerly: false, pin: None, check: fn() { Ok(()) }, save: fn(_, _) { Ok(()) }, replay: empty_catalog_replay }
+  live_ok(Catalog::open(client, "w1", ORIGIN, Some(access)))
+}
+
+fn lpu_publish(level : S3Level, rig : LpuRig, head : station_replica::Head) -> Result[Int, String] {
+  live_publish(level, rig.root, head, fn() { Ok(lpu_open(level.client)) }, fn(hashes) {
+    let found : Map[String, String] = Map::new()
+    for h in hashes { if rig.paths.contains(h) { found.set(h, rig.paths[h]) } }
+    Ok(found)
+  }, fn(_) { () }, false, fn(_) { () }, None, "", fn(_) { () })
+}
+
+fn lpu_verify_all(client : station_replica::S3Client, head : station_replica::Head) -> Unit {
+  let (view, held) = live_ok(live_restore(client, "w1", ORIGIN, GEN))
+  debug_assert(!held.head.partial && held.head.to == head.to, "head matches")
+  debug_assert(station_replica::same_file_map(held.head.files, head.files), "attachments match")
+  let chunks = head.transcript_files.unwrap_or(Map::new())
+  debug_assert(station_replica::same_file_map(held.head.transcript_files.unwrap_or(Map::new()), chunks), "chunks match")
+  for h in head.files.keys() { debug_assert(crypto::sha256_hex(live_ok(view.read(held, "", h)).unwrap_or(Bytes::new(0))) == h, "attachment body") }
+  for h in chunks.keys() { debug_assert(crypto::sha256_hex(live_ok(view.read(held, "", h)).unwrap_or(Bytes::new(0))) == h, "chunk body") }
+  for b in head.batches { debug_assert(live_ok(view.read(held, GEN, b)).unwrap_or(Bytes::new(0)).to_string() == "log", "log body") }
+}
+
+test "live_publish releases catalog write lock during slow S3 object PUT" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("lpu-lock")
+  let entered : Channel[Bool] = Channel::new(1)
+  let release : Channel[Bool] = Channel::new(1)
+  let blocked_once = AtomicInt::new(0)
+  let held_during = AtomicInt::new(-1)
+  let try_ok = AtomicInt::new(0)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let level = lpu_level(rig.target, fn(method, url, headers, body) {
+    let named = ca_unquote(url)
+    if method == "PUT" && named.contains("/objects/cas/") && blocked_once.fetch_add(1) == 0 {
+      let _ = entered.send(true)
+      let _ = release.recv()
+    }
+    base_send(method, url, headers, body)
+  })
+  let head = lps_head(2L, rig.parts("big", 1), rig.parts("small", 2, small=true))
+  let target = rig.target
+  let mut got : Result[Int, String] = Err("not run")
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = entered.recv()
+      held_during.store(catalog_write_locks_held())
+      let r = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() { Ok(42) }, try_only=true, op="archive_delete")
+      if r == Ok(42) { try_ok.store(1) }
+      let _ = release.send(true)
+    })
+    got = lpu_publish(level, rig, head)
+  })
+  debug_assert(held_during.load() == 0, "catalog write lock must not be held during S3 CAS PUT, got " + held_during.load().to_string())
+  debug_assert(try_ok.load() == 1, "concurrent archive write lock must succeed immediately during S3 PUT")
+  debug_assert(live_ok(got) == 0, "live_publish completes after upload unblocks")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  lpu_verify_all(level.client, head)
+  brd_rm_rf(rig.root)
+}
+
+test "live_publish merges concurrent catalog commit without re-uploading immutable objects" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("lpu-cas")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain_level = lpu_level(rig.target, base_send)
+  let first = lps_head(2L, rig.parts("init", 1), Map::new())
+  debug_assert(live_ok(lpu_publish(plain_level, rig, first)) == 0, "seed catalog")
+
+  let target = rig.target
+  let marker_id = "0123456789abcdef0123456789abcdef"
+  let marker_val = crypto::sha256_hex("concurrent-writer".to_bytes())
+  let mut committed_side = false
+  let mut side_ok = false
+  let put_counts : Map[String, Int] = Map::new()
+  let level = lpu_level(target, fn(method, url, headers, body) {
+    let named = ca_unquote(url)
+    if method == "PUT" && (named.contains("/objects/cas/") || named.contains("/objects/bundle/") || named.contains("/objects/log/")) {
+      put_counts.set(named, put_counts.get(named).unwrap_or(0) + 1)
+    }
+    if method == "PUT" && named.contains("/objects/cas/") && !committed_side {
+      committed_side = true
+      let side_client = station_replica::S3Client::new(target, fn() { 1700000001000L }, base_send)
+      let side = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+        let cat = lpu_open(side_client)
+        cat.set("x:" + marker_id, Some(marker_val))?
+        cat.commit([], 1700000001000L)
+      }, try_only=true, op="concurrent_commit")
+      side_ok = side.is_ok()
+    }
+    base_send(method, url, headers, body)
+  })
+  let next_files = rig.parts("next", 1)
+  for h in first.files.keys() { next_files.set(h, first.files[h]) }
+  let next = lps_head(3L, next_files, rig.parts("chunk", 2, small=true))
+  let got = lpu_publish(level, rig, next)
+  debug_assert(committed_side && side_ok, "concurrent writer commits while live_publish uploads")
+  debug_assert(live_ok(got) == 0, "live_publish merges and commits")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  let final_cat = lpu_open(plain_level.client)
+  debug_assert(live_ok(final_cat.get("x:" + marker_id)) == Some(marker_val), "concurrent writer entry preserved")
+  lpu_verify_all(plain_level.client, next)
+  debug_assert(put_counts.length() > 0, "recorded object uploads")
+  for k in put_counts.keys() {
+    debug_assert(put_counts[k] == 1, "immutable object uploaded more than once: " + k + " count=" + put_counts[k].to_string())
+  }
+  brd_rm_rf(rig.root)
+}
+
+test "live_publish cancel or S3 PUT failure leaves no catalog lock and keeps prior catalog intact" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("lpu-err")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain_level = lpu_level(rig.target, base_send)
+  let first = lps_head(2L, rig.parts("seed", 1), Map::new())
+  debug_assert(live_ok(lpu_publish(plain_level, rig, first)) == 0, "seed catalog")
+
+  // Subcase A: cancel mid-upload.
+  let entered : Channel[Bool] = Channel::new(1)
+  let release : Channel[Bool] = Channel::new(1)
+  let held_during = AtomicInt::new(-1)
+  let cancel_stop = host_runtime::CancelToken::new()
+  let cancel_client = station_replica::S3Client::new(rig.target, fn() { 1700000000000L }, fn(method, url, headers, body) {
+    if method == "PUT" && ca_unquote(url).contains("/objects/cas/") {
+      let _ = entered.send(true)
+      let _ = release.recv()
+      return Err("S3 request cancelled")
+    }
+    base_send(method, url, headers, body)
+  })
+  let cancel_key = live_ok(ca_key_bytes(rig.target))
+  let cancel_level = S3Level::{
+    client: cancel_client, key: cancel_key,
+    base: station_replica::s3_known_base(rig.target.prefix, cancel_key, "w1", ORIGIN),
+    stop: cancel_stop, sink: None,
+  }
+  let cancel_files = rig.parts("cancel", 1)
+  for h in first.files.keys() { cancel_files.set(h, first.files[h]) }
+  let cancel_head = lps_head(3L, cancel_files, Map::new())
+  let mut cancel_res : Result[Int, String] = Ok(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = entered.recv()
+      host_runtime::cancel(cancel_stop)
+      held_during.store(catalog_write_locks_held())
+      let _ = release.send(true)
+    })
+    cancel_res = lpu_publish(cancel_level, rig, cancel_head)
+  })
+  debug_assert(held_during.load() == 0, "no lock held during cancelled upload")
+  debug_assert(cancel_res.is_err(), "cancelled publish returns Err")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked after cancel")
+  lpu_verify_all(plain_level.client, first)
+
+  // Subcase B: S3 PUT returns HTTP 500.
+  let fail_level = lpu_level(rig.target, fn(method, url, headers, body) {
+    if method == "PUT" && ca_unquote(url).contains("/objects/cas/") {
+      return Ok(station_replica::S3HttpResponse::{ status: 500, headers: Map::new(), body: "boom".to_bytes() })
+    }
+    base_send(method, url, headers, body)
+  })
+  let fail_files = rig.parts("fail", 1)
+  for h in first.files.keys() { fail_files.set(h, first.files[h]) }
+  let fail_head = lps_head(4L, fail_files, Map::new())
+  debug_assert(lpu_publish(fail_level, rig, fail_head).is_err(), "PUT 500 fails publish")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked after PUT 500")
+  lpu_verify_all(plain_level.client, first)
+  brd_rm_rf(rig.root)
+}
+
+test "live_publish recovers when concurrent Catalog::sweep deletes an unreferenced CAS object" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("lpu-gc")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain_level = lpu_level(rig.target, base_send)
+  let first = lps_head(2L, rig.parts("seed", 1), Map::new())
+  debug_assert(live_ok(lpu_publish(plain_level, rig, first)) == 0, "seed catalog")
+
+  let target = rig.target
+  let t0 = 1700000000000L
+  let t1 = t0 + 86400001L
+  let mut swept = false
+  let mut first_sweep_kept = false
+  let mut second_sweep_deleted = false
+  let mut cas_path = ""
+  let cas_puts : Map[String, Int] = Map::new()
+  let bundle_puts : Map[String, Int] = Map::new()
+  let log_puts : Map[String, Int] = Map::new()
+  let level = lpu_level(target, fn(method, url, headers, body) {
+    let prefix = "http://127.0.0.1:9000/" + target.bucket + "/"
+    let without_q = url.split("?")[0]
+    let named = if without_q.starts_with(prefix) { ca_unquote(without_q.slice(prefix.length(), without_q.length())) } else { ca_unquote(without_q) }
+    let resp = base_send(method, url, headers, body)
+    if method == "PUT" {
+      if named.contains("/objects/cas/") {
+        cas_puts.set(named, cas_puts.get(named).unwrap_or(0) + 1)
+        // Right after the first CAS PUT completes (before bundle and log PUTs happen in Phase 1B),
+        // run two Catalog::sweep passes: T0 only marks `z:<cas_path>`, T0+24h+1ms retires and deletes it.
+        if !swept {
+          swept = true
+          cas_path = named
+          let r = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+            let c1 = lpu_open(station_replica::S3Client::new(target, fn() { t0 }, base_send))
+            let _ = c1.sweep(t0)?
+            let marked = c1.get("z:" + cas_path)?.is_some()
+            c1.commit([], t0)?
+            let objs = rig.bucket.objects_in(target.bucket)
+            first_sweep_kept = marked && objs.contains(cas_path)
+            if !first_sweep_kept {
+              return Err("marked=" + marked.to_string() + " kept=" + objs.contains(cas_path).to_string() + " key=" + cas_path)
+            }
+            let c2 = lpu_open(station_replica::S3Client::new(target, fn() { t1 }, base_send))
+            let _ = c2.sweep(t1)?
+            c2.commit([], t1)?
+            second_sweep_deleted = !objs.contains(cas_path)
+            Ok(())
+          }, try_only=true, op="sweep_during_upload")
+          match r { Ok(_) => (); Err(e) => debug_assert(false, "concurrent sweeps failed: " + e) }
+        }
+      } else if named.contains("/objects/bundle/") {
+        bundle_puts.set(named, bundle_puts.get(named).unwrap_or(0) + 1)
+      } else if named.contains("/objects/log/") {
+        log_puts.set(named, log_puts.get(named).unwrap_or(0) + 1)
+      }
+    }
+    resp
+  })
+  let batch2 = "0000000002-0000000003-8da28525.ndjson.zst"
+  debug_assert(station_sys::write_file_atomic(rig.root + "/replica/own/w1/" + GEN + "/log/" + batch2, "log".to_bytes()), "write batch2")
+  let next_files = rig.parts("gc-big", 1)
+  for h in first.files.keys() { next_files.set(h, first.files[h]) }
+  let next_base = lps_head(3L, next_files, rig.parts("gc-small", 2, small=true))
+  let next = station_replica::Head::{ ..next_base, batches: [S3_BATCH, batch2] }
+  let got = lpu_publish(level, rig, next)
+  debug_assert(swept, "ran concurrent sweeps")
+  debug_assert(first_sweep_kept, "first Catalog::sweep only marks fresh object with z:, never deletes")
+  debug_assert(second_sweep_deleted, "second Catalog::sweep after 24h deletes unreferenced CAS object")
+  debug_assert(live_ok(got) == 0, "live_publish detects sweep deletion, retries, and commits")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  lpu_verify_all(plain_level.client, next)
+  // The deleted CAS object had to be uploaded again (new random path, so 2 distinct CAS keys).
+  debug_assert(cas_puts.length() == 2, "deleted CAS object re-uploaded once, got " + cas_puts.length().to_string())
+  // The surviving bundle and log uploaded after sweep were reused on retry (not re-uploaded).
+  debug_assert(bundle_puts.length() == 1, "surviving bundle reused on retry, got " + bundle_puts.length().to_string())
+  debug_assert(log_puts.length() == 1, "surviving log object reused on retry, got " + log_puts.length().to_string())
+  brd_rm_rf(rig.root)
+}
+
+test "live_publish replaces broken prior c:<stored> entry for compressed attachment when uncontended" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("lpu-broken-stored")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let level = lpu_level(rig.target, base_send)
+  // Large repetitive PDF-prefixed payload so `attachment_candidate` is true, `cas_pack` compresses it,
+  // and `stored_sha256 != orig_sha256`.
+  let files = rig.parts("%PDF-compressible-attachment-", 1)
+  let mut orig_hash = ""
+  for h in files.keys() { orig_hash = h }
+  let raw_bytes = match s3_file_bytes(rig.paths[orig_hash], orig_hash) { Ok(Some(b)) => b; _ => Bytes::new(0) }
+  let (packed_meta, _) = cas_pack(raw_bytes)
+  let stored = packed_meta.stored_sha256
+  debug_assert(stored != orig_hash, "expected cas_pack to produce stored_sha256 != orig_sha256")
+  // Seed catalog with a dangling c:<stored> pointing to a missing S3 CAS object.
+  let cat = lpu_open(level.client)
+  let missing_key = cat.base + "/objects/cas/" + crypto::sha256_hex("missing-prior".to_bytes()) + ".enc"
+  live_ok(cat.set("c:" + stored, Some(missing_key)))
+  live_ok(cat.commit([], 1700000000000L))
+  debug_assert(!rig.bucket.objects_in(rig.target.bucket).contains(missing_key), "broken prior object absent from S3")
+
+  // Uncontended live_publish must verify S3, retire the broken prior, and adopt Phase 1B's fresh object.
+  let head = lps_head(2L, files, Map::new())
+  debug_assert(live_ok(lpu_publish(level, rig, head)) == 0, "publish replaces broken prior")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  let after_cat = lpu_open(level.client)
+  let kept_key = live_ok(after_cat.get("c:" + stored)).unwrap_or("")
+  debug_assert(kept_key != "" && kept_key != missing_key, "broken prior replaced, got " + kept_key)
+  debug_assert(rig.bucket.objects_in(rig.target.bucket).contains(kept_key), "replacement object exists in S3")
+  lpu_verify_all(level.client, head)
+  brd_rm_rf(rig.root)
+}

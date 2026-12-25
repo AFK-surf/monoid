@@ -1,0 +1,755 @@
+// Two-phase unlocked object staging and CAS commit merge for `live_publish`.
+// Phase 1A opens/snapshots the catalog under a short `with_catalog_write_lock` (falling back
+// to the locked legacy path when v1 heads are present). Phase 1B reads local files, compresses,
+// seals, and PUTs immutable CAS blobs, small bundles, and log objects outside the write lock
+// (so slow uploads and `s3_pace_sleep` never starve concurrent archive deletes/evicts/GC).
+// Phase 2 reacquires `with_catalog_write_lock`, checks per-fence mod/sweep epochs, reopens and
+// merges if another writer committed meanwhile (reusing Phase 1B uploads without re-uploading),
+// guards against `Catalog::sweep` retiring objects uploaded >12h ago or across a sweep, and
+// commits the head.
+import "crypto"
+import "host_runtime"
+import "station_replica"
+
+// Half of `Catalog::sweep`'s 24h (86400000 ms) grace window: an object uploaded more recently
+// than this with no concurrent sweep in the same process cannot have been retired by GC.
+let LIVE_SWEEP_VERIFY_MS : Int64 = 43200000L
+
+struct LiveStagedCas {
+  stored : String
+  path : String
+  proof : station_replica::S3Write
+  uploaded_at_ms : Int64
+}
+
+struct LiveStagedBundle {
+  path : String
+  locator : String
+  proof : station_replica::S3Write
+  entries : Array[String]
+  uploaded_at_ms : Int64
+}
+
+struct LiveStagedLog {
+  batch : String
+  path : String
+  uploaded_at_ms : Int64
+}
+
+// Surviving uploaded immutable objects carried across a Phase 2 retry so they are never re-uploaded.
+struct LiveCarry {
+  cas : Map[String, LiveStagedCas]
+  bundle_entries : Map[String, LiveStagedBundle]
+  bundles : Map[String, LiveStagedBundle]
+  logs : Map[String, LiveStagedLog]
+}
+
+fn LiveCarry::new() -> LiveCarry {
+  LiveCarry::{ cas: Map::new(), bundle_entries: Map::new(), bundles: Map::new(), logs: Map::new() }
+}
+
+struct LiveStagedPass {
+  seed : String
+  mut seq : Int
+  base : String
+  ws : String
+  origin : String
+  key : Bytes
+  client : station_replica::S3Client
+  sink : station_replica::ReplicaSink
+  cas_order : Array[LiveStagedCas]
+  cas_by_stored : Map[String, LiveStagedCas]
+  bundles : Array[LiveStagedBundle]
+  bundles_seen : Map[String, Bool]
+  bundle_items : Array[station_replica::BundleItem]
+  bundle_item_set : Map[String, Bool]
+  logs_by_batch : Map[String, LiveStagedLog]
+  resolved_logs : Map[String, String]
+  uploaded_paths : Array[String]
+  present : Map[String, Bool]
+  meta : Map[String, station_replica::FileMeta]
+  mut attachment_budget : Int
+  mut staged_bytes : Int64
+  mut sent : Int
+  mut missing : Int
+  mut stepped : Bool
+  mut files_left : Bool
+}
+
+fn LiveStagedPass::new(view : LiveView) -> Result[LiveStagedPass, String] {
+  Ok(LiveStagedPass::{
+    seed: crypto::bytes_to_hex(ca_nonce()?),
+    seq: 0,
+    base: view.cat.base,
+    ws: view.ws,
+    origin: view.origin,
+    key: view.key,
+    client: view.client,
+    sink: view.cat.sink,
+    cas_order: [],
+    cas_by_stored: Map::new(),
+    bundles: [],
+    bundles_seen: Map::new(),
+    bundle_items: [],
+    bundle_item_set: Map::new(),
+    logs_by_batch: Map::new(),
+    resolved_logs: Map::new(),
+    uploaded_paths: [],
+    present: Map::new(),
+    meta: Map::new(),
+    attachment_budget: 8388608,
+    staged_bytes: 0L,
+    sent: 0,
+    missing: 0,
+    stepped: false,
+    files_left: false,
+  })
+}
+
+fn LiveCarry::clear(self : LiveCarry) -> Unit {
+  self.cas.clear()
+  self.bundle_entries.clear()
+  self.bundles.clear()
+  self.logs.clear()
+}
+
+fn LiveCarry::drop_paths(self : LiveCarry, paths : Array[String]) -> Unit {
+  let dropped : Map[String, Bool] = Map::new()
+  for p in paths { dropped.set(p, true) }
+  let drop_cas : Array[String] = []
+  for k in self.cas.keys() { if dropped.contains(self.cas[k].path) { drop_cas.push(k) } }
+  for k in drop_cas { let _ = self.cas.remove(k) }
+  let drop_bundles : Array[LiveStagedBundle] = []
+  for k in self.bundles.keys() { if dropped.contains(self.bundles[k].path) { drop_bundles.push(self.bundles[k]) } }
+  for b in drop_bundles { live_drop_carry_bundle(self, b) }
+  let drop_logs : Array[String] = []
+  for k in self.logs.keys() { if dropped.contains(self.logs[k].path) { drop_logs.push(k) } }
+  for k in drop_logs { let _ = self.logs.remove(k) }
+}
+
+fn LiveStagedPass::allocate(self : LiveStagedPass, kind : String) -> String {
+  self.seq += 1
+  self.base + "/objects/" + kind + "/" + crypto::sha256_hex((self.seed + ":" + self.seq.to_string()).to_bytes()) + ".enc"
+}
+
+fn LiveStagedPass::ctx(self : LiveStagedPass, path : String) -> station_replica::Sfb1Context {
+  station_replica::Sfb1Context::{ ws: self.ws, origin: self.origin, logical_path: path }
+}
+
+fn LiveStagedPass::upload_tracked(self : LiveStagedPass, path : String, body : Bytes) -> Result[station_replica::S3Write, String] {
+  let w = match self.sink.kind {
+    station_replica::ReplicaSinkKind::CloudBroker => catalog_s3((self.sink.put_immutable)(path, body))?
+    station_replica::ReplicaSinkKind::ByoS3 => catalog_s3(self.client.put_tracked(path, body))?
+  }
+  if !proof_valid(w) { return Err(catalog_bad) }
+  Ok(w)
+}
+
+fn LiveStagedPass::put_log_bytes(self : LiveStagedPass, key : String, logical : String, bytes : Bytes) -> Result[Unit, String] {
+  let body = station_replica::sfb1_seal(self.key, self.ctx(logical), bytes, ca_nonce()?)?
+  let res = match self.sink.kind {
+    station_replica::ReplicaSinkKind::CloudBroker => match (self.sink.put_immutable)(key, body) {
+      Ok(_) => Ok(Bytes::new(0))
+      Err(e) => Err(e)
+    }
+    station_replica::ReplicaSinkKind::ByoS3 => self.client.object_request("PUT", key, Map::new(), body)
+  }
+  match res {
+    Ok(_) => Ok(())
+    Err(Offline) => Err("S3 request failed or timed out")
+    Err(Cancelled) => Err("S3 request cancelled")
+    Err(_) => Err("Cannot write the S3 copy. Check bucket permissions.")
+  }
+}
+
+fn LiveStagedPass::attachment_loader(self : LiveStagedPass, path : String, meta : station_replica::FileMeta,
+  packed : Bytes) -> () -> Result[Bytes, String] {
+  let kept = if meta.codec != "raw" && packed.length() <= self.attachment_budget {
+    let copy = bytes_concat([packed], packed.length())
+    self.attachment_budget -= copy.length()
+    Some(copy)
+  } else { None }
+  cas_attachment_load(path, meta, kept, fn() { Ok(()) })
+}
+
+fn LiveStagedPass::send_file(self : LiveStagedPass, carry : LiveCarry, path : String, hash : String,
+  bytes : Bytes, attachment : Bool, pack_chunks : Bool,
+  resolve : Option[() -> Result[Option[String], String]]) -> Result[station_replica::FileMeta, String] {
+  let (meta, body) = if attachment { cas_pack(bytes) } else { (live_raw_meta(hash, bytes.length().to_int64()), bytes) }
+  if meta.orig_sha256 != hash { return Err("Live attachment changed") }
+  let stored = meta.stored_sha256
+  if self.present.contains(stored) { return Ok(meta) }
+  // Reuse any surviving object uploaded in an earlier attempt of this same pass.
+  if let Some(c) = carry.cas.get(stored) {
+    if !self.cas_by_stored.contains(stored) {
+      self.cas_by_stored.set(stored, c)
+      self.cas_order.push(c)
+    }
+    self.present.set(stored, true)
+    return Ok(meta)
+  }
+  if let Some(b) = carry.bundle_entries.get(stored) {
+    if !self.bundles_seen.contains(b.path) {
+      self.bundles_seen.set(b.path, true)
+      self.bundles.push(b)
+    }
+    self.present.set(stored, true)
+    return Ok(meta)
+  }
+  if (attachment || pack_chunks) && station_replica::bundle_eligible(bytes.length()) {
+    let load = match resolve {
+      Some(again) if !attachment => live_chunk_loader(path, stored, bytes.length(), again)
+      Some(again) => {
+        let first = self.attachment_loader(path, meta, body)
+        fn() -> Result[Bytes, String] {
+          match first() {
+            Ok(b) => Ok(b)
+            Err(_) => match again()? {
+              Some(p) => match cas_attachment_load(p, meta, None, fn() { Ok(()) })() {
+                Ok(b) => Ok(b)
+                Err(_) => Err("Missing local transcript chunk")
+              }
+              None => Err("Missing local transcript chunk")
+            }
+          }
+        }
+      }
+      None => self.attachment_loader(path, meta, body)
+    }
+    if !self.bundle_item_set.contains(stored) {
+      self.bundle_item_set.set(stored, true)
+      self.bundle_items.push(station_replica::BundleItem::{
+        hash: stored, raw_size: bytes.length(), session: "", load: load,
+        tier: "T1", expiry: "", stored: true,
+      })
+      self.staged_bytes += meta.stored_size
+    }
+  } else {
+    let key = self.allocate("cas")
+    self.uploaded_paths.push(key)
+    let sealed = station_replica::sfb1_seal(self.key, self.ctx("cas/" + stored), body, ca_nonce()?)?
+    let w = self.upload_tracked(key, sealed)?
+    let staged = LiveStagedCas::{
+      stored: stored, path: key, proof: w, uploaded_at_ms: self.client.catalog_time(),
+    }
+    self.cas_by_stored.set(stored, staged)
+    self.cas_order.push(staged)
+    carry.cas.set(stored, staged)
+  }
+  self.sent += 1
+  self.present.set(stored, true)
+  Ok(meta)
+}
+
+fn LiveStagedPass::pack_bundles(self : LiveStagedPass, carry : LiveCarry) -> Result[Unit, String] {
+  if self.bundle_items.length() == 0 { return Ok(()) }
+  station_replica::pack_bundles(self.key, self.ctx("bundles/v1"), self.bundle_items, fn(b) {
+    let path = self.allocate("bundle")
+    self.uploaded_paths.push(path)
+    let w = self.upload_tracked(path, b.bytes)?
+    let d = b.directory.descriptor
+    let locator = path.slice(path.length() - 68, path.length() - 4) + " " + d.id + " " + d.size.to_string() + " " + d.toc_bytes.unwrap_or(0).to_string()
+    let entries : Array[String] = []
+    for e in b.directory.entries {
+      entries.push(e.hash)
+      self.present.set(e.hash, true)
+    }
+    let staged = LiveStagedBundle::{
+      path: path, locator: locator, proof: w, entries: entries,
+      uploaded_at_ms: self.client.catalog_time(),
+    }
+    self.bundles.push(staged)
+    self.bundles_seen.set(path, true)
+    carry.bundles.set(path, staged)
+    for h in entries { carry.bundle_entries.set(h, staged) }
+    Ok(())
+  }, ca_nonce, ca_zstd_all)
+}
+
+fn LiveStagedPass::upload_logs(self : LiveStagedPass, level : S3Level, data : String,
+  head : station_replica::Head, plan : LivePlan, carry : LiveCarry) -> Result[Unit, String] {
+  let available : Map[String, Bool] = Map::new()
+  if plan.base.is_none() {
+    if plan.log_check.length() > 1 {
+      for key in live_list(self.sink, self.base + "/objects/log/")? {
+        if plan.log_check.contains(key) { available.set(key, true) }
+      }
+    } else {
+      for key in plan.log_check.keys() {
+        if live_exists_sink(self.sink, key)? { available.set(key, true) }
+      }
+    }
+    for key in plan.log_required.keys() {
+      if !available.contains(key) { return Err("Missing S3 copy batch") }
+    }
+  }
+  for i in 0..<head.batches.length() {
+    if host_runtime::cancelled(level.stop) { return Err(S3_STOPPED) }
+    let batch = head.batches[i]
+    if !station_replica::is_batch(batch) || self.resolved_logs.contains(batch) || self.logs_by_batch.contains(batch) {
+      return Err("Invalid or duplicate S3 batch")
+    }
+    match plan.old_logs.get(batch) {
+      Some(key) if i < plan.log_prefix || available.contains(key) => {
+        self.resolved_logs.set(batch, key)
+        continue
+      }
+      _ => ()
+    }
+    if let Some(prev) = carry.logs.get(batch) {
+      if !plan.prior_objects.contains(prev.path) {
+        self.logs_by_batch.set(batch, prev)
+        continue
+      }
+    }
+    let key = self.allocate("log")
+    if plan.prior_objects.contains(key) { return Err("Duplicate S3 log key") }
+    let id = head.gen + "/" + batch
+    let bytes = match s3_step("files", fn() { s3_replica_bytes(data + "/replica/own/" + head.workspace + "/" + head.gen + "/log/" + batch) }) {
+      Ok(b) => b
+      Err(e) => return Err(e.why)
+    }
+    self.uploaded_paths.push(key)
+    self.put_log_bytes(key, "log/" + id, bytes)?
+    let staged = LiveStagedLog::{ batch: batch, path: key, uploaded_at_ms: self.client.catalog_time() }
+    self.logs_by_batch.set(batch, staged)
+    carry.logs.set(batch, staged)
+  }
+  Ok(())
+}
+
+struct LivePlan {
+  cat : Catalog
+  view : LiveView
+  base : Option[LiveHead]
+  heads : Map[String, LiveHead]
+  current : Option[LiveHead]
+  single : Bool
+  inv : LiveInventory
+  meta : Map[String, station_replica::FileMeta]
+  need : Array[String]
+  pending : Array[String]
+  partial : Bool
+  attachments : Int
+  local : Array[String]
+  shared : Array[String]
+  hot : Bool
+  steps : Bool
+  retire_planned : Bool
+  prior_objects : Map[String, Bool]
+  old_logs : Map[String, String]
+  log_prefix : Int
+  log_check : Map[String, Bool]
+  log_required : Map[String, Bool]
+  mod_seq : Int
+  sweep_seq : Int
+}
+
+fn live_plan_logs(head : station_replica::Head, heads : Map[String, LiveHead],
+  base : Option[LiveHead], retire : Bool) -> Result[(Map[String, String], Int, Map[String, Bool], Map[String, Bool], Map[String, Bool]), String] {
+  let prior = live_head_objects(heads)?
+  let old_logs = match heads.get(head.gen) { Some(h) => h.logs.copy(); None => Map::new() }
+  let check : Map[String, Bool] = Map::new()
+  let required : Map[String, Bool] = Map::new()
+  let mut prefix = 0
+  match base {
+    Some(h) => prefix = live_log_prefix(h.head.batches, head.batches)
+    None => {
+      for g in heads.keys() {
+        if live_replaces(g, head.gen, retire) { continue }
+        let h = heads[g]
+        for batch in h.logs.keys() {
+          let key = h.logs[batch]
+          check.set(key, true)
+          required.set(key, true)
+        }
+      }
+      for batch in head.batches {
+        match old_logs.get(batch) { Some(key) => check.set(key, true); None => () }
+      }
+    }
+  }
+  Ok((old_logs, prefix, check, required, prior))
+}
+
+fn live_sweep_check_object(cat : Catalog, path : String, uploaded_at_ms : Int64,
+  swept : Bool, now_ms : Int64) -> Result[Bool, String] {
+  let age = now_ms - uploaded_at_ms
+  let aged = swept || age < 0L || age >= LIVE_SWEEP_VERIFY_MS
+  let marked = cat.get("z:" + path)?.is_some()
+  if !aged && !marked { return Ok(true) }
+  if marked { cat.set("z:" + path, None)? }
+  live_exists_sink(cat.sink, path)
+}
+
+fn live_drop_carry_bundle(carry : LiveCarry, b : LiveStagedBundle) -> Unit {
+  let _ = carry.bundles.remove(b.path)
+  for h in b.entries {
+    if let Some(cur) = carry.bundle_entries.get(h) {
+      if cur.path == b.path { let _ = carry.bundle_entries.remove(h) }
+    }
+  }
+}
+
+fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
+  tf : Map[String, Int64], plan : LivePlan, sources : (Array[String]) -> Result[Map[String, String], String],
+  carry : LiveCarry, step_ms : Int64, step_staged : Int64) -> Result[LiveStagedPass, String] {
+  let stager = LiveStagedPass::new(plan.view)?
+  for h in plan.inv.present.keys() { stager.present.set(h, true) }
+  let paths : Map[String, String] = Map::new()
+  let ask = fn(batch : Array[String]) -> Result[Unit, String] {
+    if batch.length() == 0 { return Ok(()) }
+    let found = sources(batch)?
+    for h in batch { match found.get(h) { Some(p) => paths.set(h, p); None => () } }
+    Ok(())
+  }
+  let mut local_at = 0
+  let mut shared_at = 0
+  let mut small = 0
+  let step_at = clock_monotonic_us() + step_ms * 1000L
+  for i in 0..<plan.need.length() {
+    if host_runtime::cancelled(level.stop) { return Err(S3_STOPPED) }
+    if i == plan.attachments {
+      if plan.hot && stager.missing > 0 { break }
+      for h in plan.pending {
+        if stager.present.contains(h) || tf[h] < 0L || tf[h] >= 524288L { continue }
+        small += 1
+        if small == 2 { break }
+      }
+    }
+    if plan.steps && stager.sent > 0 && (stager.staged_bytes >= step_staged || clock_monotonic_us() >= step_at) {
+      stager.stepped = true
+      stager.files_left = i < plan.attachments
+      break
+    }
+    let hash = plan.need[i]
+    let attachment = i < plan.attachments
+    let chunk = tf.contains(hash)
+    if attachment && chunk {
+      if shared_at % CHUNK_SOURCE_BATCH == 0 {
+        let end = if shared_at + CHUNK_SOURCE_BATCH < plan.shared.length() { shared_at + CHUNK_SOURCE_BATCH } else { plan.shared.length() }
+        let batch : Array[String] = []
+        for j in shared_at..<end { batch.push(plan.shared[j]) }
+        ask(batch)?
+      }
+      shared_at += 1
+    }
+    if attachment && !chunk {
+      if local_at % LOCAL_SOURCE_BATCH == 0 {
+        let end = if local_at + LOCAL_SOURCE_BATCH < plan.local.length() { local_at + LOCAL_SOURCE_BATCH } else { plan.local.length() }
+        let batch : Array[String] = []
+        for j in local_at..<end { batch.push(plan.local[j]) }
+        ask(batch)?
+      }
+      local_at += 1
+    }
+    if !attachment && (i - plan.attachments) % CHUNK_SOURCE_BATCH == 0 {
+      let batch : Array[String] = []
+      let end = if i + CHUNK_SOURCE_BATCH < plan.need.length() { i + CHUNK_SOURCE_BATCH } else { plan.need.length() }
+      for j in i..<end {
+        if !stager.present.contains(plan.need[j]) { batch.push(plan.need[j]) }
+      }
+      ask(batch)?
+    }
+    if !attachment && stager.present.contains(hash) { continue }
+    let path = paths.get(hash).unwrap_or("")
+    let mut found = if path == "" { None } else { match s3_step("files", fn() { s3_file_bytes(path, hash) }) { Ok(v) => v; Err(e) => return Err(e.why) } }
+    if found is None && chunk && path != "" {
+      match sources([hash])?.get(hash) {
+        Some(again) => found = match s3_step("files", fn() { s3_file_bytes(again, hash) }) { Ok(v) => v; Err(e) => return Err(e.why) }
+        None => ()
+      }
+    }
+    match found {
+      Some(b) if chunk && b.length().to_int64() != tf[hash] => return Err("Missing local transcript chunk")
+      Some(b) => {
+        let again = fn() -> Result[Option[String], String] { Ok(sources([hash])?.get(hash)) }
+        let m = s3_step("pack", fn() {
+          stager.send_file(carry, path, hash, b, attachment, small >= 2, if chunk { Some(again) } else { None })
+        })?
+        if attachment { stager.meta.set(hash, m) }
+      }
+      None if tf.contains(hash) => return Err("Missing local transcript chunk")
+      None => stager.missing += 1
+    }
+  }
+  if plan.hot && stager.missing > 0 { return Ok(stager) }
+  s3_step("pack", fn() { stager.pack_bundles(carry) })?
+  let stepped_on_whole = match plan.current { Some(old) => stager.stepped && !old.head.partial; None => false }
+  if !stepped_on_whole {
+    stager.upload_logs(level, data, head, plan, carry)?
+  }
+  Ok(stager)
+}
+
+fn live_small_ok(cat : Catalog, inv : LiveInventory, stored : String, prior : String, contended : Bool) -> Bool {
+  if !contended && inv.present.contains(stored) { return true }
+  if !contended && inv.broken.contains(stored) { return false }
+  cat.verify_small([prior]).is_ok()
+}
+
+fn live_cas_ok(cat : Catalog, inv : LiveInventory, stored : String, prior : String, contended : Bool) -> Result[Bool, String] {
+  if !contended && inv.present.contains(stored) { return Ok(true) }
+  if !contended && inv.broken.contains(stored) { return Ok(false) }
+  live_exists_sink(cat.sink, live_key(cat, "cas", prior)?)
+}
+
+fn live_adopt_cas(cat : Catalog, inv : LiveInventory, c : LiveStagedCas, contended : Bool,
+  swept : Bool, now_ms : Int64, carry : LiveCarry) -> Result[Bool, String] {
+  if contended || swept || now_ms - c.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < c.uploaded_at_ms {
+    if !live_sweep_check_object(cat, c.path, c.uploaded_at_ms, swept, now_ms)? {
+      let _ = carry.cas.remove(c.stored)
+      return Ok(false)
+    }
+  }
+  match cat.get("c:" + c.stored)? {
+    Some(prior) if prior == "b:s:" + c.stored => {
+      if live_small_ok(cat, inv, c.stored, prior, contended) {
+        inv.present.set(c.stored, true)
+        return Ok(true)
+      }
+      cat.forget_small(c.stored)?
+    }
+    Some(prior) => {
+      if live_cas_ok(cat, inv, c.stored, prior, contended)? {
+        inv.present.set(c.stored, true)
+        return Ok(true)
+      }
+      cat.retire(prior)?
+      cat.set("c:" + c.stored, None)?
+    }
+    None => ()
+  }
+  cat.allocated.set(c.path, true)
+  cat.uploaded(c.path, c.proof)?
+  cat.set("c:" + c.stored, Some(c.path))?
+  inv.present.set(c.stored, true)
+  Ok(true)
+}
+
+fn live_adopt_bundle(cat : Catalog, inv : LiveInventory, b : LiveStagedBundle, contended : Bool,
+  swept : Bool, now_ms : Int64, carry : LiveCarry) -> Result[Bool, String] {
+  if contended || swept || now_ms - b.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < b.uploaded_at_ms {
+    if !live_sweep_check_object(cat, b.path, b.uploaded_at_ms, swept, now_ms)? {
+      live_drop_carry_bundle(carry, b)
+      return Ok(false)
+    }
+  }
+  let adopt : Array[String] = []
+  for stored in b.entries {
+    match cat.get("c:" + stored)? {
+      Some(prior) if prior == "b:s:" + stored => {
+        if live_small_ok(cat, inv, stored, prior, contended) { inv.present.set(stored, true); continue }
+        cat.forget_small(stored)?
+        adopt.push(stored)
+      }
+      Some(prior) => {
+        if live_cas_ok(cat, inv, stored, prior, contended)? { inv.present.set(stored, true); continue }
+        cat.retire(prior)?
+        cat.set("c:" + stored, None)?
+        adopt.push(stored)
+      }
+      None => adopt.push(stored)
+    }
+  }
+  if adopt.length() > 0 {
+    cat.allocated.set(b.path, true)
+    cat.uploaded(b.path, b.proof)?
+    for stored in adopt {
+      cat.set("b:s:" + stored, Some(b.locator))?
+      cat.set("c:" + stored, Some("b:s:" + stored))?
+      inv.present.set(stored, true)
+    }
+  }
+  Ok(true)
+}
+
+enum LiveCommitOutcome {
+  Committed(LivePass)
+  Stepped
+  Retry
+}
+
+fn live_commit_pass(
+  level : S3Level, head : station_replica::Head, originals : Bool, light : Map[String, Int64],
+  tf : Map[String, Int64], retire : Bool, seen : (String) -> Unit,
+  open_catalog : () -> Result[Catalog, String],
+  plan : LivePlan, stager : LiveStagedPass, carry : LiveCarry, proven : Map[String, Bool],
+  settled : (() -> Result[Unit, String]) -> Result[Unit, String],
+) -> Result[LiveCommitOutcome, String] {
+  let gen = head.gen
+  let ws = head.workspace
+  let target = level.client.target
+  let contended = catalog_mod_seq(target, ws, head.origin) != plan.mod_seq
+  let swept = catalog_sweep_seq(target, ws, head.origin) != plan.sweep_seq
+  let mut cat = plan.cat
+  let mut view = plan.view
+  let mut heads = plan.heads
+  let mut current = plan.current
+  let mut single = plan.single
+  let mut inv = plan.inv
+  let mut meta = plan.meta
+  if contended {
+    cat = s3_step("catalog", open_catalog)?
+    view = LiveView::new(level.client, ws, head.origin, cat)?
+    heads = s3_step("heads", fn() { view.all_heads() })?
+    let gens : Array[station_replica::Holding] = []
+    for g in heads.keys() {
+      seen(g)
+      let h = heads[g]
+      if h.legacy { return Ok(Retry) }
+      gens.push(station_replica::Holding::{ gen: g, head: Some(h.head), batches: [] })
+    }
+    let held = station_replica::Held::{ gens: gens, files: [], has_unverified_head: false, unverified_gens: [] }
+    if behind(head, held) || cat.get("h:" + gen)? == Some("-") { return Err("S3 already holds a newer generation") }
+    single = heads.length() == 0 || (heads.length() == 1 && heads.contains(gen) && !heads[gen].legacy)
+    current = heads.get(gen)
+    let mut previous : Map[String, station_replica::FileMeta] = Map::new()
+    match current {
+      Some(h) => {
+        if h.head.to > head.to { return Err("S3 already holds a newer generation") }
+        if h.head.to == head.to {
+          if h.head.batches != head.batches { return Err("Conflicting S3 copy head") }
+          for hash in h.head.files.keys() { if h.head.files.get(hash) != head.files.get(hash) { return Err("Conflicting S3 copy head") } }
+        }
+        previous = if originals { h.meta } else { h.meta.copy() }
+      }
+      None => ()
+    }
+    if !originals {
+      for g in heads.keys() {
+        let p = heads[g]
+        if p.legacy || g == gen { continue }
+        for hash in p.meta.keys() {
+          if head.files.contains(hash) && !previous.contains(hash) { previous.set(hash, p.meta[hash]) }
+        }
+      }
+    }
+    let wanted : Map[String, Bool] = Map::new()
+    for hash in head.files.keys() {
+      match previous.get(hash) { Some(m) => wanted.set(m.stored_sha256, true); None => wanted.set(hash, true) }
+    }
+    for hash in tf.keys() { if !head.files.contains(hash) { wanted.set(hash, true) } }
+    let existing : Map[String, Bool] = Map::new()
+    if proven.length() > 0 {
+      for hash in view.refs(heads).stored.keys() { if proven.contains(hash) { existing.set(hash, true) } }
+    }
+    for hash in existing.keys() { let _ = wanted.remove(hash) }
+    inv = s3_step("inventory", fn() { view.inventory(wanted) })?
+    for hash in existing.keys() { inv.present.set(hash, true) }
+    meta = Map::new()
+    for hash in head.files.keys() {
+      if !originals && !light.contains(hash) && !tf.contains(hash) {
+        match previous.get(hash) { Some(m) if m.orig_size == head.files[hash] && inv.present.contains(m.stored_sha256) => meta.set(hash, m); _ => () }
+        continue
+      }
+      match previous.get(hash) {
+        Some(m) if m.orig_size == head.files[hash] && inv.present.contains(m.stored_sha256) => meta.set(hash, m)
+        _ => ()
+      }
+    }
+  }
+  if plan.hot && stager.missing > 0 {
+    if stager.uploaded_paths.length() > 0 {
+      match cat.state {
+        Some(s) => cat.delete_retired(s, stager.uploaded_paths)?
+        None => if cat.sink.kind == station_replica::ReplicaSinkKind::ByoS3 {
+          ca_delete_objects_strict(cat.client, stager.uploaded_paths)?
+        } else {
+          return Err("Missing fence state for broker delete")
+        }
+      }
+      carry.drop_paths(stager.uploaded_paths)
+    }
+    return Ok(Stepped)
+  }
+  let now_ms = cat.client.catalog_time()
+  for c in stager.cas_order {
+    if !live_adopt_cas(cat, inv, c, contended, swept, now_ms, carry)? { return Ok(Retry) }
+  }
+  for b in stager.bundles {
+    if !live_adopt_bundle(cat, inv, b, contended, swept, now_ms, carry)? { return Ok(Retry) }
+  }
+  for hash in stager.meta.keys() {
+    let m = stager.meta[hash]
+    if inv.present.contains(m.stored_sha256) { meta.set(hash, m) }
+  }
+  match current {
+    Some(old) if stager.stepped && !old.head.partial => {
+      let (claimed, claims) = live_claimed(old, head, tf, meta, inv.present)
+      s3_step("head", fn() { view.publish(heads, claimed, claims, false, logs=old.logs, keep_ledger=true, settled=settled) })?
+      for hash in inv.present.keys() { proven.set(hash, true) }
+      carry.clear()
+      return Ok(Stepped)
+    }
+    _ => ()
+  }
+  let transcripts : Map[String, Int64] = Map::new()
+  for hash in tf.keys() { if inv.present.contains(hash) || meta.contains(hash) { transcripts.set(hash, tf[hash]) } }
+  let wire = station_replica::Head::{ ..head, transcript_files: Some(transcripts), transcript_manifest: None, partial: head.partial || plan.partial || stager.stepped }
+  let retire_older = retire && !wire.partial && stager.missing == 0
+  let prior_objects = if contended { live_head_objects(heads)? } else { plan.prior_objects }
+  let fresh_old_logs = match heads.get(gen) { Some(h) => h.logs; None => Map::new() }
+  if contended || (plan.retire_planned && !retire_older) {
+    let required : Map[String, Bool] = Map::new()
+    for g in heads.keys() {
+      if live_replaces(g, gen, retire_older) { continue }
+      let h = heads[g]
+      for batch in h.logs.keys() { required.set(h.logs[batch], true) }
+    }
+    if required.length() > 1 {
+      let present_logs : Map[String, Bool] = Map::new()
+      for k in live_list(cat.sink, cat.base + "/objects/log/")? { present_logs.set(k, true) }
+      for k in required.keys() { if !present_logs.contains(k) { return Err("Missing S3 copy batch") } }
+    } else {
+      for k in required.keys() { if !live_exists_sink(cat.sink, k)? { return Err("Missing S3 copy batch") } }
+    }
+  }
+  let logs : Map[String, String] = Map::new()
+  for batch in wire.batches {
+    if !station_replica::is_batch(batch) || logs.contains(batch) { return Err("Invalid or duplicate S3 batch") }
+    if contended {
+      match fresh_old_logs.get(batch) {
+        Some(k) => {
+          if live_exists_sink(cat.sink, k)? { logs.set(batch, k); continue }
+        }
+        None => ()
+      }
+      match stager.logs_by_batch.get(batch) {
+        Some(l) => {
+          if !live_sweep_check_object(cat, l.path, l.uploaded_at_ms, swept, now_ms)? {
+            let _ = carry.logs.remove(batch)
+            return Ok(Retry)
+          }
+          if prior_objects.contains(l.path) { return Err("Duplicate S3 log key") }
+          logs.set(batch, l.path)
+          continue
+        }
+        None => ()
+      }
+      return Ok(Retry)
+    }
+    match stager.resolved_logs.get(batch) {
+      Some(k) => logs.set(batch, k)
+      None => match stager.logs_by_batch.get(batch) {
+        Some(l) => {
+          if swept || now_ms - l.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < l.uploaded_at_ms {
+            if !live_sweep_check_object(cat, l.path, l.uploaded_at_ms, swept, now_ms)? {
+              let _ = carry.logs.remove(batch)
+              return Ok(Retry)
+            }
+          }
+          logs.set(batch, l.path)
+        }
+        None => return Ok(Retry)
+      }
+    }
+  }
+  s3_step("head", fn() { view.publish(heads, wire, meta, retire_older, logs=logs, settled=settled) })?
+  for hash in inv.present.keys() { proven.set(hash, true) }
+  if stager.files_left {
+    carry.clear()
+    return Ok(Stepped)
+  }
+  Ok(Committed(LivePass::{ cat: cat, heads: heads, missing: stager.missing, partial: plan.partial || stager.stepped, single: single, wire_partial: wire.partial }))
+}
