@@ -322,8 +322,9 @@ export type ClaudeDriverOptions = {
   /// to the process as the machine's is.
   lent?: { borrowed(profile: Profile): boolean; token(profile: Profile, rejected?: string): Promise<MachineToken> };
   /// What a process on `profile` told of its account's allowance as a turn ran (its `rate_limit_event`'s
-  /// `rate_limit_info`): the accounts module's to keep.
-  rateLimit?: (profile: Profile, info: Json) => void;
+  /// `rate_limit_info` together with the active access token the process was given, or null when unknown): the
+  /// accounts module's to keep.
+  rateLimit?: (profile: Profile, info: Json, token: string | null) => void;
 };
 
 const interruptRequest = () => JSON.stringify({ type: "control_request", request_id: `interrupt-${uuid()}`, request: { subtype: "interrupt" } });
@@ -522,9 +523,9 @@ export class ClaudeDriver extends OwnProcessDriver<ClaudeSession> {
   }
 
   /// Where what its process tells of the account's allowance goes (none: nothing keeps it).
-  private raterOf(profile: Profile): ((info: Json) => void) | null {
+  private raterOf(profile: Profile): ((info: Json, token: string | null) => void) | null {
     const rateLimit = this.rateLimit;
-    return rateLimit ? (info) => rateLimit(profile, info) : null;
+    return rateLimit ? (info, token) => rateLimit(profile, info, token) : null;
   }
 
   protected handedOver(options: OpenOptions, handed: ClaudeSnapshot, info: RunnerInfo, events: Events) {
@@ -572,7 +573,7 @@ export class ClaudeSession extends OwnProcessSession<Turn> {
   private renew: Renew | null;
   private token: string | null;
   /// Where what it tells of its account's allowance goes (ClaudeDriver `raterOf`).
-  rated: ((info: Json) => void) | null = null;
+  rated: ((info: Json, token: string | null) => void) | null = null;
 
   constructor(driver: ClaudeDriver, sessionId: string, turn: Turn, machineExpires: number | null, live: ClaudeLiveState | null, events: Events, effort: string | undefined, renew: Renew | null, token: string | null, tui = false) {
     super(driver, sessionId, turn, events, live);
@@ -587,7 +588,7 @@ export class ClaudeSession extends OwnProcessSession<Turn> {
   /// allowance (`rateLimit`, the `rate_limit_info` of its `rate_limit_event`).
   protected took(e: Json) {
     if (e?.type === "rateLimit") {
-      this.rated?.(e.info);
+      this.rated?.(e.info, this.token);
       return true;
     }
     if (e?.type !== "renew") return false;
