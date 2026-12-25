@@ -120,14 +120,14 @@ test "Finder cache_dirs: EACCES on non-searchable project A falls through to pro
 
   let finder = Finder::new(builders_core::ShellClient::new(), "/", cache_dirs=true)
   let dir = "/data/transcripts/claude"
-  let found = finder.claude_indexed_with(dir, "s1", dir + "\u{0000}s1", false, sync_fn)
+  let found = finder.claude_indexed_fs(dir, "s1", dir + "\u{0000}s1", false, test_sync_fs(finder, sync_fn))
   match found {
     Some(p) => expect_loc(p == "/data/transcripts/claude/proj-b/s1.jsonl", "must fall through EACCES to proj-b, got: " + p)
     None => panic("expected Some(proj-b/s1.jsonl), got None")
   }
   // Second lookup reuses cached directory listing (no extra fs.readdir calls)
   let asked_before = finder.asked()
-  match finder.claude_indexed_with(dir, "s1", dir + "\u{0000}s1", false, sync_fn) {
+  match finder.claude_indexed_fs(dir, "s1", dir + "\u{0000}s1", false, test_sync_fs(finder, sync_fn)) {
     Some(p) => expect_loc(p == "/data/transcripts/claude/proj-b/s1.jsonl", "second lookup hits proj-b")
     None => panic("second lookup expected proj-b")
   }
@@ -164,7 +164,7 @@ test "Finder cache_dirs: case-sensitive vs case-insensitive volumes with alias b
     }
   }
   let cs_finder = Finder::new(builders_core::ShellClient::new(), "/", cache_dirs=true)
-  match cs_finder.claude_indexed_with(root, "abc-123", root + "\u{0000}abc-123", false, cs_sync) {
+  match cs_finder.claude_indexed_fs(root, "abc-123", root + "\u{0000}abc-123", false, test_sync_fs(cs_finder, cs_sync)) {
     Some(p) => expect_loc(p == root + "/proj-b/abc-123.jsonl", "case-sensitive must hit proj-b, got: " + p)
     None => panic("case-sensitive expected proj-b")
   }
@@ -192,7 +192,7 @@ test "Finder cache_dirs: case-sensitive vs case-insensitive volumes with alias b
     }
   }
   let ci_finder = Finder::new(builders_core::ShellClient::new(), "/", cache_dirs=true)
-  match ci_finder.claude_indexed_with(root, "abc-123", root + "\u{0000}abc-123", false, ci_sync) {
+  match ci_finder.claude_indexed_fs(root, "abc-123", root + "\u{0000}abc-123", false, test_sync_fs(ci_finder, ci_sync)) {
     Some(p) => expect_loc(p == root + "/proj-a/abc-123.jsonl", "case-insensitive must hit proj-a with caller spelling, got: " + p)
     None => panic("case-insensitive expected proj-a")
   }
@@ -232,11 +232,11 @@ test "Finder cache_dirs: Unicode/APFS folding (.jſonl) & NFC/NFD aliases withou
   }
   let apfs_finder = Finder::new(builders_core::ShellClient::new(), "/", cache_dirs=true)
   apfs_finder.enable_failed_dir_tracking(Map::new())
-  match apfs_finder.claude_indexed_with(root, "uuid-1", root + "\u{0000}uuid-1", false, apfs_sync) {
+  match apfs_finder.claude_indexed_fs(root, "uuid-1", root + "\u{0000}uuid-1", false, test_sync_fs(apfs_finder, apfs_sync)) {
     Some(p) => expect_loc(p == root + "/proj-uni/uuid-1.jsonl", "APFS Unicode folding must hit proj-uni first, got: " + p)
     None => panic("APFS Unicode folding expected proj-uni")
   }
-  match apfs_finder.claude_indexed_with(root, "caf\u{00E9}", root + "\u{0000}caf\u{00E9}", false, apfs_sync) {
+  match apfs_finder.claude_indexed_fs(root, "caf\u{00E9}", root + "\u{0000}caf\u{00E9}", false, test_sync_fs(apfs_finder, apfs_sync)) {
     Some(p) => expect_loc(p == root + "/proj-uni/caf\u{00E9}.jsonl", "APFS NFC/NFD must hit proj-uni first, got: " + p)
     None => panic("APFS NFC/NFD expected proj-uni")
   }
@@ -266,7 +266,7 @@ test "Finder cache_dirs: Unicode/APFS folding (.jſonl) & NFC/NFD aliases withou
   }
   let linux_finder = Finder::new(builders_core::ShellClient::new(), "/", cache_dirs=true)
   linux_finder.enable_failed_dir_tracking(Map::new())
-  match linux_finder.claude_indexed_with(root, "uuid-1", root + "\u{0000}uuid-1", false, linux_sync) {
+  match linux_finder.claude_indexed_fs(root, "uuid-1", root + "\u{0000}uuid-1", false, test_sync_fs(linux_finder, linux_sync)) {
     Some(p) => expect_loc(p == root + "/proj-exact/uuid-1.jsonl", "Linux byte-exact must fall through to proj-exact, got: " + p)
     None => panic("Linux byte-exact expected proj-exact")
   }
@@ -317,7 +317,16 @@ test "Rollouts::find answers as a look through every rollout in order, for any i
     "c", "caf\u{e9}", "\u{e9}", "af\u{e9}", "only-zst-0199", "0199", "missing", "rollout-x-abc", "rollout-x-abc.jsonl",
     "1", "2", "00000000001",
   ]
-  let found = Rollouts::{ files: files, failed: [], by_tail: Map::new() }
+  let found = Rollouts::{
+    files: files,
+    failed: [],
+    by_tail: Map::new(),
+    by_tail_upto: Map::new(),
+    stack: [],
+    seen_real: Map::new(),
+    left: 0,
+    done: true,
+  }
   // Twice: the second from the tails kept for each length.
   for round in 0..<2 {
     for i in 0..<ids.length() {
@@ -330,8 +339,97 @@ test "Rollouts::find answers as a look through every rollout in order, for any i
   let e = "\u{e9}"
   let half = e.slice(1, 2)
   expect_loc(opt_text(found.find(half)) == opt_text(rollout_scan(files, half)), "half a character")
-  let none = Rollouts::{ files: [], failed: [], by_tail: Map::new() }
+  let none = Rollouts::{
+    files: [],
+    failed: [],
+    by_tail: Map::new(),
+    by_tail_upto: Map::new(),
+    stack: [],
+    seen_real: Map::new(),
+    left: 0,
+    done: true,
+  }
   expect_loc(none.find("").is_none() && none.find("abc").is_none(), "no rollouts")
+}
+
+test "Finder::rollout lazy resumable cache pauses on early hit, resumes deeper, caches misses, keeps by_tail exact, and replays failed dirs" {
+  let root = "/codex/sessions"
+  let dirs : Map[String, Array[(String, String)]] = Map::new()
+  dirs.set(root, [("2026", "dir"), ("2027", "dir")])
+  dirs.set(root + "/2026", [("unreadable", "dir"), ("01", "dir"), ("02", "dir")])
+  dirs.set(
+    root + "/2026/01",
+    [
+      ("rollout-2026-01-01-aaa.jsonl", "file"),
+      ("rollout-2026-01-02-bbb12.jsonl.zst", "file"),
+    ],
+  )
+  dirs.set(root + "/2026/02", [("rollout-2026-02-01-ccc.jsonl", "file")])
+  dirs.set(root + "/2027", [("rollout-2027-01-01-ddd.jsonl", "file"), ("rollout-2027-01-02-aaa.jsonl", "file")])
+
+  let sync_fn = fn(op : String, args : base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError] {
+    let path = match base_codec::json_get(args, "path") {
+      Some(base_codec::Json::Str(p)) => p
+      _ => ""
+    }
+    if op == "fs.readdir" {
+      match dirs.get(path) {
+        Some(es) => Ok(mock_typed_arr(es))
+        None => Err(builders_core::shell_error("EACCES"))
+      }
+    } else if op == "fs.realpath" {
+      Ok(base_codec::json_str(path))
+    } else {
+      Err(builders_core::shell_error("unsupported"))
+    }
+  }
+
+  let uncached = Finder::new(builders_core::ShellClient::new(), "/", cache_dirs=false)
+  let uncached_hit = uncached.rollout_fs(root, "aaa", test_sync_fs(uncached, sync_fn))
+  expect_loc(uncached_hit == Some(root + "/2026/01/rollout-2026-01-01-aaa.jsonl"), "uncached early hit")
+
+  let cached = Finder::new(builders_core::ShellClient::new(), "/", cache_dirs=true)
+  let readdir_err : Map[String, Bool] = Map::new()
+  readdir_err.set(root + "/2026/unreadable", true)
+  cached.enable_failed_dir_tracking(readdir_err)
+
+  // 1. Early hit pauses with exact same `asked()` as uncached early hit and records failed dir seen so far.
+  let h1 = cached.rollout_fs(root, "aaa", test_sync_fs(cached, sync_fn))
+  expect_loc(h1 == uncached_hit, "cached early hit matches uncached")
+  expect_loc(cached.asked() == uncached.asked(), "early hit asked equals uncached: " + cached.asked().to_string() + " != " + uncached.asked().to_string())
+  let asked_after_h1 = cached.asked()
+  expect_loc(cached.take_failed_dirs() == [root + "/2026/unreadable"], "failed dir recorded before early hit")
+
+  // 2. Re-querying cached early hit does zero FS calls and replays failed dir.
+  let h1_again = cached.rollout_fs(root, "aaa", test_sync_fs(cached, sync_fn))
+  expect_loc(h1_again == uncached_hit, "cached repeat hit matches")
+  expect_loc(cached.asked() == asked_after_h1, "cached repeat hit adds zero asked")
+  expect_loc(cached.take_failed_dirs() == [root + "/2026/unreadable"], "failed dir replayed on cached hit")
+
+  // 3. Different-length id (`bbb12`, len 5) resumes to the zst file and strips `.zst`.
+  let h2 = cached.rollout_fs(root, "bbb12", test_sync_fs(cached, sync_fn))
+  expect_loc(h2 == Some(root + "/2026/01/rollout-2026-01-02-bbb12.jsonl"), "resumed zst hit stripped .zst")
+  let asked_after_h2 = cached.asked()
+  expect_loc(asked_after_h2 == asked_after_h1, "same-dir next entry used buffered entries without extra asked")
+
+  // 4. Deeper id (`ccc`, len 3) triggers incremental `by_tail` update for len 3 and preserves first `aaa`.
+  let h3 = cached.rollout_fs(root, "ccc", test_sync_fs(cached, sync_fn))
+  expect_loc(h3 == Some(root + "/2026/02/rollout-2026-02-01-ccc.jsonl"), "deeper resumed hit")
+  expect_loc(cached.asked() > asked_after_h2, "resuming into 2026/02 asked FS")
+
+  // 5. Querying a missing id finishes the scan and caches the miss.
+  let miss1 = cached.rollout_fs(root, "missing-id", test_sync_fs(cached, sync_fn))
+  expect_loc(miss1.is_none(), "missing id returns none")
+  let asked_after_miss = cached.asked()
+  let miss2 = cached.rollout_fs(root, "missing-id", test_sync_fs(cached, sync_fn))
+  expect_loc(miss2.is_none(), "second missing id returns none")
+  expect_loc(cached.asked() == asked_after_miss, "second missing id adds zero asked")
+
+  // 6. After full scan (including 2027/rollout-2027-01-02-aaa.jsonl), len-3 `aaa` still returns FIRST match in 2026/01!
+  let h_first_aaa = cached.rollout_fs(root, "aaa", test_sync_fs(cached, sync_fn))
+  expect_loc(h_first_aaa == Some(root + "/2026/01/rollout-2026-01-01-aaa.jsonl"), "by_tail keeps first-seen aaa")
+  expect_loc(cached.rollout_fs(root, "ddd", test_sync_fs(cached, sync_fn)) == Some(root + "/2027/rollout-2027-01-01-ddd.jsonl"), "ddd found after full scan")
+  expect_loc(cached.asked() == asked_after_miss, "all post-scan lookups add zero asked")
 }
 
 test "Finder::rollout follows symlinked subdirectories on both cached and uncached paths" {
@@ -370,7 +468,7 @@ test "Finder::rollout follows symlinked subdirectories on both cached and uncach
 
   for cached in [false, true] {
     let finder = Finder::new(builders_core::ShellClient::new(), "/", cache_dirs=cached)
-    let got = finder.rollout_with("/codex/sessions", "abc", sync_fn)
+    let got = finder.rollout_fs("/codex/sessions", "abc", test_sync_fs(finder, sync_fn))
     expect_loc(
       got == Some("/codex/sessions/shared-link/rollout-2026-12-08-abc.jsonl"),
       "symlinked subdir rollout found (cache_dirs=" + cached.to_string() + ")",
@@ -414,12 +512,136 @@ test "Finder::rollout breaks symlink cycles via realpath dedup on both cached an
 
   for cached in [false, true] {
     let finder = Finder::new(builders_core::ShellClient::new(), "/", cache_dirs=cached)
-    let got = finder.rollout_with("/codex/sessions", "xyz", sync_fn)
+    let got = finder.rollout_fs("/codex/sessions", "xyz", test_sync_fs(finder, sync_fn))
     expect_loc(
       got == Some("/codex/sessions/2026/rollout-2026-12-08-xyz.jsonl"),
       "symlink cycle broken and rollout found (cache_dirs=" + cached.to_string() + ")",
     )
   }
+}
+
+fn test_stat_with(
+  finder : Finder,
+  path : String,
+  sync_fn : (String, base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError],
+) -> Option[String] {
+  finder.asked = finder.asked + 1
+  match sync_fn("fs.stat", base_codec::json_obj([("path", base_codec::json_str(path))])) {
+    Ok(base_codec::Json::Str(kind)) => Some(kind)
+    _ => None
+  }
+}
+
+fn test_typed_entries_with(
+  finder : Finder,
+  dir : String,
+  sync_fn : (String, base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError],
+) -> Option[Array[(String, String)]] {
+  finder.typed_entries_raw(
+    dir,
+    fn(d : String) -> Option[Array[(String, String)]] {
+      let args = base_codec::json_obj([
+        ("path", base_codec::json_str(d)),
+        ("types", base_codec::json_bool(true)),
+      ])
+      match sync_fn("fs.readdir", args) {
+        Ok(base_codec::Json::Arr(entries)) => {
+          let out : Array[(String, String)] = []
+          for i in 0..<entries.length() {
+            match entries[i] {
+              base_codec::Json::Arr(pair) => {
+                if pair.length() == 2 {
+                  match (pair[0], pair[1]) {
+                    (base_codec::Json::Str(name), base_codec::Json::Str(kind)) => out.push((name, kind))
+                    _ => ()
+                  }
+                }
+              }
+              _ => ()
+            }
+          }
+          Some(out)
+        }
+        _ => None
+      }
+    },
+  )
+}
+
+fn test_real_with(
+  finder : Finder,
+  path : String,
+  sync_fn : (String, base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError],
+) -> Option[String] {
+  if finder.cache_dirs {
+    match finder.real_cache.get(path) {
+      Some(known) => return known
+      None => ()
+    }
+  }
+  finder.asked = finder.asked + 1
+  let found = match sync_fn("fs.realpath", base_codec::json_obj([("path", base_codec::json_str(path))])) {
+    Ok(base_codec::Json::Str(s)) => Some(s)
+    _ => None
+  }
+  if finder.cache_dirs {
+    finder.real_cache.set(path, found)
+  }
+  found
+}
+
+fn test_sync_fs(
+  finder : Finder,
+  sync_fn : (String, base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError],
+) -> LocateFs {
+  LocateFs::{
+    stat: fn(p : String) -> Option[String] { test_stat_with(finder, p, sync_fn) },
+    typed_entries: fn(d : String) -> Option[Array[(String, String)]] { test_typed_entries_with(finder, d, sync_fn) },
+    real: fn(p : String) -> Option[String] { test_real_with(finder, p, sync_fn) },
+  }
+}
+
+test "Finder::rollout resumes past early hit to record later unreadable dir in take_failed_dirs" {
+  let root = "/codex/sessions"
+  let dirs : Map[String, Array[(String, String)]] = Map::new()
+  dirs.set(root, [("2026", "dir")])
+  dirs.set(root + "/2026", [("01", "dir"), ("02-unreadable", "dir")])
+  dirs.set(root + "/2026/01", [("rollout-2026-01-01-early.jsonl", "file")])
+
+  let sync_fn = fn(op : String, args : base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError] {
+    let path = match base_codec::json_get(args, "path") {
+      Some(base_codec::Json::Str(p)) => p
+      _ => ""
+    }
+    if op == "fs.readdir" {
+      match dirs.get(path) {
+        Some(es) => Ok(mock_typed_arr(es))
+        None => Err(builders_core::shell_error("EACCES"))
+      }
+    } else if op == "fs.realpath" {
+      Ok(base_codec::json_str(path))
+    } else {
+      Err(builders_core::shell_error("unsupported"))
+    }
+  }
+
+  let finder = Finder::new(builders_core::ShellClient::new(), "/", cache_dirs=true)
+  finder.enable_failed_dir_tracking(Map::new())
+  let fs = test_sync_fs(finder, sync_fn)
+
+  // Session A hits early before `02-unreadable` is entered; cursor pauses.
+  expect_loc(
+    finder.rollout_fs(root, "early", fs) == Some(root + "/2026/01/rollout-2026-01-01-early.jsonl"),
+    "session A early hit",
+  )
+  expect_loc(finder.take_failed_dirs().length() == 0, "unreadable dir not reached during early hit")
+
+  // Session B is missing (lives in unreadable dir): cursor resumes and records `02-unreadable`.
+  expect_loc(finder.rollout_fs(root, "in-unreadable", fs).is_none(), "session B missing")
+  expect_loc(
+    finder.take_failed_dirs() == [root + "/2026/02-unreadable"],
+    "resuming for session B must record later unreadable dir",
+  )
 }
 
 test "Finder::placed_in asks no realpath where the place itself holds the transcript, and one where only its real path does" {
@@ -444,8 +666,9 @@ test "Finder::placed_in asks no realpath where the place itself holds the transc
     }
   }
   let finder = Finder::new(builders_core::ShellClient::new(), "/")
+  let fs = test_sync_fs(finder, sync_fn)
 
-  match finder.placed_in_with("claude", dir, "s1", ["/w/here"], sync_fn) {
+  match finder.placed_in_fs("claude", dir, "s1", ["/w/here"], fs) {
     Some(p) => expect_loc(p == dir + "/-w-here/s1.jsonl", "placed_in found " + p)
     None => panic("expected the place's own transcript")
   }
@@ -453,7 +676,7 @@ test "Finder::placed_in asks no realpath where the place itself holds the transc
   expect_loc(finder.asked() == 1, "asked once")
 
   ops.clear()
-  match finder.placed_in_with("claude", dir, "s2", ["/w/link"], sync_fn) {
+  match finder.placed_in_fs("claude", dir, "s2", ["/w/link"], fs) {
     Some(p) => expect_loc(p == dir + "/-w-real/s2.jsonl", "placed_in through the link found " + p)
     None => panic("expected the real path's transcript")
   }
@@ -470,15 +693,15 @@ test "Finder::placed_in asks no realpath where the place itself holds the transc
 
   // A place whose real path is itself: asked once, never looked at twice; the next place still tried after.
   ops.clear()
-  match finder.placed_in_with("claude", dir, "s1", ["/w/none", "/w/here"], sync_fn) {
+  match finder.placed_in_fs("claude", dir, "s1", ["/w/none", "/w/here"], fs) {
     Some(p) => expect_loc(p == dir + "/-w-here/s1.jsonl", "second place found " + p)
     None => panic("expected the second place's transcript")
   }
   expect_loc(ops.length() == 4 && ops[2] == "fs.realpath /w/none" && ops[3] == "fs.stat " + dir + "/-w-here/s1.jsonl", "first place then second")
-  expect_loc(finder.placed_in_with("codex", dir, "s1", ["/w/here"], sync_fn).is_none(), "only claude is placed")
+  expect_loc(finder.placed_in_fs("codex", dir, "s1", ["/w/here"], fs).is_none(), "only claude is placed")
 }
 
-test "Finder::kept_direct_with stats a file once, shadows .zst with a non-file, and falls back to .zst only for nothing" {
+test "kept_fs stats a file once, shadows .zst with a non-file, and falls back to .zst only for nothing" {
   let kinds : Map[String, String] = Map::new()
   kinds.set("/t/a.jsonl", "file")
   kinds.set("/t/b.jsonl", "dir")
@@ -497,11 +720,12 @@ test "Finder::kept_direct_with stats a file once, shadows .zst with a non-file, 
     }
   }
   let finder = Finder::new(builders_core::ShellClient::new(), "/")
-  expect_loc(finder.kept_direct_with("/t/a.jsonl", sync_fn) && asked.length() == 1, "a file: kept on one stat")
+  let fs = test_sync_fs(finder, sync_fn)
+  expect_loc(kept_fs("/t/a.jsonl", fs) && asked.length() == 1, "a file: kept on one stat")
   asked.clear()
-  expect_loc(!finder.kept_direct_with("/t/b.jsonl", sync_fn) && asked.length() == 1, "a directory shadows its .zst")
+  expect_loc(!kept_fs("/t/b.jsonl", fs) && asked.length() == 1, "a directory shadows its .zst")
   asked.clear()
-  expect_loc(finder.kept_direct_with("/t/c.jsonl", sync_fn) && asked.length() == 2, "nothing there: its .zst")
+  expect_loc(kept_fs("/t/c.jsonl", fs) && asked.length() == 2, "nothing there: its .zst")
   asked.clear()
-  expect_loc(!finder.kept_direct_with("/t/d.jsonl", sync_fn) && asked.length() == 2, "neither")
+  expect_loc(!kept_fs("/t/d.jsonl", fs) && asked.length() == 2, "neither")
 }

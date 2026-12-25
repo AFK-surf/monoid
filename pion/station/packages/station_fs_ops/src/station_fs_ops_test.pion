@@ -722,6 +722,20 @@ fn two(a : Int, b : Int) -> Bytes {
   out
 }
 
+fn listing(entries : Array[fs::DirEntry], sorted : Bool, types : Bool) -> base_codec::Json {
+  let (names, kinds, order) = listing_order(entries, sorted)
+  let out : Array[base_codec::Json] = []
+  for i in 0..<order.length() {
+    let k = order[i]
+    if types {
+      out.push(base_codec::Json::Arr([jstr(names[k]), jstr(kinds[k])]))
+    } else {
+      out.push(jstr(names[k]))
+    }
+  }
+  base_codec::Json::Arr(out)
+}
+
 test "a listing keeps names that decode alike apart, in their order, past ten" {
   let es : Array[fs::DirEntry] = []
   // two names decoding alike (each "x" and one invalid byte, U+FFFD once decoded), a file then a folder, mixed in

@@ -1,7 +1,8 @@
 import "transcript_io"
 // 1:1 port of `station/mb/src/locate/paths.mbt`:
 // Transcript path lookup (`Finder`, `claude_project`, `runtime_kind`, `transcript_dir`,
-// `Said`, `Source`), using `builders_core::ShellClient::shell_sync_json` and `nodepath::join`.
+// `Said`, `Source`), using `builders_core::ShellClient::fs_*_fast` (with `shell_sync_json`
+// fallback) and `nodepath::join`. Shared by history search, export, counter, and archive restore.
 
 import "base_codec"
 import "builders_core"
@@ -28,6 +29,13 @@ struct SaidById {
   dir_keys : Array[String]
 }
 
+struct RolloutFrame {
+  dir : String
+  depth : Int
+  mut entries : Option[Array[(String, String)]]
+  mut next_idx : Int
+}
+
 /// The Codex rollout files under a directory, in the order `Finder::rollout` meets them,
 /// and the directories under it that could not be read (the directory itself among them when it could not).
 struct Rollouts {
@@ -36,34 +44,46 @@ struct Rollouts {
   /// For each id length looked up, the first file (by its place in `files`) whose name without `.jsonl` or
   /// `.jsonl.zst` ends in each such tail: a lookup is one probe, whatever the id (the station's ids are any suffix).
   by_tail : Map[Int, Map[String, Int]]
+  /// Number of entries in `files` already indexed into `by_tail` for each id length `n`.
+  by_tail_upto : Map[Int, Int]
+  /// Lazy DFS cursor state for resumable cached rollout walks.
+  stack : Array[RolloutFrame]
+  seen_real : Map[String, Bool]
+  mut left : Int
+  mut done : Bool
 }
 
 /// The first rollout whose name ends in `id` + `.jsonl` (that path) or `id` + `.jsonl.zst` (that path without `.zst`),
-/// as a look through `files` in order finds it.
+/// as a look through `files` in order finds it. Incrementally indexes newly discovered `files` per id length.
 fn Rollouts::find(self : Rollouts, id : String) -> Option[String] {
   let n = id.length()
   let tails = match self.by_tail.get(n) {
     Some(t) => t
     None => {
       let t : Map[String, Int] = Map::new()
-      for i in 0..<self.files.length() {
-        let stem = rollout_stem(self.files[i].0)
-        if stem.length() >= n {
-          let tail = stem.slice(stem.length() - n, stem.length())
-          if t.get(tail).is_none() {
-            t.set(tail, i)
-          }
-        }
-      }
       self.by_tail.set(n, t)
       t
     }
+  }
+  let upto = self.by_tail_upto.get(n).unwrap_or(0)
+  let total = self.files.length()
+  if upto < total {
+    for i in upto..<total {
+      let stem = rollout_stem(self.files[i].0)
+      if stem.length() >= n {
+        let tail = stem.slice(stem.length() - n, stem.length())
+        if tails.get(tail).is_none() {
+          tails.set(tail, i)
+        }
+      }
+    }
+    self.by_tail_upto.set(n, total)
   }
   match tails.get(id) {
     Some(i) => {
       let (name, path) = self.files[i]
       if name.ends_with(".jsonl.zst") {
-        Some(path.slice(0, path.length() - 4))
+        Some(host_shim::str_slice_bytes(path, 0, path.length() - 4))
       } else {
         Some(path)
       }
@@ -207,41 +227,25 @@ pub fn Finder::join(self : Finder, parts : Array[String]) -> String {
   nodepath::join(self.sep, parts)
 }
 
-fn Finder::stat_with(
-  self : Finder,
-  path : String,
-  sync_fn : (String, base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError],
-) -> Option[String] {
-  self.asked = self.asked + 1
-  match sync_fn("fs.stat", base_codec::json_obj([("path", base_codec::json_str(path))])) {
-    Ok(base_codec::Json::Str(kind)) => Some(kind)
-    _ => None
+struct LocateFs {
+  stat : (String) -> Option[String]
+  typed_entries : (String) -> Option[Array[(String, String)]]
+  real : (String) -> Option[String]
+}
+
+fn Finder::fast_fs(self : Finder) -> LocateFs {
+  LocateFs::{
+    stat: fn(p : String) -> Option[String] { self.stat(p) },
+    typed_entries: fn(d : String) -> Option[Array[(String, String)]] { self.typed_entries(d) },
+    real: fn(p : String) -> Option[String] { self.real(p) },
   }
 }
 
 fn Finder::stat(self : Finder, path : String) -> Option[String] {
-  self.stat_with(path, fn(op, args) { self.client.shell_sync_json(op, args) })
-}
-
-fn Finder::is_file_with(
-  self : Finder,
-  path : String,
-  sync_fn : (String, base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError],
-) -> Bool {
-  match self.stat_with(path, sync_fn) {
-    Some("file") => true
-    _ => false
-  }
-}
-
-fn Finder::is_dir_with(
-  self : Finder,
-  path : String,
-  sync_fn : (String, base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError],
-) -> Bool {
-  match self.stat_with(path, sync_fn) {
-    Some("dir") => true
-    _ => false
+  self.asked = self.asked + 1
+  match self.client.fs_stat_fast(path) {
+    Ok(kind) => kind
+    Err(_) => None
   }
 }
 
@@ -252,22 +256,16 @@ fn Finder::is_dir(self : Finder, path : String) -> Bool {
   }
 }
 
-fn Finder::kept(self : Finder, path : String) -> Bool {
-  self.kept_direct_with(path, fn(op, args) { self.client.shell_sync_json(op, args) })
-}
-
-/// Whether the transcript at `path` is kept, as a file there or, with nothing there, as `path + ".zst"` (a non-file at
-/// `path` shadows `path + ".zst"`): one `stat` when `path` exists.
-fn Finder::kept_direct_with(
-  self : Finder,
-  path : String,
-  sync_fn : (String, base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError],
-) -> Bool {
-  match self.stat_with(path, sync_fn) {
+fn kept_fs(path : String, fs : LocateFs) -> Bool {
+  match (fs.stat)(path) {
     Some("file") => true
     Some(_) => false
-    None => self.is_file_with(path + ".zst", sync_fn)
+    None => (fs.stat)(path + ".zst") == Some("file")
   }
+}
+
+fn Finder::kept(self : Finder, path : String) -> Bool {
+  kept_fs(path, self.fast_fs())
 }
 
 fn Finder::entries(self : Finder, dir : String) -> Option[Array[String]] {
@@ -279,28 +277,23 @@ fn Finder::entries(self : Finder, dir : String) -> Option[Array[String]] {
     }
     _ => ()
   }
-  match self.client.shell_sync_json("fs.readdir", base_codec::json_obj([("path", base_codec::json_str(dir))])) {
-    Ok(base_codec::Json::Arr(names)) => {
-      let out : Array[String] = []
-      for i in 0..<names.length() {
-        match names[i] {
-          base_codec::Json::Str(s) => out.push(s)
-          _ => ()
-        }
-      }
-      Some(out)
+  match self.client.fs_readdir_fast(dir) {
+    Ok(Some(names)) => Some(names)
+    Ok(None) => {
+      self.record_failed_dir(dir)
+      None
     }
-    _ => {
+    Err(_) => {
       self.record_failed_dir(dir)
       None
     }
   }
 }
 
-fn Finder::typed_entries_with(
+fn Finder::typed_entries_raw(
   self : Finder,
   dir : String,
-  sync_fn : (String, base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError],
+  read : (String) -> Option[Array[(String, String)]],
 ) -> Option[Array[(String, String)]] {
   self.asked = self.asked + 1
   match self.readdir_err.get(dir) {
@@ -310,29 +303,9 @@ fn Finder::typed_entries_with(
     }
     _ => ()
   }
-  let args = base_codec::json_obj([
-    ("path", base_codec::json_str(dir)),
-    ("types", base_codec::json_bool(true)),
-  ])
-  match sync_fn("fs.readdir", args) {
-    Ok(base_codec::Json::Arr(entries)) => {
-      let out : Array[(String, String)] = []
-      for i in 0..<entries.length() {
-        match entries[i] {
-          base_codec::Json::Arr(pair) => {
-            if pair.length() == 2 {
-              match (pair[0], pair[1]) {
-                (base_codec::Json::Str(name), base_codec::Json::Str(kind)) => out.push((name, kind))
-                _ => ()
-              }
-            }
-          }
-          _ => ()
-        }
-      }
-      Some(out)
-    }
-    _ => {
+  match read(dir) {
+    Some(entries) => Some(entries)
+    None => {
       self.record_failed_dir(dir)
       None
     }
@@ -340,11 +313,33 @@ fn Finder::typed_entries_with(
 }
 
 fn Finder::typed_entries(self : Finder, dir : String) -> Option[Array[(String, String)]] {
-  self.typed_entries_with(dir, fn(op, args) { self.client.shell_sync_json(op, args) })
+  self.typed_entries_raw(
+    dir,
+    fn(d : String) -> Option[Array[(String, String)]] {
+      match self.client.fs_readdir_typed_fast(d) {
+        Ok(Some(entries)) => Some(entries)
+        _ => None
+      }
+    },
+  )
 }
 
 fn Finder::real(self : Finder, path : String) -> Option[String] {
-  self.real_with(path, fn(op, args) { self.client.shell_sync_json(op, args) })
+  if self.cache_dirs {
+    match self.real_cache.get(path) {
+      Some(known) => return known
+      None => ()
+    }
+  }
+  self.asked = self.asked + 1
+  let found = match self.client.fs_realpath_fast(path) {
+    Ok(s) => s
+    Err(_) => None
+  }
+  if self.cache_dirs {
+    self.real_cache.set(path, found)
+  }
+  found
 }
 
 /// `transcript.ts` `transcriptDir`.
@@ -419,24 +414,13 @@ pub fn claude_project(cwd : String) -> Option[String] {
   Some(out.to_string())
 }
 
-fn Finder::placed_in(
+fn Finder::placed_in_fs(
   self : Finder,
   runtime : String,
   dir : String,
   id : String,
   places : Array[String],
-) -> Option[String] {
-  self.placed_in_with(runtime, dir, id, places, fn(op, args) { self.client.shell_sync_json(op, args) })
-}
-
-/// A place itself first, then where it really is: its real path is asked only when the place itself holds nothing.
-fn Finder::placed_in_with(
-  self : Finder,
-  runtime : String,
-  dir : String,
-  id : String,
-  places : Array[String],
-  sync_fn : (String, base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError],
+  fs : LocateFs,
 ) -> Option[String] {
   if runtime != "claude" {
     return None
@@ -445,7 +429,7 @@ fn Finder::placed_in_with(
     match claude_project(at) {
       Some(project) => {
         let path = self.join([dir, project, id + ".jsonl"])
-        if self.kept_direct_with(path, sync_fn) { Some(path) } else { None }
+        if kept_fs(path, fs) { Some(path) } else { None }
       }
       None => None
     }
@@ -456,7 +440,7 @@ fn Finder::placed_in_with(
       Some(path) => return Some(path)
       None => ()
     }
-    match self.real_with(place, sync_fn) {
+    match (fs.real)(place) {
       Some(at) => {
         if at != place {
           match kept_in(at) {
@@ -469,6 +453,16 @@ fn Finder::placed_in_with(
     }
   }
   None
+}
+
+fn Finder::placed_in(
+  self : Finder,
+  runtime : String,
+  dir : String,
+  id : String,
+  places : Array[String],
+) -> Option[String] {
+  self.placed_in_fs(runtime, dir, id, places, self.fast_fs())
 }
 
 // Exact DSH version transcript filename: `session.v<digits>.jsonl` or `session.v<digits>.jsonl.zst`.
@@ -572,7 +566,7 @@ fn Finder::grok(self : Finder, root : String, id : String) -> Option[String] {
 }
 
 fn Finder::rollout(self : Finder, dir : String, id : String) -> Option[String] {
-  self.rollout_with(dir, id, fn(op, args) { self.client.shell_sync_json(op, args) })
+  self.rollout_fs(dir, id, self.fast_fs())
 }
 
 fn has_non_ascii_byte(s : String) -> Bool {
@@ -618,10 +612,10 @@ fn ascii_lower_str(s : String) -> String {
 /// Projects with any non-ASCII entry are recorded in `non_ascii_projects` (separate from `failed`)
 /// so Unicode case-folding / NFC-NFD aliases on macOS APFS/HFS+ are still checked via `stat`
 /// without falsely triggering unreadable-directory delete protection.
-fn Finder::claude_index_with(
+fn Finder::claude_index_fs(
   self : Finder,
   dir : String,
-  sync_fn : (String, base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError],
+  fs : LocateFs,
 ) -> Option[ClaudeIndex] {
   match self.claude_cache.get(dir) {
     Some(Some(known)) => {
@@ -639,7 +633,7 @@ fn Finder::claude_index_with(
     }
     None => ()
   }
-  let projects = match self.typed_entries_with(dir, sync_fn) {
+  let projects = match (fs.typed_entries)(dir) {
     Some(ps) => ps
     None => {
       self.claude_cache.set(dir, None)
@@ -650,11 +644,11 @@ fn Finder::claude_index_with(
   for i in 0..<projects.length() {
     let (project, pkind) = projects[i]
     let project_dir = self.join([dir, project])
-    if !(pkind == "dir" || (pkind != "file" && self.is_dir_with(project_dir, sync_fn))) {
+    if !(pkind == "dir" || (pkind != "file" && (fs.stat)(project_dir) == Some("dir"))) {
       continue
     }
     index.all_projects.push((i, project_dir))
-    let names = match self.typed_entries_with(project_dir, sync_fn) {
+    let names = match (fs.typed_entries)(project_dir) {
       Some(ns) => ns
       None => {
         index.failed.push((i, project_dir))
@@ -701,15 +695,15 @@ fn Finder::claude_index_with(
 /// project order, confirming each with `stat` using the caller's exact `id` spelling so `EACCES`,
 /// ASCII case aliases, and Unicode/APFS folding or NFC/NFD aliases all behave identically to
 /// sequential `stat` probing.
-fn Finder::claude_indexed_with(
+fn Finder::claude_indexed_fs(
   self : Finder,
   dir : String,
   id : String,
   at : String,
   placed : Bool,
-  sync_fn : (String, base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError],
+  fs : LocateFs,
 ) -> Option[String] {
-  let index = match self.claude_index_with(dir, sync_fn) {
+  let index = match self.claude_index_fs(dir, fs) {
     Some(idx) => idx
     None => return None
   }
@@ -718,7 +712,7 @@ fn Finder::claude_indexed_with(
     for i in 0..<index.all_projects.length() {
       let (_, project_dir) = index.all_projects[i]
       let path = self.join([project_dir, id + ".jsonl"])
-      if self.kept_direct_with(path, sync_fn) {
+      if kept_fs(path, fs) {
         self.set_elsewhere(at, Some(path))
         return Some(path)
       }
@@ -778,7 +772,7 @@ fn Finder::claude_indexed_with(
       }
     }
     let path = self.join([best_dir, id + ".jsonl"])
-    if self.kept_direct_with(path, sync_fn) {
+    if kept_fs(path, fs) {
       self.set_elsewhere(at, Some(path))
       return Some(path)
     }
@@ -790,7 +784,7 @@ fn Finder::claude_indexed_with(
 }
 
 fn Finder::claude_indexed(self : Finder, dir : String, id : String, at : String, placed : Bool) -> Option[String] {
-  self.claude_indexed_with(dir, id, at, placed, fn(op, args) { self.client.shell_sync_json(op, args) })
+  self.claude_indexed_fs(dir, id, at, placed, self.fast_fs())
 }
 
 fn Finder::transcript_in(
