@@ -38,6 +38,8 @@ struct UnsupportedMark {
 
 struct FailoverState {
   turn_ends : TurnEnds
+  // The engine's own (owed_ends.pion), for an end written with no engine at hand: a suspended turn's.
+  mut owed : OwedEnds
   // profile_id -> transient 402 strike state
   credit_strikes : Map[String, CreditStrike]
   // account_key (or profile_id fallback), or that and "\0" + a model group (`spent_key`: Antigravity's "gemini" / "3p",
@@ -205,6 +207,7 @@ struct FailoverState {
 fn FailoverState::new() -> FailoverState {
   FailoverState::{
     turn_ends: TurnEnds::new(),
+    owed: OwedEnds::new(),
     credit_strikes: Map::new(),
     spent_at: Map::new(),
     spent_until: Map::new(),

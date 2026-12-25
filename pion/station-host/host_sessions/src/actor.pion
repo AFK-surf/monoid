@@ -323,6 +323,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     if traces_enabled {
       owner.failover.spans.bind(fn(payload : base_codec::Json) -> Unit { host_mesh::record_trace_payload(Some(traces), payload) }, fn() -> Int64 { clock_now_ms(w) })
       engine.hooks.spans = Some(owner.failover.spans)
+      engine.owed.spans = engine.hooks.spans
     }
     let mcp_trace_done = host_http::TraceObserver::new(cap=256)
     let started = clock_now_ms(w)
@@ -509,6 +510,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         hub_actions_mark_dirty(owner.data, owner.wall_ms(w) + 500L)
       }
       // (before any turn still open is taken for one cut off; one not written now is left to its retry)
+      owner.failover.owed = engine.owed
       engine.owed.take_up(handed.owed_ends)
       settle_owed_ends(Some(w), engine, db, owner, owner.mono_ms(), slack_live~, lengths=Some(lengths))
       let turns_open = turns_left(db)

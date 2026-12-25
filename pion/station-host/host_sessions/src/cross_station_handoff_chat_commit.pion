@@ -239,7 +239,7 @@ fn handle_native_chat_handoff_prepared(
             Some(w), engine, db, outcome.key, outcome.turn, Some(outcome.error_msg), now_ms,
             ran=true, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()),
             data=data, s_opt=Some(s), opener=owner.opener, remote_live=owner.remote_live,
-            fail_kind=outcome.fail_kind, slack_live=slack_live, owner=Some(owner),
+            fail_kind=outcome.fail_kind, slack_live=slack_live, owner=Some(owner), owe=true,
           )
           if !retain {
             match deliver_pending(w, s, engine, db, owner, only_keys=Some([outcome.key])) { Err(e) => io_eprintln(w, e); _ => () }
@@ -289,8 +289,7 @@ fn handle_native_chat_handoff_prepared(
     }
   }
   if outcome.turn != "" {
-    engine.app.gen().counters.now = now_ms.to_double()
-    if engine.end_turn(outcome.turn, "aborted", base_codec::json_str("other: handed_off"), base_codec::json_null(), base_codec::json_null(), stop_key=Some(outcome.key)) is Err(_) { let _ = engine.store("setRunning",[base_codec::json_str(outcome.key),base_codec::json_bool(false)]) }
+    engine.end_or_owe(outcome.key, outcome.turn, "aborted", base_codec::json_str("other: handed_off"), now_ms)
   }
   let out_file = handoff_out_path(data, outcome.key)
   let de_json = base_codec::json_stringify(base_codec::json_arr(delta_entries))

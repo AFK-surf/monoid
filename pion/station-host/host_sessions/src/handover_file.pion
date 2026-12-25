@@ -1014,7 +1014,7 @@ fn finish_remaining_active_stopping_at(w_opt : Option[World], e : SessionEngine,
             match w_opt { Some(w) => run.input.release(w); None => () }
             if left_running { let _ = e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(true)]) }
           } else {
-            match finish_stopped_with(w_opt, e, db, owner.data, key, run.turn, now_ms, say=true) {
+            match finish_stopped_with(w_opt, e, db, owner.data, key, run.turn, now_ms, say=true, owe=false) {
               Ok(_) => {
                 owner.active_drop(key)
                 sync_owner_read_procs(owner)
@@ -1173,7 +1173,7 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
         if left_running { let _ = e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(true)]) }
       } else {
         let now = wall_now()
-        match finish_stopped_with(w_opt, e, db, owner.data, key, run.turn, now, say=true) {
+        match finish_stopped_with(w_opt, e, db, owner.data, key, run.turn, now, say=true, owe=false) {
           Ok(_) => {
             owner.active_drop(key)
             sync_owner_read_procs(owner)
