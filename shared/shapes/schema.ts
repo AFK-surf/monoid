@@ -26,6 +26,7 @@ import { HISTORY_SHAPES } from "./history.ts";
 import { PROJECT_SHAPES } from "./projects.ts";
 import { PLUGIN_SHAPES } from "./plugins.ts";
 import { LINK_ROOM_SHAPES } from "./link-rooms.ts";
+import { HANDOVER_SHAPES } from "./handover.ts";
 
 export { LISTED_CHAT } from "./chat.ts";
 
@@ -48,6 +49,7 @@ export const SHAPES: Record<string, Shape> = {
   ...PROJECT_SHAPES,
   ...PLUGIN_SHAPES,
   ...LINK_ROOM_SHAPES,
+  ...HANDOVER_SHAPES,
 };
 
 /// Each topic's shape: what present.ts conforms its value to before it goes out (topics with none go as they are).
@@ -116,6 +118,7 @@ export const TOPIC_SHAPES: Record<string, Ty> = {
   settings: "SettingsView",
   job: "Job",
   drive: "DriveFolder",
+  handover: "HandoverView",
   drivePlace: { opt: "DrivePlace" },
   jobLog: "JobLogView",
   machineLogins: "MachineLoginsView",

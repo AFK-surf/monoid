@@ -41,8 +41,8 @@ struct RuntimeSub {
   // the same of a `chat`'s messages (`core_bus::typed_chat_from_base`), each by its seq and what it was sent as
   mut chat_memo : core_bus::ChatMemo
   mut last_typed_chat : Option[core_bus::TypedChatView]
-  // the `handover` that went last
-  mut last_typed_handover : Option[core_bus::TypedHandoverView]
+  // what went last of a topic made as a struct (`core_bus::is_view_topic`)
+  mut last_view : Option[core_bus::TypedView]
 }
 
 struct DesiredMeshStation {
@@ -484,6 +484,7 @@ fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
   clear_chat_stamps(sess)
   for sub in sess.runtime_subs.all() {
     sub.last_val = None
+    sub.last_view = None
     if sub.kept_token.is_some() { sess.runtime_subs.note_token(sub.id, false) }
     sub.kept_token = None
     sub.last_err = None

@@ -17,8 +17,7 @@ export const DRIVE_SHAPES: Record<string, Shape> = {
     ["state", "DriveRootState", { doc: "Whether it can be browsed now (`unreadable`: there, but the station may not list it, as macOS keeps some folders from a\nstation it did not ask)." }],
   ]),
   DriveRootState: words(["ok","missing","not_a_directory","unreadable"], { doc: "Whether a folder of the drive can be browsed now." }),
-  DriveKind: words(["folder","video","audio","image","markdown","text","code","csv","html","pdf","subtitle","other"], { doc: "What kind an entry of the drive is (its mark; what opens it: `DriveOpener`)." }),
-  DriveOpener: words(["folder","read","play","preview","save"], { doc: "What a press on an entry of the drive does: a folder entered, a text read, a video or a song played,\nthe rest previewed as a chat's files are, or saved to the device." }),
+  DriveKind: words(["folder","video","audio","image","markdown","text","code","csv","html","pdf","subtitle","other"], { doc: "What kind an entry of the drive is (its mark)." }),
   DriveEntry: struct([
     ["name", "String"],
     ["dir", "bool"],
@@ -26,7 +25,6 @@ export const DRIVE_SHAPES: Record<string, Shape> = {
     ["mtime", "i64", { client: "I54", doc: "When it last changed (ms)." }],
     ["type", "String", { doc: "A file's media type, by its name (empty for a folder)." }],
     ["kind", "DriveKind"],
-    ["opens", "DriveOpener"],
     ["sizeText", "String", { doc: "Its size in words (empty for a folder)." }],
     ["timeText", "String", { doc: "Its time in words: 14:05 today, 9/27 this year, 2024/9/27 before." }],
   ]),
@@ -157,11 +155,7 @@ export const DRIVE_SHAPES: Record<string, Shape> = {
     ["front", "FilesPane", { doc: "The side in front of the tab shown: what the page's address says." }],
   ], { doc: "The files' page's tabs in a workspace, on this device (the `filesTabs` topic; none before any)." }),
   DriveFolder: struct([
-    ["path", "String", { doc: "Relative to its root, `/` between its components; empty for the root itself." }],
     ["entries", vec("DriveEntry"), { doc: "Folders first, then files, each by name (numbers by their value)." }],
     ["truncated", "bool", { default: true, doc: "More than a listing gives (50 000)." }],
-    ["folders", "i64", { client: "I54" }],
-    ["files", "i64", { client: "I54" }],
-    ["countText", "String", { doc: "3 个文件夹 · 12 个文件." }],
   ], { doc: "A folder of a station's drive (the `drive` topic)." }),
 };

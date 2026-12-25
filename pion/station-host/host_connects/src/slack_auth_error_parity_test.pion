@@ -15,7 +15,8 @@ fn slack_test_http_post_head(
   }
   let st_ptr = ptr_alloc(4L)
   let len_ptr = ptr_alloc(4L)
-  let head_ptr = ptr_alloc(16384L)
+  let head_cap = 16384
+  let head_ptr = ptr_alloc(head_cap.to_int64())
   ptr_write_i32(st_ptr, 0L, 0)
   ptr_write_i32(len_ptr, 0L, 0)
   ptr_write_i32(head_ptr, 0L, 0)
@@ -32,11 +33,11 @@ fn slack_test_http_post_head(
     st_ptr,
     len_ptr,
     head_ptr,
-    16384,
+    head_cap,
   )
   let status = ptr_read_i32(st_ptr, 0L)
   let rlen = ptr_read_i32(len_ptr, 0L)
-  let head = cstr_to_string(head_ptr)
+  let head = cstr_to_string_cap(head_ptr, head_cap)
   ptr_free(st_ptr)
   ptr_free(len_ptr)
   ptr_free(head_ptr)

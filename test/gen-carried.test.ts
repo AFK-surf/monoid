@@ -15,13 +15,15 @@ import { byBytes, generateCarried, slim } from "../pion/app/scripts/gen-carried.
 
 const root = resolve(import.meta.dirname, "..");
 const script = join(root, "pion/app/scripts/gen-carried.mjs");
-const TABLES: string[] = ["pion/app/packages/sfbase/src/00_init_order.pion", "pion/app/packages/settings/src/00_init_order.pion"];
+const TABLES: string[] = ["pion/app/packages/sfbase/src/words_tables.pion", "pion/app/packages/settings/src/words_tables.pion"];
+// (where the web's files are carried)
+const BLOCKS = "pion/app/packages/sfbase/src/00_init_order.pion";
 const SOURCE = "pion/app/packages/sfpages/src/connect.pion";
 const SETTINGS_SOURCE = "pion/app/packages/settings/src/adb_node.pion";
 const UI_SOURCE = "pion/ui/packages/sf/src/button_node.pion";
 const READONLY = ["web/src/viz", "design/icons", "pion/app/assets/preview/page.js"];
 const MUTABLE_DIRS = ["pion/app/ios/share", "pion/app/ios/notify"];
-const MUTABLE_FILES = [SOURCE, SETTINGS_SOURCE, UI_SOURCE, ...TABLES];
+const MUTABLE_FILES = [SOURCE, SETTINGS_SOURCE, UI_SOURCE, BLOCKS, ...TABLES];
 const LANGS = ["zh", "zh-TW", "en", "ja", "ko"] as const;
 type Lang = (typeof LANGS)[number];
 const KEY = "android-misc.invite.otherLink";
@@ -317,7 +319,7 @@ test("settings' own tr looks in settings' table alone, sf::t in both", () => {
     // (sfbase's has it: what settings says by tr is still not found)
     const keys = keysOf(dir);
     if (!keys.includes(key)) putKeys(dir, [key, ...keys]);
-    refused(dir, "tr", `${SETTINGS_SOURCE}:`, `says ${key}, which settings' words_keys lacks: add it to packages/settings/src/00_init_order.pion's`);
+    refused(dir, "tr", `${SETTINGS_SOURCE}:`, `says ${key}, which settings' words_keys lacks: add it to packages/settings/src/words_tables.pion's`);
     const source = join(dir, SETTINGS_SOURCE);
     writeFileSync(source, `fn made_up() -> String { sf::t("${key}") }\n`);
     assert.equal(run(dir).status, 0);

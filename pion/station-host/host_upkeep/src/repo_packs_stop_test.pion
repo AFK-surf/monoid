@@ -1,0 +1,108 @@
+// The pack maintenance of `<data>/repos` as the station stops, and of a bare repo there (`run_repo_packs_upkeep`,
+// `station_jobs::keep_all_shared_clone_packs`), as `station/test/repo-packs-stop.test.ts` says of the Node station: a
+// roll-up the stop cut short is no failure of the clone's, one that failed or ran out of time is, and a bare partial
+// clone is kept in bounds without being taken for a shared clone.
+
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "station_jobs"
+import "station_sys"
+
+/// What a git ended by its deadline or by the station's stop leaves alike (`command_with_stdin_fd`).
+let RPS_ENDED : String = "sh failed or was cancelled"
+
+test "repo packs: a roll-up the station's stop cut short is kept as no failure, one out of time is" (w : World) {
+  station_sys::set_world(w)
+  let (parent, dir) = cp3_tmp_dir("packs-stop")
+  let data = match real(dir) { Some(r) => r; None => panic(dir) }
+  let repo = data + "/repos/demo"
+  let pack_dir = repo + "/.git/objects/pack"
+  debug_assert(station_sys::mkdir_p(pack_dir), "a clone")
+  for i in 0..<51 {
+    let base = pack_dir + "/pack-" + "0123456789abcdef0123456789abcdef012345" + (10 + i).to_string()
+    debug_assert(station_sys::write_file_mode(base + ".pack", "p".to_bytes()) && station_sys::write_file_mode(base + ".idx", "i".to_bytes()), "a pack")
+  }
+  let now = 1800000000000L
+  let lock = Mutex::new(0)
+  let kept = fn() -> Map[String, station_jobs::RepoGcFailure] {
+    station_jobs::repo_gc_failures_from_json(match state_fields_at(data) { Ok(fs) => base_codec::json_get(base_codec::json_obj(fs), "repoGcFailures"); Err(_) => None })
+  }
+  // A round of a new process; how many roll-ups it began, and what it told.
+  let round = fn(st : RepoPackState, daily : Bool, stops : Bool) -> (Int, Array[String]) {
+    let t = host_runtime::CancelToken::new()
+    let begun = [0]
+    let told : Array[String] = []
+    let _ = run_repo_packs_upkeep(w, t, st, data, now, daily, lock, fn(m : String) -> Unit { told.push(m) }, force=true, repo_git=Some(fn(_ : String, args : Array[String], _ : Int64, _ : Bool, _ : String) -> (Bool, String) {
+      if host_runtime::cancelled(t) { return (false, RPS_ENDED) }
+      if args.contains("--get-regexp") { return (true, "remote.origin.promisor true\n") }
+      if args.contains("pack-objects") {
+        begun[0] = begun[0] + 1
+        if stops { host_runtime::cancel(t) }
+        return (false, RPS_ENDED)
+      }
+      (true, "")
+    }))
+    (begun[0], told)
+  }
+  let stopped = RepoPackState::new()
+  let (begun, told) = round(stopped, true, true)
+  debug_assert(begun == 1, "stopped in the roll-up")
+  debug_assert(kept().length() == 0, "a stop is kept as a failure")
+  debug_assert(told.length() == 0, "a stop is told: " + told.join(" | "))
+  debug_assert(stopped.daily_pending.contains(repo), "its daily turn is still pending")
+  debug_assert(pd_state_field(data, "lastRepoPacksDailyAt").is_none(), "the daily pass is not over")
+  // the next process takes the clone up on any round, and what then fails on its own is kept
+  let (again, warned) = round(RepoPackState::new(), false, false)
+  debug_assert(again == 1, "the clone is not held back until the next day")
+  debug_assert(warned.length() == 1, "its failure is told")
+  match kept().get(repo) {
+    Some(f) => debug_assert(f.count == 1 && f.error == RPS_ENDED, "its failure: " + f.error)
+    None => panic("a failure of its own is not kept")
+  }
+  debug_assert(round(RepoPackState::new(), false, false).0 == 0, "failing, it waits for the daily round")
+  // nor does a later stop add to the failures kept
+  let _ = round(RepoPackState::new(), true, true)
+  debug_assert(match kept().get(repo) { Some(f) => f.count == 1; None => false }, "a stop counts as one more failure")
+  let _ = remove_tree_under_root(parent, dir)
+}
+
+test "repo packs: a bare partial clone past the pack limit is rolled up and cleared of old temporary packs, and is no shared clone" (w : World) {
+  station_sys::set_world(w)
+  let home = wqu_tmp_dir("packs-bare")
+  let whole = rgp_whole_clone(home, 52)
+  let bare = home + "/data/repos/acme/mirror"
+  let pack_dir = bare + "/objects/pack"
+  rgp_sh(home, home, "mkdir -p \"$(dirname \"$2\")\"\nmv \"$1/.git\" \"$2\"\nrm -rf \"$1\"\n" +
+    "git -C \"$2\" config core.bare true\ngit -C \"$2\" config remote.origin.url \"file://$2\"\n" +
+    "git -C \"$2\" config remote.origin.promisor true\ngit -C \"$2\" config remote.origin.partialclonefilter blob:none\n" +
+    "for p in \"$2\"/objects/pack/pack-*.pack; do : > \"${p%.pack}.promisor\"; done\n" +
+    ": > \"$2/objects/pack/tmp_pack_old\"\n: > \"$2/objects/pack/.tmp-123-pack-old.pack\"\n", [whole, bare])
+  let named = fn(suffix : String) -> Int {
+    let mut n = 0
+    for name in station_sys::read_dir(pack_dir).unwrap_or([]) { if name.starts_with("pack-") && name.ends_with(suffix) { n = n + 1 } }
+    n
+  }
+  let objects = fn() -> Map[String, Bool] {
+    let out : Map[String, Bool] = Map::new()
+    let (code, text) = rgp_run(home, bare, ["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"], "", true)
+    debug_assert(code == 0, "cat-file: " + text)
+    for line in text.split("\n") { if line.trim() != "" { out.set(line.trim(), true) } }
+    out
+  }
+  debug_assert(named(".pack") == 52, "past the pack limit: " + named(".pack").to_string())
+  let before = objects()
+  let failures : Map[String, station_jobs::RepoGcFailure] = Map::new()
+  // (two days on: what lies in the pack directory is then a day old)
+  let now = host_shim::wall_ms() + 2L * station_jobs::DAY_MS
+  station_jobs::keep_all_shared_clone_packs(station_jobs::sys_fs(), home + "/data", true, now, failures, fn() -> Bool { false }, rgp_station_git(home))
+  debug_assert(failures.length() == 0, "nothing failed")
+  debug_assert(named(".pack") == 1 && named(".promisor") == 1, "one promisor pack: " + named(".pack").to_string() + ", " + named(".promisor").to_string())
+  debug_assert(before.length() > 0 && rgp_lost(before, objects()).length() == 0, "no object lost")
+  for name in ["tmp_pack_old", ".tmp-123-pack-old.pack"] {
+    debug_assert(station_sys::lstat_raw(pack_dir + "/" + name).is_none(), "left: " + name)
+  }
+  debug_assert(rgp_git(home, bare, ["config", "--local", "--get", "gc.auto"]) == "0", "git's own maintenance is off")
+  debug_assert(station_jobs::discover_shared_clones(station_jobs::sys_fs(), home + "/data").length() == 0, "no branches, worktrees or disk relief for it")
+  rgp_done(home)
+}

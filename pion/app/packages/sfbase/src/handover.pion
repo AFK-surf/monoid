@@ -99,33 +99,6 @@ pub fn handover_legacy() -> Array[(String, String)] {
   [("legacy", "still.fail")] // brand: the other product beside monoid, named so on both
 }
 
-/// What a `handover` value says: the typed view it came with, else read of its JSON (a made-up core's, a recording). It
-/// holds a request's nonce, so it is sensitive and has no last_said entry. None: nothing said yet.
-pub fn handover_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedHandoverView] {
-  guard v is Some(head) else { return None }
-  if (chats_typed_lookup.v)(head) is Some(core_bus::TypedView::Handover(snap)) { return Some(snap) }
-  let give = settings::field(v, "give")
-  let take = settings::field(v, "take")
-  Some(core_bus::TypedHandoverView::{
-    give: if give is Some(codec::Json::Object(_)) {
-      Some(core_bus::TypedHandoverGive::{
-        step: settings::text(give, "step"), going: settings::flag(give, "going"), id: settings::text(give, "id"),
-        account: settings::text(give, "account"), email: settings::text(give, "email"), exp: settings::number(give, "exp").to_int64(),
-        end: settings::opt_text(give, "end"), intent: settings::opt_text(give, "intent"),
-      })
-    } else { None },
-    take: if take is Some(codec::Json::Object(_)) {
-      Some(core_bus::TypedHandoverTake::{
-        step: settings::text(take, "step"), going: settings::flag(take, "going"), id: settings::text(take, "id"),
-        account: settings::text(take, "account"), email: settings::text(take, "email"), end: settings::opt_text(take, "end"),
-        standing: settings::text(take, "standing"),
-      })
-    } else { None },
-    shut: settings::flag(v, "shut"),
-    said: settings::text(v, "said"),
-  })
-}
-
 fn handover_now(src : Source) -> Option[core_bus::TypedHandoverView] { handover_view_of(src.topic("handover", ordered_none()).get().value) }
 
 fn handover_give_now(src : Source) -> Option[core_bus::TypedHandoverGive] {

@@ -1,57 +1,25 @@
-// A drive folder (`drive`) as it crosses typed (`CoreFrameKind::Typed`): each entry read once on the core's thread into
-// the fields sfbase's `dv_entry` reads of its JSON (never `opens`, which no page reads), beside what the folder says
-// (`head`: the value without `entries`: its path, counts, `truncated`).
+// A folder of a station's drive (`drive`), as the core makes it and the app reads it, whole (`view_pipe.pion`). The names
+// are `shared/shapes/drive.ts`' own, and so is what each field says. Every number is finite (JSON says no other).
 
-import "base_codec"
+import "json"
 
-/// An entry of a folder (sfbase `DvEntry`, field for field).
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedDriveEntry {
   pub name : String
   pub dir : Bool
   pub size : Double
   pub mtime : Double
+  #json(rename = "type")
   pub mime : String
   pub kind : String
   pub size_text : String
   pub time_text : String
 }
 
+#derive(Eq, Json)
 pub struct TypedDriveView {
-  pub entries : ImmArray[TypedDriveEntry]
-  pub head : BusJson
-}
-
-pub fn typed_drive_from_base(j : base_codec::Json) -> TypedDriveView {
-  let rows = bitems(Some(j), "entries")
-  let entries : Array[TypedDriveEntry] = Array::with_capacity(rows.length())
-  for row in rows {
-    let ev = Some(row)
-    let dir = bflag(ev, "dir")
-    entries.push(TypedDriveEntry::{
-      name: btext(ev, "name"),
-      dir,
-      size: bnumber(ev, "size"),
-      mtime: bnumber(ev, "mtime"),
-      mime: btext(ev, "type"),
-      kind: match btext(ev, "kind") {
-        "" => if dir { "folder" } else { "other" }
-        k => k
-      },
-      size_text: btext(ev, "sizeText"),
-      time_text: btext(ev, "timeText"),
-    })
-  }
-  TypedDriveView::{ entries: entries.take_imm(), head: head_of_value(j, ["entries"]) }
-}
-
-pub fn typed_drive_same(a : TypedDriveView, b : TypedDriveView) -> Bool {
-  if a.entries.length() != b.entries.length() { return false }
-  for i in 0..<a.entries.length() {
-    let x = a.entries[i]
-    let y = b.entries[i]
-    if x.name != y.name || x.dir != y.dir || !bdouble_eq(x.size, y.size) || !bdouble_eq(x.mtime, y.mtime) ||
-    x.mime != y.mime || x.kind != y.kind || x.size_text != y.size_text || x.time_text != y.time_text { return false }
-  }
-  bus_json_equal(a.head, b.head)
+  pub entries : Rows[TypedDriveEntry]
+  #json(default = false)
+  pub truncated : Bool
 }

@@ -30,6 +30,14 @@ fn Mesh::heed_replaced(self : Mesh, place : Place, race : Race, before : Int, pa
   }
   let start = self.trace.start_fn
   let heed = ReplacedHeed::{ uid: next_uid(), span: start("mesh.replaced", parent), fiber: None }
+  // (said however it ends: which of those that never answered went by a relay is asked too)
+  match race.sent_before {
+    Some(net) => if net.path.is_some() {
+      let own = heed.span.own_fn
+      own("relayed", SpanValue::Flag(net.relay.is_some()))
+    }
+    None => ()
+  }
   if !old.usable() {
     heed.said("closed")
     return
@@ -74,13 +82,10 @@ fn Mesh::heed_replaced(self : Mesh, place : Place, race : Race, before : Int, pa
               let own = heed.span.own_fn
               own("answered_ms", SpanValue::Int(self.now_ms() - race.started_at))
               match race.sent_before {
-                Some(net) => {
-                  if net.path.is_some() { own("relayed", SpanValue::Flag(net.relay.is_some())) }
-                  match (net.packets, old.net().packets) {
-                    // (gone by another path since: what that one lost says nothing of the first)
-                    (Some(was), Some(now)) => if now.path == was.path { own("lost", SpanValue::Flag(now.lost > was.lost)) }
-                    _ => ()
-                  }
+                Some(net) => match (net.packets, old.net().packets) {
+                  // (gone by another path since: what that one lost says nothing of the first)
+                  (Some(was), Some(now)) => if now.path == was.path { own("lost", SpanValue::Flag(now.lost > was.lost)) }
+                  _ => ()
                 }
                 None => ()
               }

@@ -1,5 +1,6 @@
 // The same subscriptions survive commits, misses and a change of address.
 import "base_codec"
+import "core_bus"
 import "store"
 import "effect"
 import "protocol"
@@ -180,13 +181,27 @@ test "page dependencies: a thread miss follows the first move, a changed middle 
   core.stop()
 }
 
-fn page_test_full(core : ClientCore, id : Int64) -> base_codec::Json {
-  let topic = match core.router.active_sub_topic(id) { Some(t) => t; None => panic("missing subscription") }
-  let full = match core.evaluate_view_topic(999L, topic) {
+/// What `ev` says of its page, a view made as a struct as its text says it.
+fn page_test_said(ev : Option[protocol::CoreEvent]) -> base_codec::Json {
+  match ev {
     Some(protocol::CoreEvent::Value(_, v, _)) => v
+    Some(protocol::CoreEvent::View(_, v)) => cst_parse(core_bus::view_text(v).1)
     _ => panic("expected a full projection")
   }
-  let sent = match core.router.active_sub_value(id) { Some(v) => v; None => panic("no current page value") }
+}
+
+/// What subscription `id` was last sent, as `page_test_said`.
+fn page_test_sent(core : ClientCore, id : Int64) -> base_codec::Json {
+  match core.router.active_sub_view(id) {
+    Some(v) => page_test_said(Some(protocol::CoreEvent::View(id, v)))
+    None => match core.router.active_sub_value(id) { Some(v) => v; None => panic("no current page value") }
+  }
+}
+
+fn page_test_full(core : ClientCore, id : Int64) -> base_codec::Json {
+  let topic = match core.router.active_sub_topic(id) { Some(t) => t; None => panic("missing subscription") }
+  let full = page_test_said(core.evaluate_view_topic(999L, topic))
+  let sent = page_test_sent(core, id)
   tch_must(protocol::json_equal(sent, full), "subscription matches full projection: " + base_codec::json_stringify(sent))
   full
 }

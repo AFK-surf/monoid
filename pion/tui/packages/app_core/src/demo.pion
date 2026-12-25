@@ -10,6 +10,6 @@ fn demo_drive(path : String) -> codec::Json {
   if path == "" {
     json("{\"entries\":[{\"name\":\"archive\",\"dir\":true},{\"name\":\"build\",\"dir\":true},{\"name\":\"docs\",\"dir\":true}]}")
   } else {
-    json("{\"entries\":[{\"name\":\"release.toml\",\"type\":\"text/plain\",\"kind\":\"code\",\"opens\":\"read\",\"size\":52,\"sizeText\":\"52 B\",\"mtime\":12,\"timeText\":\"05:21\"},{\"name\":\"assets\",\"dir\":true,\"opens\":\"folder\"},{\"name\":\"build.log\",\"size\":8400,\"sizeText\":\"8.4 KB\",\"timeText\":\"05:24\"}]}")
+    json("{\"entries\":[{\"name\":\"release.toml\",\"type\":\"text/plain\",\"kind\":\"code\",\"size\":52,\"sizeText\":\"52 B\",\"mtime\":12,\"timeText\":\"05:21\"},{\"name\":\"assets\",\"dir\":true},{\"name\":\"build.log\",\"size\":8400,\"sizeText\":\"8.4 KB\",\"timeText\":\"05:24\"}]}")
   }
 }

@@ -427,12 +427,9 @@ test "desk 2560x1392: opening non-preview file from parked files tab menu produc
       let got = base.topic(name, params).get().snapshot()
       let p = Some(codec::Json::Object(params))
       if settings::text(p, "root") == sffixture::fix_docs && settings::text(p, "path") == "" {
-        guard got.value is Some(codec::Json::Object(fm)) else { return got }
-        let fo = fm.copy()
-        let entries = settings::items(got.value, "entries").copy()
+        let entries = sffixture::fix_folder(sffixture::fix_docs, "").copy()
         entries.push(sffixture::fix_entry("archive.zip", false, 2048, "10/19"))
-        fo.set("entries", codec::Json::Array(entries))
-        sfbase::Topic::{ ..got, value: Some(codec::Json::Object(fo)) }
+        sfbase::Topic::{ ..got, value: Some(sffixture::fix_drive_json(entries)) }
       } else {
         got
       }
@@ -540,12 +537,9 @@ test "desk 2560x1392: sending file to chat from parked files tab menu produces 0
       let got = base.topic(name, params).get().snapshot()
       let p = Some(codec::Json::Object(params))
       if settings::text(p, "root") == sffixture::fix_docs && settings::text(p, "path") == "" {
-        guard got.value is Some(codec::Json::Object(fm)) else { return got }
-        let fo = fm.copy()
-        let entries = settings::items(got.value, "entries").copy()
+        let entries = sffixture::fix_folder(sffixture::fix_docs, "").copy()
         entries.push(sffixture::fix_entry("archive.zip", false, 2048, "10/19"))
-        fo.set("entries", codec::Json::Array(entries))
-        sfbase::Topic::{ ..got, value: Some(codec::Json::Object(fo)) }
+        sfbase::Topic::{ ..got, value: Some(sffixture::fix_drive_json(entries)) }
       } else {
         got
       }

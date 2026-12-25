@@ -1307,7 +1307,7 @@ test("Windows RollbackRestart, handoff, and upToDate gates reject self-heal star
   const handoff = "(StartedReady $now) -and $now.startedAt -ne $started -and $now.pid -and (Get-Process -Id $now.pid -ErrorAction SilentlyContinue)";
   for (const script of scripts) {
     assert.ok(script.includes("function StartedReady($s) { [bool]($s -and ($s.startedAt -as [int64]) -gt 0) }"));
-    assert.ok(script.includes("if (-not $joining -and $station -and (StartedReady $said) -and $haveTask"));
+    assert.ok(script.includes("if (-not $joining -and -not $forceRestart -and $station -and (StartedReady $said) -and $haveTask"));
     assert.ok(script.includes("$handoffWaitSec = if ($env:STILLFAIL_HANDOFF_WAIT_SEC) { [int]$env:STILLFAIL_HANDOFF_WAIT_SEC } else { 180 }"));
     assert.ok(script.includes("$deadline = (Get-Date).AddSeconds($handoffWaitSec)"));
     assert.ok(script.includes(`if (${handoff})`));

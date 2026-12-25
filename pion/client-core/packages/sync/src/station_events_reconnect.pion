@@ -71,15 +71,42 @@ fn station_sleeping(err : Option[effect::EffectError]) -> Bool {
   }
 }
 
+/// Whether the station is there though its stream does not open: it admitted this device since `tried_at`, its P2P link
+/// stands, the mesh has a way to it that answers (one a silent stream's drop put in its link's place, which no request
+/// took yet), or the Hub carrying it is heard. Never of one that answers the stream no (`error`): asked again sooner,
+/// it says the same.
+fn StationEvents::station_there(self : StationEvents, tried_at : Int64) -> Bool {
+  if self.link.state == "error" {
+    return false
+  }
+  let admitted = match self.link.admitted_at {
+    Some(at) => at >= tried_at
+    None => false
+  }
+  admitted || self.current_serving_link_uid() != 0 ||
+  (match self.link.mesh_up {
+    Some(up) => up()
+    None => false
+  }) ||
+  (match self.hub_alive {
+    Some(alive) => alive()
+    None => false
+  })
+}
+
 /// Whether the reconnect after a failed open or closed stream tried at `tried_at` waits `OFFLINE_RETRY_MS`: nothing
-/// answered since, and repeated misses, Hub sleep (even if just reached), or cloud offline outside the grace period.
+/// answered since, and Hub sleep (even if just reached), or repeated misses or cloud offline outside the grace period
+/// of a station not there (`station_there`: one that is keeps the short backoff, 60 s at most).
 fn StationEvents::waits_offline(self : StationEvents, tried_at : Int64) -> Bool {
   let answered = match self.woke.answered_at {
     Some(at) => at >= tried_at
     None => false
   }
   let coming_back = self.link.reached && self.attempts < LINK_MISSES
-  !answered && (self.attempts >= LONG_MISSES || self.woke.hub_sleeping || (!coming_back && self.woke.cloud_offline))
+  if answered {
+    return false
+  }
+  self.woke.hub_sleeping || ((self.attempts >= LONG_MISSES || (!coming_back && self.woke.cloud_offline)) && !self.station_there(tried_at))
 }
 
 /// Compute the reconnect wait in ms after a failed open or closed stream (`link.ts:1245-1250`).
@@ -132,6 +159,16 @@ fn StationEvents::wake_back_wait(self : StationEvents) -> Unit {
 /// cutting a long reconnect sleep short (unless `costly > 1`) without resetting brief/costly streaks.
 pub fn StationEvents::note_answered(self : StationEvents, now_ms : Int64) -> Unit {
   woke_note_answered(self.woke, now_ms)
+}
+
+/// The station admitted this device on a P2P link at `now_ms`, whoever asked for it: it is there, so a stream waiting
+/// `OFFLINE_RETRY_MS` tries now, though the request that dialled is never answered. A shorter wait is left be, and so is
+/// one for a station asleep or one that answered the stream no (`error`, kept as it is said).
+pub fn StationEvents::note_link_admitted(self : StationEvents, now_ms : Int64) -> Unit {
+  self.link.admitted_at = Some(now_ms)
+  if self.woke.waiting_offline && !self.woke.hub_sleeping && self.link.state != "error" {
+    self.wake_back_wait()
+  }
 }
 
 /// Record the cloud workspace's `online` flag for this station (`link.ts` `cloudOnline`, `stationOnline`).

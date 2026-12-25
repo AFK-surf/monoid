@@ -2,6 +2,7 @@
    in Chinese). Built and run on Windows (pipeline.yml's ui-windows), or under Wine:
    x86_64-w64-mingw32-gcc -std=c11 -O1 -o command_win_test.exe command_win_test.c -lws2_32 && wine command_win_test.exe */
 #include "command.c"
+#include "spawn_detached.c"
 
 static int failed = 0;
 
@@ -112,8 +113,91 @@ static void check_queries(const char *unicode_path) {
     free(program);
 }
 
+static int detached_child(void) {
+    char buf[512];
+    DWORD got = GetEnvironmentVariableA("SD_SET", buf, (DWORD)sizeof(buf));
+    fprintf(stdout, "out:set=%s\n", (got > 0 && got < sizeof(buf)) ? buf : "<missing>");
+    got = GetEnvironmentVariableA("SD_DROP", buf, (DWORD)sizeof(buf));
+    fprintf(stdout, "out:drop=%s\n", (got == 0 && GetLastError() == ERROR_ENVVAR_NOT_FOUND) ? "<unset>" : buf);
+    got = GetEnvironmentVariableA("SD_LEAK_HANDLE", buf, (DWORD)sizeof(buf));
+    if (got > 0 && got < sizeof(buf)) {
+        HANDLE leaked = (HANDLE)(uintptr_t)_strtoui64(buf, NULL, 10);
+        DWORD ft = GetFileType(leaked);
+        DWORD err = (ft == FILE_TYPE_UNKNOWN) ? GetLastError() : 0;
+        fprintf(stderr, "err:leak=%s\n", (ft == FILE_TYPE_UNKNOWN && err == ERROR_INVALID_HANDLE) ? "closed" : "open");
+    } else {
+        fprintf(stderr, "err:leak=missing\n");
+    }
+    fflush(stdout);
+    fflush(stderr);
+    return 0;
+}
+
+static void check_spawn_detached(const wchar_t *dir) {
+    wchar_t self[MAX_PATH], log_w[MAX_PATH];
+    DWORD n = GetModuleFileNameW(NULL, self, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) {
+        expect(0, "get executable path for detached spawn test");
+        return;
+    }
+    swprintf(log_w, MAX_PATH, L"%ls\\detached.log", dir);
+    {
+        HANDLE pre = CreateFileW(log_w, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        expect(pre != INVALID_HANDLE_VALUE, "seed stale existing detached.log");
+        if (pre != INVALID_HANDLE_VALUE) {
+            static const char stale[] = "stale-old-log\n";
+            DWORD written = 0;
+            WriteFile(pre, stale, (DWORD)(sizeof(stale) - 1), &written, NULL);
+            CloseHandle(pre);
+        }
+    }
+    SetEnvironmentVariableW(L"SD_DROP", L"must-be-removed");
+    SetEnvironmentVariableW(L"sd_set", L"old-lower");
+
+    SECURITY_ATTRIBUTES sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.nLength = (DWORD)sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    HANDLE hr = NULL, hw = NULL;
+    expect(CreatePipe(&hr, &hw, &sa, 0), "create inheritable probe pipe");
+
+    char *program = utf8(self);
+    char *log_path = utf8(log_w);
+    char argv_nul[] = "detached-child\0";
+    char env_set_nul[128];
+    int elen = snprintf(env_set_nul, sizeof(env_set_nul), "SD_SET=new-value%cSD_LEAK_HANDLE=%llu%c", 0, (unsigned long long)(uintptr_t)hw, 0);
+    env_set_nul[elen] = '\0';
+    char env_unset_nul[] = "sd_drop\0";
+
+    int rc = upkeep_spawn_detached_to_log(program, argv_nul, 1, env_set_nul, env_unset_nul, log_path);
+    expect(rc == 0, "upkeep_spawn_detached_to_log succeeds on Windows");
+    CloseHandle(hr);
+    CloseHandle(hw);
+
+    char content[2048];
+    memset(content, 0, sizeof(content));
+    for (int i = 0; i < 100; ++i) {
+        HANDLE f = CreateFileW(log_w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+        if (f != INVALID_HANDLE_VALUE) {
+            DWORD got = 0;
+            if (ReadFile(f, content, (DWORD)sizeof(content) - 1, &got, NULL)) content[got] = '\0';
+            CloseHandle(f);
+            if (strstr(content, "out:set=") && strstr(content, "err:leak=")) break;
+        }
+        Sleep(50);
+    }
+    expect(strstr(content, "stale-old-log") == NULL, "detached spawn truncates existing log file before appending");
+    expect(strstr(content, "out:set=new-value") != NULL, "detached child receives case-insensitive env_set override");
+    expect(strstr(content, "out:drop=<unset>") != NULL, "detached child drops case-insensitive env_unset");
+    expect(strstr(content, "err:leak=closed") != NULL, "detached child captures stderr and does not inherit unrelated handles");
+    DeleteFileW(log_w);
+    free(program);
+    free(log_path);
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "inherited") == 0) return inherited();
+    if (argc > 1 && strcmp(argv[1], "detached-child") == 0) return detached_child();
     if (argc > 1 && strncmp(argv[1], "query-", 6) == 0) return query_child(argc, argv[1]);
     wchar_t tmp[MAX_PATH], dir[MAX_PATH], bin[MAX_PATH], exe[MAX_PATH], shim_dir[MAX_PATH], shim[MAX_PATH];
     GetTempPathW(MAX_PATH, tmp);
@@ -164,6 +248,7 @@ int main(int argc, char **argv) {
         expect(run_inheriting(own) == 0, "a process inheriting that PATH reads and finds as the station does");
     }
     check_queries(bin8);
+    check_spawn_detached(dir);
     DeleteFileW(exe);
     DeleteFileW(shim);
     RemoveDirectoryW(bin);

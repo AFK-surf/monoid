@@ -20,6 +20,8 @@ let MKDIR_TIMEOUT_MS : Int64 = 5000L
 let VERSION_PROBE_TIMEOUT_MS : Int64 = 5000L
 let PIPE_WRITE_TIMEOUT_MS : Int64 = 5000L
 let INSTALL_MUTEX_PREFIX : String = "stillfail-install"
+let SERVICE_TEMPLATE_REV_FILE : String = "service-template-rev"
+let SERVICE_TEMPLATE_REV_PREFIX : String = "# STILLFAIL_SERVICE_TEMPLATE_REV="
 let ZIP_MAX_ENTRY_BYTES : Int64 = 536870912L
 let ZIP_MAX_TOTAL_BYTES : Int64 = 2147483648L
 
@@ -1149,6 +1151,70 @@ fn read_handoff_failure_detail(run_dir : String) -> String {
   }
 }
 
+fn strip_utf8_bom_and_cr(raw : String) -> String {
+  let b = raw.to_bytes()
+  let mut start = 0
+  if b.length() >= 3 &&
+  (b[0].to_int() & 0xFF) == 0xEF &&
+  (b[1].to_int() & 0xFF) == 0xBB &&
+  (b[2].to_int() & 0xFF) == 0xBF {
+    start = 3
+  }
+  let mut end = b.length()
+  while end > start && (b[end - 1].to_int() & 0xFF) == 13 {
+    end = end - 1
+  }
+  if start == 0 && end == b.length() {
+    raw
+  } else {
+    raw.slice(start, end)
+  }
+}
+
+fn parse_service_template_rev(script_text : String) -> Option[String] {
+  let mut seen = 0
+  for raw in script_text.split("\n") {
+    if seen >= 25 {
+      break
+    }
+    seen = seen + 1
+    let line = strip_utf8_bom_and_cr(raw)
+    if line.starts_with(SERVICE_TEMPLATE_REV_PREFIX) {
+      let rev = updater::trim_ascii(line.slice(SERVICE_TEMPLATE_REV_PREFIX.length(), line.length()))
+      if rev.length() > 0 {
+        return Some(rev)
+      }
+    }
+  }
+  None
+}
+
+fn read_applied_template_rev(run_dir : String) -> String {
+  match updater_sys::read_file_text(join_path(run_dir, SERVICE_TEMPLATE_REV_FILE)) {
+    Some(text) => {
+      let trimmed = updater::trim_ascii(text)
+      if trimmed.length() == 0 { "1" } else { trimmed }
+    }
+    None => "1"
+  }
+}
+
+fn read_staged_template_rev(staged : String, is_win : Bool) -> Option[String] {
+  let bin_dir = join_path(staged, "bin")
+  let primary = if is_win { "install.en.ps1" } else { "install.en.sh" }
+  let secondary = if is_win { "install.zh.ps1" } else { "install.zh.sh" }
+  for name in [primary, secondary] {
+    match updater_sys::read_file_text(join_path(bin_dir, name)) {
+      Some(text) => match parse_service_template_rev(text) {
+        Some(rev) => return Some(rev)
+        None => ()
+      }
+      None => ()
+    }
+  }
+  None
+}
+
 fn fail_hard(
   opts : StationApplyArgs,
   run_dir : String,
@@ -1162,6 +1228,7 @@ fn fail_hard(
     write_update_exit(run_dir, opts.run_id, 1)
   }
   cleanup_stage_if_owned(opts.data, stage_root)
+  cleanup_handed_archive_dir(opts.archive)
   match lk {
     Some(l) => release_install_lock(l)
     None => ()
@@ -1436,6 +1503,23 @@ fn cmd_station_apply(args : Array[String]) -> Int {
         }
       }
     }
+  }
+
+  // 6b. Service template revision check against the newly unpacked installer (never touch <app> on mismatch).
+  match read_staged_template_rev(staged, is_win) {
+    Some(rev) => {
+      let applied_rev = read_applied_template_rev(run_dir)
+      if rev != applied_rev {
+        return fallback_exit(
+          opts,
+          run_dir,
+          stage_root,
+          Some(lk),
+          "service template revision changed (" + applied_rev + " -> " + rev + ")",
+        )
+      }
+    }
+    None => ()
   }
 
   // 7. Node runtime cache linking (exit 75 if missing or arch mismatch).

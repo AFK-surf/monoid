@@ -1,10 +1,11 @@
 import "collections"
-import "dmath"
 import "sfbase"
+import "sfdesk"
 import "sffixture"
+import "signals"
 import "ui"
 
-// A notification opens where the viewer is: beside a board with room, or in the chat page otherwise.
+// A notification opens where the viewer is: beside a board with room, in a bottom-sheet drawer on 小屏, or in the chat page otherwise.
 
 ///|
 fn notice_board_at(w : Double, h : Double, platform? : Int) -> (ui::Tester, sfbase::Source) {
@@ -145,20 +146,78 @@ test "大屏: 待处理 from a chat opens another chat page while the board pref
 
 ///|
 test "小屏 and 中屏: a notification from the board opens a page, with back to the board" {
-  for pair in [(390.0, 844.0), (760.0, 800.0)] { let (w, h) = pair;
-    let (t, _) = notice_board_at(w, h, platform=2)
+  // 小屏: a plain chat notification opens in the bottom-sheet notice drawer over the board.
+  // Back closes the drawer back to the board, and 全屏打开 opens the chat page with Back to the board.
+  {
+    let (t, src) = notice_board_at(390.0, 844.0, platform=2)
+    let before = sfbase::go_tos_said.untracked()
     notice_board_tap(t, "/o/ws1/st1/s-c1\n8")
+    if !(sfbase::app.nav.top() is sfbase::Page::Home) { panic("390: expected board Home under notice drawer") }
+    if !(sfbase::board_on_now(src)) { panic("390: expected board still enabled under notice drawer") }
+    if !(sfbase::board_pick.get() is Option::None) { panic("390: expected board_pick None") }
+    if !(sfbase::go_tos_said.untracked() > before) { panic("390: expected notice message requested") }
+    match notice_drawer_open.v {
+      Some((_, shown)) => match signals::untracked(fn() { shown.get() }) {
+        Some(r) => {
+          if !((r.station, r.session) == ("ws1/st1", "s-c1")) { panic("390: expected notice drawer chat ws1/st1 s-c1") }
+        }
+        Option::None => panic("390: notice drawer has no chat")
+      }
+      Option::None => panic("390: expected notice drawer open")
+    }
+    match signals::untracked(fn() { notice_drawer_chat.get() }) {
+      Some(r) => if !((r.station, r.session) == ("ws1/st1", "s-c1")) { panic("390: expected notice_drawer_chat ws1/st1 s-c1") }
+      Option::None => panic("390: expected notice_drawer_chat set")
+    }
+    if !(t.query(.Button, label="全屏打开") is Some(_)) { panic("390: expected 全屏打开 button in notice drawer") }
+    if !(t.takes_back()) { panic("390: expected takes_back true with notice drawer open") }
+    t.back()
+    t.run_for(ui::move_most_ms)
+    if !(notice_drawer_open.v is Option::None) { panic("390: expected notice drawer closed on back") }
+    if !(signals::untracked(fn() { notice_drawer_chat.get() }) is Option::None) { panic("390: expected notice_drawer_chat cleared on back") }
+    if !(sfbase::app.nav.top() is sfbase::Page::Home) { panic("390: expected Home after drawer back") }
+    if !(sfbase::board_on_now(src)) { panic("390: expected board still enabled after drawer back") }
+    if t.takes_back() { panic("390: expected takes_back false on Home board") }
+
+    // Expanding the notice drawer with 全屏打开 opens the chat page, with Back returning to the board.
+    notice_board_tap(t, "/o/ws1/st1/s-c1\n8")
+    t.click(.Button, label="全屏打开")
+    t.run_for(ui::move_most_ms)
+    if !(notice_drawer_open.v is Option::None) { panic("390: expected notice drawer closed after 全屏打开") }
     match sfbase::app.nav.top() {
       .Chat(r) => {
-
-        if !((r.station, r.session) == ("ws1/st1", "s-c1")) { panic("assert_eq failed at notice_board_wbtest.mbt:112") }
-        if !(sfbase::board_pick.get() is Option::None) { panic("assertion failed at notice_board_wbtest.mbt:113: expected true") }
-        if !(t.takes_back()) { panic("assertion failed at notice_board_wbtest.mbt:114: expected true") }
+        if !((r.station, r.session) == ("ws1/st1", "s-c1")) { panic("390: expected chat page ws1/st1 s-c1 after 全屏打开") }
+        if !(sfbase::board_pick.get() is Option::None) { panic("390: expected board_pick None on chat page") }
+        if !(t.takes_back()) { panic("390: expected takes_back true on chat page") }
         t.back()
         t.run_for(ui::move_most_ms)
-        if !(sfbase::app.nav.top() is sfbase::Page::Home) { panic("assertion failed at notice_board_wbtest.mbt:117: expected true") }
+        if !(sfbase::app.nav.top() is sfbase::Page::Home) { panic("390: expected Home after chat page back") }
+        if !(sfbase::board_on_now(src)) { panic("390: expected board still enabled after chat page back") }
+        if t.takes_back() { panic("390: expected takes_back false after returning to board") }
       }
-      _ => { { panic("abort: fail at notice_board_wbtest.mbt:111: \{dmath::format_double_shortest(w)}: no chat page") } }
+      _ => panic("390: no chat page after 全屏打开")
+    }
+  }
+
+  // 中屏: the board on the tape lacks room beside it, so a notification pushes a chat page over the board.
+  {
+    let (t, src) = notice_board_at(760.0, 800.0, platform=2)
+    let before = sfbase::go_tos_said.untracked()
+    notice_board_tap(t, "/o/ws1/st1/s-c1\n8")
+    if !(notice_drawer_open.v is Option::None) { panic("760: expected no mobile notice drawer on wide tape") }
+    if !(sfbase::go_tos_said.untracked() > before) { panic("760: expected notice message requested") }
+    match sfbase::app.nav.top() {
+      .Chat(r) => {
+        if !((r.station, r.session) == ("ws1/st1", "s-c1")) { panic("760: expected chat page ws1/st1 s-c1") }
+        if !(sfbase::board_pick.get() is Option::None) { panic("760: expected board_pick None") }
+        if !(t.takes_back()) { panic("760: expected takes_back true") }
+        t.back()
+        t.run_for(ui::move_most_ms)
+        if !(sfbase::app.nav.top() is sfbase::Page::Home) { panic("760: expected Home after back") }
+        if !(sfbase::board_on_now(src)) { panic("760: expected board still enabled after back") }
+        if !(sfdesk::wide.tape_at.get() is sfdesk::TapePane::Page) { panic("760: expected tape back on board Page pane") }
+      }
+      _ => panic("760: no chat page")
     }
   }
 }

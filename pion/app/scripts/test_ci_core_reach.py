@@ -273,6 +273,24 @@ class CoreReachTest(unittest.TestCase):
             with self.subTest(name), mock.patch.dict(os.environ, {}, clear=True):
                 self.assertEqual(ci_core_reach.main(["take", str(self.dest), name]), 0)
 
+    def test_the_macs_other_packages_take_their_own_alone(self):
+        unit = MAC.replace("host-sessions", "station-host-macos")
+        self.left_mac(8, SHA)
+        self.assertIsNone(self.take_mac(unit))
+        self.assert_kept()
+        self.left_mac(6, OLD, name=unit)
+        self.assertEqual(self.take_mac(unit), (6, OLD))
+        self.assert_took(SHA, OLD)
+        # (host_sessions' is of a nearer commit, and is host_sessions' still)
+        self.assertEqual(self.take_mac(), (8, SHA))
+        printed = io.StringIO()
+        with mock.patch.dict(os.environ, {}, clear=True), contextlib.redirect_stdout(printed):
+            self.assertEqual(ci_core_reach.main(["take", str(self.dest), unit]), 0)
+        self.assertRegex(printed.getvalue(), "^station-host-macos reach: cannot take ")
+        for name in (unit.replace("darwin-arm64", "linux-x64"), unit[:-1], unit + "1", unit + "\n", "x" + unit):
+            with self.subTest(name), self.assertRaises(SystemExit):
+                ci_core_reach.main(["take", str(self.dest), name])
+
     def test_the_mac_takes_nothing_from_another_run(self):
         self.artifacts.clear()
         self.left_mac(7, SHA)
@@ -369,8 +387,23 @@ class CoreReachTest(unittest.TestCase):
                 code, printed = check(text, "--filtered")
                 self.assertEqual(code, 1)
                 self.assertRegex(printed, r"^::warning title=.*" + re.escape(names))
-        with self.assertRaises(SystemExit):
-            ci_core_reach.main(["check", "--filtered", str(self.dest)])
+
+        # `--deps-untested` is for a run of a workspace's packages (`station-host-macos`): it counts the packages they
+        # depend on that it did not test, and nothing else is let through with them.
+        for skipped in (0, 105):
+            self.assertEqual(check(said(deps_skipped=skipped), "--deps-untested"), (0, ""))
+        self.assertEqual(check(said(deps_skipped=105)), (1, ""))
+        self.assertEqual(check(said(guards, deps_skipped=105), "--filtered"), (1, ""))
+        for change in ({"deps_skipped": -1}, {"deps_skipped": True}, {"deps_skipped": "105"}, {"deps_skipped": None},
+                       {"ok": False}, {"failed": 1}, {"passed": 0}, {"isolated_reruns": 1},
+                       {"tests": [{**one, "isolated_rerun": True}]}, {"tests": [{**one, "ok": False}]}):
+            with self.subTest(("deps-untested", change)):
+                self.assertEqual(check(said(**{"deps_skipped": 105, **change}), "--deps-untested"), (1, ""))
+        self.assertEqual(check("test result: ok. 1 passed; 0 failed\n", "--deps-untested"), (1, ""))
+        self.assertEqual(check(said(filtered_out=0, deps_skipped=105), "--deps-untested")[0], 1)
+        for flags in (["--filtered"], ["--deps-untested"]):
+            with self.assertRaises(SystemExit):
+                ci_core_reach.main(["check", *flags, str(self.dest)])
 
     def test_picks_the_nearer_snapshot(self):
         queue, main = self.dest.with_name("queue.json"), self.dest

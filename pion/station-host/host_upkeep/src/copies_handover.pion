@@ -3,6 +3,8 @@
 //   `HANDOVER_QUIET_MS` (15 s), monotonic `write_seq`, and `taking` origins; serializes the atomic
 //   `.dropping-*` rename under the gate after re-checking `active == 0 && seq == seq_before && !taking`.
 // - Fails closed on any corrupted/unverified head (`kept_held_strict`) or unfinished generation (`head == None && batches > 0`).
+// - A station taking copies hands on only those of stations gone from the workspace (copies.ts hands on any it is no
+//   keeper of); none is handed on while the workspaces' stations are not known.
 // - Drops a kept copy ONLY after every new keeper holds at least as much as this station, under the gate.
 // - Applies `should_put_head` (never downgrades `th.to > mh.to`); a head naming a manifest goes as it is to a keeper saying
 //   it takes such heads (`heads`: `manifest`), its parts sent with every file first, else inline (`wire_head`).
@@ -453,6 +455,16 @@ fn Copies::hand_eligible(self : Copies, roster : Array[String]) -> Array[String]
   eligible
 }
 
+// How many other stations must hold `origin`'s copy whole before this one lets its own go: `replica_copies`, or every
+// other station of the workspace where it has fewer. Counted by the roster, never by who takes copies now: as one
+// station after another stops, that would come down to one copy.
+fn Copies::hand_need(self : Copies, roster : Array[String], origin : String) -> Int {
+  let others : Map[String, Bool] = Map::new()
+  for s in roster { if s != self.here && s != origin { others.set(s, true) } }
+  let n = others.length()
+  if n < 1 { 1 } else if n < station_replica::replica_copies { n } else { station_replica::replica_copies }
+}
+
 // How long until a station of `roster` left out for being off the local network is let back in (copies.ts
 // `#notLanSoonest`), else RETRY_MOST_MS: a copy with no station to go to waits for one, saying nothing.
 fn Copies::not_lan_soonest(self : Copies, roster : Array[String], now : Int64) -> Int64 {
@@ -516,6 +528,17 @@ fn Copies::hand_over_origin(
 ) -> Option[Int64] {
   let ws_dir = root + "/" + ws
   let key = ws + "\n" + origin
+  // (nobody turned copies off here, none are taken by default alone: those held stay, also of a station gone since)
+  if !self.backup.accept_others && !self.backup.accept_others_set {
+    let _ = self.hand_backoff.remove(key)
+    return None
+  }
+  // (one that takes copies keeps what it has while the station it is of is there, one of its keepers now or not: sent
+  // on, it came back whole each time that station's choice of keepers changed back)
+  if self.backup.accept_others && station_common::str_array_contains(roster, origin) {
+    let _ = self.hand_backoff.remove(key)
+    return None
+  }
   let mut mine_opt : Option[station_replica::Held] = None
   let mut seq_before = 0L
   // (each peer found holding it all, at which ask; and the last ask that sent something: one found before that is asked
@@ -621,6 +644,11 @@ fn Copies::hand_over_origin(
       let _ = self.hand_backoff_sets.remove(key)
       return None
     }
+    // (each has it, but they are too few: kept until another takes copies, or one off the local network is let back in)
+    if all && should.length() < self.hand_need(roster, origin) {
+      let at = now_ms()
+      return Some(self.hand_defer_quiet(key, prev_tries, should_key, self.not_lan_soonest(roster, at), at))
+    }
     if all {
       let mut still_all = true
       let mut recheck_left = false
@@ -678,7 +706,8 @@ fn Copies::hand_over_kept_wait_on(
   ask : (String, String, base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed],
   now_ms : () -> Int64,
 ) -> Option[Int64] {
-  if self.here == "" { return None }
+  // (the workspaces' stations not known now, from the cloud or as last kept on disk: one missing may be there)
+  if self.here == "" || !self.known_rosters { return None }
   let root = kept_root(self.real)
   let mut min_wait : Option[Int64] = None
   let seen : Map[String, Bool] = Map::new()

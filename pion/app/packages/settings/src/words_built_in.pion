@@ -1,0 +1,14 @@
+// The words of every app but the web's: all five languages' built in (words_tables.pion), so an app says any of them offline. The web's app carries none and fetches the one it says:
+// words_fetched.pion, the same functions there.
+
+///|
+/// This package's words in `lang` (@sf.language; built on first read): Chinese's for one there is none of.
+fn words_in(lang : String) -> WordsTable {
+  match lang {
+    "en" => lazy_words_table(en_cache, words_keys, en_packed)
+    "zh-TW" => lazy_words_table(zh_tw_cache, words_keys, zh_tw_packed)
+    "ja" => lazy_words_table(ja_cache, words_keys, ja_packed)
+    "ko" => lazy_words_table(ko_cache, words_keys, ko_packed)
+    _ => lazy_words_table(zh_cache, words_keys, zh_packed)
+  }
+}

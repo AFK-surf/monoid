@@ -4,9 +4,15 @@
 # SDK), Node and the other programs the tests start, the prebuilt native parts, and the files they read that are not Pion.
 # A snapshot made with another hash is no baseline: `--affected-from` would skip a test that this machine never ran. The
 # compiler (and the Mac's shell) are in the caches' own keys. Both systems read one list of files.
+# `station-host-macos` as an argument: the system alone, for that job's tests, which start no `cli` and whose own files
+# `pipeline.yml` and `macos-pion-cache.yml` list.
 # The parts go to stderr. One that cannot be read fails it (`&&`: bash 3.2 has no errexit in a substitution).
 set -euo pipefail
-files=$(
+case "${1-}" in
+  '' | station-host-macos) ;;
+  *) echo "host-sessions-made-with.sh: unknown tests: $1" >&2; exit 1 ;;
+esac
+files() {
   find \
     station/test/golden-corpus \
     station/test/golden-corpus.test.ts \
@@ -28,15 +34,18 @@ files=$(
     pion/plugin_sdk/examples/hook_audit/manifest.json \
     pion/plugin_sdk/examples/connect_echo_demo/manifest.json \
     -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256
-)
-mac() {
+}
+mac_system() {
   uname -m &&
     sw_vers &&
     xcode=$(xcode-select -p) &&
     plutil -extract ProductBuildVersion raw "$xcode/../version.plist" &&
     xcrun --sdk macosx --show-sdk-build-version &&
     node -v &&
-    node scripts/native.ts key runner darwin-arm64 &&
+    node scripts/native.ts key runner darwin-arm64
+}
+mac() {
+  mac_system &&
     node scripts/native.ts key cli darwin-arm64
 }
 linux() {
@@ -57,6 +66,12 @@ case $(uname -s) in
   Linux) system=linux ;;
   *) echo "host-sessions-made-with.sh: neither a Mac nor Linux" >&2; exit 1 ;;
 esac
-parts=$(printf 'files %s\n' "$files" && "$system")
-printf 'host_sessions tests are made with:\n%s\n' "$parts" >&2
+if [ "${1-}" = station-host-macos ]; then
+  [ "$system" = mac ] || { echo "host-sessions-made-with.sh: station-host-macos is a Mac's" >&2; exit 1; }
+  parts=$(mac_system)
+else
+  listed=$(files)
+  parts=$(printf 'files %s\n' "$listed" && "$system")
+fi
+printf '%s tests are made with:\n%s\n' "${1:-host_sessions}" "$parts" >&2
 printf '%s\n' "$parts" | shasum -a 256 | cut -c1-64

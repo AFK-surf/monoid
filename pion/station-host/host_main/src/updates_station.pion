@@ -118,11 +118,11 @@ fn Updates::update_station(self : Updates, w : World, s : Scope, to : Option[Str
   let was_auto = self.auto(w)
   let stop = self.stop
   spawn(s, fn() -> Unit { host_mesh::owner_thread("updates_station_start", fn() -> Unit {
-    let outcome = match to {
-      None => start_update(w, stop, data, app, base, channel, installed, override_meta, lang, product, at, works, door)
-      Some(v) => start_back(w, stop, data, app, channel, v, lang, product, at, was_auto, works, door)
+    let (outcome, fallback) = match to {
+      None => start_update_with_fallback(w, stop, data, app, base, channel, installed, override_meta, lang, product, at, works, door)
+      Some(v) => (start_back(w, stop, data, app, channel, v, lang, product, at, was_auto, works, door), None)
     }
-    works.put(door, Work::Started(at, outcome))
+    works.put(door, Work::Started(at, outcome, fallback))
   }) })
   Ok(())
 }
@@ -158,26 +158,29 @@ fn log_delta_report(w : World, report : station_cli::DeltaReport) -> Unit {
 
 // The station's installer of the latest release planned (release.ts `planUpdate`), handed what a delta made of the
 // release this one runs (`takeDelta`), and started apart from the station.
-fn start_update(w : World, stop : host_runtime::CancelToken, data : String, app : String, base : String, channel : String, installed : String, override_meta : Option[station_cli::OverrideMeta], lang : station_ops::Lang, product : station_ops::Product, at : Int64, works : Works, door : host_upkeep::UpdatesDoor) -> Result[StartedUpdate, host_upkeep::Said] {
-  if host_runtime::cancelled(stop) { return Err(said("station.updates.couldNotStart", [])) }
+fn start_update_with_fallback(w : World, stop : host_runtime::CancelToken, data : String, app : String, base : String, channel : String, installed : String, override_meta : Option[station_cli::OverrideMeta], lang : station_ops::Lang, product : station_ops::Product, at : Int64, works : Works, door : host_upkeep::UpdatesDoor) -> (Result[StartedUpdate, host_upkeep::Said], Option[PendingFallback]) {
+  if host_runtime::cancelled(stop) { return (Err(said("station.updates.couldNotStart", [])), None) }
   let local_err : Array[Bool] = [false]
   let ports = build_host_cli_ports(w, data, app, stop=Some(stop), local_err=local_err)
   let env : Map[String, String] = Map::new()
   match env_get(w, "STILLFAIL_RELEASE_KEYS") { Some(v) if v != "" => env.set("STILLFAIL_RELEASE_KEYS", v); _ => () }
   let plan = match station_cli::plan_update_coded(base, channel, app, installed, override_meta, station_cli::trusted_release_keys(env), station_ops::I18nState::{ lang: lang, product: product }, ports, http_local_error=fn() -> Bool { local_err[0] }) {
     Ok(p) => p
-    Err((e, code)) => return Err(host_upkeep::Said::coded(e, code))
+    Err((e, code)) => return (Err(host_upkeep::Said::coded(e, code)), None)
   }
-  if host_runtime::cancelled(stop) { return Err(said("station.updates.couldNotStart", [])) }
+  if host_runtime::cancelled(stop) { return (Err(said("station.updates.couldNotStart", [])), None) }
   works.put(door, Work::Planned(at))
   let delta = station_cli::take_delta_with_report(plan, app, ports, deadline_ms=Some(clock_now_ms(w) + 90000L), native_io=true)
-  if host_runtime::cancelled(stop) { return Err(said("station.updates.couldNotStart", [])) }
+  if host_runtime::cancelled(stop) { return (Err(said("station.updates.couldNotStart", [])), None) }
   log_delta_report(w, delta)
   let handed = delta.env
   let given : Array[(String, String)] = [("STILLFAIL_DATA", data)]
   for kv in plan.env { given.push(kv) }
   for kv in handed { given.push(kv) }
-  start_installer(w, stop, data, app, plan.script, given, plan.release.version, at)
+  match try_start_native_updater(w, stop, data, app, plan.script, given, plan.release.version, at) {
+    Some((st, fb)) => (Ok(st), Some(fb))
+    None => (start_installer_legacy(w, stop, data, app, plan.script, given, plan.release.version, at), None)
+  }
 }
 
 // `backStation`: the release to go back to planned and its archive downloaded and checked (host_upkeep `install_back`,
@@ -296,10 +299,9 @@ fn start_installer_windows(w : World, data : String, app : String, script : Stri
   Ok(StartedUpdate::{ version: version, from: from, at: at })
 }
 
-/// `startPlanned` (unix.ts / windows.ts `startInstaller`): run/update.started written, the installer copied and
-/// started apart from the station (outliving handover and restart), its exit to run/update.exit (its own, by the name
-/// update.started gives it, to run/update.exit.<run>) and log to run/update.log.
-fn start_installer(w : World, stop : host_runtime::CancelToken, data : String, app : String, script : String, given : Array[(String, String)], version : String, at : Int64) -> Result[StartedUpdate, host_upkeep::Said] {
+/// Legacy bundled shell/PowerShell installer path, retained for delta misses, service template migrations,
+/// older updater binaries, and exit 75/76 fallbacks from `stillfail-apply`.
+fn start_installer_legacy(w : World, stop : host_runtime::CancelToken, data : String, app : String, script : String, given : Array[(String, String)], version : String, at : Int64) -> Result[StartedUpdate, host_upkeep::Said] {
   if station_sys::os_name() == "win32" { return start_installer_windows(w, data, app, script, given, version, at) }
   let run_dir = data + "/run"
   let from = station_version_in(w, app)
@@ -320,6 +322,9 @@ fn start_installer(w : World, stop : host_runtime::CancelToken, data : String, a
   opts.env_unset.push("STILLFAIL_ARCHIVE")
   opts.env_unset.push("STILLFAIL_INSTALLER_HANDED")
   opts.env_unset.push("STILLFAIL_RELEASE_BUILD")
+  if find_env_pair(given, "STILLFAIL_FORCE_RESTART") is None {
+    opts.env_unset.push("STILLFAIL_FORCE_RESTART")
+  }
   for kv in given { opts.env_set.set(kv.0, kv.1) }
   if run != "" { opts.env_set.set("STILLFAIL_UPDATE_RUN", run) }
   let shell = host_upkeep::installer_leftovers_shell() + "( sh \"$1\"; s=$?; " + host_upkeep::installer_end_shell("$3") + " ) > \"$2/update.log\" 2>&1 < /dev/null &"
@@ -339,7 +344,7 @@ fn start_installer(w : World, stop : host_runtime::CancelToken, data : String, a
 fn nodepath_dirname(p : String) -> String { dirname_of(p) }
 
 /// How the station's installer started: followed, or the station not updating, why said.
-fn Updates::started(self : Updates, w : World, at : Int64, outcome : Result[StartedUpdate, host_upkeep::Said]) -> Unit {
+fn Updates::started(self : Updates, w : World, at : Int64, outcome : Result[StartedUpdate, host_upkeep::Said], fallback~ : Option[PendingFallback] = None) -> Unit {
   let waiting = self.planning
   self.planning = None
   match outcome {
@@ -348,9 +353,16 @@ fn Updates::started(self : Updates, w : World, at : Int64, outcome : Result[Star
       if self.retry_due == Some(st.version) { self.retried = Some(st.version) }
       self.retry_due = None
       self.tried = Some(st.version)
+      self.native_fallback = fallback
+      match fallback {
+        Some(fb) => { let _ = write_pending_fallback(self.data, fb) }
+        None => clear_pending_fallback(w, self.data)
+      }
       self.follow(w, st)
     }
     Err(why) => {
+      self.native_fallback = None
+      clear_pending_fallback(w, self.data)
       let words = config_lang(w, self.data)
       match waiting {
         // (a plan refused is the asker's to see, the station not left updating)
@@ -382,9 +394,15 @@ fn Updates::follow_started(self : Updates, w : World, current_boot_id~ : Option[
     if stale_boot { host_upkeep::station_log_info(w, "updates", "dropping stale update.started from a previous boot", []) }
     let _ = fs_remove(w, dir + "/update.started")
     let _ = fs_remove(w, dir + "/update.step")
+    clear_pending_fallback(w, self.data)
     return
   }
   if to != "" { self.tried = Some(to) }
+  let active_run = run_in(j)
+  self.native_fallback = match read_pending_fallback(w, self.data) {
+    Some(fb) if fb.run == "" || active_run == Some(fb.run) => Some(fb)
+    _ => None
+  }
   host_upkeep::station_log_info(w, "updates", "following the station's update started before this process", [])
   self.follow(w, StartedUpdate::{ version: to, from: from, at: at })
 }
@@ -426,6 +444,16 @@ fn Updates::follow(self : Updates, w : World, st : StartedUpdate) -> Unit {
 
 /// One look at the update followed (`follow`'s `lookOnce`): its exit first, then its step.
 fn Updates::look_follow(self : Updates, w : World) -> Unit {
+  self.look_follow_with(w, fn(script : String, given : Array[(String, String)], version : String, at : Int64) -> Result[StartedUpdate, host_upkeep::Said] {
+    start_installer_legacy(w, self.stop, self.data, self.app, script, given, version, at)
+  })
+}
+
+fn Updates::look_follow_with(
+  self : Updates,
+  w : World,
+  legacy_starter : (String, Array[(String, String)], String, Int64) -> Result[StartedUpdate, host_upkeep::Said],
+) -> Unit {
   let st = match self.following { Some(x) => x; None => return }
   let dir = self.data + "/run"
   let now = clock_now_ms(w)
@@ -435,31 +463,72 @@ fn Updates::look_follow(self : Updates, w : World) -> Unit {
   let step = match fs_read(w, dir + "/update.step") { Ok(t) => t.trim(); Err(_) => "" }
   let mut failed : Option[host_upkeep::Said] = None
   let mut done : Option[host_upkeep::Said] = None
-  match code {
-    // (another took its place, so nothing of this one was installed: what is there now is checked below)
-    Some("0") if step == "superseded" => self.tried = None
-    Some("0") => done = Some(self.done_words(w, st, step))
-    Some(c) => failed = Some(match fs_read(w, dir + "/update.log") { Ok(log) => host_upkeep::Said::Text(tail_said(log, config_lang(w, self.data))); Err(_) => said("station.updates.installerExit", [("code", c)]) })
-    None => if installer_stalled(dir, st.at, now) { failed = Some(said("station.updates.installerTimedOut", [])) } else {
-      let percent = if step == "download" { download_percent(w, dir + "/update.log") } else { None }
-      let running = if step == "drain" { running_turns(self.data) } else { self.running }
-      match self.items.get("station") {
-        Some(i) => {
-          let step_now = if step == "" { None } else { Some(step) }
-          if i.step != step_now || i.percent != percent || running != self.running {
-            i.step = step_now
-            i.percent = percent
-            self.running = running
-            self.changed(w)
+  let mut fallback_failed = false
+  match (code, self.native_fallback) {
+    (Some(c), Some(fb)) if (c == "75" || c == "76") && (fb.run == "" || self.following_run == Some(fb.run)) => {
+      // Strictly one-shot so a fallback can never loop back into itself.
+      self.native_fallback = None
+      clear_pending_fallback(w, self.data)
+      let _ = fs_remove(w, ended_in)
+      let _ = fs_remove(w, dir + "/update.exit")
+      let _ = fs_remove(w, dir + "/update.step")
+      let legacy_given : Array[(String, String)] = []
+      for kv in fb.given { legacy_given.push(kv) }
+      if c == "76" {
+        let mut replaced = false
+        for i in 0..<legacy_given.length() {
+          if legacy_given[i].0 == "STILLFAIL_FORCE_RESTART" {
+            legacy_given[i] = ("STILLFAIL_FORCE_RESTART", "1")
+            replaced = true
           }
         }
-        None => ()
+        if !replaced { legacy_given.push(("STILLFAIL_FORCE_RESTART", "1")) }
       }
-      return
+      host_upkeep::station_log_info(w, "updates", "falling back to legacy station installer", [("code", base_codec::json_str(c)), ("to", base_codec::json_str(fb.version))])
+      let next_at = if now > fb.at { now } else { fb.at + 1L }
+      match legacy_starter(fb.script, legacy_given, fb.version, next_at) {
+        Ok(next_st) => {
+          self.follow(w, next_st)
+          self.follow_at = now + FOLLOW_LOOK_MS
+          return
+        }
+        Err(why) => {
+          failed = Some(why)
+          fallback_failed = true
+        }
+      }
+    }
+    _ => ()
+  }
+  if !fallback_failed {
+    match code {
+      // (another took its place, so nothing of this one was installed: what is there now is checked below)
+      Some("0") if step == "superseded" => self.tried = None
+      Some("0") => done = Some(self.done_words(w, st, step))
+      Some(c) => failed = Some(match fs_read(w, dir + "/update.log") { Ok(log) => host_upkeep::Said::Text(tail_said(log, config_lang(w, self.data))); Err(_) => said("station.updates.installerExit", [("code", c)]) })
+      None => if installer_stalled(dir, st.at, now) { failed = Some(said("station.updates.installerTimedOut", [])) } else {
+        let percent = if step == "download" { download_percent(w, dir + "/update.log") } else { None }
+        let running = if step == "drain" { running_turns(self.data) } else { self.running }
+        match self.items.get("station") {
+          Some(i) => {
+            let step_now = if step == "" { None } else { Some(step) }
+            if i.step != step_now || i.percent != percent || running != self.running {
+              i.step = step_now
+              i.percent = percent
+              self.running = running
+              self.changed(w)
+            }
+          }
+          None => ()
+        }
+        return
+      }
     }
   }
   self.following = None
   self.follow_at = -1L
+  self.native_fallback = None
+  clear_pending_fallback(w, self.data)
   let _ = fs_remove(w, dir + "/update.started")
   let _ = fs_remove(w, dir + "/update.step")
   if self.following_run is Some(_) { let _ = fs_remove(w, ended_in) }

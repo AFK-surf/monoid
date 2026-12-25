@@ -1026,7 +1026,11 @@ fn Copies::has_replica_work(self : Copies) -> Bool {
 // the backoff while the export cannot be told: nothing of it is taken as done till it is.
 fn Copies::places_changed(self : Copies, w : World) -> Unit {
   if self.placed == "" && self.said == "" { self.rosters() }
-  if !self.known_rosters || self.here == "" { return }
+  if !self.known_rosters || self.here == "" {
+    // (worked out once they are, the same as before or not: a handover due meanwhile was put off, copies_handover.pion)
+    self.places_due = true
+    return
+  }
   self.read_backup(w)
   self.publish_overview_snapshot()
   let list : Array[base_codec::Json] = []
@@ -1080,8 +1084,17 @@ fn Copies::backup_changed(self : Copies, now : Int64) -> Unit {
   if self.has_replica_work() { self.gather(now) }
 }
 
+// Where whether copies are taken changed, whichever read finds it: the other stations told, and the copies kept looked
+// at now, no backoff in the way (a pass can find it before `backup_changed` is told). Any other setting leaves a
+// handover due when it was. (Before the first places are taken in, `places_changed` does both.)
 fn Copies::read_backup(self : Copies, w : World) -> Unit {
+  let was = self.backup
   self.backup = copies_step("config", fn() { backup_config(w, self.data) })
+  if self.placed == "" || (was.accept_others == self.backup.accept_others && was.accept_others_set == self.backup.accept_others_set) { return }
+  self.hand_backoff.clear()
+  self.hand_backoff_sets.clear()
+  self.hand_at = self.now_ms(w)
+  self.hello(w)
 }
 
 // Whether this station takes copies of others now: it says so, and its disk is not low.

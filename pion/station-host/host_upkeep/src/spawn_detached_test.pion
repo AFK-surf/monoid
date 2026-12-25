@@ -1,0 +1,58 @@
+import "proc"
+import "station_sys"
+
+test "spawn_detached_to_log captures stdout/stderr, applies env_set/env_unset, and preserves empty args" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let root = station_sys::tmpdir() + "/stillfail-spawn-detached-" + station_sys::random_hex(8).unwrap_or("00000000")
+  debug_assert(station_sys::mkdir_p(root), "create temp dir")
+  let log_path = root + "/detached.log"
+  let done_fifo = root + "/done.fifo"
+  let mk = match proc::child_spawn(w, ["mkfifo", done_fifo], proc::spawn_options()) {
+    Ok(c) => c
+    Err(e) => panic("mkfifo spawn failed: " + e.to_string())
+  }
+  let mk_st = proc::child_wait(w, mk)
+  proc::child_close(w, mk)
+  debug_assert(match mk_st { Ok(s) => s.success(); Err(_) => false }, "mkfifo succeeded")
+  let script =
+  "printf 'arg1=[%s] arg2=[%s] arg3=[%s]\\n' \"$1\" \"$2\" \"$3\"\n" +
+  "printf 'set=%s home=%s\\n' \"${SD_TEST_SET-<unset>}\" \"${HOME-<unset>}\"\n" +
+  "printf 'err=ok\\n' >&2\n" +
+  "printf 'done\\n' > \"$4\"\n"
+  debug_assert(env_get(w, "HOME") is Some(_), "parent has HOME to test env_unset")
+  let ok = spawn_detached_to_log(
+    "/bin/sh",
+    ["-c", script, "sh", "alpha", "", "gamma", done_fifo],
+    [("SD_TEST_SET", "value-123")],
+    ["HOME", "SD_TEST_UNUSED_MISSING"],
+    log_path,
+  )
+  debug_assert(ok, "spawn_detached_to_log returns true")
+  // Block on the FIFO opened by the detached child with a bounded 10s guard (event-driven, zero wall-clock waits).
+  let wait_cmd = "if command -v timeout >/dev/null 2>&1; then exec timeout 10 cat \"$1\" > /dev/null; elif command -v perl >/dev/null 2>&1; then exec perl -e 'alarm 10; open(my $f, \"<\", $ARGV[0]) or die $!; 1 while <$f>' \"$1\"; else exec cat \"$1\" > /dev/null; fi"
+  let reader = match proc::child_spawn(w, ["/bin/sh", "-c", wait_cmd, "sh", done_fifo], proc::spawn_options()) {
+    Ok(c) => c
+    Err(e) => panic("fifo reader spawn failed: " + e.to_string())
+  }
+  let wait_st = proc::child_wait(w, reader)
+  proc::child_close(w, reader)
+  debug_assert(match wait_st { Ok(s) => s.success(); Err(_) => false }, "detached child wrote done fifo")
+  let content = match fs_read(w, log_path) {
+    Ok(s) => s
+    Err(e) => panic("read detached log failed: " + e)
+  }
+  debug_assert(content.contains("arg1=[alpha] arg2=[] arg3=[gamma]"), "empty arg preserved: " + content)
+  debug_assert(content.contains("set=value-123 home=<unset>"), "env_set/env_unset applied: " + content)
+  debug_assert(content.contains("err=ok"), "stderr redirected to log: " + content)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+test "spawn_detached_to_log rejects empty or NUL/equals parameters" {
+  debug_assert(!spawn_detached_to_log("", [], [], [], "/tmp/x.log"), "empty program rejected")
+  debug_assert(!spawn_detached_to_log("/bin/true", [], [], [], ""), "empty log_path rejected")
+  debug_assert(!spawn_detached_to_log("/bin/true", [], [("BAD=KEY", "v")], [], "/tmp/x.log"), "equals in env_set key rejected")
+  debug_assert(!spawn_detached_to_log("/bin/true", [], [("", "v")], [], "/tmp/x.log"), "empty env_set key rejected")
+  debug_assert(!spawn_detached_to_log("/bin/true", [], [], ["BAD=KEY"], "/tmp/x.log"), "equals in env_unset key rejected")
+  debug_assert(!spawn_detached_to_log("/bin/true", ["a\x00b"], [], [], "/tmp/x.log"), "NUL in arg rejected")
+}
