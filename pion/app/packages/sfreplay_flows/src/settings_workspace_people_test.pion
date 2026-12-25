@@ -37,9 +37,10 @@ test "88-workspace-people" {
     f.gone("e2e-080726@example.test", loc="src/sfreplay/flows/settings_workspace_people_test.mbt:25:5-25:38@stillfail")
     // (its mark is the workspace's own page's)
     f.back()
-    f.run_to(ui::nav_rest)
+    // (the list back, then its page in and its sheet up, each at rest: recorded on a device, a press on one still
+    // coming lands beside it)
+    f.run_for(ui::move_most_ms)
     f.tap("=Dev")
-    // (its page in and its sheet up, both at rest: recorded on a device, a press on either still coming lands beside it)
     f.run_for(ui::move_most_ms)
     f.tap("=Workspace 图标", loc="src/sfreplay/flows/settings_workspace_people_test.mbt:26:5-26:27@stillfail")
     f.run_for(ui::move_most_ms)
