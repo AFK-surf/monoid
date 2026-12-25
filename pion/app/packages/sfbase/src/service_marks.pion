@@ -310,7 +310,8 @@ pub fn shot_said(p : ServicePage, site : ui::NativeView, said : codec::Json) -> 
         Some(codec::Json::String(j)) =>
         match (match codec::parse_json(j) { Ok(v2) => Some(v2), Err(_) => None }) {
           Some(o) =>
-          match css_box(Some(o)) {
+          // The outer width is the viewport's. A visible mark has its own box.
+          match css_box(Some(settings::field(Some(o), "rect").unwrap_or(o))) {
             Some((x, y, w, h)) if settings::number(Some(o), "width") > 0.0 => Some((x, y, w, h, settings::number(Some(o), "width")))
             _ => None
           }

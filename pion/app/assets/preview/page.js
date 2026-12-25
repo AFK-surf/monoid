@@ -547,6 +547,27 @@
     if (event.type === "click") { const el = target(event.target); if (el) pick(el); }
   };
   for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "dblclick", "auxclick", "contextmenu", "submit"]) document.addEventListener(type, hold, true);
+  // The screenshot shows only the part inside the viewport and each horizontal clip.
+  // Keep the original placement if none remains: scrolling a mark out did not remove it.
+  const shotBox = (el, r) => {
+    let left = Math.max(0, r.left), right = Math.min(innerWidth, r.right);
+    while (el.parentElement && left < right) {
+      // Out-of-flow children can escape clips below their containing block.
+      const { position } = getComputedStyle(el);
+      if (position === "fixed") break;
+      el = position === "absolute" ? el.offsetParent : el.parentElement;
+      if (!el || el === document.scrollingElement) break;
+      const { overflowX, display } = getComputedStyle(el);
+      if (overflowX === "visible" || display === "inline" || display === "contents") continue;
+      const bounds = el.getBoundingClientRect();
+      const scale = el.offsetWidth ? bounds.width / el.offsetWidth : 1;
+      const start = bounds.left + el.clientLeft * scale;
+      left = Math.max(left, start);
+      right = Math.min(right, start + el.clientWidth * scale);
+    }
+    const x = Math.round(left), width = Math.round(right) - x;
+    if (width > 0 && r.height > 0) return { ...box(r), x, width };
+  };
   window.__stillfailMarks = {
     on(value) { on = value; wake(); },
     remove(n) { marks = marks.filter((m) => m.n !== n); told = ""; wake(); },
@@ -559,7 +580,9 @@
         const r = m.el.isConnected ? m.el.getBoundingClientRect() : m.rect;
         scrollTo({ left: scrollX, top: Math.max(0, r.top + scrollY + r.height / 2 - innerHeight / 2), behavior: "instant" });
       }
-      return JSON.stringify({ ...box(m.el.isConnected ? m.el.getBoundingClientRect() : m.rect), width: innerWidth, scrollY });
+      const r = m.el.isConnected ? m.el.getBoundingClientRect() : m.rect;
+      const rect = m.el.isConnected ? shotBox(m.el, r) : undefined;
+      return JSON.stringify({ ...box(r), width: innerWidth, scrollY, rect });
     },
     back(y) { scrollTo({ left: scrollX, top: y, behavior: "instant" }); },
   };

@@ -252,6 +252,27 @@ fn png_hex_head(w : Int, h : Int) -> String {
 
 ///|
 test "marking: the edit key picks, a mark picked is boxed and pinned, put into the chat as a picture and a quote" {
+  // The button is 100 CSS pixels wide in a 390 CSS pixel viewport.
+  let place = "{\"x\":20,\"y\":40,\"width\":390,\"height\":30,\"scrollY\":0,\"rect\":{\"x\":20,\"y\":40,\"width\":100,\"height\":30}}"
+  check_marked_shot(place, (780, 360), 390.0, (100.0, 30.0), [40.0, 80.0, 240.0, 140.0])
+}
+
+///|
+test "marking: the visible part of a clipped element in a 2.5x screenshot" {
+  // At capture the viewport is 320 wide. Only [60, 200) of the element is visible.
+  let place = "{\"x\":-20,\"y\":160,\"width\":320,\"height\":40,\"scrollY\":0,\"rect\":{\"x\":60,\"y\":160,\"width\":140,\"height\":40}}"
+  check_marked_shot(place, (800, 1500), 320.0, (140.0, 40.0), [150.0, 400.0, 500.0, 500.0])
+}
+
+///|
+test "marking: a page without rect keeps the original screenshot coordinates" {
+  // An older page sends the viewport width and no separate element box.
+  let place = "{\"x\":20,\"y\":40,\"width\":390,\"height\":30,\"scrollY\":0}"
+  check_marked_shot(place, (780, 360), 390.0, (390.0, 30.0), [40.0, 80.0, 820.0, 140.0])
+}
+
+///|
+fn check_marked_shot(place : String, png : (Int, Int), viewport_w : Double, box : (Double, Double), expected_pts : Array[Double]) -> Unit {
   let (t, _) = link_tester()
   t.frame()
   t.frame()
@@ -289,22 +310,46 @@ test "marking: the edit key picks, a mark picked is boxed and pinned, put into t
   t.view_says(site, "{\"p\":\"shot\",\"k\":2,\"t\":\"y0\",\"v\":0}")
   t.frame()
   t.frame()
-  t.view_says(site, "{\"p\":\"shot\",\"k\":2,\"t\":\"place\",\"v\":\"{\\\"x\\\":20,\\\"y\\\":40,\\\"width\\\":390,\\\"height\\\":30,\\\"scrollY\\\":0}\"}")
+  t.view_says(site, "{\"p\":\"shot\",\"k\":2,\"t\":\"place\",\"v\":" + codec::Json::String(place).stringify() + "}")
   t.frame()
   t.frame()
-  // the grab: the host's picture of the page, 780 wide (two pixels a CSS pixel)
+  // Check the two widths while the app is waiting for the host's picture.
+  let (pw, ph) = png
+  let (box_w, box_h) = box
+  let shot = match p.marks.shot {
+    Some(s) => s
+    Option::None => panic("no pending screenshot for " + place)
+  }
+  let (_, _, placed_w, _, placed_viewport_w) = shot.place
+  if placed_w != box_w { panic("expected box width \{box_w}, got \{placed_w}") }
+  if placed_viewport_w != viewport_w { panic("expected viewport width \{viewport_w}, got \{placed_viewport_w}") }
   if !(t.view_said("{\"view\":{\"view\":\{site},\"what\":2,\"text\":\"2\"}}")) { panic("assertion failed at service_link_test.mbt:298: expected true") }
-  if !(t.view_said("{\"still\":{\"view\":\{site}},\"b\":\"" + png_hex_head(780, 1200) + "\"}")) { panic("assertion failed at service_link_test.mbt:299: expected true") }
+  if !(t.view_said("{\"still\":{\"view\":\{site}},\"b\":\"" + png_hex_head(pw, ph) + "\"}")) { panic("assertion failed at service_link_test.mbt:299: expected true") }
   t.frame()
   t.frame()
   t.frame()
   let drawn = t.marks_drawn()
   if !(drawn.length() == 1) { panic("assert_eq failed at service_link_test.mbt:304") }
   let d = (match codec::parse_json(drawn[0]) { Ok(v) => v, Err(_) => panic("test raising call failed") })
-  if !(settings::number(Some(d), "w") == 780.0) { panic("assert_eq failed at service_link_test.mbt:306") }
+  if settings::number(Some(d), "w") != pw.to_double() || settings::number(Some(d), "h") != ph.to_double() {
+    panic("wrong screenshot size")
+  }
   let m = settings::items(Some(d), "marks")[0]
   if !(settings::text(Some(m), "kind") == "box") { panic("assert_eq failed at service_link_test.mbt:308") }
-  if !(settings::field(Some(m), "pts") == Some(codec::Json::Array([codec::Json::Number(Double::from_bits(0x4044000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4054000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4089A00000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4061800000000000UL.reinterpret_as_int64()), Option::None)]))) { panic("assert_eq failed at service_link_test.mbt:309") }
+  let pts : Array[Double] = collections::arr_map(settings::items(Some(m), "pts"), fn(v) {
+    match v {
+      codec::Json::Number(n, _) => n
+      _ => panic("non-numeric box coordinate")
+    }
+  })
+  if pts.length() != 4 { panic("expected four box coordinates") }
+  let dx = pts[2] - pts[0]
+  let dy = pts[3] - pts[1]
+  // Height measures the scale independently of horizontal clipping.
+  if dy * viewport_w != box_h * pw.to_double() { panic("wrong screenshot scale: " + m.stringify()) }
+  // The common scale cancels when comparing the two spans.
+  if dx * box_h != dy * box_w { panic("wrong box width: " + m.stringify()) }
+  if pts != expected_pts { panic("wrong box position: " + m.stringify()) }
   if !(settings::number(Some(m), "n") == 1.0) { panic("assert_eq failed at service_link_test.mbt:310") }
   t.frame()
   t.frame()
