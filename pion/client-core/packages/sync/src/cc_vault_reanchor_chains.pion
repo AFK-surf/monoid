@@ -372,7 +372,7 @@ fn ClientCore::vault_take_chains(self : ClientCore, ws : String, sub : String, b
         let next : Array[(String, base_codec::Json)] = []
         for f in h.map("memberRoles") {
           match f.1 {
-            base_codec::Json::Str(r) => if allowed(f.0) { next.push((f.0, base_codec::json_str(vault_role_kept(cloud_roles.get(f.0), None, r)))) }
+            base_codec::Json::Str(r) => if r.length() > 0 && allowed(f.0) { next.push((f.0, base_codec::json_str(vault_role_kept(cloud_roles.get(f.0), None, r)))) }
             _ => ()
           }
         }

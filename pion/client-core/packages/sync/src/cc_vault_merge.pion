@@ -880,9 +880,22 @@ fn ClientCore::vault_heard(self : ClientCore, address : String, name : String, d
         let row = vj_fields(Some(d)).copy()
         base_codec::json_obj_set(row, "station", base_codec::json_str(station))
         let stations = self.vault_plain_stations(ws, station)
-        let _ = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
-          if vault_plain_takes(h, stations, station, id, d, written=true) { h.set_in("plain", id, Some(base_codec::json_obj(row))) }
+        let others : Array[String] = []
+        let saved = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
+          if vault_plain_takes(h, stations, station, id, d, written=true) {
+            let had = h.get_in("plain", id).unwrap_or(base_codec::json_null())
+            if vj_true(d, "deleted") && vj_text(had, "station") == station && !vj_true(had, "deleted") {
+              for s in h.strings("plainOn") {
+                if s != station { others.push(s) }
+              }
+            }
+            h.set_in("plain", id, Some(base_codec::json_obj(row)))
+          }
         })
+        if saved {
+          // (deleted by the station it was kept of: another may still have a copy, as `vault_read_station_once`)
+          for s in others { self.vault_read_station(ws + "/" + s, false) }
+        }
       }
       None => ()
     }

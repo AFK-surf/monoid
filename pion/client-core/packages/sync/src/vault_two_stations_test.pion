@@ -272,3 +272,95 @@ test "vault_two_stations: a plain item deleted on one station and still on the o
   vt_must(vj_true(vjm_held(w.core).get_in("plain", "p_1").unwrap_or(base_codec::json_null()), "deleted"), "deleted on both is deleted")
   w.core.stop()
 }
+
+/// How many reads of the plain items `st` and the other answered, those past `cap` failed (a loop of them ends).
+fn v2s_counted(st : VtStation, cap : Int, reads : Array[Int]) -> StationTransport {
+  let inner = st.transport()
+  StationTransport::{
+    ..inner,
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "GET" && p == "/vault/plain" {
+        reads[0] += 1
+        if reads[0] > cap {
+          k(effect::Exit::Failed(effect::EffectError::Custom("too many reads")))
+          return
+        }
+      }
+      (inner.request_k)(m, p, h, b, k)
+    },
+  }
+}
+
+test "vault_two_stations: an item gone whose record could not be written has no other station read again" {
+  let w = v2s_plain_world()
+  w.settles("before")
+  let reads = [0]
+  for s in [(LW_ST, w.a), (v2s_second(), w.b)] {
+    let address = LW_WS + "/" + s.0
+    w.core.attach_station_transport(address, v2s_counted(s.1, 10, reads), workspace=LW_WS)
+    w.core.note_station_link(address, ConnectionState::Connected)
+  }
+  let _ = w.core.rt.run_ready()
+  // Each lost an item of its own, so each read finds one gone, and nothing of it can be written down.
+  w.a.plain.remove("p_a")
+  w.b.plain.remove("p_b")
+  let _ = w.core.db.run("CREATE TRIGGER v2s_full BEFORE UPDATE ON workspace_pref BEGIN SELECT RAISE(FAIL, 'disk full'); END")
+  reads[0] = 0
+  w.core.vault_read_station(LW_WS + "/" + LW_ST, true)
+  let _ = w.core.rt.run_ready()
+  vt_must(w.plain_of("p_a").0 == LW_ST, "nothing was written")
+  vt_must(reads[0] == 1, "the one read asked, not " + reads[0].to_string())
+  // Written again, it is let go of and the other read once for it, and it once for the other's.
+  let _ = w.core.db.run("DROP TRIGGER v2s_full")
+  reads[0] = 0
+  w.core.vault_read_station(LW_WS + "/" + LW_ST, true)
+  let _ = w.core.rt.run_ready()
+  vt_must(w.plain_of("p_a").0 == "" && w.plain_of("p_b").0 == "", "both let go of")
+  vt_must(reads[0] == 3, "read once for each item gone, not " + reads[0].to_string())
+  w.core.stop()
+}
+
+test "vault_two_stations: an item its own station deletes is the other's at once, by a read or an event" {
+  let w = v2s_plain_world()
+  w.settles("before")
+  w.a.plain.set("p_1", v2s_plain("p_1", 2, "", deleted=true))
+  w.read(LW_ST)
+  vt_must(w.plain_of("p_1") == (v2s_second(), "Token B"), "by a read: " + w.plain_of("p_1").0)
+  w.a.plain.set("p_2", v2s_plain("p_2", 2, "", deleted=true))
+  w.core.vault_heard(LW_WS + "/" + LW_ST, "vault-plain", v2s_plain("p_2", 2, "", deleted=true))
+  let _ = w.core.rt.run_ready()
+  vt_must(w.plain_of("p_2") == (v2s_second(), "Token B"), "by an event: " + w.plain_of("p_2").0)
+  w.settles("after")
+  // One it alone had: deleted, and the event told again has nothing read.
+  w.a.plain.set("p_a", v2s_plain("p_a", 2, "", deleted=true))
+  w.core.vault_heard(LW_WS + "/" + LW_ST, "vault-plain", v2s_plain("p_a", 2, "", deleted=true))
+  let _ = w.core.rt.run_ready()
+  vt_must(vj_true(vjm_held(w.core).get_in("plain", "p_a").unwrap_or(base_codec::json_null()), "deleted"), "deleted where no other has it")
+  let seen = w.b.count("GET /vault/plain")
+  w.core.vault_heard(LW_WS + "/" + LW_ST, "vault-plain", v2s_plain("p_a", 2, "", deleted=true))
+  let _ = w.core.rt.run_ready()
+  vt_must(w.b.count("GET /vault/plain") == seen, "told again, nothing read")
+  w.core.stop()
+}
+
+test "vault_two_stations: a role kept as an empty word holds no role back" {
+  let w = v2s_world()
+  let _ = w.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit { h.set_in("memberRoles", "u-mem-000", Some(base_codec::json_str(""))) })
+  v2s_view(w.core, [], [LW_ST, v2s_second()])
+  v2s_roles(w.a, [("u-mem-000", "admin")])
+  v2s_roles(w.b, [("u-mem-000", "admin")])
+  w.settles("empty role")
+  w.is_role("u-mem-000", "admin", true, "empty role")
+  w.core.stop()
+}
+
+test "vault_two_stations: an older version told late never takes a newer item from its station" {
+  let w = v2s_plain_world()
+  w.a.plain.set("p_1", v2s_plain("p_1", 5, "Newer on A"))
+  w.b.plain.set("p_1", v2s_plain("p_1", 1, "Older on B"))
+  w.settles("before")
+  w.core.vault_heard(LW_WS + "/" + v2s_second(), "vault-plain", v2s_plain("p_1", 1, "Older on B"))
+  vt_must(w.plain_of("p_1") == (LW_ST, "Newer on A"), "stays: " + w.plain_of("p_1").1)
+  w.settles("after")
+  w.core.stop()
+}
