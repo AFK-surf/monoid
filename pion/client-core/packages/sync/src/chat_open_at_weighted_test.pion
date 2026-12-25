@@ -23,6 +23,8 @@ struct OwOpen {
   /// The statements the opening asked of `entry`'s items, and of a span of its numbers (not the highest alone).
   items : Int
   numbers : Int
+  /// Those asked of the edits past its page's end.
+  past : Int
   /// What the topic answered first, as text.
   out : String
 }
@@ -69,12 +71,13 @@ fn ow_open(name : String, last : Int, read : Int, held : Array[Int], rows : Opti
   }
   let mut items = 0
   let mut numbers = 0
+  let mut past = 0
   for i in from..<s.ran.length() {
     let q = s.ran[i]
-    if q.contains("SELECT n, json FROM entry") { items += 1 }
+    if q == store::SQL_EDITS_PAST { past += 1 } else if q.contains("SELECT n, json FROM entry") { items += 1 }
     if q.contains("SELECT n FROM entry") && !q.contains("LIMIT 1") { numbers += 1 }
   }
-  OwOpen::{ core, s, items, numbers, out }
+  OwOpen::{ core, s, items, numbers, past, out }
 }
 
 fn ow_page(o : OwOpen) -> ChatPage {
@@ -120,6 +123,7 @@ test "a few unread at the end open a screen read once: no numbers of the window,
   ow_must(p.at == Some(197) && p.last.is_none() && !p.has_gap, "at its place, following the end")
   ow_must(p.first == Some(w.raw[0].0) && ow_shown(p) == w.raw[0].0.to_string() + "..200", "the screen read: " + ow_shown(p))
   ow_must(w.raw.length() < 54, "fewer than the 54 of the window: " + w.raw.length().to_string())
+  ow_must(o.past == 0, "nothing past the chat's end looked for")
   ow_must(o.items == 2 && o.numbers == 0, "two reads of items, none of numbers: " + o.items.to_string() + " " + o.numbers.to_string())
   // (asked again: what it read is held, nothing of `entry` read)
   let from = o.s.ran.length()
@@ -140,6 +144,21 @@ test "many unread open a screen from the place, newer on after it, older above i
   let w = ow_expected(o, 100, 30, 200)
   ow_must(w.fwd_complete && p.last == Some(w.fwd_last) && w.fwd_last < 149, "ends where its screen does: " + p.last.unwrap_or(-1).to_string())
   ow_must(p.first == Some(w.raw[0].0) && w.raw[0].0 < 100 && w.raw[0].0 > 50, "a few above: " + ow_shown(p))
+  ow_must(o.past == 1, "the edits past it looked for once: " + o.past.to_string())
+  // (asked again: held; a message come after its end: looked for once more, its entries not read again)
+  let asked = fn() -> (Int, Int) {
+    let from = o.s.ran.length()
+    let _ = o.core.answer_chat_topic(1L, ow_topic(), o.core.own_topic_host())
+    let mut past = 0
+    let mut items = 0
+    for i in from..<o.s.ran.length() {
+      if o.s.ran[i] == store::SQL_EDITS_PAST { past += 1 } else if o.s.ran[i].contains("SELECT n, json FROM entry") { items += 1 }
+    }
+    (past, items)
+  }
+  ow_must(asked() == (0, 0), "held")
+  o.core.chat_entry_changed(CO_ST, 40, 201)
+  ow_must(asked() == (1, 0) && asked() == (0, 0), "once more, those alone")
   ow_must(o.items == 2 && o.numbers == 0, "read once: " + o.items.to_string() + " " + o.numbers.to_string())
   let first = p.first.unwrap_or(0)
   let end = w.fwd_last
