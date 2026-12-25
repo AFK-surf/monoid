@@ -109,8 +109,11 @@ fn units_spaces_at(u : Array[Int], from : Int) -> (Int, Int) {
   (end, bytes)
 }
 
-/// transcript.ts `stripWrapping`: `text(await )`, `await` and `text()` out until none left.
-fn strip_wrapping(rest : String) -> String {
+/// transcript.ts `stripWrapping` over code points: `text(await )`, `await` and `text()` out
+/// until none left. `strip_wrapping` answers through it alone where its quirk shows (a
+/// non-ASCII White_Space inside a `text(...)` it takes moves it on by that space's UTF-8
+/// bytes, as the MoonBit port did, not by its code points) or the text is not UTF-8.
+fn strip_wrapping_points(rest : String) -> String {
   let mut s = rest
   while true {
     let before = s
@@ -432,8 +435,9 @@ fn read_literal(src : Array[String], from : Int) -> Option[(js_json::JValue, Int
   }
 }
 
-/// transcript.ts `scriptCalls`.
-pub fn script_calls(script : String) -> (Array[(String, js_json::JValue)], Bool) {
+/// transcript.ts `scriptCalls` over code points: what `script_calls` answers for a script
+/// that is not UTF-8, and the reference its byte scan is held to.
+fn script_calls_points(script : String) -> (Array[(String, js_json::JValue)], Bool) {
   let src = js_json::points(script)
   let calls : Array[(String, js_json::JValue)] = []
   let mut rest = script
@@ -488,7 +492,7 @@ pub fn script_calls(script : String) -> (Array[(String, js_json::JValue)], Bool)
     }
     i = k + 1
   }
-  let stripped = strip_wrapping(rest)
+  let stripped = strip_wrapping_points(rest)
   let stripped_pts = js_json::points(stripped)
   let mut only_ws = true
   for idx in 0..<stripped_pts.length() {
@@ -500,4 +504,548 @@ pub fn script_calls(script : String) -> (Array[(String, js_json::JValue)], Bool)
   }
   let only = calls.length() > 0 && only_ws
   (calls, only)
+}
+
+// The byte scan. On well-formed UTF-8 every ASCII byte starts a code point and every pattern
+// matched here is ASCII, so byte offsets stand for `js_json::points` indices one for one:
+// `script_calls` and `strip_wrapping` answer what `script_calls_points` and
+// `strip_wrapping_points` would, without splitting the script into code points.
+
+/// Whether `s` is well-formed UTF-8 (RFC 3629), as the byte scan needs.
+fn script_utf8_ok(s : String) -> Bool {
+  let n = s.length()
+  let mut i = 0
+  while i < n {
+    if s.code_unit_at(i) < 0x80 {
+      i = i + 1
+      continue
+    }
+    let (cp, next) = decode_utf8_at_str(s, i, n)
+    if cp < 0 {
+      return false
+    }
+    i = next
+  }
+  true
+}
+
+/// The code point at byte `i` and the byte after it, `(-1, i)` past the end.
+fn script_cp_at(s : String, i : Int, n : Int) -> (Int, Int) {
+  if i >= n {
+    return (-1, i)
+  }
+  let b = s.code_unit_at(i)
+  if b < 0x80 {
+    return (b, i + 1)
+  }
+  decode_utf8_at_str(s, i, n)
+}
+
+/// `script_ws_at` at byte `i`: the White_Space's byte length there, 0 for none.
+fn script_ws_len(s : String, i : Int, n : Int) -> Int {
+  let (cp, next) = script_cp_at(s, i, n)
+  if cp >= 0 && cp < 0x10000 && jscase::is_white_space(cp) {
+    next - i
+  } else {
+    0
+  }
+}
+
+fn script_ident_start_cp(cp : Int) -> Bool {
+  if cp < 0 {
+    false
+  } else if cp < 0x80 {
+    (cp >= 0x41 && cp <= 0x5A) || (cp >= 0x61 && cp <= 0x7A) || cp == 0x5F || cp == 0x24
+  } else {
+    is_alphabetic(cp)
+  }
+}
+
+fn script_ident_part_cp(cp : Int) -> Bool {
+  if cp < 0 {
+    false
+  } else if cp < 0x80 {
+    (cp >= 0x30 && cp <= 0x39) || (cp >= 0x41 && cp <= 0x5A) || (cp >= 0x61 && cp <= 0x7A) || cp == 0x5F || cp == 0x24
+  } else {
+    is_alphanumeric(cp)
+  }
+}
+
+fn script_slice(s : String, start : Int, end : Int) -> String {
+  let sb = StringBuilder::new()
+  sb.write_substring(s, start, end)
+  sb.to_string()
+}
+
+fn script_has_at(s : String, i : Int, n : Int, ascii : String) -> Bool {
+  let m = ascii.length()
+  if i < 0 || i + m > n {
+    return false
+  }
+  for k in 0..<m {
+    if s.code_unit_at(i + k) != ascii.code_unit_at(k) {
+      return false
+    }
+  }
+  true
+}
+
+/// `hex_value` over the bytes `s[start..end)`.
+fn hex_value_at(s : String, start : Int, end : Int) -> Option[Int] {
+  let mut i = start
+  if i < end && s.code_unit_at(i) == 0x2B {
+    i = i + 1
+  }
+  if i >= end {
+    return None
+  }
+  let mut v = 0
+  while i < end {
+    match base_codec::hex_digit(s.code_unit_at(i)) {
+      Some(d) => v = v * 16 + d
+      None => return None
+    }
+    i = i + 1
+  }
+  Some(v)
+}
+
+/// `number_len` over the bytes `s[start..end)`. A number is ASCII, so the first 64 bytes
+/// give the length the first 64 code points did.
+fn number_len_at(s : String, start : Int, end : Int) -> Option[Int] {
+  let is_digit = fn(idx : Int) -> Bool {
+    if idx < end {
+      let c = s.code_unit_at(idx)
+      c >= 48 && c <= 57
+    } else {
+      false
+    }
+  }
+  let mut i = start
+  if i < end && s.code_unit_at(i) == 45 {
+    i = i + 1
+  }
+  if !is_digit(i) {
+    return None
+  }
+  while is_digit(i) {
+    i = i + 1
+  }
+  if i < end && s.code_unit_at(i) == 46 && is_digit(i + 1) {
+    i = i + 1
+    while is_digit(i) {
+      i = i + 1
+    }
+  }
+  if i < end {
+    let ch = s.code_unit_at(i)
+    if ch == 101 || ch == 69 {
+      let mut j = i + 1
+      if j < end {
+        let sg = s.code_unit_at(j)
+        if sg == 43 || sg == 45 {
+          j = j + 1
+        }
+      }
+      if is_digit(j) {
+        while is_digit(j) {
+          j = j + 1
+        }
+        i = j
+      }
+    }
+  }
+  Some(i - start)
+}
+
+/// `LitCursor` over the script's bytes.
+struct ByteCursor {
+  src : String
+  n : Int
+  mut pos : Int
+}
+
+fn ByteCursor::byte(self : ByteCursor) -> Int {
+  if self.pos < self.n {
+    self.src.code_unit_at(self.pos)
+  } else {
+    -1
+  }
+}
+
+fn ByteCursor::space(self : ByteCursor) -> Unit {
+  while true {
+    let w = script_ws_len(self.src, self.pos, self.n)
+    if w == 0 {
+      break
+    }
+    self.pos = self.pos + w
+  }
+}
+
+fn ByteCursor::read_string(self : ByteCursor) -> Option[String] {
+  let s = self.src
+  let n = self.n
+  let quote = s.code_unit_at(self.pos)
+  self.pos = self.pos + 1
+  let out = StringBuilder::new()
+  let mut seg = self.pos
+  while self.pos < n {
+    let b = s.code_unit_at(self.pos)
+    if b == quote {
+      break
+    }
+    if quote == 0x60 && b == 0x24 && self.pos + 1 < n && s.code_unit_at(self.pos + 1) == 0x7B {
+      return None
+    }
+    if b != 0x5C {
+      self.pos = self.pos + 1
+      continue
+    }
+    out.write_substring(s, seg, self.pos)
+    if self.pos + 1 >= n {
+      return None
+    }
+    let next = s.code_unit_at(self.pos + 1)
+    if next == 0x75 {
+      // Four ASCII hex digits or nothing: a non-ASCII byte among the next four fails
+      // `hex_value` as the code point it starts did.
+      if self.pos + 6 > n {
+        return None
+      }
+      let code = match hex_value_at(s, self.pos + 2, self.pos + 6) {
+        Some(c) => c
+        None => return None
+      }
+      if code >= 0xD800 && code <= 0xDFFF {
+        return None
+      }
+      out.write_string(js_json::sanitize_str([code]))
+      self.pos = self.pos + 6
+    } else {
+      if next == 0x6E {
+        out.write_string("\n")
+      } else if next == 0x74 {
+        out.write_string("\t")
+      } else if next == 0x72 {
+        out.write_string("\r")
+      } else if next == 0x62 {
+        out.write_byte(8 as Byte)
+      } else if next == 0x66 {
+        out.write_byte(12 as Byte)
+      } else if next == 0x76 {
+        out.write_byte(11 as Byte)
+      } else if next == 0x30 {
+        out.write_byte(0 as Byte)
+      } else {
+        let (_, after) = script_cp_at(s, self.pos + 1, n)
+        out.write_substring(s, self.pos + 1, after)
+        self.pos = after
+        seg = self.pos
+        continue
+      }
+      self.pos = self.pos + 2
+    }
+    seg = self.pos
+  }
+  if self.pos >= n {
+    return None
+  }
+  out.write_substring(s, seg, self.pos)
+  self.pos = self.pos + 1
+  Some(out.to_string())
+}
+
+fn ByteCursor::read_value(self : ByteCursor) -> Option[js_json::JValue] {
+  self.space()
+  let c = self.byte()
+  if c < 0 {
+    return None
+  }
+  if c == 0x7B {
+    self.pos = self.pos + 1
+    let fields : Array[(Array[Int], js_json::JValue)] = []
+    while true {
+      self.space()
+      if self.byte() == 0x7D {
+        self.pos = self.pos + 1
+        return Some(js_json::JValue::Obj(fields))
+      }
+      let kb = self.byte()
+      let key_str = if kb == 0x22 || kb == 0x27 {
+        match self.read_string() {
+          Some(k) => k
+          None => return None
+        }
+      } else {
+        let start = self.pos
+        let (cp0, after0) = script_cp_at(self.src, self.pos, self.n)
+        if !script_ident_start_cp(cp0) {
+          return None
+        }
+        self.pos = after0
+        while true {
+          let (cp, after) = script_cp_at(self.src, self.pos, self.n)
+          if !script_ident_part_cp(cp) {
+            break
+          }
+          self.pos = after
+        }
+        script_slice(self.src, start, self.pos)
+      }
+      self.space()
+      if self.byte() != 0x3A {
+        return None
+      }
+      self.pos = self.pos + 1
+      let v = match self.read_value() {
+        Some(v_lit) => v_lit
+        None => return None
+      }
+      let ku = js_json::utf16_units(key_str)
+      let mut replaced = false
+      for idx in 0..<fields.length() {
+        let (ek, _) = fields[idx]
+        if js_json::units_eq(ek, ku) {
+          fields[idx] = (ku, v)
+          replaced = true
+          break
+        }
+      }
+      if !replaced {
+        fields.push((ku, v))
+      }
+      self.space()
+      let sep = self.byte()
+      if sep == 0x2C {
+        self.pos = self.pos + 1
+      } else if sep == 0x7D {
+        self.pos = self.pos + 1
+        return Some(js_json::JValue::Obj(fields))
+      } else {
+        return None
+      }
+    }
+    None
+  } else if c == 0x5B {
+    self.pos = self.pos + 1
+    let items : Array[js_json::JValue] = []
+    while true {
+      self.space()
+      if self.byte() == 0x5D {
+        self.pos = self.pos + 1
+        return Some(js_json::JValue::Arr(items))
+      }
+      let v = match self.read_value() {
+        Some(v_lit) => v_lit
+        None => return None
+      }
+      items.push(v)
+      self.space()
+      let sep = self.byte()
+      if sep == 0x2C {
+        self.pos = self.pos + 1
+      } else if sep == 0x5D {
+        self.pos = self.pos + 1
+        return Some(js_json::JValue::Arr(items))
+      } else {
+        return None
+      }
+    }
+    None
+  } else if c == 0x22 || c == 0x27 || c == 0x60 {
+    match self.read_string() {
+      Some(s) => Some(js_json::JValue::Str(js_json::utf16_units(s)))
+      None => None
+    }
+  } else {
+    let n = self.n
+    if script_has_at(self.src, self.pos, n, "true") {
+      self.pos = self.pos + 4
+      return Some(js_json::JValue::Bool(true))
+    }
+    if script_has_at(self.src, self.pos, n, "false") {
+      self.pos = self.pos + 5
+      return Some(js_json::JValue::Bool(false))
+    }
+    if script_has_at(self.src, self.pos, n, "null") {
+      self.pos = self.pos + 4
+      return Some(js_json::JValue::Null)
+    }
+    let end = if self.pos + 64 < n { self.pos + 64 } else { n }
+    let len = match number_len_at(self.src, self.pos, end) {
+      Some(l) => l
+      None => return None
+    }
+    let start = self.pos
+    self.pos = self.pos + len
+    match js_json::parse(script_slice(self.src, start, start + len)) {
+      Ok(parsed) => Some(parsed)
+      Err(_) => None
+    }
+  }
+}
+
+/// The White_Space run at byte `from`: `(end, bytes, code_points)`.
+fn script_spaces_at(s : String, from : Int, n : Int) -> (Int, Int, Int) {
+  let mut end = from
+  let mut cps = 0
+  while true {
+    let w = script_ws_len(s, end, n)
+    if w == 0 {
+      break
+    }
+    end = end + w
+    cps = cps + 1
+  }
+  (end, end - from, cps)
+}
+
+/// transcript.ts `stripWrapping`: `text(await )`, `await` and `text()` out until none left,
+/// in one byte scan a round, with nothing made when there is nothing to take out. `rest` is
+/// UTF-8 (`script_calls` checked it).
+fn strip_wrapping(rest : String) -> String {
+  let n0 = rest.length()
+  if simd_find_str(rest, 0, n0, "text(") < 0 && simd_find_str(rest, 0, n0, "await") < 0 {
+    return rest
+  }
+  let mut s = rest
+  while true {
+    let n = s.length()
+    let out = StringBuilder::new()
+    let mut seg = 0
+    let mut changed = false
+    let mut i = 0
+    while i < n {
+      let b = s.code_unit_at(i)
+      if b == 0x74 && script_has_at(s, i, n, "text(") {
+        let (t1, bytes1, cps1) = script_spaces_at(s, i + 5, n)
+        if script_has_at(s, t1, n, "await") {
+          let (t2, bytes2, cps2) = script_spaces_at(s, t1 + 5, n)
+          if script_has_at(s, t2, n, ")") {
+            if bytes1 != cps1 || bytes2 != cps2 {
+              return strip_wrapping_points(rest)
+            }
+            out.write_substring(s, seg, i)
+            i = t2 + 1
+            seg = i
+            changed = true
+            continue
+          }
+        } else if script_has_at(s, t1, n, ")") {
+          if bytes1 != cps1 {
+            return strip_wrapping_points(rest)
+          }
+          out.write_substring(s, seg, i)
+          i = t1 + 1
+          seg = i
+          changed = true
+          continue
+        }
+      }
+      if b == 0x61 && script_has_at(s, i, n, "await") {
+        out.write_substring(s, seg, i)
+        i = i + 5
+        seg = i
+        changed = true
+        continue
+      }
+      i = i + 1
+    }
+    if !changed {
+      return s
+    }
+    out.write_substring(s, seg, n)
+    s = out.to_string()
+  }
+  s
+}
+
+/// transcript.ts `scriptCalls`: the Codex script's `tools.<name>(<literal>)` calls, and
+/// whether they are all it does. A script with no `tools.` costs one search.
+pub fn script_calls(script : String) -> (Array[(String, js_json::JValue)], Bool) {
+  let n = script.length()
+  if simd_find_str(script, 0, n, "tools.") < 0 {
+    return ([], false)
+  }
+  if !script_utf8_ok(script) {
+    return script_calls_points(script)
+  }
+  let calls : Array[(String, js_json::JValue)] = []
+  let mut rest = script
+  let mut from = 0
+  while from < n {
+    let found = simd_find_str(script, from, n, "tools.")
+    if found < 0 {
+      break
+    }
+    let name_start = found + 6
+    let mut j = name_start
+    while true {
+      let (cp, after) = script_cp_at(script, j, n)
+      if !script_ident_part_cp(cp) {
+        break
+      }
+      j = after
+    }
+    let name = script_slice(script, name_start, j)
+    let (cp0, _) = script_cp_at(script, name_start, n)
+    let first_ok = script_ident_start_cp(cp0)
+    while true {
+      let w = script_ws_len(script, j, n)
+      if w == 0 {
+        break
+      }
+      j = j + w
+    }
+    from = name_start
+    if !first_ok || !script_has_at(script, j, n, "(") {
+      continue
+    }
+    let cur = ByteCursor::{ src: script, n: n, pos: j + 1 }
+    let value = match cur.read_value() {
+      Some(v) => v
+      None => continue
+    }
+    let mut k = cur.pos
+    while true {
+      let w = script_ws_len(script, k, n)
+      if w == 0 {
+        break
+      }
+      k = k + w
+    }
+    if !script_has_at(script, k, n, ")") {
+      continue
+    }
+    calls.push((name, value))
+    let whole = script_slice(script, found, k + 1)
+    let rn = rest.length()
+    let p = simd_find_str(rest, 0, rn, whole)
+    if p >= 0 {
+      let sb = StringBuilder::new()
+      sb.write_substring(rest, 0, p)
+      sb.write_substring(rest, p + whole.length(), rn)
+      rest = sb.to_string()
+    }
+    from = k + 1
+  }
+  if calls.length() == 0 {
+    return (calls, false)
+  }
+  let stripped = strip_wrapping(rest)
+  let sn = stripped.length()
+  let mut i = 0
+  while i < sn {
+    if stripped.code_unit_at(i) == 0x3B {
+      i = i + 1
+      continue
+    }
+    let w = script_ws_len(stripped, i, sn)
+    if w == 0 {
+      return (calls, false)
+    }
+    i = i + w
+  }
+  (calls, true)
 }
