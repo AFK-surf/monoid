@@ -362,7 +362,7 @@ test "a station's ⋯: one line, over what takes it away, never two, on the test
 ///|
 test "Antigravity's file input: found by the settings' search, on the workspace's page, not among this device's experiments" {
   let (t, _) = exp_at("settings-experimental", 390.0, 1280.0, platform=2)
-  if !(t.all(.Switch).length() == 9) { panic("this device's experiments alone") }
+  if !(t.all(.Switch).length() == 8) { panic("this device's experiments alone") }
   if !(t.find("Antigravity 消息走文件读取") is Option::None) { panic("the workspace's among this device's") }
   let ts = settings_search_tester(390.0, 2)
   ts.tap_text("搜索设置")

@@ -1265,7 +1265,7 @@ fn mark_cell() -> ui::Style {
 
 // origin: station_mark.mbt:674:1:32:32
 fn mark_cell_on() -> ui::Style {
-  style_kept("mark_cell_on", fn() { mark_cell().then(ui::css("bg=AccentBg")) })
+  style_kept("mark_cell_on", fn() { ui::style(w=sf::grow, radius=.Lg, align=.ACenter, justify=.JCenter) })
 }
 
 // origin: station_mark.mbt:678:1:34:34
