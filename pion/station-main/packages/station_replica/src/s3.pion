@@ -674,6 +674,9 @@ fn pace_request_body(
   method_name : String,
   body_len : Int,
   abort_send~ : Option[() -> Bool] = None,
+  // false: a small control request (a fence, a deletion, a completion) is counted in the shared rate but never sleeps
+  // for it, so a commit that holds the catalog lock is not held behind uploads at the pace's floor.
+  wait~ : Bool = true,
 ) -> Result[Unit, S3ErrorKind] {
   let sends = method_name != "GET" && method_name != "HEAD" && method_name != "DELETE"
   if !sends || body_len <= 0 {
@@ -695,7 +698,7 @@ fn pace_request_body(
     }
     let chunk = if rem > pace_slice { pace_slice } else { rem }
     let wait_ms = (p.take_wait)(chunk, ceiling, (p.now_ms)(), (p.rtts)())
-    if wait_ms > 0.0 {
+    if wait && wait_ms > 0.0 {
       if !(p.sleep)(wait_ms) {
         return Err(S3ErrorKind::Cancelled)
       }
@@ -709,8 +712,8 @@ fn pace_request_body(
   Ok(())
 }
 
-fn S3Client::pace_body(self : S3Client, method_name : String, body_len : Int) -> Result[Unit, S3ErrorKind] {
-  pace_request_body(self.pace, method_name, body_len)
+fn S3Client::pace_body(self : S3Client, method_name : String, body_len : Int, wait~ : Bool = true) -> Result[Unit, S3ErrorKind] {
+  pace_request_body(self.pace, method_name, body_len, wait=wait)
 }
 
 fn S3Client::request(
@@ -721,6 +724,7 @@ fn S3Client::request(
   body : Bytes,
   extra_headers : Map[String, String],
   limit~ : Int = 0,
+  wait~ : Bool = true,
 ) -> Result[S3HttpResponse, S3ErrorKind] {
   let hdrs : Map[String, String] = Map::new()
   let ekeys = extra_headers.keys()
@@ -734,7 +738,7 @@ fn S3Client::request(
   if method_name == "PUT" || method_name == "POST" {
     hdrs.set("content-length", body.length().to_string())
   }
-  self.pace_body(method_name, body.length())?
+  self.pace_body(method_name, body.length(), wait=wait)?
   let signed = sign_s3_request(self.target, method_name, key, query, body, hdrs, (self.now_ms)())
   // A local transport option. The host takes it out before it builds the HTTP headers.
   if limit > 0 { signed.headers.set(":response-limit", limit.to_string()) }
@@ -900,7 +904,8 @@ pub fn S3Client::delete_objects(self : S3Client, keys : Array[String]) -> Result
     let extra : Map[String, String] = Map::new()
     extra.set("content-md5", content_md5)
     extra.set("content-type", "application/xml")
-    let res = match self.request("POST", "", query, body, extra) {
+    // (a control request of a few KB: counted, never waiting, `pace_request_body`)
+    let res = match self.request("POST", "", query, body, extra, wait=false) {
       Ok(r) => r
       Err(e) => return Err(e)
     }

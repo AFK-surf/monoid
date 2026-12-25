@@ -338,7 +338,9 @@ fn worker_archive(
     }),
     pace: fn() -> Option[station_replica::S3Pace] {
       let mbps = backup_config(w, data).upload_mbps
-      Some(s3_pace(Some(w), stop, upload_pace(), mbps, fn() -> Array[station_replica::RttSample] { upload_rtts() }))
+      refresh_upload_mbps(w, data)
+      // (the rate read as each slice goes: a client kept across sweeps never holds the rate it was made with)
+      Some(s3_pace(Some(w), stop, upload_pace(), fn() { upload_mbps_live(data, mbps) }, fn() -> Array[station_replica::RttSample] { upload_rtts() }))
     },
     config_held: fn(f : () -> Result[Bool, String]) -> Result[Bool, String] {
       upkeep_config_lock()
@@ -393,6 +395,18 @@ pub fn run_cloud_back(
   with_store_stop(w, stop, fn(store) { run_cloud_back_on(w, data, origin, stop, on_evicted, threads, overview_changed, store) })
 }
 
+/// What the cloud archive's threads did, kept in `upkeep-state.json` beside `lastArchiveUpkeepAt` (the local round's,
+/// which only kicks this thread): when a round of `upkeep` last ended (`lastCloudUpkeepCompletedAt`). When it last let
+/// a conversation go is the store's own (`cloud_last_evict_at`). A write that fails is let go: the work is done anyway.
+fn note_cloud_round(w : World, data : String, now : Int64) -> Unit {
+  let _ = save_field(w, data, "lastCloudUpkeepCompletedAt", base_codec::json_int64(now))
+}
+
+/// When the deletion thread last deleted something (`lastCloudDeleteAt`), kept as `note_cloud_round`'s are.
+fn note_cloud_delete(w : World, data : String, now : Int64) -> Unit {
+  let _ = save_field(w, data, "lastCloudDeleteAt", base_codec::json_int64(now))
+}
+
 fn run_cloud_back_on(
   w : World,
   data : String,
@@ -431,7 +445,8 @@ fn run_cloud_back_on(
         match archive.open_store() {
           Ok(db) => {
             // (round after round while each moves something, this thread's asks answered between them)
-            match archive.during("upkeep", fn() { archive.drain(db, now, fn() -> Unit { let _ = drain_cloud_asks(w, stop, data, origin, archive) }) }) {
+            match archive.during("upkeep", fn() { archive.drain(db, now, fn() -> Unit { let _ = drain_cloud_asks(w, stop, data, origin, archive) },
+              on_round=fn(_) { note_cloud_round(w, data, clock_now_ms(w)) }) }) {
               Ok(_) => ()
               Err(_) if host_runtime::cancelled(stop) => ()
               Err(e) => io_eprintln(w, "WARN: cloud-archive upkeep failed: " + e)

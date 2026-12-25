@@ -9,6 +9,10 @@ pub let pace_base_ms : Double = 10.0 * 60000.0
 pub let pace_floor : Double = 32768.0
 pub let pace_down : Double = 0.75
 pub let pace_up : Double = 0.02
+/// How long the rate stays under `pace_slow_line` before it is said (`PaceSlowWatch`).
+pub let pace_slow_after_ms : Double = 60000.0
+/// The least time between two such words.
+pub let pace_slow_every_ms : Double = 300000.0
 
 pub struct RttSample {
   pub key : String
@@ -28,6 +32,9 @@ pub struct Pace {
   mut adjusted_at : Double
   mut has_adjusted : Bool
   mut bases : Map[String, RttBase]
+  // What the last adjustment went by (`delay` -1.0: no round trip told), for the slow-pace word alone.
+  mut last_delay : Double
+  mut last_samples : Int
 }
 
 pub fn Pace::new() -> Pace {
@@ -38,6 +45,8 @@ pub fn Pace::new() -> Pace {
     adjusted_at: 0.0,
     has_adjusted: false,
     bases: Map::new(),
+    last_delay: -1.0,
+    last_samples: 0,
   }
 }
 
@@ -50,6 +59,7 @@ pub fn bytes_per_second(mbps : Double) -> Double {
 pub fn Pace::delay(self : Pace, now : Double, rtts : Array[RttSample]) -> Option[Double] {
   let half = math_floor(now / (pace_base_ms / 2.0)).to_int64()
   let mut most : Option[Double] = None
+  let mut told = 0
   for i in 0..<rtts.length() {
     let sample = rtts[i]
     let ms = sample.ms
@@ -75,6 +85,7 @@ pub fn Pace::delay(self : Pace, now : Double, rtts : Array[RttSample]) -> Option
     }
     let base_min = if b.least < b.before { b.least } else { b.before }
     let over = ms - base_min
+    told += 1
     most = match most {
       None => Some(over)
       Some(m) => Some(if over > m { over } else { m })
@@ -89,6 +100,7 @@ pub fn Pace::delay(self : Pace, now : Double, rtts : Array[RttSample]) -> Option
       None => ()
     }
   }
+  self.last_samples = told
   most
 }
 
@@ -107,11 +119,13 @@ pub fn Pace::rate(self : Pace, ceiling : Double, now : Double, rtts : Array[RttS
   let floor = if pace_floor < ceiling { pace_floor } else { ceiling }
   let delay = match delay_opt {
     None => {
+      self.last_delay = -1.0
       self.cur_rate = Some(ceiling)
       return ceiling
     }
     Some(d) => d
   }
+  self.last_delay = delay
   let mut r = match self.cur_rate {
     Some(prev) => prev
     None => {
@@ -148,6 +162,48 @@ pub fn Pace::take_wait_ms(self : Pace, n : Int, ceiling : Double, now : Double, 
   if wait > 0.0 { wait } else { 0.0 }
 }
 
+/// The rate the last adjustment left (None: not worked out yet), under no ceiling.
+pub fn Pace::current_rate(self : Pace) -> Option[Double] { self.cur_rate }
+
+/// The queuing delay the last adjustment went by (-1.0: none told) and how many round trips it was of.
+pub fn Pace::last_delay(self : Pace) -> (Double, Int) { (self.last_delay, self.last_samples) }
+
+/// The rate under which a backup counts as held back: a tenth of the ceiling, at least 128 KiB/s, never above it.
+pub fn pace_slow_line(ceiling : Double) -> Double {
+  let tenth = ceiling * 0.1
+  let line = if tenth > 131072.0 { tenth } else { 131072.0 }
+  if line < ceiling { line } else { ceiling }
+}
+
+/// Whether the backup's pace has sat under `pace_slow_line` long enough to be said in the log: once it has stayed
+/// there `pace_slow_after_ms`, then at most every `pace_slow_every_ms` while it stays.
+pub struct PaceSlowWatch {
+  mut low_since : Double
+  mut low : Bool
+  mut said_at : Double
+  mut said : Bool
+}
+
+pub fn PaceSlowWatch::new() -> PaceSlowWatch { PaceSlowWatch::{ low_since: 0.0, low: false, said_at: 0.0, said: false } }
+
+/// `rate` the pace goes at now under `ceiling` (0 or less: unpaced). True: say it now.
+pub fn PaceSlowWatch::observe(self : PaceSlowWatch, now : Double, rate : Double, ceiling : Double) -> Bool {
+  if !(ceiling > 0.0) || rate >= pace_slow_line(ceiling) {
+    self.low = false
+    return false
+  }
+  if !self.low {
+    self.low = true
+    self.low_since = now
+    return false
+  }
+  if now - self.low_since < pace_slow_after_ms { return false }
+  if self.said && now - self.said_at < pace_slow_every_ms { return false }
+  self.said = true
+  self.said_at = now
+  true
+}
+
 /// Take bytes only if they fit the same rate and burst now. A refused send leaves the limiter untouched.
 pub fn Pace::try_take(self : Pace, n : Int, ceiling : Double, now : Double, rtts : Array[RttSample]) -> Bool {
   if !(ceiling > 0.0) || n <= 0 { return true }
@@ -164,5 +220,7 @@ pub fn Pace::try_take(self : Pace, n : Int, ceiling : Double, now : Double, rtts
   self.adjusted_at = trial.adjusted_at
   self.has_adjusted = trial.has_adjusted
   self.bases = trial.bases
+  self.last_delay = trial.last_delay
+  self.last_samples = trial.last_samples
   true
 }

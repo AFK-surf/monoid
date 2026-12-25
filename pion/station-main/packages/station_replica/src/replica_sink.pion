@@ -693,6 +693,7 @@ fn BrokerClient::broker_request(
   limit~ : Int = 0,
   authenticated~ : Bool = true,
   pace~ : Bool = true,
+  wait~ : Bool = true,
 ) -> Result[S3HttpResponse, S3ErrorKind] {
   match self.abort_send {
     Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled)
@@ -719,7 +720,7 @@ fn BrokerClient::broker_request(
     hdrs.set(":response-limit", limit.to_string())
   }
   if pace {
-    pace_request_body(self.pace, method_name, body.length(), abort_send=self.abort_send)?
+    pace_request_body(self.pace, method_name, body.length(), abort_send=self.abort_send, wait=wait)?
   }
   match self.abort_send {
     Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled)
@@ -1070,7 +1071,8 @@ pub fn BrokerClient::put_conditional(self : BrokerClient, key : String, body : B
     None => headers.set("if-none-match", "*")
   }
   let url = self.config.endpoint + route + "?domain=" + rfc3986_encode(self.config.domain) + "&key=" + rfc3986_encode(key)
-  let res = self.broker_request("PUT", url, headers, body, limit=65536)?
+  // (small fence pages: counted, never waiting, as `S3Client::put_conditional`'s)
+  let res = self.broker_request("PUT", url, headers, body, limit=65536, wait=false)?
   if res.status != 200 {
     return Err(s3_status_error(res.status, res.body))
   }
@@ -1099,7 +1101,7 @@ pub fn BrokerClient::publish_fence(self : BrokerClient, req : FencePublishReques
     }
     _ => headers.set("if-none-match", "*")
   }
-  let res = self.broker_request("POST", self.config.endpoint + "/v1/replica/fence/publish", headers, req.body, limit=65536)?
+  let res = self.broker_request("POST", self.config.endpoint + "/v1/replica/fence/publish", headers, req.body, limit=65536, wait=false)?
   if res.status != 200 {
     return Err(s3_status_error(res.status, res.body))
   }
@@ -1205,7 +1207,7 @@ pub fn BrokerClient::delete_retired(self : BrokerClient, req : FenceDeleteReques
   headers.set("x-sf-base", req.base)
   headers.set("x-sf-pin", format_fence_pin_header(req.pin))
   headers.set("x-sf-root", req.root.unwrap_or("-"))
-  let res = self.broker_request("POST", self.config.endpoint + "/v1/replica/gc/delete", headers, payload.to_bytes())?
+  let res = self.broker_request("POST", self.config.endpoint + "/v1/replica/gc/delete", headers, payload.to_bytes(), wait=false)?
   if res.status != 200 {
     return Err(s3_status_error(res.status, res.body))
   }

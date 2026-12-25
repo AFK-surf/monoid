@@ -569,6 +569,7 @@ pub fn ArchiveCadence::run_archive_upkeep_if_due(self : ArchiveCadence,w : World
   if host_runtime::cancelled(t) { return Err("archive upkeep cancelled") }
   let _ = self.run_archive_upkeep_post_steps(t,db,data,do_wait=seg_world_wait(w,t),now_ms=now)
   if host_runtime::cancelled(t) { return Err("archive upkeep cancelled") }
+  // (the local round's time, the cloud archive only kicked: what that thread did is its own `lastCloud*`, cloud_back.pion)
   save_field(w,data,"lastArchiveUpkeepAt",base_codec::json_int64(now))?
   Ok(packed? + measured?)
 }
@@ -590,6 +591,7 @@ pub fn ArchiveCadence::run_archive_upkeep_if_due_locked(self : ArchiveCadence,w 
   let _ = self.run_archive_upkeep_post_steps(t,db,data,do_wait=seg_world_wait(w,t),now_ms=now)
   if host_runtime::cancelled(t) { return Err("archive upkeep cancelled") }
   let _ = lock.lock()
+  // (the local round's time, the cloud archive only kicked: what that thread did is its own `lastCloud*`, cloud_back.pion)
   let saved = save_field(w,data,"lastArchiveUpkeepAt",base_codec::json_int64(now))
   lock.unlock()
   saved?
