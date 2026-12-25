@@ -1,0 +1,204 @@
+// The workspace a chat left here as it moved to another station is cleared as an archived one is, after the same days
+// (`archivedWorkspaceDays`), keeping `uploads/`, its messages and its execution history. Nothing says here that it is
+// done with it, as archiving does, so all of these hold first:
+// - nothing in it changed for those days, no process or job runs in it, and it holds no `ROOM_KEEP`;
+// - the station the chat is on answers that its agent was told a day ago or more (`session.left`), or that the chat was
+//   archived there for those days. A station that does not answer, or is too old to know the question, clears nothing.
+// The agent is told with its next turn: no turn is started for it.
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+let ROOM_KEEP : String = ".stillfail-keep"
+let MOVED_TOLD_MS : Int64 = 86400000L
+let MOVED_PASS_MS : Int64 = 3600000L
+// An answer is asked for in one pass and used in the next.
+let MOVED_WORD_MS : Int64 = 7200000L
+let MOVED_WORD_ASK_MS : Int64 = 3000000L
+
+// What the station a chat went to last said of it.
+struct MovedWord {
+  left_at : Int64
+  asked_at : Int64
+  mut heard_at : Int64
+  mut told_for : Int64
+  mut archived_for : Int64
+}
+
+fn MovedWord::asked(left_at : Int64, now : Int64) -> MovedWord {
+  MovedWord::{ left_at: left_at, asked_at: now, heard_at: -1L, told_for: -1L, archived_for: -1L }
+}
+
+fn MovedWord::lets_go(self : MovedWord, left_at : Int64, age : Int64, now : Int64) -> Bool {
+  if self.left_at != left_at || self.heard_at < 0L || now < self.heard_at || now - self.heard_at > MOVED_WORD_MS { return false }
+  self.told_for >= MOVED_TOLD_MS || (self.archived_for >= 0L && self.archived_for >= age)
+}
+
+fn MovedWord::ask_again(self : MovedWord, left_at : Int64, now : Int64) -> Bool {
+  self.left_at != left_at || now < self.asked_at || now - self.asked_at >= MOVED_WORD_ASK_MS
+}
+
+fn moved_ms(answer : base_codec::Json, name : String) -> Int64 {
+  match prop(answer, name) { Num(n, _) if n >= 0.0 => n.to_int64(); _ => -1L }
+}
+
+// Whether what chat `key` left here at `left_at` may go, by what its station said; it is asked where that is not known.
+fn Remoting::moved_may_go(self : Remoting, key : String, left_at : Int64, ws : String, age : Int64, now : Int64) -> Bool {
+  match self.moved_words.get(key) {
+    Some(word) => {
+      if word.lets_go(left_at, age, now) { return true }
+      if !word.ask_again(left_at, now) { return false }
+    }
+    None => ()
+  }
+  let cloud = self.cloud_state()
+  let (station, space) = match self.db.first(
+    "SELECT station, COALESCE(NULLIF(ws,''),?2) AS ws FROM handed_over WHERE session=?1 AND at=?3",
+    [base_codec::json_str(key), base_codec::json_str(field(cloud, "workspace")), base_codec::json_int64(left_at)],
+  ) {
+    Ok(Some(r)) => (text_column(r, "station"), text_column(r, "ws"))
+    _ => return false
+  }
+  if station == "" || space == "" { return false }
+  let word = MovedWord::asked(left_at, now)
+  self.moved_words.set(key, word)
+  self.ask_moved(space, station, base_codec::json_obj([
+    ("method", base_codec::json_str("session.left")),
+    ("session", base_codec::json_str(key)),
+    ("name", base_codec::json_str(field(cloud, "name"))),
+    ("path", base_codec::json_str(ws)),
+    ("leftAt", base_codec::json_int64(left_at)),
+    ("keepMs", base_codec::json_int64(age)),
+  ]), word, 0)
+  false
+}
+
+fn Remoting::ask_moved(self : Remoting, ws : String, station : String, request : base_codec::Json, word : MovedWord, hops : Int) -> Unit {
+  let plane = match self.plane { Some(p) => p; None => return }
+  let reply = self.pending(fn(result : Result[host_mesh::PeerAnswer, String]) -> Unit {
+    match result {
+      Ok(got) => {
+        let answer = got.json()
+        let moved = field(answer, "movedTo")
+        if moved != "" {
+          if hops < OPENER_MOVED_HOPS { self.ask_moved(ws, moved, request, word, hops + 1) }
+          return
+        }
+        word.told_for = moved_ms(answer, "toldFor")
+        word.archived_for = moved_ms(answer, "archivedFor")
+        word.heard_at = (self.now_fn)()
+      }
+      Err(_) => ()
+    }
+  })
+  let _ = plane.try_enqueue_ask_to(Some(ws), station, request, None, reply)
+}
+
+fn left_files_text(name : String, station : String, path : String, keep_ms : Int64) -> String {
+  let hours = keep_ms / 3600000L
+  let kept = if hours >= 48L { (hours / 24L).to_string() + " days" } else if hours <= 1L { "an hour" } else { hours.to_string() + " hours" }
+  "<files-left>Before it moved, this chat ran on station " + (if name == "" { station } else { name }) + ", and its files are still there, under " + path +
+  ". That station clears them a day from now or later, once nothing in them changed for " + kept +
+  " and no job runs there; its messages, `uploads/` and execution history stay. Bring back what you still need with station_task and station_file, or keep all of it there by creating the file " +
+  path + "/" + ROOM_KEEP + ". With nothing to keep, do nothing: nobody asked anything of you by this, and it is said once.</files-left>"
+}
+
+// Station `peer` asks whether what chat `session` left there may go.
+fn peer_left(db : sql_db::Db, home : String, ws : String, peer : String, ask : base_codec::Json, now : Int64) -> Result[base_codec::Json, sql_db::SqlError] {
+  let key = field(ask, "session")
+  let path = field(ask, "path")
+  let left_at = moved_ms(ask, "leftAt")
+  let keep_ms = moved_ms(ask, "keepMs")
+  if key == "" || path == "" || left_at < 0L || keep_ms <= 0L { return Err(reject("session, path, leftAt and keepMs are required")) }
+  let args = [base_codec::json_str(key), base_codec::json_str(home), base_codec::json_str(ws)]
+  match db.first("SELECT station FROM handed_over WHERE session=?1 AND COALESCE(NULLIF(ws,''),?2)=?3", args)? {
+    Some(r) => return Ok(base_codec::json_obj([("movedTo", base_codec::json_str(text_column(r, "station")))]))
+    None => ()
+  }
+  let row = match db.first("SELECT archived_at FROM sessions WHERE key=?1 AND COALESCE(NULLIF(ws,''),?2)=?3", args)? {
+    Some(r) => r
+    None => return Err(reject("no chat " + key + " here"))
+  }
+  match sql_db::row_val(row, "archived_at") {
+    Num(at, _) => return Ok(base_codec::json_obj([("archivedFor", base_codec::json_int64(now - at.to_int64()))]))
+    _ => ()
+  }
+  match station_store::left_files_told(db, key, peer, left_at, left_files_text(field(ask, "name"), peer, path, keep_ms))? {
+    Some(at) => Ok(base_codec::json_obj([("toldFor", base_codec::json_int64(now - at))]))
+    None => Ok(base_codec::json_obj([("toldFor", base_codec::json_null())]))
+  }
+}
+
+// One pass over the rooms moved chats left, in the archive sweep's slot and before it: at most one is read through or
+// cleared a turn. What was in use is not read again before it can be due.
+struct MovedRooms {
+  mut pending : Option[Array[(String, Int64, String)]]
+  mut next_at : Int64
+  quiet : Map[String, Int64]
+}
+
+fn MovedRooms::new() -> MovedRooms { MovedRooms::{ pending: None, next_at: 0L, quiet: Map::new() } }
+
+fn moved_rooms_due(db : sql_db::Db, cutoff : Int64) -> Array[(String, Int64, String)] {
+  let out : Array[(String, Int64, String)] = []
+  // (one archived here too is the archive sweep's)
+  let rows = db.all(
+    "SELECT s.key, s.workspace, h.at FROM handed_over h JOIN sessions s ON s.key=h.session" +
+    " WHERE s.ws LIKE 'handed:%' AND s.archived_at IS NULL AND h.at<=?1 ORDER BY h.at DESC, h.session",
+    [base_codec::json_int64(cutoff)],
+  ).unwrap_or([])
+  for r in rows {
+    match sql_db::row_val(r, "at") {
+      Num(at, _) => out.push((text_column(r, "key"), at.to_int64(), text_column(r, "workspace")))
+      _ => ()
+    }
+  }
+  out
+}
+
+// Whether `room` is out of use at `now`; else when to look at it again.
+fn moved_room_idle(w : World, t : host_runtime::CancelToken, room : String, age : Int64, now : Int64) -> Result[Unit, Int64] {
+  if !(station_sys::lstat_raw_err(room + "/workspace/" + ROOM_KEEP) is Err(-2)) { return Err(now + MOVED_PASS_MS) }
+  match host_upkeep::room_changed_since(t, room, now - age) {
+    Still => if host_upkeep::room_has_process(w, t, room) { Err(now + MOVED_PASS_MS) } else { Ok(()) }
+    Changed(at) => Err(at + age)
+    Unknown => Err(now + MOVED_PASS_MS)
+  }
+}
+
+// Takes the next room of the pass: true once one was read through or cleared, false with none left.
+fn MovedRooms::step(
+  self : MovedRooms,
+  db : sql_db::Db,
+  t : host_runtime::CancelToken,
+  now : Int64,
+  age : Int64,
+  idle : (String) -> Result[Unit, Int64],
+  visit : (String, Int64, String, (String) -> Bool) -> ArchiveVisit,
+) -> Bool {
+  if self.pending is None {
+    if now < self.next_at { return false }
+    self.pending = Some(moved_rooms_due(db, now - age))
+  }
+  let rooms = self.pending.unwrap_or([])
+  while rooms.pop() is Some((key, at, ws)) {
+    if host_runtime::cancelled(t) { return false }
+    match self.quiet.get(key) { Some(until) if now < until => continue; _ => () }
+    let mut read = false
+    let visited = visit(key, at, ws, fn(room : String) -> Bool {
+      read = true
+      match idle(room) {
+        Ok(_) => { let _ = self.quiet.remove(key); true }
+        Err(until) => { self.quiet.set(key, until); false }
+      }
+    })
+    if read || visited is Cleared { return true }
+  }
+  self.pending = None
+  self.next_at = now + MOVED_PASS_MS
+  false
+}

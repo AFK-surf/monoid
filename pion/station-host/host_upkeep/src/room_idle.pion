@@ -1,0 +1,86 @@
+// Whether a session's directory is out of use: nothing in it changed since a time, and no process runs in it.
+import "host_runtime"
+import "sql_db"
+import "station_sys"
+
+pub enum RoomChange {
+  // Nothing in it changed after the time asked of.
+  Still
+  // Something did, at this time (the first found, not the newest).
+  Changed(Int64)
+  // Not all of it could be read.
+  Unknown
+}
+
+// (`station_sys::lstat_raw`: kind|size|exec|mtime|…)
+fn kind_and_mtime(path : String) -> Option[(String, Int64)] {
+  let parts = station_sys::lstat_raw(path)?.split("|")
+  if parts.length() < 4 { return None }
+  Some((parts[0], sql_db::parse_int64_strict(parts[3])?))
+}
+
+/// What changed after `since` under `room`'s workspace, packed or not. What was sent in its chat (`uploads/`) stays when
+/// the rest goes, so is not looked at. A link is never followed.
+pub fn room_changed_since(t : host_runtime::CancelToken, room : String, since : Int64) -> RoomChange {
+  let dirs : Array[String] = []
+  let ws = room + "/workspace"
+  for name in ["workspace", "workspace.tar.zst", "workspace.retiring", "workspace.restored-old", "workspace.restoring"] {
+    let p = room + "/" + name
+    match station_sys::lstat_raw_err(p) {
+      Err(-2) => continue
+      Err(_) => return RoomChange::Unknown
+      Ok(_) => ()
+    }
+    match kind_and_mtime(p) {
+      Some((_, at)) if at > since => return RoomChange::Changed(at)
+      Some((kind, _)) => if kind == "dir" { dirs.push(p) }
+      None => return RoomChange::Unknown
+    }
+  }
+  while dirs.pop() is Some(dir) {
+    if host_runtime::cancelled(t) { return RoomChange::Unknown }
+    let names = match station_sys::read_dir(dir) { Some(xs) => xs; None => return RoomChange::Unknown }
+    for name in names {
+      if dir == ws && name == "uploads" { continue }
+      let p = dir + "/" + name
+      match kind_and_mtime(p) {
+        Some((_, at)) if at > since => return RoomChange::Changed(at)
+        Some((kind, _)) => if kind == "dir" { dirs.push(p) }
+        None => return RoomChange::Unknown
+      }
+    }
+  }
+  RoomChange::Still
+}
+
+/// Whether a process runs in `room`, or runs a program of it. True too where the processes cannot be read; Windows keeps
+/// a directory in use from being removed by itself.
+pub fn room_has_process(w : World, t : host_runtime::CancelToken, room : String) -> Bool {
+  // (a process's paths are said with no link in them)
+  let room = real(room).unwrap_or(room)
+  match station_sys::os_name() {
+    "linux" => {
+      let names = match station_sys::read_dir("/proc") { Some(xs) => xs; None => return true }
+      for name in names {
+        if sql_db::parse_int64_strict(name).is_none() { continue }
+        for link in ["cwd", "exe"] {
+          match station_sys::readlink("/proc/" + name + "/" + link) {
+            Some(p) if within(p, room) => return true
+            _ => ()
+          }
+        }
+      }
+      false
+    }
+    "darwin" => match command(w, t, ["sh", "-c", "lsof -w -n -P -d cwd,txt -Fn 2>/dev/null; [ $? -le 1 ]"], 30000) {
+      Ok(text) => {
+        for line in text.split("\n") {
+          if line.starts_with("n") && within(line.slice(1, line.length()), room) { return true }
+        }
+        false
+      }
+      Err(_) => true
+    }
+    _ => false
+  }
+}

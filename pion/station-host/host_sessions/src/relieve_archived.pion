@@ -332,9 +332,13 @@ fn lease_archive(
   Some(paths.keys().to_imm())
 }
 
+// (?2 is when it was archived, or for one that moved away when it left: moved_rooms.pion)
+let ARCHIVE_MATCH_SQL : String = "SELECT 1 FROM sessions s WHERE s.key=?1 AND s.workspace=?3 AND COALESCE(s.running,0)=0 AND (s.archived_at=?2" +
+" OR (s.archived_at IS NULL AND s.ws LIKE 'handed:%' AND EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key AND h.at=?2)))"
+
 fn archive_matches(db : sql_db::Db, key : String, at : Int64, ws : String) -> Bool {
   match db.first(
-    "SELECT 1 FROM sessions WHERE key=?1 AND archived_at=?2 AND workspace=?3 AND COALESCE(running,0)=0",
+    ARCHIVE_MATCH_SQL,
     [base_codec::json_str(key), base_codec::json_int64(at), base_codec::json_str(ws)],
   ) {
     Ok(Some(_)) => true
@@ -372,7 +376,7 @@ fn visit_archive_classified(
   release : (String, String) -> Unit,
   empty : (String, String, String) -> Bool,
   age : Int64, policy_changed : () -> Unit = fn() -> Unit {}, cache : Option[SessionPathsCache] = None,
-  paused~ : () -> Bool = not_paused,
+  paused~ : () -> Bool = not_paused, idle~ : (String) -> Bool = fn(_ : String) -> Bool { true },
 ) -> ArchiveVisit {
   if host_runtime::cancelled(stop) { return ArchiveVisit::Skipped }
   let room = match archived_room(data, ws) { Some(p) => p; None => return ArchiveVisit::Empty }
@@ -391,6 +395,7 @@ fn visit_archive_classified(
     if !exclusive_paths_cached(db, key, cache=cache, stop=Some(stop), archive_room=Some(room)) { return ArchiveVisit::Skipped }
     if host_runtime::cancelled(stop) { return ArchiveVisit::Skipped }
     if !archive_policy_current(data, age) { policy_changed(); return ArchiveVisit::YieldBlocked }
+    if !idle(room) { return ArchiveVisit::Skipped }
     if host_runtime::cancelled(stop) { return ArchiveVisit::Skipped }
     if archived_room(data, ws) != Some(room) || (emergency && !relieve_disk_is_low(probe, paused=paused)) ||
     !archive_matches(db, key, at, ws) || host_runtime::cancelled(stop) { return ArchiveVisit::Skipped }
@@ -421,6 +426,7 @@ struct ArchiveProgress {
   mut cleared_age : Int64
   mut cleared_gen : Int
   mut cleared_reconciled_ms : Int64
+  mut moved : Option[MovedRooms]
 }
 
 struct EmptyWorkspaceJob {
@@ -518,6 +524,11 @@ fn EmptyWorkspaceJob::run(self : EmptyWorkspaceJob, w : World) -> Unit {
     Some(d) => d
     None => { self.finish(Some(scan), ArchiveStep::Retry); return }
   }
+  if self.clear_moved(w, db) {
+    db.close()
+    self.finish(Some(scan), ArchiveStep::More)
+    return
+  }
   let (outcome, changed) = self.inspect(w, db, scan)
   db.close()
   if outcome is Done(_) {
@@ -534,35 +545,82 @@ fn release_archive(box : host_runtime::Mailbox[Request], rooms : RoomUses, key :
   release_room(box, rooms, key, "empty")
 }
 
+// Asks the sessions actor to lease a room to this worker; None too, `lost` told, where it takes no more requests.
+fn EmptyWorkspaceJob::lease(
+  self : EmptyWorkspaceJob,
+  request : (Channel[Option[ImmArray[String]]]) -> Request,
+  lost : () -> Unit,
+) -> Option[ImmArray[String]] {
+  let reply : Channel[Option[ImmArray[String]]] = Channel::new(1)
+  if !self.box.try_send(request(reply)) {
+    lost()
+    return None
+  }
+  wake()
+  // A posted request must settle, including during shutdown, so no granted
+  // lease can be abandoned between the actor's decision and the reply.
+  reply.recv().unwrap_or(None)
+}
+
+fn EmptyWorkspaceJob::empty(self : EmptyWorkspaceJob, w : World, key : String, room : String, ws : String) -> Bool {
+  let ok = match host_upkeep::empty_workspace(w, self.stop, self.data, room, raw_room=del_dirname(archive_path_name(ws))) {
+    Ok(_) => true
+    Err(e) => {
+      io_eprintln(w, "expire_archived_workspaces: " + e)
+      false
+    }
+  }
+  if let Some(ch) = self.on_done { let _ = ch.try_send(key) }
+  ok
+}
+
+// One room a moved chat left here, read through or cleared (moved_rooms.pion): false with none to look at now.
+fn EmptyWorkspaceJob::clear_moved(self : EmptyWorkspaceJob, w : World, db : sql_db::Db) -> Bool {
+  let mut kept : Option[MovedRooms] = None
+  self.progress.with_lock(fn(p) {
+    kept = p.moved
+    p.moved = None
+  })
+  let rooms = kept.unwrap_or(MovedRooms::new())
+  let cache = SessionPathsCache::new()
+  let more = rooms.step(
+    db,
+    self.stop,
+    self.now,
+    self.age,
+    fn(room : String) -> Result[Unit, Int64] { moved_room_idle(w, self.stop, room, self.age, self.now) },
+    fn(key : String, at : Int64, ws : String, idle : (String) -> Bool) -> ArchiveVisit {
+      visit_archive_classified(
+        db, self.stop, self.data, key, at, ws, false,
+        fn() -> Option[(Int64, Int64)] { None },
+        fn(_ : String, room : String) -> Bool { host_upkeep::holds_more(room) },
+        fn(k : String, a : Int64, path : String, room : String) -> Option[ImmArray[String]] {
+          self.lease(fn(reply : Channel[Option[ImmArray[String]]]) -> Request { Request::LeaseMoved(k, a, path, room, self.age, reply) }, fn() -> Unit {})
+        },
+        fn(k : String, room : String) -> Unit { release_archive(self.box, self.rooms, k, room) },
+        fn(k : String, room : String, path : String) -> Bool { self.empty(w, k, room, path) },
+        self.age, cache=Some(cache), idle=idle,
+      )
+    },
+  )
+  self.progress.with_lock(fn(p) { p.moved = Some(rooms) })
+  more
+}
+
 fn EmptyWorkspaceJob::inspect(self : EmptyWorkspaceJob, w : World, db : sql_db::Db, scan : ArchiveSweep) -> (ArchiveStep, Bool) {
   let disk = fn() -> Option[(Int64, Int64)] { host_upkeep::disk_space(self.data) }
   let paused = fn() -> Bool { host_upkeep::read_disk_low_paused(self.data) }
   let holds = fn(_key : String, room : String) -> Bool { host_upkeep::holds_more(room) }
   let mut retry = false
   let lease = fn(key : String, at : Int64, ws : String, room : String) -> Option[ImmArray[String]] {
-    let reply : Channel[Option[ImmArray[String]]] = Channel::new(1)
-    if !self.box.try_send(Request::LeaseArchive(key, at, ws, room, reply)) {
-      retry = true
-      return None
-    }
-    wake()
-    // A posted request must settle, including during shutdown, so no granted
-    // lease can be abandoned between the actor's decision and the reply.
-    reply.recv().unwrap_or(None)
+    self.lease(fn(reply : Channel[Option[ImmArray[String]]]) -> Request { Request::LeaseArchive(key, at, ws, room, reply) }, fn() -> Unit { retry = true })
   }
   let release = fn(key : String, room : String) -> Unit {
     release_archive(self.box, self.rooms, key, room)
   }
   let empty = fn(key : String, room : String, ws : String) -> Bool {
-    let ok = match host_upkeep::empty_workspace(w, self.stop, self.data, room, raw_room=del_dirname(archive_path_name(ws))) {
-      Ok(_) => true
-      Err(e) => {
-        retry = true
-        io_eprintln(w, "expire_archived_workspaces: " + e)
-        false
-      }
-    }
-    if let Some(ch) = self.on_done { let _ = ch.try_send(key) }
+    let ok = self.empty(w, key, room, ws)
+    if !ok { retry = true }
     ok
   }
   let mut changed = false

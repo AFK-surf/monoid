@@ -1406,6 +1406,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             match taken { Some(req) => watch.at_request(request_name(req)); None => () }
             match taken {
               Some(LeaseArchive(key, at, ws, room, ch)) => { let _ = ch.send(lease_archive(db, jobs, owner, key, at, ws, room, schedule.pending_starts)) }
+              Some(LeaseMoved(key, at, ws, room, age, ch)) => {
+                let _ = ch.send(if remoting.moved_may_go(key, at, ws, age, owner.wall_ms(w)) { lease_archive(db, jobs, owner, key, at, ws, room, schedule.pending_starts) } else { None })
+              }
               Some(Lease(key,at,archived,ch)) => { let _ = ch.send(lease_room(db,jobs,owner,key,at,archived)) }
               Some(Hold(key,ch)) => {
                 let held = hold_for_move(db,jobs,owner,key) is MoveHoldResult::Held
