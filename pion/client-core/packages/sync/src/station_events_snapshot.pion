@@ -249,7 +249,7 @@ pub fn StationEvents::apply_jobs_at_cut(
         None => continue
         Some(row) => {
           let same_row = row.open && (match held_open.get(jid) {
-            Some((ord, json, chat, _)) => ord == row.ord && json == row.raw_sql && chat == row.chat
+            Some((ord, json, chat, session)) => ord == row.ord && json == row.raw_sql && chat == row.chat && session == row.session
             None => false
           })
           let same_shown = was_shown && (match self.authoritative_jobs_by_id.get(jid) {
@@ -1061,7 +1061,7 @@ pub fn StationEvents::apply_snapshot(
           let job_only = j_without_keys(payload, ["chat"])
           let raw = base_codec::json_stringify(job_only)
           match held_rows.get(jid) {
-            Some(h) => if h.ord == ord && h.json == raw && h.chat == chat && h.open == open {
+            Some(h) => if h.ord == ord && h.json == raw && h.chat == chat && h.open == open && h.session == sess {
               self.track_job(JobStatus::{ id: jid, session: sess, open: open, chat: chat })
               continue
             }

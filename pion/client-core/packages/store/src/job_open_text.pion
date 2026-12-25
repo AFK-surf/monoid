@@ -165,7 +165,8 @@ pub fn job_put_in_burst(
 }
 
 /// `job_put_in_burst` of a job as a list says it: no event of it wrote its slot, so where that leaves its text to the
-/// row, what its session shows moves with the row, the slot's own columns too. Whether what the session shows did.
+/// row, what its session shows moves with the row, the slot's own columns too (an app from before moved the row alone).
+/// Whether what the session shows did.
 pub fn job_put_listed_in_burst(
   b : sql::Burst,
   station : String,
@@ -178,30 +179,31 @@ pub fn job_put_listed_in_burst(
   held : Option[JobRowHeld],
 ) -> sql::SqlResult[Bool] {
   let moved = match (held, session) {
-    (Some(h), Some(key)) if h.open && h.session == session && h.json != text => match job_slot_left(b.db, station, key, id) {
+    (Some(h), Some(key)) if h.open && h.session == session => match job_slot_left(b.db, station, key, id) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(at) => match at { Some(n) => Some((key, n)); None => None }
+      sql::SqlResult::Ok(at) => match at { Some(n) => Some((key, n, h.json != text)); None => None }
     }
     _ => None
   }
-  match moved {
-    Some((key, at)) if open => match job_slot_cols(b, station, key, at, text) {
+  let shown = match moved {
+    Some((_, _, said)) if !open => said
+    Some((key, at, said)) => match job_slot_cols(b, station, key, at, text) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
+      sql::SqlResult::Ok(cols) => said || cols
     }
-    _ => ()
+    None => false
   }
   match job_put_in_burst(b, station, id, session, open, ord, chat, text, held) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(moved.is_some())
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(shown)
   }
 }
 
-// The slot at `at`, left to the job's row, written as `text` and left again where its columns say otherwise.
-fn job_slot_cols(b : sql::Burst, st : String, key : String, at : Int64, text : String) -> sql::SqlResult[Unit] {
+// The slot at `at`, left to the job's row, written as `text` and left again where its columns say otherwise: whether so.
+fn job_slot_cols(b : sql::Burst, st : String, key : String, at : Int64, text : String) -> sql::SqlResult[Bool] {
   let job = match base_codec::json_parse(text) {
     base_codec::JsonParseResult::Ok(j) if has_session_job_meta(b.db) => j
-    _ => return sql::SqlResult::Ok(())
+    _ => return sql::SqlResult::Ok(false)
   }
   let params = tr_params_typed(st, key)
   params.push(sql::SqlParam::Int64(at))
@@ -209,13 +211,13 @@ fn job_slot_cols(b : sql::Burst, st : String, key : String, at : Int64, text : S
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(found) => found
   }
-  if cols == Some(session_job_cols(job)) { return sql::SqlResult::Ok(()) }
+  if cols == Some(session_job_cols(job)) { return sql::SqlResult::Ok(false) }
   let g = JobGens::of(b.db)
   match slot_text_put(b, st, key, at, job, text + SJ_LEFT, true) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(n) => {
       g.wrote(b.db, st, key, n)
-      sql::SqlResult::Ok(())
+      sql::SqlResult::Ok(true)
     }
   }
 }

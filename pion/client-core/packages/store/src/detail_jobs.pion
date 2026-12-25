@@ -216,11 +216,11 @@ fn write_slots(b : sql::Burst, st : String, key : String, jobs : Array[base_code
   let mut writes = 0L
   let prior = if keep {
     let q = if with_meta {
-      "SELECT sj.ord, " + sj_text("sj") + ", coalesce(m.is_service, -1) FROM session_job sj LEFT JOIN session_job_meta m ON m.station=sj.station AND m.key=sj.key AND m.ord=sj.ord WHERE sj.station=? AND sj.key=? ORDER BY sj.ord"
+      "SELECT sj.ord, " + sj_text("sj") + ", coalesce(m.is_service, -1), substr(sj.json,-1)=' ' FROM session_job sj LEFT JOIN session_job_meta m ON m.station=sj.station AND m.key=sj.key AND m.ord=sj.ord WHERE sj.station=? AND sj.key=? ORDER BY sj.ord"
     } else {
-      "SELECT sj.ord, " + sj_text("sj") + ", 0 FROM session_job sj WHERE sj.station=? AND sj.key=? ORDER BY sj.ord"
+      "SELECT sj.ord, " + sj_text("sj") + ", 0, substr(sj.json,-1)=' ' FROM session_job sj WHERE sj.station=? AND sj.key=? ORDER BY sj.ord"
     }
-    match rows_typed(b.db, q, params, fn(r : sql::SqlRow) -> (Int64, String, Int) { (r.col_int64(0), r.col_text(1), r.col_int(2)) }) {
+    match rows_typed(b.db, q, params, fn(r : sql::SqlRow) -> (Int64, String, Int, Bool) { (r.col_int64(0), r.col_text(1), r.col_int(2), r.col_int(3) == 1) }) {
       sql::SqlResult::Ok(rows) => rows
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
@@ -236,11 +236,17 @@ fn write_slots(b : sql::Burst, st : String, key : String, jobs : Array[base_code
     []
   }
   let mut ord = 0L
+  // (of one job listed twice the first alone leaves its text to the row: only that slot is given it back)
+  let seen : Map[String, Bool] = Map::new()
   for i in 0..<jobs.length() {
     let raw = base_codec::json_stringify(jobs[i])
+    let again = match jobs_edit_id(jobs[i]) {
+      Some(jid) => { let had = seen.contains(jid); seen.set(jid, true); had }
+      None => false
+    }
     if i < prior.length() { ord = prior[i].0 }
-    if i >= prior.length() || prior[i].1 != raw {
-      let text = match job_open_row_says(b.db, st, key, jobs[i], raw) {
+    if i >= prior.length() || prior[i].1 != raw || (again && prior[i].3) {
+      let text = match if again { sql::SqlResult::Ok(false) } else { job_open_row_says(b.db, st, key, jobs[i], raw) } {
         sql::SqlResult::Ok(true) => raw + SJ_LEFT
         sql::SqlResult::Ok(false) => raw
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

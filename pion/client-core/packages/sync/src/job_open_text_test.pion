@@ -4,6 +4,7 @@
 
 import "base_codec"
 import "effect"
+import "present"
 import "shell"
 import "sql"
 import "sqlite_shell"
@@ -256,6 +257,97 @@ test "the open jobs' list moves what a session shows and tells it; the same list
   t.list([jot_job("v", "z", "running", 1), asleep])
   jot_must(t.told.length() == 0, "another place alone tells nobody")
   t.sh.dispose()
+}
+
+fn Jot::cols(self : Jot, id : String) -> String {
+  self.one("SELECT is_service || tone || ended_at FROM session_job_meta WHERE jid='\"" + id + "\"'")
+}
+
+/// The row of `w` alone written as `text`, as an app from before writes one its list says.
+fn Jot::row_alone(self : Jot, text : String) -> Unit {
+  mt_run(self.core.db, "UPDATE job SET json=?1 WHERE id='w'", params=[base_codec::json_str(text)])
+}
+
+test "the columns made later are made of the row a slot leaves its text to: repaired, filled anew, and by the next list" {
+  let asleep = "{\"id\":\"w\",\"session\":\"k\",\"state\":\"paused\",\"kind\":\"schedule\",\"port\":80,\"startedAt\":3000}"
+  let clock = present::PresentClock::{ now: 1798000000000L, offset_min: 0, lang: "en", origin: "" }
+  let same = fn(db : sql::Sql, st : String, when : String) -> Unit {
+    db.invalidate_caches()
+    jot_must(sjc_summary_fast(db, st, clock).0 == sjc_summary_legacy(db, st, clock).0, when + ": the count and the jobs say the same")
+  }
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let t = Jot::{ sh, core: cf_core(rt, sh, "jot-cols"), told: [] }
+  let db = t.core.db
+  let st = t.core.station
+  sjc_chat(db, st, ["k"])
+  let _ = t.detail("k", "a", [])
+  t.say("job", jot_job("w", "k", "running", 1))
+  t.say("job", jot_job("w", "k", "running", 2))
+  let slot = t.slot("w")
+  // repaired: its columns unmade, the row moved alone, a read of them asks for the repair
+  t.row_alone(asleep)
+  mt_run(db, "UPDATE session_job_meta SET is_service=-1")
+  same(db, st, "to repair")
+  jot_must(store::maint_session_job_cols(db, None, 16) is store::MaintStepped::More(false), "repaired")
+  jot_must(t.cols("w") == "1off3000" && t.slot("w") == slot, "repaired of its row: " + t.cols("w"))
+  same(db, st, "repaired")
+  // by the next list, that says the row as it is held
+  t.row_alone(jot_job("w", "k", "running", 3))
+  t.list([jot_job("w", "k", "running", 3)])
+  jot_must(t.cols("w") == "0live1000" && t.slot("w").ends_with(" "), "by the list: " + t.cols("w"))
+  same(db, st, "by the list")
+  // filled anew, from a database without them
+  let before = t.slot("w")
+  sjc_ok(db.exec("DROP TRIGGER session_job_meta_ins; DROP TRIGGER session_job_meta_upd; DROP TRIGGER session_job_meta_del; DROP TABLE session_job_meta"))
+  t.row_alone(asleep)
+  t.core.stop()
+  let anew = Jot::{ sh, core: cf_core(rt, sh, "jot-cols"), told: [] }
+  anew.core.maint_open()
+  sjc_run_maint(anew.core, 100)
+  jot_must(anew.cols("w") == "1off3000" && anew.slot("w") == before, "filled of its row: " + anew.cols("w"))
+  same(anew.core.db, st, "filled")
+  sh.dispose()
+}
+
+test "a row of another session than its job says is put right by the job said again as it is" {
+  let w = jot_job("w", "k", "running", 1)
+  for way in ["an event", "a list", "a snapshot"] {
+    let t = jot_new("jot-astray")
+    let _ = t.detail("k", "a", [])
+    t.say("job", w)
+    t.list([w])
+    mt_run(t.core.db, "UPDATE job SET session='n' WHERE id='w'")
+    match way {
+      "an event" => t.say("job", w)
+      "a list" => t.list([w])
+      _ => { let _ = jot_ok(t.core.events.apply_snapshot(jot_parse("{\"jobs\":" + "[" + w + "]}"))) }
+    }
+    jot_must(t.one("SELECT session FROM job WHERE id='w'") == "k", way + ": its own session's")
+    t.shows("k", [w], way)
+    t.sh.dispose()
+  }
+}
+
+test "of a job a detail lists twice, the first slot alone is left to the row, and none is as the row goes" {
+  let old = jot_job("old", "k", "exited", 1)
+  let w = fn(n : Int) -> String { jot_job("w", "k", "running", n) }
+  for before in [[old], [w(2), old], [old, w(2)]] {
+    let t = jot_new("jot-twice")
+    let _ = t.detail("k", "a", before)
+    t.say("job", w(1))
+    t.say("job", w(2))
+    let _ = t.detail("k", "b", before)
+    let left = fn() -> String { t.one("SELECT coalesce(group_concat(ord),'') FROM (SELECT ord FROM session_job WHERE key='k' AND substr(json,-1)=' ' ORDER BY ord)") }
+    let first = fn() -> String { t.one("SELECT min(ord) FROM session_job WHERE key='k' AND jid='\"w\"'") }
+    jot_must(t.detail("k", "b", [w(2), w(2)]), "listed twice")
+    jot_must(left() == first(), "the first alone: " + left() + " of " + first())
+    t.shows("k", [w(2), w(2)], "twice")
+    t.say("job-removed", "{\"id\":\"w\"}")
+    jot_must(left() == "", "none left to a row gone: " + left())
+    t.shows("k", [w(2), w(2)], "its row gone")
+    t.sh.dispose()
+  }
 }
 
 test "a job the row cannot stand for keeps its slot whole: a number for an id, an id JSON escapes, a prompt, a chat" {

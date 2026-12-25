@@ -437,7 +437,7 @@ fn StationEvents::apply_sse_job(
   let ord = match existing { Some(r) => r.ord; None => 0.0 }
   let chat = match existing { Some(r) => r.chat; None => None }
   let unchanged = match existing {
-    Some(r) => r.json == raw && r.open == open
+    Some(r) => r.json == raw && r.open == open && r.session == Some(sess)
     None => false
   }
   if !unchanged {
