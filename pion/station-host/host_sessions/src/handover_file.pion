@@ -1234,6 +1234,7 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
   })
   match w_opt { Some(w) => settle_auth_recheck_for_handover(w, e, db, owner); None => () }
   // (what is still owed after this goes in handover.json)
+  let _ = settle_owed_acks(w_opt, db, owner, owner.mono_ms(), all=true)
   settle_owed_ends(w_opt, e, db, owner, owner.mono_ms(), all=true, lengths~)
   (handed, told)
 }
