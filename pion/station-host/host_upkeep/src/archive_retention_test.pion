@@ -1,0 +1,149 @@
+// Archived chats and the retention days: which ones the patrol packs, round by round, and what becomes of one it leaves.
+
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_sys"
+
+// Records which archived chats are asked for. `pack` runs the packing too.
+fn arw_owner(asked : Array[String], pack : Bool) -> SessionMaintenance {
+  SessionMaintenance::{
+    with_idle: fn(_db : sql_db::Db, _k : String, _t : Int64, _f : () -> Result[Unit, String]) -> Result[Bool, String] { Ok(false) },
+    with_archived: fn(_db : sql_db::Db, k : String, _t : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] {
+      asked.push(k)
+      if pack { f()? }
+      Ok(pack)
+    },
+    pack_history: fn(_k : String, _c : host_runtime::CancelToken) -> Result[Unit, String] { Ok(()) },
+  }
+}
+
+test "archive retention: the patrol asks for the policy each round, leaves out a round without one, and skips expired chats" (w : World) {
+  host_shim::set_world(w)
+  let rig = CaRig::new()
+  let now = clock_now_ms(w)
+  let _ = rig.add_archived("expired", 1L, now - 3L * CLOUD_DAY_MS, "rt-expired")
+  let _ = rig.add_archived("recent", 2L, now - 3600000L, "rt-recent")
+  let asked : Array[String] = []
+  let seen : Array[String] = []
+  let stop = host_runtime::CancelToken::new()
+  let policies : Array[Option[Int64]] = [None, Some(CLOUD_DAY_MS), Some(7L * CLOUD_DAY_MS), Some(0L)]
+  let res = patrol_sessions(Some(w), stop, rig.root, arw_owner(asked, false),
+    fn() -> Option[Int64] {
+      seen.push(asked.join(","))
+      asked.clear()
+      // each round comes due at once
+      let _ = station_sys::unlink(rig.root + "/upkeep-state.json")
+      if seen.length() > policies.length() { host_runtime::cancel(stop); return None }
+      policies[seen.length() - 1]
+    },
+    fn(_d : sql_db::Db, _now : Int64) -> Result[Unit, String] { Ok(()) },
+    step_ms=1, started=Some(0L))
+  debug_assert(res.is_ok(), "patrol")
+  debug_assert(seen.length() == 5, "five looks at the policy: " + seen.length().to_string())
+  debug_assert(seen[1] == "", "no policy, nothing packed: " + seen[1])
+  debug_assert(seen[2] == "recent", "one day: " + seen[2])
+  debug_assert(seen[3] == "expired,recent", "seven days: " + seen[3])
+  debug_assert(seen[4] == "expired,recent", "kept for good: " + seen[4])
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "archive retention: a pack cut short by a stop is taken up by the next process, and nothing before it is done again" (w : World) {
+  host_shim::set_world(w)
+  let rig = CaRig::new()
+  let now = 100L * CLOUD_DAY_MS
+  let _ = rig.add_archived("s0", 1L, now - 2L * CLOUD_DAY_MS, "rt-0")
+  let _ = rig.add_archived("s1", 2L, now - 3000L, "rt-1")
+  let _ = rig.add_archived("s2", 3L, now - 2000L, "rt-2")
+  let _ = rig.add_archived("s3", 4L, now - 1000L, "rt-3")
+  let asked : Array[String] = []
+  let stop = host_runtime::CancelToken::new()
+  let first = ArchiveCadence::new(0L).run_archive_upkeep_if_due(w, stop, rig.db, rig.root, now, Some(CLOUD_DAY_MS), arw_owner(asked, true),
+    pack_fn=Some(fn(ws : String) -> Result[Unit, String] {
+      if ws.contains("/s2/") { host_runtime::cancel(stop); return Err("cancelled") }
+      Ok(())
+  }))
+  debug_assert(first.is_err() && asked.join(",") == "s1,s2", "stopped in s2: " + asked.join(","))
+  asked.clear()
+  let next = ArchiveCadence::new(0L).run_archive_upkeep_if_due(w, host_runtime::CancelToken::new(), rig.db, rig.root, now + 1L, Some(CLOUD_DAY_MS),
+    arw_owner(asked, true), pack_fn=Some(fn(_ws : String) -> Result[Unit, String] { Ok(()) }))
+  debug_assert(next.is_ok() && asked.join(",") == "s2,s3", "goes on with s2: " + asked.join(","))
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "archive retention: an expired chat never packed is still uploaded, and its transcript stays until the upload is whole" (w : World) {
+  host_shim::set_world(w)
+  let rig = CaRig::new()
+  let (tr, _, ws) = rig.add_archived("s1", 1L, 1000L, "rt-1")
+  let now = 1000L + 16L * CLOUD_DAY_MS
+  rig.now_ref[0] = now
+  let asked : Array[String] = []
+  let round = ArchiveCadence::new(0L).run_archive_upkeep_if_due(w, host_runtime::CancelToken::new(), rig.db, rig.root, now, Some(CLOUD_DAY_MS), arw_owner(asked, true))
+  debug_assert(round.is_ok() && asked.length() == 0, "past its retention: not packed")
+  debug_assert(station_sys::lstat_raw(arw_room(ws) + "/cold").is_none() && station_sys::lstat_raw(tr).is_some(), "left as it was")
+  rig.bucket.fail_puts = true
+  let failed = match rig.cloud().upkeep(rig.db, now) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(failed.sealed == 0 && failed.evicted == 0 && station_sys::lstat_raw(tr).is_some(), "not uploaded: the transcript stays")
+  rig.bucket.fail_puts = false
+  rig.bucket.head_mode = "missing"
+  let _ = rig.cloud().upkeep(rig.db, now)
+  debug_assert(station_sys::lstat_raw(tr).is_some(), "an upload the bucket does not have: the transcript stays")
+  rig.bucket.head_mode = "ok"
+  let mut gone = false
+  for i in 1..<4 {
+    rig.now_ref[0] = now + i.to_int64() * CLOUD_DAY_MS
+    match rig.cloud().upkeep(rig.db, rig.now_ref[0]) { Ok(v) => { if v.evicted == 1 { gone = true; break } }; Err(e) => panic(e) }
+  }
+  debug_assert(gone && station_sys::lstat_raw(tr).is_none(), "uploaded whole, then let go")
+  let receipt = ca_receipt(rig, "s1")
+  let (catalog, text) = ca_published(rig.cloud(), receipt)
+  let manifest = match catalog.manifest(receipt.manifest_key, text) { Ok(m) => m; Err(e) => panic(e) }
+  debug_assert(manifest.transcripts.length() == 1 && manifest.transcripts[0].session == "s1", "the archive holds the transcript")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "archive retention: with no policy the idle, segment and cloud work of a round goes on, and nothing is packed" (w : World) {
+  host_shim::set_world(w)
+  let rig = CaRig::new()
+  let now = clock_now_ms(w)
+  let _ = rig.add_archived("recent", 1L, now - 3600000L, "rt-recent")
+  let idle = rig.root + "/sessions/chat/idle/workspace"
+  debug_assert(station_sys::mkdir_p(idle), "mkdir")
+  debug_assert(rig.db.run(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('idle','chat','idle','claude','cc',?1,'t',1,?2,'ws1')",
+    [base_codec::json_str(idle), base_codec::json_int64(now - 2L * CLOUD_DAY_MS)]).is_ok(), "idle chat")
+  let wake : Channel[Bool] = Channel::new(8)
+  CLOUD_BACK_WAKE.with_lock(fn(ws) { ws.clear(); ws.push(wake) })
+  CLOUD_ARCHIVE_KICKS.with_lock(fn(ks) { ks.clear() })
+  let asked : Array[String] = []
+  let owner = SessionMaintenance::{ ..arw_owner(asked, false),
+    with_idle: fn(_db : sql_db::Db, k : String, _t : Int64, _f : () -> Result[Unit, String]) -> Result[Bool, String] { asked.push("idle:" + k); Ok(false) } }
+  let round = ArchiveCadence::new(0L).run_archive_upkeep_if_due(w, host_runtime::CancelToken::new(), rig.db, rig.root, now, None, owner)
+  let kicks = CLOUD_ARCHIVE_KICKS.with_lock(fn(ks) { let n = ks.length(); ks.clear(); n })
+  CLOUD_BACK_WAKE.with_lock(fn(ws) { ws.clear() })
+  debug_assert(round.is_ok() && asked.join(",") == "idle:idle", "the idle chat alone: " + asked.join(","))
+  debug_assert(kicks == 1, "the cloud archive is woken")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "archive retention: a pack's programs run at low priority, and still run" (w : World) {
+  host_shim::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let run = fn(argv : Array[String]) -> String {
+    match command(w, host_runtime::CancelToken::new(), argv, 20000) { Ok(out) => out.trim(); Err(e) => panic(e) }
+  }
+  let low = if stat("/usr/bin/nice").kind != 0 { 10 } else { 0 }
+  let mine = run(["sh", "-c", "nice"]).to_int().unwrap_or(-1)
+  let want = if mine + low > 19 { 19 } else { mine + low }
+  debug_assert(run(background_argv(["sh", "-c", "nice"])).to_int().unwrap_or(-1) == want, "niceness")
+  if station_sys::os_name() == "linux" && stat("/usr/bin/ionice").kind != 0 {
+    debug_assert(run(background_argv(["/usr/bin/ionice"])) == "idle", "disk class")
+  }
+}
+
+fn arw_room(p : String) -> String { p.slice(0, p.length() - "/workspace".length()) }

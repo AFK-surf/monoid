@@ -57,8 +57,7 @@ fn expiry_pass_cases(w : World, actor_world : Option[World], paged : Bool) -> Un
   let config = "{\"archivedWorkspaceDays\":0,\"connects\":[{\"kind\":\"comma\",\"id\":\"visible\"},{\"kind\":\"comma\",\"id\":\"hidden\",\"defaultVisibility\":\"hide\"}]}"
   debug_assert(station_sys::write_file_mode(dir + "/config.json", config.to_bytes(), 420, false), "settings")
   let cfg = match base_codec::json_parse(config) { Ok(v) => v; Err(_) => panic("expiry config") }
-  let days = archived_workspace_days_from_cfg(cfg)
-  debug_assert(days == 0.0, "ordinary expiry disabled")
+  debug_assert(archive_policy_age(dir) == Some(0L), "ordinary expiry disabled")
   let owner = wt_test_owner(dir)
   let jobs = abp_jobs(dir)
   let cursor = ExpireArchivedCursor::new()
@@ -70,7 +69,7 @@ fn expiry_pass_cases(w : World, actor_world : Option[World], paged : Bool) -> Un
       }
       None => {
         debug_assert(expire_archived_step(None, db, jobs, owner, now, cursor, pool,
-          fn() -> Double { days }).is_none(), "workspace expiry off")
+          fn() -> Option[Int64] { Some(0L) }).is_none(), "workspace expiry off")
       }
     }
     if expected != "" {
