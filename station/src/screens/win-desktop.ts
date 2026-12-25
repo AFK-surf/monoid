@@ -140,7 +140,11 @@ export class WindowsDesktop implements ScreenSource {
     return new Promise((resolve, reject) => {
       const child = (this.#o.start ?? start)(binary, args);
       let said = "";
-      const unarm = wall.after(10_000, () => child.kill());
+      const unarm = wall.after(10_000, () => {
+        try {
+          child.kill();
+        } catch {}
+      });
       let finished = false;
       const done = (error?: Error) => {
         if (finished) return;
@@ -158,8 +162,12 @@ export class WindowsDesktop implements ScreenSource {
       // (heard before its stdout: one not started (ENFILE, EMFILE) has none, and its error told to none ends the station)
       child.on("error", done);
       child.on("close", () => done());
+      child.stdin?.on("error", () => {});
+      child.stdout?.on("error", done);
       child.stdout?.setEncoding("utf8").on("data", (chunk: string) => (said += chunk));
-      child.stdin?.end();
+      try {
+        child.stdin?.end();
+      } catch {}
     });
   }
 
@@ -272,8 +280,8 @@ export class WindowsDesktop implements ScreenSource {
     // (its error heard, by childPipe, and its answer listened for, by the view, before it is asked: one not started has
     // no stdin, and one quick to answer could say it before anything listens)
     const view = new HelperView(ask.codec, childPipe(child), () => {}, input, "Windows.Graphics.Capture", ask.audio, true);
-    child.stdin?.write(`${JSON.stringify(ask)}\n`);
     try {
+      child.stdin?.write(`${JSON.stringify(ask)}\n`);
       await view.ready;
       return view;
     } catch (error) {
@@ -483,7 +491,14 @@ export class LastingView implements ScreenView {
 export function childPipe(child: ChildProcess): HelperPipe {
   const events = new EventEmitter();
   let closed = false;
+  let destroyed = false;
+  let unarmKill: (() => void) | null = null;
+  const disarmKill = () => {
+    unarmKill?.();
+    unarmKill = null;
+  };
   const close = () => {
+    disarmKill();
     if (closed) return;
     closed = true;
     events.emit("close");
@@ -495,15 +510,33 @@ export function childPipe(child: ChildProcess): HelperPipe {
     log.warn("screens", "stillfail-screen did not start", { error: error.message });
     close();
   });
+  child.stdout?.on("error", close);
   child.stdout?.on("data", (chunk: Buffer) => events.emit("data", chunk));
   // Written to as it ends: nothing to be told.
   child.stdin?.on("error", () => {});
   return {
-    write: (data) => child.stdin?.write(data) ?? true,
+    write: (data) => {
+      if (closed || destroyed) return false;
+      try {
+        return child.stdin?.write(data) ?? true;
+      } catch {
+        close();
+        return false;
+      }
+    },
     destroy() {
-      child.stdin?.end();
-      wall.after(2_000, () => {
-        if (child.exitCode === null && child.signalCode === null) child.kill();
+      if (destroyed) return;
+      destroyed = true;
+      try {
+        child.stdin?.end();
+      } catch {}
+      if (closed || child.exitCode !== null || child.signalCode !== null) return;
+      unarmKill = wall.after(2_000, () => {
+        unarmKill = null;
+        if (closed || child.exitCode !== null || child.signalCode !== null) return;
+        try {
+          child.kill();
+        } catch {}
       });
     },
     on: (event: string, listener: (...args: any[]) => void) => events.on(event, listener),

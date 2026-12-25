@@ -694,13 +694,24 @@ export class HelperView implements ScreenView {
         resolve({ ts: Number(payload.readBigUInt64BE(0)), data: new Uint8Array(payload.subarray(8)), codec: this.#audioCodec });
         return;
       }
-      case 2:
+      case 2: {
         if (payload.length < 8) {
           this.#fail("truncated helper config frame");
           return;
         }
-        this.#config = { codec: this.#codec, width: payload.readUInt32BE(0), height: payload.readUInt32BE(4), ...(this.#codec !== "jpeg" ? { description: new Uint8Array(payload.subarray(8)) } : {}) };
+        if (payload.length > 65_536) {
+          this.#fail("invalid helper config frame");
+          return;
+        }
+        const width = payload.readUInt32BE(0);
+        const height = payload.readUInt32BE(4);
+        if (width < 1 || height < 1 || width > 16_384 || height > 16_384) {
+          this.#fail("invalid helper picture size");
+          return;
+        }
+        this.#config = { codec: this.#codec, width, height, ...(this.#codec !== "jpeg" ? { description: new Uint8Array(payload.subarray(8)) } : {}) };
         return;
+      }
       case 7: {
         let said: any = null;
         try {
@@ -825,7 +836,12 @@ export class HelperView implements ScreenView {
 
   #send(kind: number, payload?: Buffer) {
     if (this.#ended) return;
-    this.#socket.write(helperMessage(kind, payload));
+    try {
+      this.#socket.write(helperMessage(kind, payload));
+    } catch {
+      this.#cut = true;
+      this.close();
+    }
   }
 
   next(): Promise<Frame | null> {
@@ -858,13 +874,14 @@ export class HelperView implements ScreenView {
   }
 
   rate(bitsPerSecond: number) {
-    if (this.#codec === "jpeg") return;
+    if (this.#codec === "jpeg" || !Number.isFinite(bitsPerSecond)) return;
     const payload = Buffer.alloc(4);
     payload.writeUInt32BE(Math.min(0xffff_ffff, Math.max(0, Math.round(bitsPerSecond))));
     this.#send(TO_HELPER.rate, payload);
   }
 
   bounds(maxWidth: number, maxHeight: number, region?: Region | null) {
+    if (!Number.isFinite(maxWidth) || !Number.isFinite(maxHeight)) return;
     const part = region && this.#regions ? { region } : {};
     this.#send(TO_HELPER.bounds, Buffer.from(JSON.stringify({ maxWidth: Math.round(maxWidth), maxHeight: Math.round(maxHeight), ...part })));
   }
@@ -979,12 +996,22 @@ export class HelperView implements ScreenView {
 
   close() {
     if (this.#ended) return;
-    // What its person holds down is let go of on the machine, else it stays held after them (x11-desktop.ts the same).
-    if (!this.#cut) for (const op of this.#input.release?.() ?? []) this.#send(TO_HELPER.input, Buffer.from(JSON.stringify(op)));
     this.#ended = true;
+    // What its person holds down is let go of on the machine, else it stays held after them (x11-desktop.ts the same).
+    if (!this.#cut) {
+      for (const op of this.#input.release?.() ?? []) {
+        try {
+          this.#socket.write(helperMessage(TO_HELPER.input, Buffer.from(JSON.stringify(op))));
+        } catch {
+          break;
+        }
+      }
+    }
     this.#resolveEnded();
     this.#bodyParts.length = 0;
-    this.#socket.destroy();
+    try {
+      this.#socket.destroy();
+    } catch {}
     for (const resolve of this.#waiting.splice(0)) resolve(null);
     this.#audioWait?.(null);
     this.#audioWait = null;

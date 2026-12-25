@@ -178,7 +178,11 @@ export class LinuxNativeDesktop implements ScreenSource {
     return new Promise((resolve, reject) => {
       const child = (this.#o.start ?? defaultStart)(binary, ["status"], env);
       let said = "";
-      const unarm = wall.after(STATUS_TIMEOUT_MS, () => child.kill());
+      const unarm = wall.after(STATUS_TIMEOUT_MS, () => {
+        try {
+          child.kill();
+        } catch {}
+      });
       let finished = false;
       const done = (error?: Error) => {
         if (finished) return;
@@ -194,8 +198,12 @@ export class LinuxNativeDesktop implements ScreenSource {
       // (heard before its stdout: one not started (ENFILE, EMFILE) has none, and its error told to none ends the station)
       child.on("error", done);
       child.on("close", () => done());
+      child.stdin?.on("error", () => {});
+      child.stdout?.on("error", done);
       child.stdout?.setEncoding("utf8").on("data", (chunk: string) => (said += chunk));
-      child.stdin?.end();
+      try {
+        child.stdin?.end();
+      } catch {}
     });
   }
 
@@ -242,8 +250,8 @@ export class LinuxNativeDesktop implements ScreenSource {
     // no stdin, and one quick to answer could say it before anything listens)
     const capture = this.#status.backend === "wayland" ? "Wayland (wlr-screencopy)" : "X11 (MIT-SHM+XDamage)";
     const view = new HelperView(ask.codec, childPipe(child), () => {}, input, capture, false, false);
-    child.stdin?.write(`${JSON.stringify(ask)}\n`);
     try {
+      child.stdin?.write(`${JSON.stringify(ask)}\n`);
       await view.ready;
       return view;
     } catch (error) {
