@@ -55,6 +55,7 @@ let SCHEMA_CHAT_TRIGGER_SET : Map[String, Bool] = build_group_name_set([chat_tag
 let SCHEMA_RAW_SQL_NAMES : Map[String, Bool] = build_name_set([
   "station_overview_profiles",
   "chat_opened",
+  "letter",
   "md_kept",
   "md_kept_used",
   "md_kept_of",
@@ -235,6 +236,7 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   }
   md_layout_on_open(db, station_triggers)
   opened_layout_on_open(db, names, station_triggers)
+  letter_layout_on_open(db, names, station_triggers)
   // (its key the `(station, key)` index a skip scan seeks: `MdStore::older_readings_present`)
   if station_triggers.get("md_kept").unwrap_or("").contains("PRIMARY KEY (station, key)") {
     db.verified_tables.set("md_kept", true)
@@ -305,7 +307,7 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
       _ => ()
     }
   }
-  if missing(["entry_n", "letter_n", "transcript_n"]) { let _ = ensure_log_numbers_on_open(db, names) }
+  if missing(["entry_n", "transcript_n"]) { let _ = ensure_log_numbers_on_open(db, names) }
   // (`thread_unread`, `thread_listed_id`, `session_listed_key` made now where their table is empty, else after the first views)
   let mut thread_empty_checked : Option[Bool] = None
   let is_thread_empty = fn() -> Bool {

@@ -1275,6 +1275,17 @@ test "vault item cross-workspace audit row shows target workspace pill and opens
   let src = fixture_app("settings-vault-item-cross")
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=480.0, h=844.0, platform=0, loc="src/sfapp/vault_cards_wbtest.mbt:1022:11-1022:100@stillfail")
   t.run_for(ui::move_most_ms)
+  let faults_top = collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt") })
+  if !(faults_top.is_empty()) { panic("assertion failed at vault_cards_wbtest.mbt:1028: settings-vault-item-cross top audit: " + faults_top.join(" | ")) }
+  // The grants block sits above uses, so scroll the audit rows into the 480x844 viewport.
+  t.move_to(240.0, 422.0)
+  for _ in 0..<12 {
+    match (t.find("排查生产环境发布失败"), t.find("产品研发组"), t.find("运维值班")) {
+      (Some((_, y)), Some(_), Some(_)) if y >= 80.0 && y <= 780.0 => break
+      _ => t.wheel(240.0, 422.0, 300.0)
+    }
+  }
+  t.run_for(ui::move_most_ms)
   if !(t.find("产品研发组") is Some(_)) { panic("assertion failed at vault_cards_wbtest.mbt:1024: expected true") }
   if !(t.find("运维值班") is Some(_)) { panic("assertion failed at vault_cards_wbtest.mbt:1025: expected true") }
   if !(t.find("排查生产环境发布失败") is Some(_)) { panic("assertion failed at vault_cards_wbtest.mbt:1026: expected true") }

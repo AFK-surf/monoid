@@ -1654,3 +1654,192 @@ test "loadReplay removes ghost tool activity from the current turn" {
   event("{\"type\":\"loadReplay\",\"id\":\"prompt:ghost\"}")
   assert_run(turn.tools_count == 0 && turn.open_tools.length() == 0, "discard the replay")
 }
+
+test "transient: a silent-timeout retry hitting open_timeout or openNetwork never sets net_waiting or poisons sibling sessions" {
+  // Part A: silent-timeout retry hitting open_timeout stays off net_waiting/net_probes, does not poison s2,
+  // and still inherits last.about when its open_retry eventually starts.
+  let sim = TransientSim::new()
+  sim.say("s1", "build it")
+  let a = get_actor(sim.s.actors, "s1")
+  let t0 = sim.s.timers.length()
+  sim.ends("s1", "{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"heard nothing for 15 minutes\",\"silent\":true}")
+  assert_run(a.silent_retries == 1 && !a.net_waiting && a.net_failures == 0, "1st silent wait")
+  let first_turn = sim.last_turn_json("s1")
+  let first_about = sessions_core::field_of(first_turn, "about")
+  assert_run(!is_json_null(first_about), "silent turn recorded about")
+  // Close process so the silent retry must open a new one.
+  let gen = sim.gens.get("s1").unwrap_or(0)
+  sim.s.actors.heard("{\"actor\":\"s1\",\"generation\":" + gen.to_string() + ",\"now\":2000,\"event\":{\"type\":\"closed\"}}", sim.s.disp)
+  sim.drive()
+  let w1 = match sim.timer_for(t0, 30000.0) {
+    Some(t) => t
+    None => panic("missing 30 s silent wait")
+  }
+  sim.hold_open = true
+  sim.fire(w1, 31000.0)
+  let (deadline, _) = sim.s.timers[sim.s.timers.length() - 1]
+  let t1 = sim.s.timers.length()
+  sim.fire(deadline, 31000.0 + OPEN_TIMEOUT_MS)
+  let open_w = match sim.timer_for(t1, 30000.0) {
+    Some(t) => t
+    None => panic("missing s1 open_retry timer")
+  }
+  assert_run(!a.net_waiting && a.net_failures == 0 && a.open_retries == 1 && a.silent_retries == 1,
+    "silent retry open_timeout must not set net_waiting: net_waiting=" + a.net_waiting.to_string() + " net_failures=" + a.net_failures.to_string() + " open_retries=" + a.open_retries.to_string())
+  assert_run(!sim.s.actors.current.model_waited_on(a), "runtime must not be marked model_waited_on")
+  assert_run(!sim.s.actors.current.net_probes.contains("claude"), "silent retry open_timeout must not touch net_probes")
+  // Sibling session s2 on the same runtime hitting open_timeout stays on bounded open_retries, NOT netWait.
+  sim.say("s2", "sibling")
+  let b = get_actor(sim.s.actors, "s2")
+  let (d2, _) = sim.s.timers[sim.s.timers.length() - 1]
+  sim.fire(d2, 31000.0 + OPEN_TIMEOUT_MS * 2.0)
+  assert_run(!b.net_waiting && b.net_failures == 0 && b.open_retries == 1,
+    "sibling s2 must stay on open_retries, not promoted to netWait: net_waiting=" + b.net_waiting.to_string() + " open_retries=" + b.open_retries.to_string())
+  // When s1's open_retry fires and opens cleanly, it resumes with GO_ON_AFTER_NETWORK and inherits last.about.
+  sim.hold_open = false
+  sim.fire(open_w, 31000.0 + OPEN_TIMEOUT_MS * 2.0 + 30000.0)
+  let ps = sim.prompts_of("s1")
+  assert_run(ps.length() == 2 && ps[1].contains("GO_ON_AFTER_NETWORK"), "s1 resumed with GO_ON_AFTER_NETWORK")
+  let resumed_about = sessions_core::field_of(sim.last_turn_json("s1"), "about")
+  assert_run(base_codec::json_stringify(resumed_about) == base_codec::json_stringify(first_about), "silent retry still inherits last.about")
+
+  // Part B: silent-timeout retry hitting openNetwork stays off net_waiting and net_probes.
+  let sim2 = TransientSim::new()
+  sim2.say("s1", "work")
+  let a2 = get_actor(sim2.s.actors, "s1")
+  let t2 = sim2.s.timers.length()
+  sim2.ends("s1", "{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"heard nothing for 15 minutes\",\"silent\":true}")
+  let gen2 = sim2.gens.get("s1").unwrap_or(0)
+  sim2.s.actors.heard("{\"actor\":\"s1\",\"generation\":" + gen2.to_string() + ",\"now\":2000,\"event\":{\"type\":\"closed\"}}", sim2.s.disp)
+  sim2.drive()
+  let w2 = match sim2.timer_for(t2, 30000.0) {
+    Some(t) => t
+    None => panic("missing 30 s silent wait (part B)")
+  }
+  sim2.open_network = 1
+  sim2.fire(w2, 31000.0)
+  assert_run(!a2.net_waiting && a2.net_failures == 0 && a2.open_retries == 1 && a2.silent_retries == 1,
+    "silent retry openNetwork must not set net_waiting: net_waiting=" + a2.net_waiting.to_string())
+  assert_run(!sim2.s.actors.current.model_waited_on(a2) && !sim2.s.actors.current.net_probes.contains("claude"),
+    "silent retry openNetwork must not poison model_waited_on or net_probes")
+
+  // Part C: goOn after a silent failure hitting openNetwork or open_timeout must not set net_waiting.
+  let sim3 = TransientSim::new()
+  sim3.say("s1", "work")
+  let a3 = get_actor(sim3.s.actors, "s1")
+  sim3.ends("s1", "{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"heard nothing for 15 minutes\",\"silent\":true}")
+  let gen3 = sim3.gens.get("s1").unwrap_or(0)
+  sim3.s.actors.heard("{\"actor\":\"s1\",\"generation\":" + gen3.to_string() + ",\"now\":2000,\"event\":{\"type\":\"closed\"}}", sim3.s.disp)
+  sim3.drive()
+  sim3.open_network = 1
+  sim3.s.actors.heard(
+    "{\"call\":" + (sim3.s.rpcs.length() + 3000).to_string() + ",\"actor\":\"s1\",\"runtime\":\"claude\",\"method\":\"goOn\",\"args\":[],\"now\":3000}",
+    sim3.s.disp,
+  )
+  sim3.drive()
+  assert_run(!a3.net_waiting && a3.net_failures == 0 && a3.open_retries == 1,
+    "goOn after silent failure hitting openNetwork must not set net_waiting: net_waiting=" + a3.net_waiting.to_string())
+  assert_run(!sim3.s.actors.current.model_waited_on(a3) && !sim3.s.actors.current.net_probes.contains("claude"),
+    "goOn after silent failure must not poison model_waited_on or net_probes")
+
+  let sim4 = TransientSim::new()
+  sim4.say("s1", "work")
+  let a4 = get_actor(sim4.s.actors, "s1")
+  sim4.ends("s1", "{\"kind\":\"failed\",\"reason\":\"network\",\"message\":\"heard nothing for 15 minutes\",\"silent\":true}")
+  let gen4 = sim4.gens.get("s1").unwrap_or(0)
+  sim4.s.actors.heard("{\"actor\":\"s1\",\"generation\":" + gen4.to_string() + ",\"now\":2000,\"event\":{\"type\":\"closed\"}}", sim4.s.disp)
+  sim4.drive()
+  sim4.hold_open = true
+  sim4.s.actors.heard(
+    "{\"call\":" + (sim4.s.rpcs.length() + 3000).to_string() + ",\"actor\":\"s1\",\"runtime\":\"claude\",\"method\":\"goOn\",\"args\":[],\"now\":3000}",
+    sim4.s.disp,
+  )
+  sim4.drive()
+  let (d4, _) = sim4.s.timers[sim4.s.timers.length() - 1]
+  sim4.fire(d4, 3000.0 + OPEN_TIMEOUT_MS)
+  assert_run(!a4.net_waiting && a4.net_failures == 0 && a4.open_retries == 1,
+    "goOn after silent failure hitting open_timeout must not set net_waiting: net_waiting=" + a4.net_waiting.to_string())
+  assert_run(!sim4.s.actors.current.model_waited_on(a4) && !sim4.s.actors.current.net_probes.contains("claude"),
+    "goOn open_timeout after silent failure must not poison model_waited_on or net_probes")
+}
+
+test "transient: a genuine net_waiting resume hitting plain open_timeout releases net_probes and preserves net_waiting across follow-up openNetwork" {
+  // Part A: genuine net_waiting resume hits plain open_timeout -> probe must be released immediately so s2 is not stalled.
+  let sim = TransientSim::new()
+  sim.say("s1", "build it")
+  let a = get_actor(sim.s.actors, "s1")
+  let t0 = sim.s.timers.length()
+  sim.lost("s1")
+  assert_run(a.net_waiting && a.net_failures == 1, "s1 net_waiting")
+  let gen = sim.gens.get("s1").unwrap_or(0)
+  sim.s.actors.heard("{\"actor\":\"s1\",\"generation\":" + gen.to_string() + ",\"now\":2000,\"event\":{\"type\":\"closed\"}}", sim.s.disp)
+  sim.drive()
+  let w1 = match sim.timer_for(t0, 30000.0) {
+    Some(t) => t
+    None => panic("missing s1 30 s wait")
+  }
+  sim.hold_open = true
+  sim.fire(w1, 31000.0)
+  assert_run(sim.s.actors.current.net_probes.get("claude") == Some("s1"), "s1 holds probe while opening")
+  let (deadline, _) = sim.s.timers[sim.s.timers.length() - 1]
+  // Hold node.saidLast while s1 settles its open_timeout error so s1.starting_turn stays true if probe was leaked.
+  sim.hold_held = "s1"
+  sim.hold_fn = "node.saidLast"
+  sim.fire(deadline, 31000.0 + OPEN_TIMEOUT_MS)
+  assert_run(a.net_waiting && a.net_failures == 1 && a.open_retries == 1 && is_some(a.queued_retry),
+    "s1 stays net_waiting with queued_retry after plain open_timeout")
+  assert_run(sim.s.actors.current.net_probes.get("claude") == Some(""),
+    "plain open_timeout must release net_probes immediately: got " + sim.s.actors.current.net_probes.get("claude").unwrap_or("<none>"))
+  // Sibling s2 on claude must not see net_probe_busy while s1 is settling or in open_retry backoff.
+  sim.hold_open = false
+  sim.say("s2", "other")
+  let b = get_actor(sim.s.actors, "s2")
+  let t2 = sim.s.timers.length()
+  sim.lost("s2")
+  assert_run(!sim.s.actors.current.net_probe_busy(b), "s2 must not be blocked behind s1's released probe")
+  let w2 = match sim.timer_for(t2, 30000.0) {
+    Some(t) => t
+    None => panic("missing s2 30 s wait")
+  }
+  sim.fire(w2, 31000.0 + OPEN_TIMEOUT_MS + 30000.0)
+  assert_run(is_some(b.turn) && sim.prompts_of("s2").length() == 2, "s2 probed and resumed without stalling")
+  // Release s1's held node.saidLast RPC cleanly.
+  sim.hold_held = ""
+  sim.answer(sim.held_rpc, Ok(base_codec::json_null()))
+
+  // Part B: genuine net_waiting resume hitting open_timeout -> snapshot/adopt -> open_retry hitting openNetwork
+  // still preserves net_waiting and net_failures and releases net_probes.
+  let sim2 = TransientSim::new()
+  sim2.say("s1", "build it")
+  let a2 = get_actor(sim2.s.actors, "s1")
+  let ta0 = sim2.s.timers.length()
+  sim2.lost("s1")
+  let gen2 = sim2.gens.get("s1").unwrap_or(0)
+  sim2.s.actors.heard("{\"actor\":\"s1\",\"generation\":" + gen2.to_string() + ",\"now\":2000,\"event\":{\"type\":\"closed\"}}", sim2.s.disp)
+  sim2.drive()
+  let wa1 = match sim2.timer_for(ta0, 30000.0) {
+    Some(t) => t
+    None => panic("missing wa1")
+  }
+  sim2.hold_open = true
+  sim2.fire(wa1, 31000.0)
+  let (da1, _) = sim2.s.timers[sim2.s.timers.length() - 1]
+  sim2.fire(da1, 31000.0 + OPEN_TIMEOUT_MS)
+  assert_run(a2.net_waiting && a2.net_failures == 1 && a2.open_retries == 1, "after open_timeout")
+  assert_run(sim2.s.actors.current.net_probes.get("claude") == Some(""), "probe released after open_timeout")
+  let snap = sim2.s.actors.current.snapshot(a2)
+  let sim2b = TransientSim::new()
+  let a2b = sim2b.s.actors.actor("s1", "claude")
+  let tb0 = sim2b.s.timers.length()
+  sim2b.s.actors.current.adopt(a2b, snap, base_codec::json_null(), base_codec::json_null(), base_codec::json_null())
+  sim2b.drive()
+  let wb = match sim2b.timer_for(tb0, 30000.0) {
+    Some(t) => t
+    None => panic("missing adopted open_retry timer")
+  }
+  sim2b.open_network = 1
+  sim2b.fire(wb, 30000.0)
+  assert_run(a2b.net_waiting && a2b.net_failures == 1 && a2b.open_retries == 2,
+    "follow-up openNetwork after open_timeout preserves net_waiting/net_failures: net_waiting=" + a2b.net_waiting.to_string() + " net_failures=" + a2b.net_failures.to_string() + " open_retries=" + a2b.open_retries.to_string())
+  assert_run(sim2b.s.actors.current.net_probes.get("claude") == Some(""), "probe released after follow-up openNetwork")
+}

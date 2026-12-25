@@ -9,7 +9,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, w
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
 

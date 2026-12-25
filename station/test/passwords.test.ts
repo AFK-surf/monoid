@@ -908,7 +908,7 @@ test("CommaBot custom fields hardening (Node): proxy omits hidden (#2), NUL reje
         custom: JSON.stringify([
           { name: "Host\r\nFake\u2028Line\u2029End", value: "prod.example.com\nInjected\u2028More\u2029Tail", hidden: false },
           { name: "OTP Seed", value: "JBSWY3DPEHPK3PXP", hidden: true },
-          { name: "Short Pin", value: "123", hidden: true },
+          { name: "Short Pin", value: "p#1", hidden: true },
         ]),
       },
     };
@@ -940,7 +940,7 @@ test("CommaBot custom fields hardening (Node): proxy omits hidden (#2), NUL reje
       "control chars and U+2028/U+2029 folded in notice",
     );
     assert.ok(!noticeText.includes("Short Pin"), "<4B hidden field omitted from notice");
-    assert.ok(!noticeText.includes("JBSWY3DPEHPK3PXP") && !noticeText.includes("123"), "hidden values absent from notice");
+    assert.ok(!noticeText.includes("JBSWY3DPEHPK3PXP") && !noticeText.includes("p#1"), "hidden values absent from notice");
 
     const envOut = await pw.run("chat:c-custom", {
       grant: reqEnv.id,

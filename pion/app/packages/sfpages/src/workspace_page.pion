@@ -72,7 +72,7 @@ pub fn workspace_node(v : view::View, core : settings::Core, here : () -> settin
 
 ///|
 /// A block of the workspace's page by its `key`, as its view (`view`) says it now: its name and its mark ("name",
-/// renamed and picked by its managers), what is on for everyone in it ("agy"), how its members' devices reach its stations ("ways"),
+/// renamed and picked by its managers), what is on for everyone in it ("everyone"), how its members' devices reach its stations ("ways"),
 /// switching a legacy still.fail workspace to monoid ("switch-monoid"), leaving or deleting it ("leave").
 fn workspace_block_node(b : view::View, core : settings::Core, here : () -> settings::Here, view : () -> Option[codec::Json], lock : () -> Option[codec::Json], ways : () -> Option[codec::Json], stint : () -> Int, tips : Option[sf::TipLayer], key : String) -> Unit {
   let role = fn() { settings::text(view(), "role") }
@@ -203,7 +203,7 @@ fn workspace_block_node(b : view::View, core : settings::Core, here : () -> sett
         }, loc="src/sfpages/workspace_page.pion@stillfail")
       }, loc="src/sfpages/workspace_page.pion@stillfail") |> ignore
     }, loc="src/sfpages/workspace_page.pion@stillfail")
-    "agy" => workspace_agy_node(b, core, ws)
+    "everyone" => workspace_everyone_node(b, core, ws)
     "switch-monoid" => switch_monoid_node(b, core, ws, name, here, lock)
     // leaving or deleting it, in red at the foot, asked first
     // leaving or deleting it, in red at the foot, asked first
@@ -255,7 +255,7 @@ fn ws_block_keys(ways : Bool, auto_chats? : Bool, switch_monoid? : Bool, git_ide
   if ways {
     out.push("ways")
   }
-  out.push("agy")
+  out.push("everyone")
   if leave {
     out.push("leave")
   }

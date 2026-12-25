@@ -1859,7 +1859,7 @@ pub fn row_corner_key_look(k : view::View, w : Double) -> () -> Double {
       return (0.0, 0.0, line() / 2.0)
     }
     let (pad, corner) = list_card_in(k)
-    let ends = if in_pane_node(k) { card_pad_now() - wide_row_over } else { pad }
+    let ends = if in_pane_node(k) { wide_pane_ends_now(pad) } else { pad }
     let top = ends + wide_row_over
     let ladder = if k.lent(panel_in_lent) is Some(p) && !p.small { dialog_corner_ladder } else { corner_ladder }
     match corner_step(corner, top, ladder=ladder) {
@@ -1902,7 +1902,7 @@ pub fn row_corner_button_node(parent : view::View, label : () -> String, press :
   }
   // (the card's room round its rows and its corner (list_card_in); over the first row, a wide one's ends in a panel)
   let (pad, corner) = list_card_in(parent)
-  let ends = if !narrow && in_pane_node(parent) { card_pad_now() - wide_row_over } else { pad }
+  let ends = if !narrow && in_pane_node(parent) { wide_pane_ends_now(pad) } else { pad }
   // (how far the button's top stands under the card's: the row's room over its first line (a narrow row's text_in, a
   // wide one's wide_row_over), less the half the button is taller than that line (line_end_node's))
   let top = fn() {
@@ -1981,7 +1981,7 @@ fn row_below_node(words : view::View, make : (view::View) -> Unit, open : () -> 
 pub fn row_below_inset(v : view::View) -> (Double, Double, Double, Double) {
   let side = corner_inset - text_in
   let foot = match look_node(v) {
-    Look::Wide => corner_inset - wide_row_over - (if in_pane_node(v) { link_pane_out } else { 0.0 })
+    Look::Wide => corner_inset - wide_row_over - (if in_pane_node(v) { link_pane_out_now() } else { 0.0 })
     .Narrow => corner_inset - text_in
   }
   (side, 0.0, side, foot)
@@ -2613,7 +2613,7 @@ pub fn corner_row_node(parent : view::View, words : () -> String, end : (view::V
   let want = paint::capsule_in(corner, button_height())
   let flush = list_row_flush(parent)
   let extra = if flush { corner_inset } else { dmax(0.0, want - pad) }
-  let ends = if wide && pane { card_pad_now() - wide_row_over } else { pad }
+  let ends = if wide && pane { wide_pane_ends_now(pad) } else { pad }
   parent.box(made_for=loc, fn(row) {
     row
     .row(.Is(true), loc="src/controls/page_node.pion@ui")

@@ -614,6 +614,17 @@ class PlainJvmTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "classes"
             out.mkdir()
+            if name == "SpeechCapture":
+                # Compile the same lifecycle against the test's Android stand-ins and event sink.
+                source = src.read_text(encoding="utf-8")
+                source = "\n".join(line for line in source.splitlines() if not line.startswith(
+                    ("import android.", "import dev.invar.", "import org.json.")
+                ))
+                src = Path(td) / src.name
+                src.write_text(source.replace(
+                    "static native void said(byte[] json, byte[] pcm);",
+                    "static void said(byte[] json, byte[] pcm) { SpeechCaptureTest.said(json); }",
+                ), encoding="utf-8")
             comp = subprocess.run(
                 [javac, "-source", "17", "-target", "17", "-d", str(out), str(src), str(test_src)],
                 capture_output=True,
@@ -627,6 +638,9 @@ class PlainJvmTest(unittest.TestCase):
             )
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertIn(f"{name}Test: ok", run.stdout)
+
+    def test_speech_capture_jvm_suite(self) -> None:
+        self.run_jvm("SpeechCapture")
 
     def test_master_pair_jvm_suite(self) -> None:
         self.run_jvm("MasterPair")

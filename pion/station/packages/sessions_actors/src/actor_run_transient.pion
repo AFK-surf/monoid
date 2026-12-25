@@ -329,18 +329,20 @@ pub fn ActorsGen::after_open_timeout(self : ActorsGen, a : Actor, e : effect::Ef
   }
   if is_open_network {
     // (entering bounded `open_retries` backoff for `openNetwork`: clear any stale `net_waiting` from an earlier
-    // `unreached`, unless this is a `GO_ON_AFTER_NETWORK` turn resume that must keep its `net_waiting`/`net_failures`)
+    // `unreached`, unless this is a runtime-outage `net_waiting` turn resume that must keep its `net_waiting`/`net_failures`)
     if !net_resuming {
       a.net_failures = 0
       a.net_waiting = false
     }
-    self.net_probe_let_go(a)
   }
+  self.net_probe_let_go(a)
   let reason = if is_open_network { "network" } else { "open_timeout" }
   let seconds = match transient_step(reason, false, false, false, false, a.open_retries) {
     TransientStep::TryStartAgain(secs) => secs
     _ => {
       a.open_retries = 0
+      a.net_failures = 0
+      a.net_waiting = false
       self.cancel_open_retry(a)
       return was_retrying
     }
@@ -385,6 +387,9 @@ pub fn ActorsGen::fire_open_retry_k(self : ActorsGen, a : Actor, k : (effect::Ex
   }
   let done = fn(ex : effect::Exit[Unit]) -> Unit {
     a.net_trying = false
+    if !is_some(a.turn) {
+      self.net_probe_let_go(a)
+    }
     k(ex)
   }
   self.held_k(a, fn(ex_h : effect::Exit[Bool]) -> Unit {
@@ -417,7 +422,7 @@ pub fn ActorsGen::fire_open_retry_k(self : ActorsGen, a : Actor, k : (effect::Ex
                       Some(r) => {
                         a.queued_retry = None
                         self.log(a, "info", "trying again a failed startup", [("kind", sessions_core::jstr(r.kind))])
-                        self.start_turn_k(a, r.kind, r.text, r.by, None, r.passive, 0, r.fresh, done)
+                        self.start_turn_k(a, r.kind, r.text, r.by, None, r.passive, 0, r.fresh, done, net_wait_resume=r.net_wait_resume)
                       }
                       None => {
                         if a.notices.length() > 0 {

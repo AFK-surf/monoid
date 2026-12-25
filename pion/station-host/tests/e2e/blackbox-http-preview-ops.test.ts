@@ -10,7 +10,7 @@ import { connect as netConnect, createServer as netServer, type AddressInfo, typ
 import { join } from "node:path";
 import { test } from "node:test";
 import { RUNTIME_KINDS } from "../../../../station/src/agents/runtime.ts";
-import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
 import { freePort } from "../../../../station/test/free-port.ts";
 import { adminRaw, LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
 import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";

@@ -162,6 +162,8 @@ else
   missing_mac_reader=""
   if plan_any check_mac station mac_build_macos release_smoke; then
     missing_mac=$(pick $BRANCH_MAC_NATIVES)
+  fi
+  if plan_any station mac_build_macos release_smoke; then
     missing_mac_reader=$(pick $BRANCH_MAC_READER)
   fi
   # Only plan natives-mac-main when a branch Mac native job ran AND extra --mac parts (or lightweight

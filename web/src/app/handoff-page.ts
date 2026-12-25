@@ -13,7 +13,7 @@
 import interLatin from "@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url";
 import { NAME, PRODUCT } from "../channel.ts";
 import { copied } from "./copied.ts";
-import type { JoinPlan } from "./link-handoff.ts";
+import { type JoinPlan, planJoin } from "./link-handoff.ts";
 import { handoffWords, joinWords, type HandoffState, langFor, type Lang } from "./gpu.ts";
 
 // (A title or a button in Japanese breaks between phrases, not mid-word: `word-break: auto-phrase`, where the browser
@@ -131,18 +131,30 @@ export function showJoin(plan: JoinPlan): void {
   const w = joinWords(l, PRODUCT.id === "monoid" ? "Monoid" : PRODUCT.name);
   const { openUrl, downloadUrl, copyUrl } = plan;
   const buttons: Button[] = [];
-  if (openUrl !== null) buttons.push({ words: w.open, act: () => location.assign(openUrl) });
+  // Another chat link in this tab can change just the fragment, without loading the page again.
+  // Read the link when pressed, including after Back or Forward.
+  const current = () => planJoin(location, navigator.userAgent, navigator.maxTouchPoints);
+  if (openUrl !== null) buttons.push({
+    words: w.open,
+    act: () => {
+      const url = current()?.openUrl;
+      if (url) location.assign(url);
+    },
+  });
   // (in a tab of its own: this page stays, to come back to once the app is there)
   if (downloadUrl !== null) buttons.push({ words: w.download, act: () => void window.open(downloadUrl, "_blank", "noopener") });
   if (copyUrl !== null) {
     let back = 0;
     buttons.push({
       words: w.copy,
-      act: (b) => void copied(copyUrl).then((ok) => {
+      act: async (b) => {
+        const url = current()?.copyUrl;
+        if (!url) return;
+        const ok = await copied(url);
         b.textContent = ok ? w.copied : w.notCopied;
         clearTimeout(back);
         back = window.setTimeout(() => { b.textContent = w.copy; }, 1600); // (the words back once they were seen)
-      }),
+      },
     });
   }
   stand(l, w.title, openUrl === null ? w.onComputer : w.lead, buttons, null);

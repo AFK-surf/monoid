@@ -198,7 +198,7 @@ async function packed(url: URL, assets: (request: Request) => Promise<Response> 
     return null;
   }
   const headers = new Headers(file.headers);
-  headers.set("content-type", url.pathname.endsWith(".wasm") ? "application/wasm" : "text/javascript");
+  headers.set("content-type", url.pathname.endsWith(".wasm") ? "application/wasm" : url.pathname.endsWith(".txt") ? "text/plain; charset=utf-8" : "text/javascript");
   headers.set("content-encoding", "br");
   headers.delete("content-length");
   return new Response(file.body, { headers });

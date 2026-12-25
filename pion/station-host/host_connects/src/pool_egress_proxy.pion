@@ -23,6 +23,8 @@ extern "C" fn hc_sock_shutdown_write(fd : Int) -> Unit
 let POOL_EGRESS_HEADER_MOST : Int = 16384
 let POOL_EGRESS_HEADER_TIMEOUT_MS : Int = 5000
 let POOL_EGRESS_DNS_TIMEOUT_MS : Int = 2500
+let POOL_EGRESS_HALF_CLOSE_DRAIN_MS : Int64 = 15000L
+let POOL_EGRESS_DRAIN_SLICE_MS : Int64 = 100L
 let POOL_EGRESS_CONNS_MOST : Int = 256
 let POOL_EGRESS_TCP_CONNS_MOST : Int = 1024
 
@@ -312,43 +314,105 @@ fn pool_egress_read_head(fd : Int, wake : Int) -> Result[(String, Bytes), String
   Err("400 Bad Request")
 }
 
-fn pool_egress_pipe_bridge(w : World, s : Scope, client_fd : Int, upstream : Int64, stop : host_runtime::CancelToken) -> Unit {
-  let conn_stop = host_runtime::CancelToken::new()
-  let wake = host_runtime::subscribe(stop)
+fn pool_egress_join_worker(
+  done : Channel[Bool],
+  conn_stop : host_runtime::CancelToken,
+  stop : host_runtime::CancelToken,
+  clean_eof : Bool,
+  drain_ms : Int64,
+) -> Unit {
+  let mut worker_done = false
+  if clean_eof && !host_runtime::cancelled(conn_stop) && drain_ms > 0L {
+    let deadline = clock_monotonic_us() + drain_ms * 1000L
+    while !worker_done && !host_runtime::cancelled(stop) && !host_runtime::cancelled(conn_stop) {
+      let rem_ms = (deadline - clock_monotonic_us() + 999L) / 1000L
+      if rem_ms <= 0L { break }
+      let wait_ms = if rem_ms < POOL_EGRESS_DRAIN_SLICE_MS { rem_ms } else { POOL_EGRESS_DRAIN_SLICE_MS }
+      match done.recv_timeout(wait_ms) {
+        Ok(Some(_)) => { worker_done = true }
+        Ok(None) => { worker_done = true }
+        Err(_) => ()
+      }
+    }
+  }
+  host_runtime::cancel(conn_stop)
+  if !worker_done {
+    let _ = done.recv()
+  }
+}
+
+fn pool_egress_pipe_bridge_with_drain(
+  w : World,
+  s : Scope,
+  client_fd : Int,
+  upstream : Int64,
+  stop : host_runtime::CancelToken,
+  drain_ms : Int64,
+) -> Unit {
+  if host_runtime::cancelled(stop) { return }
+  let conn_stop = host_runtime::CancelToken::child(stop)
+  let wake = host_runtime::subscribe(conn_stop)
+  if wake < 0 {
+    host_runtime::cancel(conn_stop)
+    return
+  }
   let done : Channel[Bool] = Channel::new(2)
   // Upstream -> client
   spawn(s, fn() -> Unit {
     let uwake = host_runtime::subscribe(conn_stop)
+    if uwake < 0 {
+      host_runtime::cancel(conn_stop)
+      let _ = done.send(true)
+      return
+    }
     let mut alive = true
-    while alive && !host_runtime::cancelled(stop) && !host_runtime::cancelled(conn_stop) {
-      match host_native::sock_read(upstream, uwake, 2000) {
+    let mut err_abort = false
+    while alive && !host_runtime::cancelled(conn_stop) {
+      // No read deadline: host_sock_read closes the socket on any positive timeout, and uwake wakes on cancel.
+      match host_native::sock_read(upstream, uwake, 0) {
         Ok(data) if data.length() > 0 => {
-          let raw = data.to_string()
-          if hc_unix_write_all(client_fd, uwake, 5000, raw.as_cstr(), data.length()) != 0 { alive = false }
+          if hc_unix_write_all(client_fd, uwake, 5000, bytes_data_ptr(data), data.length()) != 0 {
+            alive = false
+            err_abort = true
+          }
         }
         Ok(_) => alive = false
-        Err(_) => alive = false
+        Err(_) => { alive = false; err_abort = true }
       }
     }
-    host_runtime::cancel(conn_stop)
+    hc_sock_shutdown_write(client_fd)
+    if err_abort || host_runtime::cancelled(stop) {
+      host_runtime::cancel(conn_stop)
+    }
     host_runtime::unsubscribe(w, conn_stop, uwake)
     let _ = done.send(true)
   })
   // Client -> upstream
   let buf = ptr_alloc(16384L)
   let mut alive = true
-  while alive && !host_runtime::cancelled(stop) && !host_runtime::cancelled(conn_stop) {
+  let mut client_err = false
+  while alive && !host_runtime::cancelled(conn_stop) {
     let n = hc_unix_read_wait(client_fd, wake, 500, buf, 16384)
     if n == -2 { continue }
-    if n <= 0 { alive = false; break }
+    if n == 0 { alive = false; break }
+    if n < 0 { alive = false; client_err = true; break }
     let chunk = bytes_from_ptr(buf, n)
-    if host_native::sock_write(upstream, chunk, wake, 5000).is_err() { alive = false }
+    if host_native::sock_write(upstream, chunk, wake, 5000).is_err() {
+      alive = false
+      client_err = true
+    }
   }
   ptr_free(buf)
-  host_runtime::cancel(conn_stop)
-  host_native::sock_end(upstream)
-  let _ = done.recv_timeout(2000L)
-  host_runtime::unsubscribe(w, stop, wake)
+  let clean_eof = !client_err && !host_runtime::cancelled(conn_stop)
+  if clean_eof {
+    host_native::sock_end(upstream)
+  }
+  pool_egress_join_worker(done, conn_stop, stop, clean_eof, drain_ms)
+  host_runtime::unsubscribe(w, conn_stop, wake)
+}
+
+fn pool_egress_pipe_bridge(w : World, s : Scope, client_fd : Int, upstream : Int64, stop : host_runtime::CancelToken) -> Unit {
+  pool_egress_pipe_bridge_with_drain(w, s, client_fd, upstream, stop, POOL_EGRESS_HALF_CLOSE_DRAIN_MS)
 }
 
 fn pool_egress_handle_client(
@@ -676,17 +740,34 @@ fn pool_egress_write_bytes(fd : Int, wake : Int, data : Bytes) -> Bool {
   ok
 }
 
-fn pool_egress_pipe_fds(w : World, s : Scope, client_fd : Int, upstream_fd : Int, stop : host_runtime::CancelToken) -> Unit {
-  let conn_stop = host_runtime::CancelToken::new()
-  let wake = host_runtime::subscribe(stop)
+fn pool_egress_pipe_fds_with_drain(
+  w : World,
+  s : Scope,
+  client_fd : Int,
+  upstream_fd : Int,
+  stop : host_runtime::CancelToken,
+  drain_ms : Int64,
+) -> Unit {
+  if host_runtime::cancelled(stop) { return }
+  let conn_stop = host_runtime::CancelToken::child(stop)
+  let wake = host_runtime::subscribe(conn_stop)
+  if wake < 0 {
+    host_runtime::cancel(conn_stop)
+    return
+  }
   let done : Channel[Bool] = Channel::new(2)
   // Upstream -> client
   spawn(s, fn() -> Unit {
     let uwake = host_runtime::subscribe(conn_stop)
+    if uwake < 0 {
+      host_runtime::cancel(conn_stop)
+      let _ = done.send(true)
+      return
+    }
     let ubuf = ptr_alloc(16384L)
     let mut alive = true
     let mut err_abort = false
-    while alive && !host_runtime::cancelled(stop) && !host_runtime::cancelled(conn_stop) {
+    while alive && !host_runtime::cancelled(conn_stop) {
       let n = hc_unix_read_wait(upstream_fd, uwake, 500, ubuf, 16384)
       if n == -2 { continue }
       if n == 0 { alive = false; break }
@@ -705,7 +786,7 @@ fn pool_egress_pipe_fds(w : World, s : Scope, client_fd : Int, upstream_fd : Int
   let cbuf = ptr_alloc(16384L)
   let mut alive = true
   let mut client_err = false
-  while alive && !host_runtime::cancelled(stop) && !host_runtime::cancelled(conn_stop) {
+  while alive && !host_runtime::cancelled(conn_stop) {
     let n = hc_unix_read_wait(client_fd, wake, 500, cbuf, 16384)
     if n == -2 { continue }
     if n == 0 { alive = false; break }
@@ -713,15 +794,16 @@ fn pool_egress_pipe_fds(w : World, s : Scope, client_fd : Int, upstream_fd : Int
     if hc_unix_write_all(upstream_fd, wake, 5000, cbuf, n) != 0 { alive = false; client_err = true }
   }
   ptr_free(cbuf)
-  hc_sock_shutdown_write(upstream_fd)
-  if client_err || host_runtime::cancelled(stop) {
-    host_runtime::cancel(conn_stop)
-    let _ = done.recv_timeout(2000L)
-  } else {
-    let _ = done.recv_timeout(15000L)
-    host_runtime::cancel(conn_stop)
+  let clean_eof = !client_err && !host_runtime::cancelled(conn_stop)
+  if clean_eof {
+    hc_sock_shutdown_write(upstream_fd)
   }
-  host_runtime::unsubscribe(w, stop, wake)
+  pool_egress_join_worker(done, conn_stop, stop, clean_eof, drain_ms)
+  host_runtime::unsubscribe(w, conn_stop, wake)
+}
+
+fn pool_egress_pipe_fds(w : World, s : Scope, client_fd : Int, upstream_fd : Int, stop : host_runtime::CancelToken) -> Unit {
+  pool_egress_pipe_fds_with_drain(w, s, client_fd, upstream_fd, stop, POOL_EGRESS_HALF_CLOSE_DRAIN_MS)
 }
 
 /// Selects whether a matched public target should bind `source_ip` and which resolved IPs to dial.

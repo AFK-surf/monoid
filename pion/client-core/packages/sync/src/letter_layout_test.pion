@@ -1,0 +1,365 @@
+// `letter.layout` on real SQLite: an older database's WITHOUT ROWID `letter` table moved a step at a time, read and
+// written between any two steps, stopped at each, opened by this version or an older one, plus downgrade `letter_n`
+// cleanup, read-only open, disk-full retry, `cache.clearAll`, `membership_drop`, and `letter_pending` interaction.
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+let LL_OLD : String = "(station TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, thread, n)) WITHOUT ROWID"
+
+let LL_OLD_INDEX : String = "CREATE INDEX IF NOT EXISTS letter_n ON letter (station, thread, n)"
+
+fn ll_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("letter_layout_test: " + msg) }
+}
+
+fn ll_ok[T](res : sql::SqlResult[T], msg : String) -> T {
+  match res {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("letter_layout_test: " + msg + ": " + e.message)
+  }
+}
+
+fn ll_sched(_cb : () -> Unit) -> () -> Unit {
+  fn() -> Unit {}
+}
+
+fn ll_text(db : sql::Sql, q : String) -> String {
+  let out : Array[base_codec::Json] = []
+  for r in mt_rows(db, q) { out.push(base_codec::json_arr(r)) }
+  base_codec::json_stringify(base_codec::json_arr(out))
+}
+
+fn ll_key(st : String, th : Int, n : Int) -> String {
+  st + "\u{0}" + th.to_string() + "\u{0}" + n.to_string()
+}
+
+/// Replaces `letter` with the older WITHOUT ROWID schema and `letter_n` index.
+fn ll_older(db : sql::Sql) -> Unit {
+  mt_exec(db, "DROP TABLE letter")
+  mt_exec(db, "CREATE TABLE letter " + LL_OLD)
+  mt_exec(db, LL_OLD_INDEX)
+}
+
+/// What a downgraded app executes on open when `letter` exists.
+fn ll_older_open(db : sql::Sql) -> Unit {
+  mt_exec(db, "CREATE TABLE IF NOT EXISTS letter " + LL_OLD)
+  mt_exec(db, LL_OLD_INDEX)
+}
+
+fn ll_has_obj(db : sql::Sql, kind : String, name : String) -> Bool {
+  mt_rows(db, "SELECT 1 FROM sqlite_master WHERE type = '" + kind + "' AND name = '" + name + "'").length() > 0
+}
+
+fn ll_put(db : sql::Sql, model : Map[String, String], st : String, th : Int, n : Int, size : Int, tag : String) -> Unit {
+  let json = "{\"t\":\"" + tag + "\",\"p\":\"" + om_repeat("x", size) + "\"}"
+  let _ = ll_ok(db.run_typed(store::sql_log_put("letter"), params=[sql::SqlParam::Text(st), sql::SqlParam::Int(th), sql::SqlParam::Int(n), sql::SqlParam::Text(json)]), "put")
+  model.set(ll_key(st, th, n), json)
+}
+
+fn ll_same(db : sql::Sql, model : Map[String, String], what : String) -> Unit {
+  let rows = mt_rows(db, "SELECT station, thread, n, json FROM letter ORDER BY station, thread, n")
+  ll_must(rows.length() == model.length(), what + ": " + rows.length().to_string() + " rows of " + model.length().to_string())
+  for r in rows {
+    let k = ll_key(sql::col_text(r, 0), sql::col_int(r, 1), sql::col_int(r, 2))
+    ll_must(model.get(k) == Some(sql::col_text(r, 3)), what + ": mismatch at " + k)
+  }
+}
+
+fn ll_check_reads(db : sql::Sql, st : String, th : Int, want_count : Int, want_max : Int, what : String) -> Unit {
+  let got_max = ll_ok(store::log_max_n(db, "letter", st, th), what + " max")
+  ll_must(got_max == want_max, what + " max: " + got_max.to_string() + " vs " + want_max.to_string())
+  let got_span = ll_ok(store::log_span(db, "letter", st, th), what + " span")
+  ll_must(got_span == (want_count, want_max), what + " span")
+  let got_range = ll_ok(store::log_range(db, "letter", st, th, 0, want_max + 100), what + " range")
+  ll_must(got_range.length() == want_count, what + " range len")
+}
+
+test "letter layout: fresh db is rowid without letter_n, and older db moves step by step across downgrades" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("ll-new")
+  sh.seed_empty_account("ll-old")
+  let fresh = css_real_db(sh, "ll-new")
+  ll_must(!fresh.tasks_later.contains("letter.layout"), "fresh db has no letter.layout")
+  ll_must(!ll_text(fresh, "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'letter'").contains("WITHOUT ROWID"), "fresh letter is rowid")
+  ll_must(!ll_has_obj(fresh, "index", "letter_n"), "fresh db has no letter_n")
+  ll_must(ll_text(fresh, "PRAGMA integrity_check") == "[[\"ok\"]]", "fresh integrity")
+  fresh.close()
+
+  let mut db = css_real_db(sh, "ll-old")
+  ll_older(db)
+  let model : Map[String, String] = Map::new()
+  for i in 0..<40 {
+    ll_put(db, model, "ws/a", 1, i * 10 + 10, if i % 7 == 0 { 150000 } else { i * 40 }, "init" + i.to_string())
+  }
+  let mut steps = 0
+  let mut swapped = false
+  while true {
+    db.close()
+    db = css_real_db(sh, "ll-old")
+    ll_must(db.tasks_later.contains("letter.layout"), "still pending at step " + steps.to_string())
+    if steps % 2 == 0 { ll_older_open(db) }
+    let before = ll_has_obj(db, "table", "letter_was")
+    let stepped = store::maint_letter_layout(db, None, 3)
+    let after = ll_has_obj(db, "table", "letter_was")
+    if !before && after {
+      swapped = true
+      ll_must(!ll_has_obj(db, "index", "letter_n"), "letter_n dropped at swap")
+      ll_must(!ll_has_obj(db, "trigger", "letter_copy_put") && !ll_has_obj(db, "trigger", "letter_copy_set") && !ll_has_obj(db, "trigger", "letter_copy_drop"), "copy triggers dropped at swap")
+    }
+    ll_same(db, model, "after step " + steps.to_string())
+    if stepped is store::MaintStepped::More(false) { break }
+    ll_must(stepped is store::MaintStepped::More(true), "continues at step " + steps.to_string())
+    if steps < 16 {
+      let at = steps * 2
+      let n_upd = at * 10 + 10
+      if model.contains(ll_key("ws/a", 1, n_upd)) {
+        // Exercise INSERT OR REPLACE overwrite (sql_log_put) and direct UPDATE.
+        ll_put(db, model, "ws/a", 1, n_upd, 90 + steps, "rep" + steps.to_string())
+      }
+      let n_pk = 1000 + steps
+      let mut old_pk = n_pk - 1
+      if steps == 0 {
+        ll_put(db, model, "ws/a", 1, old_pk, 30, "pk-src")
+      } else {
+        old_pk = 1000 + steps - 1
+      }
+      if model.contains(ll_key("ws/a", 1, old_pk)) {
+        let new_json = "{\"t\":\"upd" + steps.to_string() + "\"}"
+        let _ = ll_ok(db.run_typed("UPDATE letter SET n = ?, json = ? WHERE station = 'ws/a' AND thread = 1 AND n = ?", params=[sql::SqlParam::Int(n_pk), sql::SqlParam::Text(new_json), sql::SqlParam::Int(old_pk)]), "upd pk")
+        model.remove(ll_key("ws/a", 1, old_pk))
+        model.set(ll_key("ws/a", 1, n_pk), new_json)
+      }
+      // Inserts before, between, and after existing keys.
+      ll_put(db, model, "ws/a", 1, 10000 + steps, 50, "mid" + steps.to_string())
+      ll_put(db, model, "a/first", 1, steps + 1, 10, "low" + steps.to_string())
+      ll_put(db, model, "z/last", 1, steps + 1, 10, "high" + steps.to_string())
+      let n_del = (39 - steps) * 10 + 10
+      let _ = ll_ok(db.run_typed("DELETE FROM letter WHERE station = 'ws/a' AND thread = 1 AND n = ?", params=[sql::SqlParam::Int(n_del)]), "del")
+      model.remove(ll_key("ws/a", 1, n_del))
+    }
+    ll_same(db, model, "written at step " + steps.to_string())
+    steps += 1
+    ll_must(steps < 200, "terminates")
+  }
+  ll_must(swapped && steps > 20, "moved in " + steps.to_string() + " steps")
+  ll_must(!db.tasks_later.contains("letter.layout"), "cleared on completion")
+  db.close()
+
+  db = css_real_db(sh, "ll-old")
+  ll_must(!db.tasks_later.contains("letter.layout"), "clean on reopen")
+  ll_must(mt_rows(db, "SELECT 1 FROM sqlite_master WHERE name LIKE 'letter_next%' OR name LIKE 'letter_was%' OR name LIKE 'letter_copy%' OR name = 'letter_n'").length() == 0, "no leftover schema objects")
+  ll_must(mt_rows(db, "SELECT 1 FROM meta WHERE key = 'letter_copy'").length() == 0, "no leftover meta cursor")
+  ll_must(!ll_text(db, "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'letter'").contains("WITHOUT ROWID"), "letter is now rowid")
+  ll_must(ll_text(db, "PRAGMA integrity_check") == "[[\"ok\"]]", "integrity ok after swap")
+  ll_same(db, model, "final parity")
+  // Verify log_range / log_span / log_max_n on migrated rowid table.
+  let mut wsa_n = 0
+  let mut wsa_max = 0
+  for k in model.keys() {
+    if k.starts_with("ws/a\u{0}1\u{0}") {
+      wsa_n += 1
+      let n_str = k.slice(7, k.length())
+      let n_val = base_codec::parse_int64_str(n_str).unwrap_or(0L).to_int()
+      if n_val > wsa_max { wsa_max = n_val }
+    }
+  }
+  ll_check_reads(db, "ws/a", 1, wsa_n, wsa_max, "after migration")
+  db.close()
+  sh.dispose()
+}
+
+test "letter layout: post-swap downgrade recreating letter_n is dropped in one step on re-upgrade" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("ll-down")
+  let mut db = css_real_db(sh, "ll-down")
+  let model : Map[String, String] = Map::new()
+  for i in 1..<6 { ll_put(db, model, "ws/a", 3, i, 200, "r" + i.to_string()) }
+  // Downgraded app recreates letter_n on the already-rowid table.
+  mt_exec(db, LL_OLD_INDEX)
+  db.close()
+
+  db = css_real_db(sh, "ll-down")
+  ll_must(db.tasks_later.contains("letter.layout"), "re-open notices letter_n")
+  ll_must(store::maint_letter_layout(db, None, 4) is store::MaintStepped::More(false), "drops letter_n in one step")
+  ll_must(!db.tasks_later.contains("letter.layout"), "task cleared")
+  ll_must(!ll_has_obj(db, "index", "letter_n"), "letter_n removed")
+  ll_must(!ll_text(db, "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'letter'").contains("WITHOUT ROWID"), "stays rowid")
+  ll_same(db, model, "rows intact")
+  ll_check_reads(db, "ws/a", 3, 5, 5, "after letter_n drop")
+  db.close()
+
+  db = css_real_db(sh, "ll-down")
+  ll_must(!db.tasks_later.contains("letter.layout"), "clean reopen after letter_n drop")
+  db.close()
+  sh.dispose()
+}
+
+test "letter layout: disk full at any step leaves letters intact and resumes on next open" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("ll-full")
+  let mut db = css_real_db(sh, "ll-full")
+  ll_older(db)
+  let model : Map[String, String] = Map::new()
+  for i in 0..<12 { ll_put(db, model, "ws/a", 1, i + 1, 30000, "f" + i.to_string()) }
+  let mut failed = 0
+  let mut steps = 0
+  while true {
+    db.close()
+    db = css_real_db(sh, "ll-full")
+    if !db.tasks_later.contains("letter.layout") { break }
+    let _ = mt_rows(db, "PRAGMA max_page_count = 1")
+    let stepped = store::maint_letter_layout(db, None, 3)
+    let _ = mt_rows(db, "PRAGMA max_page_count = 1073741823")
+    if stepped is store::MaintStepped::Failed(kind) {
+      failed += 1
+      ll_must(kind == "full", "disk full kind: " + kind)
+      ll_must(db.tasks_later.contains("letter.layout"), "still pending after full")
+      ll_same(db, model, "after failure at step " + steps.to_string())
+      ll_must(store::maint_letter_layout(db, None, 3) is store::MaintStepped::More(_), "resumes once space returns")
+    }
+    ll_same(db, model, "after step " + steps.to_string())
+    steps += 1
+    ll_must(steps < 100, "terminates")
+  }
+  ll_must(failed >= 4, "hit full across start/copy/swap/drain: " + failed.to_string())
+  ll_must(!ll_has_obj(db, "index", "letter_n"), "letter_n gone")
+  db.close()
+  sh.dispose()
+}
+
+test "letter layout: read-only handle performs no writes and does not enqueue migration" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("ll-ro")
+  let wdb = css_real_db(sh, "ll-ro")
+  ll_older(wdb)
+  let model : Map[String, String] = Map::new()
+  for i in 1..<5 { ll_put(wdb, model, "ws/a", 2, i, 400, "ro" + i.to_string()) }
+  mt_exec(wdb, "PRAGMA user_version=99")
+  wdb.close()
+
+  let from = sh.ran.length()
+  let rdb = css_real_db(sh, "ll-ro")
+  ll_must(!rdb.tasks_later.contains("letter.layout"), "read-only open skips letter.layout")
+  for i in from..<sh.ran.length() {
+    let q = sh.ran[i]
+    ll_must(!q.starts_with("CREATE ") && !q.starts_with("DROP ") && !q.starts_with("ALTER ") && !q.starts_with("INSERT ") && !q.starts_with("UPDATE ") && !q.starts_with("DELETE "), "read-only write: " + q)
+  }
+  ll_must(ll_text(rdb, "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'letter'").contains("WITHOUT ROWID"), "still WITHOUT ROWID")
+  ll_must(ll_has_obj(rdb, "index", "letter_n"), "letter_n preserved on read-only")
+  ll_check_reads(rdb, "ws/a", 2, 4, 4, "read-only log reads")
+  rdb.close()
+  sh.dispose()
+}
+
+test "letter layout: register waits for quiet, pending letters flush before swap, and savepoint defers" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("ll-pend")
+  let db0 = css_real_db(sh, "ll-pend")
+  ll_older(db0)
+  let model : Map[String, String] = Map::new()
+  for i in 1..<11 { ll_put(db0, model, "ws/a", 5, i, 2000, "p" + i.to_string()) }
+  db0.close()
+
+  let db = css_real_db(sh, "ll-pend")
+  let core = ClientCore::new("ws", "ws/a", rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  core.maint_open()
+  ll_must(core.maint_has("letter.layout"), "registered: " + core.maint_names().join(","))
+  core.maint_only("letter.layout")
+  core.maint_begin()
+  let now = rt.now()
+  ll_must(core.maint_turn(now, Some(maint_quiet_of(now, false, false)), false) == Some(store::MAINT_IDLE_MS), "waits for idle quiet")
+
+  // Advance until cursor is `[null]` (immediately before swap).
+  let mut guard_n = 0
+  while mt_rows(db, "SELECT 1 FROM meta WHERE key = 'letter_copy' AND value = '[null]'").length() == 0 {
+    ll_must(!(store::maint_letter_layout(db, None, 4) is store::MaintStepped::Failed(_)), "copy progresses")
+    guard_n += 1
+    ll_must(guard_n < 40, "reached swap cursor")
+  }
+
+  // Stage buffered letters inside soon_tx, then verify savepoint defers without dropping them.
+  ll_ok(db.in_soon_tx(ll_sched, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = ll_ok(store::log_put_letters_soon(b, "ws/a", 5, [(11, "{\"t\":\"s11\"}"), (12, "{\"t\":\"s12\"}")]), "stage 11-12")
+    let sp = sql::Burst::new(db)
+    ll_ok(sp.begin(), "sp begin")
+    let _ = ll_ok(store::log_put_letters_soon(sp, "ws/a", 5, [(13, "{\"t\":\"s13\"}")]), "stage 13")
+    let deferred = store::maint_letter_layout(db, None, 4)
+    ll_must(deferred is store::MaintStepped::More(true), "savepoint with pending defers")
+    ll_must(store::letter_pending_count(db) == 3, "pending kept across defer")
+    ll_must(!ll_has_obj(db, "table", "letter_was"), "did not swap inside savepoint")
+    ll_ok(sp.commit(), "sp commit")
+    sql::SqlResult::Ok(())
+  }), "stage pending")
+  model.set(ll_key("ws/a", 5, 11), "{\"t\":\"s11\"}")
+  model.set(ll_key("ws/a", 5, 12), "{\"t\":\"s12\"}")
+  model.set(ll_key("ws/a", 5, 13), "{\"t\":\"s13\"}")
+
+  // Now outside savepoint: maint_letter_layout flushes pending into old letter (mirrored to letter_next) and swaps.
+  let swapped = store::maint_letter_layout(db, None, 4)
+  ll_must(swapped is store::MaintStepped::More(true), "swap proceeds after flushing pending")
+  ll_must(store::letter_pending_count(db) == 0, "pending flushed")
+  ll_must(ll_has_obj(db, "table", "letter_was"), "swapped")
+  ll_same(db, model, "pending letters preserved across swap")
+  ll_check_reads(db, "ws/a", 5, 13, 13, "reads after swap")
+
+  // Drop workspace during drain phase and verify both letter and letter_was lose ws/a rows.
+  ll_put(db, model, "ws0/b", 5, 1, 20, "other")
+  let _ = ll_ok(db.run_typed("INSERT INTO letter_was (station, thread, n, json) VALUES ('ws0/b', 5, 1, '{\"t\":\"other\"}')", params=[]), "seed other in was")
+  for plan in drop_workspace_sql_plan("ws", ["ws/a"], optional_tables=["letter", "letter_was"]) {
+    if plan.0.contains("letter") {
+      match db.run(plan.0, params=plan.1) { sql::SqlResult::Err(e) => panic(e.message); _ => () }
+    }
+  }
+  ll_must(mt_rows(db, "SELECT 1 FROM letter WHERE station = 'ws/a'").length() == 0, "ws/a gone from letter")
+  ll_must(mt_rows(db, "SELECT 1 FROM letter_was WHERE station = 'ws/a'").length() == 0, "ws/a gone from letter_was")
+  ll_must(mt_rows(db, "SELECT 1 FROM letter WHERE station = 'ws0/b'").length() == 1, "ws0/b kept in letter")
+  ll_must(mt_rows(db, "SELECT 1 FROM letter_was WHERE station = 'ws0/b'").length() == 1, "ws0/b kept in letter_was")
+  db.close()
+  sh.dispose()
+}
+
+test "letter layout: cache.clearAll keeps letter_next level during copy and empties letter_was during drain" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("ll-clear")
+  let db = css_real_db(sh, "ll-clear")
+  ll_older(db)
+  let model : Map[String, String] = Map::new()
+  for i in 1..<11 { ll_put(db, model, "ws/a", 7, i, 40000, "c" + i.to_string()) }
+  // Start copy + copy at least one batch into letter_next.
+  ll_must(store::maint_letter_layout(db, None, 2) is store::MaintStepped::More(true), "started")
+  ll_must(store::maint_letter_layout(db, None, 2) is store::MaintStepped::More(true), "copied batch")
+  ll_must(mt_rows(db, "SELECT 1 FROM letter_next").length() > 0, "letter_next populated")
+  let copy_plan = ll_ok(store::clear_all_plan(db), "plan during copy")
+  ll_must(!copy_plan.whole, "unknown letter_copy triggers force safe fallback")
+  match store::clear_all_kept(db) { Ok(_) => (); Err(e) => panic("clear during copy: " + e) }
+  ll_must(mt_rows(db, "SELECT 1 FROM letter").length() == 0, "letter emptied")
+  ll_must(mt_rows(db, "SELECT 1 FROM letter_next").length() == 0, "letter_next emptied by trigger")
+  ll_must(ll_has_obj(db, "trigger", "letter_copy_drop"), "copy triggers kept")
+
+  // Re-populate during copy, finish through swap into drain, then clearAll during drain.
+  model.clear()
+  for i in 1..<5 { ll_put(db, model, "ws/a", 7, i, 1000, "d" + i.to_string()) }
+  let mut n = 0
+  while !ll_has_obj(db, "table", "letter_was") {
+    ll_must(!(store::maint_letter_layout(db, None, 4) is store::MaintStepped::Failed(_)), "to swap")
+    n += 1
+    ll_must(n < 20, "swapped")
+  }
+  ll_must(mt_rows(db, "SELECT 1 FROM letter_was").length() == 4, "letter_was has 4 rows")
+  match store::clear_all_kept(db) { Ok(_) => (); Err(e) => panic("clear during drain: " + e) }
+  ll_must(mt_rows(db, "SELECT 1 FROM letter").length() == 0, "letter empty after drain clear")
+  ll_must(mt_rows(db, "SELECT 1 FROM letter_was").length() == 0, "letter_was empty after drain clear")
+  ll_must(store::maint_letter_layout(db, None, 4) is store::MaintStepped::More(false), "drops empty letter_was")
+  ll_must(!ll_has_obj(db, "table", "letter_was"), "letter_was dropped")
+  db.close()
+  sh.dispose()
+}

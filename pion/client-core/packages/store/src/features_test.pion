@@ -31,16 +31,18 @@ test "features: the registry's experimental features, on as the prefs keep them,
   ft_must(ft_text(features_of(prefs, true)) == "{\"board\":false,\"cmdQuote\":true,\"plugins\":false,\"commaLook\":true,\"winTextPolish\":false,\"telegram\":false,\"inbox\":false,\"remoteWorkspace\":false,\"agentClickModel\":false,\"monoidLink\":false,\"backupSlowTiming\":true}", "featuresOf beta: " + ft_text(features_of(prefs, true)))
   ft_must(feature_enabled("cmdQuote", prefs, false) && !feature_enabled("board", prefs, true) && !feature_enabled("projects", prefs, true), "featureEnabled")
   let items = ft_text(experimental_items_of(prefs, false))
-  ft_must(items == "[{\"id\":\"board\",\"enabled\":false},{\"id\":\"cmdQuote\",\"enabled\":true},{\"id\":\"plugins\",\"enabled\":false},{\"id\":\"commaLook\",\"enabled\":true},{\"id\":\"winTextPolish\",\"enabled\":false},{\"id\":\"telegram\",\"enabled\":false},{\"id\":\"inbox\",\"enabled\":false},{\"id\":\"remoteWorkspace\",\"enabled\":false},{\"id\":\"agentClickModel\",\"enabled\":false}]", "experimentalItemsOf: " + items)
+  ft_must(items == "[{\"id\":\"board\",\"enabled\":false},{\"id\":\"cmdQuote\",\"enabled\":true},{\"id\":\"commaLook\",\"enabled\":true},{\"id\":\"winTextPolish\",\"enabled\":false},{\"id\":\"telegram\",\"enabled\":false},{\"id\":\"inbox\",\"enabled\":false},{\"id\":\"remoteWorkspace\",\"enabled\":false},{\"id\":\"agentClickModel\",\"enabled\":false}]", "experimentalItemsOf: " + items)
+  ft_must(is_workspace_feature("plugins") && !is_workspace_feature("board") && !is_workspace_feature("nope"), "those a workspace's managers turn on")
+  ft_must(feature_enabled("plugins", ft_parse("{\"experimental\":{\"plugins\":true}}"), false), "what a device chose of one before is still read")
   ft_must(station_feature_ids() == ["stationBackupSlowTiming"], "station beta feature registered")
 }
 
 test "features: beta, betaOnly and station features decided by the channel as the registry says" {
   let reg = [
-    FeatureSpec::{ id: "b", stage: "beta", beta_only: false, station: false, default_on: false },
-    FeatureSpec::{ id: "s", stage: "beta", beta_only: false, station: true, default_on: false },
-    FeatureSpec::{ id: "x", stage: "experimental", beta_only: true, station: false, default_on: false },
-    FeatureSpec::{ id: "y", stage: "experimental", beta_only: false, station: false, default_on: false },
+    FeatureSpec::{ id: "b", stage: "beta", beta_only: false, station: false, default_on: false, workspace: false },
+    FeatureSpec::{ id: "s", stage: "beta", beta_only: false, station: true, default_on: false, workspace: false },
+    FeatureSpec::{ id: "x", stage: "experimental", beta_only: true, station: false, default_on: false, workspace: false },
+    FeatureSpec::{ id: "y", stage: "experimental", beta_only: false, station: false, default_on: false, workspace: false },
   ]
   let prefs = ft_parse("{\"experimental\":{\"x\":true,\"y\":true,\"b\":true}}")
   ft_must(feature_enabled("b", prefs, true, registry=reg) && !feature_enabled("b", prefs, false, registry=reg), "beta: the channel's")
@@ -111,8 +113,8 @@ test "features: one on by default is on till the device says false, the default 
   ft_must(ft_text(experimental_json(off)) == "{\"commaLook\":false,\"cmdQuote\":true}", "what is kept: " + ft_text(experimental_json(off)))
   ft_must(ft_text(experimental_json(ft_parse("{\"experimental\":{\"commaLook\":true}}"))) == "{}", "the default said: none kept")
   let reg = [
-    FeatureSpec::{ id: "d", stage: "experimental", beta_only: false, station: false, default_on: true },
-    FeatureSpec::{ id: "x", stage: "experimental", beta_only: true, station: false, default_on: true },
+    FeatureSpec::{ id: "d", stage: "experimental", beta_only: false, station: false, default_on: true, workspace: false },
+    FeatureSpec::{ id: "x", stage: "experimental", beta_only: true, station: false, default_on: true, workspace: false },
   ]
   ft_must(ft_text(experimental_items_of(base_codec::Json::Null, false, registry=reg)) == "[{\"id\":\"d\",\"enabled\":true}]", "items: on by default")
   ft_must(ft_text(experimental_items_of(ft_parse("{\"experimental\":{\"d\":false}}"), false, registry=reg)) == "[{\"id\":\"d\",\"enabled\":false}]", "items: off as said")

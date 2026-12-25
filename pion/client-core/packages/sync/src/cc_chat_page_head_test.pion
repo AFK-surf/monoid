@@ -1,4 +1,5 @@
 import "base_codec"
+import "core_bus"
 import "effect"
 import "present"
 import "protocol"
@@ -88,7 +89,7 @@ test "chat page head: empty outbox after a card reply, outputs match a full chat
   for name in ["imageNear", "chatThings", "chatLetters"] {
     c.chat_page_reads.clear()
     let topic = protocol::Topic::{ name, params: [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(7)), ("path", base_codec::json_str("/w/k1/shot.png"))] }
-    let actual = match c.evaluate_view_topic(12L, topic) { Some(protocol::CoreEvent::Value(_, v, _)) => v; _ => panic(name) }
+    let actual = page_test_said(c.evaluate_view_topic(12L, topic))
     c.chat_page_reads.clear()
     if name == "chatLetters" {
       let value = present::chat_letters_value(title, summary, agents, entries, letters, whole, people, c.page_md(CO_ST, 7), c.lang, c.cloud_origin)
@@ -103,8 +104,8 @@ test "chat page head: empty outbox after a card reply, outputs match a full chat
         head_same(actual, present::as_shaped("ImageNear", near), name)
       } else {
         let things = match drawn.things { Some(t) => t; None => panic(name) }
-        let value = present::chat_things_value(title, whole, things, "", fn(p) { p }, c.choose_now(), c.utc_offset_min, c.lang)
-        head_same(actual, c.page_shaped(topic, "ChatThingsView", value), name)
+        let value = core_bus::TypedView::ChatThings(present::chat_things_view(whole, things, things.pulls(), "", c.station_clock()))
+        head_same(actual, cst_parse(core_bus::view_text(value).1), name)
       }
     }
   }

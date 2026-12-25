@@ -10,7 +10,7 @@ import { request } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
 import { zstdDecompressSync } from "node:zlib";
-import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
 import { Store } from "../../../../station/src/store/store.ts";
 import { makeGrantKeysAndSigner } from "./member-door.ts";
 import { binOf, fresh, given, launch, plane, readJson, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";

@@ -13,7 +13,7 @@ import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { keyPart, sandboxName } from "../../../../station/src/agents/sandbox-name.ts";
+import { keyPart, sandboxName } from "../../../../station/test/support/agents/sandbox-name.ts";
 import { giveBackfill, releaseStoppedBackfill, takeBackfill } from "../../../../station/src/store/backfill.ts";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");

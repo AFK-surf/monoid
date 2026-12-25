@@ -353,7 +353,7 @@ const R20_REPLACE_MOST = {
 // Rule 21: the `WITHOUT ROWID` tables that hold a wide column beside their key, which only fall.
 const R21_WIDE_WITHOUT_ROWID = new Set([
   "chat_linked_meta", "chat_marks_row", "chat_marks_sum", "chat_opened_named", "chat_opened_pack",
-  "entry", "entry_media", "entry_preview", "letter",
+  "entry", "entry_media", "entry_preview",
   "pc_station_head", "pc_view_gen", "session_detail_jobs", "session_job", "shared_meta", "station_overview_profiles",
   "station_profile", "transcript",
 ]);
@@ -379,7 +379,7 @@ const R22_UNTYPED_TOPICS = new Set([
 // How many those are, held exactly: a topic added there fails, and one made typed lowers it.
 const R22_UNTYPED_MOST = 91;
 // How many functions of `core_bus` still read a view's struct back out of JSON (`typed_*_from_base`), held exactly.
-const R22_BRIDGE_MOST = 10;
+const R22_BRIDGE_MOST = 9;
 const BRIDGE_DIR = "packages/core_bus/src/";
 const R22_BRIDGE = /\bfn\s+(typed_\w*_from_base)\b/g;
 const BUS_OUT_SRC = "packages/core_runtime/src/bus_out.pion";

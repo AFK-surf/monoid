@@ -1,0 +1,388 @@
+import "host_native"
+import "host_runtime"
+import "station_sys"
+
+fn pe_listen_loopback() -> (Int, Int) {
+  let pp = ptr_alloc(4L)
+  ptr_write_i32(pp, 0L, 0)
+  let lfd = hc_tcp_listen_loopback(pp)
+  let port = ptr_read_i32(pp, 0L)
+  ptr_free(pp)
+  debug_assert(lfd >= 0 && port > 0, "listen loopback failed")
+  (lfd, port)
+}
+
+fn pe_accept_one(sc : Scope, lfd : Int) -> Channel[Int] {
+  let ch : Channel[Int] = Channel::new(1)
+  spawn(sc, fn() -> Unit {
+    let deadline = clock_monotonic_us() + 5000L * 1000L
+    let mut accepted = -1
+    while clock_monotonic_us() < deadline {
+      let rem = ((deadline - clock_monotonic_us() + 999L) / 1000L).to_int()
+      if rem <= 0 { break }
+      let cfd = hc_unix_accept(lfd, -1, if rem < 200 { rem } else { 200 })
+      if cfd == -2 { continue }
+      accepted = cfd
+      break
+    }
+    let _ = ch.send(accepted)
+  })
+  ch
+}
+
+fn pe_fd_pair(sc : Scope) -> (Int, Int) {
+  let (lfd, port) = pe_listen_loopback()
+  let acc = pe_accept_one(sc, lfd)
+  let client_fd = hc_tcp_dial_bound("".as_cstr(), "127.0.0.1".as_cstr(), port, -1, 5000)
+  debug_assert(client_fd >= 0, "dial loopback pair failed")
+  let server_fd = match acc.recv_timeout(5000L) {
+    Ok(Some(fd)) if fd >= 0 => fd
+    _ => panic("accept loopback pair failed")
+  }
+  hc_unix_close(lfd)
+  (client_fd, server_fd)
+}
+
+fn pe_read_until_eof(fd : Int, max_wait_ms : Int64) -> (Bytes, Bool) {
+  let deadline = clock_monotonic_us() + max_wait_ms * 1000L
+  let mut out = Bytes::new(0)
+  let buf = ptr_alloc(4096L)
+  let mut saw_eof = false
+  while true {
+    let rem = ((deadline - clock_monotonic_us() + 999L) / 1000L).to_int()
+    if rem <= 0 { break }
+    let n = hc_unix_read_wait(fd, -1, if rem < 200 { rem } else { 200 }, buf, 4096)
+    if n == -2 { continue }
+    if n == 0 {
+      saw_eof = true
+      break
+    }
+    if n < 0 { break }
+    out = linux_x11_concat(out, bytes_from_ptr(buf, n))
+  }
+  ptr_free(buf)
+  (out, saw_eof)
+}
+
+fn pe_read_some(fd : Int, max_wait_ms : Int64) -> Bytes {
+  let deadline = clock_monotonic_us() + max_wait_ms * 1000L
+  let buf = ptr_alloc(4096L)
+  let mut out = Bytes::new(0)
+  while true {
+    let rem = ((deadline - clock_monotonic_us() + 999L) / 1000L).to_int()
+    if rem <= 0 { break }
+    let n = hc_unix_read_wait(fd, -1, if rem < 200 { rem } else { 200 }, buf, 4096)
+    if n == -2 { continue }
+    if n > 0 { out = bytes_from_ptr(buf, n) }
+    break
+  }
+  ptr_free(buf)
+  out
+}
+
+fn pe_assert_immediate_eof(fd : Int, label : String) -> Unit {
+  let buf = ptr_alloc(64L)
+  let deadline = clock_monotonic_us() + 500L * 1000L
+  let mut got = -2
+  while clock_monotonic_us() < deadline {
+    let rem = ((deadline - clock_monotonic_us() + 999L) / 1000L).to_int()
+    if rem <= 0 { break }
+    let n = hc_unix_read_wait(fd, -1, rem, buf, 64)
+    if n == -2 { continue }
+    got = n
+    break
+  }
+  ptr_free(buf)
+  debug_assert(got == 0, label + ": expected peer EOF before caller closes fd, got " + got.to_string())
+}
+
+fn pe_binary_payload() -> Bytes {
+  let head = "RESP-OK".to_bytes()
+  let tail = "AFTER-2S".to_bytes()
+  let out = Bytes::new(head.length() + 1 + tail.length())
+  for i in 0..<head.length() { out[i] = head[i] }
+  out[head.length()] = 0.to_byte()
+  for i in 0..<tail.length() { out[head.length() + 1 + i] = tail[i] }
+  out
+}
+
+fn pe_bytes_eq(a : Bytes, b : Bytes) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    if a[i] != b[i] { return false }
+  }
+  true
+}
+
+test "pool_egress_pipe_bridge survives silent upstream past 2s, preserves binary payload, and drains clean client half-close" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let want = pe_binary_payload()
+  scope(w, fn(sc : Scope) -> Unit {
+    let (client_end, proxy_client) = pe_fd_pair(sc)
+    let (up_lfd, up_port) = pe_listen_loopback()
+    let up_acc = pe_accept_one(sc, up_lfd)
+    let upstream = match host_native::sock_dial("127.0.0.1", up_port, -1, 5000) {
+      Ok(h) => h
+      Err(e) => panic("sock_dial failed: " + e)
+    }
+    let up_srv = match up_acc.recv_timeout(5000L) {
+      Ok(Some(fd)) if fd >= 0 => fd
+      _ => panic("accept upstream failed")
+    }
+    hc_unix_close(up_lfd)
+
+    let stop = host_runtime::CancelToken::new()
+    let abort_delay : Channel[Bool] = Channel::new(1)
+    let bridge_done : Channel[Bool] = Channel::new(1)
+    let srv_ok : Channel[Bool] = Channel::new(1)
+
+    spawn(sc, fn() -> Unit {
+      pool_egress_pipe_bridge(w, sc, proxy_client, upstream, stop)
+      let _ = bridge_done.send(true)
+    })
+
+    spawn(sc, fn() -> Unit {
+      let (req, saw_eof) = pe_read_until_eof(up_srv, 5000L)
+      let ok_req = req.to_string() == "REQ-HALF-CLOSE" && saw_eof
+      // Hold upstream silent past the previous 2000ms sock_read kill window before answering.
+      let _ = abort_delay.recv_timeout(2150L)
+      let payload = pe_binary_payload()
+      let wrote = pool_egress_write_bytes(up_srv, -1, payload)
+      hc_unix_close(up_srv)
+      let _ = srv_ok.send(ok_req && wrote)
+    })
+
+    debug_assert(pool_egress_write_str(client_end, -1, "REQ-HALF-CLOSE"), "write client request")
+    hc_sock_shutdown_write(client_end)
+
+    let (got, got_eof) = pe_read_until_eof(client_end, 6000L)
+    let _ = abort_delay.send(true)
+    debug_assert(got_eof, "expected clean EOF from bridge after delayed upstream reply")
+    debug_assert(pe_bytes_eq(got, want), "binary response after >2s silence and half-close must arrive intact")
+    debug_assert(srv_ok.recv_timeout(2000L) == Ok(Some(true)), "upstream must observe client half-close EOF and write reply")
+    debug_assert(bridge_done.recv_timeout(2000L) == Ok(Some(true)), "bridge must finish after clean close")
+
+    host_native::sock_close(upstream)
+    hc_unix_close(proxy_client)
+    hc_unix_close(client_end)
+  })
+}
+
+test "pool_egress_pipe_bridge wakes silent sock_read immediately on stop and joins worker before returning" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  scope(w, fn(sc : Scope) -> Unit {
+    let (client_end, proxy_client) = pe_fd_pair(sc)
+    let (up_lfd, up_port) = pe_listen_loopback()
+    let up_acc = pe_accept_one(sc, up_lfd)
+    let upstream = match host_native::sock_dial("127.0.0.1", up_port, -1, 5000) {
+      Ok(h) => h
+      Err(e) => panic("sock_dial failed: " + e)
+    }
+    let up_srv = match up_acc.recv_timeout(5000L) {
+      Ok(Some(fd)) if fd >= 0 => fd
+      _ => panic("accept upstream failed")
+    }
+    hc_unix_close(up_lfd)
+
+    let stop = host_runtime::CancelToken::new()
+    let ready : Channel[Bool] = Channel::new(1)
+    let release_srv : Channel[Bool] = Channel::new(1)
+    let bridge_done : Channel[Bool] = Channel::new(1)
+
+    spawn(sc, fn() -> Unit {
+      pool_egress_pipe_bridge(w, sc, proxy_client, upstream, stop)
+      let _ = bridge_done.send(true)
+    })
+
+    spawn(sc, fn() -> Unit {
+      let req = pe_read_some(up_srv, 5000L)
+      let _ = ready.send(req.to_string() == "IDLE-CHECK")
+      let _ = release_srv.recv_timeout(5000L)
+      hc_unix_close(up_srv)
+    })
+
+    debug_assert(pool_egress_write_str(client_end, -1, "IDLE-CHECK"), "write idle check")
+    debug_assert(ready.recv_timeout(3000L) == Ok(Some(true)), "upstream received initial frame")
+
+    let t0 = clock_monotonic_us()
+    host_runtime::cancel(stop)
+    debug_assert(bridge_done.recv_timeout(1500L) == Ok(Some(true)), "bridge must return promptly on stop cancel")
+    let elapsed_ms = (clock_monotonic_us() - t0) / 1000L
+    debug_assert(elapsed_ms < 1500L, "stop cancel elapsed too long: " + elapsed_ms.to_string())
+
+    // proxy_client is still open: client EOF proves the upstream worker already ran shutdown(SHUT_WR) and exited.
+    pe_assert_immediate_eof(client_end, "bridge stop cancel")
+
+    let _ = release_srv.send(true)
+    host_native::sock_close(upstream)
+    hc_unix_close(proxy_client)
+    hc_unix_close(client_end)
+  })
+}
+
+test "pool_egress_pipe_bridge_with_drain joins worker before returning when half-close drain times out" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  scope(w, fn(sc : Scope) -> Unit {
+    let (client_end, proxy_client) = pe_fd_pair(sc)
+    let (up_lfd, up_port) = pe_listen_loopback()
+    let up_acc = pe_accept_one(sc, up_lfd)
+    let upstream = match host_native::sock_dial("127.0.0.1", up_port, -1, 5000) {
+      Ok(h) => h
+      Err(e) => panic("sock_dial failed: " + e)
+    }
+    let up_srv = match up_acc.recv_timeout(5000L) {
+      Ok(Some(fd)) if fd >= 0 => fd
+      _ => panic("accept upstream failed")
+    }
+    hc_unix_close(up_lfd)
+
+    let stop = host_runtime::CancelToken::new()
+    let fin_seen : Channel[Bool] = Channel::new(1)
+    let release_srv : Channel[Bool] = Channel::new(1)
+    let bridge_done : Channel[Bool] = Channel::new(1)
+
+    spawn(sc, fn() -> Unit {
+      pool_egress_pipe_bridge_with_drain(w, sc, proxy_client, upstream, stop, 80L)
+      let _ = bridge_done.send(true)
+    })
+
+    spawn(sc, fn() -> Unit {
+      let (req, saw_eof) = pe_read_until_eof(up_srv, 5000L)
+      let _ = fin_seen.send(req.to_string() == "HANG-BRIDGE" && saw_eof)
+      let _ = release_srv.recv_timeout(5000L)
+      hc_unix_close(up_srv)
+    })
+
+    debug_assert(pool_egress_write_str(client_end, -1, "HANG-BRIDGE"), "write hang req")
+    hc_sock_shutdown_write(client_end)
+    debug_assert(fin_seen.recv_timeout(3000L) == Ok(Some(true)), "upstream must observe half-close EOF")
+    debug_assert(bridge_done.recv_timeout(1500L) == Ok(Some(true)), "bridge must exit after short drain timeout")
+
+    // proxy_client is still open: immediate EOF proves worker finished before return (no FD use-after-close).
+    pe_assert_immediate_eof(client_end, "bridge drain timeout")
+
+    let _ = release_srv.send(true)
+    host_native::sock_close(upstream)
+    hc_unix_close(proxy_client)
+    hc_unix_close(client_end)
+  })
+}
+
+test "pool_egress_pipe_fds drains clean half-close, cancels drain promptly on stop, and joins worker before returning on timeout" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  scope(w, fn(sc : Scope) -> Unit {
+    // 1. Clean half-close drains delayed upstream reply intact.
+    {
+      let (client_end, proxy_client) = pe_fd_pair(sc)
+      let (proxy_up, up_srv) = pe_fd_pair(sc)
+      let stop = host_runtime::CancelToken::new()
+      let fin_seen : Channel[Bool] = Channel::new(1)
+      let allow_reply : Channel[Bool] = Channel::new(1)
+      let pipe_done : Channel[Bool] = Channel::new(1)
+
+      spawn(sc, fn() -> Unit {
+        pool_egress_pipe_fds(w, sc, proxy_client, proxy_up, stop)
+        let _ = pipe_done.send(true)
+      })
+
+      spawn(sc, fn() -> Unit {
+        let (req, saw_eof) = pe_read_until_eof(up_srv, 5000L)
+        let _ = fin_seen.send(req.to_string() == "PING-FD" && saw_eof)
+        let _ = allow_reply.recv_timeout(5000L)
+        let _ = pool_egress_write_str(up_srv, -1, "PONG-FD")
+        hc_unix_close(up_srv)
+      })
+
+      debug_assert(pool_egress_write_str(client_end, -1, "PING-FD"), "write ping fd")
+      hc_sock_shutdown_write(client_end)
+      debug_assert(fin_seen.recv_timeout(3000L) == Ok(Some(true)), "fd upstream must see client half-close EOF")
+      let _ = allow_reply.send(true)
+
+      let (got, got_eof) = pe_read_until_eof(client_end, 3000L)
+      debug_assert(got_eof && got.to_string() == "PONG-FD", "fd half-close reply lost: " + got.to_string())
+      debug_assert(pipe_done.recv_timeout(2000L) == Ok(Some(true)), "pipe_fds must finish cleanly")
+      hc_unix_close(proxy_up)
+      hc_unix_close(proxy_client)
+      hc_unix_close(client_end)
+    }
+
+    // 2. Proxy stop interrupts the 15s half-close drain window promptly and joins the worker before returning.
+    {
+      let (client_end, proxy_client) = pe_fd_pair(sc)
+      let (proxy_up, up_srv) = pe_fd_pair(sc)
+      let stop = host_runtime::CancelToken::new()
+      let in_drain : Channel[Bool] = Channel::new(1)
+      let release_srv : Channel[Bool] = Channel::new(1)
+      let pipe_done : Channel[Bool] = Channel::new(1)
+
+      spawn(sc, fn() -> Unit {
+        pool_egress_pipe_fds(w, sc, proxy_client, proxy_up, stop)
+        let _ = pipe_done.send(true)
+      })
+
+      spawn(sc, fn() -> Unit {
+        let (req, saw_eof) = pe_read_until_eof(up_srv, 5000L)
+        let _ = in_drain.send(req.to_string() == "DRAIN-STOP" && saw_eof)
+        let _ = release_srv.recv_timeout(5000L)
+        hc_unix_close(up_srv)
+      })
+
+      debug_assert(pool_egress_write_str(client_end, -1, "DRAIN-STOP"), "write drain stop req")
+      hc_sock_shutdown_write(client_end)
+      debug_assert(in_drain.recv_timeout(3000L) == Ok(Some(true)), "upstream must see EOF before stop")
+
+      let t0 = clock_monotonic_us()
+      host_runtime::cancel(stop)
+      debug_assert(pipe_done.recv_timeout(1500L) == Ok(Some(true)), "stop must cancel 15s drain promptly")
+      let elapsed_ms = (clock_monotonic_us() - t0) / 1000L
+      debug_assert(elapsed_ms < 1500L, "stop during drain stalled: " + elapsed_ms.to_string())
+
+      // proxy_client is still open: immediate EOF proves upstream worker exited before return.
+      pe_assert_immediate_eof(client_end, "pipe_fds stop during drain")
+
+      let _ = release_srv.send(true)
+      hc_unix_close(proxy_up)
+      hc_unix_close(proxy_client)
+      hc_unix_close(client_end)
+    }
+
+    // 3. Half-close drain timeout cancels conn_stop and joins worker unconditionally before returning.
+    {
+      let (client_end, proxy_client) = pe_fd_pair(sc)
+      let (proxy_up, up_srv) = pe_fd_pair(sc)
+      let stop = host_runtime::CancelToken::new()
+      let fin_seen : Channel[Bool] = Channel::new(1)
+      let release_srv : Channel[Bool] = Channel::new(1)
+      let pipe_done : Channel[Bool] = Channel::new(1)
+
+      spawn(sc, fn() -> Unit {
+        pool_egress_pipe_fds_with_drain(w, sc, proxy_client, proxy_up, stop, 80L)
+        let _ = pipe_done.send(true)
+      })
+
+      spawn(sc, fn() -> Unit {
+        let (req, saw_eof) = pe_read_until_eof(up_srv, 5000L)
+        let _ = fin_seen.send(req.to_string() == "DRAIN-TMO" && saw_eof)
+        let _ = release_srv.recv_timeout(5000L)
+        hc_unix_close(up_srv)
+      })
+
+      debug_assert(pool_egress_write_str(client_end, -1, "DRAIN-TMO"), "write drain timeout req")
+      hc_sock_shutdown_write(client_end)
+      debug_assert(fin_seen.recv_timeout(3000L) == Ok(Some(true)), "upstream must see EOF before drain timeout")
+      debug_assert(pipe_done.recv_timeout(1500L) == Ok(Some(true)), "pipe_fds must exit after short drain timeout")
+
+      // proxy_client is still open: immediate EOF proves upstream worker exited before return.
+      pe_assert_immediate_eof(client_end, "pipe_fds drain timeout")
+
+      let _ = release_srv.send(true)
+      hc_unix_close(proxy_up)
+      hc_unix_close(proxy_client)
+      hc_unix_close(client_end)
+    }
+  })
+}

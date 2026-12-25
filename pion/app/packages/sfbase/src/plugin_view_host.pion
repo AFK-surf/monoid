@@ -34,7 +34,7 @@ import "wasm_vm"
 // is touched.
 //
 // Before its module is audited or compiled, the view's API (`views.sidebar_applet`, `plugin_proto`'s surface_api.pion) is held to
-// what this app speaks, its alphas only while 实验性功能's `plugins` is on (plugin_view_api): one built for a newer app,
+// what this app speaks, its alphas only while its workspace's plugins are on (plugin_view_api): one built for a newer app,
 // an older one, or an experiment turned off stops it at once (`api_host_too_old`, `api_plugin_too_old`,
 // `api_alpha_disabled`), no module compiled, no memory held. `OP_UI_INIT` tells it what it runs under: `hostApi` (the
 // version both speak) and `capabilities` (plugin_view_capabilities), each a field a view built before may ignore.
@@ -254,7 +254,20 @@ pub fn plugin_view_of(ws : String, station : String, plugin : String, view : Str
 }
 
 ///|
-/// Every view stopped and let go of (实验性功能's `plugins` turned off, a run's end, tests): one a page still holds
+/// The views of every workspace whose plugins are off now (plugins_on) stopped and let go of.
+pub fn plugin_views_off() -> Unit {
+  let off = collections::arr_filter(plugin_views, fn(v) { !signals::untracked(fn() { plugins_on(v.ws) }) })
+  if off.is_empty() { return }
+  let on = collections::arr_filter(plugin_views, fn(v) { signals::untracked(fn() { plugins_on(v.ws) }) })
+  for v in off {
+    plugin_view_stop(v, "disabled")
+  }
+  plugin_views.clear()
+  plugin_views.extend(on)
+}
+
+///|
+/// Every view stopped and let go of (a run's end, tests): one a page still holds
 /// never begins again.
 pub fn plugin_views_clear() -> Unit {
   for v in plugin_views {
@@ -383,10 +396,10 @@ pub fn plugin_view_load(v : PluginView, sha : String, manifest_text : String, gr
 ///|
 /// What a view of `slot` (`sidebar_applet` or `main_page`) may run under here: `Ok` the API version both speak, else
 /// the refusal's code (`api_host_too_old`, `api_plugin_too_old`, `api_alpha_disabled`), an alpha taken only while
-/// 实验性功能's `plugins` is on.
-pub fn plugin_view_api_for(m : proto::Manifest, slot : String) -> Result[String, String] {
+/// workspace `ws`'s plugins are on (plugins_on).
+pub fn plugin_view_api_for(m : proto::Manifest, slot : String, ws : String) -> Result[String, String] {
   let point = "views." + slot
-  plugin_view_api_for_with(m, point, proto::api_supports_of(point), plugins_feature.untracked())
+  plugin_view_api_for_with(m, point, proto::api_supports_of(point), signals::untracked(fn() { plugins_on(ws) }))
 }
 
 ///|
@@ -405,9 +418,10 @@ pub fn plugin_view_api_for_with(m : proto::Manifest, point : String, supported :
 
 ///|
 /// What a sidebar applet's view may run under here: `Ok` the API version both speak, else the refusal's code
-/// (`api_host_too_old`, `api_plugin_too_old`, `api_alpha_disabled`), an alpha taken only while 实验性功能's `plugins` is on.
-pub fn plugin_view_api(m : proto::Manifest) -> Result[String, String] {
-  plugin_view_api_for(m, "sidebar_applet")
+/// (`api_host_too_old`, `api_plugin_too_old`, `api_alpha_disabled`), an alpha taken only while workspace
+/// `ws`'s plugins are on.
+pub fn plugin_view_api(m : proto::Manifest, ws : String) -> Result[String, String] {
+  plugin_view_api_for(m, "sidebar_applet", ws)
 }
 
 ///|
@@ -424,7 +438,7 @@ fn pv_init_fields(v : PluginView) -> Array[(String, proto::Json)] {
   let fields = [("state", pv_state_proto(v))]
   match v.manifest {
     Some(m) =>
-    match plugin_view_api_for(m, v.slot) {
+    match plugin_view_api_for(m, v.slot, v.ws) {
       Ok(api) => fields.push(("hostApi", proto::js(api)))
       Err(_) => ()
     }
@@ -496,7 +510,7 @@ fn pv_check(v : PluginView, sha : String, text : String, granted : String, bytes
   let check_slot = if slot != "" { slot } else { "sidebar_applet" }
   // (its API before its module is audited or its title said: one built for a newer app may import what this one
   // does not serve)
-  match plugin_view_api_for(asked, check_slot) {
+  match plugin_view_api_for(asked, check_slot, v.ws) {
     Err(code) => return Err(PvRefused::Api(code))
     Ok(_) => ()
   }

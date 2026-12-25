@@ -280,6 +280,10 @@ _WEB_BUILD_PR_DIRECT_EXACT = frozenset({
     "pion/app/scripts/fetch-web-worker-deps.mjs",
     "pion/app/scripts/memory-idb.mjs",
     "pion/app/scripts/test-stillfail-web.mjs",
+    "pion/app/scripts/web-words.mjs",
+    "pion/app/scripts/word-tables.mjs",
+    "pion/app/packages/settings/src/words_fetched.pion",
+    "pion/app/packages/sfbase/src/words_fetched.pion",
     # (invar's SFDELTA1 decoder the service worker carries: build-stillfail.sh web refuses a copy unlike the pinned invar's)
     "web/vendor/invar-wasm-delta.mjs",
     "web/src/app/boot-fetch.ts",
@@ -1170,6 +1174,7 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/station-host-macos-cleanup.sh",
     "scripts/station-shared-table-guard.ts",
     "scripts/station-slice.sh",
+    "scripts/station-support-apart.ts",
     "scripts/station-windows-posix-guard.ts",
     "scripts/station-words.allow",
     "scripts/station-words.ts",

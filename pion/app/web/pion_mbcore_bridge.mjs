@@ -1,6 +1,7 @@
 // still.fail's core and carried files for the pure-Pion web app (`pion/app/packages/stillfail_web`), beside Invar's
 // `web/pion_host_bridge.mjs`: the `pion_rt.mb_core_web_*` imports of `packages/core/src/wasm.pion` and the
-// `pion_rt.mb_stillfail_web_*` imports of `packages/stillfail/src/platform_wasm.pion`, each the same as
+// `pion_rt.mb_stillfail_web_*` imports of `packages/stillfail/src/platform_wasm.pion` and
+// `packages/sfbase/src/words_fetched.pion`, each the same as
 // `core/js.mbt` and `stillfail/link_js.mbt` do on the MoonBit web build.
 //
 // The core is the page's `globalThis.__mbcore` (`web/src/app/core.ts`: `start`, `send(json, bytes|null)`, `stop`,
@@ -96,8 +97,9 @@ function tabStorage(page) {
   }
 }
 
-/// Adds the core's and the app's link imports to `rt.imports.pion_rt` (call before instantiating).
-export function attachMbcoreBridge(rt) {
+/// Adds the core's and the app's link imports to `rt.imports.pion_rt` (call before instantiating); `words`: the page's
+/// side of the app's words (words.mjs), none of them without it.
+export function attachMbcoreBridge(rt, words) {
   const core = () => globalThis.__mbcore;
   const bytesAt = (ptr, len) => {
     const p = Number(ptr), n = Number(len);
@@ -151,6 +153,15 @@ export function attachMbcoreBridge(rt) {
     },
     mb_stillfail_web_tab_workspace_forget_stale() {
       tabWorkspaceForgetStale();
+    },
+    mb_stillfail_web_words_first() {
+      return rt.mkCStr(words?.lang ?? "zh");
+    },
+    mb_stillfail_web_words_file(langPtr, langLen) {
+      return rt.mkCStr(words?.take(rt.readUtf8(langPtr, langLen)) ?? "");
+    },
+    mb_stillfail_web_words_want(langPtr, langLen) {
+      words?.want(rt.readUtf8(langPtr, langLen));
     },
     mb_stillfail_web_tell(wPtr, wLen, aPtr, aLen, bPtr, bLen, n, m) {
       const R = globalThis.__mbreports;

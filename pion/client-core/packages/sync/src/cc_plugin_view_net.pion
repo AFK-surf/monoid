@@ -176,7 +176,7 @@ fn ClientCore::plugin_net_ask_k(self : ClientCore, a : PluginAsk, s : PluginNetS
             plugin: a.id,
             manifest: e.manifest_json,
             granted: e.granted_caps,
-            alpha: self.stt_device_alpha(),
+            alpha: self.stt_device_alpha(a.ws),
             epoch: read.registry.epoch,
           },
         ),

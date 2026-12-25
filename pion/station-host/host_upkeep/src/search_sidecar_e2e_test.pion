@@ -564,7 +564,9 @@ fn sse_drift(mode : String) -> Unit {
   }
   debug_assert(injected, "expected at least one P1 yield to inject concurrent write")
   let telem = stepper.sidecar_telemetry()
-  debug_assert(telem.0 == "fallback:snapshot_changed", "expected fallback:snapshot_changed got " + telem.0)
+  // Appended rows bring the candidates up (no fall back to every thread): the long thread under way is scanned whole
+  // again from its unread blocks' buffer, the skipped one read with the new candidates.
+  debug_assert(telem.0 == "hit", "appended rows keep the sidecar, got " + telem.0)
 
   let raw_items : Array[base_codec::Json] = []
   for s in stepper.result_raw() {
@@ -573,10 +575,10 @@ fn sse_drift(mode : String) -> Unit {
   let raw_groups = base_codec::json_stringify(base_codec::json_arr(raw_items))
   let keys = sse_hit_keys(raw_groups)
   // Expect 5 original + 2 concurrently inserted = 7 unique hits, zero duplicates!
-  debug_assert(keys.length() == 7, "expected 7 unique hits after drift fallback, got " + keys.length().to_string() + " keys=" + keys.join(","))
+  debug_assert(keys.length() == 7, "expected 7 unique hits after the refresh, got " + keys.length().to_string() + " keys=" + keys.join(","))
   let seen : Map[String, Bool] = Map::new()
   for k in keys {
-    debug_assert(!seen.contains(k), "duplicate hit key after fallback: " + k)
+    debug_assert(!seen.contains(k), "duplicate hit key after the refresh: " + k)
     seen.set(k, true)
   }
   debug_assert(seen.contains("m:" + skipped_id.to_string() + ":1"), "new hit in skipped thread")
@@ -753,7 +755,7 @@ test "search sidecar e2e: 5000-row thread with 2 hit blocks drops SQLite VM step
   sse_cleanup(dir)
 }
 
-test "search sidecar e2e: P2 drift rescans the next window" (w : World) {
+test "search sidecar e2e: P2 same-connection append refreshes candidates and scans the next window once" (w : World) {
   station_sys::set_world(w)
   let dir = sse_tmp("p2")
   let path = dir + "/stillfail.db"
@@ -781,7 +783,7 @@ test "search sidecar e2e: P2 drift rescans the next window" (w : World) {
       builders_search::ReadStepResult::Failed(e) => panic(e)
     }
   }
-  debug_assert(stepper.sidecar_telemetry().0 == "fallback:snapshot_changed", "P2 detects drift")
+  debug_assert(stepper.sidecar_telemetry().0 == "hit", "P2 append keeps the sidecar")
   debug_assert(sse_hit_keys("[" + stepper.result_raw().join(",") + "]") == ["m:129:1"], "next window scanned once")
   rc.close()
   db.close()
@@ -900,7 +902,8 @@ test "search sidecar e2e: ThreadsInThread coalesces PRAGMA data_version to 1 pre
   debug_assert(dv_before_pin == 1, "ThreadsInThread must issue 1 PRAGMA data_version before savepoint pin, got " + dv_before_pin.to_string())
   debug_assert(dv_total == 2, "ThreadsInThread total PRAGMA data_version must be 2 (1 merged + 1 pin), got " + dv_total.to_string())
 
-  // Adversarial: external second-connection commit before next ThreadsInThread step must invalidate window_revision & sidecar.
+  // Adversarial: an external second-connection commit into the thread under way, in a block it already scanned, before
+  // the next ThreadsInThread step: the candidates are brought up and that thread alone is scanned whole again.
   sse_add_entry(ext_db, 1L, 2L, "message", None, "dvp1needle external write", "[]", 601L)
   for _ in 0..<200 {
     match stepper.step(db, client) {
@@ -909,12 +912,12 @@ test "search sidecar e2e: ThreadsInThread coalesces PRAGMA data_version to 1 pre
       builders_search::ReadStepResult::Failed(e) => panic("stepper failed: " + e)
     }
   }
-  debug_assert(stepper.sidecar_telemetry().0 == "fallback:snapshot_changed", "external write in ThreadsInThread triggers drift")
+  debug_assert(stepper.sidecar_telemetry().0 == "hit", "external append in ThreadsInThread keeps the sidecar")
   let keys = sse_hit_keys("[" + stepper.result_raw().join(",") + "]")
   debug_assert(keys.length() == 10, "expected 10 unique hits (9 original + 1 external), got " + keys.length().to_string())
   let seen : Map[String, Bool] = Map::new()
   for k in keys {
-    debug_assert(!seen.contains(k), "duplicate key after P1 drift: " + k)
+    debug_assert(!seen.contains(k), "duplicate key after P1 refresh: " + k)
     seen.set(k, true)
   }
   debug_assert(seen.contains("m:1:2"), "missing external hit m:1:2")
@@ -993,7 +996,7 @@ test "search sidecar e2e: read_thread_window and thread_win hits cut PRAGMA data
   debug_assert(dv4_unb == 10, "unbounded 4-thread quiet walk must issue 10 PRAGMA data_version (down from 18), got " + dv4_unb.to_string())
 }
 
-test "search sidecar e2e: external write between P2 windows triggers savepoint pin drift fallback" (w : World) {
+test "search sidecar e2e: external append between P2 windows refreshes candidates at the savepoint pin" (w : World) {
   station_sys::set_world(w)
   let dir = sse_tmp("dv-p2-ext")
   let path = dir + "/stillfail.db"
@@ -1022,7 +1025,7 @@ test "search sidecar e2e: external write between P2 windows triggers savepoint p
       builders_search::ReadStepResult::Failed(e) => panic(e)
     }
   }
-  debug_assert(stepper.sidecar_telemetry().0 == "fallback:snapshot_changed", "P2 external write detects drift")
+  debug_assert(stepper.sidecar_telemetry().0 == "hit", "P2 external append keeps the sidecar")
   debug_assert(sse_hit_keys("[" + stepper.result_raw().join(",") + "]") == ["m:129:1"], "next window scanned once")
   ext_db.close()
   rc.close()

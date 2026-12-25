@@ -27,6 +27,7 @@ pub fn maint_specs() -> Array[MaintSpec] {
     MaintSpec::{ name: "slack.bot", whole: false, never: true, recurring: false, after: ["index", "chat.remake", "slack.fill"], n: 1, least: 1 },
     MaintSpec::{ name: "chat.opened", whole: false, never: true, recurring: false, after: ["chat.derive"], n: 32, least: 1 },
     MaintSpec::{ name: "opened.layout", whole: false, never: true, recurring: false, after: ["chat.opened"], n: 64, least: 1 },
+    MaintSpec::{ name: "letter.layout", whole: false, never: true, recurring: false, after: [], n: 64, least: 1 },
     MaintSpec::{ name: "session.detailMeta", whole: false, never: true, recurring: false, after: [], n: 16, least: 1 },
     MaintSpec::{ name: "session.jobCols", whole: false, never: true, recurring: false, after: [], n: 16, least: 1 },
     MaintSpec::{ name: "shared.reword", whole: false, never: true, recurring: false, after: [], n: 64, least: 1 },

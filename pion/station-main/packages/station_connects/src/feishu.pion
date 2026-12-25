@@ -405,6 +405,7 @@ pub fn feishu_parse_message_for_app(
     said = out
   } else if msg_type == "post" {
     let body = unwrap_post_body(content)
+    let listed = feishu_listed_files(content, body)
     let sb = StringBuilder::new()
     let title = station_common::trim_ascii(json_str_or(body, "title"))
     if title != "" {
@@ -489,12 +490,11 @@ pub fn feishu_parse_message_for_app(
                 } else if tag == "media" {
                   let k = json_str_or(el, "file_key")
                   if k != "" {
-                    let fname = json_str_or(el, "file_name")
                     let cover = json_str_or(el, "image_key")
                     files.push(
                       InboundFile::{
                         id: k,
-                        name: if fname != "" { fname } else { k + ".mp4" },
+                        name: feishu_post_video_name(el, k, listed),
                         size: 0.to_int64(),
                         url: Some(feishu_resource_url(msg_id, k, "file")),
                         thumb_url: if cover != "" { Some(feishu_resource_url(msg_id, cover, "image")) } else { None },

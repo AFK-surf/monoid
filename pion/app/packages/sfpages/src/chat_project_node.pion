@@ -12,14 +12,16 @@ fn pin_picker(body : view::View, close : () -> Unit, src : sfbase::Source, stati
   let ws = settings::workspace_of(station)
   let chain = sfbase::FolderListChain::new(ws)
   chain.bind(body, src)
+  let in_folder = folder.unwrap_or("") != ""
   let keys = fn() {
     let snap = chain.read(src)
     let out = ["top"]
     for item in snap.items { out.push("f/" + item.id) }
     if snap.has_more { out.push("more") }
     if snap.error.is_some() { out.push("retry") }
+    out.push("sep")
     out.push("new")
-    if pinned || folder.is_some() { out.push("unpin") }
+    if pinned || in_folder { out.push("unpin") }
     out
   }
   let change = fn(on : Bool, id : String) {
@@ -30,23 +32,33 @@ fn pin_picker(body : view::View, close : () -> Unit, src : sfbase::Source, stati
     sfbase::pin_session(src, station, session, on, folder=id, on_done=fn(ok) { sfbase::acted_here_done(acted, ok) })
   }
   let move_to = fn(id : String) { change(true, id) }
-  sf::panel_list_node(body, keys, est=36.0, fills=true, fn(row, k) {
+  sf::panel_list_node(body, keys, est=36.0, est_of=fn(k) { if k == "sep" { Some(9.0) } else { Option::None } }, fills=true, fn(row, k) {
     match k {
-      "top" => proj_picker_item_row(row, fn() { sf::t("web-main.chat.pin") }, fn() { pinned && folder.is_none() }, fn() { close(); move_to("") })
+      "top" => proj_picker_item_row(row, fn() { sf::t("web-main.chat.pin") }, fn() { pinned && !in_folder }, fn() { close(); move_to("") }, lead=fn(b) {
+        sf::icon_node(b, "pin", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
+      })
+      "sep" => row.box(fn(box) {
+        box.fills_across(.Is(true), loc="src/sfpages/chat_project_node.pion@stillfail").padding(.Is((10.0, 4.0, 10.0, 4.0)), loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
+        box.box(fn(line) {
+          line.fills_across(.Is(true), loc="src/sfpages/chat_project_node.pion@stillfail").height(.Is(Some(sf::rule_w)), loc="src/sfpages/chat_project_node.pion@stillfail").ground(.By(fn() { sf::rule_color() }), loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
       "more" => proj_picker_action_row(row, "chevron-down", fn() { sf::t("web-pages.projects.load_more") }, fn() { chain.load_more(src) })
       "retry" => proj_picker_action_row(row, "refresh", fn() { sf::t("web-main.projects.save_failed") }, fn() { chain.retry(src) })
       "new" => proj_picker_action_row(row, "folder-plus", fn() { sf::t("web-main.folders.new") }, fn() {
         close()
         open_folder_editor(src, ws, None, from=.Unanchored, on_saved=move_to)
       })
-      "unpin" => proj_picker_action_row(row, "pin-off", fn() { sf::t("web-main.chat.unpin") }, fn() {
+      "unpin" => proj_picker_action_row(row, if in_folder { "folder-minus" } else { "pin-off" }, fn() { sf::t(if in_folder { "web-pages.remote.folders.moveOut" } else { "web-main.chat.unpin" }) }, fn() {
         close()
         change(false, "")
       })
       _ => {
         let id = utf16::exact_view(k, start=2)
         let label = fn() { collections::opt_map_or(collections::arr_iter(chain.read(src).items).find_first(fn(f) { f.id == id }), "", fn(f) { f.name }) }
-        proj_picker_item_row(row, label, fn() { folder == Some(id) }, fn() { close(); move_to(id) })
+        proj_picker_item_row(row, label, fn() { folder == Some(id) }, fn() { close(); move_to(id) }, lead=fn(b) {
+          folder_mark_node(b, fn() { folder_icon_now(src, ws, id) }, 14.0)
+        })
       }
     }
   }, loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
@@ -125,11 +137,15 @@ fn proj_rule_node(parent : view::View) -> Unit {
   |> ignore
 }
 
-fn proj_picker_item_row(parent : view::View, label : () -> String, selected : () -> Bool, on_pick : () -> Unit) -> Unit {
+fn proj_picker_item_row(parent : view::View, label : () -> String, selected : () -> Bool, on_pick : () -> Unit, lead? : (view::View) -> Unit) -> Unit {
   sf::panel_content_row_node(parent, label, fn(_) { on_pick() }, highlighted=sf::lit_node, fn(b) {
     sf::style_node(b, fn() { proj_picker_row_style() }, loc="src/sfpages/chat_project_node.pion@stillfail")
     b.radius(.Is(sf::menu_item_corner()), loc="src/sfpages/chat_project_node.pion@stillfail").min_height(.Is(Some(36.0)), loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
     sf::focus_ring_node(b)
+    match lead {
+      Some(draw_lead) => draw_lead(b)
+      Option::None => ()
+    }
     b.box(fn(w) {
       w.grow(.Is(1.0), loc="src/sfpages/chat_project_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/chat_project_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
       sf::words_node(w, label, fn() { proj_picker_row_words }, loc="src/sfpages/chat_project_node.pion@stillfail")

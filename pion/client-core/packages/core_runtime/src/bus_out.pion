@@ -161,12 +161,12 @@ fn install_bus_sinks(core : sync::ClientCore, state : RouterTyped) -> Unit {
   })
 }
 
-/// The router's topics whose values go typed (`jobLog`, `station`, `chatLetters`, `chatThings`, `history`, `search`, `chatSearch`,
+/// The router's topics whose values go typed (`jobLog`, `station`, `chatLetters`, `history`, `search`, `chatSearch`,
 /// `stationPart` for the six known parts (`archiving`, `profiles`, `machineLogins`, `logins`, `updates`, `copies`; unknown parts and `null` stay JSON)).
 fn router_typed_topic(topic : protocol::Topic) -> Bool {
   topic.name == "jobLog" ||
   topic.name == "station" ||
-  topic.name == "chatThings" || topic.name == "chatLetters" || topic.name == "history" ||
+  topic.name == "chatLetters" || topic.name == "history" ||
   topic.name == "search" || topic.name == "chatSearch" ||
   (topic.name == "stationPart" && (match topic.param("part") {
     Some(base_codec::Json::Str("archiving")) | Some(base_codec::Json::Str("profiles")) | Some(base_codec::Json::Str("machineLogins")) |
@@ -211,7 +211,6 @@ fn bus_router_sub_said(state : RouterTyped, trees : store::MdTrees, topic : prot
         return false
       }
     }
-    "chatThings" => core_bus::TypedView::ChatThings(core_bus::typed_chat_things_from_base(v))
     "chatLetters" => core_bus::TypedView::ChatLetters(core_bus::typed_chat_letters_from_base(v))
     "history" => {
       let raw = fn(text : String, md : base_codec::Json) -> Option[String] { trees.raw_of(text, md) }

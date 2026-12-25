@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { createServer as httpServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
+import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
 import { createAppUrl, slackManifest } from "../../../../station/src/slack/apps.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHarness, skip, closers } from "./fault-replica-retire-harness.ts";

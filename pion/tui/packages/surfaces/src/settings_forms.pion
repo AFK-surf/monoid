@@ -92,7 +92,7 @@ fn Settings::rebuild_flow(self : Settings, name : String, prefix : String, submi
         if flag(state, "showAcp") {
           widgets.push(f(state, "acpName", tui_words::tr("tui.ui.settings.forms.nameOptional"), FieldType::Text))
           widgets.push(f(state, "acpCommand", tui_words::tr("tui.ui.settings.forms.command"), FieldType::Text))
-          widgets.push(f(state, "acpArgs", tui_words::tr("tui.ui.settings.forms.argsOnePerLine"), FieldType::Text))
+          widgets.push(f(state, "acpArgs", tui_words::tr("tui.ui.settings.forms.argsOnePerLine"), FieldType::MultilineText))
           widgets.push(f(state, "acpEnv", tui_words::tr("tui.ui.settings.forms.envKeyValue"), FieldType::MultilineSecret))
           if field(state, "acpHint") != "" { panel.note = first(state, ["error", "acpHint", "usesLine", "title"]) }
         }

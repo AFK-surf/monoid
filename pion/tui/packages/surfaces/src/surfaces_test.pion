@@ -570,7 +570,7 @@ fn settings_samples(settings : Settings) -> Unit {
   }
 }
 
-test "all 59 settings routes and 19 page bindings match the manifest at both sizes in every language" {
+test "all 60 settings routes and 19 page bindings match the manifest at both sizes in every language" {
   problems.clear()
   for lang in all_langs() {
     say(lang)
@@ -627,7 +627,7 @@ test "all 59 settings routes and 19 page bindings match the manifest at both siz
         }
       }
     }
-    require(pages == 19 && route_count == 59, "manifest size changed: update the surfaces binding and route list")
+    require(pages == 19 && route_count == 60, "manifest size changed: update the surfaces binding and route list")
   }
   report()
 }
@@ -730,6 +730,26 @@ test "the add-profile pages, tokens and variables draw and ask what the core say
   let tokens = { ..core_bus::TypedTokenForm::blank(), app_token: "private-value-A", bot_token: "private-value-B", ready: true }
   let manual = { ..core_bus::TypedConnectFlow::blank(), step: "manual", can_create: true }
   draws("tokens", shown(Route::Connect("example/station-a", ""), [("connectFlow", core_bus::TypedView::ConnectFlow(manual)), ("slackTokens", core_bus::TypedView::SlackTokens(tokens))]), ["Bot token", "App token"])
+}
+
+test "the ACP profile form keeps pasted arguments on separate lines" {
+  say(tui_words::Lang::En)
+  let settings = Settings::new(Route::NewProfile("example/station-a"), test_context(120, 42).settings)
+  let flow = { ..core_bus::TypedProfileFlow::blank(), step: "connect", show_acp: true, acp_command: "agent" }
+  settings.receive("profileFlow", decode(core_bus::view_text(core_bus::TypedView::ProfileFlow(flow)).1)) |> ignore
+  for code in [9, 9, 13] { settings.handle(press(code), 120, 42) |> ignore }
+  let events = []
+  input::Parser::new().feed("\x1b[200~--stdio\n--config\r\nMy File.json\r--fast\x1b[201~".to_bytes(), events)
+  for event in events { settings.handle(event, 120, 42) |> ignore }
+  let edit = settings.handle(press(13), 120, 42)
+  require(edit.length() == 1, "expected one ACP edit")
+  match edit[0] {
+    SurfaceEffect::Call("profile.flow.edit", args) => {
+      let pasted = field(get(args, "input"), "acpArgs")
+      require(pasted == "--stdio\n--config\nMy File.json\n--fast", "wrong argument lines: " + pasted)
+    }
+    _ => panic("wrong profile edit operation")
+  }
 }
 
 test "PNG graphics preserve 4096 byte chunk boundaries and clipboard text stays encoded" {

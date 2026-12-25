@@ -656,7 +656,7 @@ test "添加 station: cancelling direct existing dialog lets first-station comma
   t.frame()
   t.click(.Button, label="取消")
   t.run_for(ui::move_most_ms)
-  t.click(.Button, label="用终端命令添加")
+  t.click(.Link, label="用终端命令添加")
   t.run_for(ui::move_most_ms)
   let pairs = collections::arr_filter(calls, fn(m) { m.name == "station.pair" })
   if pairs.is_empty() { panic("expected station.pair after cancelling direct existing dialog and opening terminal command") }

@@ -8,7 +8,7 @@ import "utf16"
 import "view"
 
 // A workspace plugin's view where the app shows it (the wide frame's sidebar, `plugin:<id>/<view>` among the rail's
-// places, and the narrow page 设置 › 插件 › … opens), all of it while 实验性功能's `plugins` is on (plugins_feature): off,
+// places, and the narrow page 设置 › 插件 › … opens), all of it while its workspace's plugins are on (plugins_on): off,
 // nothing here reads a topic or is drawn. The plugin is read of the station 设置 › 插件 reads (plugins_station), through
 // the core's `plugin {workspace, station, id}` as it is shown, opened again and changed (no event tells of a registry,
 // the core reads it as a page shows it): what may run (turned on, `ready` there, still naming the view) has its module
@@ -20,7 +20,7 @@ import "view"
 /// The station whose plugins the views of workspace `ws` are read of: the first healthy online plugin-capable full
 /// station, falling back to another capable station when a read fails (plugins_healthy_station).
 pub fn plugin_views_station(src : Source, ws : String) -> String {
-  guard plugins_feature.get() else { return "" }
+  guard plugins_on(ws) else { return "" }
   match station_rows(src, ws).value {
     Some(codec::Json::Array(rows)) => plugins_healthy_station(src, ws, rows)
     _ => ""
@@ -41,7 +41,7 @@ pub fn plugin_place_of(place : String) -> Option[(String, String)] {
 ///|
 /// Whether `place` (`plugin:<id>/<view>`) is a full-width `main_page` plugin view in workspace `ws`.
 pub fn plugin_place_is_main_page(src : Source, ws : String, place : String) -> Bool {
-  guard plugins_feature.get() else { return false }
+  guard plugins_on(ws) else { return false }
   guard plugin_place_of(place) is Some((id, vid)) else { return false }
   let station = plugin_views_station(src, ws)
   guard station != "" else { return false }
@@ -62,7 +62,7 @@ pub fn plugin_place_is_main_page(src : Source, ws : String, place : String) -> B
 ///|
 /// The rail icon for `place` (`plugin:<id>/<view>`) in workspace `ws`, defaulting to `"boxes"`.
 pub fn plugin_place_icon(src : Source, ws : String, place : String) -> String {
-  guard plugins_feature.get() else { return "boxes" }
+  guard plugins_on(ws) else { return "boxes" }
   guard plugin_place_of(place) is Some((id, vid)) else { return "boxes" }
   let station = plugin_views_station(src, ws)
   guard station != "" else { return "boxes" }
@@ -85,11 +85,11 @@ pub fn plugin_place_icon(src : Source, ws : String, place : String) -> String {
 ///|
 /// The rail's places of workspace `ws`'s plugins' views (`sidebar_applet` and `main_page`), each with its display
 /// label: of those turned on and `ready` on the station (plugin_views_station), in the registry's order. None while
-/// 实验性功能's `plugins` is off, and then nothing is read.
+/// the workspace's plugins are off, and then nothing is read.
 pub fn plugin_rail_places(src : Source, ws : String) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
   // (none where the workspace's org hid its plugins from the person)
-  guard plugins_feature.get() && workspace_feature_allowed(ws, "plugins") else { return out }
+  guard plugins_on(ws) && workspace_feature_allowed(ws, "plugins") else { return out }
   let station = plugin_views_station(src, ws)
   guard station != "" else { return out }
   let (name, params) = plugins_ask(ws, station, 0)
@@ -248,7 +248,7 @@ pub fn plugin_view_words(v : PluginView) -> String {
 ///|
 /// View `view` of plugin `id` in workspace `ws()` drawn in `parent`: what it says in its place (loading, failed,
 /// stopped), and its tree while it may run. Its plugin is read of station `of`, where a route names one, else of the
-/// one the rail's are (plugin_views_station). With 实验性功能's `plugins` off (a link opened it), only that it is not
+/// one the rail's are (plugin_views_station). With the workspace's plugins off (a link opened it), only that it is not
 /// to be had, nothing read.
 pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id : String, view : String, of? : String, embed? : (view::View, PluginViewEmbed) -> Unit) -> Unit {
   let station = fn(w : String) {
@@ -258,7 +258,8 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
     }
   }
   parent.switch_by(fn() {
-    let w = if plugins_feature.get() { ws() } else { "" }
+    let w = ws()
+    let w = if plugins_on(w) { w } else { "" }
     if w == "" { ("", "", false, "") } else {
       let st = station(w)
       // (whose it is: another account's view is another one, plugin_view_of)
@@ -347,12 +348,12 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
 }
 
 ///|
-/// Whether `p` is a page of the workspace's plugins, there only while 实验性功能's `plugins` is on: an applet's place,
+/// Whether `p` is a page of the workspace's plugins, there only while its plugins are on: an applet's place,
 /// its page, or a plugin's.
 pub fn plugin_page_is(p : Page) -> Bool {
   match p {
     Page::Place(name) => name.starts_with("plugin:")
-    Page::Setting(settings::Route::WorkspacePluginView(_, _)) => true
+    Page::Setting(settings::Route::WsPlugins) | Page::Setting(settings::Route::WorkspacePluginView(_, _)) => true
     Page::Setting(settings::Route::Plugin(arg)) => plugin_route_of(arg) is Some(_)
     _ => false
   }

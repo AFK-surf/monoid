@@ -7,6 +7,7 @@
 // puts what it tells into the letters' log (`station/sync.ts` `#event`'s `letters`).
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "i18n"
 import "present"
@@ -834,26 +835,22 @@ fn ClientCore::evaluate_chat_things_topic(self : ClientCore, id : Int64, topic :
     Ok(c) => c
     Err(ev) => return Some(ev)
   }
-  let (title, drawn, whole, _) = match self.page_things(id, st, th, false) {
+  let (_, drawn, whole, _) = match self.page_things(id, st, th, false) {
     Some(t) => t
     None => return Some(protocol::CoreEvent::Waiting(id))
   }
   let things = match drawn.things { Some(t) => t; None => return Some(protocol::CoreEvent::Waiting(id)) }
   let gen = self.station_gen(st)
   let need_cards : Array[String] = []
-  for pr in things.values().3 {
-    if base_codec::json_get(pr, "url") is Some(base_codec::Json::Str(u)) && u.length() > 0 {
-      let kept_key = link_preview_key(u)
-      if self.card_held_in_mem(st, kept_key).is_none() && !self.card_held_stale(st, kept_key) && link_preview_tkey(st, kept_key) is Some(tkey) && !self.chat_page_reads.saw_things_card(id, tkey, gen) { need_cards.push(kept_key) }
-    }
+  let said = things.pulls()
+  for pr in said {
+    let kept_key = link_preview_key(pr.url())
+    if self.card_held_in_mem(st, kept_key).is_none() && !self.card_held_stale(st, kept_key) && link_preview_tkey(st, kept_key) is Some(tkey) && !self.chat_page_reads.saw_things_card(id, tkey, gen) { need_cards.push(kept_key) }
   }
   let batch_disk = if need_cards.length() > 0 { self.read_kept_station_memories(st, need_cards) } else { Some(Map::new()) }
   let q = topic_text(topic, "q")
-  let pull_fn = fn(p : base_codec::Json) -> base_codec::Json {
-    let url = match base_codec::json_get(p, "url") {
-      Some(base_codec::Json::Str(u)) if u.length() > 0 => u
-      _ => return p
-    }
+  let pull_fn = fn(p : present::SaidThing) -> present::SaidThing {
+    let url = p.url()
     let kept_key = link_preview_key(url)
     let lp_topic = protocol::Topic::{
       name: "linkPreview",
@@ -884,35 +881,14 @@ fn ClientCore::evaluate_chat_things_topic(self : ClientCore, id : Int64, topic :
         }
       }
     }
-    let card = match card_opt {
-      Some(c) => c
-      None => return p
-    }
-    if cj_string(card, "kind") != Some("github_pull_request") {
-      return p
-    }
-    let mut out = present::cj_with(p, "title", base_codec::json_str(cj_string(card, "title").unwrap_or("")))
-    match cj_string(card, "state") {
-      Some(s) => out = present::cj_with(out, "state", base_codec::json_str(s))
-      None => ()
-    }
-    match base_codec::json_get(card, "checks") {
-      Some(base_codec::Json::Obj(fs)) => out = present::cj_with(out, "checks", base_codec::Json::Obj(fs))
-      _ => ()
-    }
-    match base_codec::json_get(card, "updatedAt") {
-      Some(base_codec::Json::Num(n, _)) if n > 0.0 => {
-        // (its moment in words beside it, `time.updatedAt`: `present.stamp`, as `times` says none of `updatedAt`)
-        let clock = present::PresentClock::{ now: self.choose_now(), offset_min: self.utc_offset_min, lang: self.lang, origin: self.cloud_origin }
-        out = present::cj_with(out, "updatedAt", base_codec::json_int64(n.to_int64()))
-        out = present::cj_with(out, "time", base_codec::json_obj([("updatedAt", present::present_stamp(n.floor(), clock))]))
-      }
-      _ => ()
-    }
-    out
+    match card_opt { Some(card) => p.with_card(card); None => p }
   }
-  let v = present::chat_things_value(title, whole, things, q, pull_fn, self.choose_now(), self.utc_offset_min, self.lang)
-  Some(protocol::CoreEvent::Value(id, self.page_shaped(topic, "ChatThingsView", v), None))
+  let pulls : Array[present::SaidThing] = []
+  for pr in said { pulls.push(pull_fn(pr)) }
+  self.chat_page_reads.deps.read("minute")
+  Some(protocol::CoreEvent::View(id, self.made_value(topic, self.station_clock(), fn(c : present::PresentClock) -> core_bus::TypedView {
+    core_bus::TypedView::ChatThings(present::chat_things_view(whole, things, pulls, q, c))
+  })))
 }
 
 /// The `imageNear` topic (`views.ts` `imageNear`): the images beside one in the order its page shows them, of all of the

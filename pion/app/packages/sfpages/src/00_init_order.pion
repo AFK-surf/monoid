@@ -18033,8 +18033,6 @@ fn sl_signal_end() -> ui::Style {
 let sl_signal_net_least : Double = 72.0
 
 // origin: stations_list.mbt:1042:1:31:31
-let sl_first_art_w : Double = 240.0
-
 // origin: stations_list.mbt:1046:1:29:29
 let sl_mark_side : Double = sfbase::station_mark_side(sfbase::StationMarkAt::Row)
 
@@ -18106,10 +18104,6 @@ fn sl_protect_row() -> ui::Style {
 let sl_protect_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, weight=.Medium, color=.AccentText, wrap=false)
 
 // origin: stations_list.mbt:1124:1:31:31
-fn sl_first_in() -> ui::Style {
-  css_kept("w=Full px=S4_5")
-}
-
 // origin: stations_list.mbt:1129:1:31:31
 fn sl_wait_box() -> ui::Style {
   css_kept("w=Full px=S3 py=S2_5 radius=Xl")

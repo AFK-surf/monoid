@@ -35,7 +35,8 @@ pub fn language_said(src : Source) -> Unit {
 ///|
 /// The language and product named by a prefs value already read.
 pub fn language_from_prefs(prefs : Option[codec::Json]) -> Unit {
-  sf::set_language(if prefs is Some(_) { Some(settings::text(prefs, "lang")) } else { Option::None })
+  // (on the web said once its words are here)
+  sf::set_language(language_here(if prefs is Some(_) { Some(settings::text(prefs, "lang")) } else { Option::None }))
   // and the product the words name, its cloud's (still.fail, monoid)
   sf::set_product(settings::text(prefs, "product"))
   set_test_channel(if prefs is Some(_) { Some(settings::flag(prefs, "testChannel")) } else { Option::None })
@@ -312,9 +313,9 @@ pub fn features_from_prefs(prefs : Option[codec::Json]) -> Unit {
   if pl != plugins_told.v {
     plugins_told.v = pl
     plugins_feature.set(pl)
-    // (turned off: every view stops, its memory let go of)
+    // (turned off: the views it alone had on stop, their memory let go of)
     if !pl {
-      plugin_views_clear()
+      plugin_views_off()
     }
   }
   let ml = settings::feature_from(prefs, "monoidLink") && ui::platform() != 4

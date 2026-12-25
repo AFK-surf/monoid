@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Cross-engine byte-for-byte interop test between real Node `station/src/replica/crypto.ts`
+// Cross-engine byte-for-byte interop test between real Node `station/test/support/replica/crypto.ts`
 // and Pion `pion/station-main/packages/station_replica/src/crypto.pion`.
 //
 // Verifies:
@@ -12,7 +12,7 @@ import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseEncryptionKey, sfb1Open, sfb1Seal } from "../../../../../station/src/replica/crypto.ts";
+import { parseEncryptionKey, sfb1Open, sfb1Seal } from "../../../../../station/test/support/replica/crypto.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "../../../../..");
@@ -53,7 +53,7 @@ const cases = [
   },
 ];
 
-// 1. Seal every case with REAL Node `station/src/replica/crypto.ts`.
+// 1. Seal every case with REAL Node `station/test/support/replica/crypto.ts`.
 const nodeVectors = cases.map((c) => {
   const salt = Buffer.from(c.saltHex, "hex");
   const sealed = sfb1Seal(key, ctx, c.plain, { salt, frameMax: c.frameMax });

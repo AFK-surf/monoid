@@ -3,6 +3,8 @@
 //   `HANDOVER_QUIET_MS` (15 s), monotonic `write_seq`, and `taking` origins; serializes the atomic
 //   `.dropping-*` rename under the gate after re-checking `active == 0 && seq == seq_before && !taking`.
 // - Fails closed on any corrupted/unverified head (`kept_held_strict`) or unfinished generation (`head == None && batches > 0`).
+// - A station taking copies hands on only those of stations gone from the workspace (copies.ts hands on any it is no
+//   keeper of); none is handed on while the workspaces' stations are not known.
 // - Drops a kept copy ONLY after every new keeper holds at least as much as this station, under the gate.
 // - Applies `should_put_head` (never downgrades `th.to > mh.to`); a head naming a manifest goes as it is to a keeper saying
 //   it takes such heads (`heads`: `manifest`), its parts sent with every file first, else inline (`wire_head`).
@@ -531,6 +533,12 @@ fn Copies::hand_over_origin(
     let _ = self.hand_backoff.remove(key)
     return None
   }
+  // (one that takes copies keeps what it has while the station it is of is there, one of its keepers now or not: sent
+  // on, it came back whole each time that station's choice of keepers changed back)
+  if self.backup.accept_others && station_common::str_array_contains(roster, origin) {
+    let _ = self.hand_backoff.remove(key)
+    return None
+  }
   let mut mine_opt : Option[station_replica::Held] = None
   let mut seq_before = 0L
   // (each peer found holding it all, at which ask; and the last ask that sent something: one found before that is asked
@@ -698,7 +706,8 @@ fn Copies::hand_over_kept_wait_on(
   ask : (String, String, base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed],
   now_ms : () -> Int64,
 ) -> Option[Int64] {
-  if self.here == "" { return None }
+  // (the workspaces' stations not known now, from the cloud or as last kept on disk: one missing may be there)
+  if self.here == "" || !self.known_rosters { return None }
   let root = kept_root(self.real)
   let mut min_wait : Option[Int64] = None
   let seen : Map[String, Bool] = Map::new()
