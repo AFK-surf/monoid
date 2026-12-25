@@ -148,7 +148,7 @@ function itemsOf(path: string, text: string): Item[] {
   const items: Item[] = [];
   let item: Item | null = null;
   let from = 0;
-  const close = (end: number) => { 
+  const close = (end: number) => {
     if (!item) return;
     const body = tokens.slice(from, end);
     item.size = body.length;

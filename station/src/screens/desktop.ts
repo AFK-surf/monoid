@@ -85,6 +85,8 @@ export function windowWords(lang: Lang): Record<string, unknown> {
       "permission_flow.picker.screen_recording.missing": w("pickCaptureMissing"),
       "permission_flow.picker.accessibility.title": w("guideControlTitle"),
       "permission_flow.picker.accessibility": w("pickControl", { app: "%@" }),
+      // (the first step where macOS has it in the list for the apps a person chose alone)
+      "permission_flow.picker.accessibility.chosen": w("pickControlChosen", { app: "%@" }),
       "permission_flow.picker.accessibility.missing": w("pickControlMissing"),
       "permission_flow.picker.copy": w("copyPath"),
       "permission_flow.picker.copied": w("copied"),
