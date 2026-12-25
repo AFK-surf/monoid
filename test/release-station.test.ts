@@ -422,3 +422,166 @@ echo "$2" > "$1/stillfail/platform"
     assert.equal(fetches.length, 4);
   }
 });
+
+test("beta station --station-mac-sign and --station-mac-pack split signing from Linux bundling with hardlink dedup and symlink", { skip: process.platform !== "linux" }, t => {
+  const root = mkdtempSync(join(tmpdir(), "station-mac-split-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const path = (name: string) => join(root, name);
+  for (const dir of [".github", "scripts", "shared", "station/dist/pion-rules", "bin", "cloud", "natives/helper"]) {
+    mkdirSync(path(dir), { recursive: true });
+  }
+  for (const name of [".github/release.sh", ".node-version", "scripts/release.sh", "scripts/release-put.sh", "scripts/station-bundle.sh"]) {
+    copyFileSync(new URL("../" + name, import.meta.url), path(name));
+  }
+  writeFileSync(path("bin/stillfail"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  writeFileSync(path("station/dist/main.js"), "console.log('station');\n");
+  writeFileSync(path("station/dist/linux-portal.py"), "# linux only\n");
+  writeFileSync(path("station/dist/pion-rules/rules.wasm"), "wasm-bytes");
+  writeFileSync(path("scripts/installers.ts"), `
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+const [dir] = process.argv.slice(2);
+writeFileSync(join(dir, "install.en.sh"), "#!/bin/sh\\n");
+`);
+  // Mock the 9 darwin-arm64 native parts (including both Helper.app bundles with shared identical binary for #15929 hardlink dedup).
+  for (const [name, body] of [
+    ["launcher", "launcher-bin"],
+    ["mesh.node", "mesh-bin"],
+    ["stillfail-runner", "runner-bin"],
+    ["stillfail-rescue", "rescue-bin"],
+    ["stillfail-cli", "cli-bin"],
+    ["stillfail-updater", "updater-bin"],
+    ["mar", "mar-bin"],
+    ["stillfail-station-pion", "station-pion-bin"],
+  ]) {
+    writeFileSync(path("natives/" + name), body, { mode: 0o755 });
+  }
+  for (const appName of ["still.fail Helper.app", "monoid Helper.app"]) {
+    mkdirSync(path(`natives/helper/${appName}/Contents/MacOS`), { recursive: true });
+    writeFileSync(path(`natives/helper/${appName}/Contents/Info.plist`), `<plist>${appName}</plist>`);
+    writeFileSync(path(`natives/helper/${appName}/Contents/MacOS/agent-desktop`), "shared-agent-desktop-bytes", { mode: 0o755 });
+    writeFileSync(path(`natives/helper/${appName}/Contents/MacOS/agent-desktop-macos-helper`), "shared-helper-bytes", { mode: 0o755 });
+  }
+  writeFileSync(path("scripts/native.ts"), `
+import { appendFileSync } from "node:fs";
+import { join } from "node:path";
+const [cmd, ...args] = process.argv.slice(2);
+if (cmd === "fetch-many") {
+  appendFileSync("fetches", args.join(",") + "\\n");
+} else if (cmd === "files") {
+  const [platform, ...parts] = args;
+  if (platform !== "darwin-arm64") throw new Error("unexpected platform " + platform);
+  const map: Record<string, string> = {
+    launcher: "natives/launcher",
+    mesh: "natives/mesh.node",
+    runner: "natives/stillfail-runner",
+    rescue: "natives/stillfail-rescue",
+    cli: "natives/stillfail-cli",
+    updater: "natives/stillfail-updater",
+    mar: "natives/mar",
+    "station-pion": "natives/stillfail-station-pion",
+    helper: "natives/helper/still.fail Helper.app",
+  };
+  for (const p of parts) console.log(join(process.cwd(), map[p]!));
+} else {
+  throw new Error("unexpected native.ts cmd: " + cmd);
+}
+`);
+  writeFileSync(path(".github/sign-station.sh"), `#!/bin/sh
+set -eu
+echo "$#" > "${path("signed-args")}"
+while [ $# -gt 0 ]; do
+  [ -e "$1" ] || { echo "missing sign target $1" >&2; exit 1; }
+  if [ "$2" = fail.still.helper ]; then
+    mkdir -p "$1/Contents/_CodeSignature"
+    printf '<plist/>\\n' > "$1/Contents/_CodeSignature/CodeResources"
+  fi
+  printf '%s %s\n' "$2" "$(basename "$1")" >> "${path("signed-list")}"
+  shift 2
+done
+`, { mode: 0o755 });
+  const tool = (name: string, body: string) => writeFileSync(path("bin/" + name), "#!/bin/sh\nset -eu\n" + body, { mode: 0o755 });
+  tool("uname", 'case "$1" in -s) echo "$SYSTEM" ;; -m) echo arm64 ;; esac');
+  tool("pnpm", `
+case "$1" in
+  install)
+    echo "$1" >> "$STORE/pnpm-calls"
+    [ "$SYSTEM" != Darwin ] || { echo "pnpm must not run in --station-mac-sign" >&2; exit 1; }
+    exit 0 ;;
+  run)
+    echo "$1 $2" >> "$STORE/pnpm-calls"
+    [ "$SYSTEM" != Darwin ] || { echo "pnpm must not run in --station-mac-sign" >&2; exit 1; }
+    mkdir -p dist/pion-rules
+    printf "console.log('station');\\n" > dist/main.js
+    printf "# linux only\\n" > dist/linux-portal.py
+    printf "wasm-bytes" > dist/pion-rules/rules.wasm
+    exit 0 ;;
+esac
+file="$STORE/$6"
+case "$5" in
+  put) mkdir -p "$(dirname "$file")"; cp "$8" "$file" ;;
+  get) [ -f "$file" ] || { echo "The specified key does not exist." >&2; exit 1; }; cp "$file" "$8" ;;
+  *) exit 1 ;;
+esac`);
+  const env: NodeJS.ProcessEnv = {
+    PATH: path("bin") + ":" + process.env.PATH,
+    HOME: root,
+    STORE: root,
+    SYSTEM: "Darwin",
+    STILLFAIL_BUILD: "456",
+    RELEASE_DIR: path("mac-signed"),
+    MACOS_DEVELOPER_ID_KEYCHAIN_B64_1: "fixture",
+    KEYCHAIN_PASSWORD_AFK: "fixture",
+  };
+  const run = (cmd: string, ...args: string[]) => execFileSync(cmd, args, { cwd: root, env, encoding: "utf8", stdio: "pipe" }).trim();
+  run("git", "init", "-q");
+  run("git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", "test: mac split");
+
+  // 1. macOS sign-only job: zero pnpm, signs all 8 binaries + 2 Helper.apps, hands off via release-put.sh --hand.
+  run("sh", ".github/release.sh", "station", "--station-mac-sign");
+  assert.ok(!existsSync(path("pnpm-calls")), "--station-mac-sign must not invoke pnpm");
+  assert.ok(!existsSync(path("mac-signed/stillfail/bin")), "sign-only handoff must not contain bin/");
+  assert.ok(!existsSync(path("mac-signed/stillfail/VERSION")), "sign-only handoff must not contain metadata");
+  const signedList = readFileSync(path("signed-list"), "utf8").trim().split("\n");
+  assert.ok(signedList.includes("fail.still.station stillfail-station"));
+  assert.ok(signedList.includes("fail.still.helper still.fail Helper.app"));
+  assert.ok(signedList.includes("fail.still.helper monoid Helper.app"));
+  env.STILLFAIL_HAND_SHA256_OUT = path("sign-digest");
+  const signHand = run("sh", "scripts/release-put.sh", "--hand", path("mac-signed"));
+  delete env.STILLFAIL_HAND_SHA256_OUT;
+
+  // 2. Linux pack job: unhand with digest verification, assemble tarball without keychain or native.ts calls.
+  delete env.MACOS_DEVELOPER_ID_KEYCHAIN_B64_1;
+  delete env.KEYCHAIN_PASSWORD_AFK;
+  env.SYSTEM = "Linux";
+  env.STILLFAIL_HAND_EXPECT_SHA256 = readFileSync(path("sign-digest"), "utf8").trim();
+  run("sh", "scripts/release-put.sh", "--unhand", path("unhanded"), signHand);
+  delete env.STILLFAIL_HAND_EXPECT_SHA256;
+  rmSync(path("fetches"));
+  env.RELEASE_DIR = path("packed");
+  env.STILLFAIL_MAC_SIGNED_DIR = path("unhanded");
+  run("sh", ".github/release.sh", "station", "--station-mac-pack");
+  assert.ok(!existsSync(path("fetches")), "--station-mac-pack must not fetch natives");
+  assert.ok(existsSync(path("packed/beta/stillfail-station-darwin-arm64.tar.gz")));
+  assert.ok(existsSync(path("packed/beta/stillfail-station-darwin-arm64.tar.xz")));
+
+  // Inspect packed tar.gz: symlink preserved, #15929 hardlinks deduped, linux-*.py removed, metadata present.
+  const listing = run("tar", "-tvzf", path("packed/beta/stillfail-station-darwin-arm64.tar.gz"));
+  assert.match(listing, /stillfail\/station\/stillfail-pion -> stillfail-station-pion/);
+  assert.match(listing, /link to stillfail\/station\/.*Helper\.app\/Contents\/MacOS\/agent-desktop/);
+  assert.doesNotMatch(listing, /linux-portal\.py/);
+  assert.match(listing, /stillfail\/VERSION/);
+  assert.match(listing, /stillfail\/station\/main\.js/);
+
+  // 3. Fail-closed: missing Helper _CodeSignature/CodeResources or a required signed native binary aborts --station-mac-pack.
+  rmSync(path("unhanded/stillfail/station/monoid Helper.app/Contents/_CodeSignature/CodeResources"));
+  const unsignedHelper = spawnSync("sh", [".github/release.sh", "station", "--station-mac-pack"], { cwd: root, env, encoding: "utf8" });
+  assert.notEqual(unsignedHelper.status, 0);
+  assert.match(unsignedHelper.stderr, /missing _CodeSignature\/CodeResources in monoid Helper\.app/);
+  writeFileSync(path("unhanded/stillfail/station/monoid Helper.app/Contents/_CodeSignature/CodeResources"), "<plist/>\n");
+
+  rmSync(path("unhanded/stillfail/station/mar"));
+  const bad = spawnSync("sh", [".github/release.sh", "station", "--station-mac-pack"], { cwd: root, env, encoding: "utf8" });
+  assert.notEqual(bad.status, 0);
+  assert.match(bad.stderr, /missing signed native station\/mar/);
+});

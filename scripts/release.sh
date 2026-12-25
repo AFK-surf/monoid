@@ -195,7 +195,7 @@ if [ "${1:-}" = --beta ]; then beta=yes; shift; fi
 # Only beta staging jobs can split a release. None can publish directly.
 split=
 case "${1:-}" in
-  --station-mac|--station-other|--station-merge)
+  --station-mac|--station-mac-sign|--station-mac-pack|--station-other|--station-merge)
     if [ "$#" != 1 ] || [ "$beta" != yes ] || [ -z "${RELEASE_DIR:-}" ]; then
       echo "split station jobs require --beta and RELEASE_DIR without other targets" >&2; exit 2
     fi
@@ -203,7 +203,7 @@ case "${1:-}" in
     shift ;;
 esac
 platforms=${*:-darwin-arm64 linux-x64 linux-arm64 win32-x64 win32-arm64}
-[ "$split" != --station-mac ] || platforms=darwin-arm64
+case "$split" in --station-mac|--station-mac-sign|--station-mac-pack) platforms=darwin-arm64 ;; esac
 [ "$split" != --station-other ] || platforms=${platforms#darwin-arm64 }
 build_platforms=$platforms
 if [ "$split" = --station-merge ]; then
@@ -235,39 +235,41 @@ for platform in $build_platforms; do
     case "$(uname -s)" in MINGW* | MSYS*) continue ;; esac
     echo "the Windows app's release requires Windows (Git Bash, MSVC's environment: pion/app/scripts/win.sh)" >&2; exit 1
   fi
-  [ "$split" != --station-other ] || continue
+  [ "$split" != --station-other ] && [ "$split" != --station-mac-pack ] || continue
   if [ "$platform" != android ] && [ "$(uname -s)-$(uname -m)" != Darwin-arm64 ]; then
     echo "$platform releases require a Mac with Apple silicon" >&2; exit 1
   fi
 done
 
-if [ -n "${STILLFAIL_BUILD:-}" ]; then
-  case "$STILLFAIL_BUILD" in ''|*[!0-9]*|0*) echo "release.sh: invalid STILLFAIL_BUILD: $STILLFAIL_BUILD" >&2; exit 1 ;; esac
-  build=$STILLFAIL_BUILD
-else
-  build=$(git -C "$root" rev-list --count HEAD)
+if [ "$split" != --station-mac-sign ]; then
+  if [ -n "${STILLFAIL_BUILD:-}" ]; then
+    case "$STILLFAIL_BUILD" in ''|*[!0-9]*|0*) echo "release.sh: invalid STILLFAIL_BUILD: $STILLFAIL_BUILD" >&2; exit 1 ;; esac
+    build=$STILLFAIL_BUILD
+  else
+    build=$(git -C "$root" rev-list --count HEAD)
+  fi
+  # A station or a rescue daemon that would be refused is refused before anything is built or put (looked at again just
+  # before its feed is put).
+  looked_at=
+  for platform in $platforms; do
+    case $platform in
+      android | desktop | desktop-win | desktop-win-arm64) continue ;;
+      rescue) next=rescue.json ;;
+      *) next="station${beta:+-beta}.json" ;;
+    esac
+    case " $looked_at " in *" $next "*) continue ;; esac
+    looked_at="$looked_at $next"
+    printf '{"build":%s,"commit":"%s"}\n' "$build" "$(git -C "$root" rev-parse HEAD)" > "$out/next.json"
+    feed_forward "$next" "$out/next.json" || exit 2
+  done
+  [ -z "$(git -C "$root" status --porcelain)" ] || echo "note: the working tree has changes; the apps are numbered by the commit ($build) all the same" >&2
 fi
-# A station or a rescue daemon that would be refused is refused before anything is built or put (looked at again just
-# before its feed is put).
-looked_at=
-for platform in $platforms; do
-  case $platform in
-    android | desktop | desktop-win | desktop-win-arm64) continue ;;
-    rescue) next=rescue.json ;;
-    *) next="station${beta:+-beta}.json" ;;
-  esac
-  case " $looked_at " in *" $next "*) continue ;; esac
-  looked_at="$looked_at $next"
-  printf '{"build":%s,"commit":"%s"}\n' "$build" "$(git -C "$root" rev-parse HEAD)" > "$out/next.json"
-  feed_forward "$next" "$out/next.json" || exit 2
-done
 releases=${RELEASES-https://app.still.fail/releases}
 # Whether the releases have <name> already: in RELEASE_DIR, or where they are read from.
 released() {
   # Its first byte asked for: the releases answer GET (ranges too), not HEAD.
   { [ -n "${RELEASE_DIR:-}" ] && [ -f "$RELEASE_DIR/$1" ]; } || { [ -n "$releases" ] && curl -fs -r 0-0 -o /dev/null "$releases/$1"; }
 }
-[ -z "$(git -C "$root" status --porcelain)" ] || echo "note: the working tree has changes; the apps are numbered by the commit ($build) all the same" >&2
 
 # Fetch the native archives while we build the station once for all platforms.
 # station-bundle.sh gets or builds any part that the fetch missed.
@@ -277,7 +279,8 @@ fetch_specs=
 build_station_node=
 for platform in $build_platforms; do
   case $platform in desktop | desktop-win | desktop-win-arm64 | android | rescue) continue ;; esac
-  build_station_node=yes
+  [ "$split" = --station-mac-sign ] || build_station_node=yes
+  [ "$split" != --station-mac-pack ] || continue
   parts="launcher mesh runner rescue cli updater station-pion mar"
   [ "$platform" = darwin-arm64 ] && parts="$parts helper"
   case $platform in win32-*) parts="$parts screen agent-desktop" ;; esac
@@ -302,6 +305,9 @@ if [ -n "$build_station_node" ]; then
   (cd "$root/station" && rm -rf dist && pnpm run build:node >&2)
   export STILLFAIL_STATION_BUILT=1
   [ -z "$fetch_pid" ] || wait "$fetch_pid" || :
+elif [ -n "$fetch_specs" ]; then
+  # shellcheck disable=SC2086 # <part>:<target> tokens, one word each
+  node "$root/scripts/native.ts" fetch-many $fetch_specs > /dev/null || :
 fi
 
 for platform in $platforms; do
@@ -659,6 +665,11 @@ for platform in $platforms; do
               exit 1
             }
           fi
+          if [ "$split" = --station-mac-sign ]; then
+            mkdir -p "$RELEASE_DIR"
+            STILLFAIL_MAC_SIGN_ONLY=1 sh "$root/scripts/station-bundle.sh" "$RELEASE_DIR" "$platform"
+            exit 0
+          fi
           sh "$root/scripts/station-bundle.sh" "$out/$platform" "$platform"
           if [ "${platform#win32-}" != "$platform" ]; then
             rm -f "$out/$file" && (cd "$out/$platform" && zip -6qr "$out/$file" stillfail)
@@ -667,12 +678,12 @@ for platform in $platforms; do
             archive="$out/stillfail-station-$platform.tar"
             tar -cf "$archive" -C "$out/$platform" stillfail
             compressor=gzip
-            if [ "$split" = --station-other ] && command -v pigz >/dev/null 2>&1; then compressor=pigz; fi
+            case "$split" in --station-other|--station-mac-pack) ! command -v pigz >/dev/null 2>&1 || compressor=pigz ;; esac
             "$compressor" -6 -c "$archive" > "$out/$file" &
             gzip_pid=$!
             if command -v xz >/dev/null 2>&1; then
               xz_threads=2
-              case "$split" in --station-mac|--station-other) xz_threads=0 ;; esac
+              case "$split" in --station-mac|--station-mac-pack|--station-other) xz_threads=0 ;; esac
               xz -6 -T"$xz_threads" -c "$archive" > "$out/$xz_file" &
             else
               tar -cJf "$out/$xz_file" -C "$out/$platform" stillfail &
@@ -688,7 +699,7 @@ for platform in $platforms; do
           fi
         fi
         # The merge job gets all five Node distributions and signs their binary hashes.
-        case "$split" in --station-mac|--station-other) exit 0 ;; esac
+        case "$split" in --station-mac|--station-mac-sign|--station-mac-pack|--station-other) exit 0 ;; esac
         if [ "$split" = --station-merge ] || [ -f "$out/$platform/stillfail/NODE_VERSION" ]; then
           # Its Node (cached by node-dist.sh; nodejs.org's own zip on Windows): its binary's hash is in the signed words;
           # put unless the releases have that version already.
@@ -714,7 +725,7 @@ for platform in $platforms; do
   esac
 done
 for pid in ${putting:-}; do wait "$pid" || { echo "a station release was not bundled, packed or put" >&2; exit 1; }; done
-case "$split" in --station-mac|--station-other) exit 0 ;; esac
+case "$split" in --station-mac|--station-mac-sign|--station-mac-pack|--station-other) exit 0 ;; esac
 signing=""
 if [ -n "${station:-}" ]; then
   for platform in $platforms; do
