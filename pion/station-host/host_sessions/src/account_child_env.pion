@@ -1,0 +1,69 @@
+import "base_codec"
+import "host_upkeep"
+import "station_drivers"
+import "station_sys"
+
+// The one way a program started on an account's behalf gets its environment (its allowance, its check, a renewal, a
+// probe): what the station's owners set for its agents and the account's own proxy (host_upkeep `account_env_over`),
+// then the way out its pool gave it, which nothing under it changes. Chats, jobs and catalogs come by the same layers
+// through their drivers' `clean_env`. `host_static_guards` refuses a program started past both.
+
+/// Completes `env_set` and `env_unset` (a child's `proc::SpawnOptions`) for profile `profile_id`: what `env_set` holds
+/// already is the caller's and stays, what `env_unset` or `scrubbed` names comes from nowhere. Err where the account's
+/// way out is refused: the program is not started then. `share_id` and `pool_borrowed` are read of its entry where the
+/// caller does not say them.
+pub fn account_child_env(
+  w : World,
+  data : String,
+  profile_id : String,
+  env_set : Map[String, String],
+  env_unset : Array[String],
+  scrubbed~ : Array[String] = [],
+  share_id~ : String = "",
+  pool_borrowed~ : Option[Bool] = None,
+  station_env~ : Array[(String, String)] = station_environment(),
+) -> Result[Unit, String] {
+  let cfg = if data == "" { base_codec::json_null() } else { disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()) }
+  let entry = if data == "" || profile_id == "" { base_codec::json_null() } else { profile_entry_json(w, data, profile_id) }
+  host_upkeep::account_env_over(station_env, agent_env_of(cfg), host_upkeep::profile_proxy_vars(entry), env_set, env_unset, scrubbed=scrubbed)
+  let share = if share_id != "" { share_id } else { field(prop(entry, "share"), "id") }
+  let borrowed = match (pool_borrowed, entry) {
+    (Some(b), _) => Some(b)
+    (None, Obj(_)) => Some(host_upkeep::is_pool_borrowed_profile(entry))
+    _ => None
+  }
+  apply_pool_egress_to_env_map(w, data, profile_id, share, env_set, pool_borrowed=borrowed, env_unset=Some(env_unset))?
+  // (the egress may name a proxy in a case taken away above)
+  let still : Array[String] = []
+  for name in env_unset { if !env_set.contains(name) { still.push(name) } }
+  env_unset.truncate(0)
+  for name in still { env_unset.push(name) }
+  Ok(())
+}
+
+/// The whole environment a sign-in starts from (accounts/login.ts, logins/index.ts `startEnv(SCRUBBED)`): the
+/// station's variables, its `agentEnv` and `own_proxy` over them, less what `scrubbed` says. `proxied`: false where the
+/// sign-in goes out through a proxy of its own, which its caller sets: none of these names one then.
+fn sign_in_env(data : String, scrubbed : (String) -> Bool, own_proxy~ : Array[(String, String)] = [], proxied~ : Bool = true, station_env~ : Array[(String, String)] = station_environment()) -> Array[(String, String)] {
+  let cfg = base_codec::json_obj(read_config_fields_local(data))
+  let keep = fn(env : Array[(String, String)]) -> Array[(String, String)] {
+    let out : Array[(String, String)] = []
+    for kv in env { if !scrubbed(kv.0) && (proxied || !host_upkeep::is_proxy_name(kv.0)) { out.push(kv) } }
+    out
+  }
+  let station = keep(station_env)
+  let set : Map[String, String] = Map::new()
+  let unset : Array[String] = []
+  host_upkeep::account_env_over(station, keep(agent_env_of(cfg)), keep(own_proxy), set, unset)
+  let ci = station_drivers::env_is_case_insensitive(station_sys::os_name())
+  let mut env = station
+  for name in unset { env = station_drivers::env_delete(env, name, case_insensitive=ci) }
+  for name in set.keys() { env = station_drivers::env_set(env, name, set[name], case_insensitive=ci) }
+  env
+}
+
+/// The proxy variables of the profile whose home is `home` (a sign-in to it again).
+fn home_proxy_vars(data : String, home : String) -> Array[(String, String)] {
+  for p in host_upkeep::config_profiles_disk(data) { if home_of_profile(data, p) == home { return host_upkeep::profile_proxy_vars(p) } }
+  []
+}

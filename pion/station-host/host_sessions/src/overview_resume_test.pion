@@ -40,12 +40,12 @@ test "overview resume: a stream coming back is told its device's baseline, so a 
   let path = "/events?noping=1&overviewPatch=1&profilePatch=1"
   ev.open(host_mesh::MemberAsk::new(viewer, "GET", path, "{}", "", 1L, inbox), fn(_v : host_mesh::Viewer) -> Option[String] { None })
   ev.open(host_mesh::MemberAsk::new(viewer, "GET", path, "{}", "", 2L, inbox), fn(_v : host_mesh::Viewer) -> Option[String] { None })
-  ev.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(orz_overview(reset, 0)) }, now=Some(1000L))
+  ev.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(orz_overview(reset, 0)) }, now=Some(1000L))
   orz_told(inbox, texts)
   let heard = ev.log.at()
   ev.gone(2L)
   // While it is away: a patch it misses.
-  ev.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(orz_overview(reset, 1)) }, now=Some(2000L))
+  ev.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(orz_overview(reset, 1)) }, now=Some(2000L))
   // It comes back as the reset drifts within its minute (nothing moves as compared).
   let now_ov = orz_overview(drift, 1)
   ev.open(host_mesh::MemberAsk::new(viewer, "GET", path + "&since=" + heard, "{}", "", 3L, inbox), fn(_v : host_mesh::Viewer) -> Option[String] { Some(now_ov) })
@@ -55,7 +55,7 @@ test "overview resume: a stream coming back is told its device's baseline, so a 
   // Near the reset, a stamp kept: both streams take the row.
   let before_1 = texts.get(1L).unwrap_or("").length()
   let before_3 = back.length()
-  ev.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(orz_overview(drift, 1)) }, now=Some(reset - 10000L))
+  ev.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(orz_overview(drift, 1)) }, now=Some(reset - 10000L))
   orz_told(inbox, texts)
   let all_1 = texts.get(1L).unwrap_or("")
   let all_3 = texts.get(3L).unwrap_or("")
@@ -63,7 +63,7 @@ test "overview resume: a stream coming back is told its device's baseline, so a 
   let new_3 = all_3.slice(before_3, all_3.length())
   debug_assert(new_1.contains(drift.to_string()) && new_1 == new_3, "both take the kept stamp: " + new_1 + " | " + new_3)
   // And a bounce back after it reaches both.
-  ev.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(orz_overview(reset, 1)) }, now=Some(reset - 5000L))
+  ev.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(orz_overview(reset, 1)) }, now=Some(reset - 5000L))
   orz_told(inbox, texts)
   let end_1 = texts.get(1L).unwrap_or("")
   let end_3 = texts.get(3L).unwrap_or("")
@@ -104,7 +104,7 @@ test "overview resume: a new running count keeps all twenty rows until the reset
   let path = "/events?noping=1&overviewPatch=1&profilePatch=1"
   ev.open(host_mesh::MemberAsk::new(viewer, "GET", path, "{}", "", 1L, inbox), fn(_v : host_mesh::Viewer) -> Option[String] { None })
   let baseline = orz_table(orz_rows(0L))
-  ev.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(baseline) }, now=Some(1000L))
+  ev.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(baseline) }, now=Some(1000L))
   orz_told(inbox, Map::new())
   let fresh = orz_table(orz_rows(20000L), running=1)
   let stable = orz_table(orz_rows(0L), running=1)
@@ -116,7 +116,7 @@ test "overview resume: a new running count keeps all twenty rows until the reset
   let reset = 4102444800000L
   for pair in [(fresh, reset - 10000L), (stable, reset - 5000L)] {
     let (payload, now) = pair
-    ev.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(payload) }, now=Some(now))
+    ev.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(payload) }, now=Some(now))
     let updates : Map[Int64, String] = Map::new()
     orz_told(inbox, updates)
     let patch = updates.get(1L).unwrap_or("")
@@ -128,7 +128,7 @@ test "overview resume: a new running count keeps all twenty rows until the reset
 }
 
 fn orz_merge(before : String, fresh : String, now : Int64 = 1000L) -> String {
-  compare_overview(before, fresh, Some(now)).stabilized_after(Some(now)).unwrap_or("")
+  match compare_overview(before, fresh, Some(now)).stabilized_after(Some(now)) { Some(doc) => doc.text(); None => "" }
 }
 
 test "overview resume: one changed quota carries only its own new timestamps" {

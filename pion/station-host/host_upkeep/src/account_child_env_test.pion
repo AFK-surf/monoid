@@ -1,0 +1,34 @@
+import "host_runtime"
+import "station_sys"
+
+test "account command: agentEnv reaches the program, and what the call sets and takes away stands" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let data = station_sys::tmpdir() + "/sf-account-command-" + station_sys::random_hex(6).unwrap_or("0")
+  debug_assert(station_sys::mkdir_p(data), "data")
+  let _ = station_sys::write_file_atomic(data + "/config.json", "{\"agentEnv\":{\"HTTPS_PROXY\":\"http://agent.example:1\",\"KIRO_API_KEY\":\"theirs\",\"KEPT\":\"agent\"}}".to_bytes())
+  let t = host_runtime::CancelToken::new()
+  match account_command(w, t, data, ["env", "-u", "KIRO_API_KEY", "KEPT=call", "/bin/sh", "-c", "echo \"$HTTPS_PROXY|$NO_PROXY|${KIRO_API_KEY-none}|$KEPT\"; echo oops >&2"], 10000) {
+    Ok(said) => debug_assert(said == "http://agent.example:1|localhost,127.0.0.1,::1|none|call\n", said)
+    Err(e) => panic(e)
+  }
+  debug_assert(account_command(w, t, data, ["env", "/bin/sh", "-c", "exit 7"], 10000) == Err("exit 7"), "its exit")
+  debug_assert(account_command(w, t, data, ["env", "no-such-program-here"], 10000) is Err(_), "not there")
+  host_runtime::cancel(t)
+  debug_assert(account_command(w, t, data, ["env", "/bin/sh", "-c", "echo late"], 10000) is Err(_), "stopping")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), data)
+}
+
+test "account env: on Windows a variable is one whatever its case" {
+  let set : Map[String, String] = Map::new()
+  let unset : Array[String] = []
+  account_env_over([("Https_Proxy", "http://s.example:1")], [("https_proxy", "http://agent.example:1"), ("openai_api_key", "k")], [], set, unset, scrubbed=["OPENAI_API_KEY"], case_insensitive=true)
+  debug_assert(set.get("https_proxy") == Some("http://agent.example:1"), "agentEnv's")
+  debug_assert(!set.contains("openai_api_key") && unset == ["OPENAI_API_KEY"], "scrubbed in any case")
+}
+
+test "what a program says of a proxy leaves out its user name and password" {
+  let said = without_url_logins("proxyconnect tcp: dial http://lin:pa@ss@proxy.example:80/x: refused; see https://help.example/a@b")
+  debug_assert(said == "proxyconnect tcp: dial http://…@proxy.example:80/x: refused; see https://help.example/a@b", said)
+  debug_assert(without_url_logins("mail lin@example.com") == "mail lin@example.com", "no URL")
+}

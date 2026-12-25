@@ -461,7 +461,10 @@ pub fn lend_for_chat(w : World, data : String, db : sql_db::Db, here : String, h
   }
   if !account_lendable(p) { return Ok(none) }
   match if share == "" { None } else { log.lent_to(share) } {
-    Some(other) if other != to => return Err("its login is lent to another station for a move (" + (if other.length() > 12 { other.slice(0,12) } else { other }) + "): move what went there back first, or move this chat without what it needs")
+    Some(other) if other != to => {
+      let words = match lang { Some(l) => l; None => config_lang(w,data) }
+      return Err(words.tr("station.move.why.lentElsewhere",[]))
+    }
     _ => ()
   }
   // (noted first, with what the share was before: a stop, or a lend whose own undoing failed, is put right from it)

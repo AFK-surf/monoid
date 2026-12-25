@@ -45,7 +45,7 @@ fn overview_now() -> Int64 { clock_monotonic_us() / 1000L }
 fn OverviewsTold::new() -> OverviewsTold { OverviewsTold::{ gone_at: Map::new(), patch_rings: Map::new(), emails: Map::new(), seqs: Map::new(), told_at: 0L, due: -1L, rest_until: 0L, told_bytes: 0, cost: OverviewMade::new(AtomicInt::new(0)), source: fn() -> String { "" }, sources: OverviewSources::new(), segments: OverviewSegments::new() } }
 
 // What a device was told of its overview kept, its bytes counted once (what it was told before taken off first).
-fn MemberEvents::set_told_overview(self : MemberEvents, key : String, payload : String) -> Unit {
+fn MemberEvents::set_told_overview(self : MemberEvents, key : String, payload : OverviewDoc) -> Unit {
   match self.told_overviews.get(key) { Some(before) => self.overviews.told_bytes -= before.length(); None => () }
   self.told_overviews.set(key, payload)
   self.overviews.told_bytes += payload.length()
@@ -236,13 +236,13 @@ fn MemberEvents::seed_overview(self : MemberEvents, key : String, payload : Stri
     let c = self.clients[token]
     if overview_key(c.ask.viewer, c.lang) == key {
       return match self.told_overviews.get(key) {
-        Some(before) => overviews_comparable_equal(before, payload, now=Some(events_now()))
+        Some(before) => OverviewCompare::new(Some(events_now())).compare(before, OverviewDoc::read(payload)).equal
         None => false
       }
     }
   }
   let n = self.log.seq_of(self.log.at()).unwrap_or(0L)
-  self.set_told_overview(key, payload)
+  self.set_told_overview(key, OverviewDoc::read(payload))
   self.overviews.seqs.set(key, n)
   self.reset_overview_patch_ring(key, n)
   true
@@ -278,7 +278,7 @@ fn MemberEvents::resume_patch(self : MemberEvents, key : String, since_n : Int64
   let current = diff.patch(profile_patch, mixed)
   if !diff.equal {
     let (patch, applied) = match current { Some(pair) => pair; None => return None }
-    if patches.length() == 0 && patch.to_bytes().length() >= applied.to_bytes().length() { return None }
+    if patches.length() == 0 && patch.to_bytes().length() >= applied.text().to_bytes().length() { return None }
     patches.push(patch)
   }
   let merged = if told_seq > since_n {
@@ -303,6 +303,7 @@ fn MemberEvents::resume_patch(self : MemberEvents, key : String, since_n : Int64
 // Full fallback preserves untouched profile timestamps, including on a legacy stream.
 fn MemberEvents::overview_on_resume(self : MemberEvents, viewer : host_mesh::Viewer, lang : String, since : String, overview_of : (host_mesh::Viewer) -> Option[String], profile_patch~ : Bool = false, overview_resume_patch~ : Bool = false, overview_tag~ : Option[String] = None, headers~ : String = "{}") -> Option[String] {
   let payload = match overview_of(viewer) { Some(p) => p; None => return None }
+  let fresh = OverviewDoc::read(payload)
   let key = overview_key(viewer, lang)
   let since_n = self.log.seq_of(since).unwrap_or(0L)
   let told_seq = self.overviews.seqs.get(key).unwrap_or(since_n)
@@ -310,18 +311,18 @@ fn MemberEvents::overview_on_resume(self : MemberEvents, viewer : host_mesh::Vie
   let now = Some(events_now())
   let (changed, told) = match self.told_overviews.get(key) {
     Some(before) => {
-      if before == payload && !missed { return None }
-      let diff = compare_overview(before, payload, now)
+      if before.same(fresh) && !missed { return None }
+      let diff = OverviewCompare::new(now).compare(before, fresh)
       if diff.equal && (!missed || (overview_resume_patch && overview_tag_hit(viewer, headers, payload, overview_tag))) { return None }
       if overview_resume_patch {
         if let Some(frame) = self.resume_patch(key, since_n, told_seq, diff, payload, profile_patch) { return Some(frame) }
       }
-      if diff.equal { (false, before) } else { (true, diff.stabilized_after(now).unwrap_or(payload)) }
+      if diff.equal { (false, before) } else { (true, diff.stabilized_after(now).unwrap_or(fresh)) }
     }
-    None => (true, payload)
+    None => (true, fresh)
   }
   let n = self.log.next_seq()
-  let frame = "id: " + self.log.run + "." + n.to_string() + "\nevent: overview\ndata: " + told + "\n\n"
+  let frame = "id: " + self.log.run + "." + n.to_string() + "\nevent: overview\ndata: " + told.text() + "\n\n"
   self.set_told_overview(key, told)
   self.overviews.seqs.set(key, n)
   self.reset_overview_patch_ring(key, n)
