@@ -453,7 +453,7 @@ writeFileSync(join(dir, "install.en.sh"), "#!/bin/sh\\n");
     ["stillfail-updater", "updater-bin"],
     ["mar", "mar-bin"],
     ["stillfail-station-pion", "station-pion-bin"],
-  ]) {
+  ] as const) {
     writeFileSync(path("natives/" + name), body, { mode: 0o755 });
   }
   for (const appName of ["still.fail Helper.app", "monoid Helper.app"]) {
