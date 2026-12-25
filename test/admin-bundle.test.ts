@@ -100,4 +100,36 @@ test("the console's build carries no core, and its first screen is small in ever
   assert.match(grow, /\btext-overflow:\s*ellipsis\b/, "single-line grow spans truncate with an ellipsis");
   assert.doesNotMatch(grow, /\bdisplay:\s*grid\b/, "single-line grow spans stay non-grid so ellipsis applies");
   assert.match(growStack, /\bdisplay:\s*grid\b/, "stacked title/hint rows keep grid layout");
+
+  await t.test("a report opened by number marks its row and closes on the first activation", { skip: !process.env.CHROMIUM_PATH }, async (t) => {
+    const { chromium } = await import("playwright-core");
+    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH! });
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    await page.addInitScript(() => {
+      localStorage.setItem("stillfail.signedIn", JSON.stringify([{
+        sub: "op", email: "op@example.test", name: "Op", picture: "", access: "a", refresh: "r", accessExpires: Math.floor(Date.now() / 1000) + 3600,
+      }]));
+    });
+    const item = { id: "F2", number: 22, title: "Second", body: "Steps", status: "new" };
+    await page.routeWebSocket("**/*", () => {});
+    await page.route("**/*", (route) => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === "/v1/admin/me") return route.fulfill({ json: { pages: true } });
+      if (path === "/v1/admin/feedback") return route.fulfill({ json: { feedback: [{ ...item, id: "F1", number: 21, title: "First" }, item] } });
+      if (path === "/v1/admin/feedback/FB-22" || path === "/v1/admin/feedback/F2") return route.fulfill({ json: { item } });
+      return route.fulfill({ path: join(out, path.startsWith("/feedback/") ? "index.html" : path) });
+    });
+    for (const id of ["F2", "FB-22"]) {
+      await page.goto("https://admin.example.test/feedback/" + id + "?filter=new");
+      assert.equal(await page.locator("main aside").getByText("FB-22", { exact: true }).textContent(), "FB-22");
+      const row = page.locator("main a").filter({ hasText: "FB-22" });
+      assert.equal(await row.getAttribute("aria-current"), "page", id);
+      assert.equal(await page.locator('main a[aria-current="page"]').count(), 1);
+      await row.press("Enter");
+      assert.equal(page.url(), "https://admin.example.test/feedback?filter=new");
+      assert.equal(await page.locator("main aside").count(), 0);
+      assert.equal(await row.getAttribute("aria-current"), null);
+    }
+  });
 });

@@ -242,6 +242,9 @@ function ListPage({ account, list }: { account: Account; list: List }) {
   const [creating, setCreating] = useState(false);
   const search = params.toString() ? `?${params}` : "";
   const detail = id && list !== "invite-codes" && list !== "audit" && list !== "keys";
+  // A report can be opened by number as well as by id (adminFeedbackItem). Its row links by id either way.
+  const ref = list === "feedback" && id ? /^(?:fb-)?([0-9]{1,9})$/i.exec(id)?.[1] : undefined;
+  const isOpen = (row: Row) => ref === undefined ? row.id === id : row.number === `FB-${Number(ref)}`;
   // A report's list is narrowed by its area too, said after its tab in the one filter (views/admin.ts: `new@android`).
   const [tab, area] = filter?.includes("@") ? [filter.slice(0, filter.indexOf("@")), filter.slice(filter.indexOf("@") + 1)] : [filter ?? "", ""];
   const setFilter = (nextTab: string, nextArea: string) => set("filter", nextArea ? `${nextTab === "all" ? "" : nextTab}@${nextArea}` : nextTab === "all" || nextTab === "" ? null : nextTab);
@@ -288,7 +291,7 @@ function ListPage({ account, list }: { account: Account; list: List }) {
               ? <CodeRow key={row.id} account={account} row={row} />
               : list === "keys" ? <KeyRow key={row.id} account={account} row={row} />
               : list === "audit" ? <AuditRow key={row.id} row={row} />
-              : <ItemRow key={row.id} list={list} row={row} sort={view.sort} open={row.id === id} to={`${PATH[list]}/${encodeURIComponent(row.id)}${search}`} />)}
+              : <ItemRow key={row.id} list={list} row={row} sort={view.sort} open={isOpen(row)} to={`${PATH[list]}/${encodeURIComponent(row.id)}${search}`} />)}
             {view.more && <Button variant="ghost" className={css.more} onClick={more}>{t("web-pages.admin.more", { n: Math.min(STEP, view.found - view.rows.length), total: view.found })}</Button>}
           </div>
         )}
