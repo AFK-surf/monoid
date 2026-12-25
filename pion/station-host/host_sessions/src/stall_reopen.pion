@@ -35,6 +35,8 @@ fn auth_reopened(
     let _ = owner.failover.auth_reopens.remove(key)
     return false
   }
+  // (nothing begins beside a process that may act on what it was written: that begins the next turn, written_held.pion)
+  if owner.failover.held_runners.contains(key) { return false }
   let next = match next_auth_reopen(owner.failover.auth_reopens.get(key).unwrap_or(0), most=if unheard { UNHEARD_REOPEN_MOST } else { AUTH_REOPEN_MOST }) { Some(n) => n; None => return false }
   let declared = match db.first("SELECT declared,thread FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(run.turn), base_codec::json_str(key)]) {
     Ok(Some(r)) => Some((text_column(r, "declared"), sql_db::row_val(r, "thread")))

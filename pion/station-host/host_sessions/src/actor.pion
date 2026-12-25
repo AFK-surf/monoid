@@ -2052,7 +2052,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(WarmClosed(key,stamp,retry_left)) => { wake_lost_background(db,owner,key,stamp,owner.mono_ms()); handle_warm_closed(owner,key,stamp,retry_left) }
               Some(ModelServerEvent(ev)) => handle_model_server_event(w,s,engine,db,owner,ev,publish)
               // (taken as the turn's `Ended`, its slot let go with it: `followed_taken`)
-              Some(FollowedEnded(_,_,_,_,_,_)) => ()
+              Some(FollowedEnded(_,_,_,_,_,_)) | Some(LostEnded(_,_,_,_,_)) => ()
               Some(AccountClosed(id, slot)) => {
                 match owner.accounts.get(id) {
                   Some(a) if slot == 0 || a.slot == slot => { a.box.release(w); owner.account_drop(id) }
@@ -2608,7 +2608,7 @@ fn actor_handle_ended_with(
   owner.active_drop(key)
   owner.unclaim(key)
   // (before anything reads what waits for the chat)
-  written_steers_ended(db, key, turn, fn(why : String) -> Unit { match w_opt { Some(w) => io_eprintln(w, why); None => () } })
+  let gives_again = written_steers_ended(db, owner, key, run, fn(why : String) -> Unit { match w_opt { Some(w) => io_eprintln(w, why); None => () } })
   sync_owner_read_procs(owner)
   wake_turn_waiters(owner, key)
   working_over(db, owner, key, run)
@@ -2750,7 +2750,7 @@ fn actor_handle_ended_with(
     owner.failover.note_turn_succeeded(run.profile, key=key, account_key=succeeded_acc, now_ms=now_ms, turn_started_at=turn_started, group~)
     refused_over(owner, key)
     team_recovered(w_opt, db, owner)
-  } else if !is_compact && !(fail_kind is TurnFailKind::RuntimeMissing(_)) && !error.unwrap_or("").starts_with("limit:") && handle_turn_ended_failover_with(w_opt, s_opt, engine, db, owner, key, run, error.unwrap_or(""), now_ms, now_mono_ms, on_start=on_start, fail_kind=fail_kind) {
+  } else if !is_compact && !owner.failover.held_runners.contains(key) && !(fail_kind is TurnFailKind::RuntimeMissing(_)) && !error.unwrap_or("").starts_with("limit:") && handle_turn_ended_failover_with(w_opt, s_opt, engine, db, owner, key, run, error.unwrap_or(""), now_ms, now_mono_ms, on_start=on_start, fail_kind=fail_kind) {
     if owner.active.contains(key) {
       owner.active[key].pending = run.relaunch_pending()
       owner.active[key].thread_id = run.thread_id
@@ -2760,7 +2760,7 @@ fn actor_handle_ended_with(
     }
     return true
   }
-  if !is_compact && error.is_some() { fail_unread(w_opt, db, owner, key, run, all=fail_kind is TurnFailKind::Unanswered) }
+  if !is_compact && error.is_some() && !gives_again { fail_unread(w_opt, db, owner, key, run, all=fail_kind is TurnFailKind::Unanswered) }
   if error.is_some() {
     cancel_model_switch(owner,key,turn~)
     let _ = owner.nudging.remove(key)

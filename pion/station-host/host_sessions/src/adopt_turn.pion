@@ -601,16 +601,21 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
     let fail_kind : Array[TurnFailKind] = [TurnFailKind::Other]
     let result = match agent { Ok(a) => (a.turn)(followed, fail_kind); Err(why) => Err(why) }
     input.inbox.stop()
-    // (done, or the station stopping: the runner let go for whoever takes it up next; else ended with its turn)
-    let kept = (host_runtime::cancelled(leave) || (result.is_ok() && !lost)) && match agent { Ok(a) => (a.leavable)(); Err(_) => false }
+    let kept = followed_let_go(leave, stop, result.is_ok() && !lost, link.broke.is_some()) && match agent { Ok(a) => (a.leavable)(); Err(_) => false }
     match agent { Ok(a) => { let snap = (a.close)(kept); if kept { let _ = told.send(snap) } }; Err(_) => () }
-    let exited = if kept { link.leave(w); false } else { link.close(w) }
-    host_runtime::cancel(stop)
+    // (`stop` is cancelled here only as it ends: one cancelled since it was kept is told so by `followed_taken`)
+    let exited = if kept { link.leave(w); false } else { let gone = link.close(w); host_runtime::cancel(stop); gone }
     box.stop()
     box.release(w)
     followed_end(fn(r : Request) -> Bool { input.report(r) }, joined, key, turn, result, kept, exited, fail_kind=fail_kind[0])
   }) })
   Ok(())
+}
+
+// Whether a followed turn's runner is let go for whoever takes it up next: its turn done, or the station stopping. Else it
+// is ended with its turn, as one whose connection broke or whose slot was told to close is, however whole its reply.
+fn followed_let_go(leave : host_runtime::CancelToken, stop : host_runtime::CancelToken, done : Bool, broke : Bool) -> Bool {
+  host_runtime::cancelled(leave) || (done && !broke && !host_runtime::cancelled(stop))
 }
 
 // How a followed turn's thread ends: its end and where its runner went told the sessions actor as one request, only then
@@ -622,11 +627,20 @@ fn followed_end(report : (Request) -> Bool, joined : Channel[Bool], key : String
 }
 
 // A request as the sessions actor takes it: a followed turn's end (`FollowedEnded`) has its slot let go (kept as a runner
-// left, for as long as an idle one is, or let go as a warm one's) in the same step as it becomes the turn's `Ended`.
+// left, for as long as an idle one is, or let go as a warm one's) in the same step as it becomes the turn's `Ended`. So
+// is one whose connection broke (`LostEnded`): no turn takes its process up, busy with this one's. A process not seen to
+// be over is noted with the turn (`SteerQueue::lost`), as is one kept before its slot was told to close.
 fn followed_taken(owner : TurnOwner, req : Option[Request]) -> Option[Request] {
   match req {
-    Some(FollowedEnded(key, turn, kept, exited, error, fail_kind)) => {
+    Some(FollowedEnded(key, turn, let_go, exited, error, fail_kind)) => {
+      let kept = let_go && !(match owner.warm.get(key) { Some(r) => r.stamp == turn && slot_closes(r); None => false })
+      if !kept && !exited { runner_lost(owner, key, turn, turn) }
       if kept { left_followed(owner, key, turn) } else { handle_warm_closed(owner, key, turn, !exited) }
+      Some(Ended(key, turn, error, fail_kind))
+    }
+    Some(LostEnded(key, turn, stamp, error, fail_kind)) => {
+      runner_lost(owner, key, turn, stamp)
+      handle_warm_closed(owner, key, stamp, true)
       Some(Ended(key, turn, error, fail_kind))
     }
     other => other
