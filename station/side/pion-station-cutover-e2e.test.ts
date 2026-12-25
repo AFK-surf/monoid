@@ -56,7 +56,7 @@ import { Exporter, genDir, nothingTold, ownDir } from "../test/reference/replica
 import { psField } from "../test/child-processes.ts";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
-const mainTs = fileURLToPath(new URL("../src/main.ts", import.meta.url));
+const mainTs = process.env.STILLFAIL_ENGINE_MAIN || fileURLToPath(new URL("../src/main.ts", import.meta.url));
 const HEX32 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 const dirs: string[] = [];
