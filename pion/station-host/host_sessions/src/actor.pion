@@ -1498,6 +1498,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 _ => ()
               }
               Some(AgentOpened(key)) => owner.failover.spans.opened(key)
+              Some(AgentOpening(key, step)) => owner.failover.spans.sends.opening_step(key, step)
               Some(LetterWent(raw)) => letter_went(db, owner, data, raw, clock_now_ms(w))
               Some(SharesChanged(raw)) => { actor_handle_shares_changed(w, db, data, owner, remoting, admin, raw); hear(hearers_of_raw(db, raw)) }
               Some(ConnectsChanged) => { let _ = connects_reload.send(host_connects::ConnectsCtl::Reload) }
