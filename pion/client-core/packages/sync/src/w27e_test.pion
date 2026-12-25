@@ -128,8 +128,8 @@ test "W27e: ClientCore W28a runtime topics, lock_corrupt, compact chat & auth.co
   // `doing` topic reads live `core.doing`
   let did = core.doing.start("chat.rename", base_codec::json_obj([("station", base_codec::json_str("ws-1/st-1"))]), 1700000000000L)
   match core.handle_request(protocol::CoreRequest::Subscribe(1L, protocol::Topic::{ name: "doing", params: [] }, false, None, None, protocol::SubGen::none())) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => {
-      let s = base_codec::json_stringify(v)
+    Some(protocol::CoreEvent::View(_, v)) => {
+      let s = core_bus::view_text(v).1
       w27e_must(s.contains("chat.rename") && s.contains("\"stage\":\"running\""), "doing topic projects real DoingTracker item: " + s)
     }
     _ => w27e_must(false, "expected doing value")

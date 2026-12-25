@@ -629,7 +629,7 @@ fn dec_multi_msg(state : String, asked? : Bool, assignee? : String, multiple? : 
 
 ///|
 fn dec_doing_multi() -> codec::Json {
-  codec::Json::Object(collections::ordered_map_from_array([("doing", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String("decision.answer")), ("stage", codec::Json::String("sent")), ("params", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("thread", codec::Json::String("7")), ("seq", codec::Json::String("8")), ("options", codec::Json::Array([codec::Json::String("跑全量单测"), codec::Json::String("同步更新文档")]))])))]))]))]))
+  codec::Json::Object(collections::ordered_map_from_array([("doing", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String("decision.answer")), ("stage", codec::Json::String("sent")), ("params", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("thread", codec::Json::String("7")), ("seq", codec::Json::String("8"))])))]))]))]))
 }
 
 ///|

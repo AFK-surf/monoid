@@ -360,7 +360,7 @@ const R22_UNTYPED_TOPICS = new Set([
   "accounts", "adbCard", "adbShare", "agentCard", "agentEnvForm", "agentRates", "archivedRows",
   "boardDrafts", "chatFeedback", "chatGpus", "chatJobs", "chatOutline", "chatPeek", "chatRow",
   "chatRows", "chatSubchats", "chatWatch", "composer",
-  "connectFlow", "connection", "devices", "doing", "downloads", "draft", "driveBrowse", "drivePlace",
+  "connectFlow", "connection", "devices", "draft", "driveBrowse", "drivePlace",
   "driveTransfers", "filePeek", "filesTabs", "folder", "folders", "fonts", "host",
   "hubNet", "imageNear", "job", "jobs", "joinable", "letters", "link", "linkPreview", "live", "lock", "lockDraft",
   "lockLive", "lockPrompts", "loginSessions", "longJobs", "machineLogin", "machineLoginScreen", "machineLogins",
@@ -375,7 +375,7 @@ const R22_UNTYPED_TOPICS = new Set([
   "workspaces",
 ]);
 // How many those are, held exactly: a topic added there fails, and one made typed lowers it.
-const R22_UNTYPED_MOST = 104;
+const R22_UNTYPED_MOST = 102;
 const BUS_OUT_SRC = "packages/core_runtime/src/bus_out.pion";
 const VIEW_PIPE_SRC = "packages/core_bus/src/view_pipe.pion";
 // Rule 23: how many times each production file calls `.table_generation(` by hand, which only falls.

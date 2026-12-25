@@ -39745,5 +39745,7 @@ let init_station_reads : Unit = {
   settings::station_view_read.v = station_view_of
   settings::station_net_read.v = station_net_of
   settings::hub_view_read.v = hub_view_of
+  settings::doing_read.v = doing_of
+  settings::keeping_read.v = fn(v) { downloads_view_of(v).1 }
   settings::pending_logins_read.v = station_part_logins_of
 }

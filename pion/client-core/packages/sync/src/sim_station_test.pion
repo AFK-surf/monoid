@@ -6288,7 +6288,7 @@ test "E2E 13: Batch 2 & Batch 3 wiring in ClientCore (auth.begin, accounts, pres
       put = told[i].0
     }
   }
-  sim_station_must(put.length() > 0 && put.length() <= 4096 && put.contains("\"delta\"") && put.contains("report.pdf"), "downloads keyed delta <= 4KB: " + put)
+  sim_station_must(put.length() > 0 && put.length() <= 4096 && put.contains("report.pdf"), "downloads told <= 4KB: " + put)
   match core.handle_wire("{\"id\":6,\"call\":\"download.cancel\",\"params\":{\"id\":\"chat\\n" + core.station + "\\nchat:c-live-1\\nreport.pdf\"}}") {
     Some((txt, _)) => sim_station_must(txt.contains("\"ok\":{}"), "download.cancel: " + txt)
     None => sim_station_must(false, "expected download.cancel")
