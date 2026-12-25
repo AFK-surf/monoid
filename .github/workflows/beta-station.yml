@@ -94,7 +94,7 @@ jobs:
           set -euo pipefail
           all=$(node scripts/native.ts missing --linux --mac)
           missing_natives=$(printf '%s\n' "$all" \
-            | grep -E '^(launcher|mesh|runner|rescue|screen|screen-linux|agent-desktop|helper|cli|updater|mar|pion-reader|station-pion|shell-station|shell-apple-station):(darwin-arm64|linux-x64|linux-arm64|win32-x64|win32-arm64)$' \
+            | grep -E '^(launcher|runner|rescue|screen|screen-linux|agent-desktop|helper|cli|updater|mar|pion-reader|station-pion|shell-station|shell-apple-station):(darwin-arm64|linux-x64|linux-arm64|win32-x64|win32-arm64)$' \
             | xargs || true)
           missing_mac_natives=
           missing_other_natives=
@@ -290,7 +290,7 @@ jobs:
       win32_x64_sha256: ${{ steps.stage.outputs.win32_x64_sha256 }}
       win32_arm64_sha256: ${{ steps.stage.outputs.win32_arm64_sha256 }}
     environment: production
-    # main's alone: overlaps setup, build:node, and already-published native fetches with wait-natives.sh, so it shares
+    # main's alone: overlaps setup, the station build, and already-published native fetches with wait-natives.sh, so it shares
     # wait-natives' cold-publisher timeout ceiling while failing fast when no publisher remains.
     timeout-minutes: 12
     steps:

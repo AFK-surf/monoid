@@ -134,27 +134,27 @@ test "Windows: the launcher's commands, their words in any case" {
   expect(win(["heap"], [("STILLFAIL_STATION_BIN", "D:\\s.exe"), ("STILLFAIL_DATA", "D:\\d")], []), ": D:\\s.exe|heap|--data|D:\\d")
 }
 
-test "Windows: worktree by the Pion station, else Node" {
+test "Windows: worktree by the Pion station, whichever engine is named, else a clone's source by Node" {
   let pion = APP + "\\station\\stillfail-station-pion.exe"
   let node = APP + "\\node\\node.exe"
-  let entry = APP + "\\station\\main.js"
-  let all = [pion, node, entry]
+  let built = APP + "\\station\\main.js"
+  let src = APP + "\\station\\src\\main.ts"
+  let all = [pion, node, built, src]
   expect(win(["worktree", "add", "x"], [], all), ": " + pion + "|worktree|add|x")
   expect(win(["-C", "r r", "worktree", "add"], [], all), ": " + pion + "|worktree|-C|r r|add")
   expect(win(["-Cr", "worktree", "add"], [], all), ": " + pion + "|worktree|-C|r|add")
-  expect(win(["worktree"], [("STILLFAIL_STATION_ENGINE", "node")], all), ": " + node + "|" + entry + "|worktree")
+  expect(win(["worktree"], [("STILLFAIL_STATION_ENGINE", "node")], all), ": " + pion + "|worktree")
+  expect(win(["worktree"], [], [node, src]), ": " + node + "|" + src + "|worktree")
   expect(
-    win(["worktree"], [("PATH", "C:\\bin;D:\\n")], ["D:\\n\\node.EXE", "D:\\n\\node", entry]),
-    ": D:\\n\\node.EXE|" + entry + "|worktree",
+    win(["worktree"], [("PATH", "C:\\bin;D:\\n")], ["D:\\n\\node.EXE", "D:\\n\\node", src]),
+    ": D:\\n\\node.EXE|" + src + "|worktree",
   )
-  expect(
-    win(["worktree"], [], []),
-    "1: stillfail worktree: neither " + pion + " nor Node with station entry in " + APP + "\\station is available; reinstall still.fail",
-  )
+  // (a main.js an older release left there is no station)
+  expect(win(["worktree"], [], [node, built]), "1: stillfail worktree: " + pion + " cannot be run; reinstall still.fail")
   expect(win(["-C", "r", "status"], [], all), "2: " + USAGE_WINDOWS)
 }
 
-test "Windows: admin by the Pion station, else Node, named after the product" {
+test "Windows: admin by the Pion station, else a clone's source by Node, named after the product" {
   let pion = APP + "\\station\\stillfail-station-pion.exe"
   let node = APP + "\\node\\node.exe"
   let built = APP + "\\station\\admin-cli.js"
@@ -163,12 +163,12 @@ test "Windows: admin by the Pion station, else Node, named after the product" {
   expect(win(["admin", "", "a b"], [], [pion, node, built, src]), told + pion + "|admin||a b")
   expect(win(["admin", "whoami"], [("STILLFAIL_STATION_ENGINE", "node")], [pion, node, built]), told + pion + "|admin|whoami")
   expect(win(["admin"], [("STILLFAIL_STATION_PION", "D:\\p.exe")], ["D:\\p.exe", pion, node, built]), told + "D:\\p.exe|admin")
-  expect(win(["admin", "", "a b"], [], [node, built, src]), told + node + "|" + built + "||a b")
+  expect(win(["admin", "", "a b"], [], [node, built, src]), told + node + "|" + src + "||a b")
   expect(win(["admin"], [("STILLFAIL_NODE", "D:\\n.exe")], ["D:\\n.exe", node, src]), told + "D:\\n.exe|" + src)
   expect(win(["admin"], [("STILLFAIL_NODE", "D:\\n.exe")], [node, src]), told + node + "|" + src)
   expect(
-    win(["admin"], [("STILLFAIL_CMD", "acme")], [node]),
-    "1: stillfail admin: neither " + pion + " nor Node with admin-cli in " + APP + "\\station or " + APP + "\\bin is available; update (acme update) or reinstall still.fail",
+    win(["admin"], [("STILLFAIL_CMD", "acme")], [node, built]),
+    "1: stillfail admin: " + pion + " cannot be run; update (acme update) or reinstall still.fail",
   )
 }
 
@@ -231,7 +231,7 @@ test "Windows standalone ~/.local/bin/<product>.exe resolves release, custom sid
   let m_sidecar = machine_with_contents(
     true,
     [("USERPROFILE", user)],
-    [custom_app + "\\bin\\stillfail.ps1", custom_app + "\\node\\node.exe", custom_app + "\\station\\admin-cli.js"],
+    [custom_app + "\\bin\\stillfail.ps1", custom_app + "\\station\\stillfail-station-pion.exe"],
     [(bin + "\\stillfail.app", "  " + custom_app + "\r\n")],
   )
   let resolved = resolve_app(m_sidecar, sf_exe)
@@ -243,7 +243,7 @@ test "Windows standalone ~/.local/bin/<product>.exe resolves release, custom sid
   )
   expect(
     said(plan(m_sidecar, resolved, sf_exe, ["admin", "doctor"])),
-    "STILLFAIL_CMD=stillfail STILLFAIL_DATA=D:\\custom : " + custom_app + "\\node\\node.exe|" + custom_app + "\\station\\admin-cli.js|doctor",
+    "STILLFAIL_CMD=stillfail STILLFAIL_DATA=D:\\custom : " + custom_app + "\\station\\stillfail-station-pion.exe|admin|doctor",
   )
   let m_data_env = machine_with_contents(true, [("USERPROFILE", user), ("STILLFAIL_DATA", "E:\\override")], [], [(bin + "\\stillfail.app", custom_app)])
   expect(

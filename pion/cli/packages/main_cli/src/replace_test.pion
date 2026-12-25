@@ -359,13 +359,9 @@ test "update: the launcher's word for the installer, under sh or Windows PowerSh
   expect(unix(["update", "--Beta"], [], [l]), "2: usage: stillfail update [--beta|--stable]")
   expect(unix(["update", "--stable", "x"], [], [l]), "2: usage: stillfail update [--beta|--stable]")
   expect(unix(["update", ""], [], [l]), "2: usage: stillfail update [--beta|--stable]")
-  // (a clone with no launcher built: Node's station, its own Node else the PATH's)
+  // (a main.js an older release left there is no station)
   let main = "/home/lin/.stillfail/app/station/main.js"
-  expect(unix(["update"], [("PATH", "/x:/n")], ["/n/node", main]), "install(stillfail update, " + d + ", sh): /n/node|" + main + "|update|" + at)
-  expect(unix(["update"], [("STILLFAIL_NODE", "/my/node"), ("PATH", "/n")], ["/my/node", "/n/node", main]), "install(stillfail update, " + d + ", sh): /my/node|" + main + "|update|" + at)
-  expect(unix(["update"], [("STILLFAIL_NODE", "/none"), ("PATH", "/n")], ["/n/node", "/home/lin/.stillfail/app/node/bin/node", main]), "install(stillfail update, " + d + ", sh): /n/node|" + main + "|update|" + at)
-  expect(unix(["update"], [], ["/home/lin/.stillfail/app/node/bin/node", main]), "install(stillfail update, " + d + ", sh): /home/lin/.stillfail/app/node/bin/node|" + main + "|update|" + at)
-  expect(unix(["update"], [], [main]), "1: stillfail update: /home/lin/.stillfail/app is not an installed release (no " + l + ")")
+  expect(unix(["update"], [("PATH", "/n")], ["/n/node", main]), "1: stillfail update: /home/lin/.stillfail/app is not an installed release (no " + l + ")")
   expect(unix(["update"], [("STILLFAIL_STATION_BIN", "/s")], ["/s"]), "install(stillfail update, " + d + ", sh): /s|update|" + at)
   let station = APP + "\\mesh\\target\\release\\stillfail-station.exe"
   let ps = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe|-NoLogo|-NoProfile|-NonInteractive|-ExecutionPolicy|Bypass|-File"

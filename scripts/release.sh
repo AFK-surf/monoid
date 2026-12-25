@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the still.fail station's releases (the station in TypeScript, laid out by scripts/station-bundle.sh) and puts
+# Builds the still.fail station's releases (the Pion station, laid out by scripts/station-bundle.sh) and puts
 # them in the cloud's releases bucket, where install.sh (cloud/src/install.ts) gets them: darwin-arm64, linux-x64 and
 # linux-arm64, each with its Node and its native parts (prebuilt for that platform: scripts/native.ts); and win32-x64 and
 # win32-arm64, each a zip, which install.ps1 gets (cloud/src/install-windows.ts), its Node nodejs.org's zip.
@@ -26,8 +26,8 @@
 # promote: the test channel's station release becomes the stable one: its tarballs and station.json copied to the
 # stable names, nothing built (the signed words name no channel: they hold for both). (The beta apps are other apps: a released app is released by release.sh desktop/android.
 # The web app is promoted by cloud/deploy.py promote-web.)
-# A station's release is the MoonBit station, with no Node (scripts/station-bundle.sh). One that names a Node it runs on
-# (its NODE_VERSION, a release from before) has that Node put beside the releases, once per version
+# A station's release names the Node its agents' scripts run on (its NODE_VERSION, scripts/station-bundle.sh), and has
+# that Node put beside the releases, once per version
 # (node/node-v<version>-<platform>.tar.gz and its .sha256: scripts/node-dist.sh), when they lack it.
 # RELEASE_DIR=dir: into that directory instead of the bucket (the dev cloud serves them from dist/releases: cloud/test/dev.ts).
 # RELEASES=<url>: where the releases are read from, to see whether a Node is there already (still.fail cloud's; "" with
@@ -274,14 +274,14 @@ released() {
 # Fetch the native archives while we build the station once for all platforms.
 # station-bundle.sh gets or builds any part that the fetch missed.
 # When STILLFAIL_NATIVE_READY_DIR is set, skip STILLFAIL_MISSING_NATIVES entries in the initial prefetch so already
-# published archives download alongside build:node while unpublished entries wait for their platform's .ready marker.
+# published archives download alongside the station's build while unpublished entries wait for their platform's .ready marker.
 fetch_specs=
-build_station_node=
+build_station=
 for platform in $build_platforms; do
   case $platform in desktop | desktop-win | desktop-win-arm64 | android | rescue) continue ;; esac
-  [ "$split" = --station-mac-sign ] || build_station_node=yes
+  [ "$split" = --station-mac-sign ] || build_station=yes
   [ "$split" != --station-mac-pack ] || continue
-  parts="launcher mesh runner rescue cli updater station-pion mar"
+  parts="launcher runner rescue cli updater station-pion mar"
   [ "$platform" = darwin-arm64 ] && parts="$parts helper"
   case $platform in win32-*) parts="$parts screen agent-desktop" ;; esac
   case $platform in linux-*) parts="$parts screen-linux" ;; esac
@@ -295,14 +295,14 @@ for platform in $build_platforms; do
     fetch_specs="$fetch_specs $spec"
   done
 done
-if [ -n "$build_station_node" ]; then
+if [ -n "$build_station" ]; then
   fetch_pid=
   if [ -n "$fetch_specs" ]; then
     # shellcheck disable=SC2086 # <part>:<target> tokens, one word each
     node "$root/scripts/native.ts" fetch-many $fetch_specs > /dev/null || : &
     fetch_pid=$!
   fi
-  (cd "$root/station" && rm -rf dist && pnpm run build:node >&2)
+  (cd "$root/station" && rm -rf dist && pnpm run build >&2)
   export STILLFAIL_STATION_BUILT=1
   [ -z "$fetch_pid" ] || wait "$fetch_pid" || :
 elif [ -n "$fetch_specs" ]; then
@@ -635,7 +635,7 @@ for platform in $platforms; do
       fi
       platform_missing=
       if [ -n "${STILLFAIL_NATIVE_READY_DIR:-}" ] && [ -n "${STILLFAIL_MISSING_NATIVES:-}" ]; then
-        parts="launcher mesh runner rescue cli updater station-pion mar"
+        parts="launcher runner rescue cli updater station-pion mar"
         [ "$platform" = darwin-arm64 ] && parts="$parts helper"
         case $platform in win32-*) parts="$parts screen agent-desktop" ;; esac
         case $platform in linux-*) parts="$parts screen-linux" ;; esac

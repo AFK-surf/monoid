@@ -29,7 +29,6 @@ function makeBundleSandbox(t: { after: (fn: () => void) => void }) {
     "natives/stillfail-station",
     "natives/stillfail-station.exe",
     "natives/stillfail-station-w.exe",
-    "natives/mesh.node",
     "natives/stillfail-runner",
     "natives/stillfail-rescue",
     "natives/stillfail-rescue.exe",
@@ -43,8 +42,9 @@ function makeBundleSandbox(t: { after: (fn: () => void) => void }) {
     "natives/stillfail-cli.exe",
     "natives/still.fail Helper.app/Contents/MacOS/helper",
     "natives/monoid Helper.app/Contents/MacOS/helper",
-    "station/dist/pion-rules/rules.wasm",
-    "station/dist/main.js",
+    "station/dist/colab-sandbox.mjs",
+    "station/dist/browser-run.mjs",
+    "station/dist/skills/example.md",
   ]) {
     file(rel);
   }
@@ -66,7 +66,6 @@ case "$1" in
     [ "$2" != check-win ] || exit 0
     case "$3" in
       launcher) name=stillfail-station; case "$4" in win32-*) name=stillfail-station.exe ;; esac ;;
-      mesh) name=mesh.node ;;
       runner) name=stillfail-runner ;;
       rescue) name=stillfail-rescue; case "$4" in win32-*) name=stillfail-rescue.exe ;; esac ;;
       helper) name='still.fail Helper.app' ;;

@@ -9,7 +9,7 @@
 ///| The environment it reads: `STILLFAIL_CLI_APP` (the release or clone, else `STILLFAIL_REPLACE_APP`, else from where
 ///| this program is) and `STILLFAIL_CLI_ARGV0` (the path the command was called by), the two the scripts give it and no
 ///| one after it; `STILLFAIL_DATA`, `STILLFAIL_STATION_BIN`, `STILLFAIL_NODE`, `STILLFAIL_STATION_PION`,
-///| `STILLFAIL_STATION_ENGINE`, `STILLFAIL_CMD`, `STILLFAIL_CONFIG`, and the tests' `STILLFAIL_REPLACE_ALLOW_PID`,
+///| `STILLFAIL_CMD`, `STILLFAIL_CONFIG`, and the tests' `STILLFAIL_REPLACE_ALLOW_PID`,
 ///| `STILLFAIL_REPLACE_WAIT`, `STILLFAIL_REPLACE_POLL`.
 import "os"
 import "job_cli"
@@ -374,26 +374,27 @@ fn station_pion(m : Machine, app : String) -> String {
   }
 }
 
+/// The Pion station's `worktree`, whatever engine is named; Node's only where there is no Pion station and the source is
+/// (a clone: a release holds no Node station).
 fn worktree(m : Machine, app : String, rest : Array[String]) -> Plan {
   let pion = station_pion(m, app)
-  if (m.env)("STILLFAIL_STATION_ENGINE") != "node" && (m.may_run)(pion) {
+  if (m.may_run)(pion) {
     let argv = [pion, "worktree"]
     argv.extend(rest)
     return Plan::Run(argv, [])
   }
   let node = node_of(m, app)
-  let entry = first_there(m, app, ["station/main.js", "station/src/main.ts"])
+  let entry = first_there(m, app, ["station/src/main.ts"])
   if node.length() > 0 && entry.length() > 0 {
     let argv = [node, entry, "worktree"]
     argv.extend(rest)
     return Plan::Run(argv, [])
   }
-  let sep = if m.windows { "\\" } else { "/" }
-  Plan::Say("stillfail worktree: neither " + pion + " nor Node with station entry in " + app + sep + "station is available; reinstall still.fail", 1)
+  Plan::Say("stillfail worktree: " + pion + " cannot be run; reinstall still.fail", 1)
 }
 
-/// The Pion station's admin CLI, whichever engine serves; where there is no Pion station (a clone), Node's, which says the
-/// same (station/admin-cli.js, bin/admin-cli.ts). Told the data as STILLFAIL_DATA and the command's name as STILLFAIL_CMD;
+/// The Pion station's admin CLI, whichever engine serves; where there is none and the source is (a clone), Node's, which
+/// says the same (bin/admin-cli.ts). Told the data as STILLFAIL_DATA and the command's name as STILLFAIL_CMD;
 /// a --data of the person's own wins.
 fn admin(m : Machine, app : String, data : String, name : String, rest : Array[String]) -> Plan {
   let given = (m.env)("STILLFAIL_CMD")
@@ -406,14 +407,13 @@ fn admin(m : Machine, app : String, data : String, name : String, rest : Array[S
     return Plan::Run(argv, told)
   }
   let node = node_of(m, app)
-  let entry = first_there(m, app, ["station/admin-cli.js", "bin/admin-cli.ts"])
+  let entry = first_there(m, app, ["bin/admin-cli.ts"])
   if node.length() > 0 && entry.length() > 0 {
     let argv = [node, entry]
     argv.extend(rest)
     return Plan::Run(argv, told)
   }
-  let sep = if m.windows { "\\" } else { "/" }
-  Plan::Say("stillfail admin: neither " + pion + " nor Node with admin-cli in " + app + sep + "station or " + app + sep + "bin is available; update (" + cmd + " update) or reinstall still.fail", 1)
+  Plan::Say("stillfail admin: " + pion + " cannot be run; update (" + cmd + " update) or reinstall still.fail", 1)
 }
 
 /// The string a JSON object's own `key` holds, never one of an object within it ("": none). No escape is read: what is
@@ -504,9 +504,8 @@ fn screen_service(m : Machine, app : String, data : String, name : String, sub :
 /// `$env:STILLFAIL_SVC_DO` the word, `$env:STILLFAIL_SVC_PRODUCT` whose name Windows' list of services shows it under.
 pub let ELEVATED : String = "$ErrorActionPreference = 'Stop'; $svc = $env:STILLFAIL_SVC_BIN; $sub = $env:STILLFAIL_SVC_DO; $product = $env:STILLFAIL_SVC_PRODUCT; Remove-Item Env:STILLFAIL_SVC_BIN, Env:STILLFAIL_SVC_DO, Env:STILLFAIL_SVC_PRODUCT; $me = [Security.Principal.WindowsIdentity]::GetCurrent(); $svcArgs = if ($sub -eq 'install') { @('install', '--user-sid', $me.User.Value, '--product', $product) } else { @('uninstall') }; if (([Security.Principal.WindowsPrincipal]$me).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { & $svc @svcArgs; exit $LASTEXITCODE }; $p = Start-Process -FilePath $svc -ArgumentList $svcArgs -Verb RunAs -PassThru -Wait; if ($p.ExitCode -ne 0) { exit $p.ExitCode }; & $svc status; exit 0"
 
-/// The launcher's `update` (`STILLFAIL_STATION_BIN`, else the release's): Ok(the program and what comes before
-/// `update`), or Err(the launcher looked for). A clone with no launcher built has Node's station, where it has a Node
-/// (`STILLFAIL_NODE`, else the release's; the PATH's where that is no program).
+/// The launcher, for its `update` (`STILLFAIL_STATION_BIN`, else the release's): Ok(the program), or Err(the launcher
+/// looked for).
 fn station_of(m : Machine, app : String) -> Result[Array[String], String] {
   let named = (m.env)("STILLFAIL_STATION_BIN")
   let station = if named.length() > 0 {
@@ -516,21 +515,8 @@ fn station_of(m : Machine, app : String) -> Result[Array[String], String] {
   } else {
     app + "/mesh/target/release/stillfail-station"
   }
-  if m.windows {
-    return if (m.is_file)(station) { Ok([station]) } else { Err(station) }
-  }
-  if (m.may_run)(station) {
-    return Ok([station])
-  }
-  let given = (m.env)("STILLFAIL_NODE")
-  let own = if given.length() > 0 { given } else { app + "/node/bin/node" }
-  let node = if (m.may_run)(own) { own } else { path_node(m) }
-  let entry = app + "/station/main.js"
-  if node.length() > 0 && (m.is_file)(entry) {
-    Ok([node, entry])
-  } else {
-    Err(station)
-  }
+  let there = if m.windows { (m.is_file)(station) } else { (m.may_run)(station) }
+  if there { Ok([station]) } else { Err(station) }
 }
 
 /// `command -v node`: the first `node` on PATH to run, "" for none.
