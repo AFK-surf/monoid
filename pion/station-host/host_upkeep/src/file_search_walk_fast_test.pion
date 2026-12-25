@@ -1,0 +1,269 @@
+// Tests for PR C: d_type directory walking and no-copy ASCII-folded matching in `walk_files`.
+// The old matching oracle stays strictly in this test file.
+
+import "host_runtime"
+import "host_shim"
+import "proc"
+import "station_common"
+import "station_sys"
+
+fn old_entry_bytes_match(entry : String, bytes : Bytes, words : Array[String]) -> Bool {
+  contains_all_words(station_common::ascii_lower(entry + "\n" + bytes.to_string()), words)
+}
+
+fn fswf_next_rand(state : Array[UInt64]) -> Int {
+  let mut x = state[0]
+  x = x ^ (x << 13)
+  x = x ^ (x >> 7)
+  x = x ^ (x << 17)
+  state[0] = x
+  (x & 0x7FFFFFFFUL).to_int()
+}
+
+fn fswf_bytes_from_ints(xs : Array[Int]) -> Bytes {
+  let b = Bytes::new(xs.length())
+  for i in 0..<xs.length() {
+    b[i] = (xs[i] & 0xFF).to_byte()
+  }
+  b
+}
+
+fn fswf_assert_match_parity(label : String, entry : String, bytes : Bytes, words : Array[String]) -> Unit {
+  let want = old_entry_bytes_match(entry, bytes, words)
+  let got = file_search_matches_entry_and_bytes(station_common::ascii_lower(entry), bytes, words)
+  debug_assert(got == want, label + ": got=" + got.to_string() + " want=" + want.to_string())
+}
+
+fn fswf_spawn_ok(w : World, argv : Array[String]) -> Bool {
+  match proc::child_spawn(w, argv, proc::spawn_options()) {
+    Ok(c) => {
+      let st = proc::child_wait(w, c)
+      proc::child_close(w, c)
+      match st {
+        Ok(Exited(0)) => true
+        _ => false
+      }
+    }
+    Err(_) => false
+  }
+}
+
+test "file search walk fast: no-copy folded matcher parity with ascii_lower across edge cases and fixed-seed fuzz" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+
+  // 1) Empty content, empty entry, empty words.
+  fswf_assert_match_parity("empty all", "", Bytes::new(0), [])
+  fswf_assert_match_parity("empty word", "a.txt", Bytes::new(0), [""])
+  fswf_assert_match_parity("empty bytes miss", "a.txt", Bytes::new(0), ["x"])
+  fswf_assert_match_parity("empty bytes name hit", "Report.txt", Bytes::new(0), ["report"])
+
+  // 2) Non-ASCII UTF-8: only ASCII A-Z folds; non-ASCII uppercase (e.g. É vs é) must NOT fold.
+  let non_ascii = "中文测试 ÉCOLE café".to_bytes()
+  fswf_assert_match_parity("cjk hit", "doc.txt", non_ascii, ["中文"])
+  fswf_assert_match_parity("accent exact upper", "doc.txt", non_ascii, ["École"])
+  fswf_assert_match_parity("accent no fold", "doc.txt", non_ascii, ["école"])
+  fswf_assert_match_parity("accent ascii fold", "doc.txt", non_ascii, ["École", "café"])
+
+  // 3) Invalid UTF-8 bytes + embedded NUL + ASCII folding.
+  let bad_utf8 = fswf_bytes_from_ints([0xFF, 0xFE, 0x80, 0xC0, 0xAF, 0x41, 0x42, 0x43, 0x00, 0x5A, 0x7A])
+  fswf_assert_match_parity("invalid utf8 ascii hit", "x.txt", bad_utf8, ["abc"])
+  fswf_assert_match_parity("invalid utf8 after nul", "x.txt", bad_utf8, ["zz"])
+  fswf_assert_match_parity("invalid utf8 raw byte hit", "x.txt", bad_utf8, [fswf_bytes_from_ints([0xFF, 0xFE]).to_string()])
+  fswf_assert_match_parity("invalid utf8 miss", "x.txt", bad_utf8, ["abd"])
+
+  // 4) Exact 262,144-byte buffer: word at start, middle, exact end, and absent.
+  let big = Bytes::new(262144)
+  for i in 0..<262144 { big[i] = 120.to_byte() } // 'x'
+  big[0] = 65.to_byte(); big[1] = 66.to_byte(); big[2] = 67.to_byte() // "ABC" at start
+  big[131072] = 77.to_byte(); big[131073] = 73.to_byte(); big[131074] = 68.to_byte() // "MID"
+  big[262141] = 69.to_byte(); big[262142] = 78.to_byte(); big[262143] = 68.to_byte() // "END" at exact end
+  fswf_assert_match_parity("262144 start", "big.txt", big, ["abc"])
+  fswf_assert_match_parity("262144 mid", "big.txt", big, ["mid"])
+  fswf_assert_match_parity("262144 exact end", "big.txt", big, ["end"])
+  fswf_assert_match_parity("262144 multi", "big.txt", big, ["big", "abc", "mid", "end"])
+  fswf_assert_match_parity("262144 miss", "big.txt", big, ["endx"])
+
+  // 5) Boundary & newline words spanning `entry + "\n" + content`.
+  let body_b = "Hello\nWorld\nEnd".to_bytes()
+  fswf_assert_match_parity("boundary span", "Note.TXT", body_b, ["txt\nhello"])
+  fswf_assert_match_parity("boundary leading nl", "Note.TXT", body_b, ["\nhello"])
+  fswf_assert_match_parity("boundary trailing nl", "Note.TXT", body_b, ["note.txt\n"])
+  fswf_assert_match_parity("boundary only nl", "Note.TXT", body_b, ["\n"])
+  fswf_assert_match_parity("boundary multi nl", "Note.TXT", body_b, ["txt\nhello\nworld"])
+  fswf_assert_match_parity("boundary miss", "Note.TXT", body_b, ["txt\nworld"])
+  fswf_assert_match_parity("body internal nl", "Note.TXT", body_b, ["hello\nworld"])
+
+  // 6) Uppercase ASCII in `words` must never match `ascii_lower(...)`.
+  fswf_assert_match_parity("upper word", "Note.TXT", body_b, ["Hello"])
+  fswf_assert_match_parity("upper single char", "Note.TXT", body_b, ["H"])
+  fswf_assert_match_parity("upper boundary word", "Note.TXT", body_b, ["txt\nHello"])
+
+  // 7) Multi-word split across filename and content + overlapping prefixes.
+  fswf_assert_match_parity("split name+body", "Budget-2026.md", "Q4 REPORT summary".to_bytes(), ["budget", "report"])
+  fswf_assert_match_parity("overlap aab in aaab", "f.txt", "AAAB".to_bytes(), ["aab"])
+  fswf_assert_match_parity("overlap aab in aAaB", "f.txt", "aAaB".to_bytes(), ["aab"])
+  fswf_assert_match_parity("overlap ababab", "f.txt", "ababaBABAB".to_bytes(), ["ababab"])
+  fswf_assert_match_parity("overlap aaa in aa", "f.txt", "AA".to_bytes(), ["aaa"])
+
+  // 8) Fixed-seed randomized differential fuzz (250 cases).
+  let rng = [0x9E3779B97F4A7C15UL]
+  let alphabet = [
+    97, 98, 99, 65, 66, 67, 10, 0, 32, 46, 45, 0xC3, 0x89, 0xA9, 0xE4, 0xB8, 0xAD, 0xFF, 0x80,
+  ]
+  for case_i in 0..<250 {
+    let elen = fswf_next_rand(rng) % 10
+    let ebytes : Array[Int] = []
+    for _ in 0..<elen {
+      ebytes.push(alphabet[fswf_next_rand(rng) % alphabet.length()])
+    }
+    let entry = fswf_bytes_from_ints(ebytes).to_string()
+
+    let blen = fswf_next_rand(rng) % 48
+    let bints : Array[Int] = []
+    for _ in 0..<blen {
+      bints.push(alphabet[fswf_next_rand(rng) % alphabet.length()])
+    }
+    let bytes = fswf_bytes_from_ints(bints)
+    let full = station_common::ascii_lower(entry + "\n" + bytes.to_string())
+
+    let nw = 1 + (fswf_next_rand(rng) % 3)
+    let words : Array[String] = []
+    for _ in 0..<nw {
+      let mode = fswf_next_rand(rng) % 4
+      if mode == 0 && full.length() > 0 {
+        let start = fswf_next_rand(rng) % full.length()
+        let max_take = full.length() - start
+        let take = 1 + (fswf_next_rand(rng) % (if max_take < 8 { max_take } else { 8 }))
+        words.push(full.slice(start, start + take))
+      } else if mode == 1 {
+        let wl = 1 + (fswf_next_rand(rng) % 5)
+        let wints : Array[Int] = []
+        for _ in 0..<wl {
+          wints.push(alphabet[fswf_next_rand(rng) % alphabet.length()])
+        }
+        words.push(station_common::ascii_lower(fswf_bytes_from_ints(wints).to_string()))
+      } else if mode == 2 {
+        // Deliberately include occasional uppercase in word.
+        let wl = 1 + (fswf_next_rand(rng) % 4)
+        let wints : Array[Int] = []
+        for _ in 0..<wl {
+          wints.push(alphabet[fswf_next_rand(rng) % alphabet.length()])
+        }
+        words.push(fswf_bytes_from_ints(wints).to_string())
+      } else {
+        words.push("aab")
+      }
+    }
+    fswf_assert_match_parity("fuzz#" + case_i.to_string(), entry, bytes, words)
+  }
+}
+
+test "file search walk fast: d_type, forced DT_UNKNOWN, special entries, mount boundary, and nofollow swap parity" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let stop = host_runtime::CancelToken::new()
+  let root = fs_tmp("fswf-tree")
+
+  // Regular files: name hit, content hit, split name+content hit, exact 262144 bytes, 262145 bytes (skipped), binary, dotfile.
+  let _ = fs_mkfile(root + "/alpha-plan.txt", "ordinary text")
+  let _ = fs_mkfile(root + "/sub/beta.md", "hidden PLAN token inside")
+  let _ = fs_mkfile(root + "/sub/deep/notes.txt", "mixed case PlAn and secondword")
+  let _ = fs_mkfile(root + "/plan.bin", "binary plan file")
+  let _ = fs_mkfile(root + "/.hidden-plan.txt", "dotfile plan")
+  let _ = fs_mkfile(root + "/node_modules/plan.txt", "skipped dir")
+  let _ = fs_mkfile(root + "/Foo.app/plan.txt", "skipped app bundle")
+  let _ = fs_mkfile(root + "/target-dir/real-plan.txt", "target dir child")
+
+  // Exact 262,144-byte file (must be read & matched) vs 262,145-byte file (must be skipped by n <= 262144L).
+  let buf_ok = Bytes::new(262144)
+  for i in 0..<262144 { buf_ok[i] = 97.to_byte() }
+  buf_ok[262140] = 80.to_byte(); buf_ok[262141] = 76.to_byte(); buf_ok[262142] = 65.to_byte(); buf_ok[262143] = 78.to_byte()
+  let f_exact = root + "/exact262144.txt"
+  debug_assert(station_sys::write_file_atomic(f_exact, buf_ok, 384), "write exact 262144")
+
+  let buf_over = Bytes::new(262145)
+  for i in 0..<262145 { buf_over[i] = 97.to_byte() }
+  buf_over[0] = 80.to_byte(); buf_over[1] = 76.to_byte(); buf_over[2] = 65.to_byte(); buf_over[3] = 78.to_byte()
+  let f_over = root + "/over262145.txt"
+  debug_assert(station_sys::write_file_atomic(f_over, buf_over, 384), "write over 262145")
+
+  // Symlinks: to file, to dir, to self, broken.
+  debug_assert(station_sys::symlink(root + "/alpha-plan.txt", root + "/link-to-file-plan.txt", false), "symlink file")
+  debug_assert(station_sys::symlink(root + "/target-dir", root + "/link-to-dir-plan", true), "symlink dir")
+  debug_assert(station_sys::symlink(root + "/link-self-plan.txt", root + "/link-self-plan.txt", false), "symlink self")
+  debug_assert(station_sys::symlink(root + "/does-not-exist", root + "/link-broken-plan.txt", false), "symlink broken")
+
+  // POSIX special files: FIFO and Unix domain socket named with "plan".
+  if station_sys::os_name() != "win32" {
+    debug_assert(fswf_spawn_ok(w, ["mkfifo", root + "/fifo-plan.txt"]), "mkfifo")
+    let sock_code = "import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.close()"
+    debug_assert(fswf_spawn_ok(w, ["python3", "-c", sock_code, root + "/sock-plan.txt"]), "unix socket")
+  }
+
+  let assert_same_walk = fn(label : String, a : WalkFilesResult, b : WalkFilesResult) -> Unit {
+    debug_assert(a.paths == b.paths, label + " paths mismatch: " + a.paths.join(",") + " vs " + b.paths.join(","))
+    debug_assert(a.visited == b.visited, label + " visited mismatch: " + a.visited.to_string() + " vs " + b.visited.to_string())
+    debug_assert(a.max_depth == b.max_depth, label + " max_depth mismatch")
+    debug_assert(a.read_bytes == b.read_bytes, label + " read_bytes mismatch: " + a.read_bytes.to_string() + " vs " + b.read_bytes.to_string())
+    debug_assert(a.left == b.left && a.cut == b.cut, label + " left/cut mismatch")
+  }
+
+  let force_unknown = fn(d : String) -> Option[Array[(String, Int)]] {
+    match station_sys::read_dir(d) {
+      Some(xs) => {
+        xs.sort()
+        let out : Array[(String, Int)] = []
+        for name in xs { out.push((name, 0)) }
+        Some(out)
+      }
+      None => None
+    }
+  }
+
+  for query_words in [["plan"], ["notes", "secondword"]] {
+    let r_dtype = walk_files([root], query_words, [], 100, 60000L, fn() -> Int64 { 1000L }, stop)
+    let r_unknown = walk_files([root], query_words, [], 100, 60000L, fn() -> Int64 { 1000L }, stop, read_dir_of=Some(force_unknown))
+    let r_old_stat = walk_files([root], query_words, [], 100, 60000L, fn() -> Int64 { 1000L }, stop, stat_of=Some(fn(p : String) -> Stat { stat(p) }))
+
+    assert_same_walk("dtype vs old_stat", r_dtype, r_old_stat)
+    assert_same_walk("forced DT_UNKNOWN vs old_stat", r_unknown, r_old_stat)
+
+    if query_words == ["plan"] {
+      debug_assert(r_dtype.paths.contains(f_exact), "exact 262144-byte file must match")
+      debug_assert(!r_dtype.paths.contains(f_over), "262145-byte file must be skipped")
+      debug_assert(!r_dtype.paths.contains(root + "/link-to-file-plan.txt"), "symlink to file excluded")
+      debug_assert(!r_dtype.paths.contains(root + "/link-to-dir-plan"), "symlink to dir excluded")
+      debug_assert(!r_dtype.paths.contains(root + "/link-self-plan.txt"), "self symlink excluded")
+      debug_assert(!r_dtype.paths.contains(root + "/fifo-plan.txt"), "fifo excluded")
+      debug_assert(!r_dtype.paths.contains(root + "/sock-plan.txt"), "socket excluded")
+    }
+  }
+
+  // Mount-point boundary: a directory on another device (`st.dev != item.dev`) must never be walked into.
+  let mnt_dir = root + "/other-fs-plan"
+  let mnt_child = fs_mkfile(mnt_dir + "/inside-plan.txt", "should never be reached")
+  let root_real = match real(root) { Some(p) => p; None => root }
+  let root_dev = stat(root_real).dev
+  let r_mnt = walk_files(
+    [root], ["plan"], [], 100, 60000L, fn() -> Int64 { 1000L }, stop,
+    stat_of=Some(fn(p : String) -> Stat {
+      let s = stat(p)
+      if p == mnt_dir { Stat::{ kind: s.kind, dev: root_dev + 1L, mtime: s.mtime } } else { s }
+    }),
+  )
+  debug_assert(r_mnt.paths.contains(mnt_dir), "mount point dir itself still matches by name")
+  debug_assert(!r_mnt.paths.contains(mnt_child), "mount point dir must not be entered")
+
+  // Symlink swap between readdir and read_under_nofollow: even if d_type reported DT_REG (2),
+  // read_under_nofollow must refuse to read a symlink target.
+  let swap_root = fs_tmp("fswf-swap")
+  let secret_target = fs_mkfile(swap_root + "/target.bin", "swapneedle12345")
+  debug_assert(station_sys::symlink(secret_target, swap_root + "/swapped.txt", false), "create swapped symlink")
+  let lying_dir = fn(_d : String) -> Option[Array[(String, Int)]] { Some([("swapped.txt", 2)]) }
+  let r_swap = walk_files([swap_root], ["swapneedle12345"], [], 10, 60000L, fn() -> Int64 { 1000L }, stop, read_dir_of=Some(lying_dir))
+  debug_assert(r_swap.paths.length() == 0 && r_swap.read_bytes == 0L, "read_under_nofollow must reject symlink even if d_type was DT_REG")
+
+  let _ = remove_tree_under_root(station_sys::tmpdir(), swap_root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}

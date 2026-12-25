@@ -61,7 +61,7 @@ test "the height cap agrees with the full UTF-16 walk" {
         let parts : Array[String] = []
         for i in 0..<n { parts.push(word) }
         for text in [parts.join("\n"), "\u{FEFF}\u{A0}" + parts.join("") + "\u{2000}\u{3000}", "one\n\n" + parts.join("") + "\n \n", "x" + parts.join(" ") + "x"] {
-          let e = Entry::{ n: 1, kind: "message", author_kind: "agent", author: "a", text, notice: None, files, letter: false }
+          let e = Entry::{ n: 1, kind: "message", author_kind: "agent", author: "a", text, notice: None, files, letter: false, edits: 0 }
           if entry_min_rows(e) != reference_entry_rows(e) { panic("wrong height at " + n.to_string()) }
         }
       }

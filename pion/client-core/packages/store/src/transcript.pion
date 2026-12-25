@@ -300,20 +300,6 @@ pub fn session_listed_summary(db : sql::Sql, st : String, key : String) -> Optio
   }
 }
 
-/// The sessions its station lists, in its order (the `sessions` list).
-pub fn sessions_listed(db : sql::Sql, st : String) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
-  let vol = session_volatile_map(db)
-  let _ = db.query_each("SELECT key, summary FROM session WHERE station = ? AND listed = 1 ORDER BY ord", [sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> Bool {
-    match parsed_opt(session_volatile_in(vol, st, r.col_text(0), r.col_opt_text(1))) {
-      Some(v) => out.push(v)
-      None => ()
-    }
-    true
-  })
-  out
-}
-
 /// A session's detail as kept (its threads by their ids), none where none is.
 fn session_detail_raw(db : sql::Sql, st : String, key : String) -> Option[base_codec::Json] {
   if has_session_detail_jobs(db) {

@@ -293,8 +293,8 @@ test "w204: preload_chat_markdown reuses key_memo, skips preloaded keys, keeps e
   w204_ok(md_seed.flush_turn(), "flush md seed")
 
   let entries = [
-    store::Entry::{ n: 1, kind: "message", author_kind: "agent", author: "ag", text: t1, notice: None, files: 0, letter: false },
-    store::Entry::{ n: 2, kind: "message", author_kind: "agent", author: "ag", text: t2, notice: None, files: 0, letter: false },
+    store::Entry::{ n: 1, kind: "message", author_kind: "agent", author: "ag", text: t1, notice: None, files: 0, letter: false, edits: 0},
+    store::Entry::{ n: 2, kind: "message", author_kind: "agent", author: "ag", text: t2, notice: None, files: 0, letter: false, edits: 0},
   ]
   let raw = [
     (1, base_codec::json_obj([("n", base_codec::json_int(1)), ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("agent")), ("text", base_codec::json_str(t1))])),

@@ -294,6 +294,8 @@ fn codex_renewing(state : CodexState) -> Bool {
   false
 }
 
+// Every end of a turn comes here, so what `state.refused` counts is refusals in a row: any other end begins the count
+// anew (sessions_actors `codex_reloaded`), or a chat refused once and again days later would lose its conversation.
 fn codex_finish(state : CodexState, turn : ThreadTurn, why : Option[String], fail_kind : TurnFailKind = TurnFailKind::Other) -> Unit {
   let input = turn.request.input
   for id in state.pending.keys() {
@@ -304,6 +306,11 @@ fn codex_finish(state : CodexState, turn : ThreadTurn, why : Option[String], fai
       }
       Let(_) | Renew | RateLimits(_, _) | LateOpen(_) | LateStart(_) | Probe => ()
     }
+  }
+  match why {
+    // (refused again after a reload: the next turn begins anew; refused in the new conversation: counted afresh)
+    Some(e) if sessions_actors::bare_bad_request(e) => state.refused.set(input.key,if turn.restarting && !turn.fresh { 2 } else { 1 })
+    _ => { let _ = state.refused.remove(input.key) }
   }
   let _ = state.turns.remove(input.key)
   input.inbox.stop()
@@ -323,7 +330,6 @@ fn codex_turn_completed(state : CodexState, params : base_codec::Json, on_log~ :
       if codex_diag_should_log_end(turn, "completed", now) {
         on_log(codex_diag_format_ended(state.profile, turn, "completed", now))
       }
-      let _ = state.refused.remove(key)
       codex_finish(state,turn,None)
     } else if host_runtime::cancelled(turn.request.stop) {
       if codex_diag_should_log_end(turn, "aborted", now) {
@@ -340,8 +346,6 @@ fn codex_turn_completed(state : CodexState, params : base_codec::Json, on_log~ :
         on_log(codex_diag_format_ended(state.profile, turn, "failed", now))
       }
       let error = prop(final_turn,"error")
-      // (refused again after a reload: the next turn begins anew; refused in the new conversation: counted afresh)
-      if sessions_actors::bare_bad_request(field(error,"message")) { state.refused.set(key,if turn.restarting && !turn.fresh { 2 } else { 1 }) }
       let (why, kind) = codex_failure(error,"Codex turn failed")
       codex_finish(state,turn,Some(why),fail_kind=kind)
     }

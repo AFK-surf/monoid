@@ -786,6 +786,11 @@ fn thread_held_body(h : ThreadHeld) -> Option[Bytes] {
       None => return None
     }
   }
+  held_digests_body(fields)
+}
+
+/// The body of a `POST /changed/<list>`: each held row's digest by its id. None past what a station reads of one.
+fn held_digests_body(fields : Array[(String, base_codec::Json)]) -> Option[Bytes] {
   let bytes = base_codec::json_stringify(base_codec::json_obj([("held", base_codec::json_obj(fields))])).to_bytes()
   if bytes.length() <= 1000000 { Some(bytes) } else { None }
 }

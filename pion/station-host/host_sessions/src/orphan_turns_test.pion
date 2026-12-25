@@ -8,6 +8,12 @@ fn ot_session(db : sql_db::Db, key : String, running : Int64) -> Unit {
   jno_must_run(db, "INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at) VALUES(?1,'ember',?1,'claude','cc','m','/tmp',?1,?2,100,100)", [base_codec::json_str(key), sql_db::int64_to_json(running)])
 }
 
+fn ot_said(db : sql_db::Db, sql : String) -> String {
+  let out : Array[String] = []
+  match db.all(sql, []) { Ok(rs) => { for r in rs { out.push(text_column(r, "said")) } }; Err(e) => panic(e.message) }
+  out.join(",")
+}
+
 fn ot_turn(db : sql_db::Db, key : String, id : String) -> Map[String, base_codec::Json] {
   match db.first("SELECT * FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(id), base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => panic("no turn " + id) }
 }
@@ -47,6 +53,80 @@ test "orphan_turns: a wait hidden by an open turn is restored at start" (w : Wor
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
+test "orphan_turns: many left in archived and moved chats are closed at start, their lists as they were" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("orphan-many")
+  let db = wt_setup_db(data)
+  let owner = wt_test_owner(data)
+  jno_must_run(db, "WITH RECURSIVE i(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM i WHERE n<700) INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at,archived_at) SELECT 'a'||n,'ember','a'||n,'claude','cc','m','/tmp','a'||n,0,100,100+n,5000 FROM i", [])
+  jno_must_run(db, "INSERT INTO turns(id,session_key,kind,declared,started_at) SELECT key||'-t',key,'input','all_done',1000 FROM sessions", [])
+  for k in ["moved", "gone", "coming", "taking"] { ot_session(db, k, if k == "taking" { 1L } else { 0L }) }
+  jno_must_run(db, "UPDATE sessions SET ws=key||':w' WHERE key='coming'", [])
+  jno_must_run(db, "UPDATE sessions SET ws='handed:w' WHERE key='moved'", [])
+  jno_must_run(db, "INSERT INTO handed_over(session,station,ws,at) VALUES('gone','st','w',1)", [])
+  jno_must_run(db, "INSERT INTO turns(id,session_key,kind,declared,wait_seconds,started_at) SELECT key||'-t',key,'input','waiting',60,1000 FROM sessions WHERE archived_at IS NULL", [])
+  let rows = fn() -> String { ot_said(db, "SELECT key||' '||last_active_at||' '||running||' '||COALESCE(ws,'')||' '||COALESCE(archived_at,'') AS said FROM sessions ORDER BY key") }
+  let before = rows()
+  close_all_orphan_turns(db, owner)
+  restore_waiting_timers(db, owner, Map::new(), 100000L, 5000L)
+  debug_assert(rows() == before, "no chat's row changes")
+  let open = ot_said(db, "SELECT id AS said FROM turns WHERE ended_at IS NULL ORDER BY id")
+  debug_assert(open == "coming-t,taking-t", "still open: " + open)
+  let one = ot_turn(db, "a700", "a700-t")
+  debug_assert(text_column(one, "declared") == "all_done" && int_column(one, "ended_at") == 1000L, "what it said stands, no time counted")
+  debug_assert(!owner.waiting.contains("moved") && !owner.waiting.contains("gone"), "a chat moved away is not woken here")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "orphan_turns: one the store refuses holds back none of the others" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("orphan-refused")
+  let db = wt_setup_db(data)
+  let owner = wt_test_owner(data)
+  for k in ["a", "b", "c"] {
+    ot_session(db, k, 0L)
+    jno_must_run(db, "INSERT INTO turns(id,session_key,kind,started_at) VALUES(?1||'-t',?1,'input',1000)", [base_codec::json_str(k)])
+  }
+  debug_assert(db.exec("CREATE TRIGGER refuse BEFORE UPDATE ON turns WHEN OLD.session_key='b' BEGIN SELECT RAISE(ABORT,'refused'); END;").is_ok())
+  close_all_orphan_turns(db, owner)
+  for k in ["a", "b", "c"] { debug_assert(matches_null(sql_db::row_val(ot_turn(db, k, k + "-t"), "ended_at")) == (k == "b"), k) }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "orphan_turns: one left beside the turn that runs is closed behind it" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("orphan-beside")
+  let db = wt_setup_db(data)
+  let owner = wt_test_owner(data)
+  ot_session(db, "s", 1L)
+  jno_must_run(db, "INSERT INTO turns(id,session_key,kind,started_at) VALUES('runs','s','nudge',1000),('lost','s','input',1029)", [])
+  owner.active.set("s", r2_make_run("cc", "runs", ["cc"]))
+  close_all_orphan_turns(db, owner)
+  debug_assert(matches_null(sql_db::row_val(ot_turn(db, "s", "runs"), "ended_at")), "the turn that runs is let be")
+  let lost = ot_turn(db, "s", "lost")
+  debug_assert(int_column(lost, "ended_at") == 999L && int_column(lost, "started_at") == 999L, "the chat stands where the one that runs does")
+  owner.active["s"].input.release(w)
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "orphan_turns: a turn that starts leaves no other of its session open" (w : World) {
+  station_sys::set_world(w)
+  let (st, owner, engine) = borrowed_fixture("one-open-turn", runtime="claude", initial="copy")
+  let db = st.db
+  ot_session(db, "other", 0L)
+  jno_must_run(db, "INSERT INTO turns(id,session_key,kind,started_at) VALUES('o','other','input',5)", [])
+  debug_assert(engine.start_turn_for(9000L, "next", base_codec::json_str("s"), "input", base_codec::json_obj([("profile", base_codec::json_str("copy"))])).is_ok(), "started")
+  let open = ot_said(db, "SELECT id AS said FROM turns WHERE ended_at IS NULL ORDER BY id")
+  debug_assert(open == "next,o", "open: " + open)
+  owner.active["s"].input.release(w)
+  engine.close()
+  st.close()
+  jno_rm_dir(owner.data)
+}
+
 test "orphan_turns: no self-started turn opens beside a nudge waiting for its account" (w : World) {
   station_sys::set_world(w)
   let (st, owner, engine) = borrowed_fixture("self-beside-nudge", runtime="claude", initial="copy")
@@ -65,6 +145,31 @@ test "orphan_turns: no self-started turn opens beside a nudge waiting for its ac
   engine.close()
   st.close()
   slot.box.release(w)
+  jno_rm_dir(owner.data)
+}
+
+test "orphan_turns: a resume owed since a restart closes no turn suspended meanwhile" (w : World) {
+  station_sys::set_world(w)
+  let (st, owner, engine) = borrowed_fixture("resume-beside-suspended", runtime="claude", initial="copy")
+  let db = st.db
+  let run = owner.active["s"]
+  let _ = owner.active.remove("s")
+  let row = ma_row(db, "SELECT * FROM sessions WHERE key='s'")
+  owner.failover.pending_borrowed_failover.set("s", failover_launch(row, run, [], None))
+  let resume = fn() -> Unit {
+    auto_resume_turn_with(None, db, owner, "s", "before", 1L, fn(_) { false }, fn(_, _, _) {
+      match engine.start_turn_for(9000L, "resumed", base_codec::json_str("s"), "resume", base_codec::json_obj([])) { Ok(_) => Ok(ResumeTurnOutcome::Started); Err(e) => Err((500, e)) }
+    }, 9000L)
+  }
+  let open = fn() -> String { ot_said(db, "SELECT id AS said FROM turns WHERE session_key='s' AND ended_at IS NULL ORDER BY id") }
+  resume()
+  debug_assert(open() == "t", "the suspended turn goes on alone: " + open())
+  debug_assert(!owner.interrupted.contains("s"), "and nobody is asked to resume it")
+  let _ = owner.failover.pending_borrowed_failover.remove("s")
+  resume()
+  debug_assert(open() == "resumed", "resumed once nothing is suspended: " + open())
+  engine.close()
+  st.close()
   jno_rm_dir(owner.data)
 }
 

@@ -1,0 +1,18 @@
+test "transcript unpacked: with no stamp a file is unpacked each time, so one put in its place is never read as the old" {
+  let cache = TranscriptCache::new()
+  let read = fn(path : String, stamp : Option[String], now : String) -> String {
+    match cache.unpacked_of(path, stamp, fn() { Ok(now.to_bytes()) }) { Ok(b) => b.to_string(); Err(e) => e }
+  }
+  debug_assert(read("/a", None, "old") == "old", "the first")
+  debug_assert(read("/a", None, "new") == "new", "another file at the same path, neither read to its end")
+  // (one whose stamp is known is unpacked once, for it alone)
+  debug_assert(read("/a", Some("1:1"), "one") == "one" && read("/a", Some("1:1"), "again") == "one", "kept")
+  debug_assert(read("/a", Some("2:1"), "two") == "two" && read("/b", Some("2:1"), "other") == "other", "another stamp, another file")
+  debug_assert(read("/b", None, "unread") == "unread", "none is no stamp of what is kept")
+}
+
+test "transcript unpacked: a file that could not be unpacked is not kept as an empty one" {
+  let cache = TranscriptCache::new()
+  debug_assert(cache.unpacked_of("/a", Some("1:1"), fn() { Err("gone") }).is_err(), "gone")
+  debug_assert(cache.unpacked_of("/a", Some("1:1"), fn() { Ok("back".to_bytes()) }) is Ok(b) && b.to_string() == "back", "back")
+}

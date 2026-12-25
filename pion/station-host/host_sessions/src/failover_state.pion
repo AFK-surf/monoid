@@ -80,6 +80,8 @@ struct FailoverState {
   strays : Map[String, Array[String]]
   // session_key -> a notice came since and was held for that alone
   held_late : Map[String, Bool]
+  // session_key -> what was said (`InputBatch::newest_said`) of which a turn given up on may have read some (held_said.pion)
+  held_said : Map[String, String]
   // session_key -> its last turn whose agent went with its words unanswered (unread_words.pion)
   words_out : Map[String, String]
   // Production/test callback to trigger async model refresh for a profile
@@ -222,6 +224,7 @@ fn FailoverState::new() -> FailoverState {
     given_up: Map::new(),
     strays: Map::new(),
     held_late: Map::new(),
+    held_said: Map::new(),
     words_out: Map::new(),
     on_refresh_models: None,
     on_recheck_profile: None,
@@ -789,89 +792,6 @@ fn failover_home_ws(w : Option[World], data : String) -> Option[String] {
       Ok(j) => optional(field(j, "workspace"))
       Err(_) => None
     }
-  }
-}
-
-// Posts `station.notice.overageCredits` once per overage window for `(session_key, account_key)`,
-// checked against persisted SQLite `entries` since `since_ms` (scoped by profile label in notice JSON)
-// so two sessions sharing an overage account each get 1 notice, switching accounts posts the new account's
-// notice, restarts dedupe via SQLite, and a new overage window after `reset_allowance` re-posts.
-fn overage_credits_notice(
-  lang : host_upkeep::Words,
-  profile_label : String,
-  unlimited : Bool,
-  balance : Option[String],
-  overage~ : Bool = false,
-) -> (base_codec::Json, String) {
-  // (an additional budget, Copilot's `overage_permitted`, bills each request past the included ones: no balance to
-  // tell: accounts.ts `overageCreditsCode`)
-  if !unlimited && overage {
-    let text = lang.tr("station.notice.overageBudget", [("profile", profile_label)])
-    let c = station_ops::notice_code("station.notice.overageBudget", args=[("profile", base_codec::json_str(profile_label))])
-    return (c, text)
-  }
-  if unlimited {
-    let text = lang.tr("station.notice.overageCreditsUnlimited", [("profile", profile_label)])
-    let c = station_ops::notice_code("station.notice.overageCreditsUnlimited", args=[("profile", base_codec::json_str(profile_label))])
-    (c, text)
-  } else {
-    let bal = station_drivers::format_credits_decimal(balance.unwrap_or(""))
-    let bal_text = lang.tr("station.notice.creditsBalance", [("balance", bal)])
-    let bal_code = station_ops::notice_code("station.notice.creditsBalance", args=[("balance", base_codec::json_str(bal))])
-    let text = lang.tr("station.notice.overageCredits", [("profile", profile_label), ("credits", bal_text)])
-    let c = station_ops::notice_code(
-      "station.notice.overageCredits",
-      args=[("profile", base_codec::json_str(profile_label)), ("credits", bal_code)],
-    )
-    (c, text)
-  }
-}
-
-fn maybe_post_overage_notice(
-  w : Option[World],
-  db : sql_db::Db,
-  owner : TurnOwner,
-  session_key : String,
-  profile_id : String,
-  profile_label : String,
-  quota : Option[station_drivers::ProfileQuota],
-  now_ms : Int64,
-  account_key~ : String = "",
-) -> Bool {
-  let (epoch_key, since_ms, credits) = match station_drivers::overage_window_since_ms(quota, now_ms) {
-    Some(v) => v
-    None => return false
-  }
-  let eff_acc = if account_key != "" { account_key } else { profile_id }
-  let overage_key = session_key + "\u{0000}" + eff_acc
-  if owner.failover.overage_notified.get(overage_key) == Some(epoch_key) {
-    return false
-  }
-  let lang = failover_words(w, owner.data)
-  let (code, said) = overage_credits_notice(lang, profile_label, credits.unlimited, credits.balance, overage=credits.overage)
-  let posted = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-    let thread = match session_notice_thread(t, session_key)? { Some(id) => id; None => return Ok(false) }
-    match t.first(
-      "SELECT 1 FROM entries WHERE thread = ?1 AND notice LIKE '%\"station.notice.overage%' AND profile = ?3 AND at >= ?2 LIMIT 1",
-      [sql_db::int64_to_json(thread), sql_db::int64_to_json(since_ms), base_codec::json_str(eff_acc)],
-    )? {
-      Some(_) => return Ok(false)
-      None => ()
-    }
-    let notice_entry = station_store::EntryNotice::{ ..station_store::EntryNotice::coded(code), profile: Some(eff_acc) }
-    let _ = station_says_in_tx(t, session_key, thread, said, now_ms, notice=Some(notice_entry))?
-    Ok(true)
-  })
-  match posted {
-    Ok(true) => {
-      owner.failover.overage_notified.set(overage_key, epoch_key)
-      true
-    }
-    Ok(false) => {
-      owner.failover.overage_notified.set(overage_key, epoch_key)
-      false
-    }
-    Err(_) => false
   }
 }
 

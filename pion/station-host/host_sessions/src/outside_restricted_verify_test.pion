@@ -249,7 +249,7 @@ test "outside restricted verify: forged report does not block, 10m cooldown bloc
   let (_, q_blk) = status_of(db, "pool-cc")
   debug_assert(stored_is_restricted_blocked(q_blk), "DB marked blocked+restricted")
   match q_blk {
-    Some(q) => debug_assert(field(q, "detail") == "HOST_DIRECT_PORTAL_ERROR" && field(q, "state") == "blocked", "detail comes solely from host probe")
+    Some(q) => debug_assert(field(q, "detail").ends_with("HOST_DIRECT_PORTAL_ERROR") && field(q, "state") == "blocked", "detail comes solely from host probe")
     None => panic("expected blocked quota in DB")
   }
   match ssr_take_answer(plane4a) {

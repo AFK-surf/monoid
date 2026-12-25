@@ -131,6 +131,8 @@ fn codex_hand_over(account : AccountRunner, state : CodexState, run : CodexRun, 
 
 // The app-server on `link` the profile's until it ends or is let go: left running where a turn goes on in it, else ended.
 fn codex_hosted(w : World, account : AccountRunner, state : CodexState, first : Option[CodexTurn], link : RunnerSocket, run : CodexRun, runners : String) -> (Result[Unit,String], Bool) {
+  // (read now: what says it is removed as the runner ends)
+  let agent = runner_agent(runners, account.id, link.pid)
   let watch = CodexLink::{ lost: false, closed: false }
   let io = watch.over(link_io(w, link), link)
   let on_log = fn(msg : String) -> Unit { io_eprintln(w, msg) }
@@ -141,57 +143,43 @@ fn codex_hosted(w : World, account : AccountRunner, state : CodexState, first : 
   let handed = if lost { [] } else { codex_hand_over(account, state, run, io.write, on_log~) }
   // (an idle one is ended: the next station would end one no turn is on as nobody's, hub.ts `endOrphans`)
   let left = handed.length() > 0
-  let over = if left { link.leave(w); false } else { link_ended(w, link) }
+  let over = if left { link.leave(w); false } else { link_ended(w, link, agent) }
   codex_actor_cleanup(account, state, handed=handed, result=result)
-  if !left { codex_strays_end(state, link.pid, over) }
+  if !left { codex_strays_end(state, link.pid, agent, over) }
   (result, left)
 }
 
-// `link` told to end: whether its app-server is seen to have, or its runner gone, which ends it.
-fn link_ended(w : World, link : RunnerSocket) -> Bool {
-  link.close(w) || wait_pid_exited(link.pid, 0L).is_ok()
+// `link` told to end: whether its app-server (`agent`, its whole process group) is seen to have, and its runner.
+fn link_ended(w : World, link : RunnerSocket, agent : Option[SeenProcess]) -> Bool {
+  let took = link.close(w)
+  match agent { Some(a) => (took || wait_pid_exited(link.pid, 0L).is_ok()) && a.over(group=true); None => false }
 }
 
-// The turns given up on on the app-server of the runner `pid` are over with it, now or once it is (`codex_strays_wait`).
-fn codex_strays_end(state : CodexState, pid : Int, over : Bool) -> Unit {
-  if over { codex_strays_over(state) } else { state.waits.unended = pid }
+// The turns given up on on the app-server `agent` of the runner `pid` are over with it, now or once it is
+// (`codex_strays_wait`).
+fn codex_strays_end(state : CodexState, pid : Int, agent : Option[SeenProcess], over : Bool) -> Unit {
+  if over { codex_strays_over(state) } else { state.waits.unended = Some((SeenProcess::of(pid), agent)) }
 }
+
+// How long an app-server whose own process is not known has to end by itself once its runner is gone. (Codex 0.179.0
+// ended within 0.1 s of its runner killed, whatever it was at, on Linux.)
+let CODEX_ALONE_MS : Int = 5000
 
 // What the turns given up on left held on an app-server not seen to end waits here for that, once its account is closed:
-// one told to, or one whose connection was lost, which another station may have now and which is only watched. As the
-// station stops (`stop`) nothing is said: the next one holds nothing.
-fn codex_strays_wait(w : World, state : CodexState, stop : host_runtime::CancelToken) -> Unit {
-  let pid = state.waits.unended
-  if pid <= 0 || state.waits.stray_turns.length() == 0 { return }
-  if pid_ended(w, pid, stop) { codex_strays_over(state) }
-}
-
-// Whether `pid` ended before `stop`, however long it takes.
-fn pid_ended(w : World, pid : Int, stop : host_runtime::CancelToken) -> Bool {
-  if wait_pid_exited(pid, 0L).is_ok() { return true }
-  let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w, stop)
-  let reactor = match opened { Ok(r) => r; Err(_) => return false }
-  let exit = host_agent_exit_handle(pid)
-  let told = exit >= 0 && reactor.add(w, exit, 1, net::EV_READ)
-  let mut ended : Option[Bool] = None
-  while ended.is_none() {
-    // (timer: only where the system does not tell of a process's exit, or it went just now)
-    match reactor.wait(w, if told { -1 } else { 1000 }) {
-      Ok(events) => {
-        for ev in events {
-          match ev {
-            Cancelled => ended = Some(false)
-            Source(_, _) => ended = Some(true)
-            Timeout => if wait_pid_exited(pid, 0L).is_ok() { ended = Some(true) }
-          }
-        }
-      }
-      Err(_) => ended = Some(false)
+// one told to, or one whose connection was lost, which another station may have now and which is only watched. Its
+// runner's end alone does not say it: Codex ends by itself then, but one that is stuck may not. As the station stops
+// (`stop`) nothing is said: the next one holds nothing.
+fn codex_strays_wait(w : World, state : CodexState, stop : host_runtime::CancelToken, alone_ms~ : Int = CODEX_ALONE_MS) -> Unit {
+  let (runner, agent) = match state.waits.unended { Some(p) => p; None => return }
+  if runner.pid <= 0 || state.waits.stray_turns.length() == 0 || !runner.ended(w, stop) { return }
+  match agent {
+    Some(a) => if !a.ended(w, stop, group=true) { return }
+    None => {
+      if !deadline_passed(w, stop, alone_ms) { return }
+      io_eprintln(w, "WARN agents::codex: an app-server whose process is not known is taken to have ended with its runner profile=" + state.profile + " runner=" + runner.pid.to_string() + " waitedMs=" + alone_ms.to_string())
     }
   }
-  reactor.close(w)
-  if exit >= 0 { tcp_close(w, exit) }
-  ended == Some(true)
+  codex_strays_over(state)
 }
 
 // A new app-server of `profile`'s under a runner (`binary`), its first turn `first`.

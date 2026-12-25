@@ -196,7 +196,8 @@
 // 25. The SQLite the apps run is the one `R25_ENGINE` says: the packages `sql_native` depends on and the C it links
 //    (tests' links aside), the bundled SQLite's version (`client/Cargo.lock` `libsqlite3-sys`) and every PRAGMA the
 //    driver sets. Row-for-row equal answers say nothing of speed, so a change of any is shown beside the engine
-//    before it (`packages/store/AGENTS.md`) before the list here is changed.
+//    before it (`packages/store/AGENTS.md`) before the list here is changed. A change of the list that also touches
+//    a file of a gate's bounds fails `engine-bounds.mjs` (`scripts/check.sh`).
 //
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
 
@@ -3121,7 +3122,7 @@ function engineOf(manifest, driver, lock) {
 function checkEngine(manifest, driver, lock, known = R25_ENGINE) {
   const now = engineOf(manifest, driver, lock);
   return Object.keys(known).filter((k) => JSON.stringify(now[k]) !== JSON.stringify(known[k])).map((k) =>
-    `rule 25: the apps' SQLite is not the one R25_ENGINE says (\`${k}\`: ${JSON.stringify(now[k])}, not ${JSON.stringify(known[k])}): a change of engine, driver or pragma passes sql_native's real_size_test.pion with its bounds as they are, raises no step or page ceiling in the same pull request, and shows there client-db-real-shapes' table of the two engines (packages/store/AGENTS.md); then say the new one in R25_ENGINE (alone, where the SQLite and how it runs are the same as before)`);
+    `rule 25: the apps' SQLite is not the one R25_ENGINE says (\`${k}\`: ${JSON.stringify(now[k])}, not ${JSON.stringify(known[k])}): a change of engine, driver or pragma passes sql_native's real_size_test.pion with its bounds as they are, touches no file of a gate's bounds in the same pull request (engine-bounds.mjs), and shows there client-db-real-shapes' table of the two engines (packages/store/AGENTS.md); then say the new one in R25_ENGINE (alone, where the SQLite and how it runs are the same as before)`);
 }
 
 function sqlWordAt(s, i, word) {
