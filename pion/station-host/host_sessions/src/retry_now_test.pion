@@ -34,6 +34,23 @@ fn rn_hold(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner 
   if why == "borrow" { br_hold_message(w, engine, db, owner) } else { rn_hold_start(w, s, engine, db, owner, why) }
 }
 
+// s1's message held as a turn of it was given up on (`read`: that turn may have read it), the turn after it lost its
+// model and is tried again by itself.
+fn rn_given_up(db : sql_db::Db, owner : TurnOwner, read : Bool) -> Unit {
+  rn_waits(db, owner, "network: " + rn_unreached())
+  jno_must_run(db, "INSERT INTO deliveries(thread,n,session) VALUES(1,1,'s1')", [])
+  let batch = match pending_batches(db, owner.notices) { Ok(rows) => rows[0]; Err(e) => panic(e.message) }
+  hold_unanswered(owner, "s1", batch.newest())
+  if read { owner.failover.held_said.set("s1", batch.newest_said()) }
+}
+
+// A person clears s1's context.
+fn rn_clear(w : World, db : sql_db::Db, owner : TurnOwner) -> Unit {
+  jno_must_run(db, "UPDATE sessions SET runtime_session_id='r-s1' WHERE key='s1'", [])
+  let done = clear_session_at(db, owner, "s1", false, owner.wall_ms(w), "busy", "empty", "cleared", fn() -> Result[Unit, (Int, String)] { Err((500, "no turn to stop")) })
+  debug_assert(done.is_ok() && text_column(ma_row(db, "SELECT runtime_session_id FROM sessions WHERE key='s1'"), "runtime_session_id") == "", "cleared")
+}
+
 // Whether the station tries s1 again by itself.
 fn rn_own_try(owner : TurnOwner) -> Bool {
   owner.waiting.contains("s1") || net_redeliver_held(owner, "s1") || borrow_retry_delay_ms(owner, 0L) >= 0L
@@ -242,6 +259,41 @@ test "retry now: a message whose own try was cancelled is held for a person, and
   })
 }
 
+test "retry now: what the station's own try held goes into the new conversation as the context is cleared, once" (w : World) {
+  for why in ["network", "overloaded", "borrow"] {
+    bpr_run(w, "now-cleared-" + why, ["s1"], fn(s, engine, db, base, told) {
+      let owner = br_clock_owner(base, ActorClock::new(1700000000000L, 0L))
+      rn_hold(w, s, engine, db, owner, why)
+      rn_clear(w, db, owner)
+      debug_assert(!rn_own_try(owner) && !owner.failed_input.contains("s1") && owner.inbox_changed, why + ": that try let go of, what it held on its way")
+      br_ready(owner)
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), why + ": given")
+      br_received(w, db, owner, told)
+    })
+  }
+}
+
+test "retry now: what a turn given up on left stays held as the context is cleared, and is given by the press" (w : World) {
+  for read in [false, true] {
+    bpr_run(w, "now-cleared-left-" + read.to_string(), ["s1"], fn(s, engine, db, base, told) {
+      let owner = br_clock_owner(base, ActorClock::new(1700000000000L, 0L))
+      let at = "read " + read.to_string()
+      rn_given_up(db, owner, read)
+      rn_clear(w, db, owner)
+      let last = ma_row(db, "SELECT outcome,declared FROM turns WHERE id='t-s1'")
+      debug_assert(!rn_own_try(owner) && text_column(last, "outcome") == "failed" && text_column(last, "declared") == "", at + ": left failed, as its notice offers 重试 by")
+      br_ready(owner)
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok() && bpr_launched(told).length() == 0, at + ": not given by itself")
+      let said = rn_press(w, s, engine, db, owner, rn_notice(db))
+      debug_assert(said == "" && bpr_launched(told).length() == 1, at + ": refused: " + said)
+      let run = owner.active["s1"]
+      debug_assert(handle_turn_written(db, owner, "s1", run.turn, owner.wall_ms(w)).is_ok() && deliver_pending(w, s, engine, db, owner).is_ok(), at + ": its prompt written")
+      debug_assert(run.input.try_recv() is Ok(Some(line)) && line.contains("hi"), at + ": handed in it")
+      run.input.release(w)
+    })
+  }
+}
+
 test "retry now: a message held as its turn was left for a person is given by the press, however that turn ended; one on its way is not the press's to give" (w : World) {
   for declared in ["", "waiting", "final"] {
     bpr_run(w, "now-left-" + declared, ["s1"], fn(s, engine, db, owner, told) {
@@ -266,11 +318,7 @@ test "retry now: what a turn given up on left goes into the turn the station's o
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
       let at = "read " + read.to_string()
-      rn_waits(db, owner, "network: " + rn_unreached())
-      jno_must_run(db, "INSERT INTO deliveries(thread,n,session) VALUES(1,1,'s1')", [])
-      let batch = match pending_batches(db, owner.notices) { Ok(rows) => rows[0]; Err(e) => panic(e.message) }
-      hold_unanswered(owner, "s1", batch.newest())
-      if read { owner.failover.held_said.set("s1", batch.newest_said()) }
+      rn_given_up(db, owner, read)
       br_ready(owner)
       rn_store_full(db)
       let said = rn_press(w, s, engine, db, owner, rn_notice(db))

@@ -816,7 +816,8 @@ fn cancel_retry(w : World, db : sql_db::Db, owner : TurnOwner, key : String, bod
   let _ = owner.failover.allowance_reset_turns.remove(key)
   let _ = owner.failover.overloaded_retries.remove(key)
   // (a message held for that retry has no turn of its own yet: left for a person, who may press 重试, never lost sight of)
-  if stop_wait_in_db(db,key,refill=rate_limit,held=owner.failed_input.contains(key)) { told_session(owner,key) }
+  let held = owner.failed_input.contains(key) || owner.failover.held_said.contains(key)
+  if stop_wait_in_db(db,key,refill=rate_limit,held~) { told_session(owner,key) }
   match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
   match post_session_notice(w,db,owner.data,key,"station.notice.retryCanceled") { Err(e) => Err((500,e.message)); Ok(_) => Ok(()) }
 }

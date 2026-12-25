@@ -53,16 +53,20 @@ fn own_try_over(owner : TurnOwner, key : String) -> Unit {
   let _ = owner.failover.turn_ends.starts.remove(key)
 }
 
+// Whether the last turn of `key` waits for the station's own try.
+fn own_try_waits(db : sql_db::Db, key : String) -> Result[Bool, sql_db::SqlError] {
+  match db.first("SELECT outcome,declared,detail FROM turns WHERE session_key=?1 AND kind!='title' ORDER BY started_at DESC,rowid DESC LIMIT 1", [base_codec::json_str(key)])? {
+    Some(last) => Ok(is_retrying_wait(last))
+    None => Ok(false)
+  }
+}
+
 // The station's own try of a turn that waits, armed again where nothing will make it: a press let go of it and began
 // nothing, or it came due while a press was kept for its login (`fire_due_waiting` lets such a one go).
 fn keep_own_try(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
   if owner.active.contains(key) || owner.waiting.contains(key) || net_redeliver_held(owner, key) || owner.retries.borrow_queue_contains(BorrowQueueKind::Redeliver, key) || owner.failover.cap_queue.get(key).is_some() { return }
-  match db.first("SELECT outcome,declared,detail FROM turns WHERE session_key=?1 AND kind!='title' ORDER BY started_at DESC,rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
-    Ok(Some(last)) if is_retrying_wait(last) => ()
-    // (not read now: read again as that try is due)
-    Err(_) => ()
-    Ok(_) => return
-  }
+  // (not read now: read again as that try is due)
+  if own_try_waits(db, key) is Ok(false) { return }
   // timer: backoff.
   let secs = sessions_actors::retry_after(0).to_int64()
   owner.waiting.set(key, WaitingTimer::{ due_mono_ms: owner.mono_ms() + secs * 1000L, seconds: secs })
