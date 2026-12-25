@@ -138,3 +138,9 @@ test "features: only a station that says authActions accepts auth retry and reas
   ft_must(!station_acts_on_auth(ft_parse("{\"features\":[\"scheduling\",\"chatModelHandoff\"]}")), "one before it")
   ft_must(!station_acts_on_auth(base_codec::Json::Null), "an overview not read")
 }
+
+test "features: only a station that says retryWaiting tries a waiting turn at once" {
+  ft_must(station_retries_waiting(ft_parse("{\"features\":[\"authActions\",\"retryWaiting\"]}")), "one that says so")
+  ft_must(!station_retries_waiting(ft_parse("{\"features\":[\"authActions\"]}")), "one before it")
+  ft_must(!station_retries_waiting(base_codec::Json::Null), "an overview not read")
+}

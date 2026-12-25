@@ -16,7 +16,8 @@ import "station_store"
 //   held (`failed_input`) until `net_redeliver` hands them again, a few times (`START_RETRY_MOST`), then it is left for
 //   a person. One whose process said it could not dial its model service (`AGY_UNREACHED_ERR`, acp.pion
 //   `acp_agy_unopened`) is handed again as such a turn is tried, `NET_RETRY_MOST` times (`unreached`).
-// - Automatic retries share the previous failed turn’s notice in that thread.
+// - Automatic retries share the previous failed turn’s notice in that thread. A person's 重试 on it is the next of them,
+//   now, and starts their counts anew (retry_now.pion).
 // All retry counts, probes, and redeliver queues live on `TurnOwner.retries` (`session_retries.pion`), owned by the
 // sessions actor alone.
 
@@ -164,8 +165,8 @@ fn net_start_again(
   }
   net_tell(w_opt, db, owner, key, run.turn, now_ms, notice~)
   engine.app.gen().counters.now = now_ms.to_double()
-  // (waiting, so its notice offers 取消 as a turn's does, never a 重试 refused while the start is held; `network:` is
-  // what waiting_timers.pion reads a wait of this kind by, a restart's too)
+  // (waiting, so its notice offers 取消 as a turn's does; `network:` is what waiting_timers.pion reads a wait of this
+  // kind by, a restart's too)
   let _ = engine.store("setWaitFor", [base_codec::json_str(run.turn), base_codec::json_str(net_words(w_opt, owner.data, "station.wait.network")), base_codec::json_bool(false)])
   engine.end_or_owe(key, run.turn, "failed", base_codec::json_str("network: " + error_msg), now_ms, declared=base_codec::json_str("waiting"), wait_seconds=base_codec::json_num(secs.to_double()))
   owner.release_slot(key)

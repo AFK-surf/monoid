@@ -82,7 +82,7 @@ test "net retry: a model not reached waits 30 s then 60 s, told once; another fa
   debug_assert(start_fails("t6", now, mono), "a start tried again by itself")
   debug_assert(owner.failed_input.get("s4") == Some("m-1"), "its message held till then")
   let r6 = ma_row(db, "SELECT outcome,declared,detail FROM turns WHERE id='t6'")
-  debug_assert(is_retrying_wait(r6), "its turn waits, so its notice offers 取消, not a 重试 refused meanwhile")
+  debug_assert(is_retrying_wait(r6), "its turn waits, so its notice offers 取消, not 重试")
   debug_assert(owner.waiting.get("s4").is_none(), "no turn waits: the start is made again")
   debug_assert(net_redeliver_delay_ms(owner, mono) == 30_000L, "in 30 s")
   debug_assert(net_redeliver_due(owner, mono + 29_000L).length() == 0, "not before")

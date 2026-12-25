@@ -372,6 +372,14 @@ pub fn latest_turn(r : Map[String, base_codec::Json]) -> base_codec::Json {
   base_codec::json_obj(out)
 }
 
+/// Whether a start that failed (`process` `warmFailed` or `coldFailed`) is left for a person, as a device is told
+/// (`startFailed`). Never one its station tries again by itself, its last turn failed and waiting (nothing else ends a
+/// turn so): its message is held for that try, and a device told it failed shows it as given up on.
+pub fn start_left_failed(process : String, last_turn : base_codec::Json) -> Bool {
+  let said = fn(k : String) -> String { readops_core::js_text(readops_core::json_val_or_null(last_turn, k)) }
+  (process == "warmFailed" || process == "coldFailed") && !(said("outcome") == "failed" && said("declared") == "waiting")
+}
+
 /// `store.ts` `lastTurn` (from `chatmarks.mbt:34-42`): a session's latest turn with its id.
 pub fn last_turn_of(
   db : sql_db::Db,

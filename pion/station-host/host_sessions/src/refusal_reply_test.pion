@@ -50,12 +50,21 @@ test "said_coded: the words in the asker's language, the code with the same argu
   }
 }
 
-test "said_refusal codes a session that is gone, nothing to retry and messages pending, and nothing else" {
+test "said_refusal codes a session gone or busy, nothing to retry, messages pending and a login not lent yet, and nothing else" {
   rr_same(said_refusal(404, "unknown session s1").body, "{\"error\":\"unknown session s1\",\"errorCode\":{\"key\":\"station.refused.chat.gone\"}}")
   rr_same(said_refusal(404, "unknown session").body, "{\"error\":\"unknown session\",\"errorCode\":{\"key\":\"station.refused.chat.gone\"}}")
-  rr_same(said_refusal(409, "no failed turn to retry").body, "{\"error\":\"no failed turn to retry\",\"errorCode\":{\"key\":\"station.refused.session.nothingToRetry\"}}")
+  for words in ["no failed turn to retry", "turn is not retryable", "notice is not the latest failed turn"] {
+    rr_same(said_refusal(409, words).body, "{\"error\":\"" + words + "\",\"errorCode\":{\"key\":\"station.refused.session.nothingToRetry\"}}")
+  }
   rr_same(said_refusal(409, "session has pending messages").body, "{\"error\":\"session has pending messages\",\"errorCode\":{\"key\":\"station.refused.session.hasPending\"}}")
-  rr_same(said_refusal(409, "session is busy").body, "{\"error\":\"session is busy\"}")
+  rr_same(said_refusal(409, "session is busy").body, "{\"error\":\"session is busy\",\"errorCode\":{\"key\":\"station.refused.session.busy\"}}")
+  for again in ["retry", "compact"] {
+    let words = "the account's login is being lent by its station; " + again + " again in a moment"
+    rr_same(said_refusal(409, words).body, "{\"error\":\"" + words + "\",\"errorCode\":{\"key\":\"station.refused.busy\",\"args\":{\"status\":409}}}")
+  }
+  rr_same(said_refusal(409, "the chat is on its way to another station").body, "{\"error\":\"the chat is on its way to another station\"}")
+  // (its words under another status are another refusal's)
+  rr_same(said_refusal(503, "session is busy").body, "{\"error\":\"session is busy\"}")
 }
 
 test "parity(refusal-routes-chats): POST /sessions S13 noProfile, S14 profileDisabled, S15 plain error, S16 saidPassthrough, and noProfileHereCode" (w : World) {

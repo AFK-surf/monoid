@@ -556,15 +556,3 @@ fn held_for_retry_wait(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool
 fn retry_wait_holds_input(db : sql_db::Db, owner : TurnOwner, key : String, newest : String) -> Bool {
   owner.failed_input.get(key) == Some(newest) && held_for_retry_wait(db, owner, key)
 }
-
-// Whether a manual retry (`retry_failed_checked`) should deliver pending inputs held in
-// `failed_input` (covering both active retry waits and exhausted `rate_limit:`/`borrow_not_lent:` turns).
-fn held_for_requeued_retry(db : sql_db::Db, owner : TurnOwner, key : String, last : Map[String, base_codec::Json]) -> Bool {
-  if !owner.failed_input.contains(key) || held_unanswered(owner, key) || owner.failover.held_said.contains(key) {
-    return false
-  }
-  if held_for_retry_wait(db, owner, key) { return true }
-  if text_column(last, "outcome") != "failed" { return false }
-  let d = text_column(last, "detail")
-  d.starts_with("rate_limit:") || d.starts_with("borrow_not_lent:") || is_share_not_lent_error(d)
-}

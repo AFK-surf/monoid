@@ -1209,6 +1209,28 @@ test "station_no_route says each shared body as the TypeScript core's noRoute do
   }
 }
 
+test "a refusal a station from before its code says is said in the reader's words" {
+  let before = [
+    ("turn is not retryable", "station.refused.session.nothingToRetry"),
+    ("notice is not the latest failed turn", "station.refused.session.nothingToRetry"),
+    ("session is busy", "station.refused.session.busy"),
+    ("the account's login is being lent by its station; retry again in a moment", "station.refused.busy"),
+    ("no usable account on target station", "station.refused.chat.noAccountThere"),
+    ("no usable subscription account on target station", "station.refused.chat.noAccountThere"),
+  ]
+  for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+    for b in before {
+      let e = station_http_error(lang, 409, ("{\"error\":\"" + b.0 + "\"}").to_bytes())
+      let want = i18n::tr(lang, b.1, [("status", "409")])
+      if e.message != want || e.message == b.0 || e.message == b.1 { panic(lang + " " + b.0 + ": " + e.message) }
+      if e.code != "http_409" { panic(b.0 + ": code " + e.code) }
+    }
+  }
+  // (the whole of what it says, never a part of another refusal's)
+  let other = "session is busy with a move"
+  if station_http_error("zh", 409, ("{\"error\":\"" + other + "\"}").to_bytes()).message != other { panic("words that only begin so are said as they came") }
+}
+
 test "a station that cannot take a request just now is said in the reader's words, though it gave no code" {
   let away = [
     ("station is stopping", 503, "station.refused.station.stopping"),
