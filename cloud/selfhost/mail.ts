@@ -11,22 +11,57 @@ export type MailEnv = { SMTP_URL?: string | null; SMTP_HELO?: string | null };
 /** An error as the binding's: its `code` what went wrong (as Cloudflare's E_… codes are). */
 const failed = (code: string, detail = "") => Object.assign(new Error(`${code}${detail ? `: ${detail}` : ""}`), { code });
 
-/** `text` as an RFC 2047 encoded word where it is not plain ASCII. */
-export const encodedWord = (text: string) => (/^[\x20-\x7e]*$/.test(text) ? text : `=?UTF-8?B?${base64(text)}?=`);
-const base64 = (text: string) => btoa(String.fromCharCode(...new TextEncoder().encode(text)));
-/** base64 in lines of 76. */
-const lines = (text: string) => base64(text).replace(/.{76}/g, "$&\r\n");
+const encoder = new TextEncoder();
+const ATEXT_PHRASE = /^[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~ ]*$/;
+const RFC2047_MAX_BYTES = 45;
+
+function base64Bytes(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
+const base64 = (text: string) => base64Bytes(encoder.encode(text));
+
+/** `text` as RFC 2047 encoded-word(s) (each <= 75 chars) where it is not plain printable ASCII. */
+export function encodedWord(text: string): string {
+  if (/^[\x20-\x7e]*$/.test(text)) return text;
+  const words: string[] = [];
+  let chunk: number[] = [];
+  for (const ch of text) {
+    const encoded = encoder.encode(ch);
+    if (chunk.length > 0 && chunk.length + encoded.length > RFC2047_MAX_BYTES) {
+      words.push(`=?UTF-8?B?${base64Bytes(new Uint8Array(chunk))}?=`);
+      chunk = [];
+    }
+    for (const byte of encoded) chunk.push(byte);
+  }
+  if (chunk.length > 0) words.push(`=?UTF-8?B?${base64Bytes(new Uint8Array(chunk))}?=`);
+  return words.join("\r\n ");
+}
+
+/** Formats an RFC 5322 display-name: RFC 2047 for non-ASCII, quoted-string when ASCII contains specials (such as `.`). */
+function displayName(name: string): string {
+  if (!/^[\x20-\x7e]*$/.test(name)) return encodedWord(name);
+  if (ATEXT_PHRASE.test(name)) return name;
+  return `"${name.replace(/([\\"])/g, "\\$1")}"`;
+}
+
+/** base64 wrapped in lines of 76 without adding a trailing CRLF. */
+const lines = (text: string) => base64(text).replace(/.{76}(?=.)/g, "$&\r\n");
 
 /** The message as SMTP's DATA carries it: text and HTML, each base64, its headers' words encoded. */
 export function mime(message: MailMessage, id: string, date: Date): string {
   const from = typeof message.from === "string" ? { email: message.from } : message.from;
   const boundary = `b-${id}`;
   return [
-    `From: ${from.name ? `${encodedWord(from.name.replace(/["\\]/g, ""))} ` : ""}<${from.email}>`,
+    `From: ${from.name ? `${displayName(from.name)} ` : ""}<${from.email}>`,
     `To: <${message.to}>`,
     `Subject: ${encodedWord(message.subject)}`,
     `Date: ${date.toUTCString().replace("GMT", "+0000")}`,
-    `Message-ID: <${id}@${from.email.split("@")[1]}>`,
+    `Message-ID: <${id}@${from.email.split("@")[1] || "localhost"}>`,
     "MIME-Version: 1.0",
     `Content-Type: multipart/alternative; boundary="${boundary}"`,
     "",
@@ -49,7 +84,9 @@ export function mime(message: MailMessage, id: string, date: Date): string {
 class Conversation {
   #reader: ReadableStreamDefaultReader<Uint8Array>;
   #writer: WritableStreamDefaultWriter<Uint8Array>;
+  #decoder = new TextDecoder();
   #buffer = "";
+  #released = false;
   constructor(socket: Socket) {
     this.#reader = socket.readable.getReader();
     this.#writer = socket.writable.getWriter();
@@ -61,7 +98,7 @@ class Conversation {
       if (end < 0) {
         const { value, done } = await this.#reader.read();
         if (done) throw failed("E_SMTP", "the server went away");
-        this.#buffer += new TextDecoder().decode(value);
+        this.#buffer += this.#decoder.decode(value, { stream: true });
         continue;
       }
       const line = this.#buffer.slice(0, end);
@@ -71,12 +108,14 @@ class Conversation {
     }
   }
   async say(line: string, expect: number): Promise<string> {
-    await this.#writer.write(new TextEncoder().encode(`${line}\r\n`));
+    await this.#writer.write(encoder.encode(`${line}\r\n`));
     const { code, text } = await this.reply();
     if (Math.floor(code / 100) !== Math.floor(expect / 100)) throw failed("E_SMTP", text.replace(/^AUTH .*/, "AUTH"));
     return text;
   }
   release() {
+    if (this.#released) return;
+    this.#released = true;
     this.#reader.releaseLock();
     this.#writer.releaseLock();
   }
@@ -108,6 +147,7 @@ export async function sendSmtp(url: URL, helo: string, message: MailMessage, id:
     await talk.say(`${mime(message, id, date).replace(/^\./gm, "..")}\r\n.`, 250);
     await talk.say("QUIT", 221).catch(() => "");
   } finally {
+    talk.release();
     await socket.close().catch(() => undefined);
   }
 }
