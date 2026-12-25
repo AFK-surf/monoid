@@ -177,6 +177,8 @@ function usage(n, input) {
 }
 async function turn(srv, cft, auth, line) {
   say({ type: "system", subtype: "init", session_id: sid });
+  // (as Claude Code says it asks its model, which is how the station knows a message it was given is read)
+  say({ type: "system", subtype: "status", status: "requesting" });
   if (line.includes("Turn gated")) {
     const before = cft ? await rpc(cft, auth, "tools/call", { name: "reply_to_user", arguments: { text: "before handover" } }) : null;
     say({ type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } } });

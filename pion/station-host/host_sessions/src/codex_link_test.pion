@@ -283,7 +283,7 @@ fn clk_told(input : RunnerInput) -> (Array[String], String) {
 test "link: a prompt whose write failed is given again only where it certainly never arrived" (w : World) {
   station_sys::set_world(w)
   // (the write that failed: the turn's own prompt, or what came after it; nothing says that its app-server is gone)
-  for case in [("own", true, "network"), ("own", false, "out,unanswered"), ("answer", true, "out,unanswered"), ("stopped", true, "out,other")] {
+  for case in [("own", true, "network"), ("own", false, "out,unanswered"), ("answer", true, "out,unanswered"), ("stopped", true, "out,unanswered")] {
     let (what, unsent, want) = case
     let account = arh_account()
     let a = warm_input("thr-a")
@@ -315,7 +315,7 @@ test "link: a prompt whose write failed is given again only where it certainly n
     codex_actor_cleanup(account, state, result~)
     let (told, why) = clk_told(a)
     debug_assert(told.join(",") == want, what + " " + unsent.to_string() + ": " + told.join(","))
-    if what == "stopped" { debug_assert(why == "agent stopped", "a stopped turn is stopped") }
+    if what == "stopped" { debug_assert(why == "agent stopped", "a stopped turn is stopped, perhaps at work still") }
     link.reactor.close(w)
   }
   debug_assert(codex_not_started(CODEX_LINK_LOST, false).1 is TurnFailKind::Network, "one not ready yet begins again too")
@@ -331,11 +331,15 @@ test "link: turns go on by themselves once their app-server is known to be gone,
     let link = match runner_link(w, r.ready.socket, r.ready.runner, account.stop) { Ok(l) => l; Err(e) => panic(e) }
     let heard = CodexLink::{ lost: false, closed: false }
     let io = heard.over(link_io(w, link), link)
-    // One whose prompt was not answered, one at work, one at work told more that it did not say it read.
+    let agent = runner_agent(r.runners, r.id, link.pid)
+    debug_assert(agent.is_some(), "its agent is known")
+    // One whose prompt was not answered, one at work, one at work told more that it did not say it read, one being stopped.
     let working = RunnerInput::{ ..warm_input("thr-working"), key: "chat:working", turn: "t-2" }
     let steered = RunnerInput::{ ..warm_input("thr-steered"), key: "chat:steered", turn: "t-3" }
+    let stopped = RunnerInput::{ ..warm_input("thr-stopped"), key: "chat:stopped", turn: "t-4" }
+    host_runtime::cancel(stopped.stop)
     let told_more = clk_turn(steered, "tu-3")
-    for t in [clk_turn(asked, ""), clk_turn(working, "tu-2"), told_more] { state.turns.set(t.request.input.key, t) }
+    for t in [clk_turn(asked, ""), clk_turn(working, "tu-2"), told_more, clk_turn(stopped, "tu-4")] { state.turns.set(t.request.input.key, t) }
     debug_assert(codex_send(io.write, state, "turn/start", base_codec::json_obj([]), Answer::Started(state.turns[asked.key])).is_ok(), "its prompt goes")
     state.pending.set(700, Answer::Accepted(told_more, "more", 1))
     if how == "killed" {
@@ -360,10 +364,13 @@ test "link: turns go on by themselves once their app-server is known to be gone,
     debug_assert(clk_told(asked).0.join(",") == "out," + end, how + ": its prompt is never given again")
     debug_assert(clk_told(working).0.join(",") == end, how + ": the turn at work")
     debug_assert(clk_told(steered).0.join(",") == "unanswered", how + ": what it may have read is not said again by itself")
-    codex_strays_end(state, link.pid, link_ended(w, link))
+    // (a change of its run goes on at once where nothing can be at work beside it, else as after a stop not confirmed)
+    let (stop_told, stop_why) = clk_told(stopped)
+    debug_assert(stop_told.join(",") == (if how == "unproved" { "unanswered" } else { "other" }) && stop_why == "agent stopped", how + ": the one being stopped: " + stop_told.join(","))
+    codex_strays_end(state, link.pid, agent, link_ended(w, link, agent))
     // (what is held with a turn left for a person waits no longer than it can be at work)
     debug_assert(clk_gone(state, "t-3") == (if how == "unproved" { 0 } else { 1 }), how + ": over with its app-server")
-    debug_assert(state.waits.stray_turns.length() == (if how == "unproved" { 3 } else { 0 }), how + ": the rest may be at work")
+    debug_assert(state.waits.stray_turns.length() == (if how == "unproved" { 4 } else { 0 }), how + ": the rest may be at work")
     if how == "unproved" {
       let path = r.runners + "/" + r.id + ".json"
       let info = match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => panic("its metadata") }
@@ -394,8 +401,9 @@ test "link: a turn given up on is not over as what started its app-server ends, 
     spawn(s, fn() -> Unit { let f = fopen(stuck.as_cstr(), "r".as_cstr()); host_runtime::cancel(let_go); let _ = fclose(f) })
     let _ = codex_spawned(w, data, account, spec, state, handover_codex_request(input), bin, runners, account.id, "")
   })
-  let pid = state.waits.unended
+  let (pid, agent) = match state.waits.unended { Some((r, a)) => (r.pid, a); None => (0, None) }
   debug_assert(pid > 1 && station_sys::proc_kill(pid, station_sys::SIG_PROBE, false) == 0, "its runner is there still")
+  debug_assert(agent is Some(a) && a.pid != pid, "and its own process known")
   debug_assert(clk_gone(state, "t-9") == 0, "what started it has ended, which says nothing of it")
   let stop = host_runtime::CancelToken::new()
   scope(w, fn(s : Scope) -> Unit {

@@ -1,6 +1,9 @@
-import "base_codec"
+import "json"
 
-#derive(Eq)
+// A person's year of usage (`usageRecap`), whole, as `shared/shapes/usage.ts` names its fields.
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedRecapModel {
   pub title : String
   pub share : Double
@@ -8,7 +11,8 @@ pub struct TypedRecapModel {
   pub tokens_text : String
 }
 
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedRecapChat {
   pub title : String
   pub value_text : String
@@ -16,91 +20,29 @@ pub struct TypedRecapChat {
   pub cost_text : String
 }
 
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedUsageRecapView {
-  pub daily_bars : ImmArray[Double]
-  pub monthly_bars : ImmArray[Double]
-  pub models : ImmArray[TypedRecapModel]
-  pub top_chats : ImmArray[TypedRecapChat]
-  pub head : BusJson
-}
-
-fn recap_num_array(j : Option[base_codec::Json], key : String) -> ImmArray[Double] {
-  let rows = bitems(j, key)
-  let out : Array[Double] = Array::with_capacity(rows.length())
-  for row in rows {
-    match row {
-      base_codec::Json::Num(n, _) => out.push(if n > 0.0 { n } else { 0.0 })
-      _ => out.push(0.0)
-    }
-  }
-  out.take_imm()
-}
-
-pub fn typed_usage_recap_from_base(j : base_codec::Json) -> TypedUsageRecapView {
-  let s = Some(j)
-  let daily_bars = recap_num_array(s, "dailyBars")
-  let monthly_bars = recap_num_array(s, "monthlyBars")
-  let model_rows = bitems(s, "models")
-  let models : Array[TypedRecapModel] = Array::with_capacity(model_rows.length())
-  for row in model_rows {
-    let v = Some(row)
-    models.push(TypedRecapModel::{
-      title: btext(v, "title"),
-      share: bnumber(v, "share"),
-      cost_text: btext(v, "costText"),
-      tokens_text: btext(v, "tokensText"),
-    })
-  }
-  let chat_rows = bitems(s, "topChats")
-  let top_chats : Array[TypedRecapChat] = Array::with_capacity(chat_rows.length())
-  for row in chat_rows {
-    let v = Some(row)
-    top_chats.push(TypedRecapChat::{
-      title: btext(v, "title"),
-      value_text: btext(v, "valueText"),
-      tokens_text: btext(v, "tokensText"),
-      cost_text: btext(v, "costText"),
-    })
-  }
-  TypedUsageRecapView::{
-    daily_bars,
-    monthly_bars,
-    models: models.take_imm(),
-    top_chats: top_chats.take_imm(),
-    head: head_of_value(j, ["dailyBars", "monthlyBars", "models", "topChats"]),
-  }
-}
-
-pub fn typed_usage_recap_same(a : TypedUsageRecapView, b : TypedUsageRecapView) -> Bool {
-  if a.daily_bars.length() != b.daily_bars.length() ||
-  a.monthly_bars.length() != b.monthly_bars.length() ||
-  a.models.length() != b.models.length() ||
-  a.top_chats.length() != b.top_chats.length() {
-    return false
-  }
-  for i in 0..<a.daily_bars.length() {
-    if !bdouble_eq(a.daily_bars[i], b.daily_bars[i]) {
-      return false
-    }
-  }
-  for i in 0..<a.monthly_bars.length() {
-    if !bdouble_eq(a.monthly_bars[i], b.monthly_bars[i]) {
-      return false
-    }
-  }
-  for i in 0..<a.models.length() {
-    let x = a.models[i]
-    let y = b.models[i]
-    if x.title != y.title || !bdouble_eq(x.share, y.share) || x.cost_text != y.cost_text || x.tokens_text != y.tokens_text {
-      return false
-    }
-  }
-  for i in 0..<a.top_chats.length() {
-    let x = a.top_chats[i]
-    let y = b.top_chats[i]
-    if x.title != y.title || x.value_text != y.value_text || x.tokens_text != y.tokens_text || x.cost_text != y.cost_text {
-      return false
-    }
-  }
-  bus_json_equal(a.head, b.head)
+  pub year : Int
+  pub start_day : String
+  pub end_day : String
+  pub start_weekday : Int
+  pub year_days : Int
+  pub ends_today : Bool
+  pub cost_text : String
+  pub calls_text : String
+  pub tokens_text : String
+  pub active_days : Int
+  pub streak_days : Int
+  pub busiest_label : String
+  pub busiest_value : String
+  pub earliest_prompt : Option[String]
+  pub latest_prompt : Option[String]
+  pub daily_bars : Rows[Double]
+  pub monthly_bars : Rows[Double]
+  pub models : Rows[TypedRecapModel]
+  pub top_chats : Rows[TypedRecapChat]
+  pub reading : Bool
+  pub partial : Bool
+  pub empty : Bool
 }

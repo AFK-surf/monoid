@@ -40,6 +40,16 @@ fn reporting_allowed() -> Bool {
 }
 
 ///|
+/// A topic whose value could not be read, by its name and the field's alone (`core::on_view_unread`).
+fn report_view_unread(topic : String, field : String) -> Unit {
+  let said = topic + ": " + (if field == "" { "not read" } else { field })
+  hostapi::log("view unread: " + said)
+  if reporting_allowed() {
+    core::call("client.error", params=codec::Json::Object(collections::ordered_map_from_array([("source", codec::Json::String("view_unread")), ("message", codec::Json::String(said))])))
+  }
+}
+
+///|
 /// Sum `HangSummary` frame bands at index >= 2 (`>= 8 ms`, exceeding a 120 Hz frame budget).
 fn hang_bands_over_8(bands : Array[Int]) -> Int {
   let mut sum = 0
@@ -1285,6 +1295,8 @@ fn reports_start() -> Unit {
     hostapi::log("core failed: " + reason)
     pending_core_failed.v = Some(reason)
   })
+  // a topic's value the app could not read: its page stays as before any came
+  core::on_view_unread.v = Some(report_view_unread)
   // what the UI was asked that it could not do as asked, shown in its place by the boundary round it (UiFault)
   view::fault_told.v = Some(fn(said) {
     let category = ui_fault_category(said)

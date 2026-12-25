@@ -592,6 +592,17 @@ fn prices_tester(platform : Int, scale : Double, state? : signals::Signal[String
 }
 
 ///|
+/// A usage's `wait` whole, as the core says it: the stations still `reading`, those `failing` in these words.
+fn waited(reading : Bool, failing : Array[String]) -> codec::Json {
+  let rows = collections::arr_map(failing, fn(w) {
+    codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("")), ("text", codec::Json::String(w))]))
+  })
+  codec::Json::Object(collections::ordered_map_from_array([
+    ("reading", if reading { codec::Json::True } else { codec::Json::False }), ("failing", codec::Json::Array(rows)), ("empty", codec::Json::False),
+  ]))
+}
+
+///|
 /// `base` with its usage as `state` says, as it changes: "" as it is; "held" not read yet; "failed" failing to be read;
 /// "reading" read with no prices, the stations' still reading; "failing" so, a station failing; "none" no prices.
 fn prices_said(base : sfbase::Source, state : signals::Signal[String]) -> sfbase::Source {
@@ -615,8 +626,8 @@ fn prices_said(base : sfbase::Source, state : signals::Signal[String]) -> sfbase
     match state.get() {
       "held" => ({ let v : sfbase::Topic = sfbase::Topic::{ value: Option::None, error: Option::None, version: -1 }; v })
       "failed" => ({ let v : sfbase::Topic = sfbase::Topic::{ value: Option::None, error: Some(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("网络连接失败"))]))), version: 1 }; v })
-      "reading" => read_as(Some(codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::True)]))))
-      "failing" => read_as(Some(codec::Json::Object(collections::ordered_map_from_array([("failing", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("Willow 离线"))]))]))]))))
+      "reading" => read_as(Some(waited(true, [])))
+      "failing" => read_as(Some(waited(false, ["Willow 离线"])))
       "none" => read_as(Option::None)
       _ => t
     }

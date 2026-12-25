@@ -304,7 +304,7 @@ test "disabled account re-login: checked_follow_up_quota_at submits QuotaAny and
   let prof = config_profile_local(root, "p-off").unwrap_or(base_codec::json_null())
   let now = host_shim::wall_ms()
   // Seed stale blocked + restricted quota in SQLite profile_status
-  write_restricted_quota_status(db, "p-off", "Account disabled / 400", now - 5000L)
+  write_restricted_quota_status(db, host_upkeep::words_for("en"), "p-off", "Account disabled / 400", now - 5000L)
   let (_, seeded_q) = status_of(db, "p-off")
   let restricted_q = seeded_q.unwrap_or(base_codec::json_null())
   debug_assert(field(restricted_q, "state") == "blocked" && prop(restricted_q, "restricted") is Bool(true), "seeded blocked+restricted")

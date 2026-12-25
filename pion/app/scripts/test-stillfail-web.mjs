@@ -496,6 +496,23 @@ check(host.faces.filter((f) => f.face === 3).length === 1, "the code face given 
       members: [{ station: "ws-1/st-1", stationName: "Willow", profileId: "p2", role: "shared", usable: false, status: "expired" }],
     },
   ];
+  // The two usage topics, as the core sends them: every field of the struct the app reads them to (a field missing or
+  // renamed is a page with nothing on it), their topic said after the value (`view`).
+  const usage = {
+    split: "models", only: null, wait: { reading: false, failing: [], empty: false }, empty: false,
+    tiles: [{ label: "花费", value: "$12.34", change: "+5%", sub: "API 价", trend: "up" }], versus: "比前 7 天", period: "近 7 天",
+    series: [{ key: "opus", name: "Opus", costText: "$12.34" }],
+    daily: [{ day: "2026-10-28", label: "10/28", cost: 12.34, costText: "$12.34", calls: 42, callsText: "42 次", name: "今天", tick: "今天", shares: [1], partsText: ["$12.34"] }],
+    many: false, top: 20,
+    lists: [{ key: "models", title: "模型", items: [{ key: "opus", title: "Opus", sub: "", costText: "$12.34", share: 1, shareText: "100%", tokensText: "1.2M", deleted: false }], total: 1, parts: [{ key: "opus" }] }],
+    notes: [], basis: "按 API 价估算", prices: null, summary: null, detailsPreparing: false,
+  };
+  const load = (title, peakValue, avgValue) => ({ title, peakLabel: "峰值", peakValue, avgLabel: "平均", avgValue, top: 4000, topLabel: "4", zeroLabel: "0", empty: false });
+  const workload = {
+    title: "负荷", station: "", stationName: "", empty: false, concurrent: load("同时运行", "3", "1.5"), cpu: load("CPU", "2.5 核", "1.1 核"), memory: load("内存", "9 GB", "7 GB"),
+    series: ["Agent", "任务", "工具"], buckets: [{ at: 1_796_000_000_000, label: "10:00–12:00", tick: "10:00", agent: 1500, job: 0, task: 0, cpu: 1100, mem: 7000 }], stations: [], notes: [],
+  };
+  const views = new Set(["usage", "usageWorkload"]);
   const fixtureByTopic = (topic) => {
     switch (topic) {
       case "accounts": return [account];
@@ -507,7 +524,8 @@ check(host.faces.filter((f) => f.face === 3).length === 1, "the code face given 
       case "profilesOverview": return { state: "fresh", complete: true, pools: [], stations: [{ id: "ws-1/st-1", name: "Willow", online: true }], items: profileItems };
       case "chats": return { state: "fresh", rows: [{ station: "ws-1/st-1", session: "c-1", title: "Alpha Chat", updatedAt: 1_796_000_000_000, status: "idle" }] };
       case "connects": return { state: "fresh", items: [{ id: "conn-1", kind: "slack", name: "Team Slack", status: "connected", station: "ws-1/st-1" }] };
-      case "usage": return { state: "fresh", days: 7, total: { cost: 12.34 }, byDay: [], byRuntime: [], byModel: [] };
+      case "usage": return usage;
+      case "usageWorkload": return workload;
       case "vault": return { state: "fresh", stateKind: "unlocked", items: [{ id: "v1", name: "API_KEY", kind: "secret", updatedAt: 1_796_000_000_000 }] };
       case "longJobs": return { state: "fresh", items: [{ id: "j1", station: "ws-1/st-1", name: "Build web", status: "running", startedAt: 1_796_000_000_000 }] };
       case "remoteTabs": return { state: "fresh", items: [{ id: "rt-1", station: "ws-1/st-1", kind: "terminal", title: "bash — Willow" }] };
@@ -543,7 +561,7 @@ check(host.faces.filter((f) => f.face === 3).length === 1, "the code face given 
     signIn: () => true,
     send(json) {
       const m = JSON.parse(json);
-      if (m.subscribe) coreSays({ id: m.id, value: fixtureByTopic(m.subscribe.topic) });
+      if (m.subscribe) coreSays({ id: m.id, value: fixtureByTopic(m.subscribe.topic), ...(views.has(m.subscribe.topic) ? { view: m.subscribe.topic } : {}) });
       else if (m.call) coreSays({ id: m.id, ok: m.call === "chats.window" ? fixtureByTopic("chats") : {} });
     },
   };
@@ -565,6 +583,7 @@ check(host.faces.filter((f) => f.face === 3).length === 1, "the code face given 
       let clicked = 0;
       let clickedProfile = false;
       let renderedClaudeMain = false;
+      let usageSaid = null;
       for (const want of ["Profile", "Station", "远程", "连接", "用量", "文件", "密钥", "任务", "归档", "看板", "待处理", "设置"]) {
         const node = [...a11yNodes.values()].find((n) => (n.role === "Button" || n.role === "Link" || n.role === "Tab") && n.label === want);
         if (!node) continue;
@@ -575,10 +594,14 @@ check(host.faces.filter((f) => f.face === 3).length === 1, "the code face given 
           clickedProfile = true;
           renderedClaudeMain = [...a11yNodes.values()].some((n) => n.label.includes("Claude Main"));
         }
+        if (want === "用量") usageSaid = [...a11yNodes.values()].map((n) => n.label).filter(Boolean);
         if (host.stops > 0) break;
       }
       const uiFaults = host.logs.filter((l) => l.startsWith("ui fault:"));
       check(clickedProfile && renderedClaudeMain, `comma Wasm smoke (${tag}): clicked Profile and rendered Claude Main quota row`);
+      check(usageSaid?.some((l) => l.includes("$12.34")) && usageSaid.some((l) => l.includes("2.5 核")), `comma Wasm smoke (${tag}): the usage page says its cost and its stations' load`);
+      const unread = host.logs.filter((l) => l.startsWith("view unread:"));
+      check(unread.length === 0, `comma Wasm smoke (${tag}): every struct the core sent was read${unread.length ? " (got " + unread.join("; ") + ")" : ""}`);
       check(clicked >= 10, `comma Wasm smoke (${tag}): visited ${clicked} rail places & settings`);
       check(uiFaults.length === 0, `comma Wasm smoke (${tag}): 0 ui faults in host.logs${uiFaults.length ? " (got " + uiFaults.join("; ") + ")" : ""}`);
       check(host.stops === 0 && commaErrors.length === 0, `comma Wasm smoke (${tag}): 0 stops and 0 errors (stops=${host.stops}${commaErrors.length ? ", err=" + commaErrors[0].split("\n")[0] : ""})`);

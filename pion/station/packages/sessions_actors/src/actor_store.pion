@@ -100,6 +100,29 @@ fn turns_run(sdb : StoreDb, sql : String, params : Array[base_codec::Json], sess
   }
 }
 
+// Turn `id` ended at `at`, in its end's transaction: what came of the job runs it took, said as it ends (job_runs
+// `job_runs_turn_ended`; the jobs settled are answered), its row, and a card closed already final.
+fn turn_ended_in(
+  tx : StoreDb, id : base_codec::Json, at : base_codec::Json, outcome : base_codec::Json, detail : base_codec::Json,
+  declared : base_codec::Json, wait_seconds : base_codec::Json, of_turn : base_codec::Json,
+) -> Result[Array[String], sql_db::SqlError] {
+  let at_ms = match at { Num(n, _) => n.to_int64(); _ => 0L }
+  let jobs = job_runs::job_runs_turn_ended(job_runs::RunsDb::with_schemas(tx.all, tx.run, tx.has_schemas), str_val(id), str_val(outcome), opt_str(detail), opt_str(declared), at_ms)?
+  let _ = turns_run(
+    tx,
+    "UPDATE turns SET ended_at = ?, outcome = ?, detail = ?, declared = ?, wait_seconds = ? WHERE id = ?",
+    [at, outcome, detail, declared, wait_seconds, id],
+    of_turn,
+  )?
+  let _ = turns_run(
+    tx,
+    "UPDATE turns SET declared = 'final', wait_seconds = NULL WHERE id = ? AND declared IN ('block', 'need_help', 'need_human', 'need_decision') AND about_n IS NOT NULL AND EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread = turns.about_thread AND c.n = turns.about_n)",
+    [id],
+    of_turn,
+  )?
+  Ok(jobs)
+}
+
 fn sql_flag(on : Bool) -> base_codec::Json {
   sessions_core::jint(if on { 1 } else { 0 })
 }
@@ -590,9 +613,23 @@ pub fn ActorsGen::local_store_with_db(
     } else {
       person
     }
+    let settled : Array[String] = []
     // (the turn and the job runs a turn before it took and left unsettled, saying no state, which this one goes on
     // with: one transaction, so a busy store tried again never makes the turn twice)
     match (sdb.tx_err)(fn(tx : StoreDb) -> Result[base_codec::Json, sql_db::SqlError] {
+      // (the end the turn before is owed, as it was: the one asked for with its `turn`, `at` and how it ended)
+      let owed = arg_at(args, 5)
+      if owed is base_codec::Json::Obj(_) {
+        let owed_turn = sessions_core::field_of(owed, "turn")
+        let open = (tx.all)("SELECT 1 FROM turns WHERE id = ? AND session_key = ? AND ended_at IS NULL", [owed_turn, arg_at(args, 1)])?
+        if open.length() > 0 {
+          let at = sessions_core::field_of(owed, "at")
+          let jobs = turn_ended_in(tx, owed_turn, at, sessions_core::field_of(owed, "status"), sessions_core::field_of(owed, "detail"), sessions_core::field_of(owed, "declared"), sessions_core::field_of(owed, "waitSeconds"), arg_at(args, 1))?
+          for j in jobs { settled.push(j) }
+        }
+      }
+      // (a session runs one turn at a time: one still open is run by nothing any more, and nobody else would end it)
+      let _ = turns_run(tx, "UPDATE turns SET ended_at = started_at, outcome = 'aborted', detail = 'other: cut off' WHERE session_key = ?1 AND ended_at IS NULL", [arg_at(args, 1)], arg_at(args, 1))?
       let _ = turns_run(
         tx,
         sql,
@@ -613,8 +650,8 @@ pub fn ActorsGen::local_store_with_db(
       Ok(_) => ()
       Err(e) => return Err(e)
     }
-    if !(arg_at(args, 4) is Bool(true)) {
-      self.changed_store([session_changed(str_val(arg_at(args, 1)))])
+    if !(arg_at(args, 4) is Bool(true)) || arg_at(args, 5) is base_codec::Json::Obj(_) {
+      self.changed_store(with_jobs_changed([session_changed(str_val(arg_at(args, 1)))], settled))
     }
     return Ok(Some(base_codec::json_null()))
   }
@@ -718,34 +755,12 @@ pub fn ActorsGen::local_store_with_db(
       for owed in owed_of(said, self.gen.counters.now.to_int64()) {
         job_runs::job_runs_bind_turn(on, [owed.0], str_val(a0), owed.1)?
       }
-      // (what came of the job runs it took, said as it ends: job_runs `job_runs_turn_ended`)
-      match job_runs::job_runs_turn_ended(job_runs::RunsDb::with_schemas(tx.all, tx.run, tx.has_schemas), str_val(a0), str_val(a1), opt_str(a2), opt_str(a3), self.gen.counters.now.to_int64()) {
-        Ok(jobs) => { for j in jobs { settled.push(j) } }
-        Err(e) => return Err(e)
-      }
       // (the turn's session read first, so its writes name it: `StoreDb::run_session`; neither moves it)
       let of_turn = match (tx.all)("SELECT session_key FROM turns WHERE id = ?", [a0]) {
         Ok(rows) => if rows.length() > 0 { col(rows[0], "session_key") } else { base_codec::json_null() }
         Err(e) => return Err(e)
       }
-      match turns_run(
-        tx,
-        "UPDATE turns SET ended_at = ?, outcome = ?, detail = ?, declared = ?, wait_seconds = ? WHERE id = ?",
-        [now, a1, a2, a3, a4, a0],
-        of_turn,
-      ) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
-      match turns_run(
-        tx,
-        "UPDATE turns SET declared = 'final', wait_seconds = NULL WHERE id = ? AND declared IN ('block', 'need_help', 'need_human', 'need_decision') AND about_n IS NOT NULL AND EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread = turns.about_thread AND c.n = turns.about_n)",
-        [a0],
-        of_turn,
-      ) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
+      for j in turn_ended_in(tx, a0, now, a1, a2, a3, a4, of_turn)? { settled.push(j) }
       match stop_key {
         Some(key) if key != "" => {
           let _ = (tx.run)("UPDATE sessions SET running = 0, last_active_at = ?1 WHERE key = ?2", [now, base_codec::json_str(key)])?

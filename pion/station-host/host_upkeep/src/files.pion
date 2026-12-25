@@ -11,6 +11,7 @@ extern "C" fn upkeep_rm_rf_one_fs(trusted_root : Ptr, path : Ptr, wake : Int, ti
 extern "C" fn upkeep_rm_rf_one_fs_checked(trusted_root : Ptr, path : Ptr, require_dev : Int64, wake : Int, timeout_ms : Int) -> Int
 extern "C" fn upkeep_workspace_manifest(path : Ptr, length : Ptr, wake : Int, timeout_ms : Int) -> Ptr
 extern "C" fn upkeep_compare_trees(src : Ptr, dst : Ptr, wake : Int, timeout_ms : Int) -> Int
+extern "C" fn upkeep_ascii_folded_contains(hay : Ptr, hay_len : Int64, needle : Ptr, needle_len : Int64) -> Int
 
 fn file_size(path : String) -> Int64 { upkeep_file_size(path.as_cstr()) }
 

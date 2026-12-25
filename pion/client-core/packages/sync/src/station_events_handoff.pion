@@ -59,7 +59,7 @@ struct StreamHandoff {
   mut restored_shared_pending : Bool
   // whether the last `/sessions` list failure was transient (5xx or transport) and eligible for bounded retry
   mut sessions_retryable : Bool
-  // monotonic request id & active `(req_id, live_epoch, heard_epoch, tr_fence, waiters)` for in-flight `GET /sessions`
+  // monotonic request id & active `(req_id, live_epoch, heard_epoch, tr_fence, waiters)` for the in-flight read of the sessions list
   mut sessions_req_id : Int64
   mut sessions_active : Option[(Int64, Int64, Int, (Int64, Int64), Array[(Bool) -> Unit])]
   // per-list retry generation counters so link-recovery retries supersede older backoff timers
