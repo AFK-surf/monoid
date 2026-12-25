@@ -146,6 +146,7 @@ fn MoveHandle::pending_now(self : MoveHandle, w : World, data : String, plane : 
   })
   let (_,home) = here_of(plane)
   for kv in all {
+    if self.shutting_down() { return }
     let (k,v) = kv
     if k.starts_with("home:") { self.lent_back(w,data,plane,home,k.slice(5,k.length()),[]) }
     else if k == "directory" { self.refresh_directory(w,data,plane,box,allow_readd_removed=v == "api") }
