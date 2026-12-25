@@ -551,6 +551,13 @@ fn live_verify_contended_deps(
       required.set(hash, true)
     }
   }
+  for hash in stager_meta.keys() {
+    let s = stager_meta[hash].stored_sha256
+    if plan.inv.present.contains(s) {
+      all_check.set(s, true)
+      required.set(s, true)
+    }
+  }
   let fresh_refs = view.refs(heads)
   let need_c_check : Array[String] = []
   let check_small_verified : Array[String] = []

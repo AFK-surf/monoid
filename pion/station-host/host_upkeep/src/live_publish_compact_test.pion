@@ -283,3 +283,109 @@ test "live_publish refreshes across more than 8 cumulative bundle 404s on distin
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
   brd_rm_rf(rig.root)
 }
+
+test "live_publish reuses archive-only attachment under continuous unrelated commits with zero retries" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("lpc-arch-reuse-p1")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let plain_level = lpu_level(target, base_send)
+
+  // Seed an archive-only uncompressed CAS object (no live head claims it, so it enters need -> stager.meta).
+  let reused_files = rig.parts("p1-arch-only-", 1, small=true)
+  let mut reused_hash = ""
+  for h in reused_files.keys() { reused_hash = h }
+  let reused_bytes = match s3_file_bytes(rig.paths[reused_hash], reused_hash) { Ok(Some(b)) => b; _ => Bytes::new(0) }
+  let seed_cat = lpu_open(plain_level.client)
+  let reused_key = seed_cat.allocate("cas")
+  live_ok(seed_cat.upload(reused_key, live_ok(station_replica::sfb1_seal(seed_cat.key, seed_cat.ctx("cas/" + reused_hash), reused_bytes, live_ok(ca_nonce())))))
+  live_ok(seed_cat.set("c:" + reused_hash, Some(reused_key)))
+  live_ok(seed_cat.commit([], 1700000000000L))
+
+  let new_big = rig.parts("p1-new-big-", 1)
+  let head_files : Map[String, Int64] = Map::new()
+  head_files.set(reused_hash, reused_files[reused_hash])
+  for h in new_big.keys() { head_files.set(h, new_big[h]) }
+  let head = lps_head(2L, head_files, Map::new())
+
+  // Inject an unrelated `x:` commit on EVERY Phase 1B `sources` call (not just once).
+  let mut injected_commits = 0
+  let got = live_publish(
+    plain_level,
+    rig.root,
+    head,
+    fn() { Ok(lpu_open(plain_level.client)) },
+    fn(hashes) {
+      if injected_commits < 12 {
+        injected_commits += 1
+        let side = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+          let sc = lpu_open(station_replica::S3Client::new(target, fn() { 1700000001000L + injected_commits.to_int64() * 1000L }, base_send))
+          sc.set("x:" + crypto::sha256_hex(("p1-x-" + injected_commits.to_string()).to_bytes()).slice(0, 32), Some(crypto::sha256_hex("ok".to_bytes())))?
+          sc.commit([], 1700000001000L + injected_commits.to_int64() * 1000L)
+        }, try_only=true, op="unrelated_commit")
+        debug_assert(side.is_ok(), "unrelated commit succeeded")
+      }
+      let found : Map[String, String] = Map::new()
+      for h in hashes { if rig.paths.contains(h) { found.set(h, rig.paths[h]) } }
+      Ok(found)
+    },
+    fn(_) { () },
+    false,
+    fn(_) { () },
+    None,
+    "",
+    fn(_) { () },
+  )
+  debug_assert(live_ok(got) == 0, "publish must succeed on first pass under unrelated commits")
+  debug_assert(injected_commits == 1, "expected 1 pass (zero retries), got " + injected_commits.to_string())
+  lpu_verify_all(plain_level.client, head)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "live_publish skips unchanged c: leaf page GET during contended Phase 2" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("lpc-p21-skip")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let plain_level = lpu_level(target, base_send)
+
+  let seed_files = rig.parts("p21-cas-", 1)
+  let mut seed_hash = ""
+  for h in seed_files.keys() { seed_hash = h }
+  let seed_head = lps_head(2L, seed_files, Map::new())
+  debug_assert(live_ok(lpu_publish(plain_level, rig, seed_head)) == 0, "seed catalog with claimed CAS")
+
+  let post_seed_cat = lpu_open(plain_level.client)
+  let c_leaf_id = post_seed_cat.pages.get(post_seed_cat.bucket("c:" + seed_hash)).unwrap_or("")
+  debug_assert(c_leaf_id != "", "expected content-addressed leaf id for c:<seed_hash>")
+  let c_leaf_path = post_seed_cat.path(c_leaf_id)
+
+  // Inject an unrelated root-row commit (`v:pending`) during Phase 1B log HEAD (no new uploads,
+  // `f:<seed_hash>` already set), so `mod_seq` advances while `c_leaf_id` remains unchanged.
+  let mut injected = false
+  let mut leaf_gets_in_p2 = 0
+  let level = lpu_level(target, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target.bucket, url)
+    if !injected && catalog_write_locks_held() == 0 && method == "HEAD" && named.contains("/objects/log/") {
+      injected = true
+      let side = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+        let sc = lpu_open(station_replica::S3Client::new(target, fn() { 1700000002000L }, base_send))
+        sc.set("v:pending", Some("1"))?
+        sc.commit([], 1700000002000L)
+      }, try_only=true, op="unrelated_root_commit")
+      debug_assert(side.is_ok(), "unrelated root commit succeeded")
+    }
+    if injected && catalog_write_locks_held() > 0 && method == "GET" && named == c_leaf_path {
+      leaf_gets_in_p2 += 1
+    }
+    base_send(method, url, headers, body)
+  })
+  let next_head = lps_head(3L, seed_files, Map::new())
+  debug_assert(live_ok(lpu_publish(level, rig, next_head)) == 0, "contended publish commits cleanly")
+  debug_assert(injected, "unrelated root commit ran in Phase 1B")
+  debug_assert(leaf_gets_in_p2 == 0, "P2-1: expected 0 GETs on unchanged c: leaf page during contended Phase 2, got " + leaf_gets_in_p2.to_string())
+  lpu_verify_all(plain_level.client, next_head)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
