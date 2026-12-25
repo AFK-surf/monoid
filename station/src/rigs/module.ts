@@ -13,12 +13,13 @@ import type { Route } from "../api/admin.ts";
 import { type Answer, type Request, error, json } from "../api/request.ts";
 import { code, errorCodeOf } from "../ops/notice-code.ts";
 import { rigRefusalCode } from "./refusal-codes.ts";
-import type { Device, GrantBody, Signed, Timeout } from "../../../shared/rig-form.ts";
+import type { Device, GrantBody, RevokeBody, Signed, Timeout } from "../../../shared/rig-form.ts";
 import { wellFormed } from "../../../shared/rig-form.ts";
 import { grantChatTitle } from "../adb/title.ts";
 import { threadAddress } from "../agents/instructions.ts";
-import { activePersonKeys, shortCode } from "../../../shared/lock.ts";
-import { RIG_ADD_NEEDS_PIN } from "../rig/grants.ts";
+import { type Entry, type LockState, activePersonKeys, allDeviceEntries, entryHash, personChain, personFold, shortCode, signer } from "../../../shared/lock.ts";
+import { preservesRevocations } from "../../../shared/revocations.ts";
+import { RIG_ADD_NEEDS_PIN, signatureHolds } from "../rig/grants.ts";
 import { type Cloud, NOT_GIVEN, type Rig } from "../cloud/state.ts";
 import { Refused as PeerRefused } from "../mesh/bus.ts";
 import { PeerStopped } from "../mesh/peer.ts";
@@ -34,6 +35,7 @@ import { starterOf } from "../sessions/starter.ts";
 import type { Json, Opened } from "../store/store.ts";
 import { RigAdds } from "./adds.ts";
 import { type RigCarry, RigOutbox, carrying, isTransientRigRefusal, rigFirst } from "./carry.ts";
+import { RigCloudRevokes } from "./cloud-revokes.ts";
 import { Refused, type RigRequest, RigRequests, endedWhy, lasting, said, saidForParent } from "./requests.ts";
 import { rigTools } from "./tool.ts";
 
@@ -61,6 +63,238 @@ export function verifyDelegateParent(
   if (row === null || (!allowArchived && row.archivedAt != null)) return "child chat is archived or gone";
   if ((row.ws ?? homeWs) !== ws) return "child chat is in another workspace";
   return null;
+}
+
+/// Execute a verified `rig.delegate.release` RPC on the child station: validates `request`/`rig` id lengths and
+/// maps local persistence/SQLite failures to the transient `"station busy"` refusal so the parent outbox retains the row.
+export function handleDelegateReleaseRpc(
+  requests: Pick<RigRequests, "releaseById" | "recordReleasedTombstone" | "release">,
+  ws: string,
+  childSession: string,
+  request: { request?: unknown; rig?: unknown } | null | undefined,
+): { released: number } {
+  const reqId = typeof request?.request === "string" && request.request !== "" ? request.request : null;
+  const rigId = typeof request?.rig === "string" && request.rig !== "" ? request.rig : null;
+  if (reqId !== null && reqId.length > 128) throw new PeerRefused("invalid request id");
+  if (rigId !== null && rigId.length > 128) throw new PeerRefused("invalid rig id");
+  try {
+    if (reqId !== null) {
+      const one = requests.releaseById(childSession, reqId);
+      if (one === null && rigId !== null) {
+        requests.recordReleasedTombstone(ws, childSession, rigId, reqId);
+      }
+      return { released: one === null ? 0 : 1 };
+    }
+    const ended = requests.release(childSession, rigId, undefined);
+    return { released: ended.length };
+  } catch (error) {
+    if (error instanceof PeerRefused) throw error;
+    log.warn("rigs", "delegate release failed to persist on child station", { ws, childSession, error: (error as Error).message });
+    throw new PeerRefused("station busy");
+  }
+}
+
+/// Reconcile a caller-brought personal lock `chain` against `kept` anchored at `anchor` for `owner`.
+/// Rejects wrong genesis, invalid chain signatures, or forks that drop revocations from `kept`.
+/// Never rolls back to a shorter brought prefix when `kept` is already longer.
+function reconcileAnchoredPersonChain(
+  anchor: string,
+  owner: string,
+  kept: unknown[] | null,
+  broughtRaw: unknown,
+): { ok: true; chain: Entry[] | null } | { ok: false; error: string } {
+  const keptEntries = Array.isArray(kept) && kept.length > 0 ? (kept as Entry[]) : null;
+  if (broughtRaw === undefined || broughtRaw === null) {
+    return { ok: true, chain: keptEntries };
+  }
+  if (!Array.isArray(broughtRaw) || broughtRaw.length === 0) {
+    return { ok: false, error: "the lock brought is malformed" };
+  }
+  const brought = broughtRaw as Entry[];
+  let genesis: string;
+  try {
+    genesis = entryHash(brought[0]!);
+  } catch {
+    return { ok: false, error: "the lock brought is malformed" };
+  }
+  if (genesis !== anchor) {
+    return { ok: false, error: "the lock brought is not the one this rig's person pinned on it" };
+  }
+  try {
+    personFold(brought, owner);
+  } catch {
+    return { ok: false, error: "the lock brought does not hold" };
+  }
+  if (keptEntries === null) {
+    return { ok: true, chain: brought };
+  }
+  const common = Math.min(brought.length, keptEntries.length);
+  let diverges = false;
+  for (let i = 0; i < common; i++) {
+    try {
+      if (entryHash(brought[i]!) !== entryHash(keptEntries[i]!)) {
+        diverges = true;
+        break;
+      }
+    } catch {
+      return { ok: false, error: "the lock brought is malformed" };
+    }
+  }
+  if (!diverges) {
+    return { ok: true, chain: brought.length > keptEntries.length ? brought : keptEntries };
+  }
+  try {
+    const combined = [...keptEntries, ...brought];
+    const chosen = personChain(combined, anchor).at.map((i) => combined[i]!);
+    personFold(chosen, owner);
+    if (!preservesRevocations(keptEntries, chosen, entryHash)) {
+      return { ok: false, error: "the lock brought is at odds with the one this station has of its person" };
+    }
+    return { ok: true, chain: chosen };
+  } catch {
+    return { ok: false, error: "the lock brought does not hold" };
+  }
+}
+
+/// Pure cryptographic & trust verification for an inbound `rig.revoke.carry` peer RPC on Station B.
+/// Never trusts the peer station blindly: requires a full-station peer, valid signature over a well-formed
+/// `RevokeBody` matching a roster rig in `ws`, and key authorization anchored to the workspace lock or the rig's
+/// trusted personal-lock genesis (`heard.person` or local active request chain genesis). Returns the reconciled
+/// chain to forward to the rig so offline rigs receive any newer device entries.
+export function verifyCarriedRigRevoke(opts: {
+  isRigPeer: boolean;
+  isSelfRigInWs: boolean;
+  ws: string;
+  rigId: string;
+  rig: Rig | null;
+  signed: unknown;
+  chain: unknown;
+  waitingForLock: boolean;
+  lock: LockState | null;
+  now: number;
+  heardPerson: string;
+  requestChainGenesis: string;
+  keptChain: (genesis: string) => unknown[] | null;
+}): { ok: true; signed: Signed<RevokeBody>; chain: unknown[] | null } | { ok: false; transient: boolean; error: string } {
+  if (opts.isRigPeer) return { ok: false, transient: false, error: "tasks-only stations cannot carry rig revocations" };
+  if (opts.isSelfRigInWs) return { ok: false, transient: false, error: "this station is a tasks-only station in this workspace" };
+  if (opts.ws === "" || opts.rigId === "") return { ok: false, transient: false, error: "not a rig's revoke" };
+  if (Buffer.byteLength(JSON.stringify([opts.signed ?? null, opts.chain ?? null]), "utf8") > SIGNED_MAX) {
+    return { ok: false, transient: false, error: "too large" };
+  }
+  if (!wellFormed("revoke", opts.signed)) return { ok: false, transient: false, error: "not a rig's revoke" };
+  const s = opts.signed as Signed<RevokeBody>;
+  if (s.body.request === "" || s.body.request.length > 128) return { ok: false, transient: false, error: "invalid request id" };
+  if (s.body.ws !== opts.ws || s.body.rig !== opts.rigId) return { ok: false, transient: false, error: "signed for another rig or workspace" };
+  if (opts.rig === null) return { ok: false, transient: false, error: "no such rig in this workspace" };
+  if (s.body.sub !== opts.rig.owner) return { ok: false, transient: false, error: "not signed by this rig's person" };
+  if (!signatureHolds("revoke", s)) return { ok: false, transient: false, error: "the signature does not hold" };
+  if (opts.waitingForLock) return { ok: false, transient: true, error: "waiting for workspace lock" };
+
+  const fallbackChain = Array.isArray(opts.chain) && opts.chain.length > 0 ? opts.chain : null;
+  const anchorHint = opts.heardPerson || opts.requestChainGenesis;
+  if (opts.lock !== null) {
+    const bound = opts.lock.persons.get(opts.rig.owner);
+    if (bound !== undefined) {
+      const rec = reconcileAnchoredPersonChain(bound, opts.rig.owner, opts.keptChain(bound), opts.chain);
+      if (!rec.ok) return { ok: false, transient: false, error: rec.error };
+      if (rec.chain === null) return { ok: false, transient: true, error: "waiting for owner's personal lock" };
+      if (!activePersonKeys(rec.chain, opts.rig.owner).has(s.sig.key)) {
+        return { ok: false, transient: false, error: "signed by a key that is not on this rig's person's own lock" };
+      }
+      return { ok: true, signed: s, chain: rec.chain };
+    }
+    const by = signer(opts.lock, { key: s.sig.key }, opts.now);
+    const ownBySigner = by !== null && by.sub === opts.rig.owner && by.own && !by.passkey;
+    const ownInAll = allDeviceEntries(opts.lock).some(({ device: d }) =>
+      d.sub === opts.rig!.owner && d.kind === "app" && d.own && d.sign_key === s.sig.key && (d.exp === undefined || d.exp > opts.now));
+    if (ownBySigner || ownInAll) return { ok: true, signed: s, chain: fallbackChain };
+    if (anchorHint !== "") {
+      const rec = reconcileAnchoredPersonChain(anchorHint, opts.rig.owner, opts.keptChain(anchorHint), opts.chain);
+      if (!rec.ok) return { ok: false, transient: false, error: rec.error };
+      if (rec.chain === null) return { ok: false, transient: true, error: "waiting for owner's personal lock" };
+      if (activePersonKeys(rec.chain, opts.rig.owner).has(s.sig.key)) return { ok: true, signed: s, chain: rec.chain };
+    }
+    return { ok: false, transient: false, error: "signed by a key that is not on this rig's person's own lock" };
+  }
+
+  if (anchorHint !== "") {
+    const rec = reconcileAnchoredPersonChain(anchorHint, opts.rig.owner, opts.keptChain(anchorHint), opts.chain);
+    if (!rec.ok) return { ok: false, transient: false, error: rec.error };
+    if (rec.chain === null) return { ok: false, transient: true, error: "waiting for owner's personal lock" };
+    if (!activePersonKeys(rec.chain, opts.rig.owner).has(s.sig.key)) {
+      return { ok: false, transient: false, error: "signed by a key that is not on this rig's person's own lock" };
+    }
+    return { ok: true, signed: s, chain: rec.chain };
+  }
+
+  // Unlocked workspace with no trusted anchor (`heard.person` or local active request chain genesis):
+  // never trust unanchored incoming chains or `ownerChains` (which accepts self-signed `lock.person.offer`).
+  return { ok: false, transient: true, error: "waiting for owner's personal lock" };
+}
+
+/// Production body of `remote.bus.on("rig.revoke.carry")`: validates byte size, treats `{ state: null }`
+/// workspace locks as transient waiting (`waitingForLock`), verifies via `verifyCarriedRigRevoke`,
+/// persists `revokeFromCarry`, and enqueues the reconciled chain for the rig.
+export function handleCarriedRigRevokeRpc(deps: {
+  peer: string;
+  request: Json;
+  ws: string;
+  cloud: Pick<Cloud, "home" | "rigsNamed" | "rigOf" | "rigIn" | "waiting" | "locked"> & Cloud;
+  requests: Pick<RigRequests, "get" | "revokeFromCarry">;
+  heardPerson: string;
+  now: number;
+  queue: (ws: string, rig: string, kind: "revoke", body: Json) => void;
+  flush: (ws: string, rig: string) => unknown;
+}): { ok: true; ended: boolean; tombstone: boolean; queued: true } {
+  if (Buffer.byteLength(JSON.stringify(deps.request ?? null), "utf8") > SIGNED_MAX) {
+    throw new PeerRefused("too large");
+  }
+  const { peer, request, ws, cloud, requests } = deps;
+  const rigId = typeof request?.rig === "string" ? request.rig : "";
+  const rigObj = cloud.rigsNamed(ws).find((x) => x.id === rigId) ?? null;
+  const w = ws === cloud.home() ? null : ws;
+  const reqId = typeof request?.signed?.body?.request === "string" ? request.signed.body.request : "";
+  const existingReq = reqId !== "" ? requests.get(reqId) : null;
+  let requestChainGenesis = "";
+  if (existingReq !== null && existingReq.ws === ws && existingReq.rig === rigId && Array.isArray(existingReq.chain) && existingReq.chain.length > 0) {
+    try {
+      requestChainGenesis = entryHash(existingReq.chain[0] as Entry);
+    } catch {
+      requestChainGenesis = "";
+    }
+  }
+  const chains = personChainsOf(cloud);
+  const locked = cloud.locked(w);
+  const waitingForLock = cloud.waiting(w) || (locked !== null && locked.state === null);
+  const checked = verifyCarriedRigRevoke({
+    isRigPeer: cloud.rigOf(peer, ws) !== null,
+    isSelfRigInWs: cloud.rigIn(ws) !== null,
+    ws,
+    rigId,
+    rig: rigObj,
+    signed: request?.signed,
+    chain: request?.chain,
+    waitingForLock,
+    lock: locked?.state ?? null,
+    now: deps.now,
+    heardPerson: deps.heardPerson,
+    requestChainGenesis,
+    keptChain: (genesis) => chains.kept(genesis),
+  });
+  if (!checked.ok) throw new PeerRefused(checked.error);
+  const forwardChain = checked.chain ?? (Array.isArray(request?.chain) ? request.chain : null);
+  let outcome: { ended: boolean; tombstone: boolean };
+  try {
+    outcome = requests.revokeFromCarry(ws, rigId, checked.signed.body.request);
+    deps.queue(ws, rigId, "revoke", { signed: checked.signed, chain: forwardChain } as unknown as Json);
+  } catch (error) {
+    if (error instanceof PeerRefused) throw error;
+    log.warn("rigs", "carried rig revoke failed to persist", { ws, rig: rigId.slice(0, 12), error: (error as Error).message });
+    throw new PeerRefused("station busy");
+  }
+  void deps.flush(ws, rigId);
+  return { ok: true, ended: outcome.ended, tombstone: outcome.tombstone, queued: true };
 }
 
 /// Find the owner's personal lock chain kept on this station that actually contains `sigKey`, preferring the
@@ -132,7 +366,7 @@ const describedOf = (answer: Json): Described | null => {
 /// (a grant or settings taken again change nothing; one taken back, handed back or a device's again is refused there,
 /// as one older than what it has, and dropped as refused). Not `rig.full` nor `rig.join`, which start a change of the
 /// machine itself.
-const SAME_AGAIN = new Set(["rig.describe", "rig.proof", "rig.log", "rig.grant", "rig.revoke", "rig.release", "rig.settings", "rig.device", "rig.added"]);
+const SAME_AGAIN = new Set(["rig.describe", "rig.proof", "rig.log", "rig.grant", "rig.revoke", "rig.revoke.carry", "rig.release", "rig.delegate.release", "rig.settings", "rig.device", "rig.added"]);
 /// Bounded backoff delays (ms) while retrying a rig read after `PeerStopped`: a whole-station-to-rig handover closes
 /// the old process's mesh connections (`STOPPING`) briefly before the new rig process finishes binding the front.
 const HANDOVER_RETRY_MS = [50, 150, 300] as const;
@@ -366,11 +600,23 @@ export const RigsLive = Layer.effectDiscard(
           tell(ws);
         }
       },
+      () => time.now(),
     );
     const queue = outbox.queue.bind(outbox);
     const flush = outbox.flush.bind(outbox);
     const carry: RigCarry = carrying(outbox, () => requests, time);
     yield* Effect.addFinalizer(() => Effect.sync(() => carry.close()));
+    const cloudRevokes = new RigCloudRevokes({ db, after: (ms, f) => time.after(ms, f), now: () => time.now() });
+    cloud.rigRevokeSender = {
+      onOpen: (send) => cloudRevokes.onOpen(send),
+      onClose: () => cloudRevokes.onClose(),
+      onAck: (frame) => cloudRevokes.onAck(frame),
+    };
+    if (typeof cloud.presenceSend === "function") cloudRevokes.onOpen(cloud.presenceSend);
+    yield* Effect.addFinalizer(() => Effect.sync(() => {
+      cloud.rigRevokeSender = null;
+      cloudRevokes.close();
+    }));
     cloud.rigFirst = rigFirst(outbox, carry, time);
     yield* Effect.addFinalizer(() => Effect.sync(() => (cloud.rigFirst = () => null)));
 
@@ -405,8 +651,20 @@ export const RigsLive = Layer.effectDiscard(
       unreached: (r) => carry.later(r.ws, r.rig),
       reached: (r) => carry.settled(r.ws, r.rig),
       release: (r, revoke) => {
+        if (revoke === null && r.targetStation !== undefined) {
+          queue(r.ws, r.targetStation, "delegate.release", { session: r.session, rig: r.rig, request: r.id } as unknown as Json);
+          void flush(r.ws, r.targetStation);
+          return;
+        }
         queue(r.ws, r.rig, revoke === null ? "release" : "revoke", (revoke === null ? { request: r.id } : { signed: revoke.signed, chain: revoke.chain ?? null }) as unknown as Json);
         void flush(r.ws, r.rig);
+        if (revoke !== null) {
+          cloudRevokes.queue(r.ws, r.rig, r.id, revoke.signed, revoke.chain ?? null);
+          if (r.targetStation !== undefined && r.targetStation !== self() && r.targetStation !== r.rig) {
+            queue(r.ws, r.targetStation, "revoke.carry", { rig: r.rig, signed: revoke.signed, chain: revoke.chain ?? null } as unknown as Json);
+            void flush(r.ws, r.targetStation);
+          }
+        }
       },
       told: (r) => {
         // A chat's grant of a device (or of the rig, with its devices) over: its ports here close.
@@ -541,7 +799,16 @@ export const RigsLive = Layer.effectDiscard(
     cloud.onUnvouchedRig = (ws, peer) => meetLoop.kickUnvouched(ws, peer);
     yield* Effect.addFinalizer(() => Effect.sync(() => { cloud.onUnvouchedRig = undefined; }));
     const look = () => meetLoop.look();
-    remote.bus.whenAttached(look);
+    remote.bus.whenAttached(() => {
+      look();
+      for (const { ws, rig } of outbox.queuedPairs()) void carry.now(ws, rig);
+    });
+    remote.bus.heard((peer) => {
+      for (const ws of outbox.workspacesFor(peer)) void carry.now(ws, peer);
+    });
+    remote.setPeerAnswered((ws, peer) => {
+      if (outbox.has(ws, peer)) void carry.now(ws, peer);
+    });
     yield* Effect.acquireRelease(Effect.sync(() => cloud.listen(look)), (off) => Effect.sync(off));
 
     // What a rig tells of itself: taken only from a machine that is a rig of that workspace.
@@ -637,32 +904,49 @@ export const RigsLive = Layer.effectDiscard(
         }
         const open = requests.openOf(child.child, rigId, undefined, remoteStation);
         const ended: RigRequest[] = [];
+        const queued: RigRequest[] = [];
+        const who = child.title || child.child;
+        let unreachable = false;
         for (const r of open) {
           if (r.status === "pending") {
             const rel = requests.releaseById(child.child, r.id, remoteStation, false);
             if (rel !== null) ended.push(rel);
             continue;
           }
-          try {
-            await wall.within(ASK_MS, ask(remoteStation, { method: "rig.delegate.release", workspace: ws, session: child.child, rig: r.rig, request: r.id }), "the child chat's station did not answer");
-          } catch (error) {
-            throw new Refused(error instanceof PeerRefused ? error.message : `could not reach the child chat's station to hand back ${r.rigName} (${r.id}): ${(error as Error).message}`);
+          if (!unreachable) {
+            try {
+              await wall.within(ASK_MS, ask(remoteStation, { method: "rig.delegate.release", workspace: ws, session: child.child, rig: r.rig, request: r.id }), "the child chat's station did not answer");
+              const rel = requests.releaseById(child.child, r.id, remoteStation, false);
+              if (rel !== null) ended.push(rel);
+              continue;
+            } catch (error) {
+              if (error instanceof PeerRefused && !isTransientRigRefusal(error.message)) throw new Refused(error.message);
+              unreachable = true;
+            }
           }
-          const rel = requests.releaseById(child.child, r.id, remoteStation, false);
-          if (rel !== null) ended.push(rel);
+          const rel = requests.releaseById(child.child, r.id, remoteStation, true);
+          if (rel !== null) queued.push(rel);
+        }
+        if (queued.length > 0) {
+          const donePart = ended.length > 0 ? `Handed back: ${ended.map((r) => `${r.rigName} (${r.id})`).join(", ")}. ` : "";
+          return `${donePart}Child station for ${who} is temporarily unreachable. Queued handback in the background for ${queued.map((r) => `${r.rigName} (${r.id})`).join(", ")}; it will be delivered automatically when the child station reconnects. Until then, the child chat may still use the grant — to block access immediately, have the rig's owner revoke it with a signed revoke.`;
         }
         if (open.length === 0) {
           try {
             const got = await wall.within(ASK_MS, ask(remoteStation, { method: "rig.delegate.release", workspace: ws, session: child.child, rig: rigId }), "the child chat's station did not answer");
             const count = Number(got?.released ?? 0);
-            if (count > 0) return `Handed back ${count} grant(s) for child chat ${child.title || child.child}. What it ran there is stopped.`;
+            if (count > 0) return `Handed back ${count} grant(s) for child chat ${who}. What it ran there is stopped.`;
           } catch (error) {
-            throw new Refused(error instanceof PeerRefused ? error.message : `could not reach the child chat's station: ${(error as Error).message}`);
+            if (error instanceof PeerRefused && !isTransientRigRefusal(error.message)) throw new Refused(error.message);
+            queue(ws, remoteStation, "delegate.release", { session: child.child, ...(rigId !== null ? { rig: rigId } : {}) } as unknown as Json);
+            carry.later(ws, remoteStation);
+            const scope = rigName !== "" ? ` (${rigName})` : "";
+            return `Child station for ${who} is temporarily unreachable. Queued handback in the background for child chat ${who}${scope}; it will be delivered automatically when the child station reconnects. Until then, the child chat may still use any active grant — to block access immediately, have the rig's owner revoke it with a signed revoke.`;
           }
         }
         return ended.length === 0
-          ? `Child chat ${child.title || child.child} holds no grant of a tasks-only station and asks for none.`
-          : `Handed back for child chat ${child.title || child.child}: ${ended.map((r) => `${r.rigName} (${r.id})`).join(", ")}. What it ran there is stopped.`;
+          ? `Child chat ${who} holds no grant of a tasks-only station and asks for none.`
+          : `Handed back for child chat ${who}: ${ended.map((r) => `${r.rigName} (${r.id})`).join(", ")}. What it ran there is stopped.`;
       },
     }));
 
@@ -796,16 +1080,22 @@ export const RigsLive = Layer.effectDiscard(
       if (b.ws !== ws || b.station !== self() || b.session !== childSession || b.request !== String(meta?.id ?? "")) {
         throw new PeerRefused("signed grant does not match delegated child chat");
       }
-      const adopted = await requests.adopt({
-        id: b.request, ws, session: childSession, chat: b.chat, rig: b.rig,
-        rigName: typeof meta?.rigName === "string" ? meta.rigName : b.rig,
-        owner: typeof meta?.owner === "string" ? meta.owner : b.sub,
-        ownerEmail: typeof meta?.ownerEmail === "string" ? meta.ownerEmail : "",
-        reason: typeof meta?.reason === "string" ? meta.reason : "",
-        timeout: b.timeout, at: Number.isSafeInteger(meta?.at) ? meta.at : b.at,
-        title: b.title, by: b.by, signed,
-        ...(Array.isArray(request?.chain) ? { chain: request.chain } : {}),
-      });
+      let adopted: RigRequest;
+      try {
+        adopted = await requests.adopt({
+          id: b.request, ws, session: childSession, chat: b.chat, rig: b.rig,
+          rigName: typeof meta?.rigName === "string" ? meta.rigName : b.rig,
+          owner: typeof meta?.owner === "string" ? meta.owner : b.sub,
+          ownerEmail: typeof meta?.ownerEmail === "string" ? meta.ownerEmail : "",
+          reason: typeof meta?.reason === "string" ? meta.reason : "",
+          timeout: b.timeout, at: Number.isSafeInteger(meta?.at) ? meta.at : b.at,
+          title: b.title, by: b.by, signed,
+          ...(Array.isArray(request?.chain) ? { chain: request.chain } : {}),
+        });
+      } catch (error) {
+        if (error instanceof Refused) throw new PeerRefused(error.message);
+        throw error;
+      }
       if (adopted.status === "denied") throw new PeerRefused(adopted.why || "refused by rig");
       const cur = adopted.status === "granted" && adopted.delivered === true ? order.current(key(ws, b.rig)) : undefined;
       return { delivered: adopted.delivered === true, until: adopted.until ?? b.exp, ...(cur ? { boot: cur.boot, rev: cur.rev } : {}) };
@@ -815,14 +1105,23 @@ export const RigsLive = Layer.effectDiscard(
       const ws = workspace ?? "";
       const childSession = typeof request?.session === "string" ? request.session : "";
       assertParentPeer(peer, ws, childSession, true);
-      const reqId = typeof request?.request === "string" && request.request !== "" ? request.request : null;
-      if (reqId !== null) {
-        const one = requests.releaseById(childSession, reqId);
-        return { released: one === null ? 0 : 1 };
-      }
-      const rigId = typeof request?.rig === "string" && request.rig !== "" ? request.rig : null;
-      const ended = requests.release(childSession, rigId, undefined);
-      return { released: ended.length };
+      return handleDelegateReleaseRpc(requests, ws, childSession, request);
+    });
+
+    remote.bus.on("rig.revoke.carry", async (peer, request, workspace) => {
+      const ws = workspace ?? "";
+      const rigId = typeof request?.rig === "string" ? request.rig : "";
+      return handleCarriedRigRevokeRpc({
+        peer,
+        request,
+        ws,
+        cloud,
+        requests,
+        heardPerson: heard.get(key(ws, rigId))?.rig?.person ?? "",
+        now: secs(),
+        queue: (w, r, kind, body) => queue(w, r, kind, body),
+        flush: (w, r) => flush(w, r),
+      });
     });
 
     // What a member's app asks of the rigs (the admin API: a read-only member reads, and changes nothing).
@@ -890,7 +1189,25 @@ export const RigsLive = Layer.effectDiscard(
           const rig = named(ws, String(op.rig ?? ""));
           if (rig.owner !== r.viewer.sub) return rigError(403, "only the rig's owner takes a grant of it back");
           if (!wellFormed("revoke", op.signed) || op.signed.body.rig !== rig.id || op.signed.body.ws !== ws || op.signed.body.request !== id) return error(422, "not this grant's revoke");
-          queue(ws, rig.id, "revoke", { signed: op.signed, chain: op.chain ?? null });
+          const chain = Array.isArray(op.chain) ? op.chain : null;
+          queue(ws, rig.id, "revoke", { signed: op.signed, chain });
+          cloudRevokes.queue(ws, rig.id, id!, op.signed, chain);
+          const peers = (cloud.membership(ws)?.peers ?? [])
+            .map((p) => (typeof p?.id === "string" ? p.id : ""))
+            .filter((pid) => pid !== "" && pid !== self() && pid !== rig.id && cloud.rigOf(pid, ws) === null);
+          const heardHolder = heard.get(key(ws, rig.id))?.rig?.grants.find((g) => g.request === id)?.station ?? "";
+          const hintedHolder = typeof op.station === "string" ? op.station : "";
+          const holder = peers.includes(heardHolder) ? heardHolder : (peers.includes(hintedHolder) ? hintedHolder : "");
+          if (holder !== "") {
+            queue(ws, holder, "revoke.carry", { rig: rig.id, signed: op.signed, chain } as unknown as Json);
+            void flush(ws, holder);
+          } else {
+            for (const peerId of peers) {
+              void ask(peerId, { method: "rig.revoke.carry", workspace: ws, rig: rig.id, signed: op.signed, chain } as unknown as Json).catch(() => {
+                // Best-effort fan-out when holder station is unknown; cloud revocation mailbox covers offline rigs.
+              });
+            }
+          }
           return answered({ delivered: await flush(ws, rig.id) });
         }),
       },

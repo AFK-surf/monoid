@@ -18,7 +18,7 @@ struct IdentitiesCacheEntry {
   seq : Int
   checked_at_ms : Int64
   ext_token : Option[(String, Int)]
-  conn_token : Int
+  conn_token : Int64
   dv : Int64
   overflow : Bool
   by_viewer : Map[String, Array[String]]

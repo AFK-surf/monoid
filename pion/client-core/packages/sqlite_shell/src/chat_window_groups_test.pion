@@ -289,9 +289,8 @@ test "grouped windows read of their indexes alone say every row the statements b
       }
     }
   }
-  // (an ord no 17 digits read back as exactly itself is read of its record: where this SQLite writes one so)
-  let lossy = sql::col_int(wg_ok(db.all("SELECT count(*) FROM chat WHERE ord <> CAST(printf('%!.17g', ord) AS REAL)"))[0], 0)
-  wg_must((lossy > 0) == (apart_read > 0), "ords read apart " + apart_read.to_string() + ", lossy " + lossy.to_string())
+  // (an ord far from 1 is read of its record, whatever this SQLite says of its 17 digits)
+  wg_must(apart_read > 0, "no ord read apart")
   db.close()
   s.dispose()
 }

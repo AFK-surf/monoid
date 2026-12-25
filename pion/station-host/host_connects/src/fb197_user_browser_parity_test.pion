@@ -44,7 +44,7 @@ fn fb197_rm_dir(w : World, dir : String) -> Unit {
 }
 
 test "fb197: UserBrowserScreens::listed emits closable, clipboard, peek and sleeping parity with Node" {
-  let users = UserBrowserScreens::{ tabs: Mutex::new(Map::new()), available: true }
+  let users = UserBrowserScreens::{ order: Mutex::new([]), tabs: Mutex::new(Map::new()), available: true }
   users.put(UserBrowserTab::{
     id: "u_0123456789ab",
     url: "https://docs.example.com/guide",
@@ -116,7 +116,7 @@ test "fb197: BrowserScreenInfo::shape emits clipboard and peek for agent, login 
 test "fb197: screen_state reads live meta on user tab navigation and Chrome target_meta updates" (w : World) {
   let dir = fb197_make_temp_dir(w, "meta")
   let views = ScreenViews::new()
-  let users = UserBrowserScreens::{ tabs: Mutex::new(Map::new()), available: true }
+  let users = UserBrowserScreens::{ order: Mutex::new([]), tabs: Mutex::new(Map::new()), available: true }
   let tab_key = "u_0123456789ab"
   let user_target = "11111111111111111111111111111111"
   let login_target = "22222222222222222222222222222222"
@@ -239,7 +239,7 @@ test "fb197: screen_state reads live meta on user tab navigation and Chrome targ
 test "fb197: close and sleep end active views on user tabs immediately" (w : World) {
   let dir = fb197_make_temp_dir(w, "close-sleep")
   let views = ScreenViews::new()
-  let users = UserBrowserScreens::{ tabs: Mutex::new(Map::new()), available: true }
+  let users = UserBrowserScreens::{ order: Mutex::new([]), tabs: Mutex::new(Map::new()), available: true }
   let tab_sleep = UserBrowserTab::{
     id: "u_111111111111",
     url: "https://one.example.com/",

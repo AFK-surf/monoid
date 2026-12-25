@@ -879,6 +879,7 @@ pub fn project_chat(
   let times_kept : Map[Int, MessageMade] = Map::new()
   // A station offer is tied to the merged message, before blocked_under can remove rows. Never send its code.
   let cap_choices : Array[Int64] = []
+  let borrow_choices : Array[Int64] = []
 
   for i in 0..<raw_entries.length() {
     let (n, raw) = raw_entries[i]
@@ -1171,6 +1172,8 @@ pub fn project_chat(
       match code {
         Some(c) if author_kind != "system" && is_cap_choice(c) && fields.ts.is_some() &&
         (base_codec::json_get(raw, "thread").is_none() || nv_int(raw, "thread") == Some(thread.to_int64())) => cap_choices.push(n.to_int64())
+        Some(c) if author_kind != "system" && is_borrow_retry_code(c) && fields.ts.is_some() &&
+        (base_codec::json_get(raw, "thread").is_none() || nv_int(raw, "thread") == Some(thread.to_int64())) => borrow_choices.push(n.to_int64())
         _ => ()
       }
     }
@@ -1273,7 +1276,7 @@ pub fn project_chat(
   }
   if has_any_card { cards_in_messages(messages, pending, sending, lang, pending_system=row_system, sending_raw~) }
   let under = if has_any_install { blocked_under(messages) } else { messages }
-  mark_turn_notices(under, chat_agents_raw, thread, j_bool(notice_ctx.overview, "continueFailed"), cancel_refill=j_bool(notice_ctx.overview, "cancelRefill"), cap_choices=cap_choices)
+  mark_turn_notices(under, chat_agents_raw, thread, j_bool(notice_ctx.overview, "continueFailed"), cancel_refill=j_bool(notice_ctx.overview, "cancelRefill"), cap_choices=cap_choices, borrow_choices=borrow_choices, agents_out=chat_agents_out)
   // What its agents said in Slack and were given from it, each after the message it followed (`#sentElsewhere`); a
   // run of notices is not folded across one.
   let own_thread = match thread_rec {

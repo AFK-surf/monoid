@@ -18,7 +18,7 @@ fn sp_said() -> String {
   "\"not an object\"],\"internal\":{\"k\":1}}"
 }
 
-test "presets topic: the station's own presets as it said them, shaped as StationPresets, read as shown and as told" {
+test "presets topic: what the station offers as it said it, shaped as StationPresets, read as shown and as told" {
   let rt = effect::Runtime::new()
   let sim_db = SimAccountDb::new(rt)
   let st = HeldStation::new()
@@ -33,9 +33,7 @@ test "presets topic: the station's own presets as it said them, shaped as Statio
   let _ = rt.run_ready()
   let pushed = sr_frames_text(core)
   sr_must(pushed.contains("\"id\":1,"), "pushed to the page: " + pushed)
-  let want = "{\"presets\":[{\"id\":\"pr1\",\"name\":\"App\",\"dirs\":[{\"path\":\"/w/app\",\"repo\":\"github.com/acme/app\"}]," +
-  "\"instructions\":\"be brief\",\"model\":{\"model\":\"opus\",\"fast\":true},\"createdBy\":\"lin@example.com\"," +
-  "\"createdAt\":5,\"updatedAt\":6}],\"candidates\":[{\"path\":\"/w/app\",\"name\":\"app\",\"chats\":2,\"lastAt\":7}],\"clones\":[]}"
+  let want = "{\"candidates\":[{\"path\":\"/w/app\",\"name\":\"app\",\"repo\":null,\"chats\":2,\"where\":null,\"icon\":null}],\"clones\":[]}"
   match core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"presets\"," + sp_more() + "}}") {
     Some((txt, _)) => sr_must(txt.contains(want), "shaped as StationPresets: " + txt)
     None => sr_must(false, "no answer")
@@ -51,7 +49,7 @@ test "presets topic: the station's own presets as it said them, shaped as Statio
   sr_answer(st, "GET /presets", 200, "{\"presets\":[],\"candidates\":[],\"clones\":[{\"id\":\"c1\",\"url\":\"https://github.com/acme/b\",\"repo\":\"github.com/acme/b\",\"name\":\"b\",\"state\":\"cloning\",\"startedAt\":9}]}")
   let _ = rt.run_ready()
   match core.handle_wire("{\"id\":3,\"subscribe\":{\"topic\":\"presets\"," + sp_more() + "}}") {
-    Some((txt, _)) => sr_must(txt.contains("\"presets\":[]") && txt.contains("\"error\":\"\",\"by\":\"\",\"startedAt\":9"), "the newer list, defaults put: " + txt)
+    Some((txt, _)) => sr_must(txt.contains("\"candidates\":[]") && txt.contains("{\"id\":\"c1\",\"state\":\"cloning\",\"error\":\"\"}"), "the newer list, defaults put: " + txt)
     None => sr_must(false, "no answer")
   }
   sr_must(core.local_outbox.total_outbox_count() == 0, "never through the outbox")

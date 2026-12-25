@@ -3140,10 +3140,9 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
                 if (name.startsWith("blackbox-http-") && name.endsWith(".test.ts")) visit(posix.join(dir, name));
               }
               visit(manifest);
-              for (const file of pionTests) {
-                assert.ok(existsSync(join(root, file)), file);
-                visit(file);
-              }
+              // run-node-http-blackbox.mjs reads only suite_file and test_names from the manifest, never pion_refs,
+              // so the shard needs no checkout of the referenced files: only check that each one exists.
+              for (const file of pionTests) assert.ok(existsSync(join(root, file)), file);
             } else if (shard) {
               for (const file of ["pion/station-host/host_plugins/testdata/kv_counter.wasm",
                 "pion/plugin_sdk/examples/kv_counter/manifest.json", "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json",
@@ -4053,7 +4052,9 @@ test("plan overlaps full-tree fetch and base guards with natives, preserves set 
 
     // Verify early failure inside the natives subshell keeps set -e active and kills the in-flight fetch child.
     const pidFile = join(dir, "fetch.pid");
-    const body = scriptWithStub('for _ in $(seq 1 50); do [ -s "$PID_FILE" ] && break; sleep 0.02; done\nfalse\necho SHOULD_NOT_RUN');
+    const readyFifo = join(dir, "fetch.ready");
+    execFileSync("mkfifo", [readyFifo]);
+    const body = scriptWithStub('read -r _ < "$READY_FIFO"\nfalse\necho SHOULD_NOT_RUN');
     const r = spawnSync("bash", ["-euo", "pipefail", "-c", `
       git() {
         case "$1" in
@@ -4062,8 +4063,7 @@ test("plan overlaps full-tree fetch and base guards with natives, preserves set 
           -c)
             while [ "\${1:-}" = -c ]; do shift 2; done
             if [ "$1" = fetch ]; then
-              echo "$BASHPID" > "$PID_FILE"
-              exec sleep 30
+              exec /bin/sh -c 'echo "$$" > "$PID_FILE"; echo ready > "$READY_FIFO"; exec sleep 30'
             fi ;;
           *) return 0 ;;
         esac
@@ -4072,7 +4072,8 @@ test("plan overlaps full-tree fetch and base guards with natives, preserves set 
       node() { return 0; }
       sh() { return 0; }
       ${body}
-    `], { cwd: repoRoot, encoding: "utf8", env: { ...process.env, RUNNER_TEMP: dir, GITHUB_REF: "refs/pull/1/merge", GITHUB_EVENT_NAME: "pull_request", PID_FILE: pidFile, PLAN_CHECK_BASE: "false", PLAN_CHECK_LINUX: "false", PLAN_RANGE: "parent..head" } });
+    `], { cwd: repoRoot, encoding: "utf8", timeout: 10000, env: { ...process.env, RUNNER_TEMP: dir, GITHUB_REF: "refs/pull/1/merge", GITHUB_EVENT_NAME: "pull_request", PID_FILE: pidFile, READY_FIFO: readyFifo, PLAN_CHECK_BASE: "false", PLAN_CHECK_LINUX: "false", PLAN_RANGE: "parent..head" } });
+    assert.equal(r.signal, null, "expected early natives failure test not to time out");
     assert.notEqual(r.status, 0, "expected early natives failure to exit non-zero");
     assert.ok(!r.stdout.includes("SHOULD_NOT_RUN"), "set -e must stay active inside the natives subshell");
     assert.ok(existsSync(pidFile), "expected background fetch stub to record its PID");
@@ -4598,6 +4599,36 @@ test("seeded sparse checkouts use portable cross-OS pack-seed cache with main pu
   for (const name of ["pion-main-unit", "wait-shell", "c-sys-shims-macos", "c-sys-shims-windows"]) {
     const checkout = psmJobs[name]!.steps!.find((s) => s.id === "checkout")!;
     assert.equal(checkout.uses, "actions/checkout@v7", `pion-station-main/${name} stays unseeded`);
+  }
+  // pion-main-unit's own checkout stays small; only its later expansion takes the seed, where there is one.
+  const mainUnit = psmJobs["pion-main-unit"]!.steps!;
+  const expandAt = mainUnit.findIndex((s) => s.name === "Expand working tree when station jobs are planned");
+  const expand = mainUnit[expandAt]!;
+  const expandSeed = mainUnit[expandAt - 1]!;
+  assert.equal(expandSeed.uses, "actions/cache/restore@v6");
+  assert.equal(expandSeed.with?.path, ".git-pack-seed");
+  assert.equal(expandSeed.with?.["restore-keys"], "pion-git-pack-seed-v1-");
+  assert.equal(expandSeed["continue-on-error"], true);
+  assert.equal(expandSeed["timeout-minutes"], 1);
+  assert.equal(expandSeed.if, expand.if);
+
+  // The anti-drift grep reads the station's sources: every plan with a station job runs it once, in station-host where
+  // that is planned (its checkout has them), else in pion-main-unit. A plan with none of them expands nothing.
+  const drift = "-k test_ignored_shared_client_and_github_files_anti_drift";
+  const driftSteps = psmJobs["station-host"]!.steps!.filter((s) => s.run?.includes(drift));
+  assert.equal(driftSteps.length, 1);
+  assert.equal(driftSteps[0]!.if, undefined);
+  assert.ok(psmJobs["station-host"]!.if!.includes("needs.pion-main-unit.outputs.host_unit == 'true'"));
+  const inMainUnit = expand.run!.match(/if \[ "\$\{\{ steps\.plan\.outputs\.host_unit \}\}" != true \]; then\n([^\n]*)\nfi\n?$/)?.[1];
+  assert.ok(inMainUnit?.includes(drift), "the expansion ends in the grep, for a plan without station-host");
+  const planned = ["main_unit", "c_shims", "test_harness", "host_unit", "host_upkeep", "host_engines", "host_token", "host_e2e",
+    "host_portable_x64", "host_portable_arm64", "host_rows_parity", "host_linux_bin_cache"];
+  const outputs = (...on: string[]) => Object.fromEntries(planned.map((k) => [`plan.outputs.${k}`, String(on.includes(k))]));
+  assert.equal(stepRuns(expand.if, {}, outputs()), false);
+  assert.equal(stepRuns(expand.if, {}, outputs("host_unit")), false);
+  for (const key of planned.filter((k) => k !== "host_unit")) {
+    assert.equal(stepRuns(expand.if, {}, outputs(key)), true, key);
+    assert.equal(stepRuns(expand.if, {}, outputs(key, "host_unit")), key === "main_unit" || key === "c_shims", `${key} beside host_unit`);
   }
 
   // Regression: trailing /** overrides /* + !/*/* in non-cone sparse-checkout (plain /station/ and /bin/ do not).

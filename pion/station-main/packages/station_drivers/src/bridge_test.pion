@@ -1,3 +1,4 @@
+import "base_codec"
 import "station_common"
 // Unit tests for bridge runtime drivers (`cursor`, `copilot`, `dsh`, `pi` wire encoders,
 // SDK/token helpers, and open-error classification).
@@ -172,6 +173,19 @@ test "bridge: copilot launch spec, token precedence, borrowed scrubbing, and wir
   b2b_eq_str(spec.program, "/opt/node/bin/node", "copilot program")
   b2b_eq_str(spec.args[0], "/opt/stillfail/assets/agents/copilot-bridge.mjs", "copilot bridge")
   b2b_eq_bool(spec.silent_subagents_enabled, true, "copilot silent subagents")
+  // Its bridge refuses a subagent the station's own speaking tools and Slack's writes (copilot-bridge.mjs `copilotRefusal`):
+  // this is what it is given to refuse by, by the tools' bare names, so another server's tool of such a name goes on.
+  let setup = match base_codec::json_parse(spec.setup_json.unwrap_or("")) { Ok(j) => j; Err(e) => { b2b_fail("copilot setup: " + e); base_codec::json_null() } }
+  let silent = base_codec::json_get(setup, "silent").unwrap_or(base_codec::json_null())
+  b2b_eq_str(
+    base_codec::json_stringify(base_codec::json_get(silent, "tools").unwrap_or(base_codec::json_null())),
+    "[\"chat_post\",\"chat_state\",\"session_send\",\"chat_create\",\"chat_leave\",\"chat_archive\",\"chat_configure\"]",
+    "copilot silent tools",
+  )
+  let writes = base_codec::json_stringify(base_codec::json_get(silent, "slackWrites").unwrap_or(base_codec::json_null()))
+  for method in ["chat.postMessage", "chat.startStream", "chat.appendStream", "chat.stopStream", "reactions.add", "files.completeUploadExternal"] {
+    b2b_true(station_common::str_contains(writes, "\"" + method + "\""), "copilot slack write " + method)
+  }
   b2b_eq_opt_str(spec.env_var("STILLFAIL_COPILOT_TOKEN"), Some("gho_profile_tok"), "copilot token")
   b2b_eq_opt_str(spec.env_var("GH_TOKEN"), None, "GH_TOKEN scrubbed")
   b2b_eq_opt_str(spec.env_var("COPILOT_GITHUB_TOKEN"), None, "COPILOT_GITHUB_TOKEN scrubbed")

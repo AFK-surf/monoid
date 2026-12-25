@@ -332,10 +332,7 @@ pub fn update_thread_read_detailed(
 
 fn cached_workspace_pref(db : sql::Sql, workspace : String, key : String) -> Option[Option[String]] {
   if let Some(raw) = pref_pending_get(db, workspace, key) { return Some(Some(raw)) }
-  match heard_pending_get(db, workspace, key) {
-    Some(raw) => Some(Some(raw))
-    None => row_cache_get_workspace_pref(db, workspace, key)
-  }
+  row_cache_get_workspace_pref(db, workspace, key)
 }
 
 pub fn sql_pref_pair() -> String {
@@ -391,12 +388,12 @@ pub fn get_workspace_pref(db : sql::Sql, workspace : String, key : String) -> sq
   }
 }
 
-/// Read only the requested cold keys. A held position always takes precedence over its stored row.
+/// Read only the requested cold keys.
 pub fn preload_workspace_prefs(db : sql::Sql, workspace : String, keys : Array[String]) -> sql::SqlResult[Unit] {
   if db.is_closed() || !row_cache_trusted(db) || keys.length() == 0 { return sql::SqlResult::Ok(()) }
   let entries : Map[String, Option[String]] = Map::new()
   for k in keys {
-    if !entries.contains(k) && !pref_pending_has(db, workspace, k) && heard_pending_get(db, workspace, k).is_none() && row_cache_get_workspace_pref(db, workspace, k).is_none() {
+    if !entries.contains(k) && !pref_pending_has(db, workspace, k) && row_cache_get_workspace_pref(db, workspace, k).is_none() {
       entries.set(k, None)
     }
   }
@@ -420,7 +417,7 @@ pub fn preload_workspace_prefs(db : sql::Sql, workspace : String, keys : Array[S
 
 /// List all workspace preferences for `workspace`, ordered by `key`.
 pub fn list_workspace_prefs(db : sql::Sql, workspace : String) -> sql::SqlResult[Array[PrefRow]] {
-  match prefs_held_written_matching(db, heard_pending_has_workspace(db, workspace), pref_pending_has_workspace(db, workspace)) {
+  match prefs_list_ready(db, pref_pending_has_workspace(db, workspace)) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
@@ -436,7 +433,7 @@ pub fn list_workspace_prefs_prefix(
   prefix : String,
   end_exclusive : String,
 ) -> sql::SqlResult[Array[PrefRow]] {
-  match prefs_held_written_matching(db, heard_pending_has_in_range(db, workspace, prefix, end_exclusive), pref_pending_has_in_range(db, workspace, prefix, end_exclusive)) {
+  match prefs_list_ready(db, pref_pending_has_in_range(db, workspace, prefix, end_exclusive)) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
@@ -447,18 +444,17 @@ pub fn list_workspace_prefs_prefix(
 
 // Positions held for the open batch's commit (`heard_stage_in_soon`) written first, so a read of the table sees them.
 fn prefs_held_written(db : sql::Sql) -> sql::SqlResult[Unit] {
-  prefs_held_written_matching(db, true, true)
+  let b = sql::Burst::in_step(db)
+  match heard_flush_pending(b, keep=db.in_savepoint()) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => pref_flush_pending(b, keep=db.in_savepoint())
+  }
 }
 
-fn prefs_held_written_matching(db : sql::Sql, flush_heard : Bool, flush_pref : Bool) -> sql::SqlResult[Unit] {
-  let b = sql::Burst::in_step(db)
-  if flush_heard {
-    match heard_flush_pending(b, keep=db.in_savepoint()) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
-    }
-  }
-  if flush_pref { pref_flush_pending(b, keep=db.in_savepoint()) } else { sql::SqlResult::Ok(()) }
+// As much of it as a read of a workspace's preferences needs: those held of `held`, never a station's position (its own
+// table's).
+fn prefs_list_ready(db : sql::Sql, held : Bool) -> sql::SqlResult[Unit] {
+  if held { pref_flush_pending(sql::Burst::in_step(db), keep=db.in_savepoint()) } else { sql::SqlResult::Ok(()) }
 }
 
 fn is_vault_or_lock_pref_key(key : String) -> Bool {
@@ -928,14 +924,25 @@ pub fn sql_pref_many_workspaces() -> String {
   "SELECT w.key, m.key, m.json FROM json_each(?) AS w CROSS JOIN json_each(w.value) AS k CROSS JOIN workspace_pref AS m WHERE m.workspace = w.key AND m.key = k.value"
 }
 
-// The kept ones of `keys` into `entries`, the inbox's rows beside them where they are asked (`inbox_items.pion`).
+// The kept ones of `keys` into `entries`, the inbox's rows (`inbox_items.pion`) and the stations' positions
+// (`station_heard.pion`) beside them where they are asked.
 fn pref_many_read(db : sql::Sql, ws : String, keys : Array[String], entries : Map[String, Option[String]]) -> sql::SqlResult[Unit] {
   let inbox = inbox_preload_wanted(db, keys)
+  let heard = heard_preload_wanted(db, keys)
   let inbox_gen = inbox_preload_gen(db)
-  db.query_each(if inbox { PREF_MANY_WITH_INBOX } else { sql_pref_many() }, [json_array_typed(keys), sql::SqlParam::Text(ws)], fn(r : sql::SqlRow) -> Bool {
+  let heard_gen = heard_preload_gen(db)
+  let stmt = match (inbox, heard) {
+    (false, false) => sql_pref_many()
+    (true, false) => PREF_MANY_WITH_INBOX
+    (false, true) => PREF_MANY_WITH_HEARD
+    (true, true) => PREF_MANY_WITH_INBOX_HEARD
+  }
+  db.query_each(stmt, [json_array_typed(keys), sql::SqlParam::Text(ws)], fn(r : sql::SqlRow) -> Bool {
     let key = r.col_text(0)
     if inbox && key == INBOX_ITEM_TABLE {
       inbox_preload_put(db, inbox_gen, ws, r.col_text(1))
+    } else if heard && key == STATION_HEARD_TABLE {
+      heard_preload_put(db, heard_gen, ws, r.col_text(1))
     } else {
       entries.set(key, Some(r.col_text(1)))
     }
@@ -975,7 +982,7 @@ pub fn preload_workspace_prefs_many(db : sql::Sql, by_workspace : Map[String, Ar
     let group : Map[String, Option[String]] = Map::new()
     let missing : Array[String] = []
     for k in by_workspace.get(ws).unwrap_or([]) {
-      if !group.contains(k) && !pref_pending_has(db, ws, k) && heard_pending_get(db, ws, k).is_none() && row_cache_get_workspace_pref(db, ws, k).is_none() {
+      if !group.contains(k) && !pref_pending_has(db, ws, k) && row_cache_get_workspace_pref(db, ws, k).is_none() {
         group.set(k, None)
         missing.push(k)
         if missing.length() == budget { break }
@@ -989,7 +996,7 @@ pub fn preload_workspace_prefs_many(db : sql::Sql, by_workspace : Map[String, Ar
   for ws in wss {
     let group : Map[String, Option[String]] = Map::new()
     for k in by_workspace.get(ws).unwrap_or([]) {
-      if !group.contains(k) && !pref_pending_has(db, ws, k) && heard_pending_get(db, ws, k).is_none() && row_cache_get_workspace_pref(db, ws, k).is_none() {
+      if !group.contains(k) && !pref_pending_has(db, ws, k) && row_cache_get_workspace_pref(db, ws, k).is_none() {
         group.set(k, None)
         pairs.push((ws, k))
         if pairs.length() == budget { break }
@@ -1006,9 +1013,11 @@ pub fn preload_workspace_prefs_many(db : sql::Sql, by_workspace : Map[String, Ar
     }
   }
   let inbox_gen = inbox_preload_gen(db)
+  let heard_gen = heard_preload_gen(db)
   let mut i = 0
   while i < pairs.length() {
     let mut inbox = false
+    let mut heard = false
     let fields : Array[(String, base_codec::Json)] = []
     let end = if i + 512 < pairs.length() { i + 512 } else { pairs.length() }
     while i < end {
@@ -1017,15 +1026,23 @@ pub fn preload_workspace_prefs_many(db : sql::Sql, by_workspace : Map[String, Ar
       while i < end && pairs[i].0 == ws {
         keys.push(base_codec::json_str(pairs[i].1))
         inbox = inbox || inbox_preload_wanted(db, [pairs[i].1])
+        heard = heard || heard_preload_wanted(db, [pairs[i].1])
         i += 1
       }
       fields.push((ws, base_codec::json_arr(keys)))
     }
     let payload = base_codec::json_stringify(base_codec::json_obj(fields))
-    let stmt = if inbox { PREF_MANY_WORKSPACES_WITH_INBOX } else { sql_pref_many_workspaces() }
+    let stmt = match (inbox, heard) {
+      (false, false) => sql_pref_many_workspaces()
+      (true, false) => PREF_MANY_WORKSPACES_WITH_INBOX
+      (false, true) => PREF_MANY_WORKSPACES_WITH_HEARD
+      (true, true) => PREF_MANY_WORKSPACES_WITH_INBOX_HEARD
+    }
     match db.query_each(stmt, [sql::SqlParam::Text(payload)], fn(r : sql::SqlRow) -> Bool {
       if inbox && r.col_text(1) == INBOX_ITEM_TABLE {
         inbox_preload_put(db, inbox_gen, r.col_text(0), r.col_text(2))
+      } else if heard && r.col_text(1) == STATION_HEARD_TABLE {
+        heard_preload_put(db, heard_gen, r.col_text(0), r.col_text(2))
       } else if let Some(group) = entries.get(r.col_text(0)) {
         group.set(r.col_text(1), Some(r.col_text(2)))
       }

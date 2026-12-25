@@ -27,10 +27,10 @@ fn MemberConnects::relay_post_run(self : MemberConnects, w : World, asker : Aske
   match relay_post(w,self,asker,id,input) {
     Ok(body) => Ok(route_answer(body,"",false))
     Err(RelayPostFail::RelayRefused(e)) => Err(e)
-    Err(RelayPostFail::RelayOutcomeUnknown(e)) => { self.told(504,relay_outcome_unknown_json(e),"",false,""); Err(refusal(0,"")) }
+    Err(RelayPostFail::RelayOutcomeUnknown(e)) => { io_eprintln(w,"relay: outcome not known: " + e); self.told(504,relay_outcome_unknown_json(asker.words),"",false,""); Err(refusal(0,"")) }
     Err(RelayPostFail::RelayRouteFailed(ch,tts,ts,e)) => { self.told(500,relay_route_failed_json(ch,tts,ts,e),"",false,""); Err(refusal(0,"")) }
     Err(RelayPostFail::RelayLocalCommitFailed(r,e)) => { self.told(500,relay_local_commit_failed_json(r,e),"",false,""); Err(refusal(0,"")) }
-    Err(RelayPostFail::RelayLocalCommitUnconfirmed(r,e)) => { self.told(504,relay_local_commit_unconfirmed_json(r,e),"",false,""); Err(refusal(0,"")) }
+    Err(RelayPostFail::RelayLocalCommitUnconfirmed(r,e)) => { io_eprintln(w,"relay: outcome not known: " + e); self.told(504,relay_local_commit_unconfirmed_json(r,asker.words),"",false,""); Err(refusal(0,"")) }
   }
 }
 
@@ -53,11 +53,11 @@ fn MemberConnects::run(self : MemberConnects, w : World) -> Unit {
     ("PUT",2) if parts[0] == "connects" => match telegram_put_new_refused(base_codec::json_obj(read_config_obj(w,data)),seg(parts[1]),input) { Err(r) => Err(r); Ok(_) => match add_connect_held(w,self,asker,seg(parts[1]),input) { Ok(_) => Ok(Answered::{body:base_codec::json_null(),overview:"*",changed:true,reconnect:"",clear_binding:""}); Err(r) => Err(r) } }
     ("POST",3) if parts[0] == "connects" && parts[2] == "move" => move_connect(w,self,asker,seg(parts[1]),input)
     ("POST",4) if parts[0] == "connects" && parts[2] == "hub" => hub_move(w,self,asker,seg(parts[1]),parts[3],input)
-    ("GET",3) | ("PUT",3) | ("POST",3) if parts[0] == "connects" && parts[2] == "slack-app" => slack_app_route(w,data,asker,call.method,seg(parts[1]),input)
-    ("POST",2) if parts[0] == "slack" && parts[1] == "apps" => make_slack_app(w,data,asker,input)
+    ("GET",3) | ("PUT",3) | ("POST",3) if parts[0] == "connects" && parts[2] == "slack-app" => slack_app_route(w,self,asker,call.method,seg(parts[1]),input)
+    ("POST",2) if parts[0] == "slack" && parts[1] == "apps" => make_slack_app(w,self,asker,input)
     ("POST",2) if parts[0] == "slack" && parts[1] == "installs" => slack_installed(w,data,asker,input)
     ("POST",2) if parts[0] == "slack" && parts[1] == "verify" => slack_verify(w,data,asker,input)
-    ("POST",2) if parts[0] == "slack" && parts[1] == "config-tokens" => add_config_token(w,data,asker,input)
+    ("POST",2) if parts[0] == "slack" && parts[1] == "config-tokens" => add_config_token(w,self,asker,input)
     ("GET",2) if parts[0] == "slack" && parts[1] == "people" => slack_people(w,data,asker)
     ("DELETE",3) if parts[0] == "slack" && parts[1] == "apps" => drop_made_app(w,data,asker,seg(parts[2]))
     ("DELETE",3) if parts[0] == "slack" && parts[1] == "config-tokens" => drop_config_token(w,data,asker,seg(parts[2]))
@@ -175,7 +175,7 @@ fn hub_check_duplicate(job : MemberConnects, workspace : String, fp : String) ->
 }
 
 fn connect_policy_enforced(data : String, ws : String) -> Bool {
-  match sql_db::Db::attach(data + "/stillfail.db",wait_ms=2000) {
+  match sql_db::Db::attach_brief(data + "/stillfail.db",wait_ms=2000) {
     Ok(db) => {
       let on = sched_in_force(db,ws)
       sched_policy_let_go(db)
@@ -301,9 +301,41 @@ fn edit_of(v : base_codec::Json) -> Option[base_codec::Json] {
   Some(base_codec::json_obj(out))
 }
 
+// Kept as begun just before Slack is asked; one whose asker or station went meanwhile is not begun.
+fn slack_write_begun(job : MemberConnects) -> Result[Unit,Refusal] {
+  if job.is_cancelled() { return Err(refusal(503,"request cancelled")) }
+  if !write_begun(job.box,job.receipt) { return Err(refusal(503,"the station is busy; try again shortly")) }
+  Ok(())
+}
+
+// An app made in Slack for this ask, once: its token had first (one about to end is rotated), the write kept as begun,
+// then the app asked for. A refusal of Slack's made none; anything else may have.
+fn create_app_once(w : World, job : MemberConnects, asker : Asker, team : String, manifest : base_codec::Json) -> Result[(String,String,String),Refusal] {
+  let refused = fn(e : SlackFail) -> Refusal { refusal(400,asker.tr("station.slackApp.createFailed",[("error",slack_error(asker.words,e))])) }
+  let token = match config_token(w,job.data,asker.id(),team) { Ok(t) => t; Err(e) => return Err(refused(e)) }
+  slack_write_begun(job)?
+  match create_app_with_token(w,job.data,asker.id(),team,token,manifest) {
+    Ok(m) => Ok(m)
+    Err(e) if slack_outcome_unknown(e) => {
+      io_eprintln(w,"slack app: outcome not known: " + slack_error(asker.words,e))
+      Err(job.unknown(asker.words,"station.outcomeUnknown.slackApp"))
+    }
+    Err(e) => Err(refused(e))
+  }
+}
+
+// What is kept here of what Slack already did: one that fails leaves it done there alone, so it is told as not known.
+fn after_slack[T](w : World, job : MemberConnects, asker : Asker, key : String, kept : Result[T,Refusal]) -> Result[T,Refusal] {
+  match kept {
+    Ok(v) => Ok(v)
+    Err(r) => { io_eprintln(w,"slack: done there and not kept here: " + r.words); Err(job.unknown(asker.words,key)) }
+  }
+}
+
 // POST /slack/apps: an app made for a connect to come (`makeSlackApp`), installed through Slack's OAuth where the
 // station is in still.fail cloud.
-fn make_slack_app(w : World, data : String, asker : Asker, input : base_codec::Json) -> Result[Answered,Refusal] {
+fn make_slack_app(w : World, job : MemberConnects, asker : Asker, input : base_codec::Json) -> Result[Answered,Refusal] {
+  let data = job.data
   let cfg = base_codec::json_obj(read_config_obj(w,data))
   let by = asker.id()
   let team = team_for(cfg,asker,input)?
@@ -315,7 +347,7 @@ fn make_slack_app(w : World, data : String, asker : Asker, input : base_codec::J
   let place = origin != "" && field(cloud,"workspace") != "" && field(cloud,"station") != ""
   let redirect = if place { Some(station_common::trim_trailing_slashes(origin) + "/slack/installed") } else { None }
   let manifest = apply_slack_settings(slack_manifest(name,redirect,product=asker.words.product.name),with_key(edit,"name",base_codec::json_str(name)),product=asker.words.product.name)
-  let (app,client_id,client_secret) = match create_app(w,data,by,team,with_socket_mode(manifest,false)) { Ok(m) => m; Err(e) => return Err(refusal(400,asker.tr("station.slackApp.createFailed",[("error",slack_error(asker.words,e))]))) }
+  let (app,client_id,client_secret) = create_app_once(w,job,asker,team,with_socket_mode(manifest,false))?
   let icon = field(input,"icon")
   let icon_error = if icon != "" { set_app_icon(w,data,asker.words,by,app,icon) } else { None }
   let shown = match at_path(manifest,["display_information","name"]) { Str(n) => n; _ => name }
@@ -330,12 +362,13 @@ fn make_slack_app(w : World, data : String, asker : Asker, input : base_codec::J
     }
     _ => ()
   }
-  edit_config(w,data,fn(cfg : Array[(String,base_codec::Json)]) -> Result[Bool,Refusal] {
+  // (made in Slack and not kept here: asked again it would be made twice)
+  after_slack(w,job,asker,"station.outcomeUnknown.slackApp",edit_config(w,data,fn(cfg : Array[(String,base_codec::Json)]) -> Result[Bool,Refusal] {
     let list = match prop(base_codec::json_obj(cfg),"slackApps") { Arr(xs) => xs; _ => [] }
     list.push(base_codec::json_obj(made))
     base_codec::json_obj_set(cfg,"slackApps",base_codec::json_arr(list))
     Ok(true)
-  })?
+  }))?
   Ok(route_answer(base_codec::json_obj([("appId",base_codec::json_str(app)),("iconError",match icon_error { Some(e) => base_codec::json_str(e); None => base_codec::json_null() })]),"",true))
 }
 
@@ -391,9 +424,13 @@ fn slack_verify(w : World, data : String, asker : Asker, input : base_codec::Jso
 
 // POST /slack/config-tokens: a Slack workspace the station makes apps in, by its configuration token's refresh token.
 // The pair Slack gives for it is kept first, as that token is spent; whose it is, asked after, is added to it.
-fn add_config_token(w : World, data : String, asker : Asker, input : base_codec::Json, leaving~ : RenewalStop = STATION_RENEWALS) -> Result[Answered,Refusal] {
+fn add_config_token(w : World, job : MemberConnects, asker : Asker, input : base_codec::Json, leaving~ : RenewalStop = STATION_RENEWALS) -> Result[Answered,Refusal] {
+  let data = job.data
   let refresh = jtext(prop(input,"refreshToken")).trim()
   if !refresh.starts_with("xoxe-") { return Err(refusal(400,asker.tr("station.slackApp.badRefreshToken",[]))) }
+  // (no renewal goes out any more: not kept as begun, so the next process does it)
+  if host_runtime::cancelled(leaving.began) { return Err(refusal(503,"request cancelled")) }
+  slack_write_begun(job)?
   let by = asker.id()
   let keep = fn(access : String, next : String, expires : Int64, team : String) -> Result[(String,String,String),Refusal] {
     let made = base_codec::json_obj([("accessToken",base_codec::json_str(access)),("refreshToken",base_codec::json_str(next)),("expiresAt",base_codec::json_num(expires.to_double())),("teamId",base_codec::json_str(team)),("by",base_codec::json_str(by))])
@@ -404,12 +441,14 @@ fn add_config_token(w : World, data : String, asker : Asker, input : base_codec:
     Ok((access,next,team))
   }
   let (access,next,team) = match rotate_config_token(w,refresh,slack_app_api(w),keep,leaving~) {
-    Ok(kept) => kept?
+    // (its refresh token is spent: asked again Slack would refuse it)
+    Ok(kept) => after_slack(w,job,asker,"station.outcomeUnknown.slackToken",kept)?
+    Err(e) if slack_outcome_unknown(e) => { io_eprintln(w,"slack config token: outcome not known: " + slack_error(asker.words,e)); return Err(job.unknown(asker.words,"station.outcomeUnknown.slackToken")) }
     Err(e) => return Err(refusal(400,asker.tr("station.slackApp.tokenRefused",[("error",match e { Said(m,c,d) => m + ": " + c + (if d is Null { "" } else { " " + base_codec::json_stringify(d) }); other => slack_error(asker.words,other) })])))
   }
   let owner = owner_of_config_token(w,access)
   if !(owner is Null) {
-    edit_config(w,data,fn(cfg : Array[(String,base_codec::Json)]) -> Result[Bool,Refusal] {
+    after_slack(w,job,asker,"station.outcomeUnknown.slackToken",edit_config(w,data,fn(cfg : Array[(String,base_codec::Json)]) -> Result[Bool,Refusal] {
       let mut found = false
       let list : Array[base_codec::Json] = []
       let had = match prop(base_codec::json_obj(cfg),"slackConfigTokens") { Arr(ts) => ts; _ => [] }
@@ -420,7 +459,7 @@ fn add_config_token(w : World, data : String, asker : Asker, input : base_codec:
       }
       if found { base_codec::json_obj_set(cfg,"slackConfigTokens",base_codec::json_arr(list)) }
       Ok(found)
-    })?
+    }))?
   }
   Ok(route_answer(base_codec::json_obj([("teamId",base_codec::json_str(team))]),"overview",true))
 }
@@ -508,7 +547,8 @@ fn sort_people(xs : Array[base_codec::Json]) -> Array[base_codec::Json] {
 fn js_less(a : String, b : String) -> Bool { js_json::js_compare(a,b) < 0 }
 
 // GET, PUT, POST /connects/:id/slack-app: the connect's app as its form shows it, changed, or made.
-fn slack_app_route(w : World, data : String, asker : Asker, method : String, id : String, input : base_codec::Json) -> Result[Answered,Refusal] {
+fn slack_app_route(w : World, job : MemberConnects, asker : Asker, method : String, id : String, input : base_codec::Json) -> Result[Answered,Refusal] {
+  let data = job.data
   let cfg = base_codec::json_obj(read_config_obj(w,data))
   let mut connect = base_codec::json_null()
   for c in connects_of(cfg) { if field(c,"id") == id && (field(c,"kind") == "" || field(c,"kind") == "slack") { connect = c } }
@@ -559,8 +599,8 @@ fn slack_app_route(w : World, data : String, asker : Asker, method : String, id 
       match app { Ok(a) if a != "" => return Err(refusal(400,asker.tr("station.slackApp.already",[]))); Err(e) => return Err(refusal(500,slack_error(asker.words,e))); _ => () }
       let name = if trimmed(input,"name") != "" { trimmed(input,"name") } else if field(s,"botName") != "" { field(s,"botName") } else { id }
       let team_id = team_for(cfg,asker,input)?
-      let (made,_,_) = match create_app(w,data,by,team_id,slack_manifest(name,None,product=asker.words.product.name)) { Ok(m) => m; Err(e) => return Err(refusal(400,asker.tr("station.slackApp.createFailed",[("error",slack_error(asker.words,e))]))) }
-      set_connect_part(w,data,id,"slack",fn(x : base_codec::Json) -> base_codec::Json { with_key(x,"appId",base_codec::json_str(made)) })?
+      let (made,_,_) = create_app_once(w,job,asker,team_id,slack_manifest(name,None,product=asker.words.product.name))?
+      after_slack(w,job,asker,"station.outcomeUnknown.slackApp",set_connect_part(w,data,id,"slack",fn(x : base_codec::Json) -> base_codec::Json { with_key(x,"appId",base_codec::json_str(made)) }))?
       Ok(route_answer(base_codec::json_obj([("appId",base_codec::json_str(made)),("links",slack_app_links(made,team_id))]),"",true))
     }
   }

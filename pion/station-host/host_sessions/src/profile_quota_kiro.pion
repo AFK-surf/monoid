@@ -280,7 +280,7 @@ fn refresh_via_kiro_cli(
         if !logged && (says_signed_out || stdout.contains("\"account\":null") || stdout.contains("\"account\": null")) {
           return (false, true)
         }
-        if logged && email != "" { kiro_note_account(home, email, "") }
+        if logged { kiro_note_account(home, email, kiro_method_in(stdout)) }
         return (true, false)
       }
       if says_signed_out { (false, true) } else { (false, false) }
@@ -350,7 +350,7 @@ fn kiro_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, 
               if is_kiro_token_rejected(st2, text2) { return kiro_quota_signed_out(words, now) }
               return quota_refused_saying("Kiro ", st2, text2, words, now)
             }
-            Err(_) => return quota_unanswered(words.tr("station.quota.unreachable", []), now)
+            Err(_) => return quota_unreachable(words, now)
           }
           KiroAuthError => return quota_unanswered(words.tr("station.quota.unreachable", []), now)
           _ => {
@@ -361,6 +361,6 @@ fn kiro_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, 
       }
       quota_refused_saying("Kiro ", st, text, words, now)
     }
-    Err(_) => quota_unanswered(words.tr("station.quota.unreachable", []), now)
+    Err(_) => quota_unreachable(words, now)
   }
 }

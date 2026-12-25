@@ -1,11 +1,16 @@
 name: linux-linker
 description: Restore or install pinned mold v2.42.1 on Linux x86_64 and configure CC wrapper with lld/gold fallback
+inputs:
+  restored:
+    description: "'true' where the job already restored ~/.cache/pion-linux-linker/mold-v2.42.1 with other caches of its own"
+    required: false
+    default: 'false'
 runs:
   using: composite
   steps:
     - name: Restore pinned mold linker
       id: cache
-      if: runner.os == 'Linux' && runner.arch == 'X64'
+      if: runner.os == 'Linux' && runner.arch == 'X64' && inputs.restored != 'true'
       uses: actions/cache/restore@v6
       with:
         path: ~/.cache/pion-linux-linker/mold-v2.42.1

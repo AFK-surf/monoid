@@ -252,6 +252,14 @@ fn kiro_method_noted(home : String) -> String {
   }
 }
 
+// How `kiro-cli whoami --format json` says the account is signed in: its account's type (kiro.ts `kiroMethodOf`), ""
+// where it says none this station signs in by.
+fn kiro_method_in(whoami : String) -> String {
+  let j = match base_codec::json_parse(whoami.trim()) { Ok(v) => v; Err(_) => return "" }
+  let said = station_common::ascii_lower({ let t = field(j, "accountType"); if t != "" { t } else { field(prop(j, "account"), "accountType") } })
+  if said.contains("google") { "google" } else if said.contains("github") { "github" } else if said.contains("builder") { "builder-id" } else { "" }
+}
+
 fn kiro_note_account(home : String, email : String, method : String) -> Unit {
   if email == "" && method == "" { return }
   let dir = home + "/kiro"

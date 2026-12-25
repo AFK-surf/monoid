@@ -799,8 +799,9 @@ pub fn usage_recap_json(
     Ok(v) => v
     Err(e) => return Err(e)
   }
-  let known = readops_core::Known::of(state.client, data, state.sep, ask)
+  let known = readops_core::Known::of(db, state.client, data, state.sep, ask)
   let ref_matches : Map[String, Bool] = Map::new()
+  let mine_email = match viewer_opt { Some(v) => jscase::ascii_lower(jscase::trim(known.accounts()?.viewer(v))); None => "" }
   let matches_viewer_ref = fn(r : String) -> Result[Bool, readops_core::ReadError] {
     if r == "" || r == "system:auto" {
       return Ok(false)
@@ -809,7 +810,7 @@ pub fn usage_recap_json(
       Some(m) => return Ok(m)
       None => ()
     }
-    let creator = match known.creator(base_codec::json_str(r)) {
+    let creator = match known.creator_at(base_codec::json_str(r), base_codec::json_null()) {
       Ok(c) => c
       Err(e) => return Err(e)
     }
@@ -822,7 +823,7 @@ pub fn usage_recap_json(
       _ => ""
     }
     let m = (viewer_sub != "" && cid == viewer_sub) ||
-    (viewer_email != "" && (jscase::ascii_lower(cid) == viewer_email || cemail == viewer_email))
+    (mine_email != "" && (jscase::ascii_lower(cid) == mine_email || cemail == mine_email))
     ref_matches.set(r, m)
     Ok(m)
   }

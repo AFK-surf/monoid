@@ -131,6 +131,7 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
   name == "prefs" ||
   name == "doing" ||
   name == "adbShare" ||
+  name == "handover" ||
   name == "releases" ||
   name == "fonts" ||
   name == "lockPrompts" ||
@@ -149,8 +150,7 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
   name == "passwords" ||
   name == "driveTransfers" ||
   name == "filesTabs" ||
-  name == "linkRooms" ||
-  name == "hubNet" {
+  name == "linkRooms" {
     return Some([("workspace", req_s.0, req_s.1)])
   }
   if name == "link" ||
@@ -159,18 +159,13 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
   name == "host" ||
   name == "memory" ||
   name == "presets" ||
-  name == "profilePace" ||
   name == "net" ||
   name == "way" ||
-  name == "threads" ||
-  name == "chatRows" ||
   name == "jobs" ||
   name == "machineLogins" ||
   name == "stationNet" ||
   name == "stationDiag" ||
   name == "connection" ||
-  name == "archivedRows" ||
-  name == "stationUsage" ||
   name == "stationRates" ||
   name == "stationResources" ||
   name == "adbCard" ||
@@ -192,14 +187,6 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("item", ParamKind::PStr, ParamHow::HSkip),
       ("noSize", ParamKind::PBool, ParamHow::HSkipFalse),
       ("handoff", ParamKind::PBool, ParamHow::HSkipFalse),
-    ])
-  }
-  if name == "stationWorkload" {
-    return Some([
-      ("station", ParamKind::PStr, ParamHow::HReq),
-      ("from", ParamKind::PU64, ParamHow::HReq),
-      ("to", ParamKind::PU64, ParamHow::HReq),
-      ("stepMs", ParamKind::PU32, ParamHow::HReq),
     ])
   }
   if name == "thread" || name == "letters" || name == "chatLetters" || name == "chatOutline" {
@@ -689,12 +676,12 @@ pub fn topic_station(t : Topic) -> Option[String] {
   let n = t.name
   let is_st =
   n == "link" || n == "overview" || n == "sessions" || n == "host" || n == "net" ||
-  n == "way" || n == "threads" || n == "chatRows" || n == "jobs" || n == "archivedRows" ||
-  n == "stationUsage" || n == "stationWorkload" || n == "stationRates" || n == "stationResources" || n == "session" ||
+  n == "way" || n == "jobs" ||
+  n == "stationRates" || n == "stationResources" || n == "session" ||
   n == "live" || n == "thread" || n == "letters" || n == "slackApp" || n == "jobLog" ||
   n == "drive" || n == "screens" || n == "terminals" || n == "screenCard" || n == "terminalCard" ||
   n == "machineLogins" || n == "machineLogin" || n == "machineLoginScreen" || n == "stationSearch" ||
-  n == "memory" || n == "presets" || n == "profilePace" || n == "stationMove" ||
+  n == "memory" || n == "presets" || n == "stationMove" ||
   n == "linkPreview" || n == "filePeek" || n == "messagePeek" || n == "chatPeek"
   if !is_st {
     return None
@@ -727,6 +714,7 @@ pub fn is_sensitive_topic(t : Topic) -> Bool {
   n == "machineLogin" ||
   n == "machineLoginScreen" ||
   n == "loginSessions" ||
+  n == "handover" ||
   n == "rigs" ||
   n == "devices" ||
   n == "slackTokens" ||
@@ -766,6 +754,7 @@ pub fn is_device_global_topic(name : String) -> Bool {
   name == "prefs" ||
   name == "doing" ||
   name == "adbShare" ||
+  name == "handover" ||
   name == "link" ||
   name == "connection" ||
   name == "way" ||

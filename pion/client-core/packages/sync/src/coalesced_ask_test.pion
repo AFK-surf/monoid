@@ -80,7 +80,7 @@ test "coalesced calls: a failed ask retires its ids before its row expires and l
   ddt_quota(core, 2, "profile.quota", "p1")
   rt.advance(doing_failed_shown_ms() - 1)
   let _ = rt.run_ready()
-  let rows = core.current_doing_inputs()
+  let rows = core.doing.shown()
   ch_must(rows.length() == 2 && rows[0].stage == "failed" && rows[1].stage == "running", "failure stays until deadline")
   rt.advance(1)
   let _ = rt.run_ready()

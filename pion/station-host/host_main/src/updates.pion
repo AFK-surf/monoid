@@ -25,8 +25,9 @@ let STATION_LIMIT_MS : Int64 = 1200000L
 let STATION_MOST_MS : Int64 = 21600000L
 let DONE_SHOWN_MS : Int64 = 600000L
 // How often an update under way is looked at: its installer is another program writing run/update.* (Node watches
-// run/ and looks every 5 s besides; here the look is the watch).
-let FOLLOW_LOOK_MS : Int64 = 1000L
+// run/ and looks every 5 s besides; here the look is the watch). 200 ms keeps post-handoff detection fast while
+// idle stations pay nothing (only scheduled while `self.following is Some(_)`).
+let FOLLOW_LOOK_MS : Int64 = 200L
 let STATION_RETRY_MS : Int64 = 60000L
 let UPDATE_BACKOFF_FILE : String = "/run/update-backoff.json"
 let UPDATE_BACKOFF_1_MS : Int64 = 300000L
@@ -166,6 +167,8 @@ fn Works::take(self : Works) -> Array[Work] {
 
 /// The actor's state.
 struct Updates {
+  // Where what loses nothing if ended runs, which a stop may leave (loose.pion); none in a test, which joins it with the rest.
+  mut loose : Option[Scope]
   logins : host_upkeep::MachineLogins
   data : String
   app : String
@@ -239,6 +242,8 @@ struct Updates {
   mut repaired : Option[(Int, String)]
   old_codex : OldCodexWaits
 }
+
+fn Updates::reads_in(self : Updates, s : Scope) -> Scope { self.loose.unwrap_or(s) }
 
 fn kind_name(kind : String) -> String {
   if kind == "station" { return "Station" }

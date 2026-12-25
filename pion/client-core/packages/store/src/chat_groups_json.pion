@@ -5,7 +5,7 @@
 // A row's `ord` is a JSON number where it is a safe integer (a chat's is minus its last activity, in milliseconds),
 // else text: SQLite before 3.54 writes a JSON real in 15 digits, which loses a fraction's last ones, so it is written
 // in 17 (`printf('%!.17g')`) where those read back as exactly it, else NULL, and that row's `ord` read apart by its
-// key (`sql_chat_window_group_ord`).
+// key (`sql_chat_window_group_ord`). Text far from 1 is read apart too (`group_ord_said`).
 import "base_codec"
 import "shell"
 import "sql"
@@ -39,6 +39,14 @@ fn group_int64(j : base_codec::Json) -> Option[Int64] {
   }
 }
 
+/// Whether an `ord` said in 17 digits is what its row holds. Far from 1 it may not be: there SQLite 3.51 can write the
+/// next double's digits and read them back as the first, so its own check that they are exact passes. (No chat's `ord`,
+/// milliseconds, is of such a size.)
+fn group_ord_said(d : Double) -> Bool {
+  let size = if d < 0.0 { 0.0 - d } else { d }
+  size >= 1.0e-9 && size <= 1.0e21
+}
+
 /// One row of a group's array, and whether its `ord` must be read apart: `[station, id, last_active]`, its `ord` minus
 /// `last_active` (as a chat's is) and pinned never; `[station, id, last_active, ord]`, pinned never; `[station, id,
 /// last_active, ord, pinned_at]`, `ord` `[]` where it is minus `last_active`. (Every grouped window reads unarchived
@@ -61,7 +69,7 @@ fn group_row(j : base_codec::Json) -> Option[(ChatWindowRow, Bool)] {
     match c[3] {
       base_codec::Json::Arr(xs) if xs.length() == 0 => (0.0 - last_active.to_double(), false)
       base_codec::Json::Num(d, repr) if repr.length() == 0 => (d, false)
-      base_codec::Json::Str(s) => match s.to_double() { Some(d) => (d, false); None => (0.0, true) }
+      base_codec::Json::Str(s) => match s.to_double() { Some(d) if group_ord_said(d) => (d, false); _ => (0.0, true) }
       _ => (0.0, true)
     }
   }

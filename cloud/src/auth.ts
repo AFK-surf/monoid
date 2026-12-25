@@ -11,6 +11,9 @@ export const SESSION_IDLE_SEC = 7 * 24 * 60 * 60;
 export const LOGIN_TTL_SEC = 10 * 60;
 export const CODE_TTL_SEC = 60;
 export const REFRESH_RETRY_SEC = 120;
+/** How long a sign-in another app of the person's approved (login.ts `approveDevice`) can be taken, and its answer
+ * asked for again: the app that takes it may be ended before it wrote the answer down, and is opened by hand again. */
+export const HANDOVER_TTL_SEC = 5 * 60;
 const ISSUER = "stillfail-cloud";
 const ACCEPTED_ISSUERS = [ISSUER];
 const encoder = new TextEncoder();

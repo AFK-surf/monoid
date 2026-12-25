@@ -103,6 +103,11 @@ pub fn vibe_renew_says_signed_out(message : String) -> Bool {
   low.contains("renewal was refused") || low.contains("no refresh token") || low.contains("has nothing to renew it with")
 }
 
+// Whether `vibe_oauth_renew`'s failure is that no server answered it (one that did is said with its status).
+fn vibe_renew_no_answer(why : String) -> Bool {
+  why.starts_with("OIDC discovery failed: ") || why.starts_with("OIDC refresh failed: ")
+}
+
 /// Whether a Mistral key's profile runs Mistral Vibe, whose Vibe Code budget is the allowance it shows
 /// (`vibe-quota.ts` `vibeKeyProfile`).
 pub fn vibe_key_profile(profile : base_codec::Json) -> Bool {
@@ -178,7 +183,9 @@ fn vibe_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, 
         match vibe_read_oidc_tokens(w, file) { Some(t) => tokens = t; None => () }
       } else {
         if vibe_renew_says_signed_out(why) { return vibe_quota_signed_out(words, now) }
-        if until <= clock_now_ms(w) { return quota_unanswered(words.tr("station.quota.unreachable", []), now) }
+        if until <= clock_now_ms(w) {
+          return if vibe_renew_no_answer(why) { quota_unreachable(words, now) } else { quota_unanswered(words.tr("station.quota.unreachable", []), now) }
+        }
       }
     }
     match vibe_oidc_headers(tokens) { Some(hs) => hs; None => return vibe_quota_out(lent, words, now) }
@@ -194,6 +201,6 @@ fn vibe_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, 
         _ => ""
       }
     })
-    Err(_) => quota_unanswered(words.tr("station.quota.unreachable", []), now)
+    Err(_) => quota_unreachable(words, now)
   }
 }

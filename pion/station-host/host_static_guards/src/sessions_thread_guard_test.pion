@@ -2,7 +2,7 @@
 // `sessions_thread`), so a stop that hangs on it says which it is. One started with none is refused here, but where its
 // scope is another: how many each such file starts, and whose scope that is.
 let SPAWNS_ELSEWHERE : Array[(String, Int, String)] = [
-  ("actor.pion", 4, "the actor's outer scope, joined after its watch"),
+  ("actor.pion", 3, "the actor's outer scope, joined after its watch"),
   ("actor_watch.pion", 1, "the watch's own scope"),
   ("agy_machine.pion", 2, "a test's own scope"),
   ("bridge_common.pion", 1, "the caller's own scope, joined by the named thread"),
@@ -15,7 +15,7 @@ let SPAWNS_ELSEWHERE : Array[(String, Int, String)] = [
   ("plugin_stt_door.pion", 1, "a link's own scope, joined by the named thread"),
   ("pool_browser_routes.pion", 1, "the HTTP door's workers"),
   ("renewal_stop.pion", 1, "the caller's own scope, joined by the named thread"),
-  ("rig_remoting.pion", 6, "a rig's own scope: it runs no sessions actor"),
+  ("rig_remoting.pion", 5, "a rig's own scope: it runs no sessions actor"),
   ("routes.pion", 1, "the HTTP door's workers"),
   ("runner.pion", 1, "the caller's own scope, joined by the named thread"),
   ("sandbox_bridge.pion", 2, "its own process's scope"),
@@ -36,8 +36,10 @@ fn guard_spawns(text : String) -> (Int, Int) {
       let last = before.slice(before.length() - 1, before.length())
       if last != " " && last != "{" && last != ";" && last != "(" { continue }
       let next = if at + 1 < lines.length() { lines[at + 1].trim() } else { "" }
-      let entered = parts[part].contains("tracker.enter(") || next.starts_with("tracker.enter(")
-      if parts[part].contains("sessions_thread(") || parts[part].contains("owner_thread(") || entered { named += 1 } else { bare += 1 }
+      let mut entered = false
+      for of in ["tracker.enter(", "leavable.enter("] { if parts[part].contains(of) || next.starts_with(of) { entered = true } }
+      for by in ["sessions_thread(", "owner_thread(", "loose_thread("] { if parts[part].contains(by) { entered = true } }
+      if entered { named += 1 } else { bare += 1 }
     }
   }
   (named, bare)

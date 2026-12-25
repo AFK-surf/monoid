@@ -1,0 +1,68 @@
+// Tests for out-of-order `rig.delegate.release` tombstone & permanent refusal on `RigRequests::adopt`.
+
+test "record_released_tombstone hides from active queries and makes delayed adopt permanently refused" {
+  let rc = default_rig_crypto()
+  let ws = "01WS_TOMB"
+  let rig_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let self_st = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let now_ms = 1800000000000L
+  let now_s = 1800000000L
+  let owner = make_person("pat", 88, rc.lock_crypto)
+  let bring_calls : Array[Int] = [0]
+  let notified : Array[String] = []
+  let told_rows : Array[String] = []
+  let reqs = RigRequests::new(RequestsDeps::{
+    self_station: fn() -> String { self_st },
+    now_ms: fn() -> Int64 { now_ms },
+    session_archived: fn(_s : String) -> Bool { false },
+    session_chat: fn(s : String) -> Option[String] { Some("CHAT/" + s) },
+    session_starter: fn(_s : String) -> Option[String] { Some("lee@example.com") },
+    chat_title: fn(s : String, _c : String) -> Option[String] { Some("chat " + s) },
+    next_id: fn() -> String { "rq_unused" },
+    bring: fn(_r : RigRequest) -> Result[Int64, BringError] {
+      bring_calls[0] = bring_calls[0] + 1
+      Ok(now_s + 3600L)
+    },
+    unreached: fn(_r : RigRequest) -> Unit {},
+    release_remote: fn(_r : RigRequest, _rev : Option[(Signed[RevokeBody], form::Json, Option[Array[form::Json]])]) -> Bool { true },
+    notify: fn(_s : String, msg : String) -> Unit { notified.push(msg) },
+    told: fn(r : RigRequest) -> Unit { told_rows.push(r.id) },
+  })
+  let target = RigTarget::{ id: rig_id, name: "box", owner: "pat", owner_email: "pat@example.com" }
+
+  // 1. Early release arrives before grant -> tombstone recorded, zero UI/notify side effects.
+  assert_true(reqs.release_by_id("s2", "rq_early") is None, "release_by_id misses before grant")
+  let tomb = match reqs.record_released_tombstone(ws, "s2", rig_id, "rq_early") {
+    Some(r) => r
+    None => panic("expected tombstone to be recorded")
+  }
+  assert_true(tomb.status is RequestStatus::Ended, "tombstone status ended")
+  assert_true(tomb.why == Some(rig_ended("released")), "tombstone why released")
+  assert_true(!tomb.delivered, "tombstone delivered false")
+  assert_true(reqs.record_released_tombstone(ws, "s2", rig_id, "rq_early") is None, "tombstone idempotent")
+  assert_true(notified.length() == 0 && told_rows.length() == 0, "tombstone emits no notify or told")
+
+  // 2. Active/pending/undelivered listings exclude tombstone completely.
+  assert_true(reqs.of("s2", rig_id, None).length() == 0, "of() excludes tombstone")
+  assert_true(reqs.of_rig(ws, rig_id).length() == 0, "of_rig() excludes tombstone")
+  assert_true(reqs.undelivered(ws, rig_id).length() == 0, "undelivered() excludes tombstone")
+  assert_true(reqs.by_session("s2").length() == 0, "by_session() excludes tombstone")
+
+  // 3. Delayed adopt for the same id is permanently refused and never calls bring().
+  let body = make_grant_body("pat", ws, rig_id, self_st, "s2", "rq_early", timeout_default(), now_s, latest(now_s, timeout_default()), None)
+  let signed_j = sign_rig_stmt(Kind::Grant, body, owner.first)
+  let signed = match parse_signed_grant(signed_j) { Some(s) => s; None => panic("parse signed grant") }
+  match reqs.adopt("rq_early", ws, "s2", "CHAT/s2", target, "late build", timeout_default(), now_s, "chat s2", "lee@example.com", signed, signed_j, None) {
+    Err(e) => assert_true(e.contains("already released"), "expected already released error, got: " + e)
+    Ok(_) => panic("delayed adopt must be refused after tombstone")
+  }
+  assert_true(bring_calls[0] == 0, "bring must not be called on tombstone refusal")
+
+  // 4. Already-adopted then released grant also refuses repeated adopt.
+  let body2 = make_grant_body("pat", ws, rig_id, self_st, "s2", "rq_live", timeout_default(), now_s, latest(now_s, timeout_default()), None)
+  let signed_j2 = sign_rig_stmt(Kind::Grant, body2, owner.first)
+  let signed2 = match parse_signed_grant(signed_j2) { Some(s) => s; None => panic("parse signed grant 2") }
+  assert_true(reqs.adopt("rq_live", ws, "s2", "CHAT/s2", target, "build", timeout_default(), now_s, "chat s2", "lee@example.com", signed2, signed_j2, None) is Ok(_), "initial adopt succeeds")
+  assert_true(reqs.release_by_id("s2", "rq_live") is Some(_), "release live grant")
+  assert_true(reqs.adopt("rq_live", ws, "s2", "CHAT/s2", target, "build", timeout_default(), now_s, "chat s2", "lee@example.com", signed2, signed_j2, None) is Err(_), "re-adopt after release refused")
+}

@@ -7,6 +7,7 @@ import "jscase"
 import "sql_db"
 import "station_drivers"
 import "station_replica"
+import "station_store"
 import "station_sys"
 
 // The station's settings as members change them over the mesh (api/routes/workspace-settings.ts, progress.ts,
@@ -95,6 +96,7 @@ fn Remoting::settings_route(self : Remoting, w : World, owner : TurnOwner, pool 
   match (ask.method,path) {
     ("GET","/workspace-settings") | ("PUT","/workspace-settings") => SettingsAnswered(workspace_settings(self.db,self.events,a))
     ("GET","/progress") | ("PUT","/progress") => SettingsAnswered(progress_prefs(self.db,self.events,a))
+    ("GET","/reply-suggest") | ("PUT","/reply-suggest") => SettingsAnswered(reply_suggest_prefs(self.db,self.events,a))
     ("GET","/inbox-state") | ("PUT","/inbox-state") => SettingsAnswered(inbox_state_route(self.db,self.events,a,owner.wall_ms(w),aside=fn(session : String) { cloud_notify_chat_seen(w,self.db,owner,session,0L,a.viewer.email) },self_station=fn() { self_station_id(w,owner.data) }))
     ("PUT","/network/settings") => SettingsAnswered(network_settings(w,owner,self.plane,a))
     ("PUT","/agent-env") => SettingsAnswered(agent_env_put(w,owner,a))
@@ -197,6 +199,66 @@ fn progress_prefs(db : sql_db::Db, events : MemberEvents, ask : SettingsAsk) -> 
       Some("progress\u{0}" + v.workspace + "\u{0}" + v.sub))
   }
   reply(200,base_codec::json_stringify(base_codec::json_obj([("progress",progress_json(now))])))
+}
+
+// ── whether a person is offered reply suggestions in chats (api/routes/reply-suggest.ts) ──
+
+struct ReplySuggestPrefs {
+  enabled : Bool
+  rev : Int64
+  at : Int64
+}
+
+fn reply_suggest_of(j : base_codec::Json) -> Result[ReplySuggestPrefs,String] {
+  if !js_object(j) { return Err("replySuggest: {enabled, rev, at}") }
+  let enabled = match base_codec::json_get(j,"enabled") { Some(Bool(b)) => b; _ => return Err("replySuggest: enabled is a boolean") }
+  match (safe_count(base_codec::json_get(j,"rev"),1L),safe_count(base_codec::json_get(j,"at"),0L)) {
+    (Some(rev),Some(at)) => Ok(ReplySuggestPrefs::{enabled:enabled,rev:rev,at:at})
+    _ => Err("replySuggest: rev and at are whole numbers")
+  }
+}
+
+fn reply_suggest_json(p : ReplySuggestPrefs) -> base_codec::Json {
+  base_codec::json_obj([("enabled",base_codec::json_bool(p.enabled)),("rev",base_codec::json_int64(p.rev)),("at",base_codec::json_int64(p.at))])
+}
+
+fn newer_reply_suggest(a : ReplySuggestPrefs, b : ReplySuggestPrefs) -> ReplySuggestPrefs {
+  if a.rev != b.rev { return if a.rev > b.rev { a } else { b } }
+  if a.at != b.at { return if a.at > b.at { a } else { b } }
+  if a.enabled != b.enabled { return if !a.enabled { a } else { b } }
+  a
+}
+
+fn reply_suggest_prefs(db : sql_db::Db, events : MemberEvents, ask : SettingsAsk) -> host_http::Reply {
+  let v = ask.viewer
+  if v.sub == "" { return said(403,"reply suggestion settings are a person's own") }
+  let keys = [base_codec::json_str(v.workspace),base_codec::json_str(v.sub)]
+  let read_res = db.first("SELECT json FROM reply_suggest_prefs WHERE ws=?1 AND sub=?2",keys)
+  let read_res = if read_res.is_err() && db.exec(station_store::REPLY_SUGGEST_PREFS_DDL).is_ok() {
+    db.first("SELECT json FROM reply_suggest_prefs WHERE ws=?1 AND sub=?2",keys)
+  } else { read_res }
+  let kept = match read_res {
+    Ok(Some(r)) => match base_codec::json_parse(text_column(r,"json")) { Ok(j) => match reply_suggest_of(j) { Ok(p) => Some(p); Err(_) => None }; Err(_) => None }
+    Ok(None) => None
+    Err(_) => return said(500,"cannot read reply suggestion settings")
+  }
+  if ask.method == "GET" {
+    return reply(200,base_codec::json_stringify(base_codec::json_obj([("replySuggest",match kept { Some(p) => reply_suggest_json(p); None => base_codec::json_null() })])))
+  }
+  if ask.body.to_bytes().length() > SETTINGS_BODY_MOST { return generic(413,"request too large") }
+  let body = match body_of(ask,true) { Some(b) => b; None => return generic(400,"invalid JSON") }
+  let given = match reply_suggest_of(prop(body,"replySuggest")) { Ok(p) => p; Err(e) => return said(400,e) }
+  let now = match kept { Some(was) => newer_reply_suggest(was,given); None => given }
+  let text = base_codec::json_stringify(reply_suggest_json(now))
+  let same = match kept { Some(was) => base_codec::json_stringify(reply_suggest_json(was)) == text; None => false }
+  if !same {
+    if db.run("INSERT INTO reply_suggest_prefs (ws, sub, json) VALUES (?1, ?2, ?3) ON CONFLICT (ws, sub) DO UPDATE SET json = excluded.json",[keys[0],keys[1],base_codec::json_str(text)]).is_err() {
+      return said(500,"cannot save reply suggestion settings")
+    }
+    events.tell("replySuggest",base_codec::json_obj([("workspace",keys[0])]),base_codec::json_obj([("workspace",keys[0]),("subs",base_codec::json_arr([keys[1]]))]),
+      Some("replySuggest\u{0}" + v.workspace + "\u{0}" + v.sub))
+  }
+  reply(200,base_codec::json_stringify(base_codec::json_obj([("replySuggest",reply_suggest_json(now))])))
 }
 
 // ── the station's own settings in config.json ──
@@ -445,6 +507,7 @@ fn tools_access(w : World, owner : TurnOwner, ask : SettingsAsk) -> host_http::R
 // What every runtime process starts with changed (hub.ts `everyChanged`): each idle one ends now, one under a turn
 // before its next (its settings no longer the ones it was started for).
 fn every_changed(owner : TurnOwner) -> Unit {
+  for key in owner.active.keys() { note_run_changed(owner, key, None) }
   for key in owner.warm.keys() {
     match owner.warm.get(key) {
       Some(r) => if r.idle_at >= 0L { host_runtime::cancel(r.stop) } else { r.signature = "" }
@@ -452,10 +515,9 @@ fn every_changed(owner : TurnOwner) -> Unit {
     }
   }
   // (and those left running by the process before, idle by then: never taken up with what they started with)
-  let runners = station_drivers::runners_dir(owner.data,"/")
   let now = owner.mono_ms()
   for id in owner.left.keys() {
-    if end_left_on_actor(runners,id).kept().is_none() { owner.left_drop(id) } else { owner.keep_left(id,now) }
+    if !owner.end_left_one(id) { owner.keep_left(id,now) }
   }
 }
 

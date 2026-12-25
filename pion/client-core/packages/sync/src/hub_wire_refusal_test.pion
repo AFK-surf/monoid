@@ -125,13 +125,13 @@ test "the hub topic says the Hub's refusal, and none once the Hub is up again" {
   h.drain()
   h.control("{\"type\":\"kicked\",\"reason\":\"shutdown\"}")
   let kicked = scd_hub_sub(core, 30)
-  hub_must(kicked.contains("\"refused\":{\"code\":\"shutdown\"}"), "said: " + kicked)
+  hub_must(kicked.contains("\"refused\":{\"code\":\"shutdown\",\"why\":null}"), "said: " + kicked)
   h.rt.advance(2000)
   h.handshake()
   for ws in [OPS_WS, "b"] {
     h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:" + ws + "\",\"workspace\":\"" + ws + "\",\"stations\":[]}")
   }
   let back = scd_hub_sub(core, 31)
-  hub_must(back.contains("\"online\":true") && !back.contains("refused"), "none once let in: " + back)
+  hub_must(back.contains("\"online\":true") && back.contains("\"refused\":null"), "none once let in: " + back)
   h.stop()
 }

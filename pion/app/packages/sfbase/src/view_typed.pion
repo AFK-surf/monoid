@@ -62,6 +62,44 @@ pub fn station_updates_of(v : Option[codec::Json]) -> Option[core_bus::TypedStat
   match view_said("stationUpdates", v) { Some(core_bus::TypedView::StationUpdates(x)) => Some(x); _ => Option::None }
 }
 
+/// What a station offers for a preset (`presets`): its folders and the clones under way, none while not answered.
+pub fn presets_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedPresetsView] {
+  match view_said("presets", v) { Some(core_bus::TypedView::Presets(x)) => Some(x); _ => Option::None }
+}
+
+pub fn preset_one_of(v : Option[codec::Json]) -> Option[core_bus::TypedPresetOne] {
+  match view_said("preset", v) { Some(core_bus::TypedView::Preset(x)) => Some(x); _ => Option::None }
+}
+
+pub fn other_presets_of(v : Option[codec::Json]) -> Option[core_bus::TypedOtherPresetsView] {
+  match view_said("otherPresets", v) { Some(core_bus::TypedView::OtherPresets(x)) => Some(x); _ => Option::None }
+}
+
+/// How this device reaches a station (`stationNet`), none while not answered or before a connection of its own is open.
+pub fn station_net_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationNet] {
+  match view_said("stationNet", v) { Some(core_bus::TypedView::StationNet(x)) => Some(x); _ => Option::None }
+}
+
+/// What the core has under way (`doing`), oldest first; none while not answered.
+pub fn doing_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedDoing] {
+  match view_said("doing", v) { Some(core_bus::TypedView::Doing(x)) => x.doing.items; _ => ImmArray::new() }
+}
+
+/// What comes to this device (`downloads`): its downloads, and what was opened and let go being brought.
+fn downloads_view_of(v : Option[codec::Json]) -> (ImmArray[core_bus::TypedDownload], ImmArray[core_bus::TypedKeeping]) {
+  match view_said("downloads", v) { Some(core_bus::TypedView::Downloads(x)) => (x.downloads.items, x.keeping.items); _ => (ImmArray::new(), ImmArray::new()) }
+}
+
+/// Why a station is not reached (`stationDiag`), none while not answered or where it is.
+pub fn station_diag_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationDiag] {
+  match view_said("stationDiag", v) { Some(core_bus::TypedView::StationDiag(x)) => Some(x); _ => Option::None }
+}
+
+/// The workspace's Hub (`hub`), none while not answered or where it has none.
+pub fn hub_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedHubView] {
+  match view_said("hub", v) { Some(core_bus::TypedView::Hub(x)) => Some(x); _ => Option::None }
+}
+
 /// Whether `a` and `b` are the very same view, or neither is one.
 pub fn same_held[T](a : Option[T], b : Option[T]) -> Bool {
   match (a, b) {

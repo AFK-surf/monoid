@@ -220,6 +220,7 @@ test("a Comma connect's automatic run: answered at once, its first turn held for
   host.stderr!.on("data", (d) => { err += String(d); });
   const db = () => new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
   const row = (key: string) => { const d = db(); try { return d.prepare("SELECT s.runtime, s.model, s.effort, c.meta_json FROM sessions s JOIN cloud_channel_sessions c ON c.chat_key=s.key WHERE s.key=?").get(key) as Json; } finally { d.close(); } };
+  const inbound = (key: string) => { const d = db(); try { return (d.prepare("SELECT COUNT(*) n FROM cloud_channel_inbound WHERE chat_key=?").get(key) as Json).n; } finally { d.close(); } };
   const ran = () => (existsSync(turns) ? readFileSync(turns, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
   const frame = (thread: string, id: string, text: string) => ({
     id, thread_key: `cmft:worker:${thread}`, title: thread, sender: "Ada", text, context_rev: 1,
@@ -263,6 +264,9 @@ test("a Comma connect's automatic run: answered at once, its first turn held for
     const slow = await comma.request("cmft.dispatch", frame("t2", "m3", "SLOW: what is this"));
     assert.ok(slow.ms < 3_500, `answered within Cue's budget: ${slow.ms} ms`);
     const asked = await waitFor("t2 asked", () => decider.tierAsks.find((a) => a.text.includes("SLOW")));
+    // The same frame again meanwhile is answered the same, kept once, and wakes nothing on medium.
+    const twice = await comma.request("cmft.dispatch", frame("t2", "m3", "SLOW: what is this"));
+    assert.deepEqual(twice.frame.result, slow.frame.result);
     const late = await waitFor("t2's first turn", () => ran().find((t) => t.prompt.includes("SLOW")), 30_000);
     assert.equal(late.model, "claude-sonnet-4-5", "on medium");
     assert.ok(late.at - asked.at >= 3_500, `held till its deadline: ${late.at - asked.at} ms`);
@@ -271,6 +275,9 @@ test("a Comma connect's automatic run: answered at once, its first turn held for
     assert.ok(late.at < asked.answeredAt!, "let go at its deadline, before the answer came");
     await new Promise((r) => setTimeout(r, 500));
     const t2 = row("channel:c:cm:cmft:worker:t2");
+    assert.equal(inbound("channel:c:cm:cmft:worker:t2"), 1, "a frame sent again is kept once");
+    assert.equal(decider.tierAsks.filter((x) => x.text.includes("SLOW")).length, 1, "and asks its tier once");
+    assert.equal(ran().filter((t) => t.prompt.includes("SLOW")).length, 1, "and runs once");
     assert.equal(t2.model, "claude-sonnet-4-5", "the late tier dropped");
     assert.notEqual(JSON.parse(t2.meta_json)._auto_tier, "high");
     assert.match(err, /automatic run's tier dropped session=channel:c:cm:cmft:worker:t2/);
@@ -290,15 +297,26 @@ test("a Comma connect's automatic run: answered at once, its first turn held for
     const r4 = row("channel:c:cm:cmft:worker:t4");
     assert.equal(r4.model, "claude-haiku-4-5", "the late tier dropped");
     assert.notEqual(JSON.parse(r4.meta_json)._auto_tier, "high");
-    const db4 = db();
-    try { assert.equal((db4.prepare("SELECT COUNT(*) n FROM cloud_channel_inbound WHERE chat_key=?").get("channel:c:cm:cmft:worker:t4") as Json).n, 2, "both kept"); } finally { db4.close(); }
+    assert.equal(inbound("channel:c:cm:cmft:worker:t4"), 2, "both kept");
 
     // 4. Cue naming a model wins: nothing asked.
     const named = await comma.request("cmft.dispatch", { ...frame("t3", "m4", "design something else"), model: "claude-haiku-4-5" });
     assert.deepEqual(named.frame.result, { ok: true, chat_key: "channel:c:cm:cmft:worker:t3" });
-    const t3 = await waitFor("t3's turn", () => ran().find((t) => t.prompt.includes("something else")), 30_000);
+    // Frames of one chat sent together (5. below), while that turn runs.
+    const together = await Promise.all(["m7", "m8", "m9"].map((id) => comma.request("cmft.dispatch", frame("t5", id, `design part ${id}`))));
+    const [t3, t5] = await waitFor("t3's and t5's first turns", () => {
+      const first = ["something else", "design part"].map((said) => ran().find((t) => t.prompt.includes(said)));
+      return first.every(Boolean) ? first : undefined;
+    }, 30_000);
     assert.equal(t3.model, "claude-haiku-4-5");
     assert.equal(decider.tierAsks.filter((a) => a.text.includes("something else")).length, 0, "a model Cue names is not second-guessed");
+
+    // 5. Frames of one chat sent together are all kept, its tier asked once, of the first.
+    for (const t of together) assert.deepEqual(t.frame.result, { ok: true, chat_key: "channel:c:cm:cmft:worker:t5" });
+    assert.equal(t5.model, "claude-opus-4-5", "on its tier");
+    assert.ok(t5.prompt.includes("design part m7"), "the first of them first");
+    assert.equal(inbound("channel:c:cm:cmft:worker:t5"), 3, "each kept once");
+    assert.deepEqual(decider.tierAsks.filter((x) => x.text.includes("design part")).map((x) => x.text.includes("m7")), [true], "asked once, of the first");
   } finally {
     for (const ask of decider.tierAsks) ask.release();
     host.kill("SIGTERM");

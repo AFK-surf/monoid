@@ -73,6 +73,28 @@ test "progress settings are a person's own, merged by rev, their email kept lowe
   db.close()
 }
 
+test "reply suggestion settings are a person's own, merged by rev and at, opting out on tie" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("reply-suggest")
+  let db = settings_db()
+  let ev = open_member_events(dir, db, None)
+  let v = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "s1", email: "lin@example.com", name: "L", role: "viewer", workspace: "w1", device: "d", home: true, lock_base: None, lock_proof: None }
+  debug_assert(reply_suggest_prefs(db, ev, sask(v, "GET", "")).body == "{\"replySuggest\":null}", "none before any")
+  let bad = reply_suggest_prefs(db, ev, sask(v, "PUT", "{\"replySuggest\":{\"enabled\":\"no\",\"rev\":1,\"at\":0}}"))
+  debug_assert(bad.status == 400 && error_of(bad) == "replySuggest: enabled is a boolean", "bad bool")
+  let off = reply_suggest_prefs(db, ev, sask(v, "PUT", "{\"replySuggest\":{\"enabled\":false,\"rev\":3,\"at\":7}}"))
+  debug_assert(off.status == 200 && off.body == "{\"replySuggest\":{\"enabled\":false,\"rev\":3,\"at\":7}}", "kept off")
+  let stale = reply_suggest_prefs(db, ev, sask(v, "PUT", "{\"replySuggest\":{\"enabled\":true,\"rev\":2,\"at\":99}}"))
+  debug_assert(stale.body == "{\"replySuggest\":{\"enabled\":false,\"rev\":3,\"at\":7}}", "older rev ignored")
+  let tie = reply_suggest_prefs(db, ev, sask(v, "PUT", "{\"replySuggest\":{\"enabled\":true,\"rev\":3,\"at\":7}}"))
+  debug_assert(tie.body == "{\"replySuggest\":{\"enabled\":false,\"rev\":3,\"at\":7}}", "tie keeps opt-out")
+  let on = reply_suggest_prefs(db, ev, sask(v, "PUT", "{\"replySuggest\":{\"enabled\":true,\"rev\":4,\"at\":10}}"))
+  debug_assert(on.body == "{\"replySuggest\":{\"enabled\":true,\"rev\":4,\"at\":10}}", "newer rev turns on")
+  let nosub = host_mesh::Viewer::{ ..v, sub: "" }
+  debug_assert(reply_suggest_prefs(db, ev, sask(nosub, "GET", "")).status == 403, "no person, none")
+  db.close()
+}
+
 test "the agents' variables: written as a .env file, a secret left masked kept, refusals as Node says them" {
   let kept = [("API_TOKEN", "sk-abcdefghijklmnop"), ("HTTPS_PROXY", "http://u:p@proxy:1")]
   let shown = env_mask("sk-abcdefghijklmnop")

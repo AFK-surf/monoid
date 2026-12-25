@@ -799,7 +799,7 @@ pub fn answered_view(
     }
   }
   if by {
-    let creator = match known.creator(a.by) {
+    let creator = match known.creator_at(a.by, a.at) {
       Ok(c) => c
       Err(e) => return Err(e)
     }
@@ -1084,7 +1084,7 @@ fn append_personal_comma_owners(known : readops_core::Known, connects : Array[St
     let owner = match known.personal_comma_owner(c) { Ok(o) => o; Err(e) => return Err(e) }
     if owner == "" || seen_owners.contains(owner) || !has_comma_agent_sender(c, mine_of) { continue }
     seen_owners.set(owner, true)
-    let p = match known.creator(base_codec::json_str(owner)) { Ok(v) => v; Err(e) => return Err(e) }
+    let p = match known.creator_at(base_codec::json_str(owner), base_codec::json_null()) { Ok(v) => v; Err(e) => return Err(e) }
     match p { base_codec::Json::Null => (); _ => mine_of.push(p) }
   }
   Ok(())
@@ -1572,7 +1572,7 @@ pub fn shared_rows(
     let writers : Array[base_codec::Json] = if own {
       []
     } else {
-      match known.people(t.people) {
+      match known.people_of(readops_core::field(t.thread, "id"), t.people) {
         Ok(ps) => ps
         Err(e) => return Err(e)
       }
@@ -1793,11 +1793,11 @@ pub fn shared_rows(
       }
       None => base_codec::json_null()
     }
-    let creator = match known.creator(readops_core::field(t.thread, "created_by")) {
+    let creator = match known.creator_at(readops_core::field(t.thread, "created_by"), readops_core::field(t.thread, "created_at"), session=readops_core::field(t.thread, "home")) {
       Ok(c) => c
       Err(e) => return Err(e)
     }
-    let people = match known.people(t.people) {
+    let people = match known.people_of(readops_core::field(t.thread, "id"), t.people) {
       Ok(ps) => ps
       Err(e) => return Err(e)
     }
@@ -1814,11 +1814,11 @@ pub fn shared_rows(
     let starters : Array[base_codec::Json] = []
     for j in 0..<agents.length() {
       let ak = readops_core::js_text(readops_core::json_val_or_null(agents[j], "key"))
-      let cb = match all.get(ak) {
-        Some(x) => readops_core::field(x, "created_by")
-        None => base_codec::json_null()
+      let (cb, cb_at) = match all.get(ak) {
+        Some(x) => (readops_core::field(x, "created_by"), readops_core::field(x, "created_at"))
+        None => (base_codec::json_null(), base_codec::json_null())
       }
-      match known.creator(cb) {
+      match known.creator_at(cb, cb_at, session=base_codec::json_str(ak)) {
         Ok(st) => starters.push(st)
         Err(e) => return Err(e)
       }
@@ -1967,7 +1967,7 @@ pub fn shared_rows(
       Err(e) => return Err(e)
     }
     let said_val = match said_by.get(id_str) {
-      Some(s) => s
+      Some(s) => match known.said_named(id, s) { Ok(v) => v; Err(e) => return Err(e) }
       None => base_codec::json_null()
     }
     let row : Array[(String, base_codec::Json)] = [
@@ -2285,7 +2285,7 @@ pub fn shared_rows(
         None => base_codec::json_obj([("thread", base_codec::json_obj([("surface", base_codec::json_str("chat"))]))])
       }
     }
-    let starter = match known.creator(readops_core::field(ax, "created_by")) {
+    let starter = match known.creator_at(readops_core::field(ax, "created_by"), readops_core::field(ax, "created_at"), session=base_codec::json_str(anchor)) {
       Ok(c) => c
       Err(e) => return Err(e)
     }
@@ -2310,7 +2310,7 @@ pub fn shared_rows(
       if la > session_at {
         session_at = la
       }
-      let st = match known.creator(readops_core::field(mx, "created_by")) {
+      let st = match known.creator_at(readops_core::field(mx, "created_by"), readops_core::field(mx, "created_at"), session=base_codec::json_str(mk)) {
         Ok(c) => c
         Err(e) => return Err(e)
       }
@@ -2355,7 +2355,7 @@ pub fn shared_rows(
     } else {
       match from_opt {
         Some(f) => {
-          let ps = match known.people(f.people) {
+          let ps = match known.people_of(readops_core::field(f.thread, "id"), f.people) {
             Ok(v) => v
             Err(e) => return Err(e)
           }
@@ -2559,7 +2559,7 @@ pub fn shared_of(
   ask : base_codec::Json,
 ) -> Result[base_codec::Json, readops_core::ReadError] {
   let args = readops_core::json_val_or_null(ask, "args")
-  let known = readops_core::Known::of(client, data, sep, ask)
+  let known = readops_core::Known::of(db, client, data, sep, ask)
   match (keys_arg(readops_core::json_val(args, "sessions")), readops_core::json_val(args, "threads")) {
     (Some(sessions), Some(base_codec::Json::Arr(threads))) => {
       let chat_scope = match scope_of(db, sessions, threads) {
@@ -2616,7 +2616,7 @@ pub fn shared_chats(
     }
     base_codec::json_arr(out)
   }
-  let known = readops_core::Known::of(client, data, sep, ask)
+  let known = readops_core::Known::of(db, client, data, sep, ask)
   match (keys_arg(readops_core::json_val(args, "sessions")), readops_core::json_val(args, "threads")) {
     (Some(sessions), Some(base_codec::Json::Arr(threads))) => {
       let chat_scope = match scope_of_for_viewer(db, viewer, sessions, threads) {

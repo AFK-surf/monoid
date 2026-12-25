@@ -125,16 +125,13 @@ fn peek_mark_node(p : view::View, st : PeekTopics, stint : () -> Int, ink : () -
 ///|
 /// Concise one-segment connection badge for the light Station peek card header (preferring `p2p` RTT over `hub` RTT,
 /// never showing hostnames, relay cities, or B/s rates). Returns `(text, rtt_level)`.
-fn peek_net_badge(s : Option[core_bus::TypedStationView], net : Option[codec::Json]) -> (String, String) {
-  let p2p = net_field(net, "p2p")
-  let p2p_rtt = net_field(p2p, "rtt")
-  let p2p_rtt_text = net_text(p2p_rtt, "text")
-  let (rtt_text, rtt_level, raw_path) = if p2p_rtt_text != "" {
-    (p2p_rtt_text, net_text(p2p_rtt, "level"), net_text(p2p, "path"))
-  } else {
-    let hub_rtt = net_field(net, "rtt")
-    (net_text(hub_rtt, "text"), net_text(hub_rtt, "level"), net_text(net, "path"))
+fn peek_net_badge(s : Option[core_bus::TypedStationView], net : Option[core_bus::TypedStationNet]) -> (String, String) {
+  guard net is Some(n) else { return ("", "") }
+  let (rtt, raw_path) = match n.p2p {
+    Some(p) if figure_text(p.rtt) != "" => (p.rtt, p.path)
+    _ => (n.rtt, n.path)
   }
+  let (rtt_text, rtt_level) = (figure_text(rtt), figure_level(rtt))
   if rtt_text == "" {
     return ("", "")
   }
@@ -156,13 +153,13 @@ fn peek_net_badge(s : Option[core_bus::TypedStationView], net : Option[codec::Js
 ///|
 /// Subscribes to `stationNet` directly inside an `if is_online` view scope so the subscription is owned by that
 /// branch, automatically disposed on disconnect (`online: true -> false`), and cleanly recreated on reconnect.
-fn peek_station_net(core : Core, address : String, s : () -> Option[core_bus::TypedStationView]) -> () -> Option[codec::Json] {
+fn peek_station_net(core : Core, address : String, s : () -> Option[core_bus::TypedStationView]) -> () -> Option[core_bus::TypedStationNet] {
   let station_key = match signals::untracked(s) {
     Some(v) if v.station != "" => v.station
     _ => address
   }
   let topic = (core.topic)("stationNet", ({ let pairs : Array[(String, codec::Json)] = [("station", str(station_key))]; collections::ordered_map_from_array(pairs) }))
-  fn() { station_net_of(topic.get().value) }
+  fn() { (station_net_read.v)(topic.get().value) }
 }
 
 ///|
@@ -191,7 +188,7 @@ fn peek_running_badge_node(rb : view::View, s : () -> Option[core_bus::TypedStat
 fn peek_net_summary_node(
   p : view::View,
   s : () -> Option[core_bus::TypedStationView],
-  net : () -> Option[codec::Json],
+  net : () -> Option[core_bus::TypedStationNet],
   leading_dot? : () -> Bool,
   offline_note? : () -> String,
   reserve_height? : Bool,
@@ -204,8 +201,7 @@ fn peek_net_summary_node(
     let nv = net()
     let (badge, level) = peek_net_badge(sv, nv)
     let egress = collections::opt_map(peek_host(sv), fn(h) { h.egress_text }).unwrap_or("")
-    let up = net_text(nv, "up")
-    let down = net_text(nv, "down")
+    let (up, down) = match nv { Some(n) => (n.up, n.down); Option::None => ("", "") }
     (badge, level, egress, up, down)
   }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
   let build = fn(row : view::View) {

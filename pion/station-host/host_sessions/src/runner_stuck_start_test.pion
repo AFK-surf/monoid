@@ -4,8 +4,8 @@
 // The slow disk is a gate: the runner is started with a `rename` of its own (`RS_GATE_C`) that waits on a FIFO before it
 // gives `<id>.json` its name, so it stands exactly there, detached, listening and its agent started, until it is told; or
 // (`SF_TEST_GATE_READ`) with an `open` that waits before it reads the `<id>.json` of one before. The runner alone has it,
-// never its agent: a Mac with System Integrity Protection off (GitHub's) gives it to `/bin/sh` too, which is arm64e and
-// ends at once over a library that is arm64.
+// never its agent: a Mac with System Integrity Protection off (GitHub's) gives it to the agent's `mv` and `sleep` too,
+// which are arm64e and abort over a library that is arm64, so the agent never says it runs.
 
 import "base_codec"
 import "host_runtime"
@@ -92,8 +92,15 @@ fn rs_lives(pid : Int) -> Bool {
 
 extern "C" fn host_proc_is_live(pid : Int) -> Int
 
-fn Stuck::running(self : Stuck) -> Int {
-  match host_upkeep::runner_processes(self.runners, self.id) { Some(n) => n; None => panic("runners not listed") }
+fn Stuck::running(self : Stuck) -> Int { self.running_as(self.id) }
+
+// How many run under the id. None is said while another test's runner, starting or ending, cannot be read: asked again.
+fn Stuck::running_as(self : Stuck, id : String) -> Int {
+  let said : Array[Int] = []
+  rs_wait("the runners are listed", fn() -> Bool {
+    match host_upkeep::runner_processes(self.runners, id) { Some(n) => { said.push(n); true }; None => false }
+  })
+  said[0]
 }
 
 fn Stuck::files(self : Stuck) -> Array[String] {
@@ -418,6 +425,7 @@ test "a runner with no socket's file is kept wherever it is not surely one no st
   let agents_b = s.agents()
   link_b.leave(w)
   link.leave(w)
+  rs_wait("both are let go of", fn() -> Bool { host_upkeep::runner_connected(runner) == Some(false) && host_upkeep::runner_connected(runner_b) == Some(false) })
   let started = station_sys::proc_start_time_ms(runner).unwrap_or(0L)
   // (a file there that is no socket is refused, not missing)
   debug_assert(station_sys::write_file_mode(sock, "x".to_bytes(), 384, false), "a file in its place")
@@ -483,7 +491,6 @@ test "a turn is not given again while the runner it was left on may still run, w
   let s = match rs_new(w, "stuck-again") { Some(s) => s; None => return }
   let json = s.runners + "/" + s.id + ".json"
   let other = s.id + "-b"
-  let count = fn(id : String) -> Int { match host_upkeep::runner_processes(s.runners, id) { Some(n) => n; None => panic("runners not listed") } }
   let left : Array[(String, () -> Unit)] = [
     ("its socket's file is gone", fn() -> Unit { debug_assert(station_sys::unlink(s.sock()), "the socket's file removed") }),
     ("its .json is cut short", fn() -> Unit { s.write_doc("{\"id\":") }),
@@ -497,8 +504,8 @@ test "a turn is not given again while the runner it was left on may still run, w
     lose()
     let given = retire_for_recovery(w, mbw_make_owner(s.data), s.runners, s.id)
     if given { s.ready(w, id=Some(other)).leave(w) }
-    let (old, new) = (count(s.id), count(other))
-    if given { let _ = end_left_runner_hard(s.runners, other) }
+    let (old, new) = (s.running_as(s.id), s.running_as(other))
+    if given { rs_wait("the new one is let go of", fn() -> Bool { end_left_runner_hard(s.runners, other).is_ok() }) }
     rs_wait("it is let go of", fn() -> Bool { s.end_hard().is_ok() })
     debug_assert(old + new == 1, what + ": " + old.to_string() + " old and " + new.to_string() + " new ran the turn at once")
     s.gone(agents, what)
@@ -537,7 +544,7 @@ test "a refused downgrade or recovery lets go of a runner no station can reach, 
 }
 
 // Its station changed to a task-only one, whole or for a workspace of it (`rig_only`): whether that was written.
-fn Stuck::downgrades(self : Stuck) -> (TurnOwner, Bool) -> Bool {
+fn Stuck::downgrades(self : Stuck, wait_ms~ : Int64 = 20L) -> (TurnOwner, Bool) -> Bool {
   let db = match sql_db::Db::create(self.data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   let made = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let _ = t.exec(station_store::core_schema_ddl())?
@@ -548,7 +555,7 @@ fn Stuck::downgrades(self : Stuck) -> (TurnOwner, Bool) -> Bool {
   })
   debug_assert(made.is_ok(), "its session")
   let jobs = station_jobs::JobManager::new(self.data, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
-  fn(owner : TurnOwner, rig_only : Bool) -> Bool { apply_rig_downgrade_in_actor(db, jobs, owner, self.data, ["ws-a"], "ws-a", rig_only, "{\"ws-a\":\"p1\"}", warm_wait_ms=20L).is_ok() }
+  fn(owner : TurnOwner, rig_only : Bool) -> Bool { apply_rig_downgrade_in_actor(db, jobs, owner, self.data, ["ws-a"], "ws-a", rig_only, "{\"ws-a\":\"p1\"}", warm_wait_ms=wait_ms).is_ok() }
 }
 
 test "no downgrade is written while a runner with no .json may run, however often it is asked for" (w : World) {
@@ -757,7 +764,8 @@ test "a .json of one that is over hides no other of its id whose end was not see
     kept("the sweep", s.sweep(procs) != [])
     rs_over(w, child, runner)
     rs_wait("its end", fn() -> Bool { s.running() == 0 })
-    if s.sweep(procs) != [s.id] || s.files() != [] || host_upkeep::runner_unended(s.runners, s.id) { wrong.push("the sweep, once it was over") }
+    s.swept(procs)
+    if s.files() != [] || host_upkeep::runner_unended(s.runners, s.id) { wrong.push("the sweep, once it was over") }
     if !downgrades(owner, true) { wrong.push("a downgrade, once it was over") }
     debug_assert(unseen, "its end was not seen")
     debug_assert(wrong == [], "not as it is: " + wrong.join(", "))

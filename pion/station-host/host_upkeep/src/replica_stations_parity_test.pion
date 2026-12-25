@@ -41,7 +41,7 @@ test "parity(replica-low-disk): multi-peer Copies::targets failover skips DISK_L
   let handle = rw3_make_handle(data)
   let c = Copies::{
     data: data, real: data, plane: inbox, handle: handle, stop: handle.stop, exports: host_runtime::BoundedChan::new(1),
-    here: origin, home: ws, known_rosters: true, of: of_map, workspaces: [ws],
+    here: origin, home: ws, known_rosters: true, settled: "", of: of_map, workspaces: [ws],
     placed: "", said: "", places_due: false, places_at: -1L, places_tries: 0, disk_at: -1L,
     backup: station_replica::read_backup_config(base_codec::json_null()),
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
@@ -113,7 +113,7 @@ test "replica-low-disk: an answer of accepting to a hello asked before a refusal
   let handle = rw3_make_handle(data)
   let c = Copies::{
     data: data, real: data, plane: inbox, handle: handle, stop: handle.stop, exports: host_runtime::BoundedChan::new(1),
-    here: origin, home: ws, known_rosters: true, of: of_map, workspaces: [ws],
+    here: origin, home: ws, known_rosters: true, settled: "", of: of_map, workspaces: [ws],
     placed: "", said: "", places_due: false, places_at: -1L, places_tries: 0, disk_at: -1L,
     backup: station_replica::read_backup_config(base_codec::json_null()),
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
@@ -259,7 +259,7 @@ test "replica-transcript parity: production Copies transcript sweep retry backof
   of_map.set(ws, [origin])
   let c = Copies::{
     data: data, real: data, plane: inbox, handle: handle, stop: handle.stop, exports: host_runtime::BoundedChan::new(1),
-    here: origin, home: ws, known_rosters: true, of: of_map, workspaces: [ws],
+    here: origin, home: ws, known_rosters: true, settled: "", of: of_map, workspaces: [ws],
     placed: "", said: "", places_due: false, places_at: -1L, places_tries: 0, disk_at: -1L,
     backup: station_replica::read_backup_config(base_codec::json_null()),
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
@@ -559,7 +559,7 @@ test "parity(replica-stations): bounded offline backoff (<=154 asks/day) and Cop
   let handle = rw3_make_handle(data)
   let c = Copies::{
     data: data, real: data, plane: inbox, handle: handle, stop: handle.stop, exports: host_runtime::BoundedChan::new(1),
-    here: origin, home: ws, known_rosters: true, of: of_map, workspaces: [ws],
+    here: origin, home: ws, known_rosters: true, settled: "", of: of_map, workspaces: [ws],
     placed: "", said: "", places_due: false, places_at: -1L, places_tries: 0, disk_at: -1L,
     backup: station_replica::read_backup_config(base_codec::json_null()),
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
@@ -640,7 +640,7 @@ test "a station found off the local network is left out a while, longer each tim
   let handle = rw3_make_handle(data)
   let c = Copies::{
     data: data, real: data, plane: host_mesh::PlaneInbox::new(), handle: handle, stop: handle.stop, exports: host_runtime::BoundedChan::new(1),
-    here: origin, home: ws, known_rosters: true, of: of_map, workspaces: [ws],
+    here: origin, home: ws, known_rosters: true, settled: "", of: of_map, workspaces: [ws],
     placed: "", said: "", places_due: false, places_at: -1L, places_tries: 0, disk_at: -1L,
     backup: station_replica::read_backup_config(base_codec::json_null()),
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
@@ -694,7 +694,7 @@ test "parity(replica-stations): NotLan exclusion does not log level warning whil
   let handle = rw3_make_handle(data)
   let c = Copies::{
     data: data, real: data, plane: host_mesh::PlaneInbox::new(), handle: handle, stop: handle.stop, exports: host_runtime::BoundedChan::new(1),
-    here: origin, home: ws, known_rosters: true, of: of_map, workspaces: [ws],
+    here: origin, home: ws, known_rosters: true, settled: "", of: of_map, workspaces: [ws],
     placed: "", said: "", places_due: false, places_at: -1L, places_tries: 0, disk_at: -1L,
     backup: station_replica::read_backup_config(base_codec::json_null()),
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],

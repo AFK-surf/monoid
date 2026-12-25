@@ -38,7 +38,6 @@ let RIG_BOOTS_RETIRED : Int = 16
 
 struct RigOutboxState {
   mut async_flush : Option[(String, String) -> Unit]
-  mut async_delegate_release : Option[(String, String, String, String, String) -> Unit]
   carry : Map[String, RigCarryEntry]
   heard : Map[String, RigHeardEntry]
   order : Map[String, RigSnapshotOrderEntry]
@@ -49,10 +48,11 @@ struct RigOutboxState {
   in_flight : Map[String, Bool]
   rescan : Map[String, Bool]
   proof_healed : Map[String, Bool]
+  carry_first_failed_ms : Map[Int64, Int64]
 }
 
 fn RigOutboxState::new() -> RigOutboxState {
-  RigOutboxState::{ async_flush: None, async_delegate_release: None, carry: Map::new(), heard: Map::new(), order: Map::new(), describe_in_flight: Map::new(), flush_waiters: Map::new(), bring_asked: Map::new(), in_flight: Map::new(), rescan: Map::new(), proof_healed: Map::new() }
+  RigOutboxState::{ async_flush: None, carry: Map::new(), heard: Map::new(), order: Map::new(), describe_in_flight: Map::new(), flush_waiters: Map::new(), bring_asked: Map::new(), in_flight: Map::new(), rescan: Map::new(), proof_healed: Map::new(), carry_first_failed_ms: Map::new() }
 }
 
 /// 1:1 with Node `station/src/rigs/module.ts` (`RigSnapshotOrder::accept`):
@@ -89,13 +89,8 @@ fn rig_snapshot_order_accept(outbox : RigOutboxState, ws : String, rig_id : Stri
   }
 }
 
-fn rig_pair_key(ws : String, rig : String) -> String {
-  ws + "\u{0000}" + rig
-}
-
-fn ensure_rig_outbox_schema(db : sqlite_ffi::Db) -> Unit {
-  let _ = db.exec(RIG_OUTBOX_DDL)
-}
+fn rig_pair_key(ws : String, rig : String) -> String { ws + "\u{0000}" + rig }
+fn ensure_rig_outbox_schema(db : sqlite_ffi::Db) -> Unit { let _ = db.exec(RIG_OUTBOX_DDL) }
 
 fn carry_backoff_ms(step : Int) -> Int64 {
   match step {
@@ -107,23 +102,32 @@ fn carry_backoff_ms(step : Int) -> Int64 {
   }
 }
 
-fn rig_outbox_rows(db : sqlite_ffi::Db, ws : String, rig : String) -> Array[(Int64, String, String)] {
+fn rig_outbox_rows_checked(db : sqlite_ffi::Db, ws : String, rig : String) -> Result[Array[(Int64, String, String)], String] {
   ensure_rig_outbox_schema(db)
   let out : Array[(Int64, String, String)] = []
-  let stmt = match db.prepare("SELECT n, kind, body FROM rig_outbox WHERE ws = ?1 AND rig = ?2 ORDER BY (kind != 'added'), n ASC") {
+  let stmt = match db.prepare("SELECT n, kind, body FROM rig_outbox WHERE ws = ?1 AND rig = ?2 ORDER BY (kind != 'added'), (kind = 'revoke.carry'), n ASC") {
     Ok(s) => s
-    Err(_) => return out
+    Err(e) => return Err(e.message)
   }
   let _ = stmt.bind_text(1, ws)
   let _ = stmt.bind_text(2, rig)
-  while stmt.step() == sqlite_ffi::SQLITE_ROW {
+  let mut rc = stmt.step()
+  while rc == sqlite_ffi::SQLITE_ROW {
     let n = stmt.column_int64(0)
     let kind = stmt.column_text(1)
     let body = stmt.column_text(2)
     out.push((n, kind, body))
+    rc = stmt.step()
   }
   stmt.finalize()
-  out
+  if rc != sqlite_ffi::SQLITE_DONE {
+    return Err(db.errmsg())
+  }
+  Ok(out)
+}
+
+fn rig_outbox_rows(db : sqlite_ffi::Db, ws : String, rig : String) -> Array[(Int64, String, String)] {
+  match rig_outbox_rows_checked(db, ws, rig) { Ok(rows) => rows; Err(_) => [] }
 }
 
 fn rig_carry_schedule_startup(outbox : RigOutboxState, ws : String, rig : String, now_ms : Int64) -> Unit {
@@ -134,14 +138,25 @@ fn rig_carry_schedule_startup(outbox : RigOutboxState, ws : String, rig : String
   }
 }
 
-fn rig_outbox_hydrate_carry(db : sqlite_ffi::Db, outbox : RigOutboxState, now_ms : Int64) -> Unit {
+fn rig_outbox_hydrate_carry(db : sqlite_ffi::Db, outbox : RigOutboxState, now_ms : Int64, peers : Option[Mutex[Map[String, Bool]]] = None) -> Unit {
   ensure_rig_outbox_schema(db)
   let stmt = match db.prepare("SELECT DISTINCT ws, rig FROM rig_outbox") {
     Ok(s) => s
     Err(_) => return
   }
   while stmt.step() == sqlite_ffi::SQLITE_ROW {
-    rig_carry_schedule_startup(outbox, stmt.column_text(0), stmt.column_text(1), now_ms)
+    let ws = stmt.column_text(0)
+    let rig = stmt.column_text(1)
+    rig_carry_schedule_startup(outbox, ws, rig, now_ms)
+    if ws != "" && rig != "" {
+      match peers {
+        Some(m) => {
+          let k = rig_pair_key(ws, rig)
+          m.with_lock(fn(map) { map.set(own_str(k), true) })
+        }
+        None => ()
+      }
+    }
   }
   stmt.finalize()
 }
@@ -174,10 +189,7 @@ fn rig_carry_due_pairs(outbox : RigOutboxState, now_ms : Int64) -> Array[(String
   let out : Array[(String, String)] = []
   for k in outbox.carry.keys() {
     if outbox.in_flight.contains(k) { continue }
-    match outbox.carry.get(k) {
-      Some(e) if !e.over && e.due_ms <= now_ms => out.push((e.ws, e.rig))
-      _ => ()
-    }
+    match outbox.carry.get(k) { Some(e) if !e.over && e.due_ms <= now_ms => out.push((e.ws, e.rig)); _ => () }
   }
   out
 }
@@ -210,36 +222,51 @@ fn snapshot_undelivered_grants(rig_reqs : RigReqHostState, ws : String, rig_id :
   out.to_imm()
 }
 
+struct RigOutboxBatchResult {
+  accepted : ImmArray[Int64]
+  refused : ImmArray[(Int64, String)]
+  carry_transient : ImmArray[(Int64, String)]
+  outcomes : ImmArray[RigGrantDeliveryOutcome]
+  had_transient : Bool
+}
+
+fn is_revoke_carry_transient_err(err : RigRpcError) -> Bool {
+  !is_permanent_rig_rpc_refusal(err) || err.message == "no such rig in this workspace"
+}
+
 fn run_rig_outbox_worker_batch(
   bridge : Channel[RigHostOp],
   ws_copy : String,
   rig_copy : String,
   rows : ImmArray[(Int64, String, String)],
   grants : ImmArray[RigPendingGrant],
-) -> (ImmArray[Int64], ImmArray[RigGrantDeliveryOutcome], Bool) {
-  run_rig_outbox_worker_batch_with(
+) -> RigOutboxBatchResult {
+  run_rig_outbox_worker_batch_full(
     ws_copy,
     rig_copy,
     rows,
     grants,
-    fn(w : String, r : String, fs : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
+    fn(w : String, r : String, fs : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, RigRpcError] {
       forward_rig_rpc_raw(Some(bridge), w, r, fs)
     },
     fn(w : String, r : String, s : String) -> Unit { let _ = drop_rig_add_if_matches_via_bridge(Some(bridge), w, r, s) },
   )
 }
 
-fn run_rig_outbox_worker_batch_with(
+fn run_rig_outbox_worker_batch_full(
   ws_copy : String,
   rig_copy : String,
   rows : ImmArray[(Int64, String, String)],
   grants : ImmArray[RigPendingGrant],
-  rpc_fn : (String, String, Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String],
+  rpc_fn : (String, String, Array[(String, base_codec::Json)]) -> Result[base_codec::Json, RigRpcError],
   drop_fn : (String, String, String) -> Unit,
-) -> (ImmArray[Int64], ImmArray[RigGrantDeliveryOutcome], Bool) {
-  let deleted : Array[Int64] = []
+) -> RigOutboxBatchResult {
+  let accepted : Array[Int64] = []
+  let refused : Array[(Int64, String)] = []
+  let carry_transient : Array[(Int64, String)] = []
   let outcomes : Array[RigGrantDeliveryOutcome] = []
   let mut had_transient = false
+  let mut had_blocking_transient = false
   for row in rows {
     let (n, kind, body_str) = row
     let rpc_fields : Array[(String, base_codec::Json)] = [
@@ -255,19 +282,25 @@ fn run_rig_outbox_worker_batch_with(
       _ => ()
     }
     match rpc_fn(ws_copy, rig_copy, rpc_fields) {
-      Ok(_) => deleted.push(n)
-      Err(msg) => {
-        if is_transient_rig_rpc_err(msg) {
+      Ok(_) => accepted.push(n)
+      Err(err) => {
+        if kind == "revoke.carry" && is_revoke_carry_transient_err(err) {
+          carry_transient.push((n, own_str(body_str)))
           had_transient = true
+          continue
+        }
+        if !is_permanent_rig_rpc_refusal(err) {
+          had_transient = true
+          had_blocking_transient = true
           break
         } else {
-          on_rig_outbox_permanent_refusal_with(ws_copy, rig_copy, kind, body_str, msg, drop_fn)
-          deleted.push(n)
+          on_rig_outbox_permanent_refusal_with(ws_copy, rig_copy, kind, body_str, err.message, drop_fn)
+          refused.push((n, own_str(body_str)))
         }
       }
     }
   }
-  if !had_transient {
+  if !had_blocking_transient {
     for g in grants {
       if g.rpc_json == "" {
         outcomes.push(RigGrantDeliveryOutcome::GrantRefused(g.req_id, "missing signed grant"))
@@ -294,19 +327,25 @@ fn run_rig_outbox_worker_batch_with(
           }
           outcomes.push(RigGrantDeliveryOutcome::GrantDelivered(g.req_id, confirmed, base_codec::json_stringify(res)))
         }
-        Err(msg) => {
-          if is_transient_rig_rpc_err(msg) {
-            outcomes.push(RigGrantDeliveryOutcome::GrantUnavailable(g.req_id, msg))
+        Err(err) => {
+          if !is_permanent_rig_rpc_refusal(err) {
+            outcomes.push(RigGrantDeliveryOutcome::GrantUnavailable(g.req_id, err.message))
             had_transient = true
             break
           } else {
-            outcomes.push(RigGrantDeliveryOutcome::GrantRefused(g.req_id, msg))
+            outcomes.push(RigGrantDeliveryOutcome::GrantRefused(g.req_id, err.message))
           }
         }
       }
     }
   }
-  (deleted.to_imm(), outcomes.to_imm(), had_transient)
+  RigOutboxBatchResult::{
+    accepted: accepted.to_imm(),
+    refused: refused.to_imm(),
+    carry_transient: carry_transient.to_imm(),
+    outcomes: outcomes.to_imm(),
+    had_transient: had_transient,
+  }
 }
 
 fn spawn_rig_outbox_dispatch(
@@ -323,31 +362,43 @@ fn dispatch_rig_outbox_async_with(
   rig_reqs : RigReqHostState,
   ws : String,
   rig_id : String,
+  now_ms : Int64,
   dispatch_fn : (String, String, ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant], Channel[RigHostOp]) -> Unit,
-) -> Unit {
+) -> Bool {
   let k = rig_pair_key(ws, rig_id)
   if rig_reqs.outbox.in_flight.contains(k) {
     rig_reqs.outbox.rescan.set(k, true)
-    return
+    return true
   }
   let bridge = match store.rig_host_bridge {
     Some(b) => b
-    None => return
+    None => return false
   }
-  let rows = rig_outbox_rows(store.db, ws, rig_id).to_imm()
+  let rows = match rig_outbox_rows_checked(store.db, ws, rig_id) {
+    Ok(rs) => {
+      if rs.length() == 0 { rig_outbox_peer_clear(store, ws, rig_id) }
+      rs.to_imm()
+    }
+    Err(_) => {
+      rig_carry_schedule_later(rig_reqs.outbox, ws, rig_id, now_ms)
+      return false
+    }
+  }
   let grants = snapshot_undelivered_grants(rig_reqs, ws, rig_id)
   if rows.length() == 0 && grants.length() == 0 {
     rig_carry_clear(rig_reqs.outbox, ws, rig_id)
-    return
+    return true
   }
   rig_reqs.outbox.in_flight.set(k, true)
   dispatch_fn(own_str(ws), own_str(rig_id), rows, grants, bridge)
+  true
 }
 
 fn handle_session_archived_with(
   store : DevicesStore,
   rig_reqs : RigReqHostState,
   session : String,
+  now_ms : Int64,
   dispatch_fn : (String, String, ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant], Channel[RigHostOp]) -> Unit,
 ) -> Unit {
   rig_reqs.defer_release_flush[0] = true
@@ -355,10 +406,11 @@ fn handle_session_archived_with(
   rig_reqs.defer_release_flush[0] = false
   let seen : Map[String, Bool] = Map::new()
   for r in ended {
-    let k = rig_pair_key(r.ws, r.rig)
+    let dest = r.target_station.unwrap_or(r.rig)
+    let k = rig_pair_key(r.ws, dest)
     if !seen.contains(k) {
       seen.set(k, true)
-      dispatch_rig_outbox_async_with(store, rig_reqs, r.ws, r.rig, dispatch_fn)
+      let _ = dispatch_rig_outbox_async_with(store, rig_reqs, r.ws, dest, now_ms, dispatch_fn)
     }
   }
 }
@@ -394,7 +446,7 @@ fn handle_rig_heard_async_with(
     Some(e) if e.over => { let _ = outbox.carry.remove(k) }
     _ => ()
   }
-  dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig_id, dispatch_fn)
+  let _ = dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig_id, now_ms, dispatch_fn)
 }
 
 fn handle_rig_carry_tick_with(
@@ -405,7 +457,7 @@ fn handle_rig_carry_tick_with(
 ) -> Unit {
   if rig_reqs.outbox.carry.length() == 0 { return }
   for pair in rig_carry_due_pairs(rig_reqs.outbox, now_ms) {
-    dispatch_rig_outbox_async_with(store, rig_reqs, pair.0, pair.1, dispatch_fn)
+    let _ = dispatch_rig_outbox_async_with(store, rig_reqs, pair.0, pair.1, now_ms, dispatch_fn)
   }
 }
 
@@ -419,12 +471,37 @@ fn handle_rig_outbox_async_done_with(
   had_transient : Bool,
   now_ms : Int64,
   dispatch_fn : (String, String, ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant], Channel[RigHostOp]) -> Unit,
+  refused_bodies~ : ImmArray[(Int64, String)] = [].to_imm(),
+  carry_transient~ : ImmArray[(Int64, String)] = [].to_imm(),
+  carry_ttl_ms~ : Int64 = CARRY_FOR_MS,
 ) -> Unit {
   let k = rig_pair_key(ws, rig_id)
   let _ = rig_reqs.outbox.in_flight.remove(k)
   let needs_rescan = rig_reqs.outbox.rescan.contains(k)
   let _ = rig_reqs.outbox.rescan.remove(k)
-  for n in deleted { rig_change_done(store, ws, rig_id, n) }
+  for n in deleted {
+    let _ = rig_reqs.outbox.carry_first_failed_ms.remove(n)
+    rig_change_done(store, ws, rig_id, n)
+  }
+  for pair in refused_bodies {
+    let _ = rig_reqs.outbox.carry_first_failed_ms.remove(pair.0)
+    rig_change_done(store, ws, rig_id, pair.0, expected_body=Some(pair.1))
+  }
+  let ttl = if carry_ttl_ms < 1L { 1L } else { carry_ttl_ms }
+  let mut dropped_carry = false
+  for pair in carry_transient {
+    let first_at = match rig_reqs.outbox.carry_first_failed_ms.get(pair.0) {
+      Some(t) => t
+      None => now_ms
+    }
+    if now_ms - first_at >= ttl {
+      let _ = rig_reqs.outbox.carry_first_failed_ms.remove(pair.0)
+      rig_change_done(store, ws, rig_id, pair.0, expected_body=Some(pair.1))
+      dropped_carry = true
+    } else {
+      rig_reqs.outbox.carry_first_failed_ms.set(pair.0, first_at)
+    }
+  }
   for outcome in grant_outcomes {
     match outcome {
       RigGrantDeliveryOutcome::GrantDelivered(req_id, until, raw_res) => {
@@ -442,23 +519,51 @@ fn handle_rig_outbox_async_done_with(
       }
     }
   }
+  let mut failed = had_transient
   if had_transient {
-    rig_carry_schedule_later(rig_reqs.outbox, ws, rig_id, now_ms)
-    if needs_rescan {
-      dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig_id, dispatch_fn)
+    let all_cleared = if dropped_carry {
+      match rig_outbox_rows_checked(store.db, ws, rig_id) {
+        Ok(rem) if rem.length() == 0 && rig_reqs.reqs.undelivered(ws, rig_id).length() == 0 => {
+          rig_outbox_peer_clear(store, ws, rig_id)
+          rig_carry_clear(rig_reqs.outbox, ws, rig_id)
+          true
+        }
+        _ => false
+      }
+    } else {
+      false
+    }
+    if all_cleared {
+      failed = false
+    } else {
+      rig_carry_schedule_later(rig_reqs.outbox, ws, rig_id, now_ms)
+      if needs_rescan {
+        let _ = dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig_id, now_ms, dispatch_fn)
+      }
     }
   } else {
-    let rem = rig_outbox_rows(store.db, ws, rig_id)
-    let rem_grants = rig_reqs.reqs.undelivered(ws, rig_id)
-    if rem.length() > 0 || rem_grants.length() > 0 {
-      dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig_id, dispatch_fn)
-    } else {
-      rig_carry_clear(rig_reqs.outbox, ws, rig_id)
+    match rig_outbox_rows_checked(store.db, ws, rig_id) {
+      Ok(rem) => {
+        if rem.length() == 0 { rig_outbox_peer_clear(store, ws, rig_id) }
+        let rem_grants = rig_reqs.reqs.undelivered(ws, rig_id)
+        if rem.length() > 0 || rem_grants.length() > 0 {
+          if !dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig_id, now_ms, dispatch_fn) {
+            failed = true
+          }
+        } else {
+          rig_carry_clear(rig_reqs.outbox, ws, rig_id)
+        }
+      }
+      Err(_) => {
+        // Keep peer index & schedule retry on SQLite read failure rather than dropping queued items.
+        rig_carry_schedule_later(rig_reqs.outbox, ws, rig_id, now_ms)
+        failed = true
+      }
     }
   }
   // A rescan can pick up rows queued after this batch took its snapshot.
   if !rig_reqs.outbox.in_flight.contains(k) {
-    finish_rig_flush(store, rig_reqs.outbox, k, Ok(!had_transient))
+    finish_rig_flush(store, rig_reqs.outbox, k, Ok(!failed))
   }
 }
 
@@ -466,20 +571,39 @@ fn rig_outbox_drain_rows(
   store : DevicesStore,
   ws : String,
   rig_id : String,
+  carry_first_failed_ms~ : Option[Map[Int64, Int64]] = None,
+  now_ms~ : Int64 = 0L,
+  carry_ttl_ms~ : Int64 = CARRY_FOR_MS,
 ) -> Bool {
-  rig_outbox_drain_rows_with(store, ws, rig_id, fn(w : String, r : String, fields : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
-    forward_rig_rpc_raw(store.rig_host_bridge, w, r, fields)
-  })
+  rig_outbox_drain_rows_with(
+    store,
+    ws,
+    rig_id,
+    fn(w : String, r : String, fields : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, RigRpcError] {
+      forward_rig_rpc_raw(store.rig_host_bridge, w, r, fields)
+    },
+    carry_first_failed_ms=carry_first_failed_ms,
+    now_ms=now_ms,
+    carry_ttl_ms=carry_ttl_ms,
+  )
 }
 
 fn rig_outbox_drain_rows_with(
   store : DevicesStore,
   ws : String,
   rig_id : String,
-  rpc_fn : (String, String, Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String],
+  rpc_fn : (String, String, Array[(String, base_codec::Json)]) -> Result[base_codec::Json, RigRpcError],
   drop_fn : Option[(String, String, String) -> Unit] = None,
+  carry_first_failed_ms~ : Option[Map[Int64, Int64]] = None,
+  now_ms~ : Int64 = 0L,
+  carry_ttl_ms~ : Int64 = CARRY_FOR_MS,
 ) -> Bool {
-  let rows = rig_outbox_rows(store.db, ws, rig_id)
+  let rows = match rig_outbox_rows_checked(store.db, ws, rig_id) {
+    Ok(rs) => rs
+    Err(_) => return false
+  }
+  let ttl = if carry_ttl_ms < 1L { 1L } else { carry_ttl_ms }
+  let mut had_carry_transient = false
   for row in rows {
     let (n, kind, body_str) = row
     let rpc_fields : Array[(String, base_codec::Json)] = [
@@ -495,21 +619,46 @@ fn rig_outbox_drain_rows_with(
       _ => ()
     }
     match rpc_fn(ws, rig_id, rpc_fields) {
-      Ok(_) => rig_change_done(store, ws, rig_id, n)
-      Err(msg) => {
-        if is_transient_rig_rpc_err(msg) {
+      Ok(_) => {
+        match carry_first_failed_ms { Some(m) => { let _ = m.remove(n) }; None => () }
+        rig_change_done(store, ws, rig_id, n)
+      }
+      Err(err) => {
+        if kind == "revoke.carry" && is_revoke_carry_transient_err(err) {
+          match carry_first_failed_ms {
+            Some(m) => {
+              let first_at = match m.get(n) { Some(t) => t; None => now_ms }
+              if now_ms - first_at >= ttl {
+                let _ = m.remove(n)
+                rig_change_done(store, ws, rig_id, n, expected_body=Some(body_str))
+              } else {
+                m.set(n, first_at)
+                had_carry_transient = true
+              }
+            }
+            None => { had_carry_transient = true }
+          }
+          continue
+        }
+        if !is_permanent_rig_rpc_refusal(err) {
           return false
         } else {
+          match carry_first_failed_ms { Some(m) => { let _ = m.remove(n) }; None => () }
           match drop_fn {
-            Some(df) => on_rig_outbox_permanent_refusal_with(ws, rig_id, kind, body_str, msg, df)
-            None => on_rig_outbox_permanent_refusal(store.rig_host_bridge, ws, rig_id, kind, body_str, msg)
+            Some(df) => on_rig_outbox_permanent_refusal_with(ws, rig_id, kind, body_str, err.message, df)
+            None => on_rig_outbox_permanent_refusal(store.rig_host_bridge, ws, rig_id, kind, body_str, err.message)
           }
-          rig_change_done(store, ws, rig_id, n)
+          rig_change_done(store, ws, rig_id, n, expected_body=Some(body_str))
         }
       }
     }
   }
-  true
+  if had_carry_transient { return false }
+  match rig_outbox_rows_checked(store.db, ws, rig_id) {
+    Ok(rem) if rem.length() == 0 => { rig_outbox_peer_clear(store, ws, rig_id); true }
+    Ok(_) => false
+    Err(_) => false
+  }
 }
 
 fn record_rig_heard(outbox : RigOutboxState, ws : String, rig_id : String, reached : Bool, describe_json : String, now_ms : Int64) -> Unit {

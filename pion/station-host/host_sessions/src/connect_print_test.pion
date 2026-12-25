@@ -1,0 +1,11 @@
+// What a connect is known by across its workspace (workspace.ts `fingerprint`; group-connect.test.ts, "a group connect
+// known across the workspace by its key").
+
+test "parity(group-connect): a group connect is known across the workspace by its key alone, and by nothing before it has one" {
+  let print = fn(own : String) -> String { connect_print("group", wx_jp(own)) }
+  let one = print("{\"server\":\"a\",\"key\":\"k1\"}")
+  debug_assert(one == crypto::sha256_hex("group\nk1".to_bytes()), "the hash the Node station says too: " + one)
+  debug_assert(print("{\"server\":\"b\",\"key\":\"k1\"}") == one, "whichever server it is on")
+  debug_assert(print("{\"key\":\"k2\"}") != one, "another key is another connect")
+  debug_assert(print("{\"server\":\"a\"}") == "", "none yet")
+}

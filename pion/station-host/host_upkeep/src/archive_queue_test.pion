@@ -56,7 +56,7 @@ fn queue_picture(current : Bool) -> Unit {
   let initial = live_ok(catalog_sql(station_store::cloud_delete_queue_list(db)))
   debug_assert(initial.length()==2 && initial[0].chain==initial[1].chain && initial[0].archive_id!="","one chain")
   let entered = [false]
-  let offline = CloudArchive::new(CloudArchiveConfig::{..cloud.cfg,
+  let offline = ca_archive(CloudArchiveConfig::{..cloud.cfg,
     send:fn(_ : String,_ : String,_ : Map[String,String],_ : Bytes) -> Result[station_replica::S3HttpResponse,String] {
       if !entered[0] {
         entered[0]=true

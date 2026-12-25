@@ -42,10 +42,9 @@ fn place_route(src : sfbase::Source, w : sfbase::Workspace, place : String) -> O
     } else {
       Some(settings::Route::Scheduling)
     }
-    Option::Some(.Hub) =>
-    match settings::hub_of(sfbase::settings_core(src, w), w.id).value {
-      Some(codec::Json::Object(_)) | Option::None => Some(settings::Route::Hub)
-      _ => Option::None
+    Option::Some(.Hub) => {
+      let hub = settings::hub_of(sfbase::settings_core(src, w), w.id).value
+      if hub is Option::None || sfbase::hub_view_of(hub) is Some(_) { Some(settings::Route::Hub) } else { Option::None }
     }
     Option::Some(.Station(a)) => {
       let mut has_station = false

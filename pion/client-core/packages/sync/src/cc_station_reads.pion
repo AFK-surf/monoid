@@ -467,9 +467,6 @@ fn ClientCore::shown_again_on_confirm(self : ClientCore, topic : protocol::Topic
     let scope_ws = topic_scope(self, topic)
     return scope_ws.length() == 0 || scope_ws == ws
   }
-  if topic.name == "profilePace" {
-    return resource_key == "chats:" + topic_text(topic, "station")
-  }
   if topic.name == "driveTransfers" || topic.name == "rigs" || topic.name == "devices" || topic.name == "linkRooms" {
     return topic_text(topic, "workspace") == ws
   }
@@ -495,9 +492,7 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   self.minute_clock_arm()
   if topic.name == "profilesOverview" { self.view_refresh.cancel_profiles_eviction(self.profiles_overview_scope(topic)) }
   if topic.name == "profiles" { self.view_refresh.cancel_profile_rows_eviction(self.profiles_scope(topic)) }
-  if topic.name == "profilePace" {
-    self.profile_pace_shown(topic)
-  } else if topic.name == "profilesOverview" || topic.name == "modelCache" {
+  if topic.name == "profilesOverview" || topic.name == "modelCache" {
     // (every station of it read after the page's answer, in a turn of its own, where the page still shows it: never
     // before the answer it waits on)
     let key = protocol::topic_key(topic)
@@ -672,6 +667,7 @@ fn ClientCore::station_stream_opened(
   // (foreground & shown-only stream reads NEVER wait on `reconnect_bg_slots`)
   self.usage_stream_opened(st, resumed)
   self.workloads_stream_opened(st, resumed)
+  self.link_rooms_stream_opened(st)
   self.recaps_stream_opened(st)
   self.jobs_stream_opened(st, resumed)
   // (the logs shown read again as its stream opens: `sync.ts`' reconnect `readLog`)
@@ -835,7 +831,6 @@ fn ClientCore::run_reconnect_bg_block(self : ClientCore, st : String, resumed : 
     self.read_drive_transfers(st)
   }
   self.projects_info_station_back(st)
-  self.link_rooms_moved(st)
   self.plugins_stream_opened(st)
   self.station_choices_opened(st)
   self.sidebar_opened(st, resumed && !restored)
@@ -844,6 +839,9 @@ fn ClientCore::run_reconnect_bg_block(self : ClientCore, st : String, resumed : 
   // missed, so only what it is owed: `progress.ts` / `board-drafts.ts` `install`'s `read` and `resumed`)
   if !resumed || self.progress_owed_to(st) {
     self.progress_carry(st)
+  }
+  if !resumed || self.reply_suggest_owed_to(st) {
+    self.reply_suggest_carry(st)
   }
   // (and its inbox where its stream went on from a cursor a run before kept: an event it told then may have been
   // passed as heard before it was taken)
@@ -1054,6 +1052,10 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
     // (its person's progress choice changed: `views/progress.ts` takes it only where it names the workspace)
     if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
       self.progress_carry(st)
+    }
+  } else if name == "replySuggest" {
+    if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
+      self.reply_suggest_carry(st)
     }
   } else if name == "inboxState" {
     if cj_string(data, "workspace") == Some(choose_scope_of(st)) {

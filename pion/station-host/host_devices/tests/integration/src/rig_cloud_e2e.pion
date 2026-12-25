@@ -331,7 +331,7 @@ fn test_rig_slow_peers(w : World) -> Unit {
     let ids = ["r1", "r2", "r3"]
     let first = svc.rig_workspace_snapshot(ws, ids)
     debug_assert(first.is_ok(), "snapshot returned before any peer replied")
-    let gates : Map[String, Channel[Result[String, String]]] = Map::new()
+    let gates : Map[String, Channel[Result[String, host_devices::RigRpcError]]] = Map::new()
     for _id in ids {
       match bridge.recv_timeout(5000L) {
         Ok(Some(host_devices::RigHostOp::ForwardRigGrant(workspace, rid, req, reply))) => {
@@ -345,7 +345,7 @@ fn test_rig_slow_peers(w : World) -> Unit {
     debug_assert(svc.rig_workspace_snapshot(ws, ids) == first, "pending snapshot stays stable")
     for rid in ids {
       let gate = match gates.get(rid) { Some(ch) => ch; None => panic("missing gate") }
-      let _ = gate.send(if rid == "r1" { Ok("{\"boot\":\"b1\",\"rev\":1,\"rig\":{\"proof\":true,\"grants\":[]}}") } else { Err("dial timeout") })
+      let _ = gate.send(if rid == "r1" { Ok("{\"boot\":\"b1\",\"rev\":1,\"rig\":{\"proof\":true,\"grants\":[]}}") } else { Err(host_devices::RigRpcError::{ message: "dial timeout", refused: false }) })
       debug_assert(events.wait(retry_ms=5000L) == Some(true), "describe completion woke subscriber")
       let batch = events.drain()
       debug_assert(batch.length() == 1 && batch[0].workspace == ws && batch[0].name == "rig.changed", "rig.changed for this workspace")

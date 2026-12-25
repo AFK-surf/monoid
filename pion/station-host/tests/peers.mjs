@@ -896,9 +896,10 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
       vaultOwnerDb.prepare("UPDATE sessions SET created_by='lin@example.com' WHERE key=?").run(alphaKey);
     } finally { vaultOwnerDb.close(); }
     const captureTok = "tok-elsewhere-0123456789abcdef";
+    const captureCmd = `pwd > capture-marker.txt && printf '%s%s' '${captureTok.slice(0, 14)}' '${captureTok.slice(14)}'`;
     const remoteSaved = await call("secret_save", {
       name: "1Password item", kind: "token", reason: "keep it", about: "captured on beta",
-      command: `pwd > capture-marker.txt && printf '%s' '${captureTok}'`, station: "beta",
+      command: captureCmd, station: "beta",
     });
     assert.ok(!remoteSaved.includes(captureTok), "MCP secret_save reply must never leak captured secret");
     const capReqRow = row(alpha, "SELECT id, status, body FROM vault_requests WHERE session=? AND status='pending' ORDER BY rowid DESC LIMIT 1", alphaKey);
@@ -906,9 +907,12 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     assert.ok(!capReqRow.body.includes(captureTok), "vault_requests body must never leak raw captured secret");
     const capReqBody = JSON.parse(capReqRow.body);
     assert.deepEqual(capReqBody.runOn, { id: beta.id, name: "beta" });
+    assert.equal(capReqBody.command, captureCmd);
     const capCardRow = row(alpha, "SELECT card FROM entries WHERE thread=? AND card IS NOT NULL ORDER BY n DESC LIMIT 1", parentThread);
     assert.ok(capCardRow && capCardRow.card, "expected save card posted in chat");
-    assert.equal(JSON.parse(capCardRow.card).vault.station, "beta");
+    const capCardVault = JSON.parse(capCardRow.card).vault;
+    assert.equal(capCardVault.station, "beta");
+    assert.equal(capCardVault.command, captureCmd);
     const roomHash = createHash("sha256").update(JSON.stringify(["team", alpha.id, alphaKey])).digest("hex");
     const betaMarker = (await readFile(join(beta.dir, "remote", "sessions", roomHash, "work", "capture-marker.txt"), "utf8")).trim();
     assert.ok(betaMarker.endsWith(`/remote/sessions/${roomHash}/work`), betaMarker);

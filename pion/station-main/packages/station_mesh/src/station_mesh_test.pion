@@ -527,6 +527,72 @@ test "RelayRanker skips HTTP pings when connected relays exist and throttles ste
   assert(slow_bare != fast_bare)
 }
 
+test "RelayRanker pick_connected_home and needs_http_ping share ranking and throttle semantics" {
+  let slow = "https://slow.relay.example/"
+  let mid = "https://mid.relay.example/"
+  let fast = "https://fast.relay.example/"
+  let ranker = RelayRanker::new()
+
+  let rows_all_up = [
+    RelayStatusRow::{ url: "https://slow.relay.example", connected: true, conflict: false },
+    RelayStatusRow::{ url: "https://mid.relay.example", connected: true, conflict: false },
+    RelayStatusRow::{ url: "https://fast.relay.example", connected: true, conflict: false },
+  ]
+  // Pre-rank: falls back to first connected row; empty/all-down returns "".
+  assert(ranker.pick_connected_home(rows_all_up) == "https://slow.relay.example")
+  assert(ranker.pick_connected_home([]) == "")
+  assert(ranker.pick_connected_home([RelayStatusRow::{ url: slow, connected: false, conflict: false }]) == "")
+
+  // Empty relays never need HTTP ping; unranked connected relays do.
+  assert(!ranker.needs_http_ping(0L, [], true, connected_relays=[], disconnected_relays=[]))
+  assert(ranker.needs_http_ping(0L, [slow, mid, fast], true, connected_relays=[slow, mid, fast], disconnected_relays=[]))
+  assert(!ranker.needs_http_ping(0L, [slow, mid, fast], false, connected_relays=[slow, mid, fast], disconnected_relays=[]))
+
+  // Rank with slow=3400ms, mid=60ms, fast=25ms.
+  let t0 = 10000L
+  let r1 = ranker.check_tick(
+    t0,
+    [slow, mid, fast],
+    Some(slow),
+    true,
+    false,
+    fn(rs : Array[String]) -> Array[RelayRankSample] {
+      let out : Array[RelayRankSample] = []
+      for u in rs {
+        let ms = if u == fast { 25L } else if u == mid { 60L } else { 3400L }
+        out.push(RelayRankSample::{ relay: u, rtt_ms: Some(ms) })
+      }
+      out
+    },
+    fn(_b : String) -> (Bool, Option[Int64]) { (false, None) },
+    connected_relays=[slow, mid, fast],
+  )
+  assert(r1.up && opt_str_is(r1.reachable, fast))
+
+  // Preferred fast is picked despite index 0 being slow (trailing-slash normalization matches row URL).
+  assert(ranker.pick_connected_home(rows_all_up) == "https://fast.relay.example")
+
+  // Fast disconnects -> picks next fastest connected row (mid, NOT slow).
+  let rows_fast_down = [
+    RelayStatusRow::{ url: "https://slow.relay.example", connected: true, conflict: false },
+    RelayStatusRow::{ url: "https://mid.relay.example", connected: true, conflict: false },
+    RelayStatusRow::{ url: "https://fast.relay.example", connected: false, conflict: false },
+  ]
+  assert(ranker.pick_connected_home(rows_fast_down) == "https://mid.relay.example")
+
+  // needs_http_ping stays false within RELAY_PING_MS while preferred is connected, turns true at RELAY_PING_MS,
+  // when preferred is explicitly disconnected, or when no relays are connected.
+  assert(!ranker.needs_http_ping(t0 + 30000L, [slow, mid, fast], true, connected_relays=[slow, mid, fast], disconnected_relays=[]))
+  assert(!ranker.needs_http_ping(t0 + RELAY_PING_MS - 1L, [slow, mid, fast], true, connected_relays=[slow, mid, fast], disconnected_relays=[]))
+  assert(ranker.needs_http_ping(t0 + RELAY_PING_MS, [slow, mid, fast], true, connected_relays=[slow, mid, fast], disconnected_relays=[]))
+  assert(ranker.needs_http_ping(t0 + 30000L, [slow, mid, fast], true, connected_relays=[slow, mid], disconnected_relays=[fast]))
+  assert(ranker.needs_http_ping(t0 + 30000L, [slow, mid, fast], true, connected_relays=[], disconnected_relays=[slow, mid, fast]))
+
+  // Even when preferred is cleared while ranked remains [fast, mid, slow], fast-down falls back to mid.
+  ranker.preferred = None
+  assert(ranker.pick_connected_home(rows_fast_down) == "https://mid.relay.example")
+}
+
 test "encode_peer_answer_timeout marks transport read timeout separately from business refusals" {
   let v2 = encode_peer_answer_timeout("peer request timed out", true).to_string()
   assert(v2.contains("\"error\":\"peer request timed out\""))

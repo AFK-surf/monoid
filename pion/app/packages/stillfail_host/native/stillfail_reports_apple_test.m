@@ -721,8 +721,37 @@ static void test_core_watch(void) {
   for (int i = 0; i < 4; ++i) pthread_join(workers[i], NULL);
 }
 
+static void test_update_open_record(void) {
+  NSDictionary *gave_up = @{@"build":@17699, @"from":@17681, @"opened":@NO, @"count":@1, @"tries":@7,
+                            @"reason":@"no error, no process; killed as it started", @"at":@1000, @"retryAt":@2800};
+  check(sf_update_open_held(gave_up, 17699, 1001), "held right after it was given up");
+  check(sf_update_open_held(gave_up, 17699, 2799), "held till its hold ends");
+  check(!sf_update_open_held(gave_up, 17699, 2800), "its hold ends");
+  check(!sf_update_open_held(gave_up, 17700, 1001), "the next build is not held");
+  check(!sf_update_open_held(gave_up, 17699, -90000), "a clock put back holds nothing");
+  check(!sf_update_open_held(nil, 17699, 1001) && !sf_update_open_held(@{}, 0, 0), "no record, no hold");
+  check(!sf_update_open_held(@{@"build":@"17699", @"retryAt":@"2800"}, 17699, 1001), "a foreign record holds nothing");
+  NSString *key = nil;
+  check_eq(sf_update_open_detail(gave_up, &key),
+           @"outcome=gave_up build=17699 from=17681 tries=7 count=1 reason=no error, no process; killed as it started",
+           "what was given up is said");
+  check_eq(key, @"17699@1000", "one update, one key");
+  NSMutableDictionary *opened = [gave_up mutableCopy];
+  opened[@"opened"] = @YES;
+  opened[@"tries"] = @3;
+  opened[@"count"] = @0;
+  check(!sf_update_open_held(opened, 17699, 1001), "one that opened is not held");
+  check_eq(sf_update_open_detail(opened, &key),
+           @"outcome=opened build=17699 from=17681 tries=3 count=0 reason=no error, no process; killed as it started",
+           "one that opened in the end is said too");
+  opened[@"reason"] = [@"" stringByPaddingToLength:999 withString:@"x" startingAtIndex:0];
+  check(sf_update_open_detail(opened, &key).length < 300, "a long reason is cut");
+  check(!sf_update_open_detail(nil, &key) && !sf_update_open_detail(@{@"build":@"x"}, &key), "no record, nothing said");
+}
+
 int main(void) {
   @autoreleasepool {
+    test_update_open_record();
     test_core_watch();
     test_trace_summary_trigger_and_full();
     test_trace_summary_caps_and_utf8();

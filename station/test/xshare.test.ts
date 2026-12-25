@@ -341,6 +341,27 @@ test("the pages share a chat (its starter or a manager) and say which station to
   // One chat shared, the other asked for: the first is stopped first.
   assert.equal((await raw("a@x", "member", { to, write: false, thread: chat.id }))[0], 200);
   assert.deepEqual(await raw("a@x", "member", { to, write: false, thread: second.id }), refusal(409, "another chat of this agent is shared: stop sharing that one first", "xshare.otherShared"));
+  // One whose email changed is the starter still; the account their email went to is not.
+  store.insertSession({ key: "s3", connect: "ds", runtime: "claude", profile: "cc", workspace: "/w/s3", token: "t3", createdAt: 1, lastActiveAt: 1 });
+  const early = store.openThreadOf("ember", "CHAT", "3.3", null, "lin@x", "s3");
+  store.db.prepare("UPDATE threads SET created_at=3600000 WHERE id=?").run(early.id);
+  const had = store.db.prepare("INSERT INTO account_emails(ws,sub,email,first_at,last_at,cred_iat) VALUES(?,?,?,?,?,?)");
+  const account = async (sub: string, email: string) => {
+    const viewer = { sub, email, name: email, role: "member", workspace: W1, device: "d" };
+    const a = await admin.handle({ method: "PUT", path: "/sessions/s3/xshare", query: [], headers: {}, body: Buffer.from(JSON.stringify({ to, write: false })), viewer, lang: "en" } as any);
+    return a.status;
+  };
+  had.run(W1, "acct-lin", "lin@x", 3600000, 7200000, 1);
+  // (the next to have it, not kept yet as the store could not be written)
+  store.db.exec("CREATE TRIGGER no_more BEFORE INSERT ON account_emails WHEN NEW.sub='acct-mei' BEGIN SELECT RAISE(ABORT, 'no'); END");
+  assert.equal(await account("acct-mei", "lin@x"), 403);
+  store.db.exec("DROP TRIGGER no_more");
+  had.run(W1, "acct-mei", "lin@x", 36000000, 39600000, 3);
+  assert.equal(await account("acct-mei", "lin@x"), 403, "while the one before has no other email known");
+  assert.equal(await account("acct-lin", "lin@x"), 403, "nor by a credential from before");
+  had.run(W1, "acct-lin", "lin.new@x", 18000000, 21600000, 2);
+  assert.equal(await account("acct-mei", "lin@x"), 403);
+  assert.equal(await account("acct-lin", "Lin.New@x"), 200);
   // Any member says this workspace takes chats from a station of another.
   assert.deepEqual(await ask("b@x", "member", "PUT", "/xshare/hosts", { workspace: W2, name: "Home", station: P, stationName: "laptop" }), [200, { ok: true }]);
   assert.equal((await ask("b@x", "member", "PUT", "/xshare/hosts", { workspace: W1, name: "self", station: P }))[0], 400);

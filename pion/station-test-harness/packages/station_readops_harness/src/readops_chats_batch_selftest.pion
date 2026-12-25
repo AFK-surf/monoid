@@ -204,6 +204,7 @@ pub fn rcb_batch_boundaries(db : sql_db::Db, client : builders_core::ShellClient
     Err(e) => return Err("archive all failed: " + e.message)
   }
   let known = readops_core::Known::of(
+    db,
     client,
     temp_dir,
     "/",

@@ -126,9 +126,9 @@ fn nudge_undeclared(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   }
   let asked_out = !n.lost && n.count >= most
   let srow = match session_going_on(db,key) {
-    Some(r) if !asked_out && !owner.rooms.held(key) => r
+    Some(r) if !asked_out && !owner.rooms.held(key) && !owner.leaving() => r
     _ => {
-      // (one held is not asked now, which is no giving up)
+      // (one held, or as the station stops, is not asked now, which is no giving up)
       if asked_out { turn_gave_up(Some(w),db,owner,key,run.turn,n.answer,owner.wall_ms(w)) }
       let _ = owner.nudging.remove(key)
       clear_said_turn(owner, key)

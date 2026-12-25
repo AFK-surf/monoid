@@ -31,6 +31,30 @@ test("cloud.json round-trips Hub settings and drops invalid Hub settings", (t) =
   assert.deepEqual(readState(data), enrolled);
 });
 
+test("the workspaces a station is in are not known without a cloud.json, stay as they were while it does not read, and are none once removed", async () => {
+  const data = mkdtempSync(join(tmpdir(), "cloud-known-"));
+  const none = new Cloud(data, false);
+  assert.equal(none.knownWorkspaces(), null);
+  await none.close();
+  writeState(data, enrolled);
+  const cloud = new Cloud(data, false);
+  try {
+    const file = join(data, "mesh", "cloud.json");
+    assert.deepEqual(cloud.knownWorkspaces(), [enrolled.workspace]);
+    writeFileSync(file, "{");
+    cloud.reload();
+    assert.deepEqual(cloud.knownWorkspaces(), [enrolled.workspace]);
+    writeFileSync(file, "{}");
+    cloud.reload();
+    assert.equal(cloud.knownWorkspaces(), null);
+    writeFileSync(file, JSON.stringify({ ...enrolled, removed_at: 1 }));
+    cloud.reload();
+    assert.deepEqual(cloud.knownWorkspaces(), []);
+  } finally {
+    await cloud.close();
+  }
+});
+
 test("reloading a Cloud update keeps the Hub and only tells listeners when the state changes", async () => {
   const data = mkdtempSync(join(tmpdir(), "cloud-hub-reload-"));
   writeState(data, enrolled);

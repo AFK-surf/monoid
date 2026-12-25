@@ -27,6 +27,14 @@ fn pow_address(i : Int) -> String {
   OPS_WS + "/st" + i.to_string()
 }
 
+/// Station `st`'s pace whole, as it is held.
+fn ClientCore::profile_pace_value(self : ClientCore, st : String) -> base_codec::Json {
+  if !self.station_read_open(st) {
+    return base_codec::Json::Null
+  }
+  pace_whole(self.pace_held(st))
+}
+
 /// The moment the accounts' windows are read against (the runtime's clock starts at none).
 let POW_RESET : Int64 = 160L * 3600000L
 
@@ -505,7 +513,7 @@ test "multiple stations' pace due at once flush one per turn so app messages run
   pow_must(rt.next_timer() == Some(rt.now()), "turn 1 armed 0ms next-turn wake")
 
   // App message runs between station 1's write and station 2's write and sees the latest held pace.
-  let reply = core.handle_wire("{\"id\":99,\"subscribe\":{\"topic\":\"profilePace\",\"station\":\"" + pow_address(2) + "\"}}")
+  let reply = core.handle_wire("{\"id\":99,\"subscribe\":{\"topic\":\"modelCache\",\"scope\":\"" + OPS_WS + "\"}}")
   let _ = rt.run_ready()
   let mut saw_sub = match reply {
     Some((json, _)) => json.contains("\"id\":99")

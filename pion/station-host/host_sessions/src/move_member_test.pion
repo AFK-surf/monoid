@@ -41,7 +41,7 @@ test "move-member: a member cannot rename a chat from acceptance, before hold" (
     let path = "/sessions/" + k + "/title"
     let ask = move_ask(inbox,token,path,body="{\"title\":\"After\"}",idem="rename")
     debug_assert(unseen_path(db, ask.viewer, "POST", path, fn() -> String { "moved" }).is_none(), "visible")
-    match admit_member_write(db,owner,ask) {
+    match admit_member_write(w,db,owner,ask) {
       Some(a) => {
         let r = member_session_title(db,ev,k,input_of(a.body).unwrap_or(base_codec::json_null()))
         a.answer_projected(r.status,"application/json",r.body,once_compat_project)
@@ -75,10 +75,10 @@ test "move-member: an admitted attachment write survives disconnect, settles onc
   let inbox = host_mesh::PlaneInbox::new()
   let path = "/threads/" + tid.to_string() + "/messages"
   let send = fn(t : Int64) -> Option[host_mesh::MemberAsk] {
-    admit_member_write(db,owner,move_ask(inbox,t,path,body="{\"text\":\"hello\",\"attachments\":[]}",idem="message"))
+    admit_member_write(w,db,owner,move_ask(inbox,t,path,body="{\"text\":\"hello\",\"attachments\":[]}",idem="message"))
   }
   let a = match send(1L) { Some(a) => a; None => panic("first send") }
-  let b = match admit_member_write(db,owner,move_ask(inbox,2L,path)) { Some(b) => b; None => panic("keyless") }
+  let b = match admit_member_write(w,db,owner,move_ask(inbox,2L,path)) { Some(b) => b; None => panic("keyless") }
   h.shown.begin("one","ws1","B","Office",[key])
   debug_assert(send(3L).is_none(),"joined in flight")
   debug_assert(match inbox.input.try_recv() { Ok(Some(_)) => false; _ => true },"no premature reply")
@@ -96,8 +96,33 @@ test "move-member: an admitted attachment write survives disconnect, settles onc
   let _ = move_answer(inbox,1L,200)
   debug_assert(move_answer(inbox,3L,200) == "{\"n\":1}","joined")
   debug_assert(send(4L).is_none() && move_answer(inbox,4L,200) == "{\"n\":1}","replayed")
-  debug_assert(admit_member_write(db,owner,move_ask(inbox,5L,path,idem="new")).is_none(),"new send")
+  debug_assert(admit_member_write(w,db,owner,move_ask(inbox,5L,path,idem="new")).is_none(),"new send")
   moving_answer(inbox,5L)
+  db.close()
+}
+
+test "a message the store keeps from days ago is answered at the door, nothing of it looked at again; a store that does not read is 503" (w : World) {
+  station_sys::set_world(w)
+  let (dir,db,_,tid) = tc_chat([])
+  let owner = wt_test_owner(dir)
+  debug_assert(owner.once.recover(db, host_shim::wall_ms()).is_none(), "recovered")
+  debug_assert(db.run("INSERT INTO kept_sends(viewer, workspace, thread, key, at, status, headers, body) VALUES(?1, ?2, ?3, 'days', 1000, 200, '{}', '{\"n\":7}')", [base_codec::json_str(move_ask(host_mesh::PlaneInbox::new(),0L,"/").viewer.email), base_codec::json_str("ws1"), sql_db::int64_to_json(tid)]).is_ok(), "kept days ago")
+  let inbox = host_mesh::PlaneInbox::new()
+  let path = "/threads/" + tid.to_string() + "/messages"
+  let before = count_of(db, "SELECT COUNT(*) AS n FROM entries", [])
+  // (its file is gone since: never asked)
+  let body = "{\"text\":\"hello\",\"attachments\":[{\"path\":\"/gone.txt\"}]}"
+  debug_assert(admit_member_write(w, db,owner,move_ask(inbox,1L,path,body=body,idem="days")).is_none(), "answered at the door")
+  debug_assert(move_answer(inbox,1L,200) == "{\"n\":7}", "as it was first")
+  let new = match admit_member_write(w, db,owner,move_ask(inbox,2L,path,idem="new")) { Some(a) => a; None => panic("a new key is served") }
+  new.answer(503,"application/json","{}")
+  let _ = move_answer(inbox,2L,503)
+  debug_assert(db.exec("ALTER TABLE kept_sends RENAME TO kept_away").is_ok(), "a store that does not read")
+  debug_assert(admit_member_write(w, db,owner,move_ask(inbox,3L,path,idem="new")).is_none(), "refused")
+  let _ = move_answer(inbox,3L,503)
+  debug_assert(db.exec("ALTER TABLE kept_away RENAME TO kept_sends").is_ok(), "read again")
+  debug_assert(admit_member_write(w, db,owner,move_ask(inbox,4L,path,idem="new")) is Some(_), "its key was let go: served")
+  debug_assert(count_of(db, "SELECT COUNT(*) AS n FROM entries", []) == before, "nothing written")
   db.close()
 }
 
@@ -116,19 +141,19 @@ test "move-member: only the actual batch chat, its agents and jobs are read-only
   for route in [("POST","/sessions/agent/settings"),("POST","/jobs/j/stop"),("POST","/sessions/chat%3Atc1/archive"),("DELETE","/sessions/agent"),("POST","/sessions/resume-interrupted"),("POST","/sessions/dismiss-interrupted"),("PUT",path + "/closed-card"),("POST",path + "/proposals/1/resolve"),("PUT",path + "/title"),
     ("PUT",path + "/hidden"),("PUT",path + "/muted"),("PUT",path + "/keep"),("DELETE",path + "/keep"),
     ("PUT","/sessions/agent/pin"),("DELETE","/sessions/agent/pin"),("PUT",path + "/dismissed")] {
-    debug_assert(admit_member_write(db,owner,move_ask(inbox,1L,route.1,method=route.0)).is_none(),route.1)
+    debug_assert(admit_member_write(w,db,owner,move_ask(inbox,1L,route.1,method=route.0)).is_none(),route.1)
     moving_answer(inbox,1L)
   }
   debug_assert(owner.interrupted.contains("agent"),"batch untouched")
   for route in [("GET",path),("PUT",path + "/read"),("POST","/move/stop"),("POST","/move/pause"),("POST","/move/resume"),("POST","/vault/grants"),("POST",path + "/selection-intent")] {
-    let a = match admit_member_write(db,owner,move_ask(inbox,2L,route.1,method=route.0)) { Some(a) => a; None => panic(route.1) }
+    let a = match admit_member_write(w,db,owner,move_ask(inbox,2L,route.1,method=route.0)) { Some(a) => a; None => panic(route.1) }
     a.answer(200,"application/json","{}")
     let _ = move_answer(inbox,2L,200)
   }
   debug_assert(db.exec("INSERT INTO handed_over(session,station,ws,there,at) VALUES('chat:tc1','B','ws1',0,1)").is_ok(),"gone")
   let restarted = wt_test_owner(dir)
   let ask = move_ask(inbox,3L,"/sessions/chat%3Atc1/title")
-  debug_assert(admit_member_write(db,restarted,ask).is_none(),"gone before show")
+  debug_assert(admit_member_write(w,db,restarted,ask).is_none(),"gone before show")
   moving_answer(inbox,3L)
   debug_assert(db.exec("UPDATE sessions SET ws='handed:ws1' WHERE key='chat:tc1'").is_ok(),"shown")
   for ws in ["ws1","ws2"] {
@@ -173,7 +198,7 @@ test "move-member: waiting for a write keeps only this chat preparing, cancellat
   debug_assert(station_sys::write_file_atomic(src,"movie".to_bytes()),"clip")
   let files = base_codec::json_arr([base_codec::json_obj([("name",base_codec::json_str("clip.webm")),("path",base_codec::json_str(src))])])
   let body = base_codec::json_stringify(base_codec::json_obj([("attachments",files)]))
-  let ask = match admit_member_write(db,owner,move_ask(inbox,1L,"/threads/1/messages",body=body)) { Some(a) => a; None => panic("send") }
+  let ask = match admit_member_write(w,db,owner,move_ask(inbox,1L,"/threads/1/messages",body=body)) { Some(a) => a; None => panic("send") }
   let pool = WaitPool::new(1,4)
   debug_assert(submit_message_prep(owner,pool,db,"1",body,ask.cancel,fn(res : Result[String,String]) -> Unit {
     match res { Ok(_) => ask.answer(200,"application/json","{}"); Err(e) => panic(e) }
@@ -225,15 +250,15 @@ test "move-member: home and member targets share one scoped read and database er
   debug_assert(db.exec("UPDATE threads SET home='b' WHERE id=1; INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'c','ember',1)").is_ok(),"other workspace")
   let ask = move_ask(inbox,1L,"/threads/1/title",method="PUT",idem="scope")
   h.shown.begin("one","ws2","B","Office",["c"])
-  let a = match admit_member_write(db,owner,ask) { Some(a) => a; _ => panic("other workspace") }
+  let a = match admit_member_write(w,db,owner,ask) { Some(a) => a; _ => panic("other workspace") }
   debug_assert(owner.rooms.writing("a") && owner.rooms.writing("b") && !owner.rooms.writing("c"),"only visible actual targets")
   a.answer(503,"application/json","{}")
   let _ = move_answer(inbox,1L,503)
   h.shown.begin("two","ws1","B","Office",["b"])
-  debug_assert(admit_member_write(db,owner,ask).is_none(),"home")
+  debug_assert(admit_member_write(w,db,owner,ask).is_none(),"home")
   moving_answer(inbox,1L)
   debug_assert(db.exec("DROP TABLE handed_over").is_ok(),"simulate read failure")
-  debug_assert(admit_member_write(db,owner,ask).is_none(),"read failure")
+  debug_assert(admit_member_write(w,db,owner,ask).is_none(),"read failure")
   let _ = move_answer(inbox,1L,503)
   db.close()
 }
@@ -256,7 +281,7 @@ test "move-member: the CC result outlives the receipt and settles after storing 
   let owner = wt_test_owner(dir)
   let inbox = host_mesh::PlaneInbox::new()
   let path = "/threads/" + tid.to_string() + "/messages"
-  let ask = match admit_member_write(db,owner,move_ask(inbox,1L,path,body="{\"cc\":[42]}")) { Some(a) => a; None => panic("send") }
+  let ask = match admit_member_write(w,db,owner,move_ask(inbox,1L,path,body="{\"cc\":[42]}")) { Some(a) => a; None => panic("send") }
   debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(42,'feishu:app1','oc_remote','om_root',1000); INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(42,'chat:tc1','app1',1000)").is_ok(),"linked thread")
   let completion = ask.follow_up()
   let draining = ask.follow_up()
@@ -291,7 +316,7 @@ test "move-member: wait=false refuses a real turn but waits for admitted writes,
     handle_hold_all_or_wait(db,jobs,owner,keys,ch)
     ch.recv()
   }
-  let ask = match admit_member_write(db,owner,move_ask(inbox,1L,"/threads/" + tid.to_string() + "/messages")) {
+  let ask = match admit_member_write(w,db,owner,move_ask(inbox,1L,"/threads/" + tid.to_string() + "/messages")) {
     Some(a) => a
     None => panic("admit before move")
   }

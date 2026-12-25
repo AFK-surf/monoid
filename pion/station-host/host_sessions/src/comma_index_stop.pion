@@ -48,7 +48,7 @@ fn index_stop_said(stop : Option[IndexStop]) -> Bool {
 // The station's store opened for one job's reads, stopped on `stop`'s word.
 fn stopped_store_open(data : String, wait_ms : Int, stop : Option[IndexStop]) -> Result[sql_db::Db, String] {
   if index_stop_said(stop) { return Err(READ_STOPPED) }
-  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=wait_ms) { Ok(d) => d; Err(e) => return Err(e.message) }
+  let db = match sql_db::Db::attach_brief(data + "/stillfail.db", wait_ms=wait_ms) { Ok(d) => d; Err(e) => return Err(e.message) }
   index_stop_on(stop, db)?
   Ok(db)
 }

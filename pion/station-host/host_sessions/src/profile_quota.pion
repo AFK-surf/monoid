@@ -430,7 +430,7 @@ fn check_kimi_quota_core(
       Err(_) => base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.kimiNoWindows", [])), now))
     }
     Ok((st, text)) => quota_refused_saying("Kimi Code ", st, text, words, now)
-    Err(_) => base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.unreachable", [])), now))
+    Err(_) => quota_unreachable(words, now)
   }
 }
 
@@ -690,6 +690,28 @@ fn check_quota_static_dispatch(kind : String, runtime : String, service : String
 
 /// Runs the live quota probe for any profile across all runtimes (`station/src/accounts/quota.ts` `checkQuota`).
 pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : String, profile : base_codec::Json) -> base_codec::Json {
+  let said = check_quota_read(w, stop, data, profile)
+  if !(prop(said, "unreachable") is Bool(true)) { return said }
+  // (an account bound to an egress never goes by the station's own proxy settings: nothing to set there)
+  let id = field(profile, "id")
+  let route = host_upkeep::pool_egress_for(Some(w), data, id, share_id=field(prop(profile, "share"), "id"), pool_borrowed=Some(host_upkeep::is_pool_borrowed_profile(profile)))
+  // (Codex, Grok Build and Antigravity are asked by their own programs, which a cgroup holds and which may take `socks`)
+  let by_program = field(prop(profile, "access"), "kind") == "subscription" && ["codex", "grok", "agy"].contains(field(profile, "runtime"))
+  match route {
+    host_upkeep::PoolEgressRoute::EgressDefault => {
+      if by_program { return said }
+      let cfg = disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null())
+      match host_upkeep::account_request_via(data, cfg, profile, "https://provider.invalid/") {
+        Err(why) => with_key(said, "detail", base_codec::json_str(why))
+        Ok(_) => said
+      }
+    }
+    host_upkeep::PoolEgressRoute::EgressCgroup(_) if !by_program => with_key(without_key(said, "unreachable"), "detail", base_codec::json_str(host_upkeep::egress_cgroup_refusal(data)))
+    _ => without_key(said, "unreachable")
+  }
+}
+
+fn check_quota_read(w : World, stop : host_runtime::CancelToken, data : String, profile : base_codec::Json) -> base_codec::Json {
   let words = host_upkeep::config_lang(w, data)
   let now = clock_now_ms(w)
   let access = prop(profile, "access")
@@ -708,7 +730,7 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
         Err(_) => return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.planUnavailable", [])), now))
       }
       Ok((st, text, _)) => return quota_refused_saying("OpenCode Go ", st, text, words, now)
-      Err(_) => return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.unreachable", [])), now))
+      Err(_) => return quota_unreachable(words, now)
     }
   }
 
@@ -733,6 +755,7 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
           let ws = match base_codec::json_parse(body) { Ok(j) => minimax_windows_of(j); Err(_) => [] }
           if ws.length() > 0 { return base_codec::json_obj(make_quota("ok", ws, None, now)) }
         }
+        Err(_) => return quota_unreachable(words, now)
         _ => ()
       }
       return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.planUnavailable", [])), now))
@@ -744,6 +767,7 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
           let ws = match base_codec::json_parse(body) { Ok(j) => glm_coding_windows_of(j); Err(_) => [] }
           if ws.length() > 0 { return base_codec::json_obj(make_quota("ok", ws, None, now)) }
         }
+        Err(_) => return quota_unreachable(words, now)
         _ => ()
       }
       return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.planUnavailable", [])), now))
@@ -809,7 +833,7 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
             Err(_) => return base_codec::json_obj(make_quota("unsupported", [], None, now))
           }
           Ok((st, text, _)) => return quota_refused_saying("GitHub Copilot", st, text, words, now)
-          Err(_) => return quota_unanswered(words.tr("station.quota.unreachable", []), now)
+          Err(_) => return quota_unreachable(words, now)
         }
       }
       "claude" => {
@@ -876,6 +900,10 @@ fn claude_quota_renew_err(err : ClaudeRenewErr, words : host_upkeep::Words, now 
   }
   let fs = make_quota("unavailable", [], Some(detail), now)
   fs.push((flag, base_codec::json_bool(true)))
+  if match err { RenewFailed(m) => m == CLAUDE_RENEW_NO_ANSWER; _ => false } {
+    fs.push(("unanswered", base_codec::json_bool(true)))
+    fs.push(("unreachable", base_codec::json_bool(true)))
+  }
   base_codec::json_obj(fs)
 }
 
@@ -939,8 +967,18 @@ fn claude_quota_with_refresh_core(
       }
       quota_refused_saying("Anthropic ", st, text, words, now, retry_after_ms=retry_after_ms)
     }
-    Err(_) => quota_unanswered(words.tr("station.quota.unreachable", []), now)
+    Err(_) => quota_unreachable(words, now)
   }
+}
+
+/// An allowance whose provider was not reached at all: no connection, or no answer in time (never one that answered with
+/// an error, nor a sign-in that is over). `unreachable` says so beside the words, for the apps to say what can be done
+/// about it; it is kept with the allowance.
+fn quota_unreachable(words : host_upkeep::Words, now : Int64) -> base_codec::Json {
+  let fs = make_quota("unavailable", [], Some(words.tr("station.quota.unreachable", [])), now)
+  fs.push(("unanswered", base_codec::json_bool(true)))
+  fs.push(("unreachable", base_codec::json_bool(true)))
+  base_codec::json_obj(fs)
 }
 
 fn quota_unanswered(detail : String, now : Int64) -> base_codec::Json {
@@ -1014,7 +1052,7 @@ fn grok_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, 
       Some(answer) => grok_quota_answer(answer, words, now)
       None => quota_unanswered(words.tr("station.quota.planUnavailable", []), now)
     }
-    None => quota_unanswered(words.tr("station.quota.unreachable", []), now)
+    None => quota_unreachable(words, now)
   }
 }
 

@@ -125,10 +125,35 @@ pub fn CopyHistory::record(self : CopyHistory, ws : String, at : Int64, kind : S
   })
 }
 
-// What the last restore came to, as a record (copies.ts `#restoredRecord`): `name` what the settings call a station or
-// an S3 target by its id.
-fn CopyHistory::restored_record(self : CopyHistory, name : (Bool,String) -> String) -> Option[base_codec::Json] {
-  let o = match base_codec::json_parse(self.restored) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => return None }
+// What the last restore came to (restore.ts `Outcome`), for the workspace it was of alone (copies.ts `#restoredIn`).
+fn CopyHistory::restored_in(self : CopyHistory, w : World, ws : String) -> Option[base_codec::Json] {
+  if self.restored == "" { return None }
+  let fs = match base_codec::json_parse(self.restored) { Ok(Obj(fs)) => fs; _ => return None }
+  if ws == "" || restored_ws(w, self.data, base_codec::json_obj(fs)) != ws { return None }
+  // (where the Live copy lies is this station's to know)
+  let told : Array[(String,base_codec::Json)] = []
+  for kv in fs { if kv.0 != "liveSource" { told.push(kv) } }
+  Some(base_codec::json_obj(told))
+}
+
+// Whose restore `o` was (restore.ts `restoredWs`): the workspace it says, else what its source leaves no doubt of (the
+// Live copy's own, or that of a target one workspace alone reads), else the home one. "": no one's known.
+fn restored_ws(w : World, data : String, o : base_codec::Json) -> String {
+  let said = str_at(o,"workspace")
+  if said != "" { return said }
+  let live = match base_codec::json_get(o,"liveSource") { Some(s) => str_at(s,"workspace"); None => "" }
+  if live != "" { return live }
+  let from = str_at(o,"from")
+  if from.starts_with("s3:") {
+    let id = from.slice(3,from.length())
+    for t in backup_config(w,data).s3 { if t.id == id && !t.legacy && t.ws != "" { return t.ws } }
+  }
+  cloud_home_ws(w,data).unwrap_or("")
+}
+
+// A restore's outcome as a record (copies.ts `#restoredRecord`): `name` what the settings call a station or an S3 target
+// by its id.
+fn restored_record(o : base_codec::Json, name : (Bool,String) -> String) -> base_codec::Json {
   let from = str_at(o,"from")
   let is_s3 = from.starts_with("s3:")
   let target = if is_s3 { from.slice(3,from.length()) } else { from }
@@ -137,7 +162,7 @@ fn CopyHistory::restored_record(self : CopyHistory, name : (Bool,String) -> Stri
   let error = match base_codec::json_get(o,"error") { Some(Str(e)) => base_codec::json_str(e); _ => base_codec::json_null() }
   let rows = match base_codec::json_get(o,"rows") { Some(r) => r; None => base_codec::json_null() }
   let at = num_at(o,"at")
-  Some(base_codec::json_obj([
+  base_codec::json_obj([
     ("id",base_codec::json_str("restore-" + at.to_int64().to_string())),("at",base_codec::json_get(o,"at").unwrap_or(base_codec::json_int(0))),
     ("kind",base_codec::json_str("restore")),("targetKind",base_codec::json_str(if is_s3 { "s3" } else { "station" })),
     ("target",base_codec::json_str(target)),("targetName",base_codec::json_str(target_name)),
@@ -146,18 +171,19 @@ fn CopyHistory::restored_record(self : CopyHistory, name : (Bool,String) -> Stri
     ("messages",match base_codec::json_get(rows,"entries") { Some(Num(d,r)) => base_codec::Json::Num(d,r); _ => base_codec::json_int(0) }),
     ("batches",base_codec::json_int(0)),("bytes",base_codec::json_int(0)),
     ("reason",if reason == "" { base_codec::json_null() } else { base_codec::json_str(reason) }),("error",error),
-  ]))
+  ])
 }
 
 // Workspace `ws`'s last `limit` records (1 to HISTORY_MAX, 30 when not a number), newest first (copies.ts `history`).
-pub fn CopyHistory::list(self : CopyHistory, ws : String, limit : Int, name : (Bool,String) -> String) -> base_codec::Json {
+pub fn CopyHistory::list(self : CopyHistory, w : World, ws : String, limit : Int, name : (Bool,String) -> String) -> base_codec::Json {
   let n = if limit < 1 { 1 } else if limit > HISTORY_MAX { HISTORY_MAX } else { limit }
   let out : Array[base_codec::Json] = []
   self.lists.with_lock(fn(lists) {
     match lists.get(ws) { Some(l) => { for t in l { match base_codec::json_parse(t) { Ok(j) => out.push(j); Err(_) => () } } }; None => () }
   })
-  match self.restored_record(name) {
-    Some(r) => {
+  match self.restored_in(w,ws) {
+    Some(o) => {
+      let r = restored_record(o,name)
       let at = num_at(r,"at")
       let mut has = false
       for x in out { if str_at(x,"kind") == "restore" && num_at(x,"at") == at { has = true } }

@@ -79,7 +79,7 @@ test "F83/F84 ChatMessages ts index: first_seq_by_ts, last_key_by_ts, duplicates
 test "F87 downloads index: drive/file/keeping first-match, key collision safety, signal reactivity, 2-slot cache and reset" {
   downloads_reset()
   let sig1 : signals::Signal[Option[codec::Json]] = signals::signal(Some(parse_json_ok(
-    "{\"downloads\":[{\"id\":\"d1\",\"station\":\"ws/s:1\",\"root\":\"/r\",\"path\":\"a:b\",\"key\":\"k1\",\"name\":\"n1\"},{\"id\":\"d2\",\"station\":\"ws/s:1\",\"root\":\"/r\",\"path\":\"a:b\",\"key\":\"k1\",\"name\":\"n1\"},{\"id\":\"d3\",\"station\":\"ws/s\",\"root\":\"1:/r\",\"path\":\"a:b\",\"key\":\"k2\",\"name\":\"n2\"},{\"id\":\"d4\",\"station\":\"ws/s1\",\"key\":\"chat1\",\"name\":\"doc.pdf\"}],\"keeping\":[{\"id\":\"kp1\",\"station\":\"ws/s1\",\"key\":\"chat1\",\"name\":\"vid.mp4\",\"state\":\"going\"},{\"id\":\"kp2\",\"station\":\"ws/s1\",\"key\":\"chat1\",\"name\":\"vid.mp4\",\"state\":\"queued\"}]}",
+    "{\"downloads\":[{\"id\":\"d1\",\"state\":\"going\",\"title\":\"\",\"size\":0,\"loaded\":0,\"progress\":0,\"active\":true,\"statusText\":\"\",\"startedAt\":0,\"station\":\"ws/s:1\",\"root\":\"/r\",\"path\":\"a:b\",\"key\":\"k1\",\"name\":\"n1\"},{\"id\":\"d2\",\"state\":\"going\",\"title\":\"\",\"size\":0,\"loaded\":0,\"progress\":0,\"active\":true,\"statusText\":\"\",\"startedAt\":0,\"station\":\"ws/s:1\",\"root\":\"/r\",\"path\":\"a:b\",\"key\":\"k1\",\"name\":\"n1\"},{\"id\":\"d3\",\"state\":\"going\",\"title\":\"\",\"size\":0,\"loaded\":0,\"progress\":0,\"active\":true,\"statusText\":\"\",\"startedAt\":0,\"station\":\"ws/s\",\"root\":\"1:/r\",\"path\":\"a:b\",\"key\":\"k2\",\"name\":\"n2\"},{\"id\":\"d4\",\"state\":\"going\",\"title\":\"\",\"size\":0,\"loaded\":0,\"progress\":0,\"active\":true,\"statusText\":\"\",\"startedAt\":0,\"station\":\"ws/s1\",\"key\":\"chat1\",\"name\":\"doc.pdf\"}],\"keeping\":[{\"id\":\"kp1\",\"title\":\"\",\"size\":0,\"loaded\":0,\"progress\":0,\"active\":true,\"statusText\":\"\",\"startedAt\":0,\"station\":\"ws/s1\",\"key\":\"chat1\",\"name\":\"vid.mp4\",\"state\":\"going\"},{\"id\":\"kp2\",\"title\":\"\",\"size\":0,\"loaded\":0,\"progress\":0,\"active\":true,\"statusText\":\"\",\"startedAt\":0,\"station\":\"ws/s1\",\"key\":\"chat1\",\"name\":\"vid.mp4\",\"state\":\"queued\"}]}",
   )))
   let base = made_source()
   let src1 = Source::{ ..base, topic_read: fn(name, _) {
@@ -91,28 +91,28 @@ test "F87 downloads index: drive/file/keeping first-match, key collision safety,
   } }
 
   // First match wins for duplicate drive and chat entries.
-  guard download_of_drive(src1, "ws/s:1", "/r", "a:b") is Some(g1) && settings::text(Some(g1), "id") == "d1" else { panic("expected d1") }
+  guard download_of_drive(src1, "ws/s:1", "/r", "a:b") is Some(g1) && g1.id == "d1" else { panic("expected d1") }
   // Colon-containing keys must not collide across field boundaries.
-  guard download_of_drive(src1, "ws/s", "1:/r", "a:b") is Some(g3) && settings::text(Some(g3), "id") == "d3" else { panic("expected d3") }
+  guard download_of_drive(src1, "ws/s", "1:/r", "a:b") is Some(g3) && g3.id == "d3" else { panic("expected d3") }
   // Entry without `root` field must NOT match download_of_drive, but MUST match download_of.
   if !(download_of_drive(src1, "ws/s1", "", "") is Option::None) { panic("entry without root must not match drive") }
-  guard download_of(src1, "ws/s1", "chat1", "doc.pdf") is Some(g4) && settings::text(Some(g4), "id") == "d4" else { panic("expected d4") }
+  guard download_of(src1, "ws/s1", "chat1", "doc.pdf") is Some(g4) && g4.id == "d4" else { panic("expected d4") }
   // Keeping first match wins.
-  guard keeping_of(src1, "ws/s1", "chat1", "vid.mp4") is Some(kp) && settings::text(Some(kp), "id") == "kp1" else { panic("expected kp1") }
+  guard keeping_of(src1, "ws/s1", "chat1", "vid.mp4") is Some(kp) && kp.id == "kp1" else { panic("expected kp1") }
 
   // Reactive dependency: updating sig1 must recompute a computed reading download_of_drive.
   let c = signals::computed(fn(_) {
     match download_of_drive(src1, "ws/s:1", "/r", "a:b") {
-      Some(d) => settings::text(Some(d), "id")
+      Some(d) => d.id
       Option::None => ""
     }
   })
   if !(c.get() == "d1") { panic("expected d1 initially") }
-  sig1.set(Some(parse_json_ok("{\"downloads\":[{\"id\":\"d9\",\"station\":\"ws/s:1\",\"root\":\"/r\",\"path\":\"a:b\"}],\"keeping\":[]}")))
+  sig1.set(Some(parse_json_ok("{\"downloads\":[{\"id\":\"d9\",\"state\":\"going\",\"title\":\"\",\"size\":0,\"loaded\":0,\"progress\":0,\"active\":true,\"statusText\":\"\",\"startedAt\":0,\"station\":\"ws/s:1\",\"root\":\"/r\",\"path\":\"a:b\",\"name\":\"n1\"}],\"keeping\":[]}")))
   if !(c.get() == "d9") { panic("expected d9 after signal update") }
 
   // Second source alternating with first must keep 2-slot cache accurate.
-  let sig2 : signals::Signal[Option[codec::Json]] = signals::signal(Some(parse_json_ok("{\"downloads\":[{\"id\":\"other\",\"station\":\"ws/s:1\",\"root\":\"/r\",\"path\":\"a:b\"}],\"keeping\":[]}")))
+  let sig2 : signals::Signal[Option[codec::Json]] = signals::signal(Some(parse_json_ok("{\"downloads\":[{\"id\":\"other\",\"state\":\"going\",\"title\":\"\",\"size\":0,\"loaded\":0,\"progress\":0,\"active\":true,\"statusText\":\"\",\"startedAt\":0,\"station\":\"ws/s:1\",\"root\":\"/r\",\"path\":\"a:b\",\"name\":\"n1\"}],\"keeping\":[]}")))
   let src2 = Source::{ ..base, topic_read: fn(name, _) {
     if name == "downloads" {
       Topic::{ value: sig2.get(), error: Option::None, version: 1 }
@@ -120,7 +120,7 @@ test "F87 downloads index: drive/file/keeping first-match, key collision safety,
       Topic::{ value: Option::None, error: Option::None, version: 0 }
     }
   } }
-  guard download_of_drive(src2, "ws/s:1", "/r", "a:b") is Some(go2) && settings::text(Some(go2), "id") == "other" else { panic("expected other from src2") }
-  guard download_of_drive(src1, "ws/s:1", "/r", "a:b") is Some(go1) && settings::text(Some(go1), "id") == "d9" else { panic("expected d9 from src1") }
+  guard download_of_drive(src2, "ws/s:1", "/r", "a:b") is Some(go2) && go2.id == "other" else { panic("expected other from src2") }
+  guard download_of_drive(src1, "ws/s:1", "/r", "a:b") is Some(go1) && go1.id == "d9" else { panic("expected d9 from src1") }
   downloads_reset()
 }

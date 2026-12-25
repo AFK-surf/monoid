@@ -34,7 +34,7 @@ fn cf_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, f
 
 fn cf_brief(address : String, name : String) -> views::StationBrief {
   views::StationBrief::{
-    address, id: address, name, emoji: None, icon: None, online: true, updating: false, offline_text: None,
+    address, id: address, name, emoji: None, icon: None, online: true, updating: false, late: false, offline_text: None,
     reconnecting_text: None, running: 0,
   }
 }

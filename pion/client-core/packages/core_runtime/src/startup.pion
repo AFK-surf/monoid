@@ -204,6 +204,7 @@ fn start_runtime_on_shell(
   core.set_vault_warning(log_runtime_warn)
   wire_process_auth_epoch_tx(core)
   core.push_only = push_only
+  core.handover_sync_blocked = handover_boot_shut(boot_reads, active_sub, active_session)
   core.set_maint_web(runtime_web())
   core.utc_offset_min = pion_core_utc_offset_min(pion_core_wall_now_ms())
   core.utc_offset_at = Some(fn(at : Int64) -> Int { pion_core_utc_offset_min(at) })
@@ -291,10 +292,8 @@ fn start_runtime_on_shell(
     }
   }
   wire_adb_lending(sess)
-  sess.comma = match comma {
-    Some(options) => Some(CommaProvider::new(options))
-    None => None
-  }
+  sess.comma = match comma { Some(options) => Some(CommaProvider::new(options)); None => None }
+  wire_handover(sess, boot_reads)
   pool_defer_startup(sess)
   recover_account_credentials(sess)
   // Wire production CloudSync commit hooks, monotonic seq provider, cred_epoch guard, and
@@ -302,7 +301,7 @@ fn start_runtime_on_shell(
   match sess.cloud {
     Some(cs) => {
       wire_live_cloud_sync(sess, cs, active_sub, active_session)
-      if !push_only && !is_unauth && active_access.length() > 0 {
+      if !push_only && !is_unauth && !core.handover_sync_blocked && active_access.length() > 0 {
         cs.start_events_ws(fn(ev : sync::CloudEvent) -> Unit { runtime_cloud_event(sess, active_sub, ev) }, on_reconnect=Some(fn() -> Unit { runtime_cloud_opened(sess) }))
       }
     }
@@ -359,6 +358,7 @@ fn start_runtime_on_shell(
 }
 
 fn start_foreground_sync(sess : RuntimeSession, frame_alone : Bool = false) -> Unit {
+  if sess.core.handover_sync_blocked { handover_shut_start(sess); return }
   // The stations the cached lists name are linked at once, as the cloud's next lists will keep them.
   let _ = reconcile_station_autodial(sess, frame_alone=frame_alone)
   // (the person's own lock read as the account is known, `adb.ts` `accountsKnown`)
@@ -379,7 +379,7 @@ fn promote_from_push_only(sess : RuntimeSession, frame_alone : Bool = false) -> 
   for s in slots {
     let sub = slot_sub(s)
     match s.cloud {
-      Some(cs) if sub != "" && cs.token() != "" && !cs.is_events_ws_running() =>
+      Some(cs) if sub != "" && cs.token() != "" && !s.core.handover_sync_blocked && !cs.is_events_ws_running() =>
       cs.start_events_ws(fn(ev : sync::CloudEvent) -> Unit { runtime_cloud_event(s, sub, ev) }, on_reconnect=Some(fn() -> Unit { runtime_cloud_opened(s) }))
       _ => ()
     }
@@ -390,7 +390,7 @@ fn promote_from_push_only(sess : RuntimeSession, frame_alone : Bool = false) -> 
       start_foreground_sync(s, frame_alone=frame_alone)
     } else {
       let _ = reconcile_station_autodial(s, frame_alone=frame_alone)
-      s.core.personal_read_soon(None)
+      if s.core.handover_sync_blocked { handover_shut_start(s) } else { s.core.personal_read_soon(None) }
     }
     // Reconcile may have reused the only transport without dialing a new one.
     if !s.live_sync_enabled && s.autodialed.length() > 0 {
@@ -1298,6 +1298,7 @@ fn startup_accounts_none(sess : RuntimeSession, fk : (effect::Exit[Unit]) -> Uni
   sess.startup_sync_pending = false
   sess.startup_sync_fiber = None
   let _ = keep_runtime_workspace_owners(sess)
+  handover_give_known(slot_dev(sess))
   fk(effect::Exit::Succeeded(()))
 }
 

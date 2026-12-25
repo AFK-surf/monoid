@@ -289,7 +289,7 @@ pub fn ShareHandle::start(w : World, s : Scope, data : String, plane : host_mesh
   let input : Channel[ShareMsg] = Channel::new(256)
   let made : Result[host_runtime::Mailbox[SkillWatch],String] = host_runtime::Mailbox::new(64)
   let watch = match made { Ok(m) => Some(m); Err(_) => None }
-  let h = ShareHandle::{skill_watch:watch,input:input,peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(128),roster_latch:host_mesh::RosterLatch::new(),roster_pending:AtomicInt::new(0), local_active_latch: host_mesh::RosterLatch::new(), local_active_pending: AtomicInt::new(0),seen:Mutex::new(Map::new()),agy:AgyRenewer::start(w,s,input,data),copilot_exchanger:CopilotExchanger::start(w,s,input),local_active:Mutex::new(Map::new()),slots_view:Mutex::new(Map::new()),slot_freed:AtomicInt::new(0)}
+  let h = ShareHandle::{skill_watch:watch,input:input,peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(128),roster_latch:host_mesh::RosterLatch::new(),roster_pending:AtomicInt::new(0), local_active_latch: host_mesh::RosterLatch::new(), local_active_pending: AtomicInt::new(0),seen:Mutex::new(Map::new()),agy:AgyRenewer::start(w,s,input,data),copilot_exchanger:CopilotExchanger::start(w,s,data,input),local_active:Mutex::new(Map::new()),slots_view:Mutex::new(Map::new()),slot_freed:AtomicInt::new(0)}
   spawn(s, fn() -> Unit { host_mesh::owner_thread("share_peers", fn() -> Unit { while true { match h.peers.recv() { Some(r) => if r.is_cancelled() { r.discard_spool() } else if !h.input.send(Peer(r)) { break }; None => break } } }) })
   spawn(s, fn() -> Unit { host_mesh::owner_thread("share_answers", fn() -> Unit { while true { match h.answers.recv() { Some(r) => { if !h.input.send(Heard(r)) { break } }; None => break } } }) })
   spawn(s, fn() -> Unit { host_mesh::owner_thread("share_rosters", fn() -> Unit {
@@ -314,6 +314,7 @@ pub fn ShareHandle::start(w : World, s : Scope, data : String, plane : host_mesh
     sharing.pool_said_role()
     // (before any claim or this station's own turns: what the process before had granted counts from the start)
     sharing.load_slots(sh_now(Some(w)))
+    sharing.load_lent_active(sh_now(Some(w)))
     let _ = ready.send(true)
     sharing.settle_skills(Some(w))
     sharing.run(Some(w),h)
@@ -454,6 +455,7 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
     }
     let now = sh_now(w)
     self.lends_due(w,now)
+    self.save_lent_active(w,lag=LENT_KEPT_LAG_MS)
     self.pool_keep_due(w,now)
     self.pool_list_due(w,now)
     self.pool_moves_drive(w,now)
@@ -461,6 +463,7 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
     if self.retry_at >= 0L && self.retry_at <= now { self.retry_at = -1L; self.pass(w) }
   }
   match self.save_slots(w,sh_now(w)) { Ok(_) => (); Err(why) => sh_log(w,"share: the slots granted not kept: " + why) }
+  self.save_lent_active(w)
   for pending in self.lending.mar { pending.reply.tell(Err("station stopping")) }
   for pl in self.lending.waiting { pl.req.answer(Err("station stopping")) }
   for bl in self.lending.borrow_waiting { bl.to.tell(Err("station stopping")) }

@@ -797,12 +797,31 @@ export const WAITING_SYSTEM_CARDS = `SELECT s.thread, s.n, e.ts, e.author, e.at,
 
 /// A kept message as Node's file carries it (api/admin.ts \`KeptSend\`).
 export type KeptSendRow = { viewer: string; thread: number; key: string; at: number; status: number; headers: Record<string, string>; body: string; workspace?: string };
-/// How long a keyed message's answer is kept (api/admin.ts \`ONCE_KEEP_MS\`, host_mesh \`ONCE_KEEP_MS\`).
+/// How long a keyed message's answer is kept in memory (api/admin.ts \`ONCE_KEEP_MS\`, host_mesh \`ONCE_KEEP_MS\`).
 export const KEPT_SEND_MS = 10 * 60_000;
 export const KEPT_SENDS_PAGE = "SELECT rowid AS r, viewer, workspace, thread, key, at, status, headers, body FROM kept_sends INDEXED BY kept_sends_at WHERE at >= ? AND (at > ? OR rowid > ?) ORDER BY at, rowid LIMIT ?";
 export const KEPT_SENDS_PAGE_MOST = 512;
-export const KEPT_SENDS_DROP = "DELETE FROM kept_sends WHERE rowid IN (SELECT rowid FROM kept_sends INDEXED BY kept_sends_at WHERE at <= ? ORDER BY at LIMIT ?)";
-export const KEPT_SENDS_DROP_MOST = 4096;
+/// (host_mesh member_once_store.pion's: a key's own row, one kept with no workspace too; a thread's, the newest first)
+export const KEPT_SEND_FIND = "SELECT viewer, workspace, thread, key, at, status, headers, body FROM kept_sends WHERE viewer = ? AND workspace IN (?, '') AND thread = ? AND key = ? ORDER BY workspace DESC LIMIT 1";
+export const KEPT_SENDS_OF = "SELECT viewer, workspace, thread, key, at, status, headers, body FROM kept_sends INDEXED BY kept_sends_thread WHERE thread = ? ORDER BY at DESC LIMIT 4096";
+const KEPT_SEND_PUT = "INSERT OR IGNORE INTO kept_sends(viewer, workspace, thread, key, at, status, headers, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
+const keptSendOf = (r: Json): KeptSendRow => {
+  let headers: Record<string, string> = { "content-type": "application/json" };
+  try { headers = JSON.parse(r.headers); } catch {}
+  return { viewer: r.viewer, thread: r.thread, key: r.key, at: r.at, status: r.status, headers, body: Buffer.from(r.body, "utf8").toString("base64"), ...(r.workspace ? { workspace: r.workspace } : {}) };
+};
+
+/// Which keyed write a `kept_writes` row is of (api/kept-writes.ts): `path` its method and path ("POST /drive/remove").
+export type KeptWriteKey = { viewer: string; workspace: string; path: string; key: string };
+/// Its row: `status` 0 for one begun and not answered, else its answer's, with its body (JSON).
+export type KeptWriteRow = KeptWriteKey & { at: number; status: number; body: string };
+// (the Pion station's statements, host_mesh member_writes_store.pion)
+export const KEPT_WRITE_PUT = "INSERT INTO kept_writes(viewer, workspace, path, key, at, status, body) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(viewer, workspace, path, key) DO UPDATE SET at=excluded.at, status=excluded.status, body=excluded.body";
+export const KEPT_WRITE_DROP = "DELETE FROM kept_writes WHERE viewer = ?1 AND workspace = ?2 AND path = ?3 AND key = ?4";
+export const KEPT_WRITE_OF = "SELECT at, status, body FROM kept_writes WHERE viewer = ?1 AND workspace = ?2 AND path = ?3 AND key = ?4";
+export const KEPT_WRITES_PAGE = "SELECT rowid AS r, viewer, workspace, path, key, at, status, body FROM kept_writes INDEXED BY kept_writes_at WHERE at >= ? AND (at > ? OR rowid > ?) ORDER BY at, rowid LIMIT ?";
+export const KEPT_WRITES_DROP = "DELETE FROM kept_writes WHERE rowid IN (SELECT rowid FROM kept_writes INDEXED BY kept_writes_at WHERE at <= ? ORDER BY at LIMIT ?)";
+export const KEPT_WRITES_DROP_MOST = 4096;
 
 export class Store {
   readonly chatWrites = new ChatWrites();
@@ -1724,6 +1743,19 @@ export class Store {
     this.#run(
       "INSERT INTO progress_prefs (ws, sub, email, json) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (ws, sub) DO UPDATE SET email = excluded.email, json = excluded.json",
       ws, sub, email.trim().toLowerCase(), json,
+    );
+  }
+
+  /// Whether `sub` is offered reply suggestions in chats (api/routes/reply-suggest.ts), as JSON; null before any.
+  replySuggestPrefs(ws: string, sub: string): string | null {
+    const row = this.#one("SELECT json FROM reply_suggest_prefs WHERE ws = ?1 AND sub = ?2", ws, sub);
+    return row === undefined || row === null ? null : String(row.json);
+  }
+
+  putReplySuggestPrefs(ws: string, sub: string, json: string): void {
+    this.#run(
+      "INSERT INTO reply_suggest_prefs (ws, sub, json) VALUES (?1, ?2, ?3) ON CONFLICT (ws, sub) DO UPDATE SET json = excluded.json",
+      ws, sub, json,
     );
   }
 
@@ -3735,6 +3767,7 @@ export class Store {
           this.#run("DELETE FROM open_proposals WHERE thread = ?", thread);
           this.#run("DELETE FROM pending_proposals WHERE thread = ?", thread);
           this.#run("DELETE FROM card_choices WHERE thread = ?", thread);
+          this.#run("DELETE FROM kept_sends WHERE thread = ?", thread);
           this.#deleteMarks(KEPT_MARKS, thread);
           this.#deleteMarks(HIDDEN_MARKS, thread);
           this.#deleteMarks(SHOWN_MARKS, thread);
@@ -5777,8 +5810,7 @@ export class Store {
     );
   }
 
-  /// What a Pion station kept of members' keyed messages with them (`kept_sends`, host_mesh member_once_store.pion)
-  /// still within their ten minutes at `now`, oldest first, read a page at a time by the `at` index: as Node's file
+  /// What was kept of members' keyed messages (`kept_sends`, host_mesh member_once_store.pion) still within their ten minutes at `now`, oldest first, read a page at a time by the `at` index: as Node's file
   /// carries them (`KeptSend`, the body in base64; no workspace for one kept with none). An older store without the
   /// table has none; any other read error throws so keyed sends wait rather than write twice.
   keptSendsWithin(now: number): KeptSendRow[] {
@@ -5791,9 +5823,7 @@ export class Store {
         for (const r of rows) {
           lo = r.at;
           after = r.r;
-          let headers: Record<string, string> = { "content-type": "application/json" };
-          try { headers = JSON.parse(r.headers); } catch {}
-          out.push({ viewer: r.viewer, thread: r.thread, key: r.key, at: r.at, status: r.status, headers, body: Buffer.from(r.body, "utf8").toString("base64"), ...(r.workspace ? { workspace: r.workspace } : {}) });
+          out.push(keptSendOf(r));
         }
         if (rows.length < KEPT_SENDS_PAGE_MOST) return out;
       }
@@ -5803,15 +5833,82 @@ export class Store {
     }
   }
 
-  /// Kept messages past their ten minutes at `now` let go, at most `KEPT_SENDS_DROP_MOST` by the `at` index: with
-  /// the hub's archive upkeep, so a store a Pion station handed over keeps none for ever. How many.
-  dropKeptSendsPast(now: number): number {
-    try {
-      return this.#run(KEPT_SENDS_DROP, now - KEPT_SEND_MS, KEPT_SENDS_DROP_MOST);
-    } catch (error) {
-      if (error instanceof Error && /no such table:\s*kept_sends/i.test(error.message)) return 0;
+  /// The answer of the message `viewer` sent to `thread` under `key` in `workspace`, whenever that was; null: none was.
+  /// A store that does not read throws: never taken for a message not sent.
+  keptSend(viewer: string, workspace: string, thread: number, key: string): KeptSendRow | null {
+    const row = this.#kept(() => this.#one(KEPT_SEND_FIND, viewer, workspace, thread, key), undefined);
+    return row === undefined ? null : keptSendOf(row);
+  }
+
+  /// All kept of `thread`'s messages, the newest first (4,096 at most: more than a hand-over carries).
+  keptSendsOf(thread: number): KeptSendRow[] {
+    return this.#kept(() => this.#all(KEPT_SENDS_OF, thread), []).map(keptSendOf);
+  }
+
+  /// An older store without the table has none kept.
+  #kept<T>(read: () => T, none: T): T {
+    try { return read(); }
+    catch (error) {
+      if (error instanceof Error && /no such table:\s*kept_sends/i.test(error.message)) return none;
       throw error;
     }
+  }
+
+  /// Members' keyed writes kept by the station before, either engine's (`kept_writes`), still within their ten minutes at
+  /// `now`, oldest first, read a page at a time by the `at` index. A read error throws, so those writes wait rather than
+  /// be done twice.
+  keptWritesWithin(now: number): KeptWriteRow[] {
+    const out: KeptWriteRow[] = [];
+    let lo = now - KEPT_SEND_MS + 1;
+    let after = -1;
+    for (;;) {
+      const rows = this.#all(KEPT_WRITES_PAGE, lo, lo, after, KEPT_SENDS_PAGE_MOST);
+      for (const { r, ...row } of rows) {
+        lo = row.at;
+        after = r;
+        out.push(row as KeptWriteRow);
+      }
+      if (rows.length < KEPT_SENDS_PAGE_MOST) return out;
+    }
+  }
+
+  /// A keyed write kept as begun, just before what is done elsewhere: throws where it could not be, and it is not done.
+  beginKeptWrite(k: KeptWriteKey, at: number): void {
+    this.putKeptWrite(k, at, 0, "");
+  }
+
+  /// A keyed write's answer kept: in the transaction that does it where the store alone does (within one its caller
+  /// holds open), else once it is known.
+  putKeptWrite(k: KeptWriteKey, at: number, status: number, body: string): void {
+    this.#run(KEPT_WRITE_PUT, k.viewer, k.workspace, k.path, k.key, at, status, body);
+  }
+
+  /// A keyed write that did nothing: its row gone, so that it is done when asked again.
+  dropKeptWrite(k: KeptWriteKey): void {
+    this.#run(KEPT_WRITE_DROP, k.viewer, k.workspace, k.path, k.key);
+  }
+
+  /// A keyed write's row, if it is kept.
+  keptWrite(k: KeptWriteKey): Pick<KeptWriteRow, "at" | "status" | "body"> | null {
+    return (this.#one(KEPT_WRITE_OF, k.viewer, k.workspace, k.path, k.key) as KeptWriteRow | undefined) ?? null;
+  }
+
+  /// Kept writes past their ten minutes at `now` let go, at most `KEPT_WRITES_DROP_MOST` by the `at` index, with the hub's
+  /// archive upkeep. How many.
+  dropKeptWritesPast(now: number): number {
+    return this.#run(KEPT_WRITES_DROP, now - KEPT_SEND_MS, KEPT_WRITES_DROP_MOST);
+  }
+
+  /// A key's first answer stands: one kept already is left as it is.
+  keepSend(s: KeptSendRow): void {
+    this.#run(KEPT_SEND_PUT, s.viewer, s.workspace ?? "", s.thread, s.key, s.at, s.status, JSON.stringify(s.headers), Buffer.from(s.body, "base64").toString("utf8"));
+  }
+
+  /// Those another station kept, all in one transaction (host_mesh member_once_store.pion `put_new`): only what was
+  /// written (a 2xx).
+  keepSends(sends: readonly KeptSendRow[]): void {
+    const written = sends.filter((s) => s.status >= 200 && s.status < 300);
+    if (written.length > 0) this.#atomic("kept_sends_put", () => { for (const s of written) this.keepSend(s); });
   }
 
   /// Chats kept instead of offered for archiving. Null selects every viewer, for automatic archiving.
@@ -7407,10 +7504,15 @@ export class Store {
     });
   }
 
-  /// Schedule `id` run once now by hand (null: no schedule running or paused).
-  triggerSchedule(id: string): ScheduleFired | null {
+  /// Schedule `id` run once now by hand (null: no schedule running or paused). `kept`: what is written with the run
+  /// (its asker's answer under their key), the two whole or not at all.
+  triggerSchedule(id: string, kept?: () => void): ScheduleFired | null {
     return this.#with((changes) => {
-      const f = this.#atomic("trigger_schedule", () => triggerSchedule(this.db, id, this.now()));
+      const f = this.#atomic("trigger_schedule", () => {
+        const fired = triggerSchedule(this.db, id, this.now());
+        if (fired !== null) kept?.();
+        return fired;
+      });
       if (f !== null) this.#jobChanged(id, changes);
       return f;
     });

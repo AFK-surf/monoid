@@ -358,7 +358,7 @@ fn follow_codex_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, 
       _ => ()
     }
     if turns.length() == 0 || profile == "" {
-      if end_left_on_actor(runners, id).kept().is_none() { owner.left_drop(id) }
+      let _ = owner.end_left_one(id)
       continue
     }
     match follow_codex_host(w, s, db, owner, runners, id, profile, turns, prop(said, "turnIds"), stop_requested, switching, interrupt_pending) {

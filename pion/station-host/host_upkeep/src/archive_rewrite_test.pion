@@ -80,7 +80,7 @@ test "backup removal: automatic upkeep compacts another bucket at twenty hours w
   let other_send = rig.bucket.send("other")
   let mut offline = false
   let mut refused = 0
-  let archive = CloudArchive::new(CloudArchiveConfig::{..rig.cloud().cfg,
+  let archive = ca_archive(CloudArchiveConfig::{..rig.cloud().cfg,
     backup:fn(){ station_replica::NormalizedBackupConfig::{..backup,s3:[backup.s3[0],other]} },
     send:fn(method,url,headers,body) {
       let path = url.split("?")[0]
@@ -132,7 +132,7 @@ test "backup removal: one upkeep publishes twelve chats and restores one from bo
     if method=="GET" && (url.ends_with("/fence.enc") || url.contains("/idx/")) { catalog_reads += 1 }
     send(method,url,h,body)
   }
-  let archive = CloudArchive::new(CloudArchiveConfig::{..rig.cloud().cfg,send:counted})
+  let archive = ca_archive(CloudArchiveConfig::{..rig.cloud().cfg,send:counted})
   let (tr, upload, _) = rig.add_archived("s1",1L,1000L,"rt-1")
   let history = station_sys::read_file_strict(tr).unwrap_or(Bytes::new(0))
   debug_assert(history.length()>0,"transcript fixture")

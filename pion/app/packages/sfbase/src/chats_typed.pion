@@ -158,6 +158,7 @@ struct TypedRowMemo {
   offline : Option[String]
   reconnecting : Option[String]
   updating : Bool
+  late : Bool
   shown : ChatItem
 }
 
@@ -250,25 +251,27 @@ fn typed_rows_again(
       matched_n += 1
       let m = was[found]
       if !has_said {
-        if m.offline is Option::None && m.reconnecting is Option::None && !m.updating {
+        if m.offline is Option::None && m.reconnecting is Option::None && !m.updating && !m.late {
           out.push(m)
         } else {
-          out.push(TypedRowMemo::{ raw: m.raw, base: m.base, offline: Option::None, reconnecting: Option::None, updating: false, shown: m.base })
+          out.push(TypedRowMemo::{ raw: m.raw, base: m.base, offline: Option::None, reconnecting: Option::None, updating: false, late: false, shown: m.base })
         }
       } else {
         let mut off : Option[String] = Option::None
         let mut rec : Option[String] = Option::None
         let mut eff_upd = false
+        let mut eff_late = false
         if typed_station_said(t.station, said, said_map) is Some(s) {
           off = s.offline
           rec = s.reconnecting
           eff_upd = if off is Option::None && rec is Option::None { false } else { s.updating }
+          eff_late = off is Some(_) && s.late
         }
-        if m.offline == off && m.reconnecting == rec && m.updating == eff_upd {
+        if m.offline == off && m.reconnecting == rec && m.updating == eff_upd && m.late == eff_late {
           out.push(m)
         } else {
-          let shown = if off is Option::None && rec is Option::None { m.base } else { station_on_said(m.base, off, rec, eff_upd) }
-          out.push(TypedRowMemo::{ raw: m.raw, base: m.base, offline: off, reconnecting: rec, updating: eff_upd, shown })
+          let shown = if off is Option::None && rec is Option::None { m.base } else { station_on_said(m.base, off, rec, eff_upd, eff_late) }
+          out.push(TypedRowMemo::{ raw: m.raw, base: m.base, offline: off, reconnecting: rec, updating: eff_upd, late: eff_late, shown })
         }
       }
     } else {
@@ -277,18 +280,20 @@ fn typed_rows_again(
       }
       let base = chat_item_from_typed(t)
       if !has_said {
-        out.push(TypedRowMemo::{ raw: t, base, offline: Option::None, reconnecting: Option::None, updating: false, shown: base })
+        out.push(TypedRowMemo::{ raw: t, base, offline: Option::None, reconnecting: Option::None, updating: false, late: false, shown: base })
       } else {
         let mut off : Option[String] = Option::None
         let mut rec : Option[String] = Option::None
         let mut eff_upd = false
+        let mut eff_late = false
         if typed_station_said(t.station, said, said_map) is Some(s) {
           off = s.offline
           rec = s.reconnecting
           eff_upd = if off is Option::None && rec is Option::None { false } else { s.updating }
+          eff_late = off is Some(_) && s.late
         }
-        let shown = if off is Option::None && rec is Option::None { base } else { station_on_said(base, off, rec, eff_upd) }
-        out.push(TypedRowMemo::{ raw: t, base, offline: off, reconnecting: rec, updating: eff_upd, shown })
+        let shown = if off is Option::None && rec is Option::None { base } else { station_on_said(base, off, rec, eff_upd, eff_late) }
+        out.push(TypedRowMemo::{ raw: t, base, offline: off, reconnecting: rec, updating: eff_upd, late: eff_late, shown })
       }
     }
   }
@@ -384,6 +389,7 @@ pub fn chats_view_from_typed(snap : core_bus::TypedChatsView, prev : Array[(core
       offline: Option::None,
       reconnecting: Option::None,
       updating: false,
+      late: false,
       shown: pair.1,
     })
   }

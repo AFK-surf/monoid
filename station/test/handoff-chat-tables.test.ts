@@ -32,7 +32,7 @@ const CHAT_LEFT = [
 /// The station's own (accounts, jobs, mesh, cloud, connects, people's settings) and what its builders make again of
 /// the rows above (indexes, counts, `_meta`/`_replaced` bookkeeping): never a chat's to carry.
 const STATION_LOCAL = [
-  "_project_index_meta", "active_other_jobs", "active_other_replaced", "active_thread_index", "active_thread_tags",
+  "_project_index_meta", "account_emails", "active_other_jobs", "active_other_replaced", "active_thread_index", "active_thread_tags",
   "active_watch_jobs", "agent_writers", "agent_writers_letters_meta", "agent_writers_said_meta",
   "archive_keep_replaced", "archive_keep_rows", "archive_last_guard", "archive_last_meta", "archive_mark_meta",
   "archive_pin_replaced", "archive_pin_rows", "bindings", "board_drafts", "card_post_changed", "card_post_meta",
@@ -42,7 +42,7 @@ const STATION_LOCAL = [
   "comma_router_once", "comma_router_once_targets", "connect_threads", "device_builds", "device_builds_since",
   "folder_migrations", "host_15m", "identities", "inbox_state", "job_ends", "job_ends_meta", "job_ends_replaced",
   "job_name_first", "job_name_first_meta", "job_notices", "job_runs", "job_workload_by_id", "job_workload_ended",
-  "job_workload_meta", "job_workload_replaced", "jobs", "latest_thread_change_ids", "latest_thread_changed",
+  "job_workload_meta", "job_workload_replaced", "jobs", "kept_writes", "latest_thread_change_ids", "latest_thread_changed",
   "latest_thread_members", "latest_thread_meta", "latest_thread_rows", "latest_thread_scopes",
   "latest_thread_updating", "login_card_keys", "login_card_meta", "mesh_announcements", "mesh_relay_records",
   "mesh_relay_registrations", "mesh_relay_tokens", "model_stars", "move_job_stops", "open_proposals",
@@ -51,7 +51,7 @@ const STATION_LOCAL = [
   "profile_quota_hours", "profile_spent", "profile_status", "progress_last_post", "progress_prefs",
   "project_rename_events", "project_rename_op_keys", "relayed_to", "remote_run_by_job", "remote_run_by_time",
   "remote_run_counts", "remote_run_lookup", "remote_run_progress", "remote_run_total", "remote_runs",
-  "replica_retire_old_gens", "said_state_guard", "session_awake_wait_meta", "session_binding_meta",
+  "replica_retire_old_gens", "reply_suggest_prefs", "said_state_guard", "session_awake_wait_meta", "session_binding_meta",
   "session_binding_replaced", "session_binding_rows", "session_chat_meta", "session_chat_rows",
   "session_chat_scopes", "session_count_groups", "session_count_meta", "session_count_replaced",
   "session_count_seen", "session_count_totals", "session_first", "session_list_meta", "session_list_replaced",

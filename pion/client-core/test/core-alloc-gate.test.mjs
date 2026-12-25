@@ -49,8 +49,8 @@ const TOPIC_SHAPE = {
   changelog: "ChangelogView", devices: "DevicesView", chatOutline: "ChatOutlineView", live: "Live", jobLog: "JobLogView",
   drive: "DriveFolder", driveBrowse: "DriveBrowseView", notices: "NoticesView", lock: "LockView", vaults: "VaultsView",
   vaultItems: "VaultItemsView", vaultUses: "VaultUsesView", joinable: "JoinableView", memberships: "MembershipsView",
-  screens: "ScreensView", terminals: "TerminalsView", stationNet: "StationNet", workspaceWays: "WorkspaceWaysView",
-  chatLetters: "ChatLettersView", chatThings: "ChatThingsView", presets: "StationPresets", otherPresets: "OtherPresetsView",
+  screens: "ScreensView", terminals: "TerminalsView", workspaceWays: "WorkspaceWaysView",
+  chatLetters: "ChatLettersView", chatThings: "ChatThingsView",
   linkPreview: "LinkPreview", filePeek: "FilePeek", messagePeek: "MessagePeek", chatPeek: "ChatItem",
   job: "Job", boardDrafts: "BoardDraftsView", chatSubchats: "ChatSubchatsView",
 };

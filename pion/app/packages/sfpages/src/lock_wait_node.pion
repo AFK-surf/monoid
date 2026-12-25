@@ -10,7 +10,9 @@ import "view"
 
 // A device not yet confirmed in the workspace's safe mode (its lock): what it shows in the workspace's place, on every
 // screen. Every station of a locked workspace refuses such a device, so its chats would only say they are offline.
-// Nothing is asked by itself (the person who will compare the codes asks: 发送批准请求, the core's `lock.pair`); the
+// Nothing is asked by itself (the person who will compare the codes asks: 发送批准请求, the core's `lock.pair`), but by
+// one who just came from still.fail with its account (sfbase's handover_half): they asked there, and are told where to
+// look. The
 // core finds the person's trusted devices, one of them shows a code, it is typed here into six boxes (`lock.pairCode`),
 // and how that goes is the lock's `me.pair` (finding, code, checking, wrong, none, failed, done). The shell puts it in
 // the page's place while the lock's `me.waiting` says so, or its `me.needsAppText` (a web page nobody can approve there,
@@ -27,6 +29,7 @@ pub fn lock_wait_node(parent : view::View, core : settings::Core, here : setting
   let clear = match clear { Some(v) => v, None => fn() { 0.0 } }
 
   let waits : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let half = fn() { settings::lock_stand(core, here.workspace) is .Asks && sfbase::handover_half(core) != "" }
   sf::waiting_page_node(parent, "shield-check", fn() {
     // (waiting to be let in decides of the lock: its stations read while it shows)
     lock_live(core, here.workspace)
@@ -39,6 +42,7 @@ pub fn lock_wait_node(parent : view::View, core : settings::Core, here : setting
       .RootReset => sf::t("web-pages.security.rootResetTitle")
       .Replaced => lock_me_text(core, here.workspace, "replacedTitleText")
       .Rebound => sf::t("web-pages.security.waitingTitle")
+      .Asks if half() && waits.get() is None => sf::t("web-main.monoidHint.halfTitle")
       .Asks => if waits.get() is Some(_) { sf::t("web-pages.security.confirmed") } else { sf::t("web-pages.security.waitingTitle") }
     }
   }, fn() {
@@ -55,6 +59,7 @@ pub fn lock_wait_node(parent : view::View, core : settings::Core, here : setting
       .Asks =>
       match waits.get() {
         Some(row) => pair_wait_text(Some(row))
+        Option::None if half() => sf::t("web-main.monoidHint.halfBody", args=sfbase::handover_legacy())
         Option::None =>
         match lock_me_text(core, ws, "outText") {
           // (a newcomer, the lock naming no app device of theirs: let in by an owner or admin, who are named, never
@@ -69,7 +74,26 @@ pub fn lock_wait_node(parent : view::View, core : settings::Core, here : setting
         }
       }
     }
-  }, fn(col) { pair_steps_node(col, core, fn() { here.workspace }, waits=waits) }, clear=clear, loc="src/sfpages/lock_wait_node.pion@stillfail")
+  }, fn(col) {
+    pair_steps_node(col, core, fn() { here.workspace }, waits=waits)
+    // (come from still.fail: the request its person already asked for goes by itself, once; put off, the page is any
+    // waiting device's)
+    let sent = signals::ref_new(false)
+    let putting = signals::signal(false)
+    col.reacts(fn() { half() && settings::text(settings::field(settings::field((core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(here.workspace))]; collections::ordered_map_from_array(pairs) })).get().value, "me"), "pair"), "state") == "" }, fn(due) {
+      if due && !sent.v {
+        sent.v = true
+        settings::lock_call(core, here.workspace, "pair", sf::t("web-pages.security.request"), [])
+      }
+    })
+    col.show(half, fn(later) {
+      sf::button_node(later, fn() { sf::t("web-main.monoidHint.halfLater") }, fn() {
+        putting.set(true)
+        sfbase::handover_put_off(core, signals::untracked(fn() { sfbase::handover_half(core) }), fn() { putting.set(false) })
+      }, tone=.Ghost, busy=fn() { putting.get() }, loc="src/sfpages/lock_wait_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/lock_wait_node.pion@stillfail")
+  }, clear=clear, loc="src/sfpages/lock_wait_node.pion@stillfail")
 }
 
 ///|

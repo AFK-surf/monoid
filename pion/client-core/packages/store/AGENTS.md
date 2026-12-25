@@ -109,6 +109,10 @@ The account's SQLite: what is read of it, what is kept beside a record, and what
   read beside the rows wherever one stands (an older app writes it again) and moved in by the next write, in its
   transaction: merged, what either owes a station kept, a station met only where both say so. One that cannot be read
   refuses the write and stays as it is.
+- A station's position is a row of `station_heard` (`station_heard.pion`), its table made by the first write as the
+  inbox's is, and counts only while the station's `heard:` key in `workspace_pref` holds the mark written with it. Never
+  read the table without that key, nor write a row without its mark: an older app deletes the key as it begins to read
+  the station afresh, which is all that says the row is older than what it kept.
 - A workspace's notices (`notice_rows.pion`) are a row each in as many places as it keeps, a new one over the oldest,
   their table made as one is first kept: a read makes nothing, and neither rows nor the document from before that cannot
   be read are written over.
@@ -119,7 +123,7 @@ The account's SQLite: what is read of it, what is kept beside a record, and what
 
 - Deferred writes normally run in SQLite at once. Heard cursors and background preference mirrors may coalesce by
   key in the verified connection's open `soon_batch()`, outside savepoints. Write them in that same transaction
-  through `on_soon_before_commit`. Store reads and lists see held values. Explicit writes, deletes and workspace
+  through `on_soon_before_commit`. Store reads and lists see held values (a held cursor, `heard_read` alone). Explicit writes, deletes and workspace
   removal supersede them. Rollback of the batch discards them. A savepoint displacing a held mirror restores it on
   `on_savepoint_rollback`. Write `vault*`, `lock*`, `station_memberships` and `choice:usual:*` through to SQLite. Do
   the same for RPCs that report a full disk synchronously.

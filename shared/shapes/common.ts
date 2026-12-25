@@ -74,7 +74,7 @@ export const COMMON_SHAPES: Record<string, Shape> = {
     ["message", opt("String"), { said: true }],
     ["retrying", opt("bool"), { doc: "Found offline and tried again just now (a person's 重试, or the device back): still taken for down\nuntil the try reaches it, its 重试 turning meanwhile." }],
     ["old", opt("String"), { doc: "In error, answered that one side is too old (link.ts TooOld): station (this core finds it older than it talks\nto) | app (it finds this app, or page, older than it talks to). Absent otherwise, and from a core before it." }],
-    ["cause", opt("String"), { doc: "Why it is taken for down, as the device can tell (link.ts #cause): network (this device is off the network) |\nunreached | station (the cloud says it is offline) | lock | updating. Absent while it is not down, and from a core\nbefore it." }],
+    ["cause", opt("String"), { doc: "Why it is taken for down, as the device can tell (link.ts #cause): network (this device is off the network) |\nunreached | station (the cloud says it is offline) | lock | updating | update_late (not back since its update). Absent while it is not down, and from a core\nbefore it." }],
   ], { doc: "A station's mesh link: connecting | online | offline | error." }),
   LinkShown: struct([
     ["tone", "String"],
@@ -243,8 +243,7 @@ export const COMMON_SHAPES: Record<string, Shape> = {
     ["since", "i64", { client: "I54" }],
     ["stage", opt("String")],
     ["error", opt("String"), { said: true }],
-    ["note", opt("String")],
-  ], { doc: "A call under way: its name (`job.stop`), its params that are words, numbers or yes/no, as words (what a page\nmatches it by), and since when; `stage` running, rechecking (its station went quiet before it answered: asked again\nonce it is back, `note` saying so), or failed (kept a few seconds, `error` saying why). A core from before stages\ngives none: running." }),
+  ], { doc: "A call under way: its name (`job.stop`), its params that are words, numbers or yes/no, as words (what a page\nmatches it by), and since when; `stage` running, or failed (kept a few seconds, `error`\nsaying why)." }),
   ChangelogView: struct([
     ["app", "String", { default: true }],
     ["build", opt("i64"), { client: opt("I54") }],

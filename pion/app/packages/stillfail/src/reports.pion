@@ -1093,8 +1093,14 @@ fn android_tell_bar_decode() -> Unit {
 /// Reads the native host's `crash_pending` bitmask once on launch and mirrors each detected failure class to Cloud
 /// Trace as a sanitized `client.error` span.
 fn report_crash_pending() -> Unit {
+  // (taken first, whatever reporting says: an update that went wrong while it was off is never told of later)
+  let update_open = host_detail("update_open")
   if !reporting_allowed() {
     return
+  }
+  // An update macOS did not open at once (the updater's `open-failures.json`): whether it opened in the end, and why not.
+  if update_open != "" {
+    core::call("client.error", params=codec::Json::Object(collections::ordered_map_from_array([("source", codec::Json::String("update_open")), ("message", codec::Json::String(update_open))])))
   }
   let mask = host_tell("crash_pending", "", "", 0, 0)
   // (each with the host's sanitized detail where it has one: Windows' exception, module offsets and frames)
@@ -1190,6 +1196,7 @@ fn reports_start() -> Unit {
     2 => "dark"
     _ => "system"
   }) }
+  sfbase::update_held.v = Some(fn(build) { host_tell("update_open_held", "", "", build, 0) != 0 })
   sfbase::on_theme_pref.v = Some(fn(mode) { host_tell("set_theme_pref", mode, "", 0, 0) |> ignore })
   // (Comma's look as the host kept it from the last run: told before any node is made, so the first page and the
   // window's own keys are made in it, not made again as the prefs come. On by default (commaLook's `defaultOn`): 1

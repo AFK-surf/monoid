@@ -1,0 +1,132 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "sql_db"
+import "station_sys"
+
+// A copy's answers that come late (codex_lent_quota.pion `HostAskOrders`; the rig is codex_lent_quota_test.pion's): what
+// a later one kept stands, and what a late one alone says is not lost.
+
+struct ClqAsked {
+  token : Int64
+  ticket : Int64
+  login_gen : Int64
+}
+
+// The one ask just handed to the pool, not run.
+fn ClqRig::asked(self : ClqRig) -> ClqAsked {
+  let jobs = ajq_drain_pool_jobs(self.pool)
+  debug_assert(jobs.length() == 1, "one ask, got " + jobs.length().to_string())
+  match jobs[0].work { AskHost(_, _, ticket, login_gen, _, _, _) => ClqAsked::{ token: jobs[0].ask, ticket, login_gen }; _ => panic("an ask of its host") }
+}
+
+fn ClqRig::ask_later(self : ClqRig, as_check : Bool) -> ClqAsked {
+  debug_assert(self.door.submit_ask_host("bx", as_check, None), "taken")
+  self.asked()
+}
+
+fn ClqRig::done(self : ClqRig, w : World, done : ProfileDone) -> Unit { let _ = self.door.done(w, self.db, self.owner, done, clq_overview) }
+
+fn ClqRig::read_here(self : ClqRig, w : World, a : ClqAsked, text : String) -> Unit { self.done(w, QuotaChecked(a.token, "bx", text, a.ticket, a.login_gen)) }
+
+fn clq_reading(used : Int, at : Int64, more~ : String = "") -> String {
+  "{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":" + used.to_string() + ",\"resetsAt\":null}],\"detail\":null,\"checkedAt\":" + at.to_string() + more + "}"
+}
+
+test "codex-lent-order: an order kept never goes back, so an answer before it stays older news" {
+  let orders = HostAskOrders::new()
+  for _ in 0..<4 { let _ = orders.start("bx") }
+  orders.keep("bx", Some(3L))
+  orders.keep("bx", Some(1L))
+  orders.keep("bx", None)
+  debug_assert(orders.stale("bx", Some(2L)) && !orders.stale("bx", Some(3L)) && !orders.stale("bx", Some(4L)), "the third stands")
+}
+
+test "codex-lent-order: a recheck after a refusal, overtaken by a later answer of its host, signs nothing out" (w : World) {
+  clq_with(w, "recheck-late", fn(r) {
+    let now = clock_now_ms(w)
+    debug_assert(r.door.submit_ask_host_limited("bx", true, None, recheck_prior=Some(now)), "the recheck")
+    let recheck = r.asked()
+    let later = r.ask_later(true)
+    r.done(w, HostSaid(later.token, "bx", true, clq_host(5, now + 1000L), "", false))
+    r.done(w, HostSaid(recheck.token, "bx", true, "{\"check\":{\"state\":\"login\",\"detail\":\"over\",\"checkedAt\":1},\"quota\":null}", "", true))
+    debug_assert(field(r.check(), "state") == "ok" && clq_used(r.quota()) == "5", "what was said later stands: " + base_codec::json_stringify(r.check()))
+    debug_assert(!r.door.tokens.borrowed.recheck_prior.contains(recheck.token) && !r.door.tokens.borrowed.in_flight_host.contains(recheck.token), "the recheck is over, its place let go")
+    // One nothing overtook still signs out.
+    debug_assert(r.door.submit_ask_host_limited("bx", true, None, recheck_prior=Some(now + 1000L)), "again")
+    let again = r.asked()
+    r.done(w, HostSaid(again.token, "bx", true, "{\"check\":{\"state\":\"login\",\"detail\":\"over\",\"checkedAt\":1},\"quota\":null}", "", true))
+    debug_assert(field(r.check(), "state") == "login", "its host's word: " + base_codec::json_stringify(r.check()))
+  })
+}
+
+test "codex-lent-order: a login changed on its host is fetched though its status came late, not one its host restricts" (w : World) {
+  for blocked in [false, true] {
+    clq_with(w, "changed-late", fn(r) {
+      let now = clock_now_ms(w)
+      clq_put(r.dir, "usage.json", clq_usage(20))
+      clq_lend(r.dir, clq_jwt("old", now + CLQ_DAY_MS))
+      let fresh = clq_jwt("fresh", now + CLQ_DAY_MS)
+      clq_put(r.dir, "lend", fresh)
+      let codex = fake_codex()
+      r.owner.accounts.set("bx", codex.account)
+      debug_assert(r.door.submit_ask_host_limited("bx", false, None, allow_unrestrict=true, changed=true), "its status, as it changed")
+      let changed = r.asked()
+      let later = r.ask_later(true)
+      let kept = if blocked { "{\"check\":{\"state\":\"ok\",\"checkedAt\":1},\"quota\":{\"state\":\"blocked\",\"restricted\":true,\"windows\":[],\"detail\":\"x\",\"checkedAt\":" + now.to_string() + "}}" } else { clq_host(5, 1L) }
+      r.done(w, HostSaid(later.token, "bx", true, kept, "", false))
+      r.done(w, HostSaid(changed.token, "bx", false, clq_host(5, 1L), "", false))
+      r.settle(w)
+      let said = clq_said(r.host)
+      debug_assert(said == (if blocked { "" } else { "lend" }), "asked of its host: " + said)
+      debug_assert(clq_text(r.dir, "homes/bx/auth.json").contains(fresh) == !blocked && r.owner.accounts.contains("bx") == blocked, "the login lent now is loaded")
+    })
+  }
+}
+
+test "codex-lent-order: a late reading here goes over no newer one, but a login it fetched is loaded and a refusal of it stands" (w : World) {
+  clq_with(w, "reading-late", fn(r) {
+    let now = clock_now_ms(w)
+    let codex = fake_codex()
+    let renewals = fn() -> Int { codex.account.renew_asked.load() }
+    r.owner.accounts.set("bx", codex.account)
+    // Its host said something newer, asked later.
+    let first = r.ask_later(false)
+    let later = r.ask_later(true)
+    r.done(w, HostSaid(later.token, "bx", true, clq_host(96, now + 1000L), "", false))
+    r.read_here(w, first, clq_reading(40, now, more=",\"codexRenew\":true"))
+    debug_assert(clq_used(r.quota()) == "96" && renewals() == 0, "older than its host's: " + clq_used(r.quota()))
+    // Asked later, but told of an older reading: the one here is newer.
+    let second = r.ask_later(false)
+    let status = r.ask_later(true)
+    r.done(w, HostSaid(status.token, "bx", true, clq_host(96, now + 1000L), "", false))
+    r.read_here(w, second, clq_reading(50, now + 2000L, more=",\"codexRenew\":true"))
+    debug_assert(clq_used(r.quota()) == "50" && renewals() == 1, "newer than its host's: " + clq_used(r.quota()))
+    // A login fetched by an ask a newer one replaced: the newer read with it, and does not say so.
+    let fetched = r.ask_later(false)
+    let newest = r.ask_later(false)
+    r.read_here(w, newest, clq_reading(60, now + 3000L))
+    debug_assert(r.owner.accounts.contains("bx"), "nothing said of the login yet")
+    r.read_here(w, fetched, clq_reading(55, now + 2500L, more=",\"loginAnew\":true"))
+    debug_assert(!r.owner.accounts.contains("bx"), "the app-server on the login before is replaced")
+    debug_assert(clq_used(r.quota()) == "60", "the newer reading stands: " + clq_used(r.quota()))
+    // Its host's word that all is well, newer too, says nothing of the login lent here.
+    let refused = r.ask_later(false)
+    let well = r.ask_later(true)
+    r.done(w, HostSaid(well.token, "bx", true, clq_host(1, now + 9000L), "", false))
+    r.read_here(w, refused, "{\"state\":\"unavailable\",\"windows\":[],\"detail\":\"no\",\"signedOut\":true,\"checkedAt\":" + (now + 4000L).to_string() + "}")
+    debug_assert(field(r.check(), "state") == "login" && prop(r.check(), "codexRevoked") is Bool(true), "refused here: " + base_codec::json_stringify(r.check()))
+  })
+}
+
+test "codex-lent-order: its host's check asked before a reading here and answered after it is kept, its older allowance not" (w : World) {
+  clq_with(w, "check-late", fn(r) {
+    let now = clock_now_ms(w)
+    let check = r.ask_later(true)
+    let reading = r.ask_later(false)
+    r.read_here(w, reading, clq_reading(40, now))
+    r.done(w, HostSaid(check.token, "bx", true, clq_host(96, now - 1000L), "", false))
+    debug_assert(field(r.check(), "plan") == "pro" && base_codec::json_stringify(prop(r.check(), "models")).contains("gpt-6-luna"), "its check: " + base_codec::json_stringify(r.check()))
+    debug_assert(clq_used(r.quota()) == "40", "the one read here stands: " + clq_used(r.quota()))
+  })
+}

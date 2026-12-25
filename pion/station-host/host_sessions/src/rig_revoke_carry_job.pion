@@ -1,0 +1,106 @@
+// Inbound `rig.revoke.carry` peer RPC worker job:
+// verifies the signed revoke against Plane's authoritative CloudStore using the current DevicesActor trust-anchor
+// hints, forwards the reconciled personal-lock chain (not just the raw request chain), and retries boundedly if
+// a concurrent `AdoptDelegatedRigGrant` or `RigHeard` changes the trust anchor between lookup and apply.
+import "base_codec"
+import "host_devices"
+import "host_mesh"
+
+struct RigRevokeCarryJob {
+  plane : host_mesh::PlaneInbox
+  svc : host_devices::DevicesService
+  req : host_mesh::PeerRequest
+}
+
+fn serve_rig_revoke_carry(
+  plane_opt : Option[host_mesh::PlaneInbox],
+  devices_opt : Option[host_devices::DevicesService],
+  req : host_mesh::PeerRequest,
+  waits : WaitPool,
+) -> Unit {
+  let plane = match plane_opt { Some(p) => p; None => { req.answer(Err("mesh unavailable")); return } }
+  let svc = match devices_opt { Some(d) => d; None => { req.answer(Err("devices unavailable")); return } }
+  let job = RigRevokeCarryJob::{ plane: plane, svc: svc.clone(), req: req }
+  if !waits.submit(Job::RigRevokeCarry(job)) {
+    req.answer(Err(if waits.stopped.load() != 0 { "station stopping" } else { "station busy" }))
+  }
+}
+
+fn run_rig_revoke_carry_with(
+  req_text : String,
+  ws : String,
+  lookup_fn : (String, String, String) -> Result[(String, String, String, String), String],
+  verify_fn : (String, String, String, Option[String], String, String) -> Result[(String, Option[String]), (Bool, String)],
+  apply_fn : (String, String, String, String, Option[String], String, String) -> Result[String, String],
+) -> Result[base_codec::Json, String] {
+  if req_text.to_bytes().length() > RIG_SIGNED_MAX {
+    return Err("too large")
+  }
+  let parsed = match base_codec::json_parse(req_text) {
+    Ok(v) => v
+    Err(_) => return Err("invalid request")
+  }
+  let rig_id = field(parsed, "rig")
+  let signed_v = prop(parsed, "signed")
+  if rig_id == "" || (signed_v is Null) {
+    return Err("not a rig's revoke")
+  }
+  let signed_json = base_codec::json_stringify(signed_v)
+  let req_chain_opt : Option[String] = match prop(parsed, "chain") {
+    Null => None
+    c => Some(base_codec::json_stringify(c))
+  }
+  let req_id_hint = field(prop(signed_v, "body"), "request")
+  for _attempt in 0..<3 {
+    let (_, heard_person, req_chain_genesis, _) = match lookup_fn(ws, rig_id, req_id_hint) {
+      Ok(h) => h
+      Err(_) => return Err("station busy")
+    }
+    let (verified_req_id, verified_chain_opt) = match verify_fn(ws, rig_id, signed_json, req_chain_opt, heard_person, req_chain_genesis) {
+      Ok(v) => v
+      Err((_, msg)) => return Err(msg)
+    }
+    let forward_chain = match verified_chain_opt {
+      Some(_) => verified_chain_opt
+      None => req_chain_opt
+    }
+    match apply_fn(ws, rig_id, verified_req_id, signed_json, forward_chain, heard_person, req_chain_genesis) {
+      Ok(raw) => {
+        return match base_codec::json_parse(raw) {
+          Ok(j) => Ok(j)
+          Err(_) => Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("queued", base_codec::json_bool(true))]))
+        }
+      }
+      Err(e) if e == "anchor_changed" => continue
+      Err(e) => return Err(if e == "not a rig's revoke" { e } else { "station busy" })
+    }
+  }
+  Err("station busy")
+}
+
+fn RigRevokeCarryJob::run(self : RigRevokeCarryJob) -> Unit {
+  let req = self.req
+  let res = run_rig_revoke_carry_with(
+    req.request,
+    req.workspace,
+    fn(ws, rig_id, req_id_hint) { self.svc.lookup_rig_revoke_carry_hints(ws, rig_id, req_id_hint) },
+    fn(ws, rig_id, signed_json, req_chain_opt, heard_person, req_chain_genesis) {
+      self.plane.verify_rig_revoke(ws, rig_id, signed_json, req_chain_opt, heard_person, req_chain_genesis)
+    },
+    fn(ws, rig_id, verified_req_id, signed_json, forward_chain, heard_person, req_chain_genesis) {
+      self.svc.apply_rig_revoke_carry(
+        ws,
+        rig_id,
+        verified_req_id,
+        signed_json,
+        forward_chain,
+        expected_heard_person=heard_person,
+        expected_req_chain_genesis=req_chain_genesis,
+      )
+    },
+  )
+  match res {
+    Ok(j) => req.answer(Ok(host_mesh::PeerAnswer::of(j, None)))
+    Err(e) => req.answer(Err(e))
+  }
+}

@@ -248,8 +248,8 @@ fn end_unnamed_left(runners : String, id : String, on_actor : Bool, named_over~ 
 }
 
 // A left-over runner ended on a thread that may wait for it (`end_left_runner_with`).
-fn end_left_runner_hard(runners : String, id : String, term_grace_ms : Int64 = 2000L, kill_wait_ms : Int64 = 1000L) -> Result[Unit, String] {
-  match end_left_runner_with(runners, id, term_grace_ms, kill_wait_ms, false) {
+fn end_left_runner_hard(runners : String, id : String, term_grace_ms : Int64 = 2000L, kill_wait_ms : Int64 = 1000L, unless_connected~ : Bool = true) -> Result[Unit, String] {
+  match end_left_runner_with(runners, id, term_grace_ms, kill_wait_ms, false, unless_connected~) {
     Ended => Ok(())
     OutOfReach => Err("runner " + id + " cannot be reached and may still run")
     Kept(why) => Err(why)
@@ -264,7 +264,9 @@ fn end_left_on_actor(runners : String, id : String) -> LeftEnd { end_left_runner
 // Fails closed (retaining tracking & metadata) on metadata it cannot read or that names no valid pid,
 // unreachable socket with a live runner, or inability to verify OS process start time. Cleans metadata only when
 // confirmed dead or PID-reused.
-fn end_left_runner_with(runners : String, id : String, term_grace_ms : Int64, kill_wait_ms : Int64, on_actor : Bool) -> LeftEnd {
+// One a station is connected to, or may be, is kept, and never connected to: a runner lets go of the station it has for
+// the next that connects. (Windows cannot say, and ends it.) `unless_connected` false is a test's alone to ask.
+fn end_left_runner_with(runners : String, id : String, term_grace_ms : Int64, kill_wait_ms : Int64, on_actor : Bool, unless_connected~ : Bool = true) -> LeftEnd {
   let info_path = runners + "/" + id + ".json"
   let raw = match station_sys::read_file_strict(info_path) {
     Ok(b) => b.to_string()
@@ -296,6 +298,9 @@ fn end_left_runner_with(runners : String, id : String, term_grace_ms : Int64, ki
   let started_at = {
     let s1 = json_int64_field(doc, "startedAt")
     if s1 > 0L { s1 } else { json_int64_field(doc, "started_at") }
+  }
+  if unless_connected && station_sys::os_name() != "win32" && !host_upkeep::runner_pid_over(runners, id, pid) && host_upkeep::runner_connected(pid) != Some(false) {
+    return LeftEnd::Kept("runner " + id + " may be connected to a station")
   }
   if socket != "" {
     let fd = host_runner_connect(socket.as_cstr(), pid)
@@ -490,13 +495,14 @@ fn clear_rig_grants_workspace(data : String, ws : String, person_override : Stri
 }
 
 // Kills all live jobs and waits (up to 5s) until every stopped job's process group has actually exited.
-fn stop_all_live_jobs(db : sql_db::Db, jobs : station_jobs::JobManager, why : String) -> Result[Array[base_codec::Json], String] {
+fn stop_all_live_jobs(db : sql_db::Db, jobs : station_jobs::JobManager, why : String, only~ : Option[(String) -> Bool] = None) -> Result[Array[base_codec::Json], String] {
   let now = host_shim::wall_ms()
+  let theirs = fn(session : String) -> Bool { match only { Some(f) => f(session); None => true } }
   let ids : Array[base_codec::Json] = []
   let pgids : Array[Int] = []
   let note = "\n" + jobs.note("stopped: " + (if why == "" { "station stopped" } else { why }) + "\n")
   for j in jobs.list(None) {
-    if station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() {
+    if (station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some()) && theirs(j.session) {
       match jobs.stop(j.id, now, true) {
         Ok(stopped_j) => {
           match j.pgid { Some(pg) if pg > 0 => pgids.push(pg); _ => () }
@@ -517,7 +523,7 @@ fn stop_all_live_jobs(db : sql_db::Db, jobs : station_jobs::JobManager, why : St
   }
   // (every schedule, paused ones too: no process of their own, their command's run ended)
   match db.all("SELECT DISTINCT session_key FROM jobs WHERE kind = 'schedule' AND state IN ('running', 'paused') LIMIT 1000", []) {
-    Ok(rows) => { for r in rows { for id in schedules_stop_of(db, jobs, text_column(r, "session_key"), now) { ids.push(base_codec::json_str(id)) } } }
+    Ok(rows) => { for r in rows { if theirs(text_column(r, "session_key")) { for id in schedules_stop_of(db, jobs, text_column(r, "session_key"), now) { ids.push(base_codec::json_str(id)) } } } }
     Err(_) => ()
   }
   if pgids.length() > 0 {
@@ -639,6 +645,7 @@ fn apply_rig_downgrade_in_actor(
   } else {
     // Mixed mode (station/src/sessions/agents.ts#L1004-1007):
     // tag old home sessions, cancel active sessions and hard-terminate warm/left runners of downgraded workspaces.
+    let ids : Array[String] = []
     for ws in due_ws {
       let candidates = collect_live_session_candidates(owner)
       let keys = filter_live_keys_in_workspaces(db, candidates, [ws], home_ws)?
@@ -647,13 +654,12 @@ fn apply_rig_downgrade_in_actor(
       for k in keys {
         match owner.active.get(k) { Some(r) => host_runtime::cancel(r.stop); None => () }
         stop_warm_runner_hard(owner, k, wait_chs)
-        for kind in warm_kinds() {
-          let rid = station_drivers::runner_id(kind, k)
-          end_left_for_downgrade(owner, runners, rid)?
-        }
+        for kind in warm_kinds() { ids.push(station_drivers::runner_id(kind, k)) }
       }
     }
+    // (first those this station runs itself: it is connected to them till they are over, and such a one is not ended)
     wait_warm_runners_exited(owner, wait_chs, timeout_ms=warm_wait_ms)?
+    for id in ids { end_left_for_downgrade(owner, runners, id)? }
     for ws in due_ws {
       let sql_res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
         if ws == home_ws {

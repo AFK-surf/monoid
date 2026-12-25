@@ -101,6 +101,10 @@ fn update_config_now(
   host_native::invalidate_config()
   // An override for the channel command cannot change the log consent
   // published from this data directory's default configuration.
-  if publish_logs { sync_station_log_enabled_from_doc(data, doc) }
+  if publish_logs {
+    sync_station_log_enabled_from_doc(data, doc)
+    // (the backups' uploads read the rate as each slice goes: `upload_mbps_live`)
+    note_upload_mbps(data, doc)
+  }
   Ok(true)
 }

@@ -32,6 +32,15 @@ int sf_speech_tell_utf8(const char *name, size_t name_len, const char *arg, size
   return 0;
 }
 
+int sf_handover_said_utf8(const char *name, size_t name_len, invar_utf8_sink_fn reply, void *reply_ctx) {
+  (void)name, (void)name_len, (void)reply, (void)reply_ctx;
+  return 0;
+}
+int sf_handover_tell_utf8(const char *name, size_t name_len, const char *arg, size_t arg_len) {
+  (void)name, (void)name_len, (void)arg, (void)arg_len;
+  return 0;
+}
+
 static WCHAR root[MAX_PATH], home[MAX_PATH];
 static int bad, profiles;
 

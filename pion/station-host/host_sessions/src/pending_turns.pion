@@ -583,6 +583,7 @@ fn pending_batches_read(
   bots : Map[String, (String, String)] = Map::new(),
   data~ : String = "",
   people~ : Option[host_connects::PeopleNames] = None,
+  held~ : Map[String, HeldRunner] = Map::new(),
 ) -> Result[(Array[InputBatch], Bool), sql_db::SqlError] {
   db.savepoint_swallow_err(
     "pending_batches_read",
@@ -652,6 +653,7 @@ fn pending_batches_read(
           }
         }
       }
+      let with_process = if has_pending { written_steers_with(sp_db, held)? } else { Map::new() }
       let by_key : Map[String,InputBatch] = Map::new()
       let ordered : Array[InputBatch] = []
       for key in keys {
@@ -695,7 +697,7 @@ fn pending_batches_read(
             j = j + 1
             (r, None)
           }
-          if in_flight_row(active.get(key), row, !is_said) { continue }
+          if in_flight_row(active.get(key), row, !is_said) || with_process.contains(written_ref_key(base_codec::json_str(key), if is_said { 0 } else { 1 }, row)) { continue }
           let batch = match by_key.get(key) {
             Some(b) => b
             None => {
@@ -759,8 +761,8 @@ fn pending_batches_read(
   )
 }
 
-fn pending_batches(db : sql_db::Db, notices : InboxNotices, bots : Map[String, (String, String)] = Map::new(), data~ : String = "", people~ : Option[host_connects::PeopleNames] = None) -> Result[Array[InputBatch],sql_db::SqlError] {
-  let (batches, _) = pending_batches_read(db, notices, bots=bots, data=data, people=people)?
+fn pending_batches(db : sql_db::Db, notices : InboxNotices, bots : Map[String, (String, String)] = Map::new(), data~ : String = "", people~ : Option[host_connects::PeopleNames] = None, held~ : Map[String, HeldRunner] = Map::new()) -> Result[Array[InputBatch],sql_db::SqlError] {
+  let (batches, _) = pending_batches_read(db, notices, bots=bots, data=data, people=people, held~)?
   Ok(batches)
 }
 
@@ -886,7 +888,7 @@ fn deliver_pending_prepare(
   start_prep : (String, host_runtime::CancelToken, host_runtime::Mailbox[Request]) -> Unit,
 ) -> Result[Array[InputBatch], String] {
   owner.borrow.reconcile_slots(owner)
-  let (batches, has_unprepared) = match pending_batches_read(db, owner.notices, active=owner.active, bots=owner.connect_bots, data=owner.data, people=owner.people) {
+  let (batches, has_unprepared) = match pending_batches_read(db, owner.notices, active=owner.active, bots=owner.connect_bots, data=owner.data, people=owner.people, held=owner.failover.held_runners) {
     Ok(v) => v
     Err(err) => return Err(err.message)
   }
@@ -952,7 +954,7 @@ fn deliver_pending_with(
     let batch = match work {
       InputWork(b) => b
       AutoWork(k, intent) => {
-        if let Some(run) = on_auto { drain_auto(db, owner, k, intent, blocked, run) }
+        if let Some(run) = on_auto && !owner.leaving() { drain_auto(db, owner, k, intent, blocked, run) }
         continue
       }
     }
@@ -995,11 +997,15 @@ fn deliver_pending_with(
     if owner.rooms.held(key) || owner.tiers.holds(key) || has_suspended_turn(owner, key) || owner.failover.handoff_prepared.contains(key) || !on_cmft_ready(key) { continue }
     let running = owner.active.get(key)
     if running.is_some() { held("busy") }
+    // (as the station stops no turn begins: what waits is the next process's to begin on, stop_window.pion)
+    if running.is_none() && owner.leaving() { continue }
     // (a turn is steered only once its prompt was written: until then what it holds as given is its prompt's alone,
     // which a relaunch of it carries: `Running::relaunch_pending`)
     match running { Some(r) if !r.can_send_batch() => continue; _ => () }
     // (a turn being stopped is given nothing more: what came after waits for the next one)
     if running.is_some() && owner.stopping.contains(key) { continue }
+    // (nothing begins beside a process that may act on what it holds unread; asked again as it is over: written_held.pion)
+    if running.is_none() && owner.failover.held_runners.contains(key) { continue }
     let rt = text_column(row, "runtime")
     if rt != "claude" && rt != "codex" && !is_acp_runtime(rt) && !is_bridge_wire_runtime(rt) { continue }
     let prof_id = text_column(row, "profile")
@@ -1195,6 +1201,7 @@ fn preturn_prepare_turn(
       if starter_email_waits(owner, db, row, now_ms) { return false }
       if owner.borrow.waits_slot(w, owner, key, prof_id, pinned || cap_admitted(db, key) == prof_id, ws=text_column(row, "ws"), model=text_column(row, "model")) { return wait_for("account") }
       if owner.borrow.waits(w, owner, prof_id, rt, text_column(row, "ws")) { return wait_for("login") }
+      owner.failover.spans.sends.lent(key, owner.borrow.lent_waited.get(lend_key(prof_id, text_column(row, "ws"))))
       if model_server_waits_for_turn(w, db, owner, cfg, key, rt, prof_id, optional(text_column(row, "model"))) { return wait_for("server") }
     }
     None => ()
@@ -1221,6 +1228,15 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     }
     cached_preturn[0]
   }
+  // (what is said to a chat of a workspace the station is not in waits: hub.ts `inAWorkspace`; cloud.json read once a pass)
+  let members : Map[String, Bool] = Map::new()
+  let in_workspace = fn(row : Map[String, base_codec::Json]) -> Bool {
+    let ws = text_column(row, "ws")
+    match members.get(ws) {
+      Some(v) => v
+      None => { let v = session_member(w, owner.data, optional(ws)); members.set(ws, v); v }
+    }
+  }
   let give = fn(step : Option[CatchUpStep]) -> Result[Unit, String] { owner.failover.pass_status.within(fn() -> Result[Unit, String] { deliver_pending_with(
     db,
     owner,
@@ -1228,7 +1244,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     fn(db_path : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request]) -> Unit { start_legacy_edits_prep(w, s, db_path, stop, box) },
     fn(key : String) -> Bool { cmft_ready(db, owner, key, owner.mono_ms()) },
     fn(row : Map[String, base_codec::Json]) -> Option[String] { files_wait(w, s, owner, row) },
-    fn(row : Map[String, base_codec::Json], key : String, rt_in : String, prof_in : String, pinned : Bool) -> Bool { preturn_prepare_turn(Some(w), db, owner, row, key, rt_in, prof_in, pinned, owner.wall_ms(w), preloaded=Some(load_preturn_cfg())) },
+    fn(row : Map[String, base_codec::Json], key : String, rt_in : String, prof_in : String, pinned : Bool) -> Bool { in_workspace(row) && preturn_prepare_turn(Some(w), db, owner, row, key, rt_in, prof_in, pinned, owner.wall_ms(w), preloaded=Some(load_preturn_cfg())) },
     fn(tids : Array[Int64]) -> Unit { start_widget_sources_prep(w, s, owner.data + "/stillfail.db", tids, owner.stop, owner.box) },
     fn(batch : InputBatch, row : Map[String, base_codec::Json], key : String, keyarg : base_codec::Json, thawing : Option[String], prompt : String, pending : PendingInput, newest : String) -> Result[Bool, String] {
       let cmft_prep = match deliver_pending_cmft_prepare(db, owner, key, owner.mono_ms()) {
@@ -1260,7 +1276,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       // (what the station alone tells it, its background work's end: Node's `job`, whose end may keep an ask, kept_ask.pion)
       let kind = if batch.person.is_some() { "message" } else if batch.deliveries.length() == 0 { "job" } else { "input" }
       let _ = owner.nudging.remove(key); owner.failover.tools.reset_restarts(key); let _ = owner.failover.tools.cancel_retry(key)
-      if owner.failed_input.contains(key) || net_count_of(BORROW_STARTS, owner, key) == 0 { abandon_waiting(owner, key) } else { disarm_waiting(owner, key) }
+      if owner.failed_input.contains(key) || owner.retries.count_of(RetryCountKind::BorrowStarts, key) == 0 { abandon_waiting(owner, key) } else { disarm_waiting(owner, key) }
       e.start_turn_for(now.to_int64(), turn, keyarg, kind, by, quiet=true)?
       owner.failover.spans.sends.given(key, turn, text_column(row, "runtime"), batch.deliveries, false, opening=owner.failover.spans.opens.contains(key))
       if thawing.is_some() { consume_restore_error(key) }
@@ -1318,7 +1334,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       owner.rooms.schedule_thread_command(key, cmd, at.0, at.1)
     }),
     on_idle_ready_trigger=Some(fn(row : Map[String, base_codec::Json], key : String, rt_in : String, prof_in : String, pinned : Bool, mirror_external : Bool, trigger_thread : Option[Int64]) -> Bool {
-      preturn_prepare_turn(Some(w), db, owner, row, key, rt_in, prof_in, pinned, owner.wall_ms(w), mirror_external~, trigger_thread~, preloaded=Some(load_preturn_cfg()))
+      in_workspace(row) && preturn_prepare_turn(Some(w), db, owner, row, key, rt_in, prof_in, pinned, owner.wall_ms(w), mirror_external~, trigger_thread~, preloaded=Some(load_preturn_cfg()))
     }),
     on_stopped=Some(fn(key : String, human_at : Int64) -> Unit { say_stopped(w, db, owner, key, human_at, owner.wall_ms(w)) }),
     on_steered=Some(fn(key : String, thread : Int64, ts : String) -> Unit {

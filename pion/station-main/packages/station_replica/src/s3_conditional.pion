@@ -121,7 +121,8 @@ fn S3Client::put_conditional_tag(self : S3Client, key : String, body : Bytes, et
     Some(tag) => headers.set("if-match", strong_tag(tag)?)
     None => headers.set("if-none-match", "*")
   }
-  let res = self.request("PUT", key, Map::new(), body, headers, limit=65536)?
+  // (the fence and its small pages, at most `s3_range_max`: counted, never waiting, `pace_request_body`)
+  let res = self.request("PUT", key, Map::new(), body, headers, limit=65536, wait=false)?
   if res.status != 200 { return Err(s3_status_error(res.status, res.body)) }
   Ok(header_get_ci(res.headers, "etag").unwrap_or(""))
 }

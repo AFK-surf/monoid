@@ -356,7 +356,7 @@ fn ba_listed(gs : gate_session::GateSql) -> Result[base_codec::Json,String] {
     sql::SqlResult::Err(e) => return Err(e.message)
   }
   let core = sync::ClientCore::new("ws","ws/st",rt,db,noop_transport(),fn() -> Unit {})
-  let brief = views::StationBrief::{address:"ws/st", id:"st",name:"Device",emoji:None,icon:None,online:true,updating:false,offline_text:None,reconnecting_text:None,running:0}
+  let brief = views::StationBrief::{address:"ws/st", id:"st",name:"Device",emoji:None,icon:None,online:true,updating:false, late: false,offline_text:None,reconnecting_text:None,running:0}
   let res = views::project_chats(db,"ws",[brief],1L,core.rows_memo,core.viewer_marks,lang="en")
   core.rows_memo.flush_listed(db)
   core.stop()

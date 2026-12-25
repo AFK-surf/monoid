@@ -5,47 +5,6 @@ request close_stdin | 2026-12-24 | the Node station has the call and nothing of 
 setting bootstrapAutoChatsRevision | 2026-12-24 | a mark that a change of config.json was made once, read and written in one function
 setting hostOff | 2026-12-24 | what a host turned off stays off: apply_borrowed_pause reads and writes it in one function
 setting poolName | 2026-12-24 | a name shown to people, with no effect in the Node station either
-suite station/test/accounts-config.test.ts 3 | 2026-12-24 | partial in the ledger, which names the 3 assertions missing
-suite station/test/accounts-login.test.ts 4 | 2026-12-24 | partial in the ledger, which names the 4 assertions missing
-suite station/test/accounts-quota.test.ts 6 | 2026-12-24 | partial in the ledger, which names the 6 assertions missing
-suite station/test/accounts-routes.test.ts 20 | 2026-12-24 | partial in the ledger, which names the 20 assertions missing
-suite station/test/adb.test.ts 2 | 2026-12-24 | partial in the ledger, which names the 2 assertions missing
-suite station/test/browser.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
-suite station/test/chat-history-pending-card.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
-suite station/test/claude-setup-token.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
-suite station/test/cold-hub.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
-suite station/test/comma.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
-suite station/test/connect-directory.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
-suite station/test/devices.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
-suite station/test/door.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
-suite station/test/drive-helper.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
-suite station/test/events.test.ts 14 | 2026-12-24 | partial in the ledger, which names the 14 assertions missing
-suite station/test/group-connect.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
-suite station/test/hub-routes.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
-suite station/test/hub.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
-suite station/test/jobs.test.ts 3 | 2026-12-24 | partial in the ledger, which names the 3 assertions missing
-suite station/test/load.test.ts 7 | 2026-12-24 | partial in the ledger, which names the 7 assertions missing
-suite station/test/log-export.test.ts 2 | 2026-12-24 | partial in the ledger, which names the 2 assertions missing
-suite station/test/managed-mcp.test.ts 3 | 2026-12-24 | partial in the ledger, which names the 3 assertions missing
-suite station/test/model-servers.test.ts 2 | 2026-12-24 | partial in the ledger, which names the 2 assertions missing
-suite station/test/model-tiers.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
-suite station/test/permissions.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
-suite station/test/projects-classification.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
-suite station/test/relay.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
-suite station/test/replica-retire.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
-suite station/test/resources-watch.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
-suite station/test/runtime-compat.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
-suite station/test/screen-service.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
-suite station/test/screens.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
-suite station/test/search.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
-suite station/test/slack-apps.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
-suite station/test/usage-counter.test.ts 2 | 2026-12-24 | partial in the ledger, which names the 2 assertions missing
-suite station/test/vault-box-version-race.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
-suite station/test/vault-personal-lock.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
-suite station/test/vault-save.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
-suite station/test/vault.test.ts 2 | 2026-12-24 | partial in the ledger, which names the 2 assertions missing
-suite station/test/weixin.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
-suite station/test/workspace-connects.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
 uncalled builders_core::LineQueue::storage_len | 2026-12-24 | reads the state tests check
 uncalled builders_core::Permit::is_holding | 2026-12-24 | reads the state tests check
 uncalled builders_core::ShellMux::has_queued_lines | 2026-12-24 | reads the state tests check
@@ -197,7 +156,6 @@ uncalled host_main::how_to_uninstall_with_home | 2026-12-24 | runs the live how_
 uncalled host_main::how_to_update_for_path | 2026-12-24 | calls the live how_to_update_for_os with the arguments its tests give
 uncalled host_main::mkdir | 2026-12-24 | a test beside the code makes and removes its directory by it
 uncalled host_main::open_schema_db | 2026-12-24 | calls the live open_schema_db_detail with the arguments its tests give
-uncalled host_main::refused | 2026-12-24 | words a refusal as the update routes do, for their tests
 uncalled host_main::rmdir | 2026-12-24 | a test beside the code makes and removes its directory by it
 uncalled host_main::unlink | 2026-12-24 | a test beside the code makes and removes its directory by it
 uncalled host_mesh::HubInboxStore::load_pending_seqs | 2026-12-24 | reads the state tests check

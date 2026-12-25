@@ -48,7 +48,7 @@ fn untitled_chat(db : sql_db::Db, owner : TurnOwner, key : String) -> Option[Str
 // RoomUses), the station's turns held as it stops (`holdsNow` "drain": the actor told to stop), or not in a workspace the
 // station is in (`inAWorkspace`, "unbound" too: launch.pion `session_member`).
 fn name_untitled_held(w : World, owner : TurnOwner, key : String, ws : String) -> Bool {
-  owner.rooms.held(key) || host_runtime::cancelled(owner.stop) || !session_member(w, owner.data, optional(ws))
+  owner.rooms.held(key) || owner.leaving() || !session_member(w, owner.data, optional(ws))
 }
 
 // After turn `turn` of session `key` ended completed (no error, not stopped; a compaction keeps no turn, and one a host

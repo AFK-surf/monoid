@@ -123,14 +123,14 @@ fn ClientCore::marks_of_all(self : ClientCore, own : base_codec::Json, summary :
 // ── `doing` ──
 
 /// What every account's core set going and has not finished, oldest first (one list: `doing.ts`).
-fn ClientCore::doing_of_all(self : ClientCore) -> Array[views::DoingItemInput] {
+fn ClientCore::doing_of_all(self : ClientCore) -> Array[core_bus::TypedDoing] {
   let cores = match self.all_cores() {
     Some(cs) => cs
-    None => return self.current_doing_inputs()
+    None => return self.doing.shown()
   }
-  let out : Array[views::DoingItemInput] = []
+  let out : Array[core_bus::TypedDoing] = []
   for c in cores {
-    for d in c.current_doing_inputs() {
+    for d in c.doing.shown() {
       out.push(d)
     }
   }
@@ -377,7 +377,7 @@ fn ClientCore::lock_prompts_of_all(self : ClientCore) -> (Array[views::LockPairi
 }
 
 /// The downloads and the files kept of every account's core (`downloads`).
-fn ClientCore::downloads_of_all(self : ClientCore) -> (Array[views::DownloadRow], Array[base_codec::Json]) {
+fn ClientCore::downloads_of_all(self : ClientCore) -> (Array[views::DownloadRow], Array[core_bus::TypedKeeping]) {
   let cores = match self.all_cores() {
     Some(cs) => cs
     None => return self.own_downloads()
@@ -386,7 +386,7 @@ fn ClientCore::downloads_of_all(self : ClientCore) -> (Array[views::DownloadRow]
   // still under way is never hidden; the files being kept come of the device's one store every core reads
   // (`drive_kept`): a workspace two accounts are in said once, by its owner)
   let rows : Array[views::DownloadRow] = []
-  let keeping : Array[base_codec::Json] = []
+  let keeping : Array[core_bus::TypedKeeping] = []
   let row_ids : Map[String, Bool] = Map::new()
   let kept_ids : Map[String, Bool] = Map::new()
   for c in cores {
@@ -398,10 +398,8 @@ fn ClientCore::downloads_of_all(self : ClientCore) -> (Array[views::DownloadRow]
       }
     }
     for k in ks {
-      let kid = present::cj_text(k, "id").unwrap_or("")
-      let kst = present::cj_text(k, "station").unwrap_or("")
-      if !kept_ids.contains(kid) && (kst.length() == 0 || self.peer_owns(c, xshare_ws_of(kst))) {
-        kept_ids.set(kid, true)
+      if !kept_ids.contains(k.id) && (k.station.length() == 0 || self.peer_owns(c, xshare_ws_of(k.station))) {
+        kept_ids.set(k.id, true)
         keeping.push(k)
       }
     }

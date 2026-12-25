@@ -371,6 +371,7 @@ fn DevicesStore::reask_phone_request_with_card(
       if rc != sqlite_ffi::SQLITE_DONE {
         return Err("insert reask adb card failed: " + self.db.errmsg())
       }
+      give_card_to_others(self.db, tid, existing.session, next_n)
       updated = grant_proto::PhoneRequestRecord::{ ..existing, card_ts: Some(card_ts) }
       let up = match self.db.prepare("UPDATE adb_requests SET body = ?1 WHERE id = ?2 AND status = 'pending'") {
         Ok(s) => s

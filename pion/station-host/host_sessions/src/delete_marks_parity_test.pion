@@ -96,6 +96,10 @@ test "parity(delete-marks-bounded): delete_session removes orphan marks across n
       db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'a','ember',1),(2,'a','ember',1),(2,'b','ember',1)", []).is_ok(),
       "memberships",
     )
+    debug_assert(
+      db.run("INSERT INTO kept_sends(viewer,workspace,thread,key,at,status,headers,body) VALUES('lin@example.com','w',1,'k',1,200,'{}','{}'),('lin@example.com','w',2,'k',1,200,'{}','{}')", []).is_ok(),
+      "kept sends",
+    )
     // Populate > 512 rows so rowid span triggers the indexed viewer-seeking branch.
     let viewers = 10
     let chats = 60
@@ -174,6 +178,10 @@ test "parity(delete-marks-bounded): delete_session removes orphan marks across n
       debug_assert(saw_seek && !saw_scan, "large table must select indexed seek for " + tbl + ": " + plan.join("; "))
     }
     debug_assert(match st.delete_session("a") { Ok(true) => true; _ => false }, "delete_session a")
+    match db.all("SELECT thread FROM kept_sends", []) {
+      Ok(rows) => debug_assert(rows.length() == 1 && (match sql_db::row_val(rows[0], "thread") { Num(n, _) => n == 2.0; _ => false }), "a gone thread's kept sends go with it, another's stay")
+      Err(e) => panic(e.message)
+    }
     // P1-3: verify Store::delete_session actually executed all 6 indexed viewer-seeking SQLs (cached in db.kept)
     // and never executed any full-table-scan small_sql on this >512-row table.
     let kept_after_delete = db.kept_len()

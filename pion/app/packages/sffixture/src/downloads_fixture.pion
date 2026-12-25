@@ -59,7 +59,7 @@ pub fn fix_download_shown(d : FixDownload) -> codec::Json {
   let percent = if d.size > 0.0 { (d.loaded / d.size * 100.0).floor().to_int() } else { 100 }
   let total = sf::file_size(d.size)
   let rate = if d.state == "going" { collections::ordered_map_get_mapkey(fix_rates, fix_download_id(d)).unwrap_or(0.0) } else { 0.0 }
-  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String(fix_download_id(d))), ("station", codec::Json::String(d.station)), ("name", codec::Json::String(d.name)), ("title", codec::Json::String(d.name)), ("size", codec::Json::Number(d.size, Option::None)), ("loaded", codec::Json::Number(d.loaded, Option::None)), ("progress", codec::Json::Number(if d.size > 0.0 {
+  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String(fix_download_id(d))), ("station", codec::Json::String(d.station)), ("name", codec::Json::String(d.name)), ("title", codec::Json::String(d.name)), ("size", codec::Json::Number(d.size, Option::None)), ("loaded", codec::Json::Number(d.loaded.floor(), Option::None)), ("progress", codec::Json::Number(if d.size > 0.0 {
     d.loaded / d.size
   } else if d.state == "going" {
     0.0
@@ -74,7 +74,7 @@ pub fn fix_download_shown(d : FixDownload) -> codec::Json {
   })), ("startedAt", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))])
   if d.purpose != "" && d.purpose != "save" { o.set("purpose", codec::Json::String(d.purpose)) }
   if rate > 0.0 {
-    o.set("rate", codec::Json::Number(rate, Option::None))
+    o.set("rate", codec::Json::Number(rate.floor(), Option::None))
   }
   if d.root == "" {
     o.set("key", codec::Json::String(d.key))
@@ -145,14 +145,14 @@ pub fn fix_keeping_shown(k : FixKeeping) -> codec::Json {
   let total = sf::file_size(k.size)
   let rate = if k.state == "going" { fix_rates.get(fix_keeping_id(k)).unwrap_or(0.0) } else { 0.0 }
   let speed = if rate > 0.0 { " · \{sf::file_size(rate)}/s" } else { "" }
-  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String(fix_keeping_id(k))), ("station", codec::Json::String(k.station)), ("name", codec::Json::String(k.name)), ("title", codec::Json::String(k.title)), ("size", codec::Json::Number(k.size, Option::None)), ("loaded", codec::Json::Number(k.loaded, Option::None)), ("progress", codec::Json::Number(if k.size > 0.0 { k.loaded / k.size } else { 0.0 }, Option::None)), ("state", codec::Json::String(k.state)), ("statusText", codec::Json::String(match k.state {
+  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String(fix_keeping_id(k))), ("station", codec::Json::String(k.station)), ("name", codec::Json::String(k.name)), ("title", codec::Json::String(k.title)), ("size", codec::Json::Number(k.size, Option::None)), ("loaded", codec::Json::Number(k.loaded.floor(), Option::None)), ("progress", codec::Json::Number(if k.size > 0.0 { k.loaded / k.size } else { 0.0 }, Option::None)), ("state", codec::Json::String(k.state)), ("statusText", codec::Json::String(match k.state {
     _ if k.wanted && k.state != "waiting" => "正在加载 \{percent}% · \{total}\{speed}"
     "going" => "后台缓存 \{percent}% · \{total}\{speed}"
     "waiting" => "等待连接 station · \{percent}% · \{total}"
     _ => "后台缓存已暂停 · \{percent}% · \{total}"
   }))])
   if rate > 0.0 {
-    o.set("rate", codec::Json::Number(rate, Option::None))
+    o.set("rate", codec::Json::Number(rate.floor(), Option::None))
   }
   if k.wanted {
     o.set("wanted", codec::Json::True)

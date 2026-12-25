@@ -15,7 +15,7 @@ test "member watermark: a mark's reply and its idempotent replay carry the origi
   ev.listened = events_now()
   let pin = fn(token : Int64) {
     let ask = move_ask(inbox, token, "/sessions/home/pin", method="PUT", idem="pin-once")
-    if let Some(a) = admit_member_write(db, owner, ask) {
+    if let Some(a) = admit_member_write(w, db, owner, ask) {
       ev.tell("pin", to([]), to([]), None)
       answer_json_with_event(a, reply(200, "{}"), ev.event_head())
     }
@@ -140,7 +140,7 @@ fn member_watermark_routes_case(w : World) -> Unit {
         }
       }
       let before = ev.log.at()
-      let a = match admit_member_write(db, owner, ask(1L)) { Some(x) => x; None => panic(key) }
+      let a = match admit_member_write(w, db, owner, ask(1L)) { Some(x) => x; None => panic(key) }
       if let Some(r) = member_request(w, s, st.engine, db, st.remoting.jobs, owner, pool, st.remoting, None, None, None, a) {
         panic(key + " unexpected direct reply " + r.body)
       }
@@ -164,7 +164,7 @@ fn member_watermark_routes_case(w : World) -> Unit {
       ds_must(next_job().is_none(), key + " unexpected job")
       ds_must(found && kind.contains("\"stillfail-event\":\"" + covered + "\""), key + " " + event + " " + kind)
       ev.tell("muted", base_codec::json_obj([]), base_codec::json_obj([]), None)
-      ds_must(admit_member_write(db, owner, ask(2L)).is_none() && answer(2L) == kind, key + " replay")
+      ds_must(admit_member_write(w, db, owner, ask(2L)).is_none() && answer(2L) == kind, key + " replay")
       io_eprintln(w, key + " " + event + " and keyed replay OK")
     }
     for method in ["PUT", "DELETE"] { check(method, "/sessions/home/pin", "{}", "pin", false) }

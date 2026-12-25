@@ -567,7 +567,7 @@ case "$PLATFORM" in
     # (CoreHost's and AdbCore's natives too: a push's core, the core started ahead, 共享调试's own client)
     jni="JNI_OnLoad Java_dev_invar_Native_start invar_main Java_dev_mbui_CoreHost_startAlone Java_dev_mbui_CoreHost_startAloneHidden Java_dev_mbui_CoreHost_setHostVisible Java_dev_mbui_CoreHost_stopAlone \
 Java_dev_mbui_CoreHost_acquireAlone Java_dev_mbui_CoreHost_releaseAlone \
-Java_dev_mbui_CoreHost_running Java_dev_mbui_AdbCore_send Java_dev_mbui_SpeechCapture_said"
+Java_dev_mbui_CoreHost_running Java_dev_mbui_AdbCore_send Java_dev_mbui_SpeechCapture_said Java_dev_mbui_Handover_said"
     for sym in $jni; do
       grep -qx "$sym" "$WORK/dynsym.txt" || { echo "link-stillfail.sh: $OUT does not export $sym" >&2; exit 1; }
     done

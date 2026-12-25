@@ -411,6 +411,9 @@ void pion_core_secure_ask(int64_t id, const char *reason, int64_t reason_len) {
   cs_answer(cs_now_gen(), id, "{}", NULL, NULL, 0, 0);
 }
 
+void pion_core_secure_ask_strict(int64_t id, const char *reason, int64_t reason_len) { pion_core_secure_ask(id, reason, reason_len); }
+void pion_core_secure_strict_can(int64_t id) { cs_answer(cs_now_gen(), id, "{}", NULL, NULL, 0, 0); }
+
 #include "core_app_calls.h"
 
 // ── E2E driver host hooks (compiled ONLY into E2E stdio driver via build-e2e-stdio.sh) ──

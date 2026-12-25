@@ -198,19 +198,15 @@ test "a preset's summary, maker, runtime and first folder; how wide words are" {
   names.set("ws1/st1", "Willow")
   names.set("st1", "Willow")
   names.set("st2", "Maple")
-  let meta = fn(p : String) -> base_codec::Json {
-    let out : Array[(String, base_codec::Json)] = []
-    preset_meta(out, cpj(p), names, "zh")
-    base_codec::json_obj(out)
-  }
+  let meta = fn(p : String) -> PresetMeta { preset_meta(cpj(p), names, "zh") }
   let full = meta("{\"model\":{\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\",\"effort\":\"high\",\"fast\":true},\"dirs\":[{\"path\":\"/Users/me/projects/still.fail\",\"repo\":\"github.com/AFK-surf/still.fail\"},{\"path\":\"/Users/me/code/web-app\",\"repo\":\"github.com/acme/web-app\"},{\"path\":\"/Users/me/code/backend\"}],\"station\":\"ws1/st1\",\"instructions\":\"先跑测试\"}")
-  cpt_must(cpt_s(full, "summary") == "Opus 5.5 High Fast · still.fail, web-app +1 · Willow · 含指令" && cpt_s(full, "runtime") == "claude" && cpt_s(full, "dirName") == "still.fail" && cpt_s(full, "dirRepo") == "github.com/AFK-surf/still.fail", "full: " + base_codec::json_stringify(full))
-  cpt_must(cpt_s(cj_at(full, "maker"), "id") == "anthropic", "its maker")
+  cpt_must(full.summary == Some("Opus 5.5 High Fast · still.fail, web-app +1 · Willow · 含指令") && full.runtime == Some("claude") && full.dir_name == Some("still.fail") && full.dir_repo == Some("github.com/AFK-surf/still.fail"), "full: " + full.summary.unwrap_or("none"))
+  cpt_must(full.maker == Some("anthropic"), "its maker")
   let auto = meta("{\"model\":{\"model\":\"gpt-6-astra\",\"runtime\":\"codex\",\"effort\":\"high\",\"speed\":\"ultrafast\"},\"dirs\":[],\"autoStation\":true,\"instructions\":\"   \"}")
-  cpt_must(cpt_s(auto, "summary") == "GPT-6 Astra High Ultrafast · 自动分配" && cpt_s(auto, "dirName") == "absent", "auto: " + base_codec::json_stringify(auto))
-  cpt_must(cpt_s(meta("{\"dirs\":[],\"stations\":[\"st1\",\"st2\"],\"instructions\":\"\"}"), "summary") == "2 台 station", "stations")
+  cpt_must(auto.summary == Some("GPT-6 Astra High Ultrafast · 自动分配") && auto.dir_name is None, "auto: " + auto.summary.unwrap_or("none"))
+  cpt_must(meta("{\"dirs\":[],\"stations\":[\"st1\",\"st2\"],\"instructions\":\"\"}").summary == Some("2 台 station"), "stations")
   let win = meta("{\"dirs\":[{\"path\":\"D:\\\\Work\\\\monoid\\\\\"},{\"path\":\"C:\\\\Code\\\\app\"}],\"instructions\":\"\"}")
-  cpt_must(cpt_s(win, "dirName") == "monoid" && cpt_s(win, "summary") == "monoid, app", "Windows folders: " + base_codec::json_stringify(win))
+  cpt_must(win.dir_name == Some("monoid") && win.summary == Some("monoid, app"), "Windows folders: " + win.summary.unwrap_or("none"))
   cpt_must(usual_text_span("Medium") > usual_text_span("Minimal"), "Medium wider")
   cpt_must(usual_text_span("TUI · Fast") > usual_text_span("Ultrafast"), "TUI · Fast wider")
   cpt_must(usual_text_span("200K") > usual_text_span("1.1M"), "200K wider")

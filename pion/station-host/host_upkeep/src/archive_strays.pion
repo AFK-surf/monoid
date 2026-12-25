@@ -1,0 +1,44 @@
+// What still runs in an archived session's workspace, its agent's and its jobs' processes gone: what they left behind
+// running on its own (an adb server its `adb` started, a daemon), stopped as the session is packed, even after the
+// workspace is removed (sessions/cold.ts `stopStrays`).
+import "base_codec"
+import "station_sys"
+
+extern "C" fn upkeep_own_pids(buf : Ptr, cap : Int) -> Int
+
+extern "C" fn upkeep_pid_cwd(pid : Int, buf : Ptr, cap : Int) -> Int
+
+// The processes of this user, this one left out ([] on Windows, and where the system does not say them).
+fn own_pids() -> Array[Int] {
+  let cap = 65536
+  let p = ptr_alloc(cap.to_int64() * 4L)
+  let n = upkeep_own_pids(p, cap)
+  let out : Array[Int] = []
+  for i in 0..<n { out.push(ptr_read_i32(p, i.to_int64() * 4L)) }
+  ptr_free(p)
+  out
+}
+
+fn pid_cwd(pid : Int) -> Option[String] {
+  let cap = 8192
+  let p = ptr_alloc(cap.to_int64())
+  let n = upkeep_pid_cwd(pid, p, cap)
+  let out = if n <= 0 { None } else { Some(bytes_from_ptr(p, n).to_string()) }
+  ptr_free(p)
+  out
+}
+
+fn stop_strays(w : World, key : String, workspace : String) -> Unit {
+  if station_sys::os_name() == "win32" { return }
+  let named = station_sys::realpath(workspace).unwrap_or(workspace)
+  let mut stopped = 0
+  for pid in own_pids() {
+    match pid_cwd(pid) {
+      Some(cwd) if within(cwd, named) || within(cwd, workspace) => if station_sys::proc_kill(pid, SIGTERM_NUM, false) == 0 { stopped += 1 }
+      _ => ()
+    }
+  }
+  if stopped > 0 {
+    station_log_info(w, "hub", "what was left running in an archived session's workspace stopped", [("session", base_codec::json_str(key)), ("n", base_codec::json_int(stopped))])
+  }
+}

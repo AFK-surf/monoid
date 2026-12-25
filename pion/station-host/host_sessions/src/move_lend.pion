@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_mesh"
+import "host_runtime"
 import "host_upkeep"
 import "sql_db"
 
@@ -19,8 +20,8 @@ fn movable(data : String, home : String, ws : String, key : String) -> Result[Un
 }
 
 // Logins chat `key` of workspace `ws` needs lent to station `to` before it goes (accounts.ts `lend`).
-fn MoveHandle::lend_needs(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, home : String, ws : String, to : String, key : String) -> Result[host_upkeep::ChatLend,String] {
-  let share = match self.share { Some(sh) => sh; None => return Ok(host_upkeep::ChatLend::{names:[],fresh:[],added:[]}) }
+fn MoveHandle::lend_needs(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, home : String, ws : String, to : String, key : String, defer_unshared~ : Bool = false) -> Result[host_upkeep::ChatLend,String] {
+  let share = match self.share { Some(sh) => sh; None => return Ok(host_upkeep::ChatLend::{names:[],fresh:[],added:[],deferred:false}) }
   let (here,_) = here_of(plane)
   let lang = host_upkeep::config_lang(w,data)
   let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
@@ -32,15 +33,15 @@ fn MoveHandle::lend_needs(self : MoveHandle, w : World, data : String, plane : h
       match ch.recv_timeout(90000L) { Ok(Some(r)) => r; Ok(None) => Err(move_words(lang,"station.move.why.stopping",[])); Err(_) => Err(move_words(lang,"station.move.why.unanswered",[])) }
     },
     fn(l : host_upkeep::LentShare) -> Bool { unlend_now(share,l,to) },
-    lang=Some(lang))
+    lang=Some(lang), defer_unshared=defer_unshared)
   db.close()
   r
 }
 
 // How many chats station `to` runs on share `s` (its `move.uses`), asked in workspace `ws` ("": this station's home).
-fn uses_there(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, home : String) -> (String,String,String) -> Result[Int,String] {
+fn uses_there(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, home : String, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> (String,String,String) -> Result[Int,String] {
   fn(to : String, ws : String, s : String) -> Result[Int,String] {
-    let a = ask_station(lang,plane,if ws == "" { home } else { ws },to,base_codec::json_obj([("method",base_codec::json_str("move.uses")),("share",base_codec::json_str(s))]),None)?
+    let a = ask_station(lang,plane,if ws == "" { home } else { ws },to,base_codec::json_obj([("method",base_codec::json_str("move.uses")),("share",base_codec::json_str(s))]),None,stop=stop)?
     match base_codec::json_get(a,"uses") { Some(Num(n,_)) => Ok(n.to_int()); _ => Err("move.uses: not said") }
   }
 }
@@ -49,7 +50,7 @@ fn uses_there(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, home : S
 fn MoveHandle::lent_back(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, ws : String, key : String, fresh : Array[String]) -> Unit {
   let share = match self.share { Some(sh) => sh; None => return }
   let lang = host_upkeep::config_lang(w,data)
-  match host_upkeep::lent_left(w,data,key,fresh,uses_there(lang,plane,ws),fn(l : host_upkeep::LentShare, to : String) -> Bool { unlend_now(share,l,to) }) {
+  match host_upkeep::lent_left(w,data,key,fresh,uses_there(lang,plane,ws,stop=self.stop_token),fn(l : host_upkeep::LentShare, to : String) -> Bool { unlend_now(share,l,to) }) {
     Ok(_) => ()
     Err(e) => io_eprintln(w,"move: what was lent for a chat not looked at: " + e)
   }
@@ -59,7 +60,7 @@ fn MoveHandle::lent_back(self : MoveHandle, w : World, data : String, plane : ho
 fn MoveHandle::lent_undo(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, ws : String, key : String, l : host_upkeep::ChatLend) -> Unit {
   let share = match self.share { Some(sh) => sh; None => return }
   let lang = host_upkeep::config_lang(w,data)
-  match host_upkeep::lent_undo(w,data,key,l,uses_there(lang,plane,ws),fn(x : host_upkeep::LentShare, to : String) -> Bool { unlend_now(share,x,to) }) {
+  match host_upkeep::lent_undo(w,data,key,l,uses_there(lang,plane,ws,stop=self.stop_token),fn(x : host_upkeep::LentShare, to : String) -> Bool { unlend_now(share,x,to) }) {
     Ok(_) => ()
     Err(e) => io_eprintln(w,"move: what was lent for a chat that did not go not undone: " + e)
   }
@@ -71,7 +72,7 @@ fn MoveHandle::lent_looked(self : MoveHandle, w : World, data : String, plane : 
   let share = match self.share { Some(sh) => sh; None => return }
   let lang = host_upkeep::config_lang(w,data)
   let (_,home) = here_of(plane)
-  match host_upkeep::lent_look(w,data,from,only,uses_there(lang,plane,if ws == "" { home } else { ws }),fn(l : host_upkeep::LentShare, to : String) -> Bool { unlend_now(share,l,to) },order=order) {
+  match host_upkeep::lent_look(w,data,from,only,uses_there(lang,plane,if ws == "" { home } else { ws },stop=self.stop_token),fn(l : host_upkeep::LentShare, to : String) -> Bool { unlend_now(share,l,to) },order=order) {
     Ok(_) => ()
     Err(e) => io_eprintln(w,"move: what is lent not looked at: " + e)
   }

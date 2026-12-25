@@ -105,7 +105,7 @@ pub struct RequestsDeps {
   pub bring : (RigRequest) -> Result[Int64, BringError]
   /// A grant approved did not reach its rig this time: it is brought again later (`RigRetries`).
   pub unreached : (RigRequest) -> Unit
-  pub release_remote : (RigRequest, Option[(Signed[RevokeBody], form::Json, Option[Array[form::Json]])]) -> Unit
+  pub release_remote : (RigRequest, Option[(Signed[RevokeBody], form::Json, Option[Array[form::Json]])]) -> Bool
   pub notify : (String, String) -> Unit
   pub told : (RigRequest) -> Unit
 }
@@ -172,7 +172,7 @@ fn RigRequests::live(self : RigRequests, r : RigRequest) -> Bool {
   match r.status {
     RequestStatus::Pending => {
       if now - r.at >= rig_request_pending_secs {
-        self.end_req(r, rig_ended("unattended"), false, true, None)
+        let _ = self.end_req(r, rig_ended("unattended"), false, true, None)
         return false
       }
       true
@@ -181,7 +181,7 @@ fn RigRequests::live(self : RigRequests, r : RigRequest) -> Bool {
       match r.signed {
         Some(s) => {
           if s.body.exp <= now {
-            self.end_req(r, rig_ended("expired"), false, true, None)
+            let _ = self.end_req(r, rig_ended("expired"), false, true, None)
             return false
           }
         }
@@ -200,7 +200,7 @@ pub fn RigRequests::expire_due(self : RigRequests, id : String, quiet~ : Bool = 
   match self.get(id) {
     Some(r) if r.status is RequestStatus::Pending && quiet => {
       if self.secs() - r.at < rig_request_pending_secs { return false }
-      self.end_req(r, rig_ended("unattended"), false, false, None)
+      let _ = self.end_req(r, rig_ended("unattended"), false, false, None)
       true
     }
     Some(r) if r.status is RequestStatus::Pending => !self.live(r)
@@ -395,14 +395,20 @@ pub fn RigRequests::adopt(
   }
   match self.get(id) {
     Some(existing) => {
+      if existing.ws == ws && existing.rig == rig.id && existing.session == "" && (existing.status is RequestStatus::Ended) {
+        return Err("the grant was already revoked")
+      }
       if existing.ws != ws || existing.session != session || existing.rig != rig.id {
         return Err("grant id belongs to another request")
       }
-      if existing.status is RequestStatus::Granted && !existing.delivered {
-        self.deliver(existing.id)
-        return Ok(self.get(existing.id).unwrap_or(existing))
+      match existing.status {
+        RequestStatus::Ended | RequestStatus::Denied => return Err("the grant was already released")
+        RequestStatus::Granted if !existing.delivered => {
+          self.deliver(existing.id)
+          return Ok(self.get(existing.id).unwrap_or(existing))
+        }
+        _ => return Ok(existing)
       }
-      return Ok(existing)
     }
     None => ()
   }
@@ -637,7 +643,9 @@ pub fn RigRequests::revoke(
   if b.sub != sub || b.ws != r.ws || b.rig != r.rig || b.request != r.id {
     return Some("signed for something else than this grant")
   }
-  self.end_req(r, rig_ended("revoked"), false, true, Some((s, signed_val, chain)))
+  if !self.end_req(r, rig_ended("revoked"), false, true, Some((s, signed_val, chain))) {
+    return Some("failed to persist rig_outbox item")
+  }
   None
 }
 
@@ -681,8 +689,9 @@ pub fn RigRequests::release(
       }
     }
     if rig_ok && dev_ok && station_common::opt_str_eq(r.target_station, target_station) && self.live(r) {
-      self.end_req(r, rig_ended("released"), tell, false, None)
-      ended.push(r)
+      if self.end_req(r, rig_ended("released"), tell, false, None) {
+        ended.push(r)
+      }
     }
     i = i + 1
   }
@@ -699,11 +708,56 @@ pub fn RigRequests::release_by_id(
 ) -> Option[RigRequest] {
   match self.get(id) {
     Some(r) if r.session == session && station_common::opt_str_eq(r.target_station, target_station) && self.live(r) => {
-      self.end_req(r, rig_ended("released"), tell, false, None)
-      Some(r)
+      if self.end_req(r, rig_ended("released"), tell, false, None) {
+        Some(r)
+      } else {
+        None
+      }
     }
     _ => None
   }
+}
+
+///| Record a released tombstone when `rig.delegate.release` arrives before `rig.delegate.grant`
+///| so a delayed grant adoption for the same request id is permanently refused.
+pub fn RigRequests::record_released_tombstone(
+  self : RigRequests,
+  ws : String,
+  session : String,
+  rig : String,
+  id : String,
+) -> Option[RigRequest] {
+  if ws == "" || session == "" || rig == "" || id == "" { return None }
+  if self.get(id).is_some() { return None }
+  let r = RigRequest::{
+    id: id,
+    ws: ws,
+    session: session,
+    chat: session,
+    rig: rig,
+    rig_name: rig,
+    owner: "",
+    owner_email: "",
+    reason: "",
+    timeout: timeout_default(),
+    at: self.secs(),
+    status: RequestStatus::Ended,
+    why: Some(rig_ended("released")),
+    title: "",
+    by: "",
+    signed: None,
+    signed_json: None,
+    chain: None,
+    delivered: false,
+    until: None,
+    told_away: false,
+    device: None,
+    device_name: None,
+    card_session: None,
+    target_station: None,
+  }
+  self.records.set(r.id, r)
+  Some(r)
 }
 
 ///| End all open pending/granted rig requests for an archived or removed session.
@@ -716,8 +770,9 @@ pub fn RigRequests::on_session_archived(self : RigRequests, session : String) ->
     if r.target_station is None {
       match r.status {
         RequestStatus::Pending | RequestStatus::Granted => {
-          self.end_req(r, rig_ended("archived"), true, false, None)
-          ended.push(r)
+          if self.end_req(r, rig_ended("archived"), true, false, None) {
+            ended.push(r)
+          }
         }
         _ => ()
       }
@@ -728,8 +783,9 @@ pub fn RigRequests::on_session_archived(self : RigRequests, session : String) ->
   for j in 0..<all.length() {
     let r = all[j]
     if r.status is RequestStatus::Pending && r.card_session == Some(session) {
-      self.end_req(r, rig_ended("archived"), false, false, None)
-      ended.push(r)
+      if self.end_req(r, rig_ended("archived"), false, false, None) {
+        ended.push(r)
+      }
     }
   }
   ended
@@ -742,21 +798,24 @@ fn RigRequests::end_req(
   tell : Bool,
   notify : Bool,
   revoke : Option[(Signed[RevokeBody], form::Json, Option[Array[form::Json]])],
-) -> Unit {
+) -> Bool {
   let was_pending = match r.status {
     RequestStatus::Pending => true
     RequestStatus::Granted => false
-    _ => return
+    _ => return false
   }
-  r.why = Some(why)
   let has_revoke = match revoke {
     Some(_) => true
     None => false
   }
   if !was_pending && (tell || has_revoke) {
-    (self.deps.release_remote)(r, revoke)
+    if !(self.deps.release_remote)(r, revoke) {
+      return false
+    }
   }
+  r.why = Some(why)
   self.settle(r, if was_pending { RequestStatus::Denied } else { RequestStatus::Ended }, notify)
+  true
 }
 
 ///| The rig reported this grant ended (idle/fixed expiry, revoked, or no longer listed in `rig.describe`).
@@ -764,7 +823,7 @@ pub fn RigRequests::ended_there(self : RigRequests, id : String, why : String) -
   match self.get(id) {
     Some(r) if r.status is RequestStatus::Granted => {
       let reason_key = if why != "" { why } else { "over" }
-      self.end_req(r, rig_ended(reason_key), false, true, None)
+      let _ = self.end_req(r, rig_ended(reason_key), false, true, None)
     }
     _ => ()
   }

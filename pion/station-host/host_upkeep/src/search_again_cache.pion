@@ -16,7 +16,7 @@ struct SearchStamp {
   gen : Int
   ext_token : Option[(String, Int)]
   file_id : Option[String]
-  conn_token : Int
+  conn_token : Int64
   db_path : String
   data_version : Option[Int64]
   total_changes : Int64
@@ -107,7 +107,7 @@ fn search_is_file_backed(path : String) -> Bool {
 fn search_stamp_valid(
   db : sql_db::Db,
   saved : SearchStamp,
-  cur_conn : Int,
+  cur_conn : Int64,
   cur_path : String,
   cur_dv_opt : Option[Int64],
   cur_tc : Int64,
@@ -190,7 +190,7 @@ fn SearchAgainCache::lookup_reuse(
   want_chat : Bool,
   want_msg : Bool,
   want_job : Bool,
-  cur_conn : Int,
+  cur_conn : Int64,
   cur_path : String,
   cur_dv : Option[Int64],
   cur_tc : Int64,

@@ -22,7 +22,7 @@ import "sync"
 import "views"
 
 fn autodial_enabled(sess : RuntimeSession) -> Bool {
-  !sess.stopped && !sess.core.push_only && (!is_loopback_http_url(sess.origin) || sess.core.station_mesh_ways().0.length() > 0)
+  !sess.stopped && !sess.core.push_only && !sess.core.handover_sync_blocked && (!is_loopback_http_url(sess.origin) || sess.core.station_mesh_ways().0.length() > 0)
 }
 
 /// What a station is dialled with: its endpoint id, the mesh's relays, the workspace's own relays and the
@@ -59,7 +59,7 @@ fn let_go_autodialed(sess : RuntimeSession, addr : String) -> Unit {
 /// install the cached target. Its first GET drives the transport without SSE.
 fn ensure_push_station_attached(sess : RuntimeSession, address : String) -> Unit {
   let slash = address.index_of("/")
-  if slash <= 0 || !sess.core.push_only || sess.stopped || sess.mesh_transports.contains(address) { return }
+  if slash <= 0 || !sess.core.push_only || sess.core.handover_sync_blocked || sess.stopped || sess.mesh_transports.contains(address) { return }
   let ws = address.slice(0, slash)
   let dev = slot_dev(sess)
   if dev.accounts.length() > 1 && slots_owner_of(dev, ws) != Some(slot_sub(sess)) { return }
@@ -79,7 +79,7 @@ fn ensure_push_station_attached(sess : RuntimeSession, address : String) -> Unit
 /// those this linked that it no longer lists. Returns how many it dialled. `frame_alone`: inside a message whose drain
 /// says its frame alone (`client.focus`), what the links set going left to the wake after it (`drain_frame_alone`).
 fn reconcile_station_autodial(sess : RuntimeSession, frame_alone : Bool = false) -> Int {
-  if sess.core.push_only { return 0 }
+  if sess.core.push_only || sess.core.handover_sync_blocked { return 0 }
   if sess.core.attend_shown_now() { sess.autodial_paused_hidden = false }
   sess.autodial_runs += 1
   if !autodial_enabled(sess) {
@@ -273,7 +273,7 @@ fn autodial_later(sess : RuntimeSession, ws : String) -> Bool {
 /// then, the session and the account it waited under stand, and the cloud still lists it: dialed as listed then
 /// (its endpoint and relays read again), never as it was when the wait began.
 fn autodial_wait(sess : RuntimeSession, canon : String) -> Unit {
-  if sess.core.push_only || sess.autodial_waiting.get(canon).is_some() { return }
+  if sess.core.push_only || sess.core.handover_sync_blocked || sess.autodial_waiting.get(canon).is_some() { return }
   if !sess.core.attend_shown_now() {
     sess.autodial_paused_hidden = true
     return

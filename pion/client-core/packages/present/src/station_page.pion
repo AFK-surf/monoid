@@ -18,6 +18,8 @@ pub struct StationPageIn {
   link_state : String
   link_last : Option[String]
   link_cause : Option[String]
+  /// Of `update_late`: the minutes it has not been reached for.
+  link_late : Int
   /// Why, in words, as its stream said it last (a refusal's for a security mode among them: `blocked`).
   link_message : Option[String]
   legacy_lock_wait : Bool
@@ -43,7 +45,7 @@ pub struct StationPageIn {
 
 /// `views.ts` `down`: whether a link is taken for down.
 pub fn link_down(state : String, last : Option[String], cause : Option[String]) -> Bool {
-  if state != "online" && cause == Some("updating") {
+  if state != "online" && (cause == Some("updating") || cause == Some("update_late")) {
     return true
   }
   state == "offline" || (state == "connecting" && last == Some("offline"))
@@ -94,9 +96,10 @@ pub fn station_page_view(
   let unreadable = (read.is_some() && cj_none(shown)) || input.host_unreadable
   let overview : Option[base_codec::Json] = if read.is_some() && cj_none(shown) { None } else { read }
   let cause = input.link_cause
+  let late = input.link_late
   let lock_blocked = !s.online && (cause == Some("lock") || input.legacy_lock_wait)
   let summary = if !s.online {
-    station_down_summary(if lock_blocked { Some("lock") } else { cause }, last_seen, c)
+    station_down_summary(if lock_blocked { Some("lock") } else { cause }, last_seen, c, late=late)
   } else if unreadable {
     i18n::tr(lang, "core-views.station.incompatible_short")
   } else if !cj_none(input.host) {
@@ -133,7 +136,7 @@ pub fn station_page_view(
     Some(o) => match pt_u64(cj_get(cj_at(o, "counts"), "running")) { Some(n) => n; None => 0.0 }
     None => 0.0
   }
-  let (state_text, state_busy) = station_state(s.online, blocked.is_some() || cause == Some("updating"), summary, last_seen, read.is_some(), running, c)
+  let (state_text, state_busy) = station_state(s.online, blocked.is_some() || cause == Some("updating") || cause == Some("update_late"), summary, last_seen, read.is_some(), running, c)
   let silent = (input.silent)(unreadable)
   let problems = station_problems(s.online, silent, blocked, last_seen.is_some(), cause == Some("updating"), unreadable, cause, c)
   let out : Array[(String, base_codec::Json)] = [
@@ -280,8 +283,9 @@ fn sp_put_overview(page : base_codec::Json, overview : base_codec::Json) -> Opti
 }
 
 /// A disconnected station's summary, from the held cause or the last time it was reached.
-pub fn station_down_summary(cause : Option[String], last_seen : Option[Double], c : PresentClock) -> String {
+pub fn station_down_summary(cause : Option[String], last_seen : Option[Double], c : PresentClock, late~ : Int = 0) -> String {
   match cause {
+    Some("update_late") => i18n::tr(c.lang, "core-views.station.update_late_short", args=[("n", late.to_string())])
     Some("updating") => i18n::tr(c.lang, "core-views.station.updating_short")
     Some("network") => i18n::tr(c.lang, "core-views.station.network")
     Some("lock") => i18n::tr(c.lang, "core-views.station.lock_short")
@@ -367,13 +371,14 @@ pub fn station_row_view(input : StationRowIn, c : PresentClock) -> base_codec::J
   let unreadable = (read.is_some() && cj_none(shown)) || p.host_unreadable
   let overview : Option[base_codec::Json] = if read.is_some() && cj_none(shown) { None } else { read }
   let cause = p.link_cause
+  let late = p.link_late
   let lock_blocked = !s.online && (cause == Some("lock") || p.legacy_lock_wait)
   let running = match overview {
     Some(o) => match pt_u64(cj_get(cj_at(o, "counts"), "running")) { Some(n) => n; None => 0.0 }
     None => 0.0
   }
   let summary = if !s.online {
-    station_down_summary(if lock_blocked { Some("lock") } else { cause }, last_seen, c)
+    station_down_summary(if lock_blocked { Some("lock") } else { cause }, last_seen, c, late=late)
   } else if unreadable {
     i18n::tr(lang, "core-views.station.incompatible_short")
   } else if !cj_none(p.host) {
@@ -400,7 +405,7 @@ pub fn station_row_view(input : StationRowIn, c : PresentClock) -> base_codec::J
   } else {
     None
   }
-  let (state_text, state_busy) = station_state(s.online, blocked.is_some() || cause == Some("updating"), summary, last_seen, read.is_some(), running, c)
+  let (state_text, state_busy) = station_state(s.online, blocked.is_some() || cause == Some("updating") || cause == Some("update_late"), summary, last_seen, read.is_some(), running, c)
   let silent = (p.silent)(unreadable)
   let problems = station_problems(s.online, silent, blocked, last_seen.is_some(), cause == Some("updating"), unreadable, cause, c)
   let out : Array[(String, base_codec::Json)] = [

@@ -35,7 +35,7 @@ pub fn codex_failed_said(detail : String, words : host_upkeep::Words, now : Int6
   let (kind, status) = codex_quota_failure(detail)
   let fs = match kind {
     "login" => { let f = make_quota("unavailable", [], Some(words.tr("station.quota.codexLogin", [])), now); f.push(("signedOut", base_codec::json_bool(true))); f }
-    "network" => { let f = make_quota("unavailable", [], Some(words.tr("station.quota.unreachable", [])), now); f.push(("unanswered", base_codec::json_bool(true))); f }
+    "network" => return quota_unreachable(words, now)
     "blocked" => make_quota("blocked", [], Some(words.tr("station.quota.codexBlocked", [])), now)
     "status" => {
       let s = status.unwrap_or(0)

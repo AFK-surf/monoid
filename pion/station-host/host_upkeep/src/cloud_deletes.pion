@@ -1,6 +1,8 @@
 // Session deletion must not wait for an upload. On startup the archive worker
 // wakes both deletion workers if it finds pending work. They also drain the
-// durable queue on deletion, a settings change, or a retry deadline.
+// durable queue on deletion, on whatever else queues one (a seal over an older
+// archive, Live's CAS candidates, a recovered receipt), a settings change, or a
+// retry deadline. The queue is theirs alone: no archive round drains it.
 import "base_codec"
 import "host_runtime"
 import "sql_db"
@@ -166,7 +168,10 @@ fn drain_deletes_until(w : World, stop : host_runtime::CancelToken, archive : Cl
     }
     if host_runtime::cancelled(stop) { break }
     // (each done one may be the last that kept the target of a workspace this station left, whatever else still waits)
-    wait = match drain_cloud_deletes(archive, delay, on_done=fn() -> Unit { settle_left_backups(w, archive.cfg.data) }) {
+    wait = match drain_cloud_deletes(archive, delay, on_done=fn() -> Unit {
+      note_cloud_delete(w, archive.cfg.data, clock_now_ms(w))
+      settle_left_backups(w, archive.cfg.data)
+    }) {
       Ok(v) => v
       Err(_) if host_runtime::cancelled(stop) => break
       Err(e) => { io_eprintln(w, "WARN: cloud deletion failed: " + e); delay }

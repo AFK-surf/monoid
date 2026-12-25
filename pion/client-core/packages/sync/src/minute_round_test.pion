@@ -34,6 +34,7 @@ fn mrt_shown(now : Array[Int64]) -> (effect::Runtime, ClientCore) {
     down_at: Some(rt.now()),
     let_go: false,
     net_only: false,
+    late: 0,
     opening: false,
   })
   core.keep_time()

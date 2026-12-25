@@ -57,6 +57,7 @@ fn AcpOpening::next(self : AcpOpening, w : Option[World], p : AcpProcess, spec :
       }
     }
     self.stage = 2
+    let _ = input.report(Request::AgentOpening(input.key, "session"))
     if spec.runtime is Acp {
       let session_caps = prop(p.generic_caps,"sessionCapabilities")
       run.generic_mcp = generic_tool_servers(input, prop(prop(p.generic_caps,"mcpCapabilities"),"http") is Bool(true))?

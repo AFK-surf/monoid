@@ -450,6 +450,7 @@ _UI_CHECK_APP_TEST_PACKAGES = frozenset({
     "sfreplay",
     "sfdesk",
     "sf_smoke",
+    "sfkept",
 })
 
 # Leaf or specialized `pion/app/packages/<pkg>/` directories whose full consumer set is narrower than the whole app

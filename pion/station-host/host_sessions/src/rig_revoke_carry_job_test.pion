@@ -1,0 +1,74 @@
+// Zero-sleep unit tests for `run_rig_revoke_carry_with` (RigRevokeCarryJob pipeline):
+// byte-size cap, malformed/missing fields, reconciled chain forwarding (P1-5), and anchor_changed retry (P1-1).
+import "base_codec"
+
+test "RigRevokeCarryJob: validates byte cap, JSON, fields, forwards reconciled chain, and retries anchor_changed" {
+  let noop_lookup = fn(_ : String, _ : String, _ : String) -> Result[(String, String, String, String), String] { Ok(("", "", "", "self")) }
+  let noop_verify = fn(_ : String, _ : String, _ : String, _ : Option[String], _ : String, _ : String) -> Result[(String, Option[String]), (Bool, String)] { Ok(("rq-1", None)) }
+  let noop_apply = fn(_ : String, _ : String, _ : String, _ : String, _ : Option[String], _ : String, _ : String) -> Result[String, String] { Ok("{\"ok\":true,\"queued\":true}") }
+
+  // 1. Oversized request (> 512 KiB) rejected before parsing.
+  let big = StringBuilder()
+  big.write_string("{\"rig\":\"r1\",\"signed\":{\"body\":{\"request\":\"rq-1\"}},\"pad\":\"")
+  for _i in 0..<530000 { big.write_byte((120).to_byte()) }
+  big.write_string("\"}")
+  match run_rig_revoke_carry_with(big.to_string(), "ws1", noop_lookup, noop_verify, noop_apply) {
+    Err(e) => debug_assert(e == "too large", "oversized expected too large, got: " + e)
+    Ok(_) => panic("oversized must fail")
+  }
+
+  // 2. Invalid JSON & missing rig/signed rejected cleanly.
+  match run_rig_revoke_carry_with("{bad", "ws1", noop_lookup, noop_verify, noop_apply) {
+    Err(e) => debug_assert(e == "invalid request", "bad json: " + e)
+    Ok(_) => panic("bad json must fail")
+  }
+  match run_rig_revoke_carry_with("{\"rig\":\"\"}", "ws1", noop_lookup, noop_verify, noop_apply) {
+    Err(e) => debug_assert(e == "not a rig's revoke", "missing fields: " + e)
+    Ok(_) => panic("missing fields must fail")
+  }
+
+  // 3. Reconciled chain returned by verify overrides raw request chain; anchor_changed triggers retry with fresh lookup.
+  let payload = "{\"method\":\"rig.revoke.carry\",\"rig\":\"r1\",\"signed\":{\"body\":{\"request\":\"rq-1\"}},\"chain\":[{\"seq\":0}]}"
+  let mut attempts = 0
+  let mut seen_forward : Option[String] = None
+  let mut seen_expected_hp = ""
+  let res = run_rig_revoke_carry_with(
+    payload,
+    "ws1",
+    fn(_ws, _rig, _hint) {
+      attempts = attempts + 1
+      if attempts == 1 { Ok(("", "", "", "self")) } else { Ok(("", "gen-new", "", "self")) }
+    },
+    fn(_ws, _rig, _signed, _ch, hp, _rg) {
+      if hp == "" { Ok(("rq-1", Some("[{\"seq\":0},{\"seq\":1}]"))) } else { Ok(("rq-1", Some("[{\"seq\":0},{\"seq\":1},{\"seq\":2}]"))) }
+    },
+    fn(_ws, _rig, _rid, _signed, fwd, exp_hp, _exp_rg) {
+      if attempts == 1 { return Err("anchor_changed") }
+      seen_forward = fwd
+      seen_expected_hp = exp_hp
+      Ok("{\"ok\":true,\"ended\":true,\"tombstone\":false,\"queued\":true}")
+    },
+  )
+  match res {
+    Ok(j) => {
+      debug_assert(attempts == 2, "expected 2 attempts after anchor_changed, got: " + attempts.to_string())
+      debug_assert(seen_expected_hp == "gen-new", "expected refreshed heard_person on retry")
+      debug_assert(seen_forward == Some("[{\"seq\":0},{\"seq\":1},{\"seq\":2}]"), "P1-5: reconciled chain must be forwarded")
+      debug_assert(field(j, "ended") == "" && (prop(j, "ended") is Bool(true)), "ended=true preserved")
+    }
+    Err(e) => panic("expected retry success, got: " + e)
+  }
+
+  // 4. Exhausted 3 anchor_changed retries -> "station busy".
+  let mut tries = 0
+  match run_rig_revoke_carry_with(
+    payload,
+    "ws1",
+    noop_lookup,
+    noop_verify,
+    fn(_, _, _, _, _, _, _) { tries = tries + 1; Err("anchor_changed") },
+  ) {
+    Err(e) => debug_assert(e == "station busy" && tries == 3, "exhausted retries expected station busy after 3 tries")
+    Ok(_) => panic("exhausted retries must fail")
+  }
+}

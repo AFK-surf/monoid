@@ -419,6 +419,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["folders", opt("bool"), { doc: "This station accepts personal folder pins." }],
     ["offline", opt("String"), { doc: "Each of its rows is offline, in these words (ChatItem `offline`), and not swiped away: said here once, not on\nthe rows of the `chats` list. Absent while online." }],
     ["updating", opt("bool"), { doc: "Each of its rows is gone for its update (ChatItem `updating`): its second line says `offline` unless it needs\nthe viewer. Absent otherwise." }],
+    ["late", opt("bool"), { doc: "Each of its rows is of a station not back since its update, past what one takes: its second line says `offline`\nunless it needs the viewer, marked as offline. Absent otherwise." }],
     ["reconnecting", opt("String"), { doc: "Each of its rows is marked with its link coming back, in these words (ChatItem `reconnecting`). Absent while\nlinked (and while offline)." }],
   ], { doc: "A station of the chats' list, as its rows read it (the list counts them). Its id, name, state, what it does and\nwhy it is offline (`id`, `name`, `state`, `message`, `cause`, `running`, `doing`) are the core's: the stations' rows\nsay them (StationRow)." }),
   StationTrouble: struct([
@@ -681,9 +682,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["via", opt("NetVia"), { doc: "The same as a word to tell apart (a chat's bar marks it with a dot)." }],
   ], { doc: "How this device reaches a station, without its figures: what changes seldom, for the places that name it." }),
   DiagHop: struct([
-    ["kind", "String", { doc: "local_relay | relay_station" }],
     ["status", "String", { doc: "ok | error | warn | wait | unknown" }],
-    ["label", "String", { said: true, doc: "Short segment status word." }],
   ], { doc: "One segment of the three-node connection chain (this device -> relay/cloud -> station)." }),
   DiagWay: struct([
     ["name", "String", { said: true }],
@@ -691,10 +690,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["resultText", "String", { said: true }],
   ], { doc: "One route tried when dialling a station (or this device's status to a relay when no dial attempt is recorded yet)." }),
   StationDiag: struct([
-    ["cause", "String", { doc: "network | unreached | station | lock | updating | error | silent" }],
-    ["summary", "String", { said: true }],
     ["detail", opt("String"), { said: true }],
-    ["lastOnlineText", opt("String"), { said: true }],
     ["cloudStatus", "String", { said: true }],
     ["retryText", opt("String"), { said: true }],
     ["lastNetText", opt("String"), { said: true }],
@@ -710,15 +706,10 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["path", "String", { doc: "直连, 北京中继 (the relay's name, or 中继 host), or 正在选路." }],
     ["via", opt("NetVia"), { doc: "The same as a word to tell apart (a chat's bar marks it with a dot). Missing from a core from before." }],
     ["rtt", opt("NetFigure")],
-    ["rttHistory", vec("f64"), { doc: "Round trips over the last minute, oldest first, in milliseconds." }],
     ["down", "String", { doc: "Bytes a second now, each way: 1.4 MB/s." }],
     ["up", "String"],
     ["total", "String", { doc: "What went over it today on this device: 今天共 ↓ 212 MB · ↑ 9.6 MB (a core from before: 本次共, since it opened)." }],
-    ["downTotal", opt("String"), { doc: "The same each way: 212 MB. Missing from a core from before." }],
-    ["upTotal", opt("String")],
     ["loss", opt("NetFigure"), { doc: "Packets lost over the last minute, when some were." }],
-    ["measured", opt("NetMeasured"), { doc: "The way through each relay as last measured, once it was (natively and in the browser: the mesh). Missing from\na core from before." }],
-    ["lan", vec("String"), { default: true, doc: "Where the station said it is on its LAN (`ip:port`): the desktop app sends there to tell\nwhether macOS lets it reach them (Local Network)." }],
     ["hub", opt("bool"), { doc: "True when the primary station link goes via a Hub rather than directly over P2P (iroh)." }],
     ["p2p", opt("StationNetP2p"), { doc: "Live P2P (iroh) link reading when primary traffic goes via a Hub (remote desktop, terminals, previews, and bulk transfers still use P2P). Absent otherwise or before P2P connects." }],
   ], { doc: "This device's connection to a station, in words (its card's network line): how it goes, its round trip now and\nover the last minute, and what goes over it (the `stationNet` view: sampled while shown; none before a connection\nof its own is open)." }),
@@ -734,8 +725,6 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["refused", opt("HubRefused"), { doc: "Why the Hub last refused or ended a connection of this device, until it lets one in (while `online`: one that was to replace the link on a new token); none where it did not." }],
     ["routedStations", "u32", { doc: "How many of the workspace's stations the Hub reaches now." }],
     ["routedStationIds", vec("String"), { default: true, doc: "Their addresses (`<workspace>/<station>`, as the stations list names them), in order." }],
-    ["connectorsAvailable", "bool", { default: true, doc: "The Hub runs connects for this workspace." }],
-    ["connectsCount", "u32", { default: true, doc: "How many connects the Hub runs for this workspace." }],
   ], { doc: "The workspace's Monoid Hub as a row of its own on the stations list and its own page (the `hub` view): one\nlink carries every station of the workspace, so its round trip is told here once, not on each station's row." }),
   NetP2pVia: words(["direct", "relay", "choosing", "standby"]),
   StationNetP2p: struct([
@@ -745,16 +734,6 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["rtt", opt("NetFigure"), { doc: "Round trip on the P2P link, when known." }],
     ["loss", opt("NetFigure"), { doc: "Packets lost on the P2P link over the last minute, when some were." }],
   ], { doc: "P2P (iroh) link metrics beside a Hub connection, used by remote desktop and station detail latency display." }),
-  NetMeasured: struct([
-    ["measuring", "bool"],
-    ["relays", vec("NetRelay")],
-    ["moved", opt("String"), { doc: "The relay the connection moved to as they were measured (its name), if it did." }],
-  ], { doc: "A station's ways through each relay as last measured, and whether they are being measured again." }),
-  NetRelay: struct([
-    ["name", "String", { doc: "What still.fail calls it (北京), or its host." }],
-    ["rtt", opt("NetFigure")],
-    ["current", "bool", { doc: "The connection goes through it now." }],
-  ], { doc: "The way through one relay: its round trip, or none if it was not reached in time." }),
   NetFigure: struct([
     ["text", "String"],
     ["level", "Level"],

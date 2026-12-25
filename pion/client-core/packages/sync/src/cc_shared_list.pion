@@ -331,6 +331,9 @@ fn ClientCore::on_station_connected(
     self.retry_failed_chat_peeks_for_station(station)
     self.retry_failed_linked_meta_for_station(station)
     self.station_stream_opened(station, resumed=true, restored=was_restored)
+    // (its stream goes on past what the app before this one held in memory alone: its overview read once a run, `304`
+    // where its row says all of it)
+    if !self.overview_readings.whole_heard_of(self.db.id, station) { events.read_overview_again() }
     self.client_reports.fresh.opening.remove(station)
     if self.live {
       self.fresh_link(station, resumed=Some(true))

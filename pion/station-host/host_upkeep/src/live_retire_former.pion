@@ -59,7 +59,7 @@ fn retire_former_live(db : sql_db::Db, data : String, client : station_replica::
       }
     }
     Ok(true)
-  })?
+  },op="retire_former_live")?
   if !retired { return Ok(()) }
   if !station_sys::write_file_atomic(marker,done) { return Err("Cannot save former Live backup cleanup") }
   Ok(())
@@ -105,7 +105,8 @@ fn retire_heads(client : station_replica::S3Client, ws : String, origin : String
 /// there that still holds it. An error where it could not, to be tried again.
 fn retire_stale_live(db : sql_db::Db, data : String, client : station_replica::S3Client, ws : String, owner : String,
   backup : () -> station_replica::NormalizedBackupConfig, is_stopping : () -> Bool = fn() { false },
-  sink : Option[station_replica::ReplicaSink] = None) -> Result[Unit,String] {
+  sink : Option[station_replica::ReplicaSink] = None,
+  settled : (() -> Result[Unit,String]) -> Result[Unit,String] = fn(f) { f() }) -> Result[Unit,String] {
   let target = client.target
   if target.kind == "broker" && sink.is_none() { return Err("Cloud Broker target requires a ReplicaSink for Live retirement") }
   let formerly = formerly_of(data)
@@ -119,8 +120,8 @@ fn retire_stale_live(db : sql_db::Db, data : String, client : station_replica::S
       let view = LiveView::new(client,ws,origin,cat)?
       let heads = view.all_heads()?
       // (none left: physical deletes a prior commit authorized are tried again)
-      if heads.length() > 0 { retire_heads(client,ws,origin,cat,view,heads,sink) } else { cat.commit([]) }
-    })?
+      if heads.length() > 0 { retire_heads(client,ws,origin,cat,view,heads,sink,settled) } else { cat.commit([],publish=settled) }
+    },op="retire_stale_live")?
   }
   Ok(())
 }

@@ -2797,7 +2797,7 @@ test("R11: Pion whole MCP -> Pion rig E2E (station_list, station_task by name & 
       // 9. P1 #4: After `lock-pending.json` is pinned, `ws-r11` is in bootstrap mode: non-bootstrap RPCs are rejected
       //    and untrusted outer `rig.added` is refused (`require_person_trust=true` + `set_verify_add`)!
       const nonBootstrap = await askRig({ method: "task.list", session: "s-chunk" });
-      assert.match(String(nonBootstrap.error || ""), /peer not admitted/i, `non-bootstrap RPC must be refused while lock pending: ${JSON.stringify(nonBootstrap)}`);
+      assert.match(String(nonBootstrap.error || ""), /this machine has not been given the workspace's lock yet/i, `non-bootstrap RPC must be refused with NOT_GIVEN while lock pending: ${JSON.stringify(nonBootstrap)}`);
       const strangerAdd = stranger.signRig("add", { v: 1, sub: "user-stranger", ws: "ws-r11", rig: rigId, at: nowSecs + 5 });
       const badAddRes = await askRig({ method: "rig.added", signed: strangerAdd, chain: stranger.chain });
       assert.ok(badAddRes.error, `untrusted stranger rig.added must be refused: ${JSON.stringify(badAddRes)}`);

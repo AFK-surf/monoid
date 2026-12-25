@@ -441,6 +441,7 @@ test "b6c2e r3 P1-4: unread prefs rejects prefs.set BEFORE mutating SQLite, and 
     personal: None,
     notify_late: None,
     prefs_late: None,
+    handover_late: None,
     device_docs: Map::new(),
   }
   wire_core_storage(sess.core, h.sh, pm, sess.device_writes, boot, prefs_unread=unread_flag)

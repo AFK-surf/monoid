@@ -27,6 +27,9 @@ extern "C" fn pion_core_thread_sched_wait_us() -> Int64
 extern "C" fn pion_core_thread_nice() -> Int
 extern "C" fn pion_core_process_cpu_us() -> Int64
 extern "C" fn pion_core_asleep_us() -> Int64
+extern "C" fn pion_core_turn_begin() -> Unit
+extern "C" fn pion_core_turn_end() -> Unit
+extern "C" fn pion_core_turn_seen(out : Ptr, cap : Int64) -> Int64
 extern "C" fn pion_core_utc_offset_min(ms : Int64) -> Int
 extern "C" fn pion_core_dscp_supported() -> Int
 extern "C" fn pion_core_log_open(dir : Ptr, len : Int64) -> Int
@@ -577,6 +580,10 @@ fn deliver_request(sess : RuntimeSession, raw : base_codec::Json, req : protocol
       }
       if call_name == "auth.refresh" {
         handle_auth_refresh_call(sess, id, params)
+        return
+      }
+      if handle_handover_call(sess, id, call_name, params) {
+        let _ = drain_and_emit(sess)
         return
       }
       if call_name == "local.open" {

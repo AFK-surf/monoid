@@ -513,7 +513,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
             }
           }
         }
-        if !isolated && !external && is_link_tool(call_name) { return link_tool(owner, session, id, call_name, call_args, done) }
+        if !isolated && !external && is_link_tool(call_name) { return link_tool(db, owner, session, id, call_name, call_args, done) }
         let done = match takes { Some(said) => done.takes(said); None => done }
         if mcp_tool_hidden_for_session(isolated, call_name, external=external) { return Some(failure(id, -32602, "unknown tool " + call_name)) }
         if call_name == "org_control" && !mcp_org_control_allowed(isolated, plane.is_some(), owner.data) { return Some(failure(id, -32602, "unknown tool: org_control")) }
@@ -538,7 +538,8 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
           }
         }
         let coerced = station_tools::typed_args(aliased_tool_args(call_name, call_args), decl.input_schema)
-        if call_name=="session_send" || call_name=="chat_create" { owner.inbox_changed=true }
+        // (what these put in a chat of this station, a letter, an opening or a card, wakes the sessions given it)
+        if call_name=="session_send" || call_name=="chat_create" || call_name=="device_use" || call_name=="station_use" { owner.inbox_changed=true }
         let tool_span = match traces { Some(tr) => tr.start_root(); None => None }
         let done = match (tool_span, mcp_trace_done) {
           (Some(sp), Some(obs)) => done.with_observer(obs, call_name, runtime, sp.wall_ns, sp.started_ns)
@@ -848,6 +849,17 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
         let rid=base_codec::json_stringify(id)
         let rig_ws=workspace.unwrap_or(field(remoting.cloud_state(),"workspace"))
         remoting.list_stations(workspace,field(coerced,"station").trim(),fn(r : Result[base_codec::Json,String]) -> Unit {
+          match (r, devices) {
+            (Ok(v), Some(svc)) if rig_ws != "" => {
+              for row in access_rows(v) {
+                let id = field(row, "id")
+                if !is_rig_row(row) && id != "" && !(prop(row, "here") is Bool(true)) && field(row, "unanswered") == "" && field(row, "offline") == "" && field(row, "refused") == "" && field(row, "unprotected") == "" {
+                  svc.kick_rig_outbox_peer(rig_ws, id)
+                }
+              }
+            }
+            _ => ()
+          }
           // (a task-only station says what this chat may do there: asked off this thread)
           match (r,devices,plane) {
             (Ok(v),Some(svc),Some(p)) if has_rig_row(v) => {

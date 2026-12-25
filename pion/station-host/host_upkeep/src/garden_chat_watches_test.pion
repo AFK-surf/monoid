@@ -532,7 +532,7 @@ test "garden chat caps cache: 10 rounds run pragma_table_info once and DDL refre
     if sql.contains("pragma_table_info") { pragma_calls[0] = pragma_calls[0] + 1 }
   }))
 
-  let mut cache : Option[(Int, Int64, GcStationCaps)] = None
+  let mut cache : Option[(Int64, Int64, GcStationCaps)] = None
   for _i in 0..<10 {
     let (c, next) = match gc_probe_caps_cached(rdb, cache) { Ok(v) => v; Err(e) => panic(e) }
     cache = next

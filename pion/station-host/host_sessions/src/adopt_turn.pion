@@ -99,10 +99,9 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
         match follow_left_turn(w, s, db, owner, runners, id, key, turn, stop_requested=stop_this) {
           Ok(_) => ()
           Err(why) => {
-            written_steers_ended(db, key, turn, fn(msg : String) -> Unit { io_eprintln(w, msg) })
-            if stop_this {
-              let _ = finish_stopped_with(Some(w), e, db, owner.data, key, turn, owner.wall_ms(w), say=true)
-            } else {
+            // (one asked to stop is ended below, once what its process holds unread was looked at:
+            // `finish_unadopted_stop_requested_with`)
+            if !stop_this {
               io_eprintln(w, "handover: a turn left under way not taken up (" + why + ")")
               let recover = recover_cut_off && quiet.get(key) != Some(turn) && retire_for_recovery(w, owner, runners, id)
               left_not_taken_up(recover, key, turn, fn(k : String, t : String) -> Unit { end_cut_off(w, e, db, owner, k, t) }, switching=quiet)
@@ -237,6 +236,8 @@ fn adopt_cut_off_turns_with(
   for key in rest.keys() {
     // (nor one that is over, its end yet to be written: owed_ends.pion)
     if owner.active.contains(key) || e.owed.by.contains(key) { continue }
+    // (stopped again already: left as it is for the next process)
+    if owner.leaving() { break }
     match turn_left_under_way(db, key, handed.get(key)) {
       // (after a crash, once: one cut off as it went on from one cut off is a crash it may bring on itself, left for a
       // person so a crash loop never runs on by itself)
@@ -245,6 +246,7 @@ fn adopt_cut_off_turns_with(
           Ok(Some(r)) => int_column(r, "thread")
           _ => 0L
         }
+        note_cut_off_unread(db, owner, key, turn)
         match end_cut_off_in_db(db, key, turn, at, bind_notice=false) {
           Ok(true) => {
             let _ = e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(false)])
@@ -276,9 +278,9 @@ fn adopt_cut_off_turns_with(
 }
 
 fn auto_resume_prompt_for(db : sql_db::Db, owner : TurnOwner, key : String) -> (String, Option[PendingInput]) {
-  let mut words = cut_off_words(db, key)
+  let mut words = cut_off_words(db, owner, key)
   let mut pending_input : Option[PendingInput] = None
-  match pending_batches(db, owner.notices, bots=owner.connect_bots, data=owner.data, people=owner.people) {
+  match pending_batches(db, owner.notices, bots=owner.connect_bots, data=owner.data, people=owner.people, held=owner.failover.held_runners) {
     Ok(batches) => {
       for b in batches {
         if text_column(b.session, "key") == key && b.messages.length() > 0 {
@@ -305,6 +307,7 @@ fn auto_resume_prompt_for(db : sql_db::Db, owner : TurnOwner, key : String) -> (
 // start (maintenance.pion), a hold let go of, and a resume kept while its login was read or lent
 // (claude_handed.pion `replay_parked`), which comes back here as it was asked.
 fn launch_auto_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, turn : String, tid : Int64) -> Unit {
+  if resume_waits_for_workspace(w, db, owner, key, turn, tid) { return }
   // A local read completes by profile, a loan by profile and workspace. Keep the same
   // stop-aware hold for both, and read the session again after the reply.
   auto_resume_turn_with(
@@ -320,7 +323,7 @@ fn launch_auto_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db:
       let ws = text_column(row, "ws")
       // (a Kimi sign-in due is made current on the wait pool here too: a resume that went on at once would be refused
       // for its token as it is, where a parked one comes back to this entry as `KimiHanded` answers)
-      owner.borrow.waits(w, owner, profile, runtime, ws) || kimi_waiting(w, owner, row)
+      owner.borrow.waits(w, owner, profile, runtime, ws) || kimi_waiting(w, owner, row) || launch_dir_waiting(owner, row)
     },
     fn(row : Map[String, base_codec::Json], words : String, pending : Option[PendingInput]) -> Result[ResumeTurnOutcome, (Int, String)] {
       resume_turn(w, s, e, db, owner, row, key, tid, words, fail_on_plan_err=true, pending=pending, restart_turn=turn)
@@ -346,6 +349,8 @@ fn auto_resume_turn_with(
 ) -> Unit {
   // (a turn begun since, and kept until its account is there, is what goes on)
   if owner.active.contains(key) || has_suspended_turn(owner, key) || owner.rooms.held(key) { return }
+  // (what its process may still act on begins the turn that goes on, once that one is over: written_held.pion)
+  if owner.failover.held_runners.contains(key) { return }
   let srow = match db.first(
     "SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%' AND ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=sessions.key)",
     [base_codec::json_str(key)],
@@ -354,6 +359,12 @@ fn auto_resume_turn_with(
     _ => return
   }
   if text_column(srow, "runtime") == "mar" { return }
+  // (as the station stops: the next process goes on with it, stop_window.pion)
+  let leave = fn() -> Unit {
+    borrow_forget(owner, key)
+    match (leave_to_next(db, key, turn, owner.failover.words_out.get(key) == Some(turn)), w_opt) { (Err(err), Some(w)) => io_eprintln(w, err.message); _ => () }
+  }
+  if owner.leaving() { leave(); return }
   // (its place not held, it is not kept: resumed now, its login not at hand failing it as below)
   let keep = match park {
     Some(f) => f
@@ -369,6 +380,7 @@ fn auto_resume_turn_with(
       Ok(ResumeTurnOutcome::Started) => true
       Ok(ResumeTurnOutcome::TerminalNotice) => false
       Err(why) => {
+        if owner.leaving() { leave(); return }
         if is_transient_borrow_not_lent_error(why.1) && borrow_schedule_auto_resume(w_opt, db, owner, key, turn, tid, owner.mono_ms()) { return }
         match w_opt { Some(w) => io_eprintln(w, "handover: auto-resume failed for " + key + " (" + why.1 + "); falling back to manual resume"); None => () }
         false
@@ -429,6 +441,7 @@ fn end_cut_off_in_db(db : sql_db::Db, key : String, turn : String, at : Int64, b
 
 fn end_cut_off(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Unit {
   let at = clock_now_ms(w)
+  note_cut_off_unread(db, owner, key, turn)
   match end_cut_off_in_db(db, key, turn, at, words=Some(host_upkeep::config_lang(w, owner.data))) {
     Ok(true) => end_cut_off_told(w, e, db, owner, key, turn)
     Ok(false) => ()

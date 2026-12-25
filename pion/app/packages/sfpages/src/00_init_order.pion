@@ -4675,6 +4675,18 @@ fn job_last_press() -> ui::Style {
   })
 }
 
+/// Across a panel's foot: nothing under it, its ground from the hairline to the foot and out past the panel's padding (16)
+/// to its sides, what it says where it is in a sheet (12 under the hairline, 14 over the foot).
+fn job_last_foot_across() -> ui::Style {
+  css_kept("w=Full")
+}
+
+fn job_last_press_across() -> ui::Style {
+  style_kept("job_last_press_across", fn() {
+    ui::style(row=true, w=.Full, align=.AFirstLine, gap=.S2, pt=.S3, pb=.S3_5, px=.S4).then(sf::outset_start(16.0)).then(sf::outset_end(16.0))
+  })
+}
+
 fn job_last_text() -> ui::Style {
   style_kept("job_last_text", fn() { ui::style(w=sf::grow, gap=.S0_5) })
 }
@@ -7096,6 +7108,10 @@ let pl_logo : Double = 18.0
 
 // origin: profiles_list.mbt:1622:1:28:28
 let pl_dot_side : Double = 6.0
+
+// (what stands at the end of an account's first line, by key: its chips' age, its state's dot)
+let pl_end_age : Int = 0
+let pl_end_dot : Int = 1
 
 // origin: profiles_list.mbt:1626:1:26:26
 let pl_drop_plan : Int = 1

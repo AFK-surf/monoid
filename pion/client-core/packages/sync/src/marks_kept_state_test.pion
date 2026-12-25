@@ -289,7 +289,7 @@ test "chat_row.state: another language's is never read, swept as the language mo
 
 fn mkst_list(core : ClientCore, memo : views::RowsMemo) -> String {
   let brief = views::StationBrief::{
-    address: pcs_address(1), id: pcs_address(1), name: "Station 1", emoji: None, icon: None, online: true, updating: false,
+    address: pcs_address(1), id: pcs_address(1), name: "Station 1", emoji: None, icon: None, online: true, updating: false, late: false,
     offline_text: None, reconnecting_text: None, running: 0,
   }
   match views::project_chats(core.db, OPS_WS, [brief], 9000L, memo, views::ViewerMarks::new("me@example.com"), window_limit=50, lang=core.lang) {

@@ -42,19 +42,26 @@ fn chip_refill_ink(t : Theme) -> Int64 {
 }
 
 ///|
-/// The ground of a chip of tone `level` where it is not filled: its fill's own faint, never a grey.
+/// The ground of a chip of tone `level` where it is not filled: its fill's own faint, never a grey but for one of a while ago.
 fn chip_tone_slot(t : Theme, level : String) -> Option[Int64] {
   match level {
     "tone-green" => Some(if t.dark { 0x16291DFFL } else { 0xDCF1E3FFL })
     "tone-amber" => Some(if t.dark { 0x2C2214FFL } else { 0xFBEBD3FFL })
     "tone-red" => Some(if t.dark { 0x2E1A1AFFL } else { 0xFBE0E0FFL })
+    "old" => Some(t.p.neutral_bg)
     _ => Option::None
   }
 }
 
 ///|
+/// `look`, a chip's words or a dial's figure, in the muted ink where what it says is of a while ago (`level` old).
+fn chip_aged(look : ui::TextStyle, level : String) -> ui::TextStyle {
+  if level == "old" { look.then(ui::text_style(color=.Muted)) } else { look }
+}
+
+///|
 /// A fill chip (fill_chip's, as a node) in `parent`: on the neutral ground, filled from the left as far as `fill` (0–100)
-/// says now, grey while `level` is ok, faintly the level's colour once it is not; `mark` and `words` in the text's
+/// says now, grey while `level` is ok (its words muted too where it is old), faintly the level's colour once it is not; `mark` and `words` in the text's
 /// colour; `small` a lower one. `said` (what is left and when it fills again) over it while it is pointed at, in `tips`.
 /// In a page's bones, one piece. Never squeezed, but `squeezes`: given way to its row where that has not the room for it
 /// left, its figure cut short with an ellipsis (meter_chips_brief_node's, the old line's `keep`). When `in_place` is
@@ -159,7 +166,7 @@ pub fn fill_chip_node(parent : view::View, fill : () -> Int, level : () -> Strin
     // (a mark run on into its words, 磁盘剩 420 G, one line of words, never two touching)
     let joined = fn() { !is_refill() && !label_muted && chip_joined(mark(), words()) }
     let k = words_node(b, fn() { if joined() { "" } else { mark() } }, fn() {
-      if is_refill() { chip_refill_label_text.then(ui::text_style(color=.Data(chip_refill_ink(theme())))) } else if label_muted { chip_label_text } else { chip_text }
+      if is_refill() { chip_refill_label_text.then(ui::text_style(color=.Data(chip_refill_ink(theme())))) } else { chip_aged(if label_muted { chip_label_text } else { chip_text }, level()) }
     }, loc="src/controls/meter_atoms_node.pion@ui")
     match refill {
       Some(_) =>
@@ -172,7 +179,7 @@ pub fn fill_chip_node(parent : view::View, fill : () -> Int, level : () -> Strin
       Option::None => ()
     }
     let f = words_node(b, fn() { if joined() { mark() + words() } else { words() } }, fn() {
-      if is_refill() { chip_refill_text.then(ui::text_style(color=.Data(chip_refill_ink(theme())))) } else { chip_text }
+      if is_refill() { chip_refill_text.then(ui::text_style(color=.Data(chip_refill_ink(theme())))) } else { chip_aged(chip_text, level()) }
     }, loc="src/controls/meter_atoms_node.pion@ui")
     // (squeezed where it may be: its figure cut short with an ellipsis, as the old line's chips kept to the last are;
     // else whole, its mark and figure never squeezed over each other, so a line short of the room for it gives it
@@ -307,6 +314,7 @@ fn dial_node(d : view::View, dial : () -> Option[Dial], detail : () -> Option[St
     match now().level {
       "amber" | "warn" => t.p.warn_ink
       "red" => t.p.red
+      "old" => alpha(t.p.muted, chip_fill_share)
       _ => t.p.green
     }
   }, loc="src/controls/meter_atoms_node.pion@ui")
@@ -332,7 +340,8 @@ fn dial_node(d : view::View, dial : () -> Option[Dial], detail : () -> Option[St
     |> ignore
   }
   // (the figure and its unit one line's runs: the unit on the figure's baseline)
-  let number = fn() { if low() { dl_number.then(ui::text_style(color=.Data(ink()))) } else { dl_number } }
+  let old_now = signals::computed(fn(_) { now().level == "old" }, loc="src/controls/meter_atoms_node.pion@ui")
+  let number = fn() { if low() { dl_number.then(ui::text_style(color=.Data(ink()))) } else { chip_aged(dl_number, if old_now.get() { "old" } else { "" }) } }
   d.box(made_for=loc, fn(w) {
     w
     .words_runs(.By(fn() {

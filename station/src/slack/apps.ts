@@ -291,6 +291,14 @@ export class SlackWords extends Error {
   }
 }
 
+/// Whether a call of the app API failed with what came of it not known: no answer of Slack's (or none that reads), or
+/// one of its own failures; any other code is its refusal, and nothing was done.
+export function slackOutcomeUnknown(error: unknown): boolean {
+  if (error instanceof SlackWords) return false;
+  if (!(error instanceof SlackApiError)) return true;
+  return error.code.startsWith("HTTP 5") || ["internal_error", "fatal_error", "service_unavailable", "request_timeout"].includes(error.code);
+}
+
 /// Slack's error codes in words people can act on; other errors as they are.
 export function slackError(error: unknown, lang: Lang = stationLang()): string {
   if (error instanceof SlackWords) return tr(lang, error.key);
@@ -416,7 +424,8 @@ export interface SlackService {
   updateManifest(by: string, appId: string, manifest: Json): Promise<boolean>;
   /// Read and change one manifest in order with the station's other edits; null from `edit` leaves it alone.
   editManifest(by: string, appId: string, edit: (manifest: Json) => Json | null): Promise<boolean>;
-  createApp(by: string, team: string, manifest: Json): Promise<CreatedApp>;
+  /// `begin`: told once the token is had, just before Slack is asked for the app; its throw is that of the call.
+  createApp(by: string, team: string, manifest: Json, begin?: () => void): Promise<CreatedApp>;
   setIcon(by: string, appId: string, picture: Uint8Array, mime: string): Promise<void>;
   /// An install's code, for its bot token and its workspace's name.
   exchangeInstallCode(clientId: string, clientSecret: string, code: string, redirectUri: string): Promise<[string, string | null]>;
@@ -498,8 +507,9 @@ export class SlackApps implements SlackService {
   }
 
   /// Makes the app in one of this person's workspaces (`team`); its OAuth credentials come only now, once.
-  async createApp(by: string, team: string, manifest: Json): Promise<CreatedApp> {
+  async createApp(by: string, team: string, manifest: Json, begin?: () => void): Promise<CreatedApp> {
     const token = await this.token(by, team);
+    begin?.();
     const data = await this.client.app("apps.manifest.create", token, [["manifest", JSON.stringify(manifest)]]);
     // What Slack answers beyond what is read here, by shape only (never a value): whether an app-level token comes with
     // a Socket Mode app is not documented (its errors name one: failed_generating_app_token).

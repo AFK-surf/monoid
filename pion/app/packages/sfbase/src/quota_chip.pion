@@ -8,17 +8,47 @@ import "utf16"
 // control), drawn by fill_chip.
 
 ///|
-/// Whether an allowance shows as chips (quota_chips draws any): the core can say it (`state` ok) and it has a window.
-pub fn has_quota(q : Option[core_bus::TypedProfileQuota]) -> Bool {
+/// Whether an allowance is known now: the core can say it (`state` ok) and it has a window. What tells of an account by
+/// what is left in it (spent, shared as a picture) asks this, never has_quota.
+pub fn quota_is_now(q : Option[core_bus::TypedProfileQuota]) -> Bool {
   q is Some(x) && x.state == "ok" && x.windows.length() > 0
 }
 
 ///|
-pub fn quota_windows(q : Option[core_bus::TypedProfileQuota]) -> Array[core_bus::TypedPickQuotaWindow] {
+/// Whether an allowance shows as chips (quota_chips draws any): known now, or what was last read of one that cannot be
+/// read now, greyed (`quota_windows`) and with its age (`quota_age`).
+pub fn has_quota(q : Option[core_bus::TypedProfileQuota]) -> Bool {
+  quota_is_now(q) || quota_last(q) is Some(_)
+}
+
+fn quota_last(q : Option[core_bus::TypedProfileQuota]) -> Option[core_bus::TypedQuotaLast] {
   match q {
-    Some(x) => x.windows.to_array()
-    Option::None => []
+    Some(x) if !quota_is_now(q) => match x.last { Some(l) if l.windows.length() > 0 => Some(l), _ => Option::None }
+    _ => Option::None
   }
+}
+
+///|
+/// How long ago the windows shown were read, where they are not of now (`12 分钟前`); "" where they are.
+pub fn quota_age(q : Option[core_bus::TypedProfileQuota]) -> String {
+  match quota_last(q) { Some(l) => l.ago, Option::None => "" }
+}
+
+///|
+/// An allowance's windows as they are shown: those read last where it cannot be read now, each of level `old` (grey,
+/// whatever was left) and with no countdown in the place of its figure.
+pub fn quota_windows(q : Option[core_bus::TypedProfileQuota]) -> Array[core_bus::TypedPickQuotaWindow] {
+  match (quota_last(q), q) {
+    (Some(l), _) => collections::arr_map(l.windows.to_array(), fn(w) { core_bus::TypedPickQuotaWindow::{ ..w, level: "old", refill_short: Option::None } })
+    (_, Some(x)) => x.windows.to_array()
+    _ => []
+  }
+}
+
+///|
+/// The tone of a window's toned chip: of what is left in it, grey where it was read before.
+fn quota_tone(w : Option[core_bus::TypedPickQuotaWindow]) -> String {
+  if quota_level(w) == "old" { "old" } else { sf::chip_tone_level(quota_left(w)) }
 }
 
 ///|
@@ -45,7 +75,9 @@ pub fn quota_level(w : Option[core_bus::TypedPickQuotaWindow]) -> String {
 /// it shows none (has_quota).
 pub fn quota_chips_said(q : Option[core_bus::TypedProfileQuota]) -> String {
   guard has_quota(q) else { return "" }
-  collections::arr_map(quota_windows(q), fn(w) { quota_mark(Some(w)) + " " + quota_figure(Some(w)) }).join(" ")
+  let said = collections::arr_map(quota_windows(q), fn(w) { quota_mark(Some(w)) + " " + quota_figure(Some(w)) }).join(" ")
+  let age = quota_age(q)
+  if age != "" { said + " · " + age } else { said }
 }
 
 ///|

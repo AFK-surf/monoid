@@ -1,0 +1,377 @@
+// still.fail's side of a person going on in monoid with the account they have here: monoid's request, already held to
+// the intent and its three signatures by who asks (`core_runtime`'s handover_give.pion, which keeps where it stands),
+// done for its account. The person is really asked once, naming the app and the account; then the sign-in is approved
+// with this account's session, monoid's device signed on the person's own lock and on the workspaces' that follow it.
+//
+// Each step is written down before the next, so one cut short goes on from there: the approval asked again says the
+// same, a device on the lock already is not signed again, and an approval nothing came of is given up before anybody is
+// told so. Nothing is approved before the person said yes, nothing signed over another device's id or keys.
+
+import "form"
+import "i18n"
+import "lock"
+import "protocol"
+
+/// What the device does for a handover: whether the person can really be asked here (asking nobody), and their own lock
+/// key unsealed only once they were (`unseal_strict`: the pre-registration key's account and id where that is the key
+/// in use, else the device's own; the words; what else is read with it).
+pub struct HandoverHost {
+  pub strict_can : ((Result[Unit, String]) -> Unit) -> Unit
+  pub unseal_strict : (Option[(String, String)], String, Array[String], (Result[(Int, Array[Option[Bytes]]), String]) -> Unit) -> Unit
+}
+
+/// How far a request came, as it is kept.
+pub enum HandoverStep {
+  Bound
+  /// Asked to be approved: it may have been.
+  Approving
+  /// Approved until then (epoch seconds).
+  Approved(Int64)
+  /// On the person's own lock.
+  Signed
+  /// To be given up: said to nobody till the cloud said what became of it.
+  Revoking
+}
+
+/// One request being done. `keep` writes a step down, `approve` asks the cloud with the account's newest credential
+/// (true: to give it up), `stands` says whether it is still the request of the intent.
+pub struct HandoverRun {
+  pub request : HandoverRequest
+  pub email : String
+  pub step : HandoverStep
+  pub keep : (HandoverStep, (Bool) -> Unit) -> Unit
+  pub approve : (Bool, (HandoverSaid) -> Unit) -> Unit
+  pub stands : () -> Bool
+  pub now_secs : () -> Int64
+}
+
+pub enum HandoverOutcome {
+  Answered(HandoverAnswer)
+  /// Nothing is known yet: asked again it goes on.
+  Later(String)
+  /// The person said no as they were asked: they may try again.
+  Declined
+  /// The account, or the intent, is not that one any more.
+  Stopped
+}
+
+/// How long before an approval ends nothing more is signed for it: monoid still has to take it.
+let HANDOVER_LEFT_SECS : Int64 = 20L
+
+/// The person's own lock key unsealed where they were really asked for it, whichever key of theirs is in use here.
+fn ClientCore::handover_unseal_k(self : ClientCore, reason : String, extra : Array[String], k : (Result[(Int, Array[Option[Bytes]]), String]) -> Unit) -> Unit {
+  let host = match self.handover_host {
+    Some(h) => h
+    None => {
+      k(Err("no_device_lock"))
+      return
+    }
+  }
+  let prereg = match self.lock_writes.personal.prereg {
+    Some(p) => if p.claimed && self.personal_key() == Some(p.key) && self.personal_main_key() != Some(p.key) { Some((self.membership.effective_sub(), p.key)) } else { None }
+    None => None
+  }
+  (host.unseal_strict)(prereg, reason, extra, k)
+}
+
+struct HandoverGiving {
+  core : ClientCore
+  run : HandoverRun
+  fence : PersonalFence
+  mut handle : Option[Int]
+  mut ended : Bool
+  k : (HandoverOutcome) -> Unit
+}
+
+/// Do the request, from the step it stands at.
+pub fn ClientCore::handover_give_k(self : ClientCore, run : HandoverRun, k : (HandoverOutcome) -> Unit) -> Unit {
+  let g = HandoverGiving::{ core: self, run: run, fence: self.personal_fence(), handle: None, ended: false, k: k }
+  if g.fence.sub != run.request.sub || g.gone() {
+    g.end(HandoverOutcome::Stopped)
+    return
+  }
+  self.personal_loaded_k(g.fence, fn() -> Unit {
+    if g.gone() {
+      return
+    }
+    // (a lock not read is not none)
+    match self.personal_unloaded(g.fence) {
+      Some(e) => {
+        g.end(HandoverOutcome::Later(e.message))
+        return
+      }
+      None => ()
+    }
+    if run.step is HandoverStep::Revoking {
+      g.give_up()
+      return
+    }
+    if self.personal_standing() != "member" {
+      g.unfit()
+      return
+    }
+    self.personal_refresh_with_pin_k(g.fence, None, fn(r : Result[Option[LockRead], protocol::CoreError]) -> Unit {
+      if g.gone() {
+        return
+      }
+      match r {
+        Err(e) => g.end(HandoverOutcome::Later(e.message))
+        Ok(_) => if self.personal_standing() != "member" || g.barred() { g.unfit() } else { g.begin() }
+      }
+    })
+  })
+}
+
+/// Whether nothing more is to be done: the account or the intent went, which ends it.
+fn HandoverGiving::gone(self : HandoverGiving) -> Bool {
+  if self.ended {
+    return true
+  }
+  if self.core.personal_fence_broken(self.fence).is_some() || !(self.run.stands)() {
+    self.end(HandoverOutcome::Stopped)
+    return true
+  }
+  false
+}
+
+fn HandoverGiving::release(self : HandoverGiving) -> Unit {
+  match (self.handle, self.core.lock_writes.personal_host) {
+    (Some(h), Some(host)) => (host.release)(h)
+    _ => ()
+  }
+  self.handle = None
+}
+
+fn HandoverGiving::end(self : HandoverGiving, o : HandoverOutcome) -> Unit {
+  if self.ended {
+    return
+  }
+  self.ended = true
+  self.release()
+  (self.k)(o)
+}
+
+fn HandoverGiving::answer(self : HandoverGiving, end : HandoverEnd, spaces : Array[HandoverSpace] = []) -> Unit {
+  let root = match end {
+    HandoverEnd::Signed | HandoverEnd::SignedInOnly => self.core.personal_root()
+    _ => None
+  }
+  let end = match (end, root) {
+    (HandoverEnd::SignedInOnly, None) => HandoverEnd::Fallback
+    _ => end
+  }
+  self.end(HandoverOutcome::Answered(HandoverAnswer::{
+    id: self.run.request.id,
+    nonce: self.run.request.nonce,
+    end: end,
+    sub: self.run.request.sub,
+    root: root,
+    by: self.core.device_id,
+    spaces: spaces,
+  }))
+}
+
+/// This way is not for this device: said at once where nothing was approved, else the approval is given up first.
+fn HandoverGiving::unfit(self : HandoverGiving) -> Unit {
+  match self.run.step {
+    HandoverStep::Bound => self.answer(HandoverEnd::Fallback)
+    _ => self.give_up()
+  }
+}
+
+fn HandoverGiving::on_lock(self : HandoverGiving) -> HandoverOnLock {
+  let r = self.run.request
+  match personal_check(self.core.personal_pinned(), self.fence.sub, self.core.verified_person_crypto()) {
+    Some(devs) => handover_on_person(devs.values(), r.base, r.key, r.sign_key)
+    None => HandoverOnLock::Conflict
+  }
+}
+
+/// Whether the person's own lock, or a workspace's this device would put it in, holds its id or a key otherwise.
+fn HandoverGiving::taken(self : HandoverGiving) -> Bool {
+  match self.on_lock() {
+    HandoverOnLock::Conflict => return true
+    _ => ()
+  }
+  let r = self.run.request
+  for ws in self.core.personal_owned_workspaces() {
+    match self.core.personal_signs_bound(ws) {
+      Some(st) => match handover_on_workspace(st, r.base, self.fence.sub, r.sign_key, self.core.pair_now_secs()) {
+        HandoverOnLock::Conflict => return true
+        _ => ()
+      }
+      None => ()
+    }
+  }
+  false
+}
+
+/// Whether what the locks hold keeps the request from going on. One signed on the person's own lock is only to be put
+/// in the workspaces': one of them that holds its id or key otherwise is told so (`spaces`), and undoes nothing.
+fn HandoverGiving::barred(self : HandoverGiving) -> Bool {
+  match self.run.step {
+    HandoverStep::Signed => self.on_lock() is HandoverOnLock::Conflict
+    _ => self.taken()
+  }
+}
+
+fn HandoverGiving::begin(self : HandoverGiving) -> Unit {
+  match self.run.step {
+    HandoverStep::Bound => self.ask(fn() -> Unit { self.keep(HandoverStep::Approving, fn() -> Unit { self.approve() }) })
+    HandoverStep::Approving => self.approve()
+    HandoverStep::Approved(until) => self.sign(until)
+    HandoverStep::Signed => self.spaces()
+    HandoverStep::Revoking => self.give_up()
+  }
+}
+
+fn HandoverGiving::keep(self : HandoverGiving, step : HandoverStep, then : () -> Unit) -> Unit {
+  (self.run.keep)(step, fn(kept : Bool) -> Unit {
+    if self.gone() {
+      return
+    }
+    if kept { then() } else { self.end(HandoverOutcome::Later("storage")) }
+  })
+}
+
+/// Not asked (`why`): with no window in front to ask over, only not yet, and what was approved stands; anything else
+/// that keeps them from being asked ends this way.
+fn HandoverGiving::not_asked(self : HandoverGiving, why : String) -> Unit {
+  if why == "not_in_front" { self.end(HandoverOutcome::Later(why)) } else { self.unfit() }
+}
+
+/// The person really asked, their key in hand: `then` with it. No is theirs to change.
+fn HandoverGiving::ask(self : HandoverGiving, then : () -> Unit) -> Unit {
+  let core = self.core
+  let host = match core.handover_host {
+    Some(h) => h
+    None => {
+      self.unfit()
+      return
+    }
+  }
+  (host.strict_can)(fn(can : Result[Unit, String]) -> Unit {
+    if self.gone() {
+      return
+    }
+    match can {
+      Err(why) => {
+        self.not_asked(why)
+        return
+      }
+      Ok(_) => ()
+    }
+    let reason = i18n::tr(core.lang, "core-misc.personal.reason.handover", [("account", self.run.email)])
+    core.personal_seed_for_with_k(self.fence, reason, [], fn(r : Result[(Int, Array[Option[Bytes]]), protocol::CoreError]) -> Unit {
+      match r {
+        Ok((h, _)) => {
+          self.handle = Some(h)
+          if self.ended {
+            self.release()
+          } else if !self.gone() {
+            then()
+          }
+        }
+        Err(e) => if !self.gone() {
+          if e.code == "user_cancelled" { self.end(HandoverOutcome::Declined) } else { self.not_asked(e.code) }
+        }
+      }
+    }, allow_begin=false, strict=true)
+  })
+}
+
+fn HandoverGiving::approve(self : HandoverGiving) -> Unit {
+  (self.run.approve)(false, fn(said : HandoverSaid) -> Unit {
+    if self.gone() {
+      return
+    }
+    match said {
+      HandoverSaid::Done(until) => self.keep(HandoverStep::Approved(until), fn() -> Unit { self.sign(until) })
+      // (approved before, and taken since: signed in, nobody of theirs asked to be let in the lock by it)
+      HandoverSaid::Used => self.answer(HandoverEnd::SignedInOnly)
+      HandoverSaid::Gone | HandoverSaid::Cancelled => self.answer(HandoverEnd::Refused)
+      HandoverSaid::Unauthorized | HandoverSaid::NotApprover | HandoverSaid::Refused(_) => self.answer(HandoverEnd::Fallback)
+      HandoverSaid::Unanswered(why) => self.end(HandoverOutcome::Later(why))
+    }
+  })
+}
+
+/// Approved until `until`: the device put on the person's own lock, once, where it is not already.
+fn HandoverGiving::sign(self : HandoverGiving, until : Int64) -> Unit {
+  let late = fn() -> Bool { (self.run.now_secs)() >= until - HANDOVER_LEFT_SECS }
+  let signed = fn() -> Unit { self.keep(HandoverStep::Signed, fn() -> Unit { self.spaces() }) }
+  match self.on_lock() {
+    HandoverOnLock::There => {
+      signed()
+      return
+    }
+    HandoverOnLock::Conflict => {
+      self.give_up()
+      return
+    }
+    HandoverOnLock::Free => ()
+  }
+  if late() {
+    self.give_up()
+    return
+  }
+  let handle = match self.handle {
+    Some(h) => h
+    None => {
+      // (approved in a run before this one: the key is asked for again, the approval not)
+      self.ask_again(until)
+      return
+    }
+  }
+  let r = self.run.request
+  let core = self.core
+  let stands = fn() -> Bool { !self.ended && core.personal_fence_broken(self.fence).is_none() && (self.run.stands)() && !late() }
+  core.personal_add_device_k(self.fence, handle, r.key, r.base, r.label, Some(r.sign_key), false, fn(put : Result[Array[base_codec::Json], protocol::CoreError]) -> Unit {
+    self.release()
+    if self.gone() {
+      return
+    }
+    match (put, self.on_lock()) {
+      // (one said to have failed may have landed: what the lock says goes)
+      (Ok(_), _) | (Err(_), HandoverOnLock::There) => signed()
+      _ => self.give_up()
+    }
+  }, stands=Some(stands), refuse_conflict=true)
+}
+
+fn HandoverGiving::ask_again(self : HandoverGiving, until : Int64) -> Unit {
+  self.ask(fn() -> Unit { self.sign(until) })
+}
+
+/// On the person's own lock: put in the workspaces' locks that follow it, with this device's signing key, nobody asked.
+fn HandoverGiving::spaces(self : HandoverGiving) -> Unit {
+  self.release()
+  let r = self.run.request
+  self.core.personal_put_on_bound_k(self.fence, r.base, r.label, Some(r.sign_key), fn(done : Array[HandoverSpace]) -> Unit {
+    if !self.gone() {
+      self.answer(HandoverEnd::Signed, spaces=done)
+    }
+  }, may=fn(_ : String) -> Bool { !self.ended && (self.run.stands)() }, refuse_conflict=true)
+}
+
+/// The approval given up: only once the cloud said so is the person told it did not go through.
+fn HandoverGiving::give_up(self : HandoverGiving) -> Unit {
+  self.release()
+  let ask = fn() -> Unit {
+    (self.run.approve)(true, fn(said : HandoverSaid) -> Unit {
+      if self.gone() {
+        return
+      }
+      match said {
+        HandoverSaid::Used => self.answer(HandoverEnd::SignedInOnly)
+        HandoverSaid::Unanswered(why) => self.end(HandoverOutcome::Later(why))
+        // (a session that ended approves nothing: the cloud looks for it as the sign-in is taken)
+        _ => self.answer(HandoverEnd::Refused)
+      }
+    })
+  }
+  match self.run.step {
+    HandoverStep::Revoking => ask()
+    _ => self.keep(HandoverStep::Revoking, ask)
+  }
+}

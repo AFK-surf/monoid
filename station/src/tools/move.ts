@@ -9,7 +9,7 @@ import { mkdir, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Refused } from "../mesh/bus.ts";
 import { managesStation } from "../mesh/credential.ts";
-import { stationLang, tr } from "../ops/i18n.ts";
+import { productName, stationLang, tr } from "../ops/i18n.ts";
 import type { CardAt } from "../parts.ts";
 import type { Need } from "../move/module.ts";
 import type { Outcome, Plan, Scheduler, Selection } from "../move/scheduler.ts";
@@ -52,7 +52,7 @@ export const MOVE_TOOL = {
 /// An all-moving asked, waiting for its card's choice.
 /// `confirm`: the label of the option that confirms it, as its card was posted (in the station's language then).
 /// `history`: as station_move said it (a chat's execution history going along or not).
-type Ask = { id: string; session: string; ws: string; to: string; toName: string; state: "asked" | "confirmed" | "declined"; thread: number | null; ts: string | null; by: string | null; confirm?: string; history?: "with" | "without" };
+type Ask = { id: string; session: string; ws: string; to: string; toName: string; state: "asked" | "confirmed" | "declined"; thread: number | null; ts: string | null; by: string | null; confirm?: string; history?: "with" | "without"; module?: string; item?: string; back?: boolean; withNeeds?: boolean; arriveStopped?: boolean; wait?: boolean };
 
 export type MoveAsksDeps = {
   data: string;
@@ -145,17 +145,19 @@ export class MoveAsks {
       if (at === undefined) throw new Refused(`no station ${s} in this chat's workspace: station_list lists them`);
       if (at.id !== this.#d.here()) {
         if (args.all === true) throw new Refused(`moving all of station ${at.name} is confirmed on a card in a chat on that station: ask from one there (chat_create opens one)`);
+        if ((args.action === "move" || args.action === "back") && args.module === "accounts") throw new Refused(`moving accounts on station ${at.name} is confirmed on a card in a chat on that station: ask from one there (chat_create opens one)`);
         if (this.#d.ask === undefined) throw new Refused("other stations cannot be asked from here");
         const { station: _, ...rest } = args;
+        const caller = session.trim().slice(0, 120);
         // (a move or a move back is a told step there: waited on to its end however long; a station from before told
         // steps answers the request with its outcome, as before)
         const told = this.#d.told;
         if (told !== undefined && (args.action === "move" || args.action === "back")) {
           const key = `tool:${args.action}:${randomBytes(6).toString("hex")}`;
-          return await this.#soon(session, `${args.action} on ${at.name}`, () => told.asked(at.id, key, () => ({ method: "move.tool", workspace: ws, args: rest, told: key, wake: true })));
+          return await this.#soon(session, `${args.action} on ${at.name}`, () => told.asked(at.id, key, () => ({ method: "move.tool", workspace: ws, args: rest, told: key, ...(caller !== "" ? { by: caller } : {}), wake: true })));
         }
         const ask = this.#d.ask;
-        return await this.#soon(session, `${String(args.action)} on ${at.name}`, () => ask(at.id, { method: "move.tool", workspace: ws, args: rest, wake: true }));
+        return await this.#soon(session, `${String(args.action)} on ${at.name}`, () => ask(at.id, { method: "move.tool", workspace: ws, args: rest, ...(caller !== "" ? { by: caller } : {}), wake: true }));
       }
     }
     return await this.toolIn(ws, session, args);
@@ -166,13 +168,18 @@ export class MoveAsks {
   async answer(peer: string, workspace: string, request: Json): Promise<Json> {
     const args = request?.args ?? {};
     const key = typeof request?.told === "string" && request.told.length <= 300 ? request.told : null;
-    if (key === null || this.#d.told === undefined) return await this.toolIn(workspace, null, args);
-    return this.#d.told.run(peer, key, () => this.toolIn(workspace, null, args));
+    const rawBy = typeof request?.by === "string" ? request.by.trim().slice(0, 120) : "";
+    const peerShort = peer.slice(0, 12);
+    const callerBy = rawBy !== "" ? `${peerShort}:${rawBy}` : peerShort;
+    if (key === null || this.#d.told === undefined) return await this.toolIn(workspace, null, args, callerBy);
+    return this.#d.told.run(peer, key, () => this.toolIn(workspace, null, args, callerBy));
   }
 
-  /// The tool's work for workspace `ws` (`session`: the chat asking here; null: asked by another station).
-  async toolIn(ws: string, session: string | null, args: Json): Promise<Json> {
+  /// The tool's work for workspace `ws` (`session`: the chat asking here; null: asked by another station; `callerBy`:
+  /// audit identity recorded as `by` when `session` is null, never used for cards or chat notifications).
+  async toolIn(ws: string, session: string | null, args: Json, callerBy?: string): Promise<Json> {
     this.#d.setWait?.(args.wait !== false);
+    const actorBy = session ?? callerBy ?? null;
     const sel: Selection = { module: typeof args.module === "string" ? args.module : undefined, item: typeof args.item === "string" ? args.item : undefined, withNeeds: args.withNeeds === true, all: args.all === true, arriveStopped: args.arriveStopped === true, askHistory: true, ...(args.history === "with" || args.history === "without" ? { history: args.history } : {}) };
     switch (args.action) {
       case "plan":
@@ -189,8 +196,12 @@ export class MoveAsks {
           return await this.#askAll(session, ws, to, sel.history);
         }
         if (sel.module === undefined || sel.item === undefined) throw new Refused("move: name the module and the item (station_move plan lists them), or all");
+        if (sel.module === "accounts") {
+          if (session === null) throw new Refused("moving an account is confirmed on a card in a chat on it");
+          return await this.#askAccount(session, ws, to, sel, false, args.wait !== false);
+        }
         return await this.#soon(session, `move of ${sel.module} ${sel.item} to ${to.name}`, async () => {
-          const out = await this.#d.scheduler.move(ws, to.id, { ...sel, follow: sel.module === "chats" ? ["jobs"] : undefined }, session);
+          const out = await this.#d.scheduler.move(ws, to.id, { ...sel, follow: sel.module === "chats" ? ["jobs"] : undefined }, actorBy);
           return { outcome: outcomeOf(out), say: outcomeWords(out, "moved to", to.name) };
         });
       }
@@ -199,8 +210,13 @@ export class MoveAsks {
         if (sel.module === undefined || (sel.item === undefined && sel.all !== true)) throw new Refused("back: name the module and the item (station_move status lists them), and to: the station it is on");
         const why = await this.#d.refusal?.(ws, from.id);
         if (why) throw new Refused(why);
+        if (sel.module === "accounts") {
+          if (session === null) throw new Refused("moving an account back is confirmed on a card in a chat on it");
+          if (sel.item === undefined) throw new Refused("back: name the account item to confirm it on a card (station_move status lists them)");
+          return await this.#askAccount(session, ws, from, sel, true, args.wait !== false);
+        }
         return await this.#soon(session, `back of ${sel.module} ${sel.item ?? "all"} from ${from.name}`, async () => {
-          const out = await this.#d.scheduler.back(ws, from.id, { ...sel, follow: sel.module === "chats" ? ["jobs"] : undefined }, session);
+          const out = await this.#d.scheduler.back(ws, from.id, { ...sel, follow: sel.module === "chats" ? ["jobs"] : undefined }, actorBy);
           return { outcome: outcomeOf(out), say: outcomeWords(out, "back here from", from.name) };
         });
       }
@@ -258,6 +274,35 @@ export class MoveAsks {
     return { ask: a.id, card: "posted", say: `A card is in this chat: an owner or admin of the workspace confirms it (${confirm}) in the still.fail app; nothing moves until then. You are told what came of it. The plan: ${planWords(plan, to.name, false)}` };
   }
 
+  async #askAccount(session: string, ws: string, to: { id: string; name: string }, sel: Selection, back: boolean, wait: boolean): Promise<Json> {
+    const plan = await this.#d.scheduler.planShown(ws, to.id);
+    const itemLabel = plan.items.find((x) => x.module === "accounts" && x.id === sel.item)?.label ?? sel.item!;
+    const lang = stationLang();
+    const a: Ask = {
+      id: `m_${randomBytes(6).toString("hex")}`, session, ws, to: to.id, toName: to.name, state: "asked", thread: null, ts: null, by: null,
+      module: "accounts", item: sel.item!, back, withNeeds: sel.withNeeds === true, arriveStopped: sel.arriveStopped === true, wait,
+      ...(sel.history !== undefined ? { history: sel.history } : {}),
+    };
+    const confirm = tr(lang, back ? "station.move.card.accountBackConfirm" : "station.move.card.accountConfirm");
+    const confirmDetail = tr(lang, back ? "station.move.card.accountBackConfirmDetail" : "station.move.card.accountConfirmDetail");
+    const card = {
+      type: "options",
+      options: [
+        { id: "confirm", label: confirm, detail: confirmDetail, action: "close", recommended: true },
+        { id: "decline", label: tr(lang, "station.move.card.decline"), detail: tr(lang, "station.move.card.declineDetail"), action: "close" },
+      ],
+      move: { ask: a.id, to: to.id, toName: to.name },
+    };
+    const title = tr(lang, back ? "station.move.card.accountBackTitle" : "station.move.card.accountTitle", { item: itemLabel, to: to.name });
+    const posted = await this.#d.cards.post(session, title, card);
+    a.thread = posted?.thread ?? null;
+    a.ts = posted?.ts ?? null;
+    a.confirm = confirm;
+    this.#asks = [...this.#asks.filter((x) => !(x.session === session && x.state === "asked")), a].slice(-20);
+    await this.#save();
+    return { ask: a.id, card: "posted", say: `A card is in this chat: an owner or admin of the workspace confirms it (${confirm}) in the ${productName()} app; nothing moves until then. You are told what came of it.` };
+  }
+
   #askAt(card: Json, at: CardAt): Ask | null {
     const id = card?.move?.ask;
     const a = this.#asks.find((x) => x.id === id);
@@ -276,7 +321,9 @@ export class MoveAsks {
     const a = this.#askAt(card, at);
     if (a === null || a.state !== "asked") return;
     a.by = viewer.email;
-    const confirmed = choiceConfirms(option, a.confirm ?? tr(stationLang(), "station.move.card.confirm"), optionId);
+    const isItem = a.module === "accounts" && a.item !== undefined;
+    const defaultConfirm = tr(stationLang(), isItem ? (a.back ? "station.move.card.accountBackConfirm" : "station.move.card.accountConfirm") : "station.move.card.confirm");
+    const confirmed = choiceConfirms(option, a.confirm ?? defaultConfirm, optionId);
     if (!confirmed) {
       a.state = "declined";
       void this.#save();
@@ -285,6 +332,21 @@ export class MoveAsks {
     }
     a.state = "confirmed";
     void this.#save();
+    if (isItem) {
+      this.#d.setWait?.(a.wait !== false);
+      const sel: Selection = {
+        module: a.module, item: a.item, withNeeds: a.withNeeds === true, arriveStopped: a.arriveStopped === true, askHistory: true,
+        ...(a.history !== undefined ? { history: a.history } : {}),
+      };
+      const verb = a.back ? "back here from" : "moved to";
+      const label = a.back ? `moving account ${a.item} back from ${a.toName}` : `moving account ${a.item} to ${a.toName}`;
+      const run = a.back ? this.#d.scheduler.back(a.ws, a.to, sel, viewer.email) : this.#d.scheduler.move(a.ws, a.to, sel, viewer.email);
+      this.#running = run.then(
+        (out) => this.#d.notify(a.session, `${viewer.email} confirmed ${label}. ${outcomeWords(out, verb, a.toName)}`),
+        (e) => this.#d.notify(a.session, `${viewer.email} confirmed ${label}, but it did not begin: ${(e as Error).message}`),
+      );
+      return;
+    }
     this.#running = this.#d.scheduler.move(a.ws, a.to, { all: true, follow: ["jobs"], askHistory: true, ...(a.history !== undefined ? { history: a.history } : {}) }, viewer.email).then(
       (out) => this.#d.notify(a.session, `${viewer.email} confirmed moving everything to ${a.toName}. ${outcomeWords(out, "moved to", a.toName)}`),
       (e) => this.#d.notify(a.session, `${viewer.email} confirmed moving everything to ${a.toName}, but it did not begin: ${(e as Error).message}`),

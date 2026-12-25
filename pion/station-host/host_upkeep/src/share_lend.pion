@@ -5,15 +5,18 @@ import "host_runtime"
 import "station_sys"
 
 // A shared subscription's login lent for each process a borrower starts on it (index.ts `lend`, `lendCodex`,
-// `lendClaude`, `lendAgy`): its host lends a short-lived access token, never the refresh token; a Codex login with less
-// than CODEX_LEND_MS left is renewed first by the Codex running on it here, a lend waiting LEND_BOUND_MS at most for
-// that while the login still lasts CODEX_MIN_MS, then lent as it is, the renewal going on behind (an Antigravity CLI
-// sign-in by `agy` itself: share_agy.pion).
+// `lendClaude`, `lendAgy`): its host lends a short-lived access token, never the refresh token. One with less than
+// *_LEND_MS left is renewed (a Codex login by the Codex running on it here, an Antigravity CLI sign-in by `agy` itself:
+// share_agy.pion), but no lend waits for that while the login lasts long enough for a turn (CODEX_MIN_MS, AGY_MIN_MS,
+// CLAUDE_READY_MS): it is lent as it is, the renewal asked behind (share_pre_renew.pion, which keeps its backoff).
 
 let CODEX_LEND_MS : Int64 = 86400000L
 let CODEX_MIN_MS : Int64 = 3600000L
 let CLAUDE_LEND_MS : Int64 = 3600000L
 let CLAUDE_MIN_MS : Int64 = 300000L
+// A Claude login is lent with no wait while it lasts this long: a turn under way on a lent one cannot renew it. One with
+// less, CLAUDE_MIN_MS at least, waits LEND_BOUND_MS at most for its renewal.
+let CLAUDE_READY_MS : Int64 = 1800000L
 // accounts/oauth.ts LEND_BOUND_MS.
 let LEND_BOUND_MS : Int64 = 10000L
 // A lend that must wait for its renewal is answered within this, under the 30 s a borrower's Hub or mesh ask waits
@@ -78,9 +81,13 @@ struct Lending {
   mut pre_renew_due : Int64
   // Each one's renewal asked ahead: not asked again before this.
   pre_renew_retry : Map[String,Int64]
+  // One is due but waits for those under way to end (PRE_RENEW_MOST).
+  mut pre_renew_held : Bool
+  // What the kept file says of `lent_active` (share_lent_kept.pion).
+  lent_said : Map[String,Int64]
 }
 
-fn Lending::new() -> Lending { Lending::{mar:[],mar_due:-1L,mar_retry:Map::new(),waiting:[],borrow_waiting:[],renewing:Map::new(),events:None,keep_at:-1L,keep_refused:Map::new(),gens:Map::new(),lent_active:Map::new(),pre_renew_due:-1L,pre_renew_retry:Map::new()} }
+fn Lending::new() -> Lending { Lending::{mar:[],mar_due:-1L,mar_retry:Map::new(),waiting:[],borrow_waiting:[],renewing:Map::new(),events:None,keep_at:-1L,keep_refused:Map::new(),gens:Map::new(),lent_active:Map::new(),pre_renew_due:-1L,pre_renew_retry:Map::new(),pre_renew_held:false,lent_said:Map::new()} }
 
 fn Lending::delay(self : Lending, now : Int64) -> Int64 {
   let mut best = if self.mar_due < 0L { -1L } else if self.mar_due > now { self.mar_due-now } else { 0L }
@@ -156,6 +163,21 @@ fn Sharing::renew_once(self : Sharing, w : Option[World], id : String, rejected 
   }
 }
 
+// A login lent, with how long the lend waited here for its renewal (0: not at all): its borrower tells the time a message
+// waited for a login apart by it. A station from before says none.
+fn answer_lent(req : host_mesh::PeerRequest, lent : base_codec::Json, waited : Int64) -> Unit {
+  let fields = obj_fields(lent)
+  fields.push(("waitedMs",base_codec::json_int64(waited)))
+  answer_json(req,base_codec::json_obj(fields))
+}
+
+// What this station's sessions are told of a login lent to it, beside `token`: when it runs out and what its host waited.
+fn lent_told(got : base_codec::Json, fields : Array[(String,base_codec::Json)] = []) -> host_mesh::PeerAnswer {
+  fields.push(("expiresAt",jget(got,"expiresAt")))
+  match jget(got,"waitedMs") { Num(n,raw) => fields.push(("waitedMs",base_codec::Json::Num(n,raw))); _ => () }
+  host_mesh::PeerAnswer::of(base_codec::json_obj(fields),None)
+}
+
 fn Sharing::lend(self : Sharing, w : Option[World], req : host_mesh::PeerRequest, p : base_codec::Json, rejected : String) -> Unit {
   if !subscription(p) { req.answer(Err("only a subscription is lent")); return }
   let now = sh_now(w)
@@ -165,7 +187,7 @@ fn Sharing::lend(self : Sharing, w : Option[World], req : host_mesh::PeerRequest
       let id = jstr(p,"id")
       // (a `claude setup-token` token, lasting a year, is never renewed: none kept ahead)
       if token != "" && expires > 0L { self.note_lent_active(id,"claude",expires,now) }
-      if token != "" && token != rejected && (expires == 0L || expires - now >= CLAUDE_LEND_MS) {
+      if token != "" && token != rejected && (expires == 0L || expires - now >= CLAUDE_READY_MS) {
         lend_claude_creds(req,token,expires,rejected,now,now)
         return
       }
@@ -178,10 +200,9 @@ fn Sharing::lend(self : Sharing, w : Option[World], req : host_mesh::PeerRequest
       let (_,expires) = codex_auth(w,file)
       let id = jstr(p,"id")
       self.note_lent_active(id,"codex",expires,now)
-      if expires - now >= CODEX_LEND_MS { self.lend_codex_now(w,req,file,now); return }
+      if expires - now >= CODEX_MIN_MS { self.lend_codex_now(w,req,file,now); return }
       if !self.renew_once(w,id) { self.lend_codex_now(w,req,file,now); return }
-      let bounded = expires - now >= CODEX_MIN_MS
-      self.lending.waiting.push(PendingLend::{req:req,share: self.share_id_of(p),id:id,runtime:"codex",rejected:"",began:now,deadline:now + (if bounded { LEND_BOUND_MS } else { LEND_MOST_MS }),bounded:bounded})
+      self.lending.waiting.push(PendingLend::{req:req,share: self.share_id_of(p),id:id,runtime:"codex",rejected:"",began:now,deadline:now + LEND_MOST_MS,bounded:false})
     }
     "agy" => self.lend_agy(w,req,p)
     "vibe" => self.lend_vibe(w,req,p)
@@ -190,30 +211,30 @@ fn Sharing::lend(self : Sharing, w : Option[World], req : host_mesh::PeerRequest
   }
 }
 
-fn lend_claude_creds(req : host_mesh::PeerRequest, token : String, expires : Int64, rejected : String, since : Int64, now : Int64) -> Unit {
+fn lend_claude_creds(req : host_mesh::PeerRequest, token : String, expires : Int64, rejected : String, since : Int64, now : Int64, waited~ : Int64 = 0L) -> Unit {
   if token == "" || token == rejected || (expires != 0L && (expires <= now || expires - since < CLAUDE_MIN_MS)) {
     req.answer(Err("the Claude login here has run out and cannot be renewed now"))
     return
   }
   // (to a pool's target: never a token good for a year, share_pool.pion `pool_lent_ok`)
   if req.outside && !pool_lent_ok("claude",expires,now) { req.answer(Err(POOL_TOO_LONG)); return }
-  answer_json(req,base_codec::json_obj([("runtime",base_codec::json_str("claude")),("token",base_codec::json_str(token)),("expiresAt",base_codec::json_int64(expires))]))
+  answer_lent(req,base_codec::json_obj([("runtime",base_codec::json_str("claude")),("token",base_codec::json_str(token)),("expiresAt",base_codec::json_int64(expires))]),waited)
 }
 
-fn Sharing::lend_claude_now(self : Sharing, w : Option[World], req : host_mesh::PeerRequest, p : base_codec::Json, rejected : String, since : Int64) -> Unit {
+fn Sharing::lend_claude_now(self : Sharing, w : Option[World], req : host_mesh::PeerRequest, p : base_codec::Json, rejected : String, since : Int64, waited : Int64) -> Unit {
   let (token,expires) = claude_login(w,self.data,p)
-  lend_claude_creds(req,token,expires,rejected,since,sh_now(w))
+  lend_claude_creds(req,token,expires,rejected,since,sh_now(w),waited~)
 }
 
 // What is lent of a Codex login as it is now: its access and id tokens, never its refresh token.
-fn Sharing::lend_codex_now(self : Sharing, w : Option[World], req : host_mesh::PeerRequest, file : String, since : Int64) -> Unit {
+fn Sharing::lend_codex_now(self : Sharing, w : Option[World], req : host_mesh::PeerRequest, file : String, since : Int64, waited~ : Int64 = 0L) -> Unit {
   let (auth,expires) = codex_auth(w,file)
   if expires - since < CODEX_MIN_MS || expires <= sh_now(w) { req.answer(Err("the Codex login here runs out soon and cannot be renewed now")); return }
   if req.outside && !pool_lent_ok("codex",expires,sh_now(w)) { req.answer(Err(POOL_TOO_LONG)); return }
   let tokens = jget(auth,"tokens")
   let lent : Array[(String,base_codec::Json)] = []
   for k in ["id_token","access_token","account_id"] { match base_codec::json_get(tokens,k) { Some(v) => lent.push((k,v)); None => () } }
-  answer_json(req,base_codec::json_obj([("runtime",base_codec::json_str("codex")),("tokens",base_codec::json_obj(lent)),("expiresAt",base_codec::json_int64(expires))]))
+  answer_lent(req,base_codec::json_obj([("runtime",base_codec::json_str("codex")),("tokens",base_codec::json_obj(lent)),("expiresAt",base_codec::json_int64(expires))]),waited)
 }
 
 // A lend that waited: who may have it asked again as it is now (shared still, enabled, this station's word and the
@@ -249,17 +270,19 @@ fn Sharing::lend_checked(self : Sharing, w : Option[World], pl : PendingLend, p 
   match Some(p) {
     None => ()
     Some(p) => {
-      let since = if pl.bounded { pl.began } else { sh_now(w) }
+      let now = sh_now(w)
+      let since = if pl.bounded { pl.began } else { now }
+      let waited = if now > pl.began { now - pl.began } else { 0L }
       if jstr(p,"id") != pl.id || !subscription(p) || jstr(p,"runtime") != pl.runtime {
         pl.req.answer(Err(NOT_SHARED))
       } else if pl.runtime == "claude" {
-        self.lend_claude_now(w,pl.req,p,pl.rejected,since)
+        self.lend_claude_now(w,pl.req,p,pl.rejected,since,waited)
       } else if pl.runtime == "agy" {
-        self.lend_agy_now(w,pl.req,home_of(self.data,p),since)
+        self.lend_agy_now(w,pl.req,home_of(self.data,p),since,waited~)
       } else if pl.runtime == "vibe" {
-        self.lend_vibe_now(w,pl.req,home_of(self.data,p),since)
+        self.lend_vibe_now(w,pl.req,home_of(self.data,p),since,waited~)
       } else {
-        self.lend_codex_now(w,pl.req,codex_file(w,self.data,p),since)
+        self.lend_codex_now(w,pl.req,codex_file(w,self.data,p),since,waited~)
       }
     }
   }
@@ -267,6 +290,7 @@ fn Sharing::lend_checked(self : Sharing, w : Option[World], pl : PendingLend, p 
 
 fn Sharing::renewed(self : Sharing, w : Option[World], id : String, why : String) -> Unit {
   let _ = self.lending.renewing.remove(id)
+  if self.lending.pre_renew_held { self.lending.pre_renew_at(sh_now(w)) }
   self.mar_renewed(w,id,sh_now(w))
   if why != "" { sh_log(w,"share: a shared login was not renewed here: " + id + ": " + why) }
   let permanent = over_here(why)
@@ -534,19 +558,19 @@ fn Sharing::lent_here(self : Sharing, w : Option[World], id : String, host : Str
             if write_private(home+"/mar-codex.token",jstr(jget(got,"tokens"),"access_token")).is_err() { to.tell(Err("Cannot update MAR login")); return }
           }
           match write_private(home + "/auth.json",base_codec::json_stringify(auth) + "\n") {
-            Ok(_) => { if self.state.unclean.contains(share) { let _ = self.state.unclean.remove(share); let _ = self.state.save(w,self.data) }; to.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("expiresAt",jget(got,"expiresAt"))]),None))) }
+            Ok(_) => { if self.state.unclean.contains(share) { let _ = self.state.unclean.remove(share); let _ = self.state.save(w,self.data) }; to.tell(Ok(lent_told(got))) }
             Err(e) => to.tell(Err(e))
           }
         }
         ("agy","agy") => match agy_lent_here(w,home,got) {
-          Ok(_) => { if self.state.unclean.contains(share) { let _ = self.state.unclean.remove(share); let _ = self.state.save(w,self.data) }; to.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("expiresAt",jget(got,"expiresAt"))]),None))) }
+          Ok(_) => { if self.state.unclean.contains(share) { let _ = self.state.unclean.remove(share); let _ = self.state.save(w,self.data) }; to.tell(Ok(lent_told(got))) }
           Err(e) => to.tell(Err(e))
         }
         ("vibe","vibe") => match vibe_lent_here(w,home,got) {
-          Ok(_) => { if self.state.unclean.contains(share) { let _ = self.state.unclean.remove(share); let _ = self.state.save(w,self.data) }; to.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("expiresAt",jget(got,"expiresAt"))]),None))) }
+          Ok(_) => { if self.state.unclean.contains(share) { let _ = self.state.unclean.remove(share); let _ = self.state.save(w,self.data) }; to.tell(Ok(lent_told(got))) }
           Err(e) => to.tell(Err(e))
         }
-        ("claude","claude") => to.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("token",jget(got,"token")),("expiresAt",jget(got,"expiresAt"))]),None)))
+        ("claude","claude") => to.tell(Ok(lent_told(got,fields=[("token",jget(got,"token"))])))
         _ => to.tell(Err("the host lent a login of another kind"))
       }
     }

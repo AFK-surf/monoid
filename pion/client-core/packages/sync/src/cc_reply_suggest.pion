@@ -1,0 +1,281 @@
+// Whether the person is offered reply suggestions at the end of chats, following `cc_progress.pion` 1:1: one choice of
+// theirs, the same in every workspace they are in, kept in each workspace's database (`workspace_pref(ws,
+// "replySuggestPrefs")`: `{sub, replySuggest, owed, met}`), the newest of them theirs; `replySuggest.set` kept here at
+// once and carried to every station of every workspace of theirs (`GET` / `PUT /reply-suggest`, the newer kept, what a
+// station lacks brought), as a station's stream opens, as it tells `replySuggest` of its own workspace and as it changes
+// here. Never on a timer. The `settings` topic reads it (`replySuggest`, `replySuggestSeq`).
+
+import "base_codec"
+import "i18n"
+import "present"
+import "protocol"
+import "store"
+
+let REPLY_SUGGEST_PREF : String = "replySuggestPrefs"
+
+/// A choice as kept and carried (`ReplySuggestPref`).
+struct ReplySuggestPref {
+  enabled : Bool
+  rev : Int64
+  at : Int64
+}
+
+fn reply_suggest_of(raw : base_codec::Json) -> Result[ReplySuggestPref, String] {
+  match raw {
+    base_codec::Json::Obj(_) => ()
+    _ => return Err("replySuggest: {enabled, rev, at}")
+  }
+  let enabled = match base_codec::json_get(raw, "enabled") {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => return Err("replySuggest: enabled is a boolean")
+  }
+  match (progress_count(base_codec::json_get(raw, "rev"), 1L), progress_count(base_codec::json_get(raw, "at"), 0L)) {
+    (Some(rev), Some(at)) => Ok(ReplySuggestPref::{ enabled, rev, at })
+    _ => Err("replySuggest: rev and at are whole numbers")
+  }
+}
+
+fn reply_suggest_said(raw : Option[base_codec::Json]) -> Option[ReplySuggestPref] {
+  match raw {
+    None | Some(base_codec::Json::Null) => None
+    Some(r) => match reply_suggest_of(r) {
+      Ok(p) => Some(p)
+      Err(_) => None
+    }
+  }
+}
+
+fn reply_suggest_json(p : ReplySuggestPref) -> base_codec::Json {
+  base_codec::json_obj([
+    ("enabled", base_codec::json_bool(p.enabled)),
+    ("rev", base_codec::json_int64(p.rev)),
+    ("at", base_codec::json_int64(p.at)),
+  ])
+}
+
+/// Higher `rev`, then later `at`, then opt-out (`enabled == false`) on an exact tie.
+fn newer_reply_suggest(a : ReplySuggestPref, b : ReplySuggestPref) -> ReplySuggestPref {
+  if a.rev != b.rev {
+    return if a.rev > b.rev { a } else { b }
+  }
+  if a.at != b.at {
+    return if a.at > b.at { a } else { b }
+  }
+  if a.enabled != b.enabled {
+    return if !a.enabled { a } else { b }
+  }
+  a
+}
+
+fn reply_suggest_same(a : ReplySuggestPref, b : ReplySuggestPref) -> Bool {
+  a.enabled == b.enabled && a.rev == b.rev && a.at == b.at
+}
+
+fn ClientCore::reply_suggest_held(self : ClientCore, ws : String, sub : String) -> (Option[ReplySuggestPref], Array[String], Array[String]) {
+  match self.reply_suggest_held_read(ws, sub) {
+    Ok(h) => h
+    Err(_) => (None, [], [])
+  }
+}
+
+fn ClientCore::reply_suggest_held_read(self : ClientCore, ws : String, sub : String) -> Result[(Option[ReplySuggestPref], Array[String], Array[String]), String] {
+  let raw = match store::get_workspace_pref(self.db, ws, REPLY_SUGGEST_PREF) {
+    sql::SqlResult::Ok(Some(s)) => match base_codec::json_parse(s) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(_) => return Err("replySuggestPrefs: not JSON")
+    }
+    sql::SqlResult::Ok(None) => base_codec::json_null()
+    sql::SqlResult::Err(e) => return Err(e.to_string())
+  }
+  match base_codec::json_get(raw, "sub") {
+    Some(base_codec::Json::Str(s)) => if s != sub { return Ok((None, [], [])) }
+    _ => return Ok((None, [], []))
+  }
+  Ok((reply_suggest_said(base_codec::json_get(raw, "replySuggest")), present::ch_strings(present::cj_arr(raw, "owed")), present::ch_strings(present::cj_arr(raw, "met"))))
+}
+
+fn ClientCore::reply_suggest_write(self : ClientCore, ws : String, sub : String, held : (Option[ReplySuggestPref], Array[String], Array[String]), staged : Bool = false) -> Result[Unit, String] {
+  let (p, owed, met) = held
+  let rec = base_codec::json_obj([
+    ("sub", base_codec::json_str(sub)),
+    ("replySuggest", match p { Some(x) => reply_suggest_json(x); None => base_codec::json_null() }),
+    ("owed", present::ch_str_arr(owed)),
+    ("met", present::ch_str_arr(met)),
+  ])
+  let raw = base_codec::json_stringify(rec)
+  match if staged { self.put_workspace_pref_soon_staged(ws, REPLY_SUGGEST_PREF, raw) } else { self.put_workspace_pref_soon(ws, REPLY_SUGGEST_PREF, raw) } {
+    sql::SqlResult::Ok(_) => {
+      self.device_touch("settings")
+      Ok(())
+    }
+    sql::SqlResult::Err(e) => Err(e.to_string())
+  }
+}
+
+fn ClientCore::reply_suggest_now(self : ClientCore, sub : String) -> Option[ReplySuggestPref] {
+  let mut out : Option[ReplySuggestPref] = None
+  for ws in self.progress_workspaces() {
+    match self.reply_suggest_held(ws, sub).0 {
+      Some(p) => out = Some(match out { Some(o) => newer_reply_suggest(o, p); None => p })
+      None => ()
+    }
+  }
+  out
+}
+
+fn ClientCore::reply_suggest_now_read(self : ClientCore, sub : String) -> Result[Option[ReplySuggestPref], String] {
+  let mut out : Option[ReplySuggestPref] = None
+  for ws in self.progress_workspaces() {
+    match self.reply_suggest_held_read(ws, sub)?.0 {
+      Some(p) => out = Some(match out { Some(o) => newer_reply_suggest(o, p); None => p })
+      None => ()
+    }
+  }
+  Ok(out)
+}
+
+/// Whether reply suggestions are enabled for the viewer of `ws` (default `true`), and this run's publication sequence.
+pub fn ClientCore::reply_suggest_shown(self : ClientCore, ws : String) -> (Bool, Int64) {
+  let p = match self.progress_who(ws) {
+    Some(sub) => self.reply_suggest_now(sub)
+    None => None
+  }
+  match p {
+    Some(x) => (x.enabled, self.reply_suggest_seq)
+    None => (true, self.reply_suggest_seq)
+  }
+}
+
+fn ClientCore::reply_suggest_mark(self : ClientCore, ws : String, sub : String, id : String, owed? : Bool, met? : Bool) -> Unit {
+  let (p, was_owed, was_met) = match self.reply_suggest_held_read(ws, sub) {
+    Ok(h) => h
+    Err(_) => return
+  }
+  let next_owed = match owed { Some(on) => carry_listed(was_owed, id, on); None => None }
+  let next_met = match met { Some(on) => carry_listed(was_met, id, on); None => None }
+  if next_owed is None && next_met is None { return }
+  let _ = self.reply_suggest_write(ws, sub, (p, next_owed.unwrap_or(was_owed), next_met.unwrap_or(was_met)), staged=true)
+}
+
+fn ClientCore::reply_suggest_take(self : ClientCore, sub : String, given : ReplySuggestPref, besides : Option[String]) -> Result[Unit, String] {
+  match self.reply_suggest_now_read(sub)? {
+    Some(was) => if reply_suggest_same(newer_reply_suggest(was, given), was) { return Ok(()) }
+    None => ()
+  }
+  let wss = self.progress_workspaces()
+  let held : Array[(String, Array[String], Array[String])] = []
+  for ws in wss {
+    let (_, owed, met) = self.reply_suggest_held_read(ws, sub)?
+    held.push((ws, owed, met))
+  }
+  self.reply_suggest_seq += 1L
+  let reached : Array[String] = []
+  for h in held {
+    let (ws, owed, met) = h
+    self.carry_stations(ws, besides, owed, reached)
+    self.reply_suggest_write(ws, sub, (Some(given), owed, met), staged=besides.is_some())?
+  }
+  for address in reached { self.reply_suggest_carry(address) }
+  Ok(())
+}
+
+fn ClientCore::reply_suggest_owed_to(self : ClientCore, address : String) -> Bool {
+  let ws = choose_scope_of(address)
+  match self.progress_who(ws) {
+    Some(sub) => {
+      let (_, owed, met) = self.reply_suggest_held(ws, sub)
+      let id = present::choose_station_id(address)
+      owed.contains(id) || !met.contains(id)
+    }
+    None => false
+  }
+}
+
+fn ClientCore::reply_suggest_carry(self : ClientCore, address : String) -> Unit {
+  if !self.stars_reached(address) {
+    return
+  }
+  let ws = choose_scope_of(address)
+  let sub = match self.progress_who(ws) {
+    Some(s) => s
+    None => return
+  }
+  let id = present::choose_station_id(address)
+  let _ = self.station_get_k(address, "/reply-suggest", "replySuggest", fn(got : StationGot) -> Unit {
+    match got {
+      StationGot::NotAnswered(_) => self.reply_suggest_mark(ws, sub, id, owed=true)
+      StationGot::Answered(status, said) =>
+      if status < 200 || status >= 300 {
+        let none = stars_from_before(status, said) || status == 403
+        self.reply_suggest_mark(ws, sub, id, owed=!none, met?=if none { Some(true) } else { None })
+      } else {
+        let there = reply_suggest_said(base_codec::json_get(said, "replySuggest"))
+        match there {
+          Some(t) => { let _ = self.reply_suggest_take(sub, t, Some(address)) }
+          None => ()
+        }
+        let kept = match self.reply_suggest_now_read(sub) {
+          Ok(k) => k
+          Err(_) => return
+        }
+        let bring = match (kept, there) {
+          (Some(now), None) => Some(now)
+          (Some(now), Some(t)) => if !reply_suggest_same(newer_reply_suggest(t, now), t) { Some(now) } else { None }
+          _ => None
+        }
+        match bring {
+          None => self.reply_suggest_mark(ws, sub, id, owed=false, met=true)
+          Some(now) => {
+            self.reply_suggest_mark(ws, sub, id, met=true)
+            let sent = self.station_send_k(address, "PUT", "/reply-suggest", base_codec::json_obj([("replySuggest", reply_suggest_json(now))]), "replySuggest-put", fn(put : StationGot) -> Unit {
+              match put {
+                StationGot::Answered(s2, back) =>
+                if s2 >= 200 && s2 < 300 {
+                  match reply_suggest_said(base_codec::json_get(back, "replySuggest")) {
+                    Some(saved) => { let _ = self.reply_suggest_take(sub, saved, Some(address)) }
+                    None => ()
+                  }
+                  self.reply_suggest_mark(ws, sub, id, owed=false)
+                } else {
+                  self.reply_suggest_mark(ws, sub, id, owed=s2 != 403)
+                }
+                StationGot::NotAnswered(_) => self.reply_suggest_mark(ws, sub, id, owed=true)
+              }
+            })
+            if !sent { self.reply_suggest_mark(ws, sub, id, owed=true) }
+          }
+        }
+      }
+    }
+  })
+}
+
+/// `replySuggest.set {workspace, enabled}`: kept here at once and carried to every workspace's stations.
+fn ClientCore::call_reply_suggest_set(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let p = match read_params(self.lang, params, [param("workspace", ParamKind::Str, ParamMode::Req), param("enabled", ParamKind::Bool, ParamMode::Req)]) {
+    Ok(p) => p
+    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+  }
+  let sub = match self.progress_who(param_str(p, "workspace")) {
+    Some(s) => s
+    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: i18n::tr(self.lang, "core-misc.presets.signedOut") }))
+  }
+  let was = match self.reply_suggest_now_read(sub) {
+    Ok(w) => w
+    Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
+  }
+  let prev_on = match was { Some(w) => w.enabled; None => true }
+  let enabled = param_bool(p, "enabled")
+  let at = self.choose_now()
+  let rev = match was {
+    Some(w) => if w.rev + 1L > at { w.rev + 1L } else { at }
+    None => if at > 1L { at } else { 1L }
+  }
+  if enabled != prev_on {
+    match self.reply_suggest_take(sub, ReplySuggestPref::{ enabled, rev, at }, None) {
+      Ok(_) => ()
+      Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
+    }
+  }
+  Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("ok", base_codec::json_bool(true)), ("seq", base_codec::json_int64(self.reply_suggest_seq))]), None))
+}

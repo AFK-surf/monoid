@@ -121,7 +121,7 @@ fn StreamReaders::adjust(self : StreamReaders, id : Int64, t : protocol::Topic, 
   if shows_transcript(t) {
     if add { self.shown.append(id) } else { self.shown.drop(id) }
   }
-  if t.name == "hub" || t.name == "hubNet" {
+  if t.name == "hub" {
     if add { self.hubs.append(id) } else { self.hubs.drop(id) }
     return
   }
@@ -152,7 +152,7 @@ fn StreamReaders::ids(self : StreamReaders, group : StreamGroup) -> Array[Int64]
 fn StreamGroup::matches(self : StreamGroup, t : protocol::Topic) -> Bool {
   match self {
     StreamGroup::Shown => shows_transcript(t)
-    StreamGroup::Hubs => t.name == "hub" || t.name == "hubNet"
+    StreamGroup::Hubs => t.name == "hub"
     StreamGroup::Reopen(st) => reopens_session(t) && topic_text(t, "station") == st
     StreamGroup::Logs(st) => t.name == "jobLog" && topic_text(t, "station") == st
     StreamGroup::Logins(st) => t.name == "machineLoginScreen" && topic_text(t, "station") == st

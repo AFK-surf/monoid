@@ -354,6 +354,12 @@ fn codex_quota_with_warm(w : World, stop : host_runtime::CancelToken, data : Str
         return q
       }
     }
+    // Its app-server runs on a login refused since: the one kept now, signed in anew beside it, is read, and where that
+    // one is good the app-server is replaced (accounts/index.ts `askQuota`, `loginChanged`).
+    Some(Err(said)) if codex_refusal_said(said) => {
+      let kept = codex_quota_renewing(w, stop, data, profile, auth_file, words, now)
+      return if field(kept, "state") == "ok" { with_key(kept, "loginAnew", base_codec::json_bool(true)) } else { kept }
+    }
     _ => ()
   }
   codex_quota_renewing(w, stop, data, profile, auth_file, words, now)
@@ -392,11 +398,16 @@ fn codex_quota_renewing(w : World, stop : host_runtime::CancelToken, data : Stri
 /// classed as Node's `codexFailed` classes what its app-server says (unreached, blocked, a status, or not read), never
 /// taken for a login over, which would take the account out of use until a person signed in again.
 fn codex_renewal_refused(said : String, words : host_upkeep::Words, now : Int64) -> base_codec::Json {
+  if codex_refusal_said(said) { codex_login_over(words, now) } else { codex_failed_said(said, words, now) }
+}
+
+/// Whether what Codex's app-server failed with says its login is refused.
+fn codex_refusal_said(said : String) -> Bool {
   let low = station_common::ascii_lower(said)
   for over in ["401", "invalid_grant", "refresh_token_reused", "refresh_token_expired", "refresh_token_invalidated", "token_revoked", "invalidated oauth token"] {
-    if low.contains(over) { return codex_login_over(words, now) }
+    if low.contains(over) { return true }
   }
-  codex_failed_said(said, words, now)
+  false
 }
 
 fn codex_login_over(words : host_upkeep::Words, now : Int64) -> base_codec::Json {
@@ -441,6 +452,6 @@ fn codex_usage_read(w : World, stop : host_runtime::CancelToken, data : String, 
       rfs.push(("signedOut", base_codec::json_bool(true)))
       base_codec::json_obj(rfs)
     }
-    Err(_) => quota_unanswered(words.tr("station.quota.unreachable", []), now)
+    Err(_) => quota_unreachable(words, now)
   }
 }

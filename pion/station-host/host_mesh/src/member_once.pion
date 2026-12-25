@@ -10,9 +10,10 @@ import "station_sys"
 // retry while it is under way waits for it, however late it comes. A 5xx is not kept (the write may not have happened).
 // It is kept where the write is checked, after the asker may make it (`readOnly`, `elsewhere`): the member door's own
 // routes by the door (`Plane::member_once`); a part's by the part (`OnceBook`, settled by the answer, whichever thread
-// gives it). A message's answer is kept in the store with the message, in its transaction (`kept_sends`,
-// member_once_store.pion), so a retry after a crash is not posted twice; the next process is handed them in Node's
-// `run/kept-sends.json` (sessions/hub.ts `keptSendsFile`) once, as this one hands over, both ways.
+// gives it). A message's answer is kept in the store with the message, in its transaction, for as long as its chat
+// (`kept_sends`, member_once_store.pion), so a retry after a crash or days offline is not posted twice; the next
+// process is handed them in Node's `run/kept-sends.json` (sessions/hub.ts `keptSendsFile`) once, as this one hands
+// over, both ways.
 
 let ONCE_KEEP_MS : Int64 = 600000L
 let ONCE_KEY_MOST : Int = 200
@@ -27,9 +28,9 @@ pub struct KeptWrite {
 }
 
 // The order answers were kept in, by when (a ring), so those past their ten minutes go a few at a time as others are
-// kept or the store's are swept, never a walk of them all: a lookup checks its own key's time. `work` counts the work
-// done on kept answers (each kept, gone, walked or written one). The store's own: its earliest kept message's end or
-// when to read it again (`due`, -1 none), whether it was read (`ready`: a message's key is not taken before), and what
+// kept or the store is swept, never a walk of them all: a lookup checks its own key's time. `work` counts the work
+// done on kept answers (each kept, gone, walked or written one). The store's own: when to sweep it, or to read it
+// again after it failed (`due`, -1 none), whether it was read (`ready`: a message's key is not taken before), and what
 // the process before's file held until it is in the store (`file_sends`, `file_read`).
 pub struct OnceAges {
   mut ats : Array[Int64]
@@ -256,6 +257,18 @@ fn kept_send_of(s : base_codec::Json, ws : String = "") -> Option[(String, KeptW
   Some((slot, KeptWrite::{ at: at, status: status, kind: kind, body: body, body_hash: "" }))
 }
 
+// A kept send as Node's file and a hand-over carry it (`kept_send_of` reads it).
+fn kept_send_json(viewer : String, ws : String, thread : Int64, key : String, k : KeptWrite) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("viewer", base_codec::json_str(viewer)), ("thread", base_codec::json_int64(thread)), ("key", base_codec::json_str(key)),
+    ("at", base_codec::json_int64(k.at)), ("status", base_codec::json_int(k.status)),
+    ("headers", base_codec::json_obj(told_headers(k.kind))),
+    ("body", base_codec::json_str(base_codec::base64_encode(k.body.to_bytes()))),
+  ]
+  if ws != "" { fields.push(("workspace", base_codec::json_str(ws))) }
+  base_codec::json_obj(fields)
+}
+
 // Sends the process before kept, each kept here unless this one keeps its key already.
 fn MemberOnce::merge_sends(self : MemberOnce, sends : Array[base_codec::Json]) -> Unit {
   for s in sends {
@@ -274,19 +287,7 @@ fn MemberOnce::hand_over(self : MemberOnce, data : String, now : Int64) -> Unit 
     let k = self.slots[slot]
     self.ages.work += 1L
     if now - k.at >= ONCE_KEEP_MS || k.status < 200 || k.status >= 300 { continue }
-    let parts = slot.split("\u{0}")
-    if parts.length() != 5 || parts[2] != "POST" { continue }
-    let p = parts[3].split("/")
-    if p.length() != 4 || p[1] != "threads" || p[3] != "messages" { continue }
-    let thread = match sql_db::parse_int64_strict(p[2]) { Some(n) if n > 0L => n; _ => continue }
-    let fields : Array[(String, base_codec::Json)] = [
-      ("viewer", base_codec::json_str(parts[0])), ("thread", base_codec::json_int64(thread)), ("key", base_codec::json_str(parts[4])),
-      ("at", base_codec::json_int64(k.at)), ("status", base_codec::json_int(k.status)),
-      ("headers", base_codec::json_obj(told_headers(k.kind))),
-      ("body", base_codec::json_str(base_codec::base64_encode(k.body.to_bytes()))),
-    ]
-    if parts[1] != "" { fields.push(("workspace", base_codec::json_str(parts[1]))) }
-    sends.push(base_codec::json_obj(fields))
+    match send_slot_parts(slot) { Some((viewer, ws, thread, key)) => sends.push(kept_send_json(viewer, ws, thread, key, k)); None => () }
   }
   let file = kept_sends_file(data)
   if sends.length() == 0 { let _ = station_sys::unlink(file); return }
@@ -372,12 +373,14 @@ pub struct OnceBook {
   // The requests waiting for a write under way: by their token, its slot and request headers (answered through the
   // inbox of the request that settles it, their door's).
   waiting : Mutex[Map[Int64, OnceWaiter]]
+  // The kept writes a process before this one began and never answered, by when (member_writes_store.pion).
+  begun : Mutex[Map[String, Int64]]
   // Ensures `take_up` runs at most once per book (idempotent across MoveHandle::start and actor startup).
   taken_up : AtomicInt
 }
 
 pub fn OnceBook::new(data : String = "") -> OnceBook {
-  OnceBook::{ data: data, slots: Mutex::new(Map::new()), ages: Mutex::new(OnceAges::new(ready=data == "")), under: Mutex::new(Map::new()), waiting: Mutex::new(Map::new()), taken_up: AtomicInt::new(0) }
+  OnceBook::{ data: data, slots: Mutex::new(Map::new()), ages: Mutex::new(OnceAges::new(ready=data == "")), under: Mutex::new(Map::new()), waiting: Mutex::new(Map::new()), begun: Mutex::new(Map::new()), taken_up: AtomicInt::new(0) }
 }
 
 fn project_once_reply(
@@ -436,68 +439,77 @@ pub fn OnceBook::stopping(self : OnceBook) -> Unit {
   })
 }
 
-// Messages written under an idempotency key to local threads in `threads` (mapped local -> remote thread id),
-// carried in `handover.show` so a retry reaching the destination station is answered as here and not posted twice
-// (station/src/api/admin.ts `keptSends`). Only settled 2xx writes within ONCE_KEEP_MS are exported.
+// The most bytes of kept sends one hand-over carries, the newest first: `handover.show` is one head of a peer request,
+// 1 MiB at most (peer_rpc.pion `MAX_HEAD`, peer.ts `MAX_MESSAGE`). About 2,000 messages: of a longer chat, a device away
+// since before them may post one again there.
+let KEPT_SENDS_CARRY_MOST : Int = 786432
+
+// Messages written under an idempotency key to local threads in `threads` (mapped local -> remote thread id), however
+// long ago, carried in `handover.show` so a retry reaching the destination station is answered as here and not posted
+// twice (station/src/api/admin.ts `keptSends`): this process's own settled 2xx and the store's.
 // Returns Err while the store's kept_sends table has not been recovered yet so a move never sends an empty show.
 pub fn OnceBook::kept_sends(self : OnceBook, threads : Map[Int64, Int64]) -> Result[Array[base_codec::Json], String] {
-  let out : Array[base_codec::Json] = []
   let now = clock_now_ms_host()
+  let found : Array[(String, KeptWrite)] = []
   let ready = self.slots.with_lock(fn(m) {
     self.ages.with_lock(fn(a) {
       if a.ready && threads.length() != 0 {
         for slot in m.keys() {
           let k = m[slot]
           a.work += 1L
-          if now - k.at >= ONCE_KEEP_MS || k.status < 200 || k.status >= 300 { continue }
-          let parts = slot.split("\u{0}")
-          if parts.length() != 5 || parts[2] != "POST" { continue }
-          let p = parts[3].split("/")
-          if p.length() != 4 || p[1] != "threads" || p[3] != "messages" { continue }
-          let local_tid = match sql_db::parse_int64_strict(p[2]) { Some(n) if n > 0L => n; _ => continue }
-          let there = match threads.get(local_tid) { Some(t) if t > 0L => t; _ => continue }
-          let fields : Array[(String, base_codec::Json)] = [
-            ("viewer", base_codec::json_str(parts[0])),
-            ("thread", base_codec::json_int64(there)),
-            ("key", base_codec::json_str(parts[4])),
-            ("at", base_codec::json_int64(k.at)),
-            ("status", base_codec::json_int(k.status)),
-            ("headers", base_codec::json_obj(told_headers(k.kind))),
-            ("body", base_codec::json_str(base_codec::base64_encode(k.body.to_bytes()))),
-          ]
-          if parts[1] != "" { fields.push(("workspace", base_codec::json_str(parts[1]))) }
-          out.push(base_codec::json_obj(fields))
+          if now - k.at < ONCE_KEEP_MS { found.push((slot, k)) }
         }
       }
       a.ready
     })
   })
   if !ready { return Err("kept sends not recovered from store yet") }
+  if threads.length() == 0 { return Ok([]) }
+  if self.data != "" { for x in self.stored_sends(threads.keys())? { found.push(x) } }
+  // (each by when, its place in the low 20 bits: a thread has 4,096 at most)
+  let order : Array[Int64] = []
+  for i in 0..<found.length() { order.push((found[i].1.at << 20.to_int64()) | i.to_int64()) }
+  order.sort()
+  let out : Array[base_codec::Json] = []
+  let seen : Map[String, Bool] = Map::new()
+  let mut size = 0
+  let mut next = order.length()
+  while next > 0 {
+    next -= 1
+    let (slot, k) = found[(order[next] & 1048575L).to_int()]
+    if k.status < 200 || k.status >= 300 || seen.contains(slot) { continue }
+    let (viewer, ws, thread, key) = match send_slot_parts(slot) { Some(p) => p; None => continue }
+    let there = match threads.get(thread) { Some(t) if t > 0L => t; _ => continue }
+    seen.set(slot, true)
+    let send = kept_send_json(viewer, ws, there, key, k)
+    size += base_codec::json_stringify(send).length() + 1
+    if size > KEPT_SENDS_CARRY_MOST { break }
+    out.push(send)
+  }
   Ok(out)
 }
 
 // Imports another station's kept message sends from `handover.show` (station/src/api/admin.ts `keepSends`):
 // overwrites any prior non-2xx refusal kept before the chat arrived, but never overwrites an in-flight write
-// or an existing settled 2xx write on this station. Kept in the store first, with no lock held, and only then here: one
-// the store refused is an error, the hand-over's step asked again, nothing taken for kept.
+// or an existing settled 2xx write on this station. Kept in the store first, whenever they were written, with no lock
+// held, and only then here (the last ten minutes'): one the store refused is an error, the hand-over's step asked again,
+// nothing taken for kept.
 pub fn OnceBook::keep_sends(self : OnceBook, sends : Array[base_codec::Json], ws : String = "") -> Result[Unit, String] {
   if sends.length() == 0 { return Ok(()) }
   let _ = self.take_up()
   let now = clock_now_ms_host()
   let picked : Array[(String, KeptWrite)] = []
   for s in sends {
-    let thread = match base_codec::json_get(s, "thread") { Some(Num(n, _)) => n.to_int64(); _ => continue }
-    let at = match base_codec::json_get(s, "at") { Some(Num(n, _)) => n.to_int64(); _ => continue }
-    let status = match base_codec::json_get(s, "status") { Some(Num(n, _)) => n.to_int(); _ => continue }
-    if thread <= 0L || status < 200 || status >= 300 || now - at >= ONCE_KEEP_MS { continue }
-    let viewer = once_field(s, "viewer")
     let key = once_field(s, "key")
-    if viewer == "" || key == "" || key.length() > ONCE_KEY_MOST { continue }
-    match kept_send_of(s, ws=ws) { Some(x) => picked.push(x); None => () }
+    if key.length() > ONCE_KEY_MOST { continue }
+    match kept_send_of(s, ws=ws) {
+      Some((slot, k)) if k.status >= 200 && k.status < 300 && send_slot_parts(slot).is_some() => picked.push((slot, k))
+      _ => ()
+    }
   }
   let fresh = self.not_kept(picked, now)
   if fresh.length() == 0 { return Ok(()) }
-  if self.data != "" { self.store_kept(fresh, now)? }
+  if self.data != "" { self.store_kept(fresh)? }
   self.slots.with_lock(fn(m) {
     self.ages.with_lock(fn(a) {
       let o = self.held(m, a)
@@ -506,6 +518,8 @@ pub fn OnceBook::keep_sends(self : OnceBook, sends : Array[base_codec::Json], ws
           let (slot, k) = x
           if u.contains(slot) { continue }
           match o.live(slot, now) { Some(had) if had.status >= 200 && had.status < 300 => continue; _ => () }
+          // (one of longer ago is the store's alone, its key's refusal kept here meanwhile gone)
+          if now - k.at >= ONCE_KEEP_MS { let _ = m.remove(slot); continue }
           m.set(slot, k)
           a.push(k.at, slot)
         }
@@ -555,8 +569,8 @@ pub fn OnceBook::take(
       let o = self.held(m, a)
       // (by its own key and time alone: one past its ten minutes is none, and goes)
       let slot = o.slot(ask.viewer, ask.method, ask.headers, path, now=now)
-      // (a message's key before the store's were read: none taken, so none is written twice)
-      let unread = slot != "" && !a.ready && send_slot_parts(slot).is_some()
+      // (a key the store keeps before the store's were read: none taken, so none is done twice)
+      let unread = slot != "" && !a.ready && (send_slot_parts(slot).is_some() || kept_write_kind(ask.method, path).is_some())
       let kept = if slot == "" || unread { None } else { o.live(slot, now) }
       let mut waits = false
       let mut body_mismatch = false

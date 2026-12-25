@@ -67,7 +67,7 @@ import { MovesLive } from "./move/live.ts";
 import { takeBackSoon } from "./replica/restore.ts";
 import { PROVIDERS, type Provider } from "./cloud/provider.ts";
 import { wall } from "./ops/fibers.ts";
-import { protectSelfOomScore } from "./jobs/linux-cgroup.ts";
+import { protectSelfOomScore, weighSelf } from "./jobs/linux-cgroup.ts";
 import { agentScopes } from "./jobs/agent-scope.ts";
 import {
   LOOP_LAG_RESOLUTION_MS,
@@ -242,6 +242,8 @@ function run() {
   keepRunnerIn(join(data, "run", "bin"));
   // Linux: the station less likely taken by the OOM killer than what its agents run (jobs/linux-cgroup.ts).
   void protectSelfOomScore();
+  // Linux: the station's own CPU weight over what else is in its slice (jobs/background-weight.ts).
+  void weighSelf();
   // Linux: what it starts for its agents in cgroup scopes of their own where config.json says so (jobs/agent-scope.ts),
   // read at each start; probed now, off the way.
   agentScopes.configure({ enabled: () => settings.raw()?.agentCgroup === true });

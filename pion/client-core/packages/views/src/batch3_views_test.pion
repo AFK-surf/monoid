@@ -447,6 +447,7 @@ test "Batch 3: search, chatSearch, settings, stationUpdates, archive (archived=1
       icon: None,
       online: true,
       updating: false,
+      late: false,
       offline_text: None,
       reconnecting_text: None,
       running: 1,
@@ -459,6 +460,7 @@ test "Batch 3: search, chatSearch, settings, stationUpdates, archive (archived=1
       icon: None,
       online: false,
       updating: false,
+      late: false,
       offline_text: None,
       reconnecting_text: None,
       running: 0,
@@ -554,8 +556,8 @@ test "Batch 3: archive LIKE patterns, per-station search_cache reuse, and lazy l
     sql::SqlResult::Err(_) => panic("open failed")
   }
   let briefs = [
-    StationBrief::{ address: "ws-1/st-1", id: "st-1", name: "S1", emoji: None, icon: None, online: true, updating: false, offline_text: None, reconnecting_text: None, running: 0 },
-    StationBrief::{ address: "ws-1/st-2", id: "st-2", name: "S2", emoji: None, icon: None, online: true, updating: false, offline_text: None, reconnecting_text: None, running: 0 },
+    StationBrief::{ address: "ws-1/st-1", id: "st-1", name: "S1", emoji: None, icon: None, online: true, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0 },
+    StationBrief::{ address: "ws-1/st-2", id: "st-2", name: "S2", emoji: None, icon: None, online: true, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0 },
   ]
   let sc : Map[String, (String, Array[ArchivedRow])] = Map::new()
   let mut offset_calls = 0
@@ -642,6 +644,7 @@ test "Batch 3: fleet, usage, agentRates, chatJobs, longJobs" {
       icon: None,
       online: true,
       updating: false,
+      late: false,
       offline_text: None,
       reconnecting_text: None,
       running: 2,
@@ -725,6 +728,7 @@ test "Batch 3: agentRates rows go by title, then key, whatever their speed (agen
         icon: None,
         online: true,
         updating: false,
+        late: false,
         offline_text: None,
         reconnecting_text: None,
         running: 0,

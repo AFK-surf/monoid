@@ -8,7 +8,8 @@
 // forgets, a withdrawal closing its card.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -354,6 +355,33 @@ test("blackbox HTTP: a request withdrawn by the agent that asked: gone from its 
     const lateDeny = await s.ask(s.owner, "POST", "/vault/denials", signedBy({ v: 1, ws: "w1", request: r, at: Math.floor(Date.now() / 1000) }, TAG.deny, s.apps.o.signer));
     assert.deepEqual([lateDeny.status, lateDeny.json?.code, lateDeny.json?.error], [409, "vault_refused", "request ended"], "nothing left to refuse");
   } finally {
+    await s.stop();
+  }
+});
+
+test("blackbox HTTP: a secret a command here prints and a file here holds: sealed to their person unseen, the command on the request; a command that fails keeps nothing", { skip, timeout: 60000 }, async () => {
+  const s = await personalStation();
+  const dir = mkdtempSync(join(tmpdir(), "vault-save-here-"));
+  try {
+    personalVault(s.store, s.apps.o);
+    const c = await s.chat("Command chat");
+    const command = "printf 'sk-%s\\n' printed";
+    const said = await c.tool("secret_save", { name: "Printed", about: "a token", kind: "token", reason: "keep it", command });
+    assert.doesNotMatch(said, /sk-printed/);
+    const [printed] = await s.pending(s.owner);
+    assert.equal(printed.id, requestOf(said));
+    assert.equal(printed.command, command);
+    assert.deepEqual(openSaved(s.apps.o, printed), { value: "sk-printed" });
+
+    writeFileSync(join(dir, "account.json"), "{}\n");
+    const file = requestOf(await c.tool("secret_save", { name: "Account", about: "a key", kind: "file", reason: "keep it", path: join(dir, "account.json") }))!;
+    const kept = (await s.pending(s.owner)).find((x) => x.id === file)!;
+    assert.deepEqual(openSaved(s.apps.o, kept), { filename: "account.json", content: "e30K" });
+
+    await assert.rejects(c.tool("secret_save", { name: "Bad", about: "a token", kind: "token", reason: "keep it", command: "printf sk-failed; exit 3" }), (e: Error) => /exit code 3/.test(e.message) && !e.message.includes("sk-failed"));
+    assert.equal((await s.pending(s.owner)).length, 2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
     await s.stop();
   }
 });

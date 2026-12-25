@@ -62,6 +62,7 @@ fn AgentPostFixture::platform_post(self : AgentPostFixture, w : World, args : St
       while true {
         match self.owner.box.try_recv() {
           Ok(Some(Request::StateWriteDone(_, _, _, _, _, _, _, _, _, _, Some((_, rep))))) => return Ok(rep.body)
+          Ok(Some(Request::PostSaid(said))) => return Ok(said.text)
           Ok(Some(_)) => ()
           _ => break
         }
@@ -244,6 +245,7 @@ fn AgentPostFixture::far_post(self : AgentPostFixture, w : World, kind : String,
     while said == "" {
       match self.owner.box.recv_timeout(10000L) {
         Ok(Some(Request::StateWriteDone(_, _, _, _, _, _, _, _, _, _, Some((_, rep))))) => { said = rep.body }
+        Ok(Some(Request::PostSaid(p))) => { said = p.text }
         Ok(Some(_)) => ()
         _ => panic("no answer")
       }

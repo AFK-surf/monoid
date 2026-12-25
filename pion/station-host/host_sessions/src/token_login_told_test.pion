@@ -1,0 +1,81 @@
+import "base_codec"
+import "host_upkeep"
+import "station_drivers"
+import "station_ops"
+import "station_store"
+import "station_sys"
+
+// What the pool makes of a Claude login made from a pasted token, which may not read its own allowance
+// (station/test/claude-setup-token.test.ts): what its turns told weighs as any other's reading, and none told is neither
+// room nor refusal.
+
+fn tlt_quota(state : String, five : Option[Int], checked_at : Int64) -> station_drivers::ProfileQuota {
+  let windows = match five {
+    Some(n) => {
+      let week = station_drivers::QuotaWindow::{ label: "week", used_percent: 17, resets_at: None, minutes: Some(10080), model_scope: None }
+      [station_drivers::QuotaWindow::{ ..week, label: "5 h", used_percent: n, minutes: Some(300) }, week]
+    }
+    None => []
+  }
+  station_drivers::ProfileQuota::{ state: state, windows: windows, scoped: [], credits: None, extra_usage: None, detail: None, checked_at: checked_at }
+}
+
+test "parity(claude-setup-token): the pool weighs a token login by what it was told, and one not told as half used" {
+  let ps : Array[station_drivers::Profile] = []
+  for id in ["a", "b", "n"] { ps.push(cu_profile("{\"id\":\"" + id + "\",\"runtime\":\"claude\",\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"subscription\"}}", [])) }
+  let pick = fn(a : Int, b : Int) -> String {
+    let signals = station_drivers::PoolSignals::{
+      now_ms: 1000L,
+      health_fn: fn(id : String) -> station_drivers::ProfileHealth {
+        let q = if id == "n" { tlt_quota("unsupported", None, 1L) } else { tlt_quota("ok", Some(if id == "a" { a } else { b }), 1L) }
+        station_drivers::ProfileHealth::{ ..station_drivers::ProfileHealth::ok([]), quota: Some(q) }
+      },
+      load_fn: fn(_ : String) -> Int { 0 },
+      local_active_fn: fn(_ : String) -> Int { 0 },
+      remote_active_fn: fn(_ : String) -> Int { 0 },
+      last_picked_fn: fn(_ : String) -> Int64 { 0L },
+      max_sessions_fn: fn(_ : String) -> Option[Int] { None },
+    }
+    match station_drivers::pick_profile(ps, None, signals, true) { Ok(p) => p.id; Err(e) => e }
+  }
+  debug_assert(pick(90, 10) == "b", "the most room: " + pick(90, 10))
+  debug_assert(pick(90, 100) != "b", "used up: passed over")
+  debug_assert(pick(100, 100) == "n", "not told: still run on: " + pick(100, 100))
+}
+
+test "parity(claude-setup-token): an allowance not told does not end an account's being passed over as spent, one told with room does" {
+  let cleared = fn(q : station_drivers::ProfileQuota) -> Bool { station_drivers::spent_cleared_by_quota(1000L, Some(q), 3000L, 3600000L) }
+  debug_assert(!cleared(tlt_quota("unsupported", None, 2000L)), "not told: still passed over")
+  debug_assert(cleared(tlt_quota("ok", Some(20), 2000L)), "told it has room: run on again")
+  debug_assert(!cleared(tlt_quota("ok", Some(20), 1000L)), "told before it was spent: no news")
+}
+
+test "parity(claude-setup-token): rechecked after a refusal, a lent token login whose host read it anew stays signed in" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("token-lent-recheck")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let (door, _pool) = br_make_door(dir)
+  let said = fn(at : String) -> String {
+    "{\"check\":{\"state\":\"ok\",\"detail\":\"\",\"checkedAt\":1},\"quota\":{\"state\":\"unsupported\",\"windows\":[],\"checkedAt\":" + at + "}}"
+  }
+  let words = failover_words_for(None, dir)
+  let (anew, _) = door.apply_borrowed_recheck_said(store.db, "lent", false, 1000L, said("1001"), None, None, words, 3000L)
+  debug_assert(anew == "ok" && fb44_check_state(store.db, "lent") == "ok", "not told is as good as told: " + anew)
+  let (old, _) = door.apply_borrowed_recheck_said(store.db, "lent", false, 2000L, said("1001"), None, None, words, 3000L)
+  debug_assert(old == "login", "what its host read before the refusal says nothing of it: " + old)
+  store.close()
+}
+
+test "parity(claude-setup-token): an allowance refused for want of leave is not told, its sign-in no worse and never renewed for it" {
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let mut asked = 0
+  let mut renewed = 0
+  let q = claude_quota_with_refresh_core(
+    words,
+    1000L,
+    fn(rejected) { if rejected != "" { renewed = renewed + 1 }; Ok("tok") },
+    fn(_) { asked = asked + 1; Ok((403, "{\"error\":{\"type\":\"permission_error\",\"message\":\"oauth_scope_insufficient\"}}")) },
+  )
+  debug_assert(field(q, "state") == "unsupported" && field(q, "detail") == words.tr("station.quota.claudeTokenUnsupported", []), base_codec::json_stringify(q))
+  debug_assert(prop(q, "signedOut") is Null && asked == 1 && renewed == 0, "asked once, still signed in")
+}

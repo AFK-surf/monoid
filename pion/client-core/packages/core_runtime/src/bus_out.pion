@@ -245,23 +245,24 @@ fn bus_router_sub_said(state : RouterTyped, trees : store::MdTrees, topic : prot
   true
 }
 
-/// Whether runtime subscription `sub`'s values go to the app typed (`core_bus::Typed`): a `chats` list or a `chat` of
-/// the app's own while it asked for them so (`core_bus::typed_enabled`: never a browser's, a tape's or a printing
+/// Whether runtime subscription `sub`'s values go to the app typed (`core_bus::Typed`): a `chats` list, a `chat` or the
+/// `handover` of the app's own while it asked for them so (`core_bus::typed_enabled`: never a browser's, a tape's or a printing
 /// app's).
 fn typed_sub(sub : RuntimeSub) -> Bool {
-  (sub.topic.name == "chats" || sub.topic.name == "chat") && bus_id(sub.id) && core_bus::typed_enabled()
+  (sub.topic.name == "chats" || sub.topic.name == "chat" || sub.topic.name == "handover") && bus_id(sub.id) && core_bus::typed_enabled()
 }
 
 /// What went typed last for `sub` forgotten: the app holds none of it now, and the next goes whole.
 fn typed_forget(sub : RuntimeSub) -> Unit {
   sub.last_typed = None
   sub.last_typed_chat = None
+  sub.last_typed_handover = None
 }
 
 /// Runtime subscription `sub`'s value `v` said whole, typed: a `chats` list (`core_bus::typed_chats_from_base`, its rows
 /// read again only where they changed: `sub.chats_memo`), a `chat` (`core_bus::typed_chat_from_base`, its messages
-/// read again only where they changed: `sub.chat_memo`). Where `changed` and the app holds what went last
-/// (`sub.last_typed`, `sub.last_typed_chat`) and it shows the same, nothing goes, as no keyed change goes for none
+/// read again only where they changed: `sub.chat_memo`), the `handover` (`core_bus::typed_handover_from_base`). Where
+/// `changed` and the app holds what went last (`sub.last_typed`, `sub.last_typed_chat`, `sub.last_typed_handover`) and it shows the same, nothing goes, as no keyed change goes for none
 /// (`topics.pion`). False where the bus went off since `typed_sub` read it: nothing said, nothing noted as said, for the
 /// caller to say it as JSON.
 fn emit_typed(sess : RuntimeSession, sub : RuntimeSub, v : base_codec::Json, changed : Bool = false) -> Bool {
@@ -281,6 +282,14 @@ fn emit_typed(sess : RuntimeSession, sub : RuntimeSub, v : base_codec::Json, cha
       return true
     }
     core_bus::TypedView::Chat(snap)
+  } else if sub.topic.name == "handover" {
+    let snap = core_bus::typed_handover_from_base(v)
+    let same = changed && (match sub.last_typed_handover { Some(was) => core_bus::typed_handover_same(was, snap); None => false })
+    sub.last_typed_handover = Some(snap)
+    if same {
+      return true
+    }
+    core_bus::TypedView::Handover(snap)
   } else {
     let snap = core_bus::typed_chats_from_base(v, sub.chats_memo)
     let same = changed && (match sub.last_typed { Some(was) => core_bus::typed_chats_same(was, snap); None => false })

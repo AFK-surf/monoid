@@ -8,6 +8,7 @@
 
 import "base_codec"
 import "host_runtime"
+import "host_shim"
 import "host_upkeep"
 import "http"
 import "station_common"
@@ -460,7 +461,7 @@ fn places_words(asker : PlaceAsker) -> host_upkeep::Words {
 fn places_refused(reason : String, path : String, asker : PlaceAsker, timeout_ms : Int64) -> PlaceRefused {
   let w = places_words(asker)
   let msg = match reason {
-    "denied" => w.tr("station.files.unreadableDir", [("cwd", path)])
+    "denied" => station_ops::notice_words(w.lang, station_ops::unreadable_dir_code(path, station_sys::os_name() == "darwin", host_shim::args()))
     "timeout" => {
       let secs = ((timeout_ms + 999L) / 1000L).to_string()
       w.tr("station.place.timeout", [("cwd", path), ("seconds", secs), ("machine", places_machine_name())])

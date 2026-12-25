@@ -21,7 +21,7 @@ fn RigUnsentRig::queue(self : RigUnsentRig, kind : String) -> Unit {
   handle_rig_outbox_enqueue_async_with(self.store, self.state, "ws", "r", kind, "{}", 1000L, Channel::new(1), self.dispatch())
 }
 
-fn RigUnsentRig::bring(self : RigUnsentRig, asked : Int64) -> Unit { handle_rig_bring_with(self.store, self.state, "ws", "r", asked, self.dispatch()) }
+fn RigUnsentRig::bring(self : RigUnsentRig, asked : Int64) -> Unit { handle_rig_bring_with(self.store, self.state, "ws", "r", asked, 1000L, self.dispatch()) }
 
 fn RigUnsentRig::done(self : RigUnsentRig, deleted : Array[Int64], had_transient : Bool) -> Unit {
   handle_rig_outbox_async_done_with(self.store, self.state, "ws", "r", deleted.to_imm(), [].to_imm(), had_transient, 1001L, self.dispatch())

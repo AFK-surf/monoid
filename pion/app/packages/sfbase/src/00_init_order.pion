@@ -51,6 +51,9 @@ let told_dark : signals::Ref[Option[Bool]] = signals::ref_new(Option::None)
 pub let cached_theme_pref : signals::Ref[String] = signals::ref_new("system")
 
 // origin: app_frame.mbt:98:5:52:69
+/// Whether the host asks that the build of this version code not be fetched by itself yet: macOS would not open it, the
+/// updater put the old one back, and fetching it at once again would only repeat that (`pion/updater`'s holds).
+pub let update_held : signals::Ref[Option[(Int) -> Bool]] = signals::ref_new(Option::None) // monoid-process-global: the host's updater holds a build for the whole app
 pub let on_theme_pref : signals::Ref[Option[(String) -> Unit]] = signals::ref_new(Option::None)
 
 // origin: app_frame.mbt:101:1:38:57
@@ -581,9 +584,6 @@ pub let suggests_on : signals::Ref[Bool] = signals::ref_new(true)
 
 // monoid-process-global: keyed by the viewer, the workspace's sign-in and the chat, the same in every window
 let suggested_kept : collections::OrderedMap[String, signals::Signal[(Double, Array[String])]] = collections::ordered_map_new()
-
-// monoid-process-global: per-viewer per-workspace prompt suggestion preference fetched from Garden via station
-let suggest_pref_kept : collections::OrderedMap[String, signals::Signal[SuggestPref]] = collections::ordered_map_new()
 
 let suggested_most : Int = 64
 
@@ -1712,6 +1712,9 @@ pub let notice_state : NoticeState = NoticeState::{
 // monoid-process-global: the system answers a link opened for the app, not for a window. The ways to monoid not tried yet.
 let monoid_ways : signals::Ref[MonoidWays] = signals::ref_new(monoid_ways_none())
 
+// monoid-process-global: the host hands the account over for the app, not for a window (handover.pion).
+let handover_run : HandoverRun = HandoverRun::new()
+
 // origin: open_links.mbt:73:1:36:48
 let link_workspace : signals::Ref[String] = signals::ref_new("")
 
@@ -2423,6 +2426,9 @@ fn quota_absent_slot() -> ui::Style {
 // origin: quota_node.mbt:1115:1:41:41
 let quota_absent_mark : ui::TextStyle = ui::text_style(size=.Caption, weight=.Normal, leading=.L4, wrap=false, color=.Muted, narrow=ui::text_patch(size=.Xs))
 
+/// How long ago chips were read, after them.
+let quota_age_words : ui::TextStyle = ui::text_style(size=.Caption, weight=.Normal, leading=.L4, wrap=false, color=.Muted, tabular=true)
+
 // origin: quota_node.mbt:1126:1:37:37
 fn quota_compact_row() -> ui::Style {
   css_kept("row w=Full gap=S1_5 align=ACenter")
@@ -3021,6 +3027,8 @@ let init_app_frame : Unit = {
   ui::on_message("local_folder", fn(path, _) { if path != "" { local_folder_pick(path) } })
   // what the microphone and the system's dictation hear, as the host posts it (speech_input.pion)
   ui::on_message("speech", speech_heard)
+  // what the host carried of the other app's, going on in monoid with still.fail's account (handover.pion)
+  ui::on_message("handover", fn(json, _) { handover_said(json) })
 }
 
 // origin: source_owner.mbt:32:1:61:73
@@ -3691,6 +3699,7 @@ let words_keys : String =
 "core-logic.decisions.replied\u{1e}" +
 "core-logic.decisions.you\u{1e}" +
 "core-logic.format.ago.now\u{1e}" +
+"core-logic.history.waited\u{1e}" +
 "core-logic.hubConnect.changed\u{1e}" +
 "core-logic.jobs.every.jobs\u{1e}" +
 "core-logic.jobs.every.services\u{1e}" +
@@ -3705,6 +3714,8 @@ let words_keys : String =
 "core-misc.connect.feishu.failed\u{1e}" +
 "core-misc.connect.feishu.made\u{1e}" +
 "core-misc.connect.feishu.waiting\u{1e}" +
+"core-misc.host.failed\u{1e}" +
+"core-misc.host.network\u{1e}" +
 "core-misc.vault.words.count\u{1e}" +
 "core-views.chat.unavailable\u{1e}" +
 "core-views.choose.acp_default\u{1e}" +
@@ -4563,9 +4574,30 @@ let words_keys : String =
 "web-main.model.unstarModel\u{1e}" +
 "web-main.model.unstarred\u{1e}" +
 "web-main.monoidHint.body\u{1e}" +
+"web-main.monoidHint.bodyCarry\u{1e}" +
+"web-main.monoidHint.carryContinue\u{1e}" +
+"web-main.monoidHint.carryOther\u{1e}" +
+"web-main.monoidHint.carryTitle\u{1e}" +
 "web-main.monoidHint.dismiss\u{1e}" +
+"web-main.monoidHint.done\u{1e}" +
+"web-main.monoidHint.halfBody\u{1e}" +
+"web-main.monoidHint.halfLater\u{1e}" +
+"web-main.monoidHint.halfTitle\u{1e}" +
+"web-main.monoidHint.movedBody\u{1e}" +
+"web-main.monoidHint.movedOpen\u{1e}" +
+"web-main.monoidHint.movedStay\u{1e}" +
+"web-main.monoidHint.movedTitle\u{1e}" +
+"web-main.monoidHint.noAnswer\u{1e}" +
 "web-main.monoidHint.now\u{1e}" +
+"web-main.monoidHint.once\u{1e}" +
+"web-main.monoidHint.refusedBody\u{1e}" +
+"web-main.monoidHint.refusedOpen\u{1e}" +
+"web-main.monoidHint.refusedTitle\u{1e}" +
 "web-main.monoidHint.title\u{1e}" +
+"web-main.monoidHint.unkeptBody\u{1e}" +
+"web-main.monoidHint.unkeptOut\u{1e}" +
+"web-main.monoidHint.unkeptRetry\u{1e}" +
+"web-main.monoidHint.unkeptTitle\u{1e}" +
 "web-main.newChat.addProfile\u{1e}" +
 "web-main.newChat.addProfileFor\u{1e}" +
 "web-main.newChat.autoEmptyTitle\u{1e}" +
@@ -6390,6 +6422,7 @@ let words_keys : String =
 "web-pages.experimental.monoidLink.ask.title\u{1e}" +
 "web-pages.experimental.monoidLink.ask.words\u{1e}" +
 "web-pages.experimental.monoidLink.needsBeta\u{1e}" +
+"web-pages.experimental.monoidLink.refused\u{1e}" +
 "web-pages.files.addFavorite\u{1e}" +
 "web-pages.files.alreadyFavorite\u{1e}" +
 "web-pages.files.applyAll\u{1e}" +
@@ -9293,6 +9326,7 @@ let en_packed : String =
 "{name} replied\u{1e}" +
 "You\u{1e}" +
 "just now\u{1e}" +
+"Waited {waited}\u{1e}" +
 "The connection changed. Reopen its details and try again.\u{1e}" +
 "Background jobs\u{1e}" +
 "Web services\u{1e}" +
@@ -9307,6 +9341,8 @@ let en_packed : String =
 "Couldn't create the bot\u{1e}" +
 "Bot created, adding the connect\u{1e}" +
 "Scan the QR code with Feishu and follow the steps to create the bot\u{1e}" +
+"Something went wrong on this device\u{1e}" +
+"Network connection failed\u{1e}" +
 "The recovery words are 24, and there are {n} here: check for a missing or extra word\u{1e}" +
 "Chat unavailable\u{1e}" +
 "Default model\u{1e}" +
@@ -10165,9 +10201,30 @@ let en_packed : String =
 "Unstar {model}\u{1e}" +
 "Unstarred\u{1e}" +
 "Your chats are all there. Just sign in once.\u{1e}" +
+"Your chats are all there. No need to sign in again.\u{1e}" +
+"Continue\u{1e}" +
+"Use another account\u{1e}" +
+"Keep using your {legacy} account?\u{1e}" +
 "Don’t show again\u{1e}" +
+"You’re all set\u{1e}" +
+"Accept in {legacy}, then type the 6-digit code it shows here.\u{1e}" +
+"Not now\u{1e}" +
+"Signed in, one step left\u{1e}" +
+"Everything here is still here.\u{1e}" +
+"Open monoid\u{1e}" +
+"Keep using {legacy}\u{1e}" +
+"You’ve switched to monoid\u{1e}" +
+"Couldn’t reach {legacy}. Open it and try again.\u{1e}" +
 "Switch now\u{1e}" +
+"Just sign in once. Your chats are all there.\u{1e}" +
+"Go back to {legacy} and press “Switch now” again.\u{1e}" +
+"Open {legacy}\u{1e}" +
+"That didn’t work\u{1e}" +
 "Switch to monoid\u{1e}" +
+"Just try again. Your chats are all there.\u{1e}" +
+"Sign out\u{1e}" +
+"Try again\u{1e}" +
+"One step wasn’t saved\u{1e}" +
 "Add profile\u{1e}" +
 "Add a profile for {name}\u{1e}" +
 "No online station in automatic assignment allowlist\u{1e}" +
@@ -11992,6 +12049,7 @@ let en_packed : String =
 "Open this chat with monoid.link?\u{1e}" +
 "Someone invited you and your AI to a chat. This feature is still in beta.\u{1e}" +
 "You need the Monoid beta to open this\u{1e}" +
+"Code: {code}\u{1e}" +
 "Add to favorites\u{1e}" +
 "Already in favorites\u{1e}" +
 "Do this for the other {n}\u{1f}Do this for the other {n}\u{1e}" +
@@ -14883,6 +14941,7 @@ let ja_packed : String =
 "{name} が返信しました\u{1e}" +
 "あなた\u{1e}" +
 "たった今\u{1e}" +
+"{waited} 待機\u{1e}" +
 "接続が変更されました。詳細を開き直して再試行してください。\u{1e}" +
 "バックグラウンドジョブ\u{1e}" +
 "Web サービス\u{1e}" +
@@ -14897,6 +14956,8 @@ let ja_packed : String =
 "ボットを作成できませんでした\u{1e}" +
 "ボットを作成しました。接続を追加しています\u{1e}" +
 "Feishu で QR コードをスキャンし、画面の案内に従ってボットを作成してください\u{1e}" +
+"このデバイスで問題が発生しました\u{1e}" +
+"ネットワーク接続に失敗しました\u{1e}" +
 "復元コードは 24 語ですが、現在 {n} 語です。抜けや余分な単語がないか確認してください\u{1e}" +
 "チャットを読み込めません\u{1e}" +
 "デフォルトモデル\u{1e}" +
@@ -15755,9 +15816,30 @@ let ja_packed : String =
 "{model} のスターを外す\u{1e}" +
 "スターを外しました\u{1e}" +
 "チャットはそのまま。ログインは一度だけです。\u{1e}" +
+"チャットはそのまま、再ログインも不要です。\u{1e}" +
+"続ける\u{1e}" +
+"別のアカウントでログイン\u{1e}" +
+"{legacy} のアカウントを引き続き使いますか？\u{1e}" +
 "今後表示しない\u{1e}" +
+"切り替えました\u{1e}" +
+"{legacy} で承認して、表示された 6 桁のコードをここに入力してください。\u{1e}" +
+"あとで\u{1e}" +
+"ログイン済み、あと 1 ステップです\u{1e}" +
+"ここの内容はそのまま残っています。\u{1e}" +
+"monoid を開く\u{1e}" +
+"{legacy} を使い続ける\u{1e}" +
+"monoid に切り替え済みです\u{1e}" +
+"{legacy} につながりません。開いてからもう一度試してください。\u{1e}" +
 "今すぐ切り替える\u{1e}" +
+"ログインは一度だけです。チャットはそのままです。\u{1e}" +
+"{legacy} に戻って、もう一度「今すぐ切り替える」を押してください。\u{1e}" +
+"{legacy} を開く\u{1e}" +
+"切り替えできませんでした\u{1e}" +
 "monoid に切り替える\u{1e}" +
+"もう一度試してください。チャットはそのままです。\u{1e}" +
+"ログアウト\u{1e}" +
+"もう一度試す\u{1e}" +
+"最後の 1 ステップを保存できませんでした\u{1e}" +
 "Profile を追加\u{1e}" +
 "{name} に Profile を追加\u{1e}" +
 "自動割り当ての許可リストにオンラインの station がありません\u{1e}" +
@@ -17582,6 +17664,7 @@ let ja_packed : String =
 "monoid.link でこのチャットを開きますか？\u{1e}" +
 "あなたとあなたの AI がチャットに招待されています。この機能はまだベータ版です。\u{1e}" +
 "開くには Monoid のベータ版が必要です\u{1e}" +
+"コード: {code}\u{1e}" +
 "お気に入りに追加\u{1e}" +
 "お気に入りに追加済み\u{1e}" +
 "残り {n} 項目にも同じ操作を適用\u{1f}残り {n} 項目にも同じ操作を適用\u{1e}" +
@@ -20473,6 +20556,7 @@ let ko_packed : String =
 "{name} 응답함\u{1e}" +
 "본인\u{1e}" +
 "방금\u{1e}" +
+"{waited} 대기함\u{1e}" +
 "연결이 변경되었습니다. 세부 정보를 다시 열고 다시 시도하세요.\u{1e}" +
 "백그라운드 작업\u{1e}" +
 "웹 서비스\u{1e}" +
@@ -20487,6 +20571,8 @@ let ko_packed : String =
 "봇을 만들 수 없습니다\u{1e}" +
 "봇이 생성되었습니다. 연결을 추가하는 중\u{1e}" +
 "Feishu로 QR 코드를 스캔하고 안내에 따라 봇을 만드세요\u{1e}" +
+"이 기기에서 작업을 처리하지 못했습니다\u{1e}" +
+"네트워크 연결 실패\u{1e}" +
 "복구 코드는 24개 단어인데 지금은 {n}개입니다. 빠지거나 더 들어간 단어가 없는지 확인하세요\u{1e}" +
 "대화를 불러올 수 없음\u{1e}" +
 "기본 모델\u{1e}" +
@@ -21345,9 +21431,30 @@ let ko_packed : String =
 "{model} 별표 해제\u{1e}" +
 "별표를 해제했습니다\u{1e}" +
 "채팅은 그대로예요. 로그인만 한 번 하면 돼요.\u{1e}" +
+"채팅은 그대로예요. 다시 로그인하지 않아도 돼요.\u{1e}" +
+"계속\u{1e}" +
+"다른 계정으로 로그인\u{1e}" +
+"{legacy} 계정을 계속 사용할까요?\u{1e}" +
 "다시 보지 않기\u{1e}" +
+"바꿨어요\u{1e}" +
+"{legacy}에서 수락하고, 거기 나온 6자리 코드를 여기에 입력하세요.\u{1e}" +
+"나중에\u{1e}" +
+"로그인했어요. 한 단계 남았어요\u{1e}" +
+"여기 있는 내용은 그대로예요.\u{1e}" +
+"monoid 열기\u{1e}" +
+"{legacy} 계속 사용\u{1e}" +
+"monoid로 바꿨어요\u{1e}" +
+"{legacy}에 연결하지 못했어요. 앱을 열고 다시 시도해 주세요.\u{1e}" +
 "지금 바꾸기\u{1e}" +
+"로그인만 한 번 하면 돼요. 채팅은 그대로예요.\u{1e}" +
+"{legacy}(으)로 돌아가 ‘지금 바꾸기’를 다시 눌러 주세요.\u{1e}" +
+"{legacy} 열기\u{1e}" +
+"바꾸지 못했어요\u{1e}" +
 "monoid로 바꾸기\u{1e}" +
+"다시 시도하면 돼요. 채팅은 그대로예요.\u{1e}" +
+"로그아웃\u{1e}" +
+"다시 시도\u{1e}" +
+"마지막 단계를 저장하지 못했어요\u{1e}" +
 "Profile 추가\u{1e}" +
 "{name}에 Profile 추가\u{1e}" +
 "자동 배정 허용 목록에 온라인 상태인 station이 없습니다\u{1e}" +
@@ -23172,6 +23279,7 @@ let ko_packed : String =
 "monoid.link로 이 채팅을 열까요?\u{1e}" +
 "누군가 당신과 당신의 AI를 채팅에 초대했습니다. 이 기능은 아직 베타입니다.\u{1e}" +
 "열려면 Monoid 베타가 필요합니다\u{1e}" +
+"코드: {code}\u{1e}" +
 "즐겨찾기에 추가\u{1e}" +
 "이미 즐겨찾기에 있음\u{1e}" +
 "나머지 {n}개 항목에도 동일하게 적용\u{1f}나머지 {n}개 항목에도 동일하게 적용\u{1e}" +
@@ -26063,6 +26171,7 @@ let zh_packed : String =
 "{name} 回复了\u{1e}" +
 "你\u{1e}" +
 "刚刚\u{1e}" +
+"等待了 {waited}\u{1e}" +
 "连接已变更。重新打开详情后再试。\u{1e}" +
 "后台任务\u{1e}" +
 "网页服务\u{1e}" +
@@ -26077,6 +26186,8 @@ let zh_packed : String =
 "无法创建机器人\u{1e}" +
 "机器人已创建，正在添加连接\u{1e}" +
 "使用飞书扫描二维码，按提示创建机器人\u{1e}" +
+"此设备上的操作失败\u{1e}" +
+"网络连接失败\u{1e}" +
 "恢复码是 24 个单词，现在是 {n} 个：请检查有没有漏掉或多出的单词\u{1e}" +
 "暂无法加载对话\u{1e}" +
 "默认模型\u{1e}" +
@@ -26935,9 +27046,30 @@ let zh_packed : String =
 "取消收藏 {model}\u{1e}" +
 "已取消收藏\u{1e}" +
 "聊天都在，登录一次就好。\u{1e}" +
+"聊天都在，不用重新登录。\u{1e}" +
+"继续\u{1e}" +
+"用别的账号登录\u{1e}" +
+"接着用 {legacy} 的账号？\u{1e}" +
 "不再提示\u{1e}" +
+"换好了\u{1e}" +
+"在 {legacy} 上点接受，把那里显示的 6 位码填到这里。\u{1e}" +
+"以后再说\u{1e}" +
+"已经登录，还差一步\u{1e}" +
+"这里的东西都还在。\u{1e}" +
+"打开 monoid\u{1e}" +
+"继续用 {legacy}\u{1e}" +
+"你已经换到 monoid\u{1e}" +
+"没连上 {legacy}，打开它再试一次。\u{1e}" +
 "现在换\u{1e}" +
+"登录一次就好，聊天都在。\u{1e}" +
+"回 {legacy} 再点一次「现在换」。\u{1e}" +
+"打开 {legacy}\u{1e}" +
+"没换成\u{1e}" +
 "换到 monoid\u{1e}" +
+"再试一次就好，聊天都在。\u{1e}" +
+"退出登录\u{1e}" +
+"再试一次\u{1e}" +
+"还差一步没存好\u{1e}" +
 "添加 Profile\u{1e}" +
 "为 {name} 添加 Profile\u{1e}" +
 "自动分配白名单中暂无在线 station\u{1e}" +
@@ -28762,6 +28894,7 @@ let zh_packed : String =
 "用 monoid.link 打开这个聊天？\u{1e}" +
 "有人请你和你的 AI 一起聊。这个功能还在测试。\u{1e}" +
 "要用 Monoid 测试版才能打开\u{1e}" +
+"代码：{code}\u{1e}" +
 "添加到收藏\u{1e}" +
 "已收藏\u{1e}" +
 "对其余 {n} 项都这样做\u{1f}对其余 {n} 项都这样做\u{1e}" +
@@ -31653,6 +31786,7 @@ let zh_tw_packed : String =
 "{name} 回覆了\u{1e}" +
 "你\u{1e}" +
 "剛剛\u{1e}" +
+"等待了 {waited}\u{1e}" +
 "連線已變更。重新開啟詳細資料後再試。\u{1e}" +
 "背景任務\u{1e}" +
 "網頁服務\u{1e}" +
@@ -31667,6 +31801,8 @@ let zh_tw_packed : String =
 "無法建立機器人\u{1e}" +
 "機器人已建立，正在新增連接\u{1e}" +
 "使用飛書掃描 QR Code，按提示建立機器人\u{1e}" +
+"此裝置上的操作失敗\u{1e}" +
+"網路連線失敗\u{1e}" +
 "復原碼是 24 個單字，現在是 {n} 個：請檢查有沒有漏掉或多出的單字\u{1e}" +
 "暫無法載入對話\u{1e}" +
 "預設模型\u{1e}" +
@@ -32525,9 +32661,30 @@ let zh_tw_packed : String =
 "取消收藏 {model}\u{1e}" +
 "已取消收藏\u{1e}" +
 "聊天都在，登入一次就好。\u{1e}" +
+"聊天都在，不用重新登入。\u{1e}" +
+"繼續\u{1e}" +
+"用別的帳號登入\u{1e}" +
+"接著用 {legacy} 的帳號？\u{1e}" +
 "不再提示\u{1e}" +
+"換好了\u{1e}" +
+"在 {legacy} 上點接受，把那裡顯示的 6 位數代碼填到這裡。\u{1e}" +
+"以後再說\u{1e}" +
+"已經登入，還差一步\u{1e}" +
+"這裡的東西都還在。\u{1e}" +
+"打開 monoid\u{1e}" +
+"繼續用 {legacy}\u{1e}" +
+"你已經換到 monoid\u{1e}" +
+"沒連上 {legacy}，打開它再試一次。\u{1e}" +
 "現在換\u{1e}" +
+"登入一次就好，聊天都在。\u{1e}" +
+"回 {legacy} 再點一次「現在換」。\u{1e}" +
+"打開 {legacy}\u{1e}" +
+"沒換成\u{1e}" +
 "換到 monoid\u{1e}" +
+"再試一次就好，聊天都在。\u{1e}" +
+"登出\u{1e}" +
+"再試一次\u{1e}" +
+"還差一步沒存好\u{1e}" +
 "新增 Profile\u{1e}" +
 "為 {name} 新增 Profile\u{1e}" +
 "自動分配白名單中尚無線上 station\u{1e}" +
@@ -34352,6 +34509,7 @@ let zh_tw_packed : String =
 "用 monoid.link 開啟這個聊天？\u{1e}" +
 "有人請你和你的 AI 一起聊。這個功能還在測試。\u{1e}" +
 "要用 Monoid 測試版才能開啟\u{1e}" +
+"代碼：{code}\u{1e}" +
 "加入個人收藏\u{1e}" +
 "已收藏\u{1e}" +
 "對其餘 {n} 項都這樣做\u{1f}對其餘 {n} 項都這樣做\u{1e}" +
@@ -39725,5 +39883,9 @@ let folder_order_gen : signals::Ref[Int] = signals::ref_new(0)
 // (settings' own readers of a station and its sign-ins)
 let init_station_reads : Unit = {
   settings::station_view_read.v = station_view_of
+  settings::station_net_read.v = station_net_of
+  settings::hub_view_read.v = hub_view_of
+  settings::doing_read.v = doing_of
+  settings::keeping_read.v = fn(v) { downloads_view_of(v).1 }
   settings::pending_logins_read.v = station_part_logins_of
 }

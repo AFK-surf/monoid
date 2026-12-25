@@ -290,6 +290,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "drive.transfer.cancel" | "drive.transfer.retry" => return self.call_drive_transfer_act(id, call_name, params)
     "drive.transfer" => return self.call_drive_transfer_start(id, params)
     "progress.set" => return self.call_progress_set(id, params)
+    "replySuggest.set" => return self.call_reply_suggest_set(id, params)
     "inbox.dismiss" => return self.call_inbox_dismiss(id, params)
     "inbox.snooze" => return self.call_inbox_snooze(id, params)
     "inbox.keep" => return self.call_inbox_keep(id, params, defer_marks_push=defer_marks_push)
@@ -504,6 +505,11 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
           if req.method != "GET" && (call_name == "copies.restore" || is_credential_changing_op(call_name) || is_credential_changing_path(req.path) || is_credential_changing_body(req.body)) {
             self.perform_asked(id, call_name, with_lang)
             return Some(None)
+          }
+          if call_name == "session.new" {
+            // (its station knows it by this if it is asked again after a restart: the chat made then is answered)
+            let body = j_set_field(req.body.unwrap_or(base_codec::json_obj([])), "clientKey", base_codec::json_str(base_codec::hex_encode(self.db.shell.random(16))))
+            return Some(self.call_station_read(id, call_name, OpRequest::{ ..req, body: Some(body) }, st_target))
           }
           // (a chat deleted for good alone, never with its sub-chats: `cascade` goes as cc_calls_session_delete.pion says)
           if is_overlay_station_op(call_name) || (call_name == "session.delete" && !j_bool(with_lang, "cascade")) {

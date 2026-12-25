@@ -313,6 +313,8 @@ const retriedAfter = async (change: (login: any) => void) => {
   const login = (name: string) => ({ id: "p", name, runtime: "claude", home: "homes/p", access: { kind: "anthropic-api", key: name + "-fixture" } });
   const connect = { id: "f1", kind: "feishu", enabled: false, bind: { runtime: "claude", profile: "p" }, feishu: { appId: "cli_fixture", appSecret: "fixture" } };
   const { a, b, stations: [source, dest] } = await pair(["source", "target"], [{ language: "en", profiles: [login("source")], connects: [connect] }, { language: "en", profiles: [login("target")] }]);
+  const shared = await http(source.door, "/admin-api/profiles/p/share", { body: { on: true, allow: [a.id, b.id] } });
+  assert.equal(shared.status, 200, shared.text);
   const targetFile = join(b.data, "config.json");
   const run = async (previous?: number) => {
     assert.equal((await http(source.door, "/admin-api/move", { body: { to: b.id, all: true } })).status, 202);
@@ -324,12 +326,14 @@ const retriedAfter = async (change: (login: any) => void) => {
   const target = readJson(targetFile);
   const hosted = target.profiles.find((p: any) => p.name === "source");
   const copy = readJson(join(a.data, "config.json")).profiles.find((p: any) => p.id === "p");
-  assert.equal(hosted.id, "p-2");
+  const hostedId = hosted.id as string;
+  assert.notEqual(hostedId, "p");
+  assert.ok(hostedId === "p-2" || hostedId === hosted.share.id, JSON.stringify(hosted));
   assert.ok(copy.share.borrowed === true && copy.share.host === b.id && copy.share.id === hosted.share.id, JSON.stringify(copy));
   change(hosted);
   writeFileSync(targetFile, JSON.stringify({ ...target, connects: [] }));
   const second = await run(first.at);
-  return { a, b, second, share: copy.share.id, stop: () => Promise.all([source.stop(), dest.stop()]) };
+  return { a, b, second, share: copy.share.id, hostedId, stop: () => Promise.all([source.stop(), dest.stop()]) };
 };
 
 test("a move asked again binds a connect to its login as the station it goes to names it now", { skip, timeout: 120_000 }, async () => {
@@ -348,12 +352,12 @@ test("a move asked again binds a connect to its login as the station it goes to 
 // asks is up to the two stations' share passes, and a move asked once the copy here is gone binds by what it kept: the
 // problem of a connect bound by an id there, the Pion station's to take up.)
 test("a move asked again keeps a connect here once the station it goes to no longer hosts its login", { skip, timeout: 120_000 }, async () => {
-  const { a, b, second, stop } = await retriedAfter((login) => { login.machine = true; });
+  const { a, b, second, hostedId, stop } = await retriedAfter((login) => { login.machine = true; });
   assert.match(String(second.failed?.error), /not known/, JSON.stringify(second));
   assert.deepEqual(readJson(join(a.data, "config.json")).connects.map((c: any) => c.id), ["f1"]);
   assert.deepEqual(readJson(join(b.data, "config.json")).connects ?? [], []);
   // what the move before kept of its id there let go
-  assert.ok(!JSON.stringify(readJson(join(a.data, "move/accounts-mapped.json")) ?? {}).includes("p-2"));
+  assert.ok(!JSON.stringify(readJson(join(a.data, "move/accounts-mapped.json")) ?? {}).includes(hostedId));
   await stop();
 });
 

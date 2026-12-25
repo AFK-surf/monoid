@@ -555,7 +555,7 @@ struct LastSaid {
   key : String
   value : codec::Json
   version : Int
-  /// The typed view `value` came with (`chats`, `chat`, `jobLog`, `archive`, `usage`), held while it is.
+  /// The typed view `value` came with (`chats`, `chat`, `jobLog`, `archive`, a view made whole), held while it is.
   typed : Option[core_bus::TypedView]
 }
 
@@ -619,7 +619,7 @@ fn last_put(src : Source, name : String, params : collections::OrderedMap[String
   }
   last_count.v += 1
   let kept = collections::arr_filter(last_said.v, fn(l) { !(physical_equal(l.source, src) && l.key == key) })
-  kept.push(LastSaid::{ source: src, name: name, params: params.copy(), key: key, value: clean, version: -2 - last_count.v, typed: if name == "chats" || name == "chat" || name == "jobLog" || name == "archive" || name == "usage" || name == "connects" { (chats_typed_lookup.v)(clean) } else { Option::None } })
+  kept.push(LastSaid::{ source: src, name: name, params: params.copy(), key: key, value: clean, version: -2 - last_count.v, typed: if name == "chats" || name == "chat" || name == "jobLog" || name == "archive" || core_bus::is_view_topic(name) { (chats_typed_lookup.v)(clean) } else { Option::None } })
   last_said_set(if kept.length() > last_most { ({ let xs = kept; collections::array_slice_clamp(xs, kept.length() - last_most, xs.length()) }) } else { kept })
 }
 

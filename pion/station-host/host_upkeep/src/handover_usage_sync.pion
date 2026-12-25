@@ -314,7 +314,7 @@ pub fn sync_handed_usage(
   stop~ : Option[AtomicInt] = None,
 ) -> Unit {
   if here == "" || usage_stopped(stop) { return }
-  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+  let db = match sql_db::Db::attach_brief(data + "/stillfail.db", wait_ms=5000) {
     Ok(d) => d
     Err(e) => { io_eprintln(w, "handover: usage sync db attach failed: " + e.message); return }
   }

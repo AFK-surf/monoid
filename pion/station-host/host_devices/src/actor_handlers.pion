@@ -63,7 +63,7 @@ fn handle_command(
     DeviceCommand::ThreadChanged(tid) => { notify_phone_title_changes(store, event_subs, tid) }
     DeviceCommand::SessionArchived(session, ws_opt) => {
       end_session_phone_grants_on_archive(store, doors, phones, Some(phone_displays), Some(grant_servers), event_subs, session, now_ms, workspace=ws_opt)
-      handle_session_archived_with(store, rig_reqs, session, spawn_rig_outbox_dispatch(s, actor_mailbox))
+      handle_session_archived_with(store, rig_reqs, session, now_ms, spawn_rig_outbox_dispatch(s, actor_mailbox))
     }
     DeviceCommand::ExpirePending(kind, id, quiet) => handle_expire_pending(store, rig_reqs, event_subs, kind, id, now_ms, quiet=quiet)
     DeviceCommand::ReleaseDoorTunnel(gid, tok) => {
@@ -228,6 +228,7 @@ fn handle_command(
     }
     DeviceCommand::RegisterRig(rig_id, workspace, owner, person, mode, held, reply) => {
       rigs.set(rig_map_key(workspace, rig_id), RigState::new(rig_id, workspace, owner, person, mode, held))
+      rig_cloud_revoke_resync(store, rigs, rig_mod, rig_reqs, now_ms)
       let _ = reply.send(Ok(()))
     }
     DeviceCommand::SetRigPersonChain(ws_opt, rig_id, chain_json, reply) => {
@@ -244,12 +245,15 @@ fn handle_command(
     }
     DeviceCommand::SetRigHeld(ws_opt, rig_id, held, reply) => {
       handle_set_rig_held(rigs, rig_tunnels, ws_opt, rig_id, held, reply)
+      if !held { rig_cloud_revoke_resync(store, rigs, rig_mod, rig_reqs, now_ms) }
     }
     DeviceCommand::ReloadRigGrants(ws_opt, rig_id, reply) => {
       match execute_reload_rig_grants(cfg, store, rigs, rig_tunnels, rig_mod, event_subs, now_ms, now_secs, ws_opt, rig_id, reply) {
         Some(e) => io_eprintln(w, "rig undelivered grant recovery failed: " + e)
         None => ()
       }
+      rig_reqs.cloud_revokes.needs_full_sync = true; rig_reqs.cloud_revokes.rig_synced_on_conn = false
+      rig_cloud_revoke_resync(store, rigs, rig_mod, rig_reqs, now_ms)
     }
     DeviceCommand::SyncRigsFromCloud(data_dir, reply) => {
       teardown_removed_workspace_phones_from_cloud(data_dir, phones, retired_phones, store, event_subs, now_ms)
@@ -261,20 +265,14 @@ fn handle_command(
         Ok(_) => ()
         Err(e) => io_eprintln(w, "rig undelivered grant recovery failed: " + e)
       }
+      rig_cloud_revoke_resync(store, rigs, rig_mod, rig_reqs, now_ms)
       let _ = reply.send(sub_reply.recv().unwrap_or(Err("sync_rigs_from_cloud failed")))
     }
-    DeviceCommand::GetRigs(workspace, reply) => {
-      handle_get_rigs(rigs, now_secs, workspace, reply)
-    }
-    DeviceCommand::AskStationUse(req, owner, reply) => {
-      handle_ask_station_use(store, seq, now_secs, req, owner, "fixed", reply)
-    }
-    DeviceCommand::AskStationUseForMcp(session, workspace, station, device, reason, timeout_kind, timeout_secs, resolved, delegate, reply) => {
-      handle_ask_station_use_for_mcp(store, rigs, rig_reqs, seq, now_secs, session, workspace, station, device, reason, timeout_kind, timeout_secs, resolved, delegate, reply)
-    }
-    DeviceCommand::ReleaseStationUseMcp(session, rig_id_opt, device_opt, target_station, req_id_opt, tell, reply) => {
-      handle_release_station_use_mcp(store, rig_reqs, session, rig_id_opt, device_opt, target_station, req_id_opt, tell, reply)
-    }
+    DeviceCommand::GetRigs(workspace, reply) => handle_get_rigs(rigs, now_secs, workspace, reply)
+    DeviceCommand::AskStationUse(req, owner, reply) => handle_ask_station_use(store, seq, now_secs, req, owner, "fixed", reply)
+    DeviceCommand::AskStationUseForMcp(session, workspace, station, device, reason, timeout_kind, timeout_secs, resolved, delegate, reply) => handle_ask_station_use_for_mcp(store, rigs, rig_reqs, seq, now_secs, session, workspace, station, device, reason, timeout_kind, timeout_secs, resolved, delegate, reply)
+    DeviceCommand::ReleaseStationUseMcp(session, rig_id_opt, device_opt, target_station, req_id_opt, ws_opt, tell, reply) => handle_release_station_use_mcp(store, rig_reqs, session, rig_id_opt, device_opt, target_station, req_id_opt, ws_opt, tell, reply)
+    DeviceCommand::QueueDelegateRelease(ws, target_station, session, rig_id_opt, reply) => handle_queue_delegate_release(store, rig_reqs, ws, target_station, session, rig_id_opt, now_ms, reply)
     DeviceCommand::AdoptDelegatedRigGrant(ws, raw_req, reply) => handle_adopt_delegated_rig_grant(store, rig_reqs, ws, raw_req, reply)
     DeviceCommand::DecideStationUse(dec_json, owner, reply) => {
       match rig_use_proto::StationUseDecision::from_json(dec_json) {
@@ -282,9 +280,10 @@ fn handle_command(
         Err(e) => { let _ = reply.send(Err("invalid station_use decision: " + e)) }
       }
     }
-    DeviceCommand::RevokeStationUseRemote(request_id, workspace, owner, signed_opt, chain_opt, reply) => {
-      handle_revoke_station_use_remote(store, rig_reqs, request_id, workspace, owner, signed_opt, chain_opt, reply)
-    }
+    DeviceCommand::RevokeStationUseRemote(request_id, workspace, owner, signed_opt, chain_opt, reply) => handle_revoke_station_use_remote(store, rig_reqs, request_id, workspace, owner, signed_opt, chain_opt, reply)
+    DeviceCommand::LookupRigRevokeCarryHints(ws, rig_id, req_id, reply) => handle_lookup_rig_revoke_carry_hints(store, rig_reqs, ws, rig_id, req_id, reply)
+    DeviceCommand::QueueRigRevokeCarry(ws, target_station, body_json, reply) => handle_queue_rig_revoke_carry_with(store, rig_reqs, ws, target_station, body_json, now_ms, reply, spawn_rig_outbox_dispatch(s, actor_mailbox))
+    DeviceCommand::ApplyRigRevokeCarry(ws, rig_id, req_id, signed_json, chain_json_opt, exp_heard, exp_req_gen, reply) => handle_apply_rig_revoke_carry_with(store, rig_reqs, ws, rig_id, req_id, signed_json, chain_json_opt, now_ms, reply, spawn_rig_outbox_dispatch(s, actor_mailbox), expected_heard_person=exp_heard, expected_req_chain_genesis=exp_req_gen)
     DeviceCommand::ResolveDeviceTunnel(workspace, station, device_id, reply) => {
       let _ = reply.send(resolve_device_tunnel(store, rigs, workspace, station, device_id, fn() -> Result[DeviceScope, RigTunnelError] {
         match device_roles(cfg.db_path) {
@@ -329,9 +328,17 @@ fn handle_command(
       rig_unsent_load(store)
       install_rig_host_bridge(rig_mod, bridge)
     }
-    DeviceCommand::RigBring(ws, rig, asked) => handle_rig_bring_with(store, rig_reqs, ws, rig, asked, spawn_rig_outbox_dispatch(s, actor_mailbox))
-    DeviceCommand::NotifyRigChanged(ws) => {
-      push_rig_device_event(event_subs, ws, "rig.changed", now_ms)
+    DeviceCommand::RigBring(ws, rig, asked) => handle_rig_bring_with(store, rig_reqs, ws, rig, asked, now_ms, spawn_rig_outbox_dispatch(s, actor_mailbox))
+    DeviceCommand::NotifyRigChanged(ws) => push_rig_device_event(event_subs, ws, "rig.changed", now_ms)
+    DeviceCommand::RigCloudRevoke(ev) => {
+      handle_rig_cloud_revoke_event(cfg, store, rigs, rig_tunnels, rig_mod, rig_reqs, event_subs, ev, now_ms, now_secs)
+      match rig_reqs.cloud_revokes.last_db_err {
+        Some(err) => {
+          io_eprintln(w, "WARN rigs: cloud revocation sqlite error: " + err)
+          rig_reqs.cloud_revokes.last_db_err = None
+        }
+        None => ()
+      }
     }
     DeviceCommand::RigHeard(ws, rig_id, describe_json) => {
       handle_rig_heard_async_with(store, rig_reqs, ws, rig_id, describe_json, now_ms, spawn_rig_outbox_dispatch(s, actor_mailbox), event_subs=event_subs)
@@ -340,10 +347,10 @@ fn handle_command(
       handle_rig_outbox_enqueue_async_with(store, rig_reqs, ws, rig_id, kind, body_json, now_ms, reply, spawn_rig_outbox_dispatch(s, actor_mailbox))
     }
     DeviceCommand::RigOutboxEnqueueRecovery(ws, rig_id, body_json, reply) => {
-      handle_rig_outbox_enqueue_recovery_with(store, rig_reqs, ws, rig_id, body_json, spawn_rig_outbox_dispatch(s, actor_mailbox), reply)
+      handle_rig_outbox_enqueue_recovery_with(store, rig_reqs, ws, rig_id, body_json, now_ms, spawn_rig_outbox_dispatch(s, actor_mailbox), reply)
     }
-    DeviceCommand::RigOutboxAsyncDone(ws, rig_id, deleted, grant_outcomes, had_transient) => {
-      handle_rig_outbox_async_done_with(store, rig_reqs, ws, rig_id, deleted, grant_outcomes, had_transient, now_ms, spawn_rig_outbox_dispatch(s, actor_mailbox))
+    DeviceCommand::RigOutboxAsyncDone(ws, rig_id, deleted, refused_bodies, carry_transient, grant_outcomes, had_transient) => {
+      handle_rig_outbox_async_done_with(store, rig_reqs, ws, rig_id, deleted, grant_outcomes, had_transient, now_ms, spawn_rig_outbox_dispatch(s, actor_mailbox), refused_bodies=refused_bodies, carry_transient=carry_transient)
     }
     DeviceCommand::RigDescribeDone(ws, rig_id, res) => {
       handle_rig_describe_done_with(store, rig_reqs, ws, rig_id, res, now_ms, event_subs, spawn_rig_outbox_dispatch(s, actor_mailbox))

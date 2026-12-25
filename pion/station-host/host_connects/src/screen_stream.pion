@@ -581,6 +581,7 @@ fn screen_frames_loop(w : World, link : SocketStream, writer : ScreenWriter, vie
     let now = screen_clock_ms()
     let stalled = stall.stalled(now)
     let send = pace.may_send(now,stalled=stalled)
+    pace.log_unheard(w,pipe.screen)
     let on_demand = screen_on_demand_encode(pipe)
     let can_prefetch = !on_demand && !send && pending is Idle && pace.free(now,stalled=stalled)
     if let Some(rate) = pipe.rate {
@@ -713,6 +714,8 @@ fn desktop_screen_link(w : World, link : SocketStream, data : String, assets : S
   let options = desktop_video_options(doc)
   if options.codecs.length() == 0 { return screen_failure(link,w,400,"screen.codecs: one of h265, h264, jpeg") }
   let preview = options.peek
+  // (a desktop's view wakes its display: never for a link's card)
+  if preview && simulator == "" { return screen_failure(link,w,501,"this screen is not previewed") }
   let asked = !read_only && !preview && station_common::json_bool_field(doc,"control").unwrap_or(false)
   let taken = station_common::json_bool_field(doc,"taken").unwrap_or(false)
   let helper = match shared_helper { Some(h) => Some(h); None => DesktopHelper::new(w,data,assets) }
