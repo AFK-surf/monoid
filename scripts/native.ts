@@ -586,13 +586,14 @@ const ghosttyVtLib = (t: Target) => (t === "wasm32" ? "bin/ghostty-vt.wasm" : t 
 /// What else a target's archive must hold: Windows ARM64's DLL, which the app carries beside it (pion/app/scripts/win.sh
 /// put; its import library, ghostty-vt.lib, is what terminal_ghostty.c's #pragma links). x64's list is as it was: its key.
 const ghosttyVtMore = (t: Target): string[] => (t === "win32-arm64" ? ["bin/ghostty-vt.dll"] : []);
+const CURL_TIMEOUT_ARGS = ["--connect-timeout", "15", "--speed-time", "15", "--speed-limit", "100000", "--max-time", "120"];
 /// A file fetched into `dir` once, by its sha256.
 function fetched(dir: string, url: string, sha256: string): string {
   const file = join(dir, basename(url));
   const sum = (f: string) => createHash("sha256").update(readFileSync(f)).digest("hex");
   if (!existsSync(file) || sum(file) !== sha256) {
     mkdirSync(dir, { recursive: true });
-    run("curl", ["-fsSL", "--retry", "5", "--retry-all-errors", url, "-o", `${file}.part`]);
+    run("curl", ["-fsSL", "--retry", "5", "--retry-all-errors", ...CURL_TIMEOUT_ARGS, url, "-o", `${file}.part`]);
     const got = sum(`${file}.part`);
     if (got !== sha256) throw new Error(`${url}: sha256 ${got}, not ${sha256}`);
     renameSync(`${file}.part`, file);
@@ -1061,7 +1062,7 @@ const PARTS: Record<string, Part> = {
     build(t, out) {
       const { url, sha256 } = AGENT_DESKTOP[t] ?? fail(`no agent-desktop for ${t}`);
       const tgz = join(out, "agent-desktop.tar.gz");
-      run("curl", ["-fsSL", "--retry", "5", "--retry-all-errors", url, "-o", tgz]);
+      run("curl", ["-fsSL", "--retry", "5", "--retry-all-errors", ...CURL_TIMEOUT_ARGS, url, "-o", tgz]);
       const got = createHash("sha256").update(readFileSync(tgz)).digest("hex");
       if (got !== sha256) throw new Error(`${url}: sha256 ${got}, not ${sha256}`);
       run(TAR, ["-xzf", tgz, "-C", out]);
@@ -1090,16 +1091,18 @@ const PARTS: Record<string, Part> = {
     },
   },
   // iroh's relay in dev mode, for mesh tests: n0's own build, the
-  // version still.fail's relays run (cloud/Dockerfile).
+  // version still.fail's relays run (cloud/Dockerfile). Published nowhere of ours (`publish: []`), so downloads go
+  // straight to `build()` instead of scanning our store and GitHub release API.
   "iroh-relay": {
     files: () => ["iroh-relay"],
     targets: ["darwin-arm64", "linux-x64", "linux-arm64"],
+    publish: [],
     env: "STILLFAIL_RELAY_BIN",
     recipe: (t) => RELAY[t] ?? null,
     build(t, out) {
       const { url, sha256 } = RELAY[t] ?? fail(`no relay for ${t}`);
       const tgz = join(out, "relay.tar.gz");
-      run("curl", ["-fsSL", "--retry", "5", "--retry-all-errors", url, "-o", tgz]);
+      run("curl", ["-fsSL", "--retry", "5", "--retry-all-errors", ...CURL_TIMEOUT_ARGS, url, "-o", tgz]);
       const got = createHash("sha256").update(readFileSync(tgz)).digest("hex");
       if (got !== sha256) throw new Error(`${url}: sha256 ${got}, not ${sha256}`);
       run("tar", ["-xzf", tgz, "-C", out]);
@@ -1859,7 +1862,8 @@ async function releaseThroughApiOnce(name: string): Promise<{ bytes: Buffer; url
     return { bytes, url };
   } catch (e) {
     log(`release API could not give ${name} (${(e as Error).message})`);
-    return stalledOut(e) ? null : "again";
+    // releaseThroughApi is already the last-resort fallback, so retry transient timeouts up to ATTEMPTS.
+    return "again";
   }
 }
 
@@ -1870,6 +1874,9 @@ async function download(part: string, target: Target, k: string): Promise<string
     log(`${part} ${target} ${k}: from ${inbox}`);
     return unpack(join(inbox, name), part, target, k, "inbox");
   }
+  // Parts/targets not published to our store or release (e.g. `publish: []` like iroh-relay and mesh-relay) never live
+  // there: skip store, release download, and paginated release API probes so callers go straight to build().
+  if (!(P(part).publish ?? P(part).targets).includes(target)) return null;
   // a prebuilt one's store, then the release CI publishes to
   const started = Date.now();
   let url = "";
