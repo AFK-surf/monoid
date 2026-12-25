@@ -872,7 +872,9 @@ fn reassign_session(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     Ok(None) => return Ok(())
     Err(err) => return Err((500,err.message))
   }
-  if text_column(last,"outcome") != "failed" || int_column(last,"about_thread") != thread || int_column(last,"about_n") != seq || !text_column(last,"detail").starts_with("limit:") { return Ok(()) }
+  let last_detail = text_column(last, "detail")
+  let is_auth = last_detail.starts_with("auth:")
+  if text_column(last,"outcome") != "failed" || int_column(last,"about_thread") != thread || int_column(last,"about_n") != seq || (!last_detail.starts_with("limit:") && !is_auth) { return Ok(()) }
   let pinned = match sql_db::row_val(srow,"profile_pinned") { Num(n,_) => n != 0.0; _ => false }
   let old_rt = text_column(srow,"runtime")
   let moved = if pinned { None } else {
@@ -895,7 +897,8 @@ fn reassign_session(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
       abandon_waiting(owner,key)
       let now_row = match db.first("SELECT * FROM sessions WHERE key=?1",[k]) { Ok(Some(r)) => r; _ => srow }
-      let _ = resume_turn(w,s,e,db,owner,now_row,key,thread,station_drivers::GO_ON_AFTER_SPENT)?
+      let go_on = if is_auth { station_drivers::GO_ON_AFTER_AUTH } else { station_drivers::GO_ON_AFTER_SPENT }
+      let _ = resume_turn(w,s,e,db,owner,now_row,key,thread,go_on)?
       Ok(())
     }
     None => {
