@@ -102,6 +102,7 @@ fn request_name(req : Request) -> String {
     Request::SelfStarted(_, _, _) => "SelfStarted"
     Request::WarmClosed(_, _, _) => "WarmClosed"
     Request::FollowedEnded(_, _, _, _, _, _) => "FollowedEnded"
+    Request::LostEnded(_, _, _, _, _) => "LostEnded"
     Request::AccountClosed(_, _) => "AccountClosed"
     Request::SteerReceipt(_, _, _, _) => "SteerReceipt"
     Request::Written(_, _) => "Written"

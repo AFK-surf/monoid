@@ -99,10 +99,6 @@ fn written_steers_forget(t : sql_db::Db, key : String) -> Result[Unit, sql_db::S
   Ok(())
 }
 
-fn written_steers_ended(db : sql_db::Db, key : String, turn : String, log_err : (String) -> Unit) -> Unit {
-  match written_steers_back(db, key, turn) { Ok(_) => (); Err(e) => log_err("messages not read not given back: " + e.message) }
-}
-
 // A turn taken up with its process: what that process holds unread is in flight in it. The empty line tells the runner's
 // thread to wait for it to be read, with nothing to write.
 fn written_steers_taken_up(db : sql_db::Db, key : String, run : Running, steer : host_runtime::Mailbox[String]) -> Result[Unit, sql_db::SqlError] {
