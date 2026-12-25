@@ -243,14 +243,72 @@ test "a call refused by the station its chat just left is asked once more where 
   dst.answer("POST", at, 200, "{\"ok\":true}")
   let _ = rt.run_ready()
   pra_must(base_codec::json_get(ch_later(core, 61), "ok").is_some(), "answered with what the chat's station says")
-  // (refused there too: said, never sent round)
-  ch_start(core, 62, "session.retry", params)
+  core.stop()
+}
+
+test "a call refused by the station its chat went to as well is said refused, never sent round" {
+  let rt = effect::Runtime::new()
+  let (core, src, dst) = pra_moved_core(rt, false)
+  let third = ChStation::new()
+  core.attach_station_transport(ch_st("st3"), third.transport())
+  let at = "/sessions/chat/retry"
+  ch_start(core, 62, "session.retry", "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"chat\",\"thread\":7,\"seq\":3}")
+  let _ = rt.run_ready()
+  src.answer("POST", at, 409, pma_moved_reply("chat", 7, 42))
   let _ = rt.run_ready()
   dst.answer("POST", at, 409, "{\"error\":\"moved\",\"moved\":" + b6b_moved_row("chat", "st3", 42, 9) + "}")
   let _ = rt.run_ready()
+  pra_must(src.count("POST", at) == 1 && dst.count("POST", at) == 1 && third.count("POST", at) == 0, "asked once more, never a third time")
   let said = ch_later(core, 62)
-  pra_must(base_codec::json_get(said, "err").is_some() || base_codec::json_get(said, "error").is_some(), "a refusal is said: " + base_codec::json_stringify(said))
-  pra_must(src.count("POST", at) == 1 && dst.count("POST", at) == 2, "and not asked again")
+  pra_must(ch_text(said, ["error", "code"]) == "moved", "the refusal is said: " + base_codec::json_stringify(said))
+  core.stop()
+}
+
+test "a thread's number a page shows of a moved chat is not taken for the chat of that number at the station named" {
+  let s1 = ch_st("st1")
+  let mute = "{\"station\":\"" + s1 + "\",\"thread\":42,\"muted\":true}"
+  let at = "/threads/42/muted"
+  // (st1's own chat 42, none of the list: its page open, or its thread alone kept)
+  for own in ["page", "thread"] {
+    let rt = effect::Runtime::new()
+    let (core, src, dst) = pra_moved_core(rt, true)
+    pra_put_card_chat(core, ch_st("st2"), "chat", 42, "null")
+    let _ = ch_topic(core, 71, "{\"topic\":\"chat\",\"station\":\"" + s1 + "\",\"thread\":7}")
+    if own == "page" {
+      let _ = ch_topic(core, 72, "{\"topic\":\"chat\",\"station\":\"" + s1 + "\",\"thread\":42}")
+    } else {
+      let _ = core.db.run(sql_thread_upsert(), params=[
+        base_codec::json_str(s1),
+        base_codec::json_int(42),
+        base_codec::json_int(0),
+        base_codec::json_int(3),
+        base_codec::json_int(3),
+        base_codec::json_int(0),
+        base_codec::json_int64(1000L),
+        base_codec::json_int64(1000L),
+        base_codec::json_str("chat"),
+        base_codec::json_str("own"),
+        base_codec::json_str("{\"id\":42}"),
+      ])
+    }
+    let _ = rt.run_ready()
+    ch_start(core, 73, "chat.mute", mute)
+    let _ = rt.run_ready()
+    pra_must(src.count("PUT", at) == 1 && dst.count("PUT", at) == 0, "st1's own chat is the one meant (" + own + ")")
+    core.stop()
+  }
+}
+
+test "a retry of an agent that joined a chat after it moved goes where the open page shows the chat" {
+  let rt = effect::Runtime::new()
+  let (core, src, dst) = pra_moved_core(rt, true)
+  pra_put_card_chat(core, ch_st("st2"), "chat", 42, "null")
+  let _ = ch_topic(core, 81, "{\"topic\":\"chat\",\"station\":\"" + ch_st("st1") + "\",\"thread\":7}")
+  let _ = rt.run_ready()
+  // (its session never was at st1, so no move names it)
+  ch_start(core, 82, "session.retry", "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"joined\",\"thread\":42,\"seq\":3}")
+  let _ = rt.run_ready()
+  pra_must(src.count("POST", "/sessions/joined/retry") == 0 && dst.count("POST", "/sessions/joined/retry") == 1, "asked of where its chat is")
   core.stop()
 }
 

@@ -297,13 +297,16 @@ fn ClientCore::moved_key_of(self : ClientCore, st : String, params : base_codec:
 }
 
 /// The station an open page addressed at `st` shows a moved chat at, of a call naming that chat by its thread's number
-/// there alone. None where `st` knows a chat of that number itself: which of the two is meant is never guessed.
+/// there alone. None where a page shows a chat of that number at `st` itself, or this device keeps one of it (its row, or
+/// its thread alone: one archived, or opened from a link): which of the two is meant is never guessed.
 fn ClientCore::shown_moved_station(self : ClientCore, st : String, th : Int) -> Option[String] {
   let mut shown : Option[String] = None
   for sub in self.router.active_subs_named("chat") {
-    if topic_text(sub.1, "station") != st { continue }
+    let address = topic_text(sub.1, "station")
+    if self.membership.canonicalize(if address == "" { self.station } else { address }, fallback_ws=self.workspace) != st { continue }
     match self.chat_sub_resolved_target(sub.0) {
-      Some((at, Some(n))) if n == th && at != st => {
+      Some((at, Some(n))) if n == th && at == st => return None
+      Some((at, Some(n))) if n == th => {
         if shown.is_some() && shown != Some(at) { return None }
         shown = Some(at)
       }
@@ -311,8 +314,8 @@ fn ClientCore::shown_moved_station(self : ClientCore, st : String, th : Int) -> 
     }
   }
   match shown {
-    Some(at) if self.can_read_station(at) => match store::get_chat_by_thread_any(self.db, st, th) {
-      sql::SqlResult::Ok(None) => shown
+    Some(at) if self.can_read_station(at) => match (store::get_chat_by_thread_any(self.db, st, th), store::get_thread(self.db, st, th)) {
+      (sql::SqlResult::Ok(None), sql::SqlResult::Ok(None)) => shown
       _ => None
     }
     _ => None
@@ -330,8 +333,9 @@ fn ClientCore::aim_refused_call(self : ClientCore, st : String, reply : HttpRepl
   if self.keep_chat_move(st, session, Some(dest)) {
     self.refresh_chat_moves(st, destinations=[dest.station])
   }
-  let aimed = self.aim_moved_call(params)
-  if cj_string(aimed, "station") == cj_string(params, "station") { None } else { Some(aimed) }
+  // (the move is kept under the station's whole address, which the call may have said short)
+  let aimed = self.aim_moved_call(j_set_field(params, "station", base_codec::json_str(st)))
+  if cj_string(aimed, "station") == Some(st) { None } else { Some(aimed) }
 }
 
 fn ClientCore::chat_move_changed(self : ClientCore, st : String, session : String, dest : Option[store::MovedTo], prior_thread : Option[Int], batch : Option[(String, Option[Int], Bool) -> Unit] = None) -> Unit {
