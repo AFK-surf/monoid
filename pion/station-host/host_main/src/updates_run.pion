@@ -49,7 +49,7 @@ fn Updates::new(w : World, data : String, app : String, door : host_upkeep::Upda
     data: data, app: app, station_only: station_only, door: door, stop: stop, works: Works::{ done: Mutex::new([]) }, trusted: trusted_keys(w), release: release, installed: installed,
     override_meta: read_override(w, app), items: items, known, held_asks: [], kinds: kinds, checked_at: None, last_check: None, checking: false, checking_runtimes: false, startup_shell_keep: true, again: false, again_runtimes: false, station_check_due: false,
     waiters: [], waiters_again: [], planning: None, latest_release: None, latest_included: None, tried: None, backoff: read_update_backoff(w, data), retry_due: None,
-    retried: None, retry_at: -1L, retry_wait: 120000L, next_look: 0L, following: None, following_run: None, follow_at: -1L, done_until: -1L, until_at: -1L, last_setting: "", running: 0,
+    retried: None, retry_at: -1L, retry_wait: 120000L, next_look: 0L, following: None, following_run: None, native_fallback: None, follow_at: -1L, done_until: -1L, until_at: -1L, last_setting: "", running: 0,
     logins: logins,
     loose: None,
     node_install_lock: Mutex::new(0),
@@ -413,7 +413,7 @@ fn Updates::worked(self : Updates, w : World, s : Scope, work : Work) -> Unit {
       self.set(w, "station", fn(i : Item) -> Unit { if i.updating == Some(at) { i.step = None; i.percent = Some(0) } })
       match self.planning { Some(r) => { self.planning = None; let _ = r.send(Ok(())) }; None => () }
     }
-    Started(at, outcome) => self.started(w, at, outcome)
+    Started(at, outcome, fallback) => self.started(w, at, outcome, fallback=fallback)
     Progress(kind, gen, words, percent) => {
       if self.runtime_gen.get(kind).unwrap_or(0) != gen { return }
       match self.items.get(kind) {

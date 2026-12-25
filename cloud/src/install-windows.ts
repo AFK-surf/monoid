@@ -19,7 +19,7 @@
 // The script uses no backtick and no "${" (it is a template here): PowerShell's escapes are not needed in it.
 
 import { type Lang } from "./i18n.ts";
-import { installWords } from "./install.ts";
+import { installWords, SERVICE_TEMPLATE_REV } from "./install.ts";
 import { PRODUCTS } from "../../client/i18n/brand.ts";
 
 /** A message as a PowerShell expression: its words, its {arguments} the PowerShell variables named in `args`, the
@@ -76,10 +76,13 @@ function productCases(): string {
 
 // __SAY(key, name=$variable; …) is a message (say above).
 const SCRIPT = `# The station's installer for Windows (cloud/src/install-windows.ts).
+# STILLFAIL_SERVICE_TEMPLATE_REV=${SERVICE_TEMPLATE_REV}
 param([string]$Token = '', [string]$Lock = '', [string]$Rig = '', [switch]$Admin)
 if ($Lock -like 'rig:*') { $Rig = $Lock; $Lock = '' }
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+$forceRestart = [bool]($env:STILLFAIL_FORCE_RESTART -and $env:STILLFAIL_FORCE_RESTART -ne '0')
+Remove-Item -LiteralPath 'Env:STILLFAIL_FORCE_RESTART' -ErrorAction SilentlyContinue
 $origin = '__ORIGIN__'
 # The product its cloud is (client/i18n/brand.ts): another product's station has a data directory, a command and a task
 # of its own beside still.fail's on the same machine (monoid's: ~\\.monoid, monoid.cmd, 「monoid station」).
@@ -743,6 +746,7 @@ if ($env:STILLFAIL_RELEASE_SHA256 -and -not $env:STILLFAIL_INSTALLER_HANDED -and
     $env:STILLFAIL_ARCHIVE = Join-Path $keep 'stillfail.zip'
     $env:STILLFAIL_INSTALLER_HANDED = '1'
     if ($runId -and (Select-String -LiteralPath (Join-Path $keep 'install.ps1') -Pattern 'STILLFAIL_UPDATE_RUN' -SimpleMatch -Quiet)) { $env:STILLFAIL_UPDATE_RUN = $runId; $env:STILLFAIL_UPDATE_BASE = $runBase }
+    if ($forceRestart -and (Select-String -LiteralPath (Join-Path $keep 'install.ps1') -Pattern 'STILLFAIL_FORCE_RESTART' -SimpleMatch -Quiet)) { $env:STILLFAIL_FORCE_RESTART = '1' }
     if ($adminRun) { $env:STILLFAIL_ADMIN = '1' }
     & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $keep 'install.ps1') @(if ($Token) { $Token })
     $code = $LASTEXITCODE
@@ -969,12 +973,23 @@ if ($joining -and $station) {
   }
 }
 
+function WriteServiceTemplateRev {
+  try {
+    if (-not (Test-Path -LiteralPath $run)) { New-Item -ItemType Directory -Force $run | Out-Null }
+    $revTmp = Join-Path $run 'service-template-rev.tmp'
+    $revDst = Join-Path $run 'service-template-rev'
+    [IO.File]::WriteAllText($revTmp, "${SERVICE_TEMPLATE_REV}\`n", (New-Object Text.UTF8Encoding($false)))
+    Move-Item -LiteralPath $revTmp -Destination $revDst -Force
+  } catch {}
+}
+
 $haveTask = [bool](Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue)
 # Already on this release, and running as its task runs it: nothing to do (unless locally replaced).
 $version = Join-Path $app 'VERSION'
 # (and for this machine: an x64 station on ARM64 of the same release, installed again, becomes ARM64's)
-if (-not $joining -and $station -and (StartedReady $said) -and $haveTask -and -not (Test-Path (Join-Path $app 'OVERRIDE')) -and (Test-Path $version) -and ((Get-Content $version -Raw).Trim() -eq (Get-Content (Join-Path $new 'VERSION') -Raw).Trim()) -and (PeMachine (Join-Path $app 'mesh\\target\\release\\stillfail-station.exe')) -eq $wantMachine) {
+if (-not $joining -and -not $forceRestart -and $station -and (StartedReady $said) -and $haveTask -and -not (Test-Path (Join-Path $app 'OVERRIDE')) -and (Test-Path $version) -and ((Get-Content $version -Raw).Trim() -eq (Get-Content (Join-Path $new 'VERSION') -Raw).Trim()) -and (PeMachine (Join-Path $app 'mesh\\target\\release\\stillfail-station.exe')) -eq $wantMachine) {
   EnsureRescue
+  WriteServiceTemplateRev
   Copy-Item (Join-Path $new 'CHANNEL') (Join-Path $app 'CHANNEL') -ErrorAction SilentlyContinue
   $short = (Get-Content $version -Raw).Trim().Substring(0, 7)
   Say (__SAY(cloud.install.upToDate, version=$short))
@@ -1050,7 +1065,7 @@ if ($haveTask) {
 # from before that goes on under the new release, starting what it knows, a release's main.js, which a release without
 # Node does not have. That one is stopped and started once, by the restart below, which goes back if it fails.
 $handed = ''
-if (-not $joining -and $station -and $sameTask -and $said.handoff -eq 1 -and $said.renew -eq 1) {
+if (-not $joining -and -not $forceRestart -and $station -and $sameTask -and $said.handoff -eq 1 -and $said.renew -eq 1) {
   $started = $said.startedAt
   Remove-Item (Join-Path $run 'handoff-failed') -ErrorAction SilentlyContinue
   Remove-Item (Join-Path $run 'handoff-error') -ErrorAction SilentlyContinue
@@ -1198,6 +1213,19 @@ if (-not $handed) {
     if ($left.Count -gt 0) {
       $pids = ($left | ForEach-Object { "$($_.Name)($($_.ProcessId))" }) -join ', '
       [Console]::Error.WriteLine(__SAY(cloud.install.win.stillRunning, product=$product; pids=$pids))
+    }
+  }
+  if (-not $swap.done -and $forceRestart -and (Test-Path -LiteralPath $version)) {
+    $newVer = (Get-Content (Join-Path $new 'VERSION') -Raw).Trim()
+    if ((Get-Content $version -Raw).Trim() -eq $newVer) {
+      # Native station-apply already swapped the new release into $app and left the previous release in
+      # app.old-<unix>[-<hex>] before exiting 76; match that pattern and exclude $newVer so yyyyMMddHHmmss
+      # backups from install.ps1 never outrank 10-digit Unix timestamps lexicographically.
+      $existingOld = Get-ChildItem -LiteralPath $data -Directory -Filter 'app.old-*' -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^app\\.old-\\d{10}(-[0-9a-f]+)?$' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'VERSION')) -and ((Get-Content (Join-Path $_.FullName 'VERSION') -Raw).Trim() -ne $newVer) } | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+      if ($existingOld) {
+        $swap.aside = $existingOld.FullName
+        $swap.done = $true
+      }
     }
   }
   if (-not $swap.done) {
@@ -1369,6 +1397,7 @@ if (-not $handed) {
 }
 CleanupOld
 EnsureRescue
+WriteServiceTemplateRev
 
 Say ''
 if ($handed -eq 'yes') { Say (__SAY(cloud.install.updated)) } else { Say (__SAY(cloud.install.installed)) }

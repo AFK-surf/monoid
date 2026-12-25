@@ -1,0 +1,307 @@
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "station_sys"
+
+let TEST_HEX64 : String = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+fn map_exists(paths : Array[String]) -> (String) -> Bool {
+  fn(p : String) -> Bool {
+    for x in paths {
+      if x == p { return true }
+    }
+    false
+  }
+}
+
+fn map_read(entries : Array[(String, String)]) -> (String) -> Result[String, String] {
+  fn(p : String) -> Result[String, String] {
+    for kv in entries {
+      if kv.0 == p { return Ok(kv.1) }
+    }
+    Err("not found: " + p)
+  }
+}
+
+fn native_test_fixture(w : World, at : Int64) -> Updates {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-native-upd-" + station_sys::random_hex(8).unwrap_or("00000000")
+  let app = root + "/app"
+  let run_dir = root + "/run"
+  debug_assert(station_sys::mkdir_p(run_dir) && station_sys::mkdir_p(app + "/station"), "mkdir fixture dirs")
+  debug_assert(station_sys::write_file_atomic(app + "/VERSION", "1.0.0\n".to_bytes()), "write app VERSION")
+  let u = Updates::new(
+    w,
+    root,
+    app,
+    host_upkeep::UpdatesDoor::new(),
+    host_runtime::CancelToken::new(),
+    host_upkeep::MachineLogins::new(),
+    station_only=true,
+  )
+  let started = update_started_json(at, Some("1.0.0"), Some("boot-1"), to=Some("1.0.1"), run=Some(at))
+  debug_assert(station_sys::write_file_atomic(run_dir + "/update.started", base_codec::json_stringify(started).to_bytes()), "write update.started")
+  u
+}
+
+fn close_native_test_fixture(u : Updates) -> Unit {
+  u.door.stop()
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), u.data)
+}
+
+test "native_preflight validates archive, sha256, channel, owns() per-OS service files, and windows.json" {
+  let archive = "/tmp/fake-release.tar.gz"
+  let app = "/home/u/.stillfail/app"
+  let home = "/home/u"
+  let data = "/home/u/.stillfail"
+  let other_data = "/home/u/.monoid"
+  let base_env = [("STILLFAIL_ARCHIVE", archive), ("STILLFAIL_RELEASE_SHA256", TEST_HEX64)]
+
+  // Missing archive, absent archive file, or bad sha256 -> legacy.
+  debug_assert(native_preflight("linux", home, None, data, app, [("STILLFAIL_RELEASE_SHA256", TEST_HEX64)], map_exists([archive]), map_read([])) is None, "missing archive")
+  debug_assert(native_preflight("linux", home, None, data, app, base_env, map_exists([]), map_read([])) is None, "archive file absent")
+  debug_assert(native_preflight("linux", home, None, data, app, [("STILLFAIL_ARCHIVE", archive), ("STILLFAIL_RELEASE_SHA256", "abc")], map_exists([archive]), map_read([])) is None, "short sha256")
+  debug_assert(native_preflight("linux", home, None, data, app, [("STILLFAIL_ARCHIVE", archive), ("STILLFAIL_RELEASE_SHA256", TEST_HEX64.slice(0, 63) + "g")], map_exists([archive]), map_read([])) is None, "non-hex sha256")
+
+  // Valid with default channel "stable" and no service files (container/manual mode).
+  match native_preflight("linux", home, None, data, app, base_env, map_exists([archive]), map_read([])) {
+    Some(nav) => debug_assert(nav.channel == "stable" && nav.sha256 == TEST_HEX64, "default stable channel")
+    None => panic("expected native preflight to succeed without service files")
+  }
+  let beta_env = [("STILLFAIL_ARCHIVE", archive), ("STILLFAIL_RELEASE_SHA256", TEST_HEX64), ("STILLFAIL_CHANNEL", "beta")]
+  match native_preflight("linux", home, None, data, app, beta_env, map_exists([archive]), map_read([])) {
+    Some(nav) => debug_assert(nav.channel == "beta", "beta channel")
+    None => panic("expected beta preflight ok")
+  }
+
+  // macOS launchd plists: same-data dup_products rejected, different-data multi-product allowed,
+  // mismatch rejected, app or data/service/ allowed, absent allowed.
+  let sf_plist = home + "/Library/LaunchAgents/fail.still.station.plist"
+  let mn_plist = home + "/Library/LaunchAgents/build.monoid.station.plist"
+  let own_tag = "<key>STILLFAIL_DATA</key><string>" + data + "</string>"
+  let other_tag = "<key>STILLFAIL_DATA</key><string>" + other_data + "</string>"
+  debug_assert(native_preflight("darwin", home, None, data, app, base_env, map_exists([archive, sf_plist, mn_plist]), map_read([(sf_plist, own_tag + app), (mn_plist, own_tag + app)])) is None, "darwin same-data dup_products")
+  debug_assert(native_preflight("darwin", home, None, data, app, base_env, map_exists([archive, sf_plist, mn_plist]), map_read([(sf_plist, own_tag + app), (mn_plist, other_tag + "/other/app")])) is Some(_), "darwin multi-product different data allowed")
+  debug_assert(native_preflight("darwin", home, None, data, app, base_env, map_exists([archive, sf_plist]), map_read([(sf_plist, own_tag + "/other/app")])) is None, "darwin plist mismatch")
+  debug_assert(native_preflight("darwin", home, None, data, app, base_env, map_exists([archive, sf_plist]), map_read([(sf_plist, own_tag + data + "/service/stillfail")])) is Some(_), "darwin named service dir allowed")
+  debug_assert(native_preflight("darwin", home, None, data, app, base_env, map_exists([archive, sf_plist]), map_read([(sf_plist, own_tag + "Exec=" + app)])) is Some(_), "darwin plist match")
+  debug_assert(native_preflight("darwin", home, None, data, app, base_env, map_exists([archive]), map_read([])) is Some(_), "darwin no plist")
+
+  // Linux systemd units: owns() matching Environment=STILLFAIL_DATA=<data>, multi-product different data allowed,
+  // same-data dup rejected, both *-station.service and short *.service + XDG_CONFIG_HOME + data/service/.
+  let sf_unit = home + "/.config/systemd/user/stillfail-station.service"
+  let mn_unit = home + "/.config/systemd/user/monoid-station.service"
+  let sf_short = home + "/.config/systemd/user/stillfail.service"
+  let mn_short = home + "/.config/systemd/user/monoid.service"
+  let xdg_unit = "/xdg/systemd/user/stillfail-station.service"
+  let u_own = "Environment=STILLFAIL_DATA=" + data + "\n"
+  let u_other = "Environment=STILLFAIL_DATA=" + other_data + "\n"
+  debug_assert(native_preflight("linux", home, None, data, app, base_env, map_exists([archive, sf_unit, mn_unit]), map_read([(sf_unit, u_own + "ExecStart=" + app), (mn_unit, u_own + "ExecStart=" + app)])) is None, "linux same-data station dup_products")
+  debug_assert(native_preflight("linux", home, None, data, app, base_env, map_exists([archive, sf_short, mn_short]), map_read([(sf_short, u_own + "ExecStart=" + app), (mn_short, u_own + "ExecStart=" + app)])) is None, "linux same-data short dup_products")
+  debug_assert(native_preflight("linux", home, None, data, app, base_env, map_exists([archive, sf_unit, mn_unit]), map_read([(sf_unit, u_own + "ExecStart=" + app), (mn_unit, u_other + "ExecStart=/other/app")])) is Some(_), "linux multi-product different data allowed")
+  debug_assert(native_preflight("linux", home, None, data, app, base_env, map_exists([archive, sf_unit]), map_read([(sf_unit, u_own + "ExecStart=/other/app")])) is None, "linux station mismatch")
+  debug_assert(native_preflight("linux", home, None, data, app, base_env, map_exists([archive, sf_short]), map_read([(sf_short, u_own + "ExecStart=/other/app")])) is None, "linux short mismatch")
+  debug_assert(native_preflight("linux", home, None, data, app, base_env, map_exists([archive, sf_unit]), map_read([(sf_unit, u_own + "ExecStart=" + app)])) is Some(_), "linux station match")
+  debug_assert(native_preflight("linux", home, None, data, app, base_env, map_exists([archive, sf_unit]), map_read([(sf_unit, "Environment=\"STILLFAIL_DATA=" + data + "\"\nExecStart=" + data + "/service/monoid")])) is Some(_), "linux quoted env and named service dir match")
+  debug_assert(native_preflight("linux", home, None, data, app, base_env, map_exists([archive, sf_short]), map_read([(sf_short, u_own + "ExecStart=" + app)])) is Some(_), "linux short match")
+  debug_assert(native_preflight("linux", home, Some("/xdg"), data, app, base_env, map_exists([archive, xdg_unit]), map_read([(xdg_unit, u_own + "ExecStart=" + app)])) is Some(_), "linux XDG unit match")
+
+  // Windows windows.json: absent allowed (default install), valid object (with optional BOM) allowed,
+  // corrupt JSON / non-object / unreadable existing file rejected.
+  let win_json = "C:\\data\\windows.json"
+  debug_assert(native_preflight("win32", home, None, "C:\\data", "C:\\data\\app", base_env, map_exists([archive]), map_read([])) is Some(_), "windows absent windows.json allowed")
+  debug_assert(native_preflight("win32", home, None, "C:\\data", "C:\\data\\app", base_env, map_exists([archive, win_json]), map_read([])) is None, "windows unreadable existing windows.json rejected")
+  debug_assert(native_preflight("win32", home, None, "C:\\data", "C:\\data\\app", base_env, map_exists([archive, win_json]), map_read([(win_json, "{bad")])) is None, "windows corrupt windows.json rejected")
+  debug_assert(native_preflight("win32", home, None, "C:\\data", "C:\\data\\app", base_env, map_exists([archive, win_json]), map_read([(win_json, "[]")])) is None, "windows non-object windows.json rejected")
+  debug_assert(native_preflight("win32", home, None, "C:\\data", "C:\\data\\app", base_env, map_exists([archive, win_json]), map_read([(win_json, "{\"task\":\"stillfail\"}")])) is Some(_), "windows valid windows.json")
+  debug_assert(native_preflight("win32", home, None, "C:\\data", "C:\\data\\app", base_env, map_exists([archive, win_json]), map_read([(win_json, "\u{FEFF}{\"admin\":true}")])) is Some(_), "windows valid BOM windows.json")
+}
+
+test "try_start_native_updater_with handles probe miss, atomic copy, args/env, and spawn failure cleanup" (w : World) {
+  let u = native_test_fixture(w, 100L)
+  let script = u.data + "/install.sh"
+  let archive = u.data + "/release.tar.gz"
+  let updater = u.app + "/station/stillfail-updater"
+  let run_dir = u.data + "/run"
+  debug_assert(station_sys::write_file_atomic(script, "#!/bin/sh\n".to_bytes()), "write script")
+  debug_assert(station_sys::write_file_atomic(archive, "archive".to_bytes()), "write archive")
+  debug_assert(station_sys::write_file_atomic(updater, "#!/bin/sh\n".to_bytes()), "write updater")
+  debug_assert(station_sys::write_file_atomic(run_dir + "/update.exit.99", "1\n".to_bytes()), "write stale exit")
+  let given = [
+    ("STILLFAIL_ARCHIVE", archive),
+    ("STILLFAIL_RELEASE_SHA256", TEST_HEX64),
+    ("STILLFAIL_CHANNEL", "beta"),
+    ("STILLFAIL_HANDOFF_WAIT", "45"),
+    ("STILLFAIL_NO_RESCUE", "1"),
+    ("STILLFAIL_FORCE_RESTART", "1"),
+  ]
+  let exists_fn = fn(p : String) -> Bool { fs_exists(w, p) }
+  let read_fn = fn(p : String) -> Result[String, String] { fs_read(w, p) }
+
+  // Missing updater binary or probe missing "station-apply" -> None.
+  let miss_probe = try_start_native_updater_with(
+    w, "linux", u.data, None, u.data, u.app, script, given, "1.0.1", 100L,
+    exists_fn, read_fn,
+    fn(_b : String) -> Bool { false },
+    fn(_p, _a, _s, _u, _l) -> Bool { panic("spawn must not run when probe fails") },
+  )
+  debug_assert(miss_probe is None, "probe miss falls back")
+
+  // Spawn failure removes update.started and returns None.
+  let fail_spawn = try_start_native_updater_with(
+    w, "linux", u.data, None, u.data, u.app, script, given, "1.0.1", 100L,
+    exists_fn, read_fn,
+    fn(_b : String) -> Bool { true },
+    fn(_p, _a, _s, _u, _l) -> Bool { false },
+  )
+  debug_assert(fail_spawn is None, "spawn failure falls back")
+  debug_assert(!fs_exists(w, run_dir + "/update.started"), "update.started cleaned on spawn failure")
+
+  // Success copies stillfail-apply, clears old exits, writes update.started, and passes expected args/env.
+  let seen : Array[String] = []
+  let ok_res = try_start_native_updater_with(
+    w, "linux", u.data, None, u.data, u.app, script, given, "1.0.1", 200L,
+    exists_fn, read_fn,
+    fn(_b : String) -> Bool { true },
+    fn(prog, args, env_set, env_unset, log_path) -> Bool {
+      seen.push(prog)
+      seen.push(args.join("|"))
+      seen.push(log_path)
+      debug_assert(find_env_pair(env_set, "STILLFAIL_DATA") == Some(u.data), "STILLFAIL_DATA set")
+      debug_assert(find_env_pair(env_set, "STILLFAIL_HANDOFF_WAIT") == Some("45"), "HANDOFF_WAIT forwarded")
+      debug_assert(find_env_pair(env_set, "STILLFAIL_NO_RESCUE") == Some("1"), "NO_RESCUE forwarded")
+      for k in ["STILLFAIL_ARCHIVE", "STILLFAIL_INSTALLER_HANDED", "STILLFAIL_UPDATER_HANDED", "STILLFAIL_RELEASE_BUILD", "STILLFAIL_FORCE_RESTART", "STILLFAIL_APPLY_BASE"] {
+        let mut found = false
+        for x in env_unset { if x == k { found = true } }
+        debug_assert(found, "env_unset includes " + k)
+      }
+      true
+    },
+  )
+  match ok_res {
+    Some((st, fb)) => {
+      debug_assert(st.version == "1.0.1" && st.at == 200L && fb.run == "200", "returned state and fallback")
+      debug_assert(seen[0] == run_dir + "/stillfail-apply", "copied binary path")
+      debug_assert(seen[1].contains("station-apply|--data|" + u.data) && seen[1].contains("--channel|beta") && seen[1].contains("--run|200") && seen[1].contains("--write-exit"), "args: " + seen[1])
+      debug_assert(seen[2] == run_dir + "/update.log", "log path")
+      debug_assert(fs_exists(w, run_dir + "/stillfail-apply"), "copy exists")
+      debug_assert(fs_exists(w, run_dir + "/update.started"), "update.started written")
+      debug_assert(!fs_exists(w, run_dir + "/update.exit.99"), "stale exit cleared")
+    }
+    None => panic("expected native start success")
+  }
+  close_native_test_fixture(u)
+}
+
+test "look_follow_with handles persisted exit 75/76 one-shot fallbacks, self.follow, mismatches, and errors" (w : World) {
+  let base_at = clock_now_ms(w)
+  // Case 1: exit 75 persists fallback across restart, falls back without STILLFAIL_FORCE_RESTART,
+  // calls self.follow (reads fresh update.started), deletes fallback file, and never loops on a second 75.
+  let u1 = native_test_fixture(w, base_at)
+  let run1 = base_at.to_string()
+  let fb1 = PendingFallback::{
+    script: u1.data + "/install.sh",
+    given: [("STILLFAIL_ARCHIVE", "/tmp/a.tar.gz")].to_imm(),
+    version: "1.0.1",
+    at: base_at,
+    run: run1,
+  }
+  u1.started(w, base_at, Ok(StartedUpdate::{ version: "1.0.1", from: Some("1.0.0"), at: base_at }), fallback=Some(fb1))
+  debug_assert(fs_exists(w, u1.data + PENDING_FALLBACK_FILE), "update.fallback.json written on started")
+  // Simulate restart before 75 is observed: clear in-memory fallback and recover via follow_started.
+  u1.native_fallback = None
+  u1.follow_started(w, current_boot_id=Some("boot-1"))
+  debug_assert(u1.native_fallback is Some(_), "pending fallback restored across restart")
+  debug_assert(station_sys::write_file_atomic(u1.data + "/run/update.exit." + run1, "75\n".to_bytes()), "write 75")
+  let mut calls1 = 0
+  let mut next_at1 = 0L
+  u1.look_follow_with(w, fn(_script, given, version, at) -> Result[StartedUpdate, host_upkeep::Said] {
+    calls1 += 1
+    next_at1 = at
+    debug_assert(version == "1.0.1" && at > base_at, "fallback version/fresh at")
+    debug_assert(find_env_pair(given, "STILLFAIL_FORCE_RESTART") is None, "75 must not set FORCE_RESTART")
+    let restarted = update_started_json(at, Some("1.0.0"), Some("boot-1"), to=Some(version), run=Some(at))
+    debug_assert(station_sys::write_file_atomic(u1.data + "/run/update.started", base_codec::json_stringify(restarted).to_bytes()), "rewrite update.started for 75")
+    Ok(StartedUpdate::{ version: version, from: Some("1.0.0"), at: at })
+  })
+  debug_assert(calls1 == 1 && u1.native_fallback is None && u1.following is Some(_), "75 fell back once")
+  debug_assert(!fs_exists(w, u1.data + PENDING_FALLBACK_FILE), "update.fallback.json removed on fallback")
+  debug_assert(u1.following_run == Some(next_at1.to_string()), "75 uses fresh following_run via follow()")
+  debug_assert(u1.items["station"].updating == Some(next_at1), "75 updated item.updating via follow()")
+  debug_assert(station_sys::write_file_atomic(u1.data + "/run/update.exit." + next_at1.to_string(), "75\n".to_bytes()), "write second 75")
+  u1.look_follow_with(w, fn(_s, _g, _v, _a) -> Result[StartedUpdate, host_upkeep::Said] { panic("must not loop on second 75") })
+  debug_assert(u1.following is None && u1.items["station"].failed is Some(_), "second 75 fails normally")
+  close_native_test_fixture(u1)
+
+  // Case 2: exit 76 sets STILLFAIL_FORCE_RESTART=1, and completion with 0 cleans up update.fallback.json.
+  let at2 = base_at + 1L
+  let run2 = at2.to_string()
+  let u2 = native_test_fixture(w, at2)
+  let fb2 = PendingFallback::{
+    script: u2.data + "/install.sh",
+    given: [("STILLFAIL_ARCHIVE", "/tmp/a.tar.gz"), ("STILLFAIL_FORCE_RESTART", "0")].to_imm(),
+    version: "1.0.2",
+    at: at2,
+    run: run2,
+  }
+  u2.started(w, at2, Ok(StartedUpdate::{ version: "1.0.2", from: Some("1.0.0"), at: at2 }), fallback=Some(fb2))
+  debug_assert(station_sys::write_file_atomic(u2.data + "/run/update.exit." + run2, "76\n".to_bytes()), "write 76")
+  let mut calls2 = 0
+  let mut next_at2 = 0L
+  u2.look_follow_with(w, fn(_script, given, version, at) -> Result[StartedUpdate, host_upkeep::Said] {
+    calls2 += 1
+    next_at2 = at
+    debug_assert(at > at2, "76 uses fresh at")
+    debug_assert(find_env_pair(given, "STILLFAIL_FORCE_RESTART") == Some("1"), "76 overrides FORCE_RESTART=1")
+    let restarted = update_started_json(at, Some("1.0.0"), Some("boot-1"), to=Some(version), run=Some(at))
+    debug_assert(station_sys::write_file_atomic(u2.data + "/run/update.started", base_codec::json_stringify(restarted).to_bytes()), "rewrite update.started for 76")
+    Ok(StartedUpdate::{ version: version, from: Some("1.0.0"), at: at })
+  })
+  debug_assert(calls2 == 1 && u2.following is Some(_), "76 fell back once")
+  debug_assert(u2.following_run == Some(next_at2.to_string()), "76 uses fresh following_run")
+  debug_assert(station_sys::write_file_atomic(u2.data + "/run/update.exit." + next_at2.to_string(), "0\n".to_bytes()), "write 0")
+  u2.look_follow_with(w, fn(_s, _g, _v, _a) -> Result[StartedUpdate, host_upkeep::Said] { panic("unexpected fallback on 0") })
+  debug_assert(!fs_exists(w, u2.data + PENDING_FALLBACK_FILE), "fallback file absent after 0")
+  close_native_test_fixture(u2)
+
+  // Case 3: mismatched fb.run is ignored (and not restored across restart); legacy_starter Err preserves error.
+  let at3 = base_at + 2L
+  let run3 = at3.to_string()
+  let u3 = native_test_fixture(w, at3)
+  let bad_fb = PendingFallback::{
+    script: u3.data + "/install.sh",
+    given: [].to_imm(),
+    version: "1.0.3",
+    at: at3,
+    run: "999",
+  }
+  u3.started(w, at3, Ok(StartedUpdate::{ version: "1.0.3", from: Some("1.0.0"), at: at3 }), fallback=Some(bad_fb))
+  u3.native_fallback = None
+  u3.follow_started(w, current_boot_id=Some("boot-1"))
+  debug_assert(u3.native_fallback is None, "mismatched persisted fallback ignored on restart")
+  debug_assert(station_sys::write_file_atomic(u3.data + "/run/update.exit." + run3, "75\n".to_bytes()), "write 75 mismatch")
+  u3.look_follow_with(w, fn(_s, _g, _v, _a) -> Result[StartedUpdate, host_upkeep::Said] { panic("mismatched run must not fall back") })
+  debug_assert(u3.following is None && u3.items["station"].failed is Some(_), "mismatched run fails normally")
+  debug_assert(!fs_exists(w, u3.data + PENDING_FALLBACK_FILE), "mismatched fallback removed on finish")
+  close_native_test_fixture(u3)
+
+  let at4 = base_at + 3L
+  let run4 = at4.to_string()
+  let u4 = native_test_fixture(w, at4)
+  let err_fb = PendingFallback::{
+    script: u4.data + "/install.sh",
+    given: [].to_imm(),
+    version: "1.0.4",
+    at: at4,
+    run: run4,
+  }
+  u4.started(w, at4, Ok(StartedUpdate::{ version: "1.0.4", from: Some("1.0.0"), at: at4 }), fallback=Some(err_fb))
+  debug_assert(station_sys::write_file_atomic(u4.data + "/run/update.exit." + run4, "76\n".to_bytes()), "write 76 err")
+  u4.look_follow_with(w, fn(_s, _g, _v, _a) -> Result[StartedUpdate, host_upkeep::Said] { Err(host_upkeep::Said::Text("legacy-boom")) })
+  match u4.items["station"].failed {
+    Some(Text("legacy-boom")) => ()
+    _ => panic("expected exact legacy starter error")
+  }
+  debug_assert(u4.following is None && u4.native_fallback is None && !fs_exists(w, u4.data + PENDING_FALLBACK_FILE), "failed fallback clears state")
+  close_native_test_fixture(u4)
+}

@@ -1,0 +1,376 @@
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "nodepath"
+import "station_sys"
+
+// Native `stillfail-updater station-apply` launch path and pure preflight guards for
+// `updates_station.pion`. Falls back transparently to the bundled shell/PowerShell installer
+// when no verified local archive exists, when service definitions are duplicated for the same
+// data directory or point elsewhere, when the installed updater binary lacks `station-apply`,
+// or when `stillfail-apply` exits 75 (normal fallback, including service template revision
+// changes detected after unpacking the new archive) or 76 (force restart).
+
+let PENDING_FALLBACK_FILE : String = "/run/update.fallback.json"
+
+struct NativeUpdateArgs {
+  archive : String
+  sha256 : String
+  channel : String
+}
+
+fn find_env_pair(given : Array[(String, String)], key : String) -> Option[String] {
+  let mut found : Option[String] = None
+  for kv in given {
+    if kv.0 == key { found = Some(kv.1) }
+  }
+  found
+}
+
+fn is_all_ascii_digits(s : String) -> Bool {
+  let b = s.to_bytes()
+  if b.length() == 0 { return false }
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    if c < 48 || c > 57 { return false }
+  }
+  true
+}
+
+fn strip_utf8_bom(s : String) -> String {
+  let b = s.to_bytes()
+  if b.length() >= 3 &&
+  (b[0].to_int() & 0xFF) == 0xEF &&
+  (b[1].to_int() & 0xFF) == 0xBB &&
+  (b[2].to_int() & 0xFF) == 0xBF {
+    s.slice(3, b.length())
+  } else {
+    s
+  }
+}
+
+fn xml_escape(s : String) -> String {
+  s.replace("&", "&amp;")
+  .replace("<", "&lt;")
+  .replace(">", "&gt;")
+  .replace("\"", "&quot;")
+  .replace("'", "&apos;")
+}
+
+fn service_points_to(text : String, data : String, app : String) -> Bool {
+  text.contains(app) || text.contains(data + "/service/")
+}
+
+fn systemd_unit_owns_data(text : String, data : String) -> Bool {
+  let plain = "Environment=STILLFAIL_DATA=" + data
+  let quoted = "Environment=\"STILLFAIL_DATA=" + data + "\""
+  for raw in text.split("\n") {
+    let line = rstrip_cr(raw)
+    if line == plain || line == quoted { return true }
+  }
+  false
+}
+
+fn write_pending_fallback(data : String, fb : PendingFallback) -> Bool {
+  let pairs : Array[base_codec::Json] = []
+  for kv in fb.given {
+    pairs.push(base_codec::json_arr([base_codec::json_str(kv.0), base_codec::json_str(kv.1)]))
+  }
+  let j = base_codec::json_obj([
+    ("script", base_codec::json_str(fb.script)),
+    ("given", base_codec::json_arr(pairs)),
+    ("version", base_codec::json_str(fb.version)),
+    ("at", base_codec::json_int64(fb.at)),
+    ("run", base_codec::json_str(fb.run)),
+  ])
+  station_sys::write_file_atomic(data + PENDING_FALLBACK_FILE, base_codec::json_stringify(j).to_bytes())
+}
+
+fn read_pending_fallback(w : World, data : String) -> Option[PendingFallback] {
+  let text = match fs_read(w, data + PENDING_FALLBACK_FILE) { Ok(t) => t; Err(_) => return None }
+  let j = match base_codec::json_parse(text) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => return None }
+  let script = match base_codec::json_get(j, "script") { Some(Str(s)) if s != "" => s; _ => return None }
+  let version = match base_codec::json_get(j, "version") { Some(Str(v)) => v; _ => return None }
+  let at = match base_codec::json_get(j, "at") { Some(Num(n, _)) => n.to_int64(); _ => return None }
+  let run = match base_codec::json_get(j, "run") { Some(Str(r)) => r; _ => return None }
+  let given : Array[(String, String)] = []
+  match base_codec::json_get(j, "given") {
+    Some(Arr(items)) => {
+      for item in items {
+        match item {
+          Arr(pair) if pair.length() == 2 => match (pair[0], pair[1]) {
+            (Str(k), Str(v)) => given.push((k, v))
+            _ => return None
+          }
+          _ => return None
+        }
+      }
+    }
+    _ => return None
+  }
+  Some(PendingFallback::{ script: script, given: given.to_imm(), version: version, at: at, run: run })
+}
+
+fn clear_pending_fallback(w : World, data : String) -> Unit {
+  let _ = fs_remove(w, data + PENDING_FALLBACK_FILE)
+}
+
+fn check_unix_service_matches(
+  os : String,
+  home : String,
+  xdg_config : Option[String],
+  data : String,
+  app : String,
+  exists_fn : (String) -> Bool,
+  read_fn : (String) -> Result[String, String],
+) -> Bool {
+  // Align with install.ts `owns()`: count only services targeting this exact `data` directory so
+  // separate products installed in separate data directories on one machine do not collide.
+  if os == "darwin" {
+    let dir = home + "/Library/LaunchAgents/"
+    let needle = "<key>STILLFAIL_DATA</key><string>" + xml_escape(data) + "</string>"
+    let mut owned = 0
+    let mut owned_text = ""
+    for name in ["fail.still.station.plist", "build.monoid.station.plist", "surf.comma.station.plist"] {
+      let path = dir + name
+      if !exists_fn(path) { continue }
+      match read_fn(path) {
+        Ok(text) => {
+          if text.contains(needle) {
+            owned += 1
+            owned_text = text
+          }
+        }
+        Err(_) => return false
+      }
+    }
+    if owned > 1 { return false }
+    if owned == 1 { return service_points_to(owned_text, data, app) }
+    return true
+  }
+  let config_base = match xdg_config {
+    Some(x) if x != "" => x
+    _ => home + "/.config"
+  }
+  let unit_dir = config_base + "/systemd/user/"
+  let mut owned = 0
+  let mut owned_text = ""
+  for name in ["stillfail-station.service", "stillfail.service", "monoid-station.service", "monoid.service"] {
+    let path = unit_dir + name
+    if !exists_fn(path) { continue }
+    match read_fn(path) {
+      Ok(text) => {
+        if systemd_unit_owns_data(text, data) {
+          owned += 1
+          owned_text = text
+        }
+      }
+      Err(_) => return false
+    }
+  }
+  if owned > 1 { return false }
+  if owned == 1 { return service_points_to(owned_text, data, app) }
+  true
+}
+
+// Default Windows installs delete `<data>\windows.json` (`install-windows.ts`); only custom
+// task/bin/admin installs retain it. Windows default task changes are covered by
+// `STILLFAIL_SERVICE_TEMPLATE_REV` checked inside `station-apply` after unpacking the new archive.
+fn check_windows_task_ready(
+  data : String,
+  exists_fn : (String) -> Bool,
+  read_fn : (String) -> Result[String, String],
+) -> Bool {
+  let path = nodepath::join("\\", [data, "windows.json"])
+  if !exists_fn(path) { return true }
+  match read_fn(path) {
+    Ok(text) => match base_codec::json_parse(strip_utf8_bom(text).trim()) { Ok(Obj(_)) => true; _ => false }
+    Err(_) => false
+  }
+}
+
+/// Pure preflight for switching an update to native `stillfail-updater station-apply`.
+/// Returns `None` whenever legacy shell/PowerShell handling is required.
+fn native_preflight(
+  os : String,
+  home : String,
+  xdg_config : Option[String],
+  data : String,
+  app : String,
+  given : Array[(String, String)],
+  exists_fn : (String) -> Bool,
+  read_fn : (String) -> Result[String, String],
+) -> Option[NativeUpdateArgs] {
+  let archive = match find_env_pair(given, "STILLFAIL_ARCHIVE") {
+    Some(p) if p != "" && exists_fn(p) => p
+    _ => return None
+  }
+  let sha256 = match find_env_pair(given, "STILLFAIL_RELEASE_SHA256") {
+    Some(h) if is_hex64(h) => h
+    _ => return None
+  }
+  let channel = match find_env_pair(given, "STILLFAIL_CHANNEL") {
+    Some(c) if c != "" => c
+    _ => "stable"
+  }
+  let service_ok = if os == "win32" {
+    check_windows_task_ready(data, exists_fn, read_fn)
+  } else {
+    check_unix_service_matches(os, home, xdg_config, data, app, exists_fn, read_fn)
+  }
+  if !service_ok { return None }
+  Some(NativeUpdateArgs::{ archive: archive, sha256: sha256, channel: channel })
+}
+
+fn native_apply_args(
+  data : String,
+  app : String,
+  archive : String,
+  sha256 : String,
+  channel : String,
+  run : String,
+  log_path : String,
+) -> Array[String] {
+  [
+    "station-apply",
+    "--data", data,
+    "--app", app,
+    "--archive", archive,
+    "--sha256", sha256,
+    "--channel", channel,
+    "--run", run,
+    "--log", log_path,
+    "--write-exit",
+  ]
+}
+
+fn native_apply_env(data : String, given : Array[(String, String)]) -> (Array[(String, String)], Array[String]) {
+  let env_set : Array[(String, String)] = [("STILLFAIL_DATA", data)]
+  for key in ["STILLFAIL_HANDOFF_WAIT", "STILLFAIL_HANDOFF_WAIT_SEC", "STILLFAIL_NO_RESCUE"] {
+    match find_env_pair(given, key) {
+      Some(v) if v != "" => env_set.push((key, v))
+      _ => ()
+    }
+  }
+  let env_unset = [
+    "STILLFAIL_ARCHIVE",
+    "STILLFAIL_INSTALLER_HANDED",
+    "STILLFAIL_UPDATER_HANDED",
+    "STILLFAIL_RELEASE_BUILD",
+    "STILLFAIL_FORCE_RESTART",
+    "STILLFAIL_APPLY_BASE",
+  ]
+  (env_set, env_unset)
+}
+
+fn clear_old_update_exits(w : World, run_dir : String, sep : String) -> Unit {
+  for name in ["update.exit", "update.step", "update.log"] {
+    let _ = fs_remove(w, nodepath::join(sep, [run_dir, name]))
+  }
+  for name in fs_list_dir(w, run_dir) {
+    if name.starts_with("update.exit.") && is_all_ascii_digits(name.slice(12, name.length())) {
+      let _ = fs_remove(w, nodepath::join(sep, [run_dir, name]))
+    }
+  }
+}
+
+fn try_start_native_updater_with(
+  w : World,
+  os : String,
+  home : String,
+  xdg_config : Option[String],
+  data : String,
+  app : String,
+  script : String,
+  given : Array[(String, String)],
+  version : String,
+  at : Int64,
+  exists_fn : (String) -> Bool,
+  read_fn : (String) -> Result[String, String],
+  probe_fn : (String) -> Bool,
+  spawn_fn : (String, Array[String], Array[(String, String)], Array[String], String) -> Bool,
+) -> Option[(StartedUpdate, PendingFallback)] {
+  let nav = match native_preflight(os, home, xdg_config, data, app, given, exists_fn, read_fn) {
+    Some(x) => x
+    None => return None
+  }
+  let is_win = os == "win32"
+  let sep = os_path_sep(os)
+  let updater_bin = nodepath::join(sep, [app, "station", if is_win { "stillfail-updater.exe" } else { "stillfail-updater" }])
+  if !exists_fn(updater_bin) || !probe_fn(updater_bin) { return None }
+  let bytes = match station_sys::read_file_strict(updater_bin) {
+    Ok(b) => b
+    Err(_) => return None
+  }
+  let run_dir = nodepath::join(sep, [data, "run"])
+  if !fs_mkdir_p(w, run_dir) { return None }
+  // Avoid UAC heuristic tokens (update/install/setup/patch) in the Windows copy name.
+  let copy_bin = nodepath::join(sep, [run_dir, if is_win { "stillfail-apply.exe" } else { "stillfail-apply" }])
+  let mode = if is_win { 384 } else { 493 }
+  if !station_sys::write_file_atomic(copy_bin, bytes, mode=mode) { return None }
+  if !is_win { let _ = station_sys::chmod(copy_bin, 493) }
+  let from = station_version_in(w, app)
+  let started_path = nodepath::join(sep, [run_dir, "update.started"])
+  let started = update_started_json(at, from, station_sys::boot_id(), to=Some(version), run=Some(at))
+  if !station_sys::write_file_atomic(started_path, base_codec::json_stringify(started).to_bytes()) {
+    host_upkeep::station_log_warn(w, "updates", "update.started not written; falling back to legacy station installer", [])
+    return None
+  }
+  let run = at.to_string()
+  clear_old_update_exits(w, run_dir, sep)
+  let log_path = nodepath::join(sep, [run_dir, "update.log"])
+  let args = native_apply_args(data, app, nav.archive, nav.sha256, nav.channel, run, log_path)
+  let (env_set, env_unset) = native_apply_env(data, given)
+  if !spawn_fn(copy_bin, args, env_set, env_unset, log_path) {
+    let _ = fs_remove(w, started_path)
+    return None
+  }
+  host_upkeep::station_log_info(w, "updates", "updating the station", [("to", base_codec::json_str(version)), ("via", base_codec::json_str("native"))])
+  let st = StartedUpdate::{ version: version, from: from, at: at }
+  let fb = PendingFallback::{
+    script: script,
+    given: given.to_imm(),
+    version: version,
+    at: at,
+    run: run,
+  }
+  Some((st, fb))
+}
+
+fn try_start_native_updater(
+  w : World,
+  stop : host_runtime::CancelToken,
+  data : String,
+  app : String,
+  script : String,
+  given : Array[(String, String)],
+  version : String,
+  at : Int64,
+) -> Option[(StartedUpdate, PendingFallback)] {
+  let os = station_sys::os_name()
+  let home = station_sys::env_homedir()
+  let xdg_config = env_get(w, "XDG_CONFIG_HOME")
+  try_start_native_updater_with(
+    w,
+    os,
+    home,
+    xdg_config,
+    data,
+    app,
+    script,
+    given,
+    version,
+    at,
+    fn(p : String) -> Bool { fs_exists(w, p) },
+    fn(p : String) -> Result[String, String] { fs_read(w, p) },
+    fn(bin : String) -> Bool {
+      match host_upkeep::run_output(w, stop, [bin, "--version"], 5000) {
+        Ok(out) => out.contains("station-apply")
+        Err(_) => false
+      }
+    },
+    fn(prog : String, args : Array[String], env_set : Array[(String, String)], env_unset : Array[String], log_path : String) -> Bool {
+      host_upkeep::spawn_detached_to_log(prog, args, env_set, env_unset, log_path)
+    },
+  )
+}
