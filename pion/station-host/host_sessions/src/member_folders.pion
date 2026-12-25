@@ -2,6 +2,7 @@ import "base_codec" as b
 import "crypto"
 import "host_http"
 import "host_mesh"
+import "readops_core"
 import "sql_db"
 import "ws_records"
 
@@ -86,7 +87,7 @@ fn batch_pin(db : sql_db::Db, ask : host_mesh::MemberAsk, pins : Array[b::Json])
   Ok(b::json_obj([("applied",b::json_int64(pins.length().to_int64())),("skipped",b::json_int64((items.length()-pins.length()).to_int64())),("previous",b::json_arr(previous))]))
 }
 
-let FOLDER_CANDIDATES : String = "WITH manual AS (SELECT value FROM json_each(?4)), candidates AS ( SELECT COALESCE(NULLIF(s.conv,''),s.key) AS anchor,s.key AS candidate,t.project,t.id, (?5 OR lower(t.created_by)=lower(?1) OR lower(s.created_by)=lower(?1) OR EXISTS ( SELECT 1 FROM entries e WHERE e.thread=t.id AND e.kind='message' AND e.author_kind='person' AND (lower(e.author)=lower(?1) OR e.author IN (SELECT slack_user FROM identities WHERE lower(viewer)=lower(?1)))) OR EXISTS (SELECT 1 FROM pins WHERE viewer=?1 AND session=s.key)) AS mine FROM threads t JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session WHERE t.hidden_at IS NULL AND t.archived_at IS NULL AND s.archived_at IS NULL AND (s.ws=?2 OR (?3 AND s.ws IS NULL)) AND NULLIF(t.project,'') IS NOT NULL ) SELECT c.anchor,c.candidate,c.project,p.at,p.folder FROM candidates c LEFT JOIN pins p ON p.viewer=?1 AND p.session=c.anchor WHERE c.mine OR c.anchor IN manual OR p.session IS NOT NULL ORDER BY c.id,c.anchor"
+let FOLDER_CANDIDATES : String = "WITH manual AS (SELECT value FROM json_each(?4)), mine_ids AS (SELECT value FROM json_each(?7)), candidates AS ( SELECT COALESCE(NULLIF(s.conv,''),s.key) AS anchor,s.key AS candidate,t.project,t.id, (?5 OR (?6 != '' AND (lower(t.created_by)=lower(?6) OR lower(s.created_by)=lower(?6) OR t.created_by IN mine_ids OR s.created_by IN mine_ids OR (substr(t.created_by,1,6)='slack:' AND instr(substr(t.created_by,7),':')>0 AND substr(t.created_by,instr(substr(t.created_by,7),':')+7) IN mine_ids) OR (substr(s.created_by,1,6)='slack:' AND instr(substr(s.created_by,7),':')>0 AND substr(s.created_by,instr(substr(s.created_by,7),':')+7) IN mine_ids) OR EXISTS ( SELECT 1 FROM entries e WHERE e.thread=t.id AND e.kind='message' AND e.author_kind='person' AND (lower(e.author)=lower(?6) OR e.author IN mine_ids OR (substr(e.author,1,6)='slack:' AND instr(substr(e.author,7),':')>0 AND substr(e.author,instr(substr(e.author,7),':')+7) IN mine_ids))))) OR (?6 != '' AND EXISTS (SELECT 1 FROM pins WHERE viewer=?6 AND session=s.key))) AS mine FROM threads t JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session WHERE t.hidden_at IS NULL AND t.archived_at IS NULL AND s.archived_at IS NULL AND (s.ws=?2 OR (?3 AND s.ws IS NULL)) AND NULLIF(t.project,'') IS NOT NULL ) SELECT c.anchor,c.candidate,c.project,p.at,p.folder FROM candidates c LEFT JOIN pins p ON ?6 != '' AND p.viewer=?6 AND p.session=c.anchor WHERE c.mine OR c.anchor IN manual OR p.session IS NOT NULL ORDER BY c.id,c.anchor"
 let MIGRATE_PIN : String = "INSERT INTO pins(viewer,session,at,folder) VALUES(?1,?2,?3,?4) ON CONFLICT(viewer,session) DO UPDATE SET folder=COALESCE(NULLIF(pins.folder,''),excluded.folder)"
 
 fn migrate_folders(db : sql_db::Db,ask : host_mesh::MemberAsk,keys : Array[b::Json],pins : Array[b::Json]) -> Result[b::Json,sql_db::SqlError] {
@@ -101,7 +102,11 @@ fn migrate_folders(db : sql_db::Db,ask : host_mesh::MemberAsk,keys : Array[b::Js
     return Ok(b::json_obj([("migratedCount",b::json_int64(0L)),("discoveredFolders",list)]))
   }
   let viewer = b::json_str(ask.viewer.email)
-  let rows = db.all(FOLDER_CANDIDATES,[viewer,keys[0],b::json_bool(ask.viewer.home),b::json_str(b::json_stringify(manual)),single])?
+  let mine_email = readops_core::accounts_of(db)?.viewer(b::json_obj([("sub",b::json_str(ask.viewer.sub)),("email",viewer)]))
+  let slack_users = readops_core::viewer_slack_users_as(db,mine_email)?
+  let slack_json : Array[b::Json] = []
+  for u in slack_users { slack_json.push(b::json_str(u)) }
+  let rows = db.all(FOLDER_CANDIDATES,[viewer,keys[0],b::json_bool(ask.viewer.home),b::json_str(b::json_stringify(manual)),single,b::json_str(mine_email),b::json_str(b::json_stringify(b::json_arr(slack_json)))])?
   let folders = prop(folder_doc(db,keys)?,"folders")
   let seen : Map[String,Bool] = Map::new()
   let ids : Map[String,Bool] = Map::new()
@@ -119,10 +124,10 @@ fn migrate_folders(db : sql_db::Db,ask : host_mesh::MemberAsk,keys : Array[b::Js
       discovered.push(b::json_obj([("id",fid),("name",b::json_str(name))]))
     }
     let anchor = text_column(row,"anchor")
-    if text_column(row,"folder") != "" || seen.contains(anchor) || is_gone_record(prop(folders,id)) { continue }
+    if mine_email == "" || text_column(row,"folder") != "" || seen.contains(anchor) || is_gone_record(prop(folders,id)) { continue }
     seen.set(anchor,true)
     let key = b::json_str(anchor)
-    let _ = db.run(MIGRATE_PIN,[viewer,key,now,fid])?
+    let _ = db.run(MIGRATE_PIN,[b::json_str(mine_email),key,now,fid])?
     let at = match sql_db::row_val(row,"at") { Null => now; n => n }
     pins.push(folder_pin_event(key,at,fid))
   }

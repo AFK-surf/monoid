@@ -742,6 +742,13 @@ fn feishu_person_picture(user : base_codec::Json) -> String {
 }
 
 // `user`'s name learned from Feishu before their message is handed on; an app (`cli_…`) goes by its id.
+/// Preferred normalized email from a Feishu/Lark user object (`enterprise_email` first, then `email`).
+pub fn feishu_user_email(u : base_codec::Json) -> String {
+  let ent = j_str(u, "enterprise_email").trim()
+  let raw = if ent != "" { ent } else { j_str(u, "email").trim() }
+  http::ascii_lower(raw)
+}
+
 fn feishu_learn_person(
   w : World,
   stop : host_runtime::CancelToken,
@@ -751,6 +758,8 @@ fn feishu_learn_person(
   connect : String,
   user : String,
   data~ : String = "",
+  domain~ : String = "",
+  tenant_key~ : String = "",
 ) -> Unit {
   if user == "" || people.known(connect, user).is_some() { return }
   let now = clock_now_ms(w)
@@ -779,12 +788,17 @@ fn feishu_learn_person(
       Ok(parsed) => {
         let d = base_codec::json_get(parsed, "data").unwrap_or(base_codec::json_null())
         let u = base_codec::json_get(d, "user").unwrap_or(base_codec::json_null())
+        let uid = j_str(u, "union_id").trim()
+        if uid != "" && data != "" {
+          let eff_tk = if tenant_key != "" { tenant_key } else { feishu_tenant_of(connect) }
+          if eff_tk != "" { let _ = feishu_unions_note(data, domain, eff_tk, user, uid, now_ms=now) }
+        }
         let name = feishu_person_name(u)
         if name != "" {
           ok = true
           people.learn(connect, user, name)
           if data != "" {
-            namebook_note_person(data, "feishu", connect, user, name, http::ascii_lower(j_str(u, "email").trim()), feishu_person_picture(u), now)
+            namebook_note_person(data, "feishu", connect, user, name, feishu_user_email(u), feishu_person_picture(u), now)
           }
         }
       }

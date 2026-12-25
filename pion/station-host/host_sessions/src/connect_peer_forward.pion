@@ -287,10 +287,40 @@ fn build_forward_connect_event(
   quoted : String = "",
   quoted_text : String = "",
   quoted_files_json : String = "",
+  data~ : String = "",
 ) -> base_codec::Json {
   let (known_id, known_origin) = connect_known_of(entry.id, here)
   let described = build_connect_described(entry, ws, bot_user_id, surface_team_of(ev.surface))
-  let event_json = chat_event_of(ev, quoted=quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json)
+  let raw_event = chat_event_of(ev, quoted=quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json)
+  let event_json = if data != "" && entry.kind == "feishu" && !ev.from_bot && field(raw_event, "type") == "message" {
+    let dom = host_connects::feishu_union_domain(entry.feishu_domain)
+    let tk = match feishu_real_tenant_of(ev.surface, ev.connect_id) {
+      Some(t) => t
+      None => host_connects::feishu_tenant_of(ev.connect_id)
+    }
+    let uid = host_connects::feishu_union_of(data, dom, tk, ev.author)
+    if uid != "" && dom != "" && tk != "" {
+      match prop(raw_event, "message") {
+        Obj(mfs) => {
+          base_codec::json_obj_set(mfs, "unionId", base_codec::json_str(uid))
+          base_codec::json_obj_set(mfs, "unionDomain", base_codec::json_str(dom))
+          base_codec::json_obj_set(mfs, "unionTenant", base_codec::json_str(tk))
+          match raw_event {
+            Obj(efs) => {
+              base_codec::json_obj_set(efs, "message", base_codec::json_obj(mfs))
+              base_codec::json_obj(efs)
+            }
+            _ => raw_event
+          }
+        }
+        _ => raw_event
+      }
+    } else {
+      raw_event
+    }
+  } else {
+    raw_event
+  }
   base_codec::json_obj([
     ("method", base_codec::json_str("connect.event")),
     ("workspace", base_codec::json_str(ws)),
@@ -416,7 +446,7 @@ fn maybe_forward_connect_inbound(
   }
   let live = live_bot_ids_by_connect(connects)
   let bot_id = live.get(entry.id).unwrap_or("")
-  let req = build_forward_connect_event(here, ws, entry, bot_id, ev, quoted=quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json)
+  let req = build_forward_connect_event(here, ws, entry, bot_id, ev, quoted=quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json, data=data)
   match owner_box {
     Some(box) => {
       // (read only where a fresh chat may be placed: a brand-new thread, or one whose station left. A store that cannot

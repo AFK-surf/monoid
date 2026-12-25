@@ -6,6 +6,7 @@ import "host_http"
 import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
+import "readops_core"
 import "sql_db"
 import "station_drivers"
 import "station_sys"
@@ -306,7 +307,14 @@ fn build_overview_fields(
   batch_prewarm_session_ws(db, sight, active_keys, warm_keys, batch)
   let features = batch_features(cfg, app_dir, data, batch)
   let mcp_servers = batch_mcp_servers(w, owner, cfg, batch)
-  let slack_users = batch_slack_users(db, by, batch)
+  let slack_by = match viewer {
+    Some(v) => match readops_core::accounts_of(db) {
+      Ok(a) => a.viewer(base_codec::json_obj([("sub", base_codec::json_str(v.sub)), ("email", base_codec::json_str(v.email))]))
+      Err(_) => ""
+    }
+    None => "local"
+  }
+  let slack_users = batch_slack_users(db, slack_by, batch)
   let disk = batch_disk(data, batch)
   let overview = [
     ("connects", base_codec::json_arr(connects_arr)),

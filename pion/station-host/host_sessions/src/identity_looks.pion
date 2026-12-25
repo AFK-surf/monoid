@@ -72,11 +72,12 @@ fn PlatformUsersJob::run(self : PlatformUsersJob, w : World, reads : Option[Inde
   match stopped_store_open(self.data, 5000, reads) {
     Ok(db) => {
       let home = home_workspace(w, self.data).unwrap_or("")
+      let now_ms = host_shim::wall_ms()
+      let skip = Some(fn(connect : String, user : String) -> Bool {
+        historical_user_actionable_skip(w, db, self.data, now_ms, connect, user)
+      })
       for ask in self.asked {
-        let users : Array[HistoricalPlatformUser] = []
-        for u in collect_historical_platform_users(w, db, self.data, home, filter_ws=optional(ask.0)) {
-          if !platform_user_bound(db, u.user, remote_meta_cache_get(u.connect, "userEmail", u.user).unwrap_or("")) { users.push(u) }
-        }
+        let users = collect_historical_platform_users(w, db, self.data, home, filter_ws=optional(ask.0), skip_user=skip)
         if users.length() > 0 { found.push(FoundPlatformUsers::{ ws: ask.0, members: ask.1, users: users.to_imm() }) }
       }
       db.close()
