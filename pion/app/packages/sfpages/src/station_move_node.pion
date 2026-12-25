@@ -556,7 +556,10 @@ pub fn station_move_all_confirm(core : settings::Core, address : String, v : Opt
     ]
   }
   let skipped : signals::Signal[Array[String]] = signals::signal([])
-  let movable = v.modules.items
+  let movable : Array[core_bus::TypedMoveModule] = []
+  for m in v.modules.items {
+    if m.action == "move" { movable.push(m) }
+  }
   sf::confirm(action, summary, action, fn() {
     if back {
       settings::act(core, sf::t("web-pages.stations.move.allBack"), "move.back", settings::obj([("station", settings::str(address)), ("from", settings::str(to)), ("all", codec::Json::True)]))
@@ -579,25 +582,25 @@ pub fn station_move_all_confirm(core : settings::Core, address : String, v : Opt
         |> ignore
         sf::words_node(sec, fn() { sf::t("web-pages.stations.move.modulesToMove") }, fn() { sf::theme().rows.note }, loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
         sf::dialog_group_node(sec, fn(g) {
-        for m in movable {
-          let mid = m.id
-          let is_accounts = mid == "accounts"
-          sf::check_row_node(
-            g,
-            fn() { sf::t("web-pages.stations.move.module." + mid) },
-            fn() { !skipped.get().contains(mid) },
-            fn(on) {
-              let next : Array[String] = []
-              for x in signals::untracked(fn() { skipped.get() }) {
-                if x != mid { next.push(x) }
-              }
-              if !on { next.push(mid) }
-              skipped.set(next)
-            },
-            note=fn() { if is_accounts { sf::t("web-pages.stations.move.anthropicWarn") } else { "" } },
-            loc="src/sfpages/station_move_node.pion@stillfail",
-          )
-        }
+          for m in movable {
+            let mid = m.id
+            let is_accounts = mid == "accounts"
+            sf::check_row_node(
+              g,
+              fn() { sf::t("web-pages.stations.move.module." + mid) },
+              fn() { !skipped.get().contains(mid) },
+              fn(on) {
+                let next : Array[String] = []
+                for x in signals::untracked(fn() { skipped.get() }) {
+                  if x != mid { next.push(x) }
+                }
+                if !on { next.push(mid) }
+                skipped.set(next)
+              },
+              note=fn() { if is_accounts { sf::t("web-pages.stations.move.anthropicWarn") } else { "" } },
+              loc="src/sfpages/station_move_node.pion@stillfail",
+            )
+          }
         }, inset_out=false, loc="src/sfpages/station_move_node.pion@stillfail")
       }, loc="src/sfpages/station_move_node.pion@stillfail")
       |> ignore

@@ -210,6 +210,7 @@ fn MoveHandle::move_rest(
   skip_connects~ : Array[String] = [],
   with_accounts~ : Bool = true,
   skip_all_connects~ : Bool = false,
+  skip_chats~ : Bool = false,
 ) -> base_codec::Json {
   let (here,home) = here_of(plane)
   let lang = host_upkeep::config_lang(w,data)
@@ -255,12 +256,17 @@ fn MoveHandle::move_rest(
     let id = field(c,"id")
     if skip_connects.contains(id) { continue }
     let item = if id.contains("@") { id } else { id + "@" + here }
-    if has_refused_chats {
+    if has_refused_chats || skip_chats {
       match connect_has_unmoved_chats(data, home, ws, id) {
         Ok(true) => {
+          let why = if skip_chats {
+            lang.tr("station.move.why.moduleSkipped", [("need", lang.tr("station.move.module.chats", []))])
+          } else {
+            "connect still has chats that did not move"
+          }
           refused.push(base_codec::json_obj([
             ("item", base_codec::json_obj([("module", base_codec::json_str("connects")), ("id", base_codec::json_str(item))])),
-            ("why", base_codec::json_str("connect still has chats that did not move")),
+            ("why", base_codec::json_str(why)),
           ]))
           continue
         }
@@ -333,6 +339,7 @@ fn MoveHandle::move_non_routed_connects(
   handled_connects~ : Array[String] = [],
   moved_connects~ : Array[String] = [],
   with_accounts~ : Bool = true,
+  skip_chats~ : Bool = false,
 ) -> (base_codec::Json, Bool) {
   let (here, home) = here_of(plane)
   let lang = host_upkeep::config_lang(w, data)
@@ -386,6 +393,14 @@ fn MoveHandle::move_non_routed_connects(
     let awaiting_keys = match connect_session_keys(data, home, ws, id) {
       Ok(ks) => ks
       Err(e) => return (failed_item("connects", item, e), true)
+    }
+    if skip_chats && awaiting_keys.length() > 0 {
+      refused.push(base_codec::json_obj([
+        ("item", base_codec::json_obj([("module", base_codec::json_str("connects")), ("id", base_codec::json_str(item))])),
+        ("why", base_codec::json_str(lang.tr("station.move.why.moduleSkipped", [("need", lang.tr("station.move.module.chats", []))]))),
+      ]))
+      if !handled_connects.contains(id) { handled_connects.push(id) }
+      continue
     }
     if !host_upkeep::connect_asking_begin(data, id) {
       return (failed_item("connects", item, "connect " + id + " is moving already"), true)

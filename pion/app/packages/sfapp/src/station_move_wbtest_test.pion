@@ -428,6 +428,20 @@ test "全部迁移 at the first card's end, asked once naming the station and ho
   move_audit(t, "")
   if !(move_said(t, "全部迁移") && move_said(t, "Maple") && move_said(t, "9 项 · 1 项无法迁移")) { panic("assertion failed at station_move_wbtest.mbt:411: " + move_all_words(t)) }
   if !move_said(t, "含 Anthropic 账号时，跨地区 IP 变化可能触发风控。") { panic("missing Anthropic warning: " + move_all_words(t)) }
+  if t.query(.Checkbox, label="密钥库") is Some(_) {
+    panic("already-moved module 密钥库 must not appear as movable checkbox")
+  }
+  // Unchecking and re-checking omits skipModules; unchecking all disables 全部迁移.
+  for lbl in ["账号", "连接", "仓库缓存", "Station 设置", "聊天", "任务"] {
+    if t.query(.Checkbox, label=lbl) is Some(_) { t.click(.Checkbox, label=lbl) }
+  }
+  t.run_for(ui::move_most_ms)
+  move_pick(t, "全部迁移")
+  if !(move_calls(calls, "move.start").length() == 0) { panic("all-unchecked must disable 全部迁移") }
+  for lbl in ["账号", "连接", "仓库缓存", "Station 设置", "聊天", "任务"] {
+    if t.query(.Checkbox, label=lbl) is Some(_) { t.click(.Checkbox, label=lbl) }
+  }
+  t.run_for(ui::move_most_ms)
   t.click(.Checkbox, label="账号")
   t.click(.Checkbox, label="仓库缓存")
   t.run_for(ui::move_most_ms)

@@ -273,7 +273,15 @@ fn move_card_chosen(
   let default_key = if is_item { if back { "station.move.card.accountBackConfirm" } else { "station.move.card.accountConfirm" } } else { "station.move.card.confirm" }
   let confirm_label = if stored_confirm != "" { stored_confirm } else { move_words(lang, default_key, []) }
   let chosen_skips = if is_item {
-    match option_id { Some("confirm") => Some([]); Some(_) => None; None => if option.trim() == confirm_label.trim() { Some([]) } else { None } }
+    match option_id {
+      Some(id) => {
+        let k = id.trim()
+        if k == "confirm" { Some([]) }
+        else if k == "" { if option.trim() == confirm_label.trim() { Some([]) } else { None } }
+        else { None }
+      }
+      None => if option.trim() == confirm_label.trim() { Some([]) } else { None }
+    }
   } else {
     let stored_no_accts = field(a, "confirmNoAccounts")
     let no_accts_label = if stored_no_accts != "" { stored_no_accts } else { move_words(lang, "station.move.card.confirmNoAccounts", []) }

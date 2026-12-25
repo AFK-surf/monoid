@@ -329,7 +329,7 @@ fn full_move_lends(from_profiles : Option[Array[base_codec::Json]], to_profiles 
     let share_obj = present::cj_at(p, "share")
     let share = cj_string(share_obj, "id").unwrap_or("")
     // Matches station PR 1: unshared profiles are never auto-shared on a move, and restricted allow lists are never widened.
-    if share == "" { return false }
+    if share == "" || present::cj_true(share_obj, "borrowed") { return false }
     if to_station != "" {
       let auto_allow = present::cj_true(share_obj, "allowAuto")
       match base_codec::json_get(share_obj, "allow") {

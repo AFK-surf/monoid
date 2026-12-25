@@ -120,6 +120,11 @@ test "move-tool-bounded parity: multilingual option-id confirmation card survive
   ) { Ok(j) => j; Err(e) => panic(e) }
   let opts5 = match base_codec::json_get(posted5[0], "options") { Some(Arr(xs)) => xs; _ => panic("missing opts5") }
   debug_assert(opts5.length() == 2 && field(opts5[0], "id") == "confirm" && field(opts5[1], "id") == "decline", "confirm-no-accounts omitted when accounts already skipped")
+  // 6. parse_skip_modules rejects null and untrimmed module names (Node parity).
+  let bad_null = match base_codec::json_parse("{\"skipModules\":null}") { Ok(j) => j; Err(e) => panic(e) }
+  let bad_trim = match base_codec::json_parse("{\"skipModules\":[\" accounts \"]}") { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(parse_skip_modules(bad_null, true) is Err(_), "skipModules: null must be rejected")
+  debug_assert(parse_skip_modules(bad_trim, true) is Err(_), "untrimmed skipModules entry must be rejected")
   let _ = station_sys::unlink(dir + "/move/asks.json")
   let _ = station_sys::rmdir(dir + "/move")
   let _ = station_sys::rmdir(dir)

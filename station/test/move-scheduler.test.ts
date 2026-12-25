@@ -17,6 +17,7 @@ import { hearLines } from "../src/ops/log.ts";
 import { Refused } from "../src/mesh/bus.ts";
 import { Said, sayOf } from "../src/move/module.ts";
 import { code, type NoticeCode, render } from "../src/ops/notice-code.ts";
+import { connectsModule } from "../src/move/connects.ts";
 
 // (the scheduler's words in English here, as this file reads them)
 setStationLang("en");
@@ -599,4 +600,41 @@ test("all with skipModules leaves skipped lendable accounts untouched and refuse
   assert.equal(out2.refused.length, 1);
   assert.deepEqual(out2.refused[0].item, { module: "chats", id: "c3" });
   assert.equal(out2.refused[0].why, tr(stationLang(), "station.move.why.moduleSkipped", { need: tr(stationLang(), "station.move.module.repos") }));
+});
+
+
+test("skipModules accounts refuses bound connects and skipModules chats refuses non-routed connects with local chats", async () => {
+  const log: string[] = [];
+  const makeConnects = () => connectsModule({
+    own: () => [
+      { id: "sl-bound", name: "Slack Bound", kind: "slack", mode: "routed", boundProfiles: ["p1"] },
+      { id: "tg-bound", name: "TG Bound", kind: "telegram", mode: "single-session", boundProfiles: ["p1"] },
+      { id: "tg-chats", name: "TG Chats", kind: "telegram", mode: "single-session", boundProfiles: [] },
+      { id: "tg-empty", name: "TG Empty", kind: "telegram", mode: "single-session", boundProfiles: [] },
+    ],
+    chatsOf: async () => [],
+    keysOf: async (id) => (id === "tg-chats" ? ["chat-1"] : []),
+    runsOn: () => null,
+    move: async (id) => { log.push(`move connects/${id}`); },
+    ask: async () => ({}),
+    here: () => "st-a",
+  });
+  const s1 = new Scheduler({ data: mkdtempSync(join(process.env.STILLFAIL_TEST_TMP ?? tmpdir(), "move-")), modules: [fake("chats", [], [], log), makeConnects()] });
+  const out1 = await s1.move("ws1", "st-b", { all: true, skipModules: ["accounts"] });
+  assert.equal(out1.failed, null);
+  assert.deepEqual(log, ["move connects/tg-chats", "move connects/tg-empty"]);
+  const refIds1 = out1.refused.map((r) => r.item.id).sort();
+  assert.deepEqual(refIds1, ["sl-bound@st-a", "tg-bound@st-a"]);
+  for (const r of out1.refused) {
+    assert.equal(r.why, tr(stationLang(), "station.move.why.accountsSkipped"));
+  }
+
+  log.length = 0;
+  const s2 = new Scheduler({ data: mkdtempSync(join(process.env.STILLFAIL_TEST_TMP ?? tmpdir(), "move-")), modules: [fake("chats", [], [], log), makeConnects()] });
+  const out2 = await s2.move("ws1", "st-b", { all: true, skipModules: ["chats"] });
+  assert.equal(out2.failed, null);
+  assert.deepEqual(log, ["move connects/sl-bound", "move connects/tg-bound", "move connects/tg-empty"]);
+  assert.equal(out2.refused.length, 1);
+  assert.equal(out2.refused[0].item.id, "tg-chats@st-a");
+  assert.equal(out2.refused[0].why, tr(stationLang(), "station.move.why.moduleSkipped", { need: tr(stationLang(), "station.move.module.chats") }));
 });

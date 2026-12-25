@@ -709,7 +709,13 @@ export class Scheduler {
     // (an item refused by what moves nothing is refused before any need of it moves: nothing is moved for it)
     const notReady = new Map<string, string>();
     for (const p of chosen) {
-      const why = await this.#modules.get(p.module)!.ready?.(p, to);
+      const mod = this.#modules.get(p.module)!;
+      const skipWhy = skipMods !== null ? ((await mod.skipReason?.(p, skipMods, moveCtx)) ?? null) : null;
+      if (typeof skipWhy === "string") {
+        notReady.set(named(p), skipWhy);
+        continue;
+      }
+      const why = await mod.ready?.(p, to);
       if (typeof why === "string") notReady.set(named(p), why);
     }
     for (const p of chosen) {

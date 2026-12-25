@@ -43,11 +43,13 @@ export function connectsModule(d: ConnectsDeps): Module {
   /// The station the plan was made for: a connect is there only where it runs on that one (one moved to a third
   /// station is neither here nor there for this move).
   let target = "";
+  let lastWs = "";
   return {
     id: "connects",
     needs: ["chats"],
     async plan(ws, to, reads) {
       target = to;
+      lastWs = ws;
       const here = d.here();
       const items: Item[] = [];
       let probeTarget: Promise<{ consoleOnly: boolean; failed: unknown | null }> | null = null;
@@ -94,6 +96,22 @@ export function connectsModule(d: ConnectsDeps): Module {
         });
       }
       return items;
+    },
+    async skipReason(item, skip) {
+      const local = localOf(item.id, d.here());
+      const entry = d.own(lastWs).find((c) => c.id === local);
+      if (skip.has("accounts")) {
+        const bound = entry?.boundProfiles !== undefined ? entry.boundProfiles : (d.boundProfiles?.(local) ?? []);
+        if (bound.length > 0) return tr(stationLang(), "station.move.why.accountsSkipped");
+      }
+      if (skip.has("chats")) {
+        const kind = d.kindOf?.(local) ?? (entry ? { kind: entry.kind, mode: entry.mode } : null);
+        const routed = kind === null || ((kind.kind === "slack" || kind.kind === "feishu") && kind.mode !== "single-session");
+        if (!routed && ((await d.keysOf?.(local)) ?? []).length > 0) {
+          return tr(stationLang(), "station.move.why.moduleSkipped", { need: tr(stationLang(), "station.move.module.chats") });
+        }
+      }
+      return null;
     },
     async move(item, to) {
       const local = localOf(item.id, d.here());

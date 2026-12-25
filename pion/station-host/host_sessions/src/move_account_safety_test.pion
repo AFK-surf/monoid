@@ -51,6 +51,30 @@ test "account move and back confirmation cards persist metadata, enforce owner/a
     on_confirm_item=fn(_ws, _tn, _s, _by, _back, _body) { panic("must not confirm account card via confirm-no-accounts") },
   )
   debug_assert(h1b && confirmed.length() == 0, "confirm-no-accounts must not confirm account card")
+  // Blank option_id falls back to label; padded " confirm " confirms.
+  let _ = match ask_move_account_card(
+    dir, en, "chat:acct-1", "ws1", "st-b", "Beta", "acct-1", "Work", false, false, false, "",
+    fn(_s, title, card) { titles.push(title); posted.push(card); Ok(Some((7, "ts-1c"))) },
+  ) { Ok(v) => v; Err(e) => panic("ask_move_account_card h1c failed: " + e) }
+  let h1c = move_card_chosen(
+    dir, en, posted[posted.length() - 1], "lin@example.com", "Move account", 7L, "ts-1c", Some("   "),
+    fn(_s, msg) { notes.push(msg) },
+    fn(_ws, _to, _tn, _s, _by, _wb, _skip) { panic("must not call whole confirm") },
+    on_confirm_item=fn(ws, tn, s, by, back, body) { confirmed.push((ws, tn, s, by, back, body)); Ok(()) },
+  )
+  debug_assert(h1c && confirmed.length() == 1, "blank option_id should fall back to confirm label")
+  let _ = match ask_move_account_card(
+    dir, en, "chat:acct-1", "ws1", "st-b", "Beta", "acct-1", "Work", false, false, false, "",
+    fn(_s, title, card) { titles.push(title); posted.push(card); Ok(Some((7, "ts-1d"))) },
+  ) { Ok(v) => v; Err(e) => panic("ask_move_account_card h1d failed: " + e) }
+  let h1d = move_card_chosen(
+    dir, en, posted[posted.length() - 1], "lin@example.com", "other", 7L, "ts-1d", Some(" confirm "),
+    fn(_s, msg) { notes.push(msg) },
+    fn(_ws, _to, _tn, _s, _by, _wb, _skip) { panic("must not call whole confirm") },
+    on_confirm_item=fn(ws, tn, s, by, back, body) { confirmed.push((ws, tn, s, by, back, body)); Ok(()) },
+  )
+  debug_assert(h1d && confirmed.length() == 2, "padded confirm option_id should confirm")
+  confirmed.clear()
 
   // Back card confirms and builds `{from, module: "accounts", item, ...}` body.
   let _ = match ask_move_account_card(
@@ -61,7 +85,7 @@ test "account move and back confirmation cards persist metadata, enforce owner/a
     Err(e) => panic("ask_move_account_card back failed: " + e)
   }
   let h2 = move_card_chosen(
-    dir, en, posted[2], "lin@example.com", "Move account back", 7L, "ts-2", Some("confirm"),
+    dir, en, posted[posted.length() - 1], "lin@example.com", "Move account back", 7L, "ts-2", Some("confirm"),
     fn(_s, msg) { notes.push(msg) },
     fn(_ws, _to, _tn, _s, _by, _wb, _skip) { panic("must not call whole confirm") },
     on_confirm_item=fn(ws, to_name, sess, by, back, body) {

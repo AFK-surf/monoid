@@ -200,13 +200,13 @@ fn is_known_move_module(m : String) -> Bool {
 
 fn parse_skip_modules(b : base_codec::Json, allow : Bool) -> Result[Array[String], String] {
   let raw = match base_codec::json_get(b, "skipModules") {
-    None | Some(Null) => return Ok([])
+    None => return Ok([])
     Some(Arr(xs)) => xs
     _ => return Err("skipModules must be an array of module ids")
   }
   let out : Array[String] = []
   for x in raw {
-    let s = match x { Str(v) => v.trim(); _ => return Err("skipModules entries must be strings") }
+    let s = match x { Str(v) => v; _ => return Err("skipModules entries must be strings") }
     if !is_known_move_module(s) { return Err("unknown module in skipModules: " + s) }
     if !out.contains(s) { out.push(s) }
   }
