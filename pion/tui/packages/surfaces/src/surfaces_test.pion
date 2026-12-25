@@ -630,6 +630,66 @@ test "connect uses Core steps and masks tokens before drawing" {
   }
 }
 
+// The core makes `connectFlow` as a struct (`core_bus::TypedConnectFlow`) and says it here as that struct's JSON.
+test "the connect wizard draws and asks what the core says of each step" {
+  say(tui_words::Lang::En)
+  let shown = fn(flow : core_bus::TypedConnectFlow) -> (String, Settings) {
+    let settings = Settings::new(Route::Connect("example/station-a", ""), test_context(120, 42).settings)
+    settings.receive("connectFlow", decode(core_bus::view_text(core_bus::TypedView::ConnectFlow(flow)).1)) |> ignore
+    (scene_roundtrip(Surface::Configuration(settings), 120, 42), settings)
+  }
+  let base = { ..core_bus::TypedConnectFlow::blank(), can_create: true }
+  let step = fn(flow : core_bus::TypedConnectFlow, words : Array[String]) {
+    let (drawn, _) = shown(flow)
+    for w in words { require(drawn.contains(w), flow.step + " lost " + w + ": " + drawn) }
+  }
+  let bare = shown({ ..base, step: "team" }).0
+  require(!bare.contains("Create Slack app") && !bare.contains("null"), "a team step without teams: " + bare)
+  let team = core_bus::TypedSlackTeam::{ team_id: "T1", name: "Example", owner: None }
+  step({ ..base, step: "team", team: Some("T1"), teams: core_bus::Rows::of([team]), chosen: Some(team) }, ["T1", "Create Slack app"])
+  let scan = Some(core_bus::TypedFlowScan::{ url: "https://example.com", state: "waiting" })
+  step({ ..base, step: "feishuScan", platform: Some("feishu"), feishu: { ..core_bus::TypedFeishuFlow::blank(), registration: scan, state_text: Some("Scan it now") } }, ["Scan it now"])
+  step({ ..base, step: "weixinScan", platform: Some("weixin"), weixin: { ..core_bus::TypedWeixinFlow::blank(), needs_verify: true, state_text: Some("Type the code") } }, ["Type the code"])
+  let secret = { ..base, step: "feishuApp", platform: Some("feishu"), feishu: { ..core_bus::TypedFeishuFlow::blank(), app_id: "cli_example", app_secret: "private-value-A" } }
+  step(secret, ["cli_example"])
+  require(!shown(secret).0.contains("private-value"), "an app's secret appeared in the terminal")
+  step({ ..base, step: "groupForm", platform: Some("group"), group: { ..core_bus::TypedGroupFlow::blank(), server: "0123abcd" } }, ["0123abcd"])
+}
+
+// So are the add-profile pages, a connect's tokens and a station's variables.
+test "the add-profile pages, tokens and variables draw and ask what the core says of them" {
+  say(tui_words::Lang::En)
+  let shown = fn(route : Route, said : Array[(String, core_bus::TypedView)]) -> String {
+    let settings = Settings::new(route, test_context(120, 42).settings)
+    for s in said { settings.receive(s.0, decode(core_bus::view_text(s.1).1)) |> ignore }
+    scene_roundtrip(Surface::Configuration(settings), 120, 42)
+  }
+  let draws = fn(at : String, drawn : String, words : Array[String]) {
+    for w in words { require(drawn.contains(w), at + " lost " + w + ": " + drawn) }
+    require(!drawn.contains("null") && !drawn.contains("private-value"), at + " drew a secret or a null: " + drawn)
+  }
+  let page = fn(flow : core_bus::TypedProfileFlow, words : Array[String]) {
+    draws(flow.step + " " + flow.title, shown(Route::NewProfile("example/station-a"), [("profileFlow", core_bus::TypedView::ProfileFlow(flow))]), words)
+  }
+  let blank = core_bus::TypedProfileFlow::blank()
+  let tile = core_bus::TypedProvider::{ id: "kimi", name: "Kimi", mark: None, kind: "api-provider", runtime: None }
+  let group = core_bus::TypedProviderGroup::{ id: "labs", title: "Labs", providers: core_bus::Rows::of([tile]) }
+  page({ ..blank, step: "pick", title: "Pick one", groups: core_bus::Rows::of([group]) }, ["Pick one", "Kimi"])
+  let way = core_bus::TypedFlowChoice::{ id: "key", title: "A key", hint: "Paid by use" }
+  page({ ..blank, step: "method", title: "Which way", tile: Some(tile), choices: core_bus::Rows::of([way]) }, ["Which way", "A key"])
+  let at = fn(id : String) { core_bus::TypedFlowOption::{ id, label: "At " + id } }
+  let keyed = {
+    ..blank, step: "connect", tile: Some(tile), method: Some("key"), regions: core_bus::Rows::of([at("cn"), at("global")]), region: Some("cn"),
+    show_key: true, key: "private-value-A", key_label: "The key", can_submit: true, submit_label: "Check it",
+  }
+  page(keyed, ["cn", "The key", "Check it"])
+  let sign_in = core_bus::TypedFlowSignIn::{ runtime: Some("claude"), service: None, access: None, plan: None, provider: "Claude", kind: "claude" }
+  page({ ..blank, step: "connect", tile: Some(tile), method: Some("plan"), sign_in: Some(sign_in) }, ["Claude"])
+  let tokens = { ..core_bus::TypedTokenForm::blank(), app_token: "private-value-A", bot_token: "private-value-B", ready: true }
+  let manual = { ..core_bus::TypedConnectFlow::blank(), step: "manual", can_create: true }
+  draws("tokens", shown(Route::Connect("example/station-a", ""), [("connectFlow", core_bus::TypedView::ConnectFlow(manual)), ("slackTokens", core_bus::TypedView::SlackTokens(tokens))]), ["Bot token", "App token"])
+}
+
 test "PNG graphics preserve 4096 byte chunk boundaries and clipboard text stays encoded" {
   say(tui_words::Lang::En)
   // PNG signature and IHDR fields are enough to exercise the wire framing.

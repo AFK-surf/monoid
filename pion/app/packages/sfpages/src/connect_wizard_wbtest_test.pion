@@ -326,3 +326,52 @@ test "connect wizard: back from a station's wizard not answered yet, or refused,
     if sf::presenting() { panic("cancel closes the dialog (" + answer + ")") }
   }
 }
+
+///|
+/// The one station's wizard opened as the core says it, a mark with its struct beside it: what is drawn at `flow`, then
+/// what `press` asks of the core (the edits' inputs, as they go).
+fn cw_said(flow : core_bus::TypedConnectFlow, seen : Array[String], press : (ui::Tester) -> Unit, asked : Array[String]) -> Unit {
+  let mark = codec::Json::String("view 1")
+  let was = sfbase::chats_typed_lookup.v
+  sfbase::chats_typed_lookup.v = fn(v) { if physical_equal(v, mark) { Some(core_bus::TypedView::ConnectFlow(flow)) } else { was(v) } }
+  let calls : Array[(String, codec::Json)] = []
+  let t = cw_tester(1280.0, ["ws1/st1"], false, [], calls, topics=fn(name, _, got) {
+    if name == "connectFlow" { sfbase::Topic::{ ..got, value: Some(mark) } } else { got }
+  })
+  cw_add(t)
+  let words = cw_words(t)
+  for w in seen {
+    if !words.contains(w) { panic(flow.step + ": " + w + " is not drawn: " + words) }
+  }
+  press(t)
+  t.run_for(ui::move_most_ms)
+  sfbase::chats_typed_lookup.v = was
+  let edits = collections::arr_map(cw_calls(calls, "connect.flow.edit"), fn(c) { match settings::field(Some(c), "input") { Some(i) => i.stringify(), None => "" } })
+  for a in asked {
+    if !edits.contains(a) { panic(flow.step + ": " + a + " is not asked: " + edits.join(" ")) }
+  }
+}
+
+test "connect wizard: every kind of step draws and edits what the core says as a struct" {
+  let base = { ..core_bus::TypedConnectFlow::blank(), title: "A step", back: "close", number: 2, total: 4 }
+  let slack = fn(id : String, name : String, user : String) {
+    let owner = core_bus::TypedSlackTokenOwner::{ team_domain: Some(name), team_icon: None, user, email: None, image: None }
+    core_bus::TypedSlackTeam::{ team_id: id, name: name + " team", owner: Some(owner) }
+  }
+  let north = slack("T1", "north", "Lin")
+  cw_said({ ..base, step: "team", teams: core_bus::Rows::of([north, slack("T2", "south", "Alice")]), chosen: Some(north) }, ["A step", "2 / 4", "north team", "Lin", "north.slack.com"], fn(t) { t.tap_text("south team") }, ["{\"team\":\"T2\"}"])
+  let bot = core_bus::TypedBotIdentity::{ bot_name: Some("Example bot"), username: Some("example_bot"), tenant: Some(core_bus::TypedBotTenant::{ name: "Example" }) }
+  let feishu = { ..core_bus::TypedFeishuFlow::blank(), way: "app", app_id: "cli_example", errors: core_bus::Rows::of(["first", "second"]), verified: true, identity: Some(bot) }
+  cw_said({ ..base, step: "feishuApp", platform: Some("feishu"), feishu }, ["first" + sf::t("web-pages.connect.errorSep") + "second", sf::t("web-pages.connect.feishu.verified", args=[("bot", "Example bot"), ("tenant", "Example")])], fn(t) {
+    t.click(.Switch, label=sf::t("web-pages.connect.feishu.lark"))
+  }, ["{\"feishu\":{\"lark\":true}}"])
+  let telegram = { ..core_bus::TypedTelegramFlow::blank(), verified: true, identity: Some(bot), webhook: Some("https://example.com/hook") }
+  cw_said({ ..base, step: "telegramToken", platform: Some("telegram"), telegram }, ["@example_bot · Example bot", sf::t("web-pages.connect.telegram.webhook", args=[("url", "https://example.com/hook")])], fn(t) {
+    t.click(.Switch, label=sf::t("web-pages.connect.telegram.takeOver"))
+  }, ["{\"telegram\":{\"takeOver\":true}}"])
+  let weixin = { ..core_bus::TypedWeixinFlow::blank(), registration: Some(core_bus::TypedFlowScan::{ url: "https://example.com", state: "verify" }), state_text: Some("Type the code"), needs_verify: true }
+  cw_said({ ..base, step: "weixinScan", platform: Some("weixin"), weixin }, ["Type the code", sf::t("web-pages.connect.weixin.verifyCode"), sf::t("web-pages.connect.weixin.verify")], fn(_) { }, [])
+  let group = { ..core_bus::TypedGroupFlow::blank(), server: "abc", server_error: Some("Not an id"), error: Some("Not let in") }
+  cw_said({ ..base, step: "groupForm", platform: Some("group"), group }, ["Not an id", "Not let in"], fn(_) { }, [])
+  cw_said({ ..base, step: "weixinBind", platform: Some("weixin"), no_models: true }, [sf::t("web-pages.connect.noModels")], fn(_) { }, [])
+}

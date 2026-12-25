@@ -109,6 +109,31 @@ pub fn same_held[T](a : Option[T], b : Option[T]) -> Bool {
   }
 }
 
+/// The connect being added (`connectFlow`), its step "" while not answered.
+pub fn connect_flow_of(v : Option[codec::Json]) -> core_bus::TypedConnectFlow {
+  match view_said("connectFlow", v) { Some(core_bus::TypedView::ConnectFlow(x)) => x; _ => core_bus::TypedConnectFlow::blank() }
+}
+
+/// The profile being added (`profileFlow`), its step "" while not answered.
+pub fn profile_flow_of(v : Option[codec::Json]) -> core_bus::TypedProfileFlow {
+  match view_said("profileFlow", v) { Some(core_bus::TypedView::ProfileFlow(x)) => x; _ => core_bus::TypedProfileFlow::blank() }
+}
+
+/// A connect's two tokens as the core has them (`slackTokens`), blank while not answered.
+pub fn slack_tokens_of(v : Option[codec::Json]) -> core_bus::TypedTokenForm {
+  match view_said("slackTokens", v) { Some(core_bus::TypedView::SlackTokens(x)) => x; _ => core_bus::TypedTokenForm::blank() }
+}
+
+/// A station's variables being edited (`agentEnvForm`), none while its form is not opened.
+pub fn agent_env_of(v : Option[codec::Json]) -> Option[core_bus::TypedAgentEnvForm] {
+  match view_said("agentEnvForm", v) { Some(core_bus::TypedView::AgentEnvForm(x)) => Some(x); _ => Option::None }
+}
+
+/// What a call is asked with, a part of it a struct, as JSON (`part_of` the other way).
+pub fn part_json[T : json::WriteJson](v : T) -> codec::Json {
+  match codec::parse_json(json::to_string(v)) { Ok(j) => j; Err(_) => codec::Json::Null }
+}
+
 /// A part of a value still told as JSON (a form's, a call's answer) as the struct a view says it as.
 pub fn part_of[T : json::FromJson](v : Option[codec::Json]) -> Option[T] {
   guard v is Some(j) else { return Option::None }

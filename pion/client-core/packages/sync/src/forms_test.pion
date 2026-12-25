@@ -20,8 +20,48 @@ fn fm_form_params(form : String, input : String) -> String {
   "{\"station\":\"" + ch_st("st1") + "\",\"form\":\"" + form + "\",\"input\":" + input + "}"
 }
 
+/// `v` without the options it does not have: a struct says them `null`, a shape leaves them out.
+fn fm_said(v : base_codec::Json) -> base_codec::Json {
+  match v {
+    base_codec::Json::Obj(fields) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for f in fields {
+        if !(f.1 is base_codec::Json::Null) { out.push((f.0, fm_said(f.1))) }
+      }
+      base_codec::json_obj(out)
+    }
+    base_codec::Json::Arr(items) => {
+      let out : Array[base_codec::Json] = []
+      for x in items { out.push(fm_said(x)) }
+      base_codec::json_arr(out)
+    }
+    _ => v
+  }
+}
+
+/// A form's topic as JSON, as its struct writes it: in every state a test asks held to its declared shape with nothing
+/// left out (`agentEnvForm` declares none).
 fn fm_form_topic(core : ClientCore, id : Int, topic : String, form : String) -> base_codec::Json {
-  ch_topic(core, id, "{\"topic\":\"" + topic + "\",\"station\":\"" + ch_st("st1") + "\",\"form\":\"" + form + "\"}")
+  let v = ch_topic(core, id, "{\"topic\":\"" + topic + "\",\"station\":\"" + ch_st("st1") + "\",\"form\":\"" + form + "\"}")
+  let shape = match topic {
+    "connectFlow" if ch_s(v, "step") != "absent" => "ConnectFlowView"
+    "profileFlow" if ch_s(v, "step") != "absent" => "ProfileFlowView"
+    "slackTokens" if ch_s(v, "appToken") != "absent" => "SlackTokensView"
+    _ => return v
+  }
+  let shaped = base_codec::json_stringify(fm_said(present::as_shaped(shape, v)))
+  ch_must(shaped == base_codec::json_stringify(fm_said(v)), "its declared shape: " + shaped + "\nas said: " + base_codec::json_stringify(v))
+  v
+}
+
+/// A form opened or edited, and what its topic says then (the call answers none of it).
+fn fm_form_ok(core : ClientCore, id : Int, call : String, topic : String, form : String, input : String) -> base_codec::Json {
+  ch_must(base_codec::json_stringify(ch_ok(core, id, call, fm_form_params(form, input))) == "null", call + " answers nothing")
+  fm_form_topic(core, 1000 + id, topic, form)
+}
+
+fn fm_flow_ok(core : ClientCore, id : Int, call : String, form : String, input : String) -> base_codec::Json {
+  fm_form_ok(core, id, call, "connectFlow", form, input)
 }
 
 test "agentEnv.form: opened as the station has them, a line that does not read keeps it from being saved, saved as the station takes it" {
@@ -30,9 +70,9 @@ test "agentEnv.form: opened as the station has them, a line that does not read k
   let core = ch_core(rt, st1)
   ch_overview(core, "st1", fm_ov_env())
   ch_must(base_codec::json_stringify(fm_form_topic(core, 1, "agentEnvForm", "e")) == "null", "none open: null")
-  let opened = ch_ok(core, 2, "agentEnv.form.open", fm_form_params("e", "{}"))
+  let opened = fm_form_ok(core, 2, "agentEnv.form.open", "agentEnvForm", "e", "{}")
   ch_must(ch_s(opened, "text") == "A=1\nTOKEN=••••" && ch_s(opened, "dirty") == "false" && ch_s(opened, "errors") == "0", "as the station has them: " + base_codec::json_stringify(opened))
-  let bad = ch_ok(core, 3, "agentEnv.form.edit", fm_form_params("e", "{\"text\":\"A=1\\nnot a pair\"}"))
+  let bad = fm_form_ok(core, 3, "agentEnv.form.edit", "agentEnvForm", "e", "{\"text\":\"A=1\\nnot a pair\"}")
   ch_must(ch_s(bad, "errors") == "1" && ch_s(bad, "dirty") == "true", "a line not read: " + base_codec::json_stringify(bad))
   let (code, words) = ch_refused(core, 4, "agentEnv.form.save", fm_form_params("e", "{}"))
   ch_must(code == "invalid_params" && words == i18n::tr("zh", "core-misc.agentEnv.fix") && st1.count("PUT", "/agent-env") == 0, "refused, nothing asked: " + words)
@@ -124,18 +164,17 @@ test "core-flows: the Comma wizard submits its model and Slack verification stil
   ch_overview(core, "st1", ch_ov1())
   let none = fm_form_topic(core, 1, "connectFlow", "w")
   ch_must(ch_text(none, ["frame", "error", "message"]) == i18n::tr("zh", "core-misc.connect.closed"), "none open: " + base_codec::json_stringify(none))
-  let opened = ch_ok(core, 2, "connect.flow.open", fm_form_params("w", "{}"))
+  let opened = fm_flow_ok(core, 2, "connect.flow.open", "w", "{}")
   ch_must(ch_s(opened, "step") == "team" && ch_s(opened, "canCreate") == "true", "a station without Feishu's: Slack's at once: " + ch_s(opened, "step"))
   ch_overview(core, "st1", "{\"feishuRegistrations\":[],\"comma\":true,\"profiles\":[{\"id\":\"p1\",\"name\":\"Work\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}]}")
   let shown = fm_form_topic(core, 3, "connectFlow", "w")
   ch_must(ch_s(shown, "step") == "platform" && ch_text(shown, ["platforms"]) == "[\"slack\",\"feishu\",\"comma\"]", "its platforms: " + ch_text(shown, ["platforms"]))
-  // (shaped: what the shape does not name left out)
-  ch_must(!base_codec::json_stringify(shown).contains("\"resume\"") && base_codec::json_stringify(shown).contains("\"sections\""), "shaped")
+  ch_must(!base_codec::json_stringify(shown).contains("\"resume\""), "what only the core reads is not told")
   let (_, nr) = ch_refused(core, 4, "connect.flow.go", fm_form_params("w", "{\"to\":\"feishuApp\"}"))
   ch_must(nr == i18n::tr("zh", "core-misc.connect.not_ready"), "not ready: " + nr)
   let _ = ch_ok(core, 5, "connect.flow.go", fm_form_params("w", "{\"to\":\"commaBind\"}"))
   let _ = ch_ok(core, 6, "connect.flow.go", fm_form_params("w", "{\"to\":\"commaLine\"}"))
-  let typed = ch_ok(core, 7, "connect.flow.edit", fm_form_params("w", "{\"comma\":{\"line\":\"comma wss://c.example.com/x tok_abcdefgh\"}}"))
+  let typed = fm_flow_ok(core, 7, "connect.flow.edit", "w", "{\"comma\":{\"line\":\"comma wss://c.example.com/x tok_abcdefgh\"}}")
   ch_must(ch_text(typed, ["comma", "ready"]) == "true", "the line reads: " + ch_text(typed, ["comma"]))
   ch_must(ch_call(core, 8, "connect.flow.create", fm_form_params("w", "{}")).is_none(), "answered later")
   let _ = rt.run_ready()
@@ -145,7 +184,7 @@ test "core-flows: the Comma wizard submits its model and Slack verification stil
   let _ = rt.run_ready()
   ch_must(ch_text(ch_later(core, 8), ["ok", "id"]) == "c1" && ch_s(fm_form_topic(core, 9, "connectFlow", "w"), "step") == "done", "done")
   // a Slack token form: checked once, then known verified
-  let t = ch_ok(core, 10, "slack.tokens.edit", fm_form_params("w", "{\"appToken\":\"xapp-1\",\"botToken\":\"xoxb-1\"}"))
+  let t = fm_form_ok(core, 10, "slack.tokens.edit", "slackTokens", "w", "{\"appToken\":\"xapp-1\",\"botToken\":\"xoxb-1\"}")
   ch_must(ch_s(t, "ready") == "true", "ready: " + base_codec::json_stringify(t))
   let (_, nt) = ch_refused(core, 11, "slack.tokens.edit", fm_form_params("w", "{\"appToken\":5}"))
   ch_must(nt == i18n::tr("zh", "core-misc.token.not_text"), "words only: " + nt)
@@ -156,7 +195,7 @@ test "core-flows: the Comma wizard submits its model and Slack verification stil
   let _ = rt.run_ready()
   ch_must(ch_s(ch_later(core, 12), "ok") == "true", "verified")
   let tokens = fm_form_topic(core, 13, "slackTokens", "w")
-  ch_must(ch_text(tokens, ["verified", "team"]) == "Acme" && ch_text(tokens, ["verified", "botImage"]) == "null", "shaped as SlackTokensView: " + base_codec::json_stringify(tokens))
+  ch_must(ch_text(tokens, ["verified"]) == "{\"team\":\"Acme\",\"botName\":\"bot\"}", "shaped as SlackTokensView: " + base_codec::json_stringify(tokens))
   ch_must(base_codec::json_stringify(ch_ok(core, 14, "slack.tokens.verify", fm_form_params("w", "{}"))) == "true" && st1.count("POST", "/slack/verify") == 1, "not asked again")
   let _ = ch_call(core, 16, "slack.verify", "{\"station\":\"" + ch_st("st1") + "\",\"appToken\":\"example-app\",\"botToken\":\"example-bot\"}")
   let _ = rt.run_ready()
@@ -501,4 +540,148 @@ test "connect.flow and profile.flow: told again as the workspace's permissions a
     }
   }
   ch_must(wizard && pages, "both told as the workspace's are confirmed: " + evs.length().to_string())
+}
+
+test "connect.flow: a draft's rules: nothing of a patch refused is taken, another token lets go of what the last one's bot was, a wizard at work or closed is not edited, an account's or a workspace's drafts go with it" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let bot = "{\"identity\":{\"botId\":\"1\",\"username\":\"example_bot\",\"botName\":\"Example bot\",\"canJoinGroups\":true,\"readsAllGroupMessages\":false},\"webhook\":\"https://hook.example/tg\",\"errors\":[]}"
+  let token = "123456789:AAExampleExampleExampleExampleExample"
+  ch_overview(core, "st1", "{\"telegram\":true,\"connects\":[],\"profiles\":[{\"id\":\"p1\",\"name\":\"Work\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}]}")
+  let edit = fn(id : Int, input : String) { let _ = ch_ok(core, id, "connect.flow.edit", fm_form_params("d", input)) }
+  let _ = ch_ok(core, 1, "connect.flow.open", fm_form_params("d", "{}"))
+  edit(2, "{\"config\":\"  xoxe-1  \",\"requireMention\":false}")
+  let first = fm_form_topic(core, 3, "connectFlow", "d")
+  ch_must(ch_s(first, "config") == "xoxe-1", "a config token is kept trimmed: " + ch_s(first, "config"))
+  // one field wrong: the others of the same patch stay as they were
+  let _ = ch_refused(core, 4, "connect.flow.edit", fm_form_params("d", "{\"config\":\"other\",\"requireMention\":true,\"telegram\":{\"token\":7}}"))
+  let kept = fm_form_topic(core, 5, "connectFlow", "d")
+  ch_must(ch_s(kept, "config") == "xoxe-1" && ch_s(kept, "requireMention") == "false", "nothing of a refused patch is taken")
+  // what was found of a token, and its webhook allowed to go, are of that token alone
+  let _ = ch_ok(core, 6, "connect.flow.go", fm_form_params("d", "{\"to\":\"telegramBind\"}"))
+  let _ = ch_ok(core, 60, "connect.flow.go", fm_form_params("d", "{\"to\":\"telegramToken\"}"))
+  edit(7, "{\"telegram\":{\"token\":\"" + token + "\"}}")
+  let _ = ch_call(core, 8, "connect.flow.verify", fm_form_params("d", "{}"))
+  let _ = rt.run_ready()
+  // (at work: an edit is refused and the token stands)
+  let _ = ch_refused(core, 9, "connect.flow.edit", fm_form_params("d", "{\"telegram\":{\"token\":\"\"}}"))
+  st1.answer("POST", "/telegram/verify", 200, bot)
+  let _ = rt.run_ready()
+  edit(10, "{\"telegram\":{\"takeOver\":true}}")
+  let found = fm_form_topic(core, 11, "connectFlow", "d")
+  ch_must(ch_text(found, ["telegram", "token"]) == token && ch_text(found, ["telegram", "takeOver"]) == "true" && ch_text(found, ["telegram", "webhook"]) != "", "found and allowed: " + ch_text(found, ["telegram"]))
+  edit(12, "{\"telegram\":{\"token\":\"" + token + "y\"}}")
+  let other = fm_form_topic(core, 13, "connectFlow", "d")
+  let t = present::cj_at(other, "telegram")
+  ch_must(ch_s(t, "takeOver") == "false" && ch_s(t, "verified") == "false" && present::cj_none(present::cj_at(t, "webhook")) && present::cj_none(present::cj_at(t, "identity")), "another token is another bot: " + base_codec::json_stringify(t))
+  // closed: nothing of it is left to edit, and opened again it is a new one
+  let _ = ch_ok(core, 14, "connect.flow.drop", fm_form_params("d", "{}"))
+  ch_must(core.forms.flows.keys().length() == 0 && core.forms.tokens.keys().length() == 0, "closed: the draft and its tokens let go of")
+  let _ = ch_refused(core, 15, "connect.flow.edit", fm_form_params("d", "{\"config\":\"x\"}"))
+  let _ = ch_ok(core, 16, "connect.flow.open", fm_form_params("d", "{}"))
+  ch_must(!base_codec::json_stringify(fm_form_topic(core, 17, "connectFlow", "d")).contains(token), "nothing of the closed one's token")
+  // another workspace's, or another account's: let go of
+  core.purge_workspace_memory(CH_WS, [ch_st("st1")])
+  ch_must(core.forms.flows.keys().length() == 0 && core.forms.tokens.keys().length() == 0, "let go of with the workspace")
+  let _ = ch_ok(core, 18, "connect.flow.open", fm_form_params("d", "{}"))
+  core.clear_account_scoped_runtime_state()
+  ch_must(core.forms.flows.keys().length() == 0 && core.forms.tokens.keys().length() == 0, "let go of with the account")
+}
+
+test "slack.tokens: a draft's rules: nothing of a patch refused is taken, another token is checked anew and an answer about the last one is none of its, a field taken away, let go of with its workspace or account" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let edit = fn(id : Int, input : String) -> base_codec::Json { fm_form_ok(core, id, "slack.tokens.edit", "slackTokens", "t", input) }
+  let good = "{\"identity\":{\"team\":\"Example\",\"botName\":\"bot\"},\"errors\":[]}"
+  ch_must(ch_s(fm_form_topic(core, 1, "slackTokens", "t"), "ready") == "false", "blank while none is typed")
+  let _ = ch_refused(core, 2, "slack.tokens.verify", fm_form_params("t", "{}"))
+  let _ = edit(3, "{\"appToken\":\"xapp-1\",\"botToken\":\"xoxb-1\"}")
+  let _ = ch_refused(core, 4, "slack.tokens.edit", fm_form_params("t", "{\"appToken\":\"xapp-9\",\"botToken\":7}"))
+  ch_must(ch_s(fm_form_topic(core, 5, "slackTokens", "t"), "appToken") == "xapp-1", "nothing of a refused patch is taken")
+  // another token typed while the last one is checked: the answer about that one is not taken
+  let _ = ch_call(core, 6, "slack.tokens.verify", fm_form_params("t", "{}"))
+  let _ = rt.run_ready()
+  let _ = ch_refused(core, 7, "slack.tokens.verify", fm_form_params("t", "{}"))
+  let _ = edit(8, "{\"botToken\":\"xoxb-2\"}")
+  st1.answer("POST", "/slack/verify", 200, good)
+  let _ = rt.run_ready()
+  let anew = fm_form_topic(core, 9, "slackTokens", "t")
+  ch_must(present::cj_none(present::cj_at(anew, "verified")) && ch_s(anew, "botToken") == "xoxb-2", "the last one's answer is not this one's: " + base_codec::json_stringify(anew))
+  // refused by Slack: why said, the tokens kept; verified: kept as it is until changed or cleared
+  let _ = ch_call(core, 10, "slack.tokens.verify", fm_form_params("t", "{}"))
+  let _ = rt.run_ready()
+  st1.answer("POST", "/slack/verify", 200, "{\"identity\":{\"team\":\"Example\"},\"errors\":[\"no scope\"]}")
+  let _ = rt.run_ready()
+  let wrong = fm_form_topic(core, 11, "slackTokens", "t")
+  ch_must(ch_text(wrong, ["errors"]) == "[\"no scope\"]" && present::cj_none(present::cj_at(wrong, "verified")) && ch_s(wrong, "botToken") == "xoxb-2", "why: " + base_codec::json_stringify(wrong))
+  let _ = ch_call(core, 12, "slack.tokens.verify", fm_form_params("t", "{}"))
+  let _ = rt.run_ready()
+  st1.answer("POST", "/slack/verify", 200, good)
+  let _ = rt.run_ready()
+  ch_must(ch_text(edit(13, "{\"botToken\":\"xoxb-2\"}"), ["verified", "team"]) == "Example", "the same token typed again stays verified")
+  ch_must(present::cj_none(present::cj_at(edit(14, "{\"clear\":true}"), "verified")), "cleared: checked anew")
+  ch_must(ch_s(edit(15, "{\"appToken\":null,\"botToken\":null}"), "ready") == "false", "both taken away: nothing to check")
+  let _ = edit(16, "{\"appToken\":\"xapp-1\"}")
+  core.purge_workspace_memory(CH_WS, [ch_st("st1")])
+  ch_must(ch_s(fm_form_topic(core, 17, "slackTokens", "t"), "appToken") == "", "let go of with the workspace")
+  let _ = edit(18, "{\"appToken\":\"xapp-1\"}")
+  core.clear_account_scoped_runtime_state()
+  ch_must(ch_s(fm_form_topic(core, 19, "slackTokens", "t"), "appToken") == "", "let go of with the account")
+}
+
+test "agentEnv.form: a draft's rules: refused saving keeps what is typed, and put back it follows the station again" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  ch_overview(core, "st1", fm_ov_env())
+  let _ = ch_ok(core, 1, "agentEnv.form.open", fm_form_params("e", "{}"))
+  let typed = fm_form_ok(core, 2, "agentEnv.form.edit", "agentEnvForm", "e", "{\"text\":\"A=1\\nA=2\"}")
+  ch_must(ch_s(typed, "errors") == "0" && ch_text(typed, ["lines"]).contains("\"error\":false") && ch_text(typed, ["lines"]).contains(i18n::tr("zh", "core-misc.agentEnv.repeated")), "a name again is said, not refused: " + ch_text(typed, ["lines"]))
+  let _ = ch_call(core, 3, "agentEnv.form.save", fm_form_params("e", "{}"))
+  let _ = rt.run_ready()
+  st1.answer("PUT", "/agent-env", 500, "{\"error\":\"disk full\"}")
+  let _ = rt.run_ready()
+  let kept = fm_form_topic(core, 4, "agentEnvForm", "e")
+  ch_must(ch_s(kept, "text") == "A=1\nA=2" && ch_s(kept, "dirty") == "true" && ch_s(kept, "pending") == "false", "kept as typed: " + base_codec::json_stringify(kept))
+  let back = fm_form_ok(core, 5, "agentEnv.form.edit", "agentEnvForm", "e", "{\"reset\":true}")
+  ch_must(ch_s(back, "text") == "A=1\nTOKEN=••••" && ch_s(back, "dirty") == "false", "as the station has them, a secret masked: " + base_codec::json_stringify(back))
+}
+
+test "profile.flow: a draft's rules: another provider begins anew, a wrong one takes nothing, typing clears why it failed, no edit while it is added, let go of as it is closed and with its workspace" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  ch_overview(core, "st1", "{\"apiProviders\":[{\"id\":\"openai\"},{\"id\":\"custom\"}],\"updates\":[{\"id\":\"codex\",\"state\":\"updating\",\"percent\":40,\"progress\":\"1/2 MB\"}]}")
+  let topic = fn(id : Int) -> base_codec::Json { fm_form_topic(core, id, "profileFlow", "p") }
+  let edit = fn(id : Int, input : String) -> base_codec::Json {
+    let _ = ch_ok(core, id, "profile.flow.edit", fm_form_params("p", input))
+    topic(1000 + id)
+  }
+  ch_must(base_codec::json_stringify(topic(1)) == "null", "none open: null")
+  let _ = ch_ok(core, 2, "profile.flow.open", fm_form_params("p", "{}"))
+  let own = edit(3, "{\"provider\":\"custom\",\"endpoint\":\"https://llm.example.com/v1\",\"key\":\"sk-1\"}")
+  ch_must(ch_s(own, "key") == "sk-1" && ch_s(own, "canSubmit") == "true", "ready: " + base_codec::json_stringify(own))
+  let _ = ch_refused(core, 4, "profile.flow.edit", fm_form_params("p", "{\"provider\":\"nobody\",\"key\":\"sk-2\"}"))
+  ch_must(ch_s(topic(5), "key") == "sk-1", "a provider the station has not: nothing taken")
+  let _ = ch_call(core, 6, "profile.flow.submit", fm_form_params("p", "{}"))
+  let _ = rt.run_ready()
+  let _ = ch_refused(core, 7, "profile.flow.edit", fm_form_params("p", "{\"key\":\"sk-2\"}"))
+  let _ = ch_refused(core, 8, "profile.flow.submit", fm_form_params("p", "{}"))
+  st1.answer("POST", "/profiles", 400, "{\"error\":\"bad key\"}")
+  let _ = rt.run_ready()
+  let failed = topic(9)
+  ch_must(ch_s(failed, "key") == "sk-1" && ch_s(failed, "error").contains("bad key"), "why, with what was typed: " + base_codec::json_stringify(failed))
+  ch_must(present::cj_none(present::cj_at(edit(10, "{\"key\":\"sk-3\"}"), "error")), "typing clears it")
+  // (a plan whose runtime is on its way: how far, and no sign-in yet)
+  let plan = edit(11, "{\"provider\":\"openai\",\"method\":\"plan\"}")
+  ch_must(ch_s(plan, "key") == "" && ch_s(plan, "endpoint") == "", "another provider: nothing of the last one's: " + base_codec::json_stringify(plan))
+  ch_must(ch_text(plan, ["install", "state"]) == "installing" && ch_text(plan, ["install", "note"]) == "1/2 MB" && present::cj_none(present::cj_at(plan, "signIn")), "installed first: " + ch_text(plan, ["install"]))
+  ch_must(ch_s(edit(12, "{\"back\":true}"), "step") == "method" && ch_s(edit(13, "{\"back\":true}"), "step") == "pick", "back a step at a time")
+  let _ = ch_ok(core, 14, "profile.flow.drop", fm_form_params("p", "{}"))
+  ch_must(base_codec::json_stringify(topic(15)) == "null", "closed")
+  let _ = ch_ok(core, 16, "profile.flow.open", fm_form_params("p", "{}"))
+  core.purge_workspace_memory(CH_WS, [ch_st("st1")])
+  ch_must(core.forms.profiles.keys().length() == 0, "let go of with the workspace")
 }

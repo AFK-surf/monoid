@@ -1,0 +1,184 @@
+// The `profileFlow`, `slackTokens` and `agentEnvForm` topics as the core holds them and makes them and the app and the
+// terminal read them, whole (`view_pipe.pion`): what a person fills in, keys and tokens too, so nothing keeps them. The
+// JSON's names are `shared/shapes/profiles.ts`' and `connect.ts`' own.
+
+import "json"
+
+/// A provider a profile can be added on, as its picker shows it. `kind`: how a profile on it is made; `runtime`: of its
+/// subscription, or of the variables by hand.
+#derive(Eq, Json)
+pub struct TypedProvider {
+  pub id : String
+  pub name : String
+  pub mark : Option[String]
+  #json(default = "")
+  pub kind : String
+  pub runtime : Option[String]
+}
+
+#derive(Eq, Json)
+pub struct TypedProviderGroup {
+  pub id : String
+  pub title : String
+  pub providers : Rows[TypedProvider]
+}
+
+/// A way to connect what was picked.
+#derive(Eq, Json)
+pub struct TypedFlowChoice {
+  pub id : String
+  pub title : String
+  pub hint : String
+}
+
+#derive(Eq, Json)
+pub struct TypedFlowOption {
+  pub id : String
+  pub label : String
+}
+
+/// A sign-in the pages start (`login.new`), and who is signed in to.
+#derive(Eq, Json)
+pub struct TypedFlowSignIn {
+  pub runtime : Option[String]
+  pub service : Option[String]
+  pub access : Option[String]
+  pub plan : Option[String]
+  pub provider : String
+  #json(default = "")
+  pub kind : String
+}
+
+/// A runtime the station does not have, and installing it there: `state` missing | installing | failed | installed.
+#derive(Eq, Json)
+pub struct TypedInstall {
+  pub runtime : String
+  pub state : String
+  pub title : String
+  pub detail : Option[String]
+  pub note : Option[String]
+  pub action : Option[String]
+  pub percent : Option[Double]
+}
+
+/// The add-profile pages: the picker, how to connect what was picked, and the form with what it will be usable for.
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedProfileFlow {
+  pub step : String
+  #json(default = "")
+  pub title : String
+  #json(default = "")
+  pub hint : String
+  #json(default = Rows::of([]))
+  pub groups : Rows[TypedProviderGroup]
+  pub tile : Option[TypedProvider]
+  pub method : Option[String]
+  #json(default = Rows::of([]))
+  pub choices : Rows[TypedFlowChoice]
+  pub ultra : Option[TypedProviderGroup]
+  #json(default = false)
+  pub show_endpoint : Bool
+  #json(default = "")
+  pub endpoint : String
+  pub endpoint_example : Option[String]
+  pub endpoint_hint : Option[String]
+  #json(default = Rows::of([]))
+  pub protocols : Rows[TypedFlowOption]
+  pub protocol : Option[String]
+  #json(default = Rows::of([]))
+  pub regions : Rows[TypedFlowOption]
+  pub region : Option[String]
+  #json(default = false)
+  pub show_key : Bool
+  #json(default = "")
+  pub key : String
+  #json(default = "")
+  pub key_label : String
+  pub key_hint : Option[String]
+  #json(default = false)
+  pub show_acp : Bool
+  #json(default = "")
+  pub acp_name : String
+  #json(default = "")
+  pub acp_command : String
+  #json(default = "")
+  pub acp_args : String
+  #json(default = "")
+  pub acp_env : String
+  pub acp_hint : Option[String]
+  pub error : Option[String]
+  #json(default = false)
+  pub can_submit : Bool
+  #json(default = false)
+  pub pending : Bool
+  #json(default = "")
+  pub submit_label : String
+  #json(default = "")
+  pub uses_line : String
+  pub sign_in : Option[TypedFlowSignIn]
+  pub install : Option[TypedInstall]
+  #json(default = 1)
+  pub rev : Int
+}
+
+/// The pages with nothing picked nor said yet.
+pub fn TypedProfileFlow::blank() -> TypedProfileFlow {
+  TypedProfileFlow::{
+    step: "", title: "", hint: "", groups: Rows::of([]), tile: None, method: None, choices: Rows::of([]), ultra: None,
+    show_endpoint: false, endpoint: "", endpoint_example: None, endpoint_hint: None, protocols: Rows::of([]),
+    protocol: None, regions: Rows::of([]), region: None, show_key: false, key: "", key_label: "", key_hint: None,
+    show_acp: false, acp_name: "", acp_command: "", acp_args: "", acp_env: "", acp_hint: None, error: None,
+    can_submit: false, pending: false, submit_label: "", uses_line: "", sign_in: None, install: None, rev: 1,
+  }
+}
+
+/// Whom a Slack connect's tokens were checked as.
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedSlackVerified {
+  #json(default = "")
+  pub team : String
+  #json(default = "")
+  pub bot_name : String
+}
+
+/// A connect's two Slack tokens as typed; `ready`: there is something to check.
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedTokenForm {
+  #json(default = "")
+  pub app_token : String
+  #json(default = "")
+  pub bot_token : String
+  pub verified : Option[TypedSlackVerified]
+  #json(default = Rows::of([]))
+  pub errors : Rows[String]
+  #json(default = false)
+  pub ready : Bool
+}
+
+pub fn TypedTokenForm::blank() -> TypedTokenForm {
+  TypedTokenForm::{ app_token: "", bot_token: "", verified: None, errors: Rows::of([]), ready: false }
+}
+
+/// What is wrong with a line of a station's variables; `error`: it keeps them from being saved.
+#derive(Eq, Json)
+pub struct TypedEnvLine {
+  pub problem : Option[String]
+  pub error : Bool
+}
+
+/// A station's variables for its agents, being edited; `lines`: one each line of `text`.
+#derive(Eq, Json)
+pub struct TypedAgentEnvForm {
+  pub text : String
+  #json(default = false)
+  pub dirty : Bool
+  #json(default = false)
+  pub pending : Bool
+  #json(default = Rows::of([]))
+  pub lines : Rows[TypedEnvLine]
+  #json(default = 0)
+  pub errors : Int
+}

@@ -57,8 +57,8 @@ fn dl_intent_drive(station : String, root : String, path : String, zip : Bool) -
 
 fn dl_intent_of_row(d : core_bus::TypedDownload) -> String {
   match d.root {
-    Some(root) => dl_intent_drive(d.station, root, d.path.unwrap_or(""), d.zip)
-    Option::None => dl_intent_chat(d.station, d.key.unwrap_or(""), d.name)
+    Some(root) if root != "" => dl_intent_drive(d.station, root, d.path.unwrap_or(""), d.zip)
+    _ => dl_intent_chat(d.station, d.key.unwrap_or(""), d.name)
   }
 }
 
@@ -297,7 +297,7 @@ fn downloads_index_for(v : Option[codec::Json]) -> Option[DownloadsIndex] {
   // (the first of a key stands: the newest)
   for i in 0..<listed.length() {
     let d = listed[listed.length() - 1 - i]
-    if d.root is Some(root) {
+    if d.root is Some(root) && root != "" {
       by_drive.set(dl_key3(d.station, root, d.path.unwrap_or("")), d)
     }
     by_file.set(dl_key3(d.station, d.key.unwrap_or(""), d.name), d)
@@ -508,8 +508,8 @@ fn take_ready(src : Source, listed : ImmArray[core_bus::TypedDownload]) -> Unit 
         Ok(a) if settings::flag(Some(a), "taken") => {
           let saved_key = match d.root {
             _ if d.zip => ""
-            Some(root) => saved_key_drive(d.station, root, d.path.unwrap_or(""), settings::number(Some(a), "mtime"))
-            Option::None => saved_key_chat(d.station, d.key.unwrap_or(""), d.name)
+            Some(root) if root != "" => saved_key_drive(d.station, root, d.path.unwrap_or(""), settings::number(Some(a), "mtime"))
+            _ => saved_key_chat(d.station, d.key.unwrap_or(""), d.name)
           }
           let purpose = d.purpose.unwrap_or("")
           let wanted = downloads.intents.get(active.intent_key).unwrap_or(dl_intent(purpose))

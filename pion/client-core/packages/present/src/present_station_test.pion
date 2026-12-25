@@ -658,11 +658,11 @@ test "station_page and station_row project profileMode console_only and omit it 
   pst_must(cj_string(shaped_co, "profileMode") == Some("console_only") && cj_true(shaped_co, "consoleManaged"), "NewChatStation preserves profileMode and consoleManaged")
   let shaped_std = as_shaped("NewChatStation", std_row)
   pst_must(cj_get(shaped_std, "profileMode").is_none() && cj_get(shaped_std, "consoleManaged").is_none(), "standard NewChatStation omits profileMode and consoleManaged")
-  let draft = pst_parse("{\"provider\":\"anthropic\",\"method\":\"key\",\"key\":\"sk-test\"}")
-  let std_form = fm_profile_view("ws/st", draft, pst_parse("{\"updates\":[],\"apiProviders\":[\"anthropic\"]}"), true, 1, "en")
-  pst_must(cj_true(std_form, "canSubmit"), "standard form allows submit")
-  let co_form = fm_profile_view("ws/st", draft, pst_parse("{\"updates\":[],\"apiProviders\":[\"anthropic\"],\"profileMode\":\"console_only\"}"), true, 1, "en")
-  pst_must(!cj_true(co_form, "canSubmit"), "console_only form blocks submit")
+  let draft = FormProfile::{ value: { ..fm_profile_blank(), provider: "anthropic", method: "key", key: "sk-test" }, pending: false, rev: 1 }
+  let std_form = fm_profile_view(draft, pst_parse("{\"updates\":[],\"apiProviders\":[\"anthropic\"]}"), true, "en")
+  pst_must(std_form.can_submit, "standard form allows submit")
+  let co_form = fm_profile_view(draft, pst_parse("{\"updates\":[],\"apiProviders\":[\"anthropic\"],\"profileMode\":\"console_only\"}"), true, "en")
+  pst_must(!co_form.can_submit, "console_only form blocks submit")
 }
 
 test "station page: not back since its update, for how long and what to look at" {
