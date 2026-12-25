@@ -1,0 +1,120 @@
+import "base_codec"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "station_sys"
+
+// What a remote task changed in its synced directory, made a patch off the sessions actor (sync_changes.pion).
+
+fn sp_with(w : World, tag : String, body : (DsHarness, String) -> Unit) -> Unit {
+  host_shim::set_world(w)
+  let tmp = station_sys::tmpdir() + "/sf-sp-" + tag + "-" + host_shim::pid().to_string()
+  ds_must(station_sys::mkdir_p(tmp), "mkdir tmp")
+  ds_must(host_native::acquire_shell(tmp), "acquire_shell")
+  let h = DsHarness::open("sp-" + tag)
+  let home = h.root + "/home"
+  h.a.register_session("s1", home, h.clock[0])
+  body(h, home)
+  h.close()
+  host_native::release_shell()
+  ds_rm_rf(tmp)
+}
+
+// A task under way on the other station that changes `f.txt` of the directory it was given.
+fn sp_start(h : DsHarness, home : String) -> Unit {
+  let dir = home + "/repo"
+  ds_write(dir + "/f.txt", "before\n")
+  let args = fn(action : String) -> base_codec::Json {
+    base_codec::json_obj([
+      ("station", base_codec::json_str("station-B")),
+      ("key", base_codec::json_str("k")),
+      ("action", base_codec::json_str(action)),
+      ("command", base_codec::json_str("printf 'after\\n' > f.txt")),
+      ("dir", base_codec::json_str(dir)),
+    ])
+  }
+  match h.tool_a("station_task", "s1", args("prepare")) { Ok(_) => (); Err(e) => panic("prepare: " + e) }
+  let start = base_codec::json_obj([("station", base_codec::json_str("station-B")), ("key", base_codec::json_str("k")), ("action", base_codec::json_str("start"))])
+  match h.tool_a("station_task", "s1", start) { Ok(_) => (); Err(e) => panic("start: " + e) }
+}
+
+fn sp_until(h : DsHarness, what : String, met : () -> Bool) -> Unit {
+  for _ in 0..<400 {
+    h.drain()
+    if met() { return }
+    h.clock[0] = h.clock[0] + 100L
+    let _ = h.pump_shell_events(25L)
+  }
+  panic("never came: " + what)
+}
+
+fn sp_patch(home : String) -> Option[String] { ds_read(home + "/station-back/k/changes.patch") }
+
+fn sp_brought(h : DsHarness) -> Bool { base_codec::json_get(ds_read_json(ds_outgoing_path(h.a, "s1", "k")), "brought").is_some() }
+
+fn sp_scratch(h : DsHarness) -> Int {
+  let mut n = 0
+  for name in station_sys::read_dir(h.a.remoting.root).unwrap_or([]) { if name.starts_with("patch-") { n += 1 } }
+  n
+}
+
+test "sync patch: the sessions actor answers on while git makes a task's patch, which then comes back whole" (w : World) {
+  sp_with(w, "off", fn(h, home) {
+    h.a.hold_patch = true
+    sp_start(h, home)
+    sp_until(h, "the patch, given to a pool", fn() -> Bool { h.a.patches.length() == 1 })
+    ds_must(sp_patch(home).is_none() && !sp_brought(h), "not made by the actor")
+    let other = base_codec::json_obj([
+      ("station", base_codec::json_str("station-B")),
+      ("key", base_codec::json_str("other")),
+      ("action", base_codec::json_str("prepare")),
+      ("command", base_codec::json_str("true")),
+    ])
+    ds_must(h.tool_a("station_task", "s1", other).is_ok(), "another ask is answered meanwhile")
+    h.a.patches[0].run(w, h.a.remoting.trees.pool.stop_tok)
+    let _ = h.wait_task_done("s1", "k")
+    let patch = sp_patch(home).unwrap_or("")
+    ds_must(patch.contains("-before\n+after\n"), "the patch: " + patch)
+    let brought = base_codec::json_stringify(base_codec::json_get(ds_read_json(ds_outgoing_path(h.a, "s1", "k")), "brought").unwrap_or(base_codec::json_null()))
+    ds_must(brought.contains("changes.patch") && !brought.contains("notInPatch") && !brought.contains("error"), "told whole: " + brought)
+    ds_must(sp_scratch(h) == 0, "the scratch tree is gone")
+  })
+}
+
+test "sync patch: a stop ends git at once, and the task's changes are left to be brought back, not kept as failed" (w : World) {
+  sp_with(w, "stop", fn(h, home) {
+    let stop = host_runtime::CancelToken::new()
+    ds_must(run_git_capture(w, ["-c", "alias.say=!echo up", "say"], stop) == Some("up\n".to_bytes()), "a program of git's runs")
+    host_runtime::cancel(stop)
+    ds_must(run_git_capture(w, ["-c", "alias.hang=!tail -f /dev/null", "hang"], stop).is_none(), "one that never ends is ended")
+    h.a.hold_patch = true
+    sp_start(h, home)
+    sp_until(h, "the patch, given to a pool", fn() -> Bool { h.a.patches.length() == 1 })
+    let job = h.a.patches[0]
+    ds_must(build_sync_changes_patch(w, job.dir, job.prefix, job.scratch, job.items, stop) == Ok(None), "nothing is made once stopped")
+    host_runtime::cancel(h.a.remoting.stop_tok)
+    job.run(w, h.a.remoting.trees.pool.stop_tok)
+    ds_must(DsHarness::pump_replies(h.a), "answered")
+    h.a.engine.tr.drain()
+    ds_must(!sp_brought(h) && sp_patch(home).is_none() && sp_scratch(h) == 0, "nothing kept: the next station brings it back")
+  })
+}
+
+test "sync patch: with the pool full the changes are asked for again, never lost" (w : World) {
+  sp_with(w, "full", fn(h, home) {
+    let pool = h.a.remoting.trees.pool
+    // (the first patch is held, so the pool is full before any is made, however fast the task was)
+    h.a.hold_patch = true
+    sp_start(h, home)
+    sp_until(h, "the patch, given to a pool", fn() -> Bool { h.a.patches.length() == 1 })
+    let _ = pool.held.fetch_add(pool.most)
+    h.a.patches[0].refuse()
+    sp_until(h, "a second try, refused by the full pool", fn() -> Bool { h.faults.file_get_calls >= 2 && h.a.remoting.asks.length() == 0 })
+    ds_must(!sp_brought(h) && sp_patch(home).is_none() && h.a.patches.length() == 1, "refused, and not kept as the task's result")
+    let _ = pool.held.fetch_add(-pool.most)
+    h.a.hold_patch = false
+    // (its backoff is on the test's clock, which this moves on)
+    sp_until(h, "a later try", fn() -> Bool { sp_brought(h) })
+    ds_must(sp_patch(home).unwrap_or("").contains("-before\n+after\n"), "brought back on a later try")
+  })
+}
