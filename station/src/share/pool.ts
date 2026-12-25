@@ -40,7 +40,7 @@ export const POOL_CONSUMER_ASKS = new Set([
 ]);
 /// Every `share.*` method a station of another workspace may send over `outside` (mesh/peer.ts), the rest staying
 /// xshare's (xshare/index.ts).
-export const OUTSIDE_SHARE_METHODS = new Set([...POOL_HOST_TELLS, ...POOL_CONSUMER_ASKS]);
+export const OUTSIDE_SHARE_METHODS = new Set([...POOL_HOST_TELLS, ...POOL_CONSUMER_ASKS, "share.poolTake"]);
 
 export type PoolRole = "pool" | "consumer" | "none";
 export type ProfileMode = "standard" | "console_only";
@@ -57,8 +57,15 @@ export const POOL_PROFILE_NAME_MOST = 200;
 export const POOL_APPLIED_OPS_STATE_MOST = 64;
 export const POOL_ACCOUNT_EGRESS_MOST = 512;
 export const POOL_ACCOUNT_EGRESS_HOSTS_MOST = 32;
+export const POOL_MOVE_OPS_MOST = 16;
+export const POOL_MOVE_ACCEPTS_MOST = 16;
+export const POOL_MOVE_RESULTS_KEPT = 64;
+export const POOL_MOVE_RESULTS_STATE_MOST = 32;
 export type PoolProfileOp = { id: string; profile_id: string; name?: string; enabled?: boolean };
 export type PoolAccountEgress = { source_ip?: string; dns_server?: string; hosts?: string[]; proxy_url?: string; cgroup_path?: string; timezone?: string };
+export type PoolMoveAccept = { id: string; from_station: string; from_workspace: string; source_profile_id: string; runtime?: string; egress?: PoolAccountEgress };
+export type PoolMoveOp = { id: string; profile_id: string; to_station: string; to_workspace: string };
+export type PoolMoveResult = { id: string; state: "done"; target_profile_id: string } | { id: string; state: "failed"; error: string };
 
 const EGRESS_HOST = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/;
 export const isPoolEgressHost = (v: unknown): v is string =>
@@ -75,7 +82,7 @@ export const isPoolCgroupPath = (v: unknown): v is string =>
 /// this pool station as it wants them now (pool-login.ts), never kept with the rest; `profile_ops`, idempotent
 /// account rename / enable / disable ops for pool profiles; `account_egress` / `egress_strict`, optional per-account
 /// outbound `bind(source_ip)` mapping and fail-closed strictness.
-export type PoolConfig = { revision: number; role: PoolRole; profile_mode?: ProfileMode; leases: PoolLease[]; trusted_hosts: PoolHostEntry[]; workspace_trusted_hosts?: PoolHostEntry[]; workspace_trusted_hosts_owner?: string; login?: PoolLoginDirective; logins?: PoolLoginDirective[]; profile_ops?: PoolProfileOp[]; account_egress?: Record<string, PoolAccountEgress>; egress_strict?: boolean };
+export type PoolConfig = { revision: number; role: PoolRole; profile_mode?: ProfileMode; leases: PoolLease[]; trusted_hosts: PoolHostEntry[]; workspace_trusted_hosts?: PoolHostEntry[]; workspace_trusted_hosts_owner?: string; login?: PoolLoginDirective; logins?: PoolLoginDirective[]; profile_ops?: PoolProfileOp[]; account_egress?: Record<string, PoolAccountEgress>; egress_strict?: boolean; move_accepts?: PoolMoveAccept[]; move_ops?: PoolMoveOp[] };
 
 /// A pool station a consumer takes leases from: `source` `local` (the machine's agent, status socket) or `member` (a
 /// manager of the workspace, admin API); `consumerWorkspace`, the workspace of this station's it lends to (none: the
@@ -133,6 +140,14 @@ export type PoolKept = {
   account_egress?: Record<string, PoolAccountEgress>;
   /// When true on a pool station, fail closed if a profile has no valid `source_ip` binding.
   egress_strict?: boolean;
+  /// Armed incoming pool account move authorizations (`share.poolTake`).
+  move_accepts?: PoolMoveAccept[];
+  /// Desired outgoing pool account moves (`share.poolTake`).
+  move_ops?: PoolMoveOp[];
+  /// Completed or failed target-side move receipts (capped at POOL_MOVE_RESULTS_KEPT).
+  move_accept_results?: PoolMoveResult[];
+  /// Completed or failed source-side move receipts (capped at POOL_MOVE_RESULTS_KEPT).
+  move_results?: PoolMoveResult[];
 };
 
 /// The most stations of other workspaces a pool keeps as heard (`heard`), the oldest let go past it.
@@ -323,7 +338,7 @@ function nameOf(v: unknown, what: string): string | undefined {
 /// only for a consumer, a profile's leases one with all their targets.
 export function parsePoolConfig(body: unknown): PoolConfig {
   if (!isObject(body)) throw new PoolConfigError("the pool config is a JSON object");
-  only(body, ["revision", "role", "profile_mode", "leases", "trusted_hosts", "workspace_trusted_hosts", "workspace_trusted_hosts_owner", "login", "logins", "profile_ops", "account_egress", "egress_strict"], "pool config");
+  only(body, ["revision", "role", "profile_mode", "leases", "trusted_hosts", "workspace_trusted_hosts", "workspace_trusted_hosts_owner", "login", "logins", "profile_ops", "account_egress", "egress_strict", "move_accepts", "move_ops"], "pool config");
   const hasLogin = body.login !== undefined && body.login !== null;
   const hasLogins = body.logins !== undefined && body.logins !== null;
   if (hasLogin && hasLogins) throw new PoolConfigError("give login or logins, not both");
@@ -477,67 +492,142 @@ export function parsePoolConfig(body: unknown): PoolConfig {
     const parsed: Record<string, PoolAccountEgress> = {};
     for (const [pid, raw] of entries) {
       if (!PROFILE_ID.test(pid)) throw new PoolConfigError("account_egress: key must be a profile id");
-      if (!isObject(raw)) throw new PoolConfigError("account_egress: entry must be an object");
-      only(raw, ["source_ip", "dns_server", "hosts", "proxy_url", "cgroup_path", "timezone"], "account_egress");
-      let sourceIp: string | undefined;
-      if (raw.source_ip !== undefined && raw.source_ip !== null) {
-        if (!isPoolIpLiteral(raw.source_ip)) throw new PoolConfigError("account_egress: source_ip must be a valid IPv4 or IPv6 literal");
-        sourceIp = raw.source_ip;
-      }
-      let proxyUrl: string | undefined;
-      if (raw.proxy_url !== undefined && raw.proxy_url !== null) {
-        if (!isPoolProxyUrl(raw.proxy_url)) throw new PoolConfigError("account_egress: proxy_url must be a valid http:// private or loopback IP literal URL with port");
-        proxyUrl = raw.proxy_url;
-      }
-      let cgroupPath: string | undefined;
-      if (raw.cgroup_path !== undefined && raw.cgroup_path !== null) {
-        if (!isPoolCgroupPath(raw.cgroup_path)) throw new PoolConfigError("account_egress: cgroup_path must be a valid /sys/fs/cgroup/ path");
-        cgroupPath = raw.cgroup_path;
-      }
-      if (sourceIp === undefined && proxyUrl === undefined) {
-        throw new PoolConfigError("account_egress: source_ip or proxy_url is required");
-      }
-      let dnsServer: string | undefined;
-      if (raw.dns_server !== undefined && raw.dns_server !== null) {
-        if (!isPoolIpLiteral(raw.dns_server)) throw new PoolConfigError("account_egress: dns_server must be a valid IPv4 or IPv6 literal");
-        if (sourceIp === undefined) throw new PoolConfigError("account_egress: dns_server requires source_ip");
-        if (sourceIp.includes(":") !== raw.dns_server.includes(":")) throw new PoolConfigError("account_egress: source_ip and dns_server must use the same IP family");
-        dnsServer = raw.dns_server;
-      }
-      let hosts: string[] | undefined;
-      if (raw.hosts !== undefined && raw.hosts !== null) {
-        if (!Array.isArray(raw.hosts)) throw new PoolConfigError("account_egress: hosts must be an array of hostnames");
-        if (raw.hosts.length > POOL_ACCOUNT_EGRESS_HOSTS_MOST) {
-          throw new PoolConfigError(`account_egress: hosts must have at most ${POOL_ACCOUNT_EGRESS_HOSTS_MOST} entries`);
-        }
-        const keptHosts: string[] = [];
-        const seenHosts = new Set<string>();
-        for (const h of raw.hosts) {
-          if (!isPoolEgressHost(h)) throw new PoolConfigError("account_egress: hosts entries must be lowercase DNS hostnames");
-          if (!seenHosts.has(h)) {
-            seenHosts.add(h);
-            keptHosts.push(h);
-          }
-        }
-        if (keptHosts.length > 0) hosts = keptHosts;
-      }
-      let timezone: string | undefined;
-      if (raw.timezone !== undefined && raw.timezone !== null) {
-        if (!isPoolTimezone(raw.timezone)) throw new PoolConfigError("account_egress: timezone must be a valid IANA timezone identifier");
-        timezone = raw.timezone;
-      }
-      parsed[pid] = {
-        ...(sourceIp !== undefined ? { source_ip: sourceIp } : {}),
-        ...(proxyUrl !== undefined ? { proxy_url: proxyUrl } : {}),
-        ...(cgroupPath !== undefined ? { cgroup_path: cgroupPath } : {}),
-        ...(dnsServer !== undefined ? { dns_server: dnsServer } : {}),
-        ...(hosts !== undefined ? { hosts } : {}),
-        ...(timezone !== undefined ? { timezone } : {}),
-      };
+      parsed[pid] = parseAccountEgressEntry(raw, "account_egress");
     }
     if (entries.length > 0) accountEgress = parsed;
   }
-  return { revision, role, ...(profileMode !== undefined ? { profile_mode: profileMode } : {}), leases: [...byProfile.values()], trusted_hosts: hosts, ...(zone !== undefined ? { workspace_trusted_hosts: zone } : {}), ...(typeof owner === "string" ? { workspace_trusted_hosts_owner: owner } : {}), ...(login !== undefined ? { login } : {}), ...(logins !== undefined ? { logins } : {}), ...(profileOps !== undefined ? { profile_ops: profileOps } : {}), ...(accountEgress !== undefined ? { account_egress: accountEgress } : {}), ...(egressStrict !== undefined ? { egress_strict: egressStrict } : {}) };
+  const moveAccepts = parseMoveAccepts(body.move_accepts, role);
+  const moveOps = parseMoveOps(body.move_ops, role);
+  return { revision, role, ...(profileMode !== undefined ? { profile_mode: profileMode } : {}), leases: [...byProfile.values()], trusted_hosts: hosts, ...(zone !== undefined ? { workspace_trusted_hosts: zone } : {}), ...(typeof owner === "string" ? { workspace_trusted_hosts_owner: owner } : {}), ...(login !== undefined ? { login } : {}), ...(logins !== undefined ? { logins } : {}), ...(profileOps !== undefined ? { profile_ops: profileOps } : {}), ...(accountEgress !== undefined ? { account_egress: accountEgress } : {}), ...(egressStrict !== undefined ? { egress_strict: egressStrict } : {}), ...(moveAccepts !== undefined ? { move_accepts: moveAccepts } : {}), ...(moveOps !== undefined ? { move_ops: moveOps } : {}) };
+}
+
+const MOVE_RUNTIME = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+
+function parseAccountEgressEntry(raw: unknown, what: string): PoolAccountEgress {
+  if (!isObject(raw)) throw new PoolConfigError(`${what}: entry must be an object`);
+  only(raw, ["source_ip", "dns_server", "hosts", "proxy_url", "cgroup_path", "timezone"], what);
+  let sourceIp: string | undefined;
+  if (raw.source_ip !== undefined && raw.source_ip !== null) {
+    if (!isPoolIpLiteral(raw.source_ip)) throw new PoolConfigError(`${what}: source_ip must be a valid IPv4 or IPv6 literal`);
+    sourceIp = raw.source_ip;
+  }
+  let proxyUrl: string | undefined;
+  if (raw.proxy_url !== undefined && raw.proxy_url !== null) {
+    if (!isPoolProxyUrl(raw.proxy_url)) throw new PoolConfigError(`${what}: proxy_url must be a valid http:// private or loopback IP literal URL with port`);
+    proxyUrl = raw.proxy_url;
+  }
+  let cgroupPath: string | undefined;
+  if (raw.cgroup_path !== undefined && raw.cgroup_path !== null) {
+    if (!isPoolCgroupPath(raw.cgroup_path)) throw new PoolConfigError(`${what}: cgroup_path must be a valid /sys/fs/cgroup/ path`);
+    cgroupPath = raw.cgroup_path;
+  }
+  if (sourceIp === undefined && proxyUrl === undefined) {
+    throw new PoolConfigError(`${what}: source_ip or proxy_url is required`);
+  }
+  let dnsServer: string | undefined;
+  if (raw.dns_server !== undefined && raw.dns_server !== null) {
+    if (!isPoolIpLiteral(raw.dns_server)) throw new PoolConfigError(`${what}: dns_server must be a valid IPv4 or IPv6 literal`);
+    if (sourceIp === undefined) throw new PoolConfigError(`${what}: dns_server requires source_ip`);
+    if (sourceIp.includes(":") !== raw.dns_server.includes(":")) throw new PoolConfigError(`${what}: source_ip and dns_server must use the same IP family`);
+    dnsServer = raw.dns_server;
+  }
+  let hosts: string[] | undefined;
+  if (raw.hosts !== undefined && raw.hosts !== null) {
+    if (!Array.isArray(raw.hosts)) throw new PoolConfigError(`${what}: hosts must be an array of hostnames`);
+    if (raw.hosts.length > POOL_ACCOUNT_EGRESS_HOSTS_MOST) {
+      throw new PoolConfigError(`${what}: hosts must have at most ${POOL_ACCOUNT_EGRESS_HOSTS_MOST} entries`);
+    }
+    const keptHosts: string[] = [];
+    const seenHosts = new Set<string>();
+    for (const h of raw.hosts) {
+      if (!isPoolEgressHost(h)) throw new PoolConfigError(`${what}: hosts entries must be lowercase DNS hostnames`);
+      if (!seenHosts.has(h)) {
+        seenHosts.add(h);
+        keptHosts.push(h);
+      }
+    }
+    if (keptHosts.length > 0) hosts = keptHosts;
+  }
+  let timezone: string | undefined;
+  if (raw.timezone !== undefined && raw.timezone !== null) {
+    if (!isPoolTimezone(raw.timezone)) throw new PoolConfigError(`${what}: timezone must be a valid IANA timezone identifier`);
+    timezone = raw.timezone;
+  }
+  return {
+    ...(sourceIp !== undefined ? { source_ip: sourceIp } : {}),
+    ...(proxyUrl !== undefined ? { proxy_url: proxyUrl } : {}),
+    ...(cgroupPath !== undefined ? { cgroup_path: cgroupPath } : {}),
+    ...(dnsServer !== undefined ? { dns_server: dnsServer } : {}),
+    ...(hosts !== undefined ? { hosts } : {}),
+    ...(timezone !== undefined ? { timezone } : {}),
+  };
+}
+
+function parseMoveAccepts(raw: unknown, role: PoolRole): PoolMoveAccept[] | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (!Array.isArray(raw) || raw.length > POOL_MOVE_ACCEPTS_MOST) {
+    throw new PoolConfigError(`move_accepts must be an array of at most ${POOL_MOVE_ACCEPTS_MOST}`);
+  }
+  if (role !== "pool" && raw.length > 0) throw new PoolConfigError("move_accepts are only for a pool station");
+  const out: PoolMoveAccept[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!isObject(item)) throw new PoolConfigError("a move_accept is an object");
+    only(item, ["id", "from_station", "from_workspace", "source_profile_id", "runtime", "egress"], "move_accept");
+    if (typeof item.id !== "string" || !PROFILE_OP_ID.test(item.id)) throw new PoolConfigError("move_accept: id must be an id of at most 128 characters");
+    if (seen.has(item.id)) throw new PoolConfigError(`move_accept: duplicate id ${item.id}`);
+    seen.add(item.id);
+    if (!isStationId(item.from_station)) throw new PoolConfigError("move_accept: from_station must be a 64-hex station id");
+    if (!isWorkspaceId(item.from_workspace)) throw new PoolConfigError("move_accept: from_workspace must be a workspace id");
+    if (typeof item.source_profile_id !== "string" || !PROFILE_ID.test(item.source_profile_id)) throw new PoolConfigError("move_accept: source_profile_id must be a profile id");
+    let runtime: string | undefined;
+    if (item.runtime !== undefined && item.runtime !== null) {
+      if (typeof item.runtime !== "string" || !MOVE_RUNTIME.test(item.runtime)) throw new PoolConfigError("move_accept: runtime must be a supported runtime id");
+      runtime = item.runtime;
+    }
+    const egress = item.egress !== undefined && item.egress !== null ? parseAccountEgressEntry(item.egress, "move_accept.egress") : undefined;
+    out.push({ id: item.id, from_station: item.from_station, from_workspace: item.from_workspace, source_profile_id: item.source_profile_id, ...(runtime !== undefined ? { runtime } : {}), ...(egress !== undefined ? { egress } : {}) });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function parseMoveOps(raw: unknown, role: PoolRole): PoolMoveOp[] | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (!Array.isArray(raw) || raw.length > POOL_MOVE_OPS_MOST) {
+    throw new PoolConfigError(`move_ops must be an array of at most ${POOL_MOVE_OPS_MOST}`);
+  }
+  if (role !== "pool" && raw.length > 0) throw new PoolConfigError("move_ops are only for a pool station");
+  const out: PoolMoveOp[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!isObject(item)) throw new PoolConfigError("a move_op is an object");
+    only(item, ["id", "profile_id", "to_station", "to_workspace"], "move_op");
+    if (typeof item.id !== "string" || !PROFILE_OP_ID.test(item.id)) throw new PoolConfigError("move_op: id must be an id of at most 128 characters");
+    if (seen.has(item.id)) throw new PoolConfigError(`move_op: duplicate id ${item.id}`);
+    seen.add(item.id);
+    if (typeof item.profile_id !== "string" || !PROFILE_ID.test(item.profile_id)) throw new PoolConfigError("move_op: profile_id must be a profile id");
+    if (!isStationId(item.to_station)) throw new PoolConfigError("move_op: to_station must be a 64-hex station id");
+    if (!isWorkspaceId(item.to_workspace)) throw new PoolConfigError("move_op: to_workspace must be a workspace id");
+    out.push({ id: item.id, profile_id: item.profile_id, to_station: item.to_station, to_workspace: item.to_workspace });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function readMoveResults(raw: unknown): PoolMoveResult[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const kept: PoolMoveResult[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!isObject(item) || typeof item.id !== "string" || !PROFILE_OP_ID.test(item.id) || seen.has(item.id)) continue;
+    if (item.state === "done" && typeof item.target_profile_id === "string" && PROFILE_ID.test(item.target_profile_id)) {
+      seen.add(item.id);
+      kept.push({ id: item.id, state: "done", target_profile_id: item.target_profile_id });
+    } else if (item.state === "failed" && typeof item.error === "string") {
+      seen.add(item.id);
+      kept.push({ id: item.id, state: "failed", error: item.error.slice(0, 300) });
+    }
+  }
+  return kept.length > 0 ? kept.slice(-POOL_MOVE_RESULTS_KEPT) : undefined;
 }
 
 function parseHosts(hostsIn: unknown[], what: string): PoolHostEntry[] {
@@ -678,6 +768,18 @@ export function readPoolKept(raw: unknown): PoolKept {
     }
     if (count > 0) out.account_egress = parsed;
   }
+  try {
+    const accepts = parseMoveAccepts(raw.move_accepts, out.role);
+    if (accepts !== undefined) out.move_accepts = accepts;
+  } catch {}
+  try {
+    const ops = parseMoveOps(raw.move_ops, out.role);
+    if (ops !== undefined) out.move_ops = ops;
+  } catch {}
+  const acceptResults = readMoveResults(raw.move_accept_results);
+  if (acceptResults !== undefined) out.move_accept_results = acceptResults;
+  const moveResults = readMoveResults(raw.move_results);
+  if (moveResults !== undefined) out.move_results = moveResults;
   return out;
 }
 
