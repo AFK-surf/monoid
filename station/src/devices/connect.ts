@@ -95,70 +95,100 @@ function reachAndroidTv(ref: AndroidTvDeviceRef, androidTv: AndroidTvControlServ
   let headLen = 0;
   let upstream: Duplex | null = null;
   let resolving = false;
+  let pendingFirstCb: ((err?: Error | null) => void) | null = null;
   let pendingWrites: { chunk: Buffer; cb: (err?: Error | null) => void }[] = [];
   let pendingFinal: ((err?: Error | null) => void) | null = null;
 
-  const attachUpstream = (u: Duplex, initial: Buffer, firstCb: (err?: Error | null) => void) => {
+  const failPending = (error: Error) => {
+    headChunks = [];
+    headLen = 0;
+    const fcbFirst = pendingFirstCb;
+    pendingFirstCb = null;
+    const queued = pendingWrites;
+    pendingWrites = [];
+    const fcbFinal = pendingFinal;
+    pendingFinal = null;
+    fcbFirst?.(error);
+    for (const item of queued) item.cb(error);
+    fcbFinal?.(error);
+  };
+
+  const attachUpstream = (u: Duplex, initial: Buffer) => {
+    resolving = false;
     upstream = u;
+    const firstCb = pendingFirstCb;
+    pendingFirstCb = null;
+    const queued = pendingWrites;
+    pendingWrites = [];
+    const fcb = pendingFinal;
+    pendingFinal = null;
+
+    let upstreamEnded = false;
     u.on("data", (c: Buffer) => {
       if (!demux.push(c)) u.pause();
     });
     u.on("end", () => {
+      upstreamEnded = true;
       demux.push(null);
     });
     u.on("error", (err) => {
       demux.destroy(err);
     });
     u.on("close", () => {
-      if (!demux.destroyed) demux.destroy();
+      if (demux.destroyed) return;
+      if (!upstreamEnded || demux.readableEnded) demux.destroy();
+      else demux.once("end", () => { if (!demux.destroyed) demux.destroy(); });
     });
     u.resume();
 
     if (initial.length > 0) {
-      u.write(initial, firstCb);
+      u.write(initial, firstCb ?? undefined);
     } else {
-      firstCb();
+      firstCb?.();
     }
-    const queued = pendingWrites;
-    pendingWrites = [];
     for (const item of queued) {
       u.write(item.chunk, item.cb);
     }
-    if (pendingFinal !== null) {
-      const fcb = pendingFinal;
-      pendingFinal = null;
-      u.end(() => fcb());
+    if (fcb !== null) {
+      u.end(fcb);
     }
   };
 
   const resolveRoute = (initial: Buffer, firstCb: (err?: Error | null) => void) => {
     resolving = true;
+    pendingFirstCb = firstCb;
     const isAdb = hasAdb && initial.length >= 4 && ADB_FRAME_HEAD.test(initial.subarray(0, 4).toString("ascii"));
-    const openPromise: Promise<Duplex> = isAdb
-      ? androidTv.ensureAdbConnected(ref).then(() => androidTv.openRawAdbConnection())
-      : Promise.resolve(androidTv.open(ref));
+    let openPromise: Promise<Duplex | null>;
+    try {
+      openPromise = isAdb
+        ? androidTv.ensureAdbConnected(ref).then(() => (demux.destroyed ? null : androidTv.openRawAdbConnection()))
+        : Promise.resolve(androidTv.open(ref));
+    } catch (err) {
+      openPromise = Promise.reject(err);
+    }
 
     openPromise.then(
       (u) => {
-        if (demux.destroyed) {
-          u.destroy();
-          firstCb(new Error("stream closed"));
+        if (u === null || demux.destroyed) {
+          resolving = false;
+          u?.destroy();
+          failPending(new Error("stream closed"));
           return;
         }
-        attachUpstream(u, initial, firstCb);
+        if (u.destroyed) {
+          const error = new Error("upstream closed");
+          resolving = false;
+          failPending(error);
+          demux.destroy(error);
+          return;
+        }
+        attachUpstream(u, initial);
       },
       (err) => {
         const error = err instanceof Error ? err : new Error(String(err));
-        firstCb(error);
-        const queued = pendingWrites;
-        pendingWrites = [];
-        for (const item of queued) item.cb(error);
-        if (pendingFinal !== null) {
-          const fcb = pendingFinal;
-          pendingFinal = null;
-          fcb(error);
-        }
-        demux.destroy(error);
+        resolving = false;
+        failPending(error);
+        if (!demux.destroyed) demux.destroy(error);
       },
     );
   };
@@ -169,6 +199,10 @@ function reachAndroidTv(ref: AndroidTvDeviceRef, androidTv: AndroidTvControlServ
       upstream?.resume();
     },
     write(chunk: Buffer, _encoding: BufferEncoding, callback: (error?: Error | null) => void) {
+      if (demux.destroyed) {
+        callback(new Error("stream closed"));
+        return;
+      }
       if (upstream !== null) {
         upstream.write(chunk, callback);
         return;
@@ -189,8 +223,12 @@ function reachAndroidTv(ref: AndroidTvDeviceRef, androidTv: AndroidTvControlServ
       }
     },
     final(callback: (error?: Error | null) => void) {
+      if (demux.destroyed) {
+        callback(new Error("stream closed"));
+        return;
+      }
       if (upstream !== null) {
-        upstream.end(() => callback());
+        upstream.end(callback);
         return;
       }
       if (resolving) {
@@ -208,8 +246,10 @@ function reachAndroidTv(ref: AndroidTvDeviceRef, androidTv: AndroidTvControlServ
       callback();
     },
     destroy(error: Error | null, callback: (error?: Error | null) => void) {
+      resolving = false;
       upstream?.destroy();
       upstream = null;
+      failPending(error ?? new Error("stream closed"));
       callback(error);
     },
   });
