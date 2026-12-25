@@ -9,27 +9,50 @@ import "station_sys"
 // Whether a version of a file may be written here now (`writable`).
 enum Writable {
   Refused
+  // edited here since it was looked at (or its place changed): looked at again first
+  Changed
   // a skill this station has as a link: its record alone is kept
   RecordAlone
-  Free
+  // as its record says, and what the system said of it just before it was read (`mem_stat_text`)
+  Free(String)
+}
+
+// Why files that stand together were not written: one was edited after it was read. The exchange is tried again.
+let MEMORY_EDITED : String = "a file was edited as it was being merged: tried again"
+
+// What tells an edit of `path` with nothing read: its kind, size, time, file number and mode ("": none there).
+fn mem_stat_text(path : String) -> String { station_sys::lstat_raw(path).unwrap_or("") }
+
+// Just before the first of `batch` is written: none was edited since `writable` asked of it (asking the others takes
+// its time), or none is written, and the workspace is looked at again. It asks nothing of the memory's program, so a
+// stop cannot come between it and the writes.
+fn Memory::still(self : Memory, ws : String, batch : Array[(String, Writable)]) -> Result[Unit, String] {
+  let dir = self.home(ws)?
+  for b in batch {
+    let same = match b.1 { Writable::Changed => false; Writable::Free(was) => mem_stat_text(dir + "/" + b.0) == was; _ => true }
+    if !same { self.dirty.set(ws, true); return Err(MEMORY_EDITED) }
+  }
+  Ok(())
 }
 
 // `#write`: `rec`'s version of `path` written (deleted where it is), unless the file changed since the last look (looked
 // at again first). Whether it was.
 fn Memory::write(self : Memory, ws : String, path : String, rec : Rec, content : Option[Bytes]) -> Result[Bool, String] {
   let can = self.writable(ws, path)?
+  if can is Writable::Changed { return Ok(false) }
+  self.still(ws, [(path, can)])?
   self.write_as(ws, path, rec, content, can)
 }
 
 // The part of `write` that asks the memory's program, which a stop may end: files that stand only together are all asked
-// of before the first is written (`write_as`), so a stop leaves all of them or none.
+// of before the first is written (`still`, then `write_as`), so a stop leaves all of them or none.
 fn Memory::writable(self : Memory, ws : String, path : String) -> Result[Writable, String] {
   let dir = self.home(ws)?
   let full = dir + "/" + path
   let kept = match self.kept.get(ws) { Some(k) => k; None => return Ok(Writable::Refused) }
   match kept.dir {
-    KeptDir::At(d) if d != self.at(dir) => { self.dirty.set(ws, true); return Ok(Writable::Refused) }
-    KeptDir::Evicted => { self.dirty.set(ws, true); return Ok(Writable::Refused) }
+    KeptDir::At(d) if d != self.at(dir) => { self.dirty.set(ws, true); return Ok(Writable::Changed) }
+    KeptDir::Evicted => { self.dirty.set(ws, true); return Ok(Writable::Changed) }
     _ => ()
   }
   let parts = path.split("/")
@@ -41,6 +64,8 @@ fn Memory::writable(self : Memory, ws : String, path : String) -> Result[Writabl
   if path != "MEMORY.md" {
     match mem_stat(full) { Some(st) if st.kind == "file" && private_mode(st.mode) => return Ok(Writable::Refused); _ => () }
   }
+  // (before it is read: an edit meanwhile shows in one or the other)
+  let stat = mem_stat_text(full)
   let now_hash = match (self.ask_program)("hash", [("path", base_codec::json_str(full))]) {
     Ok(a) => match base_codec::json_get(a, "hash") { Some(Str(h)) => h; _ => "" }
     Err(e) => return Err(e)
@@ -51,17 +76,17 @@ fn Memory::writable(self : Memory, ws : String, path : String) -> Result[Writabl
   if now_hash != was_hash && !empty_there {
     // (edited here since it was looked at: looked at again, and merged, before anything is written)
     self.dirty.set(ws, true)
-    return Ok(Writable::Refused)
+    return Ok(Writable::Changed)
   }
-  Ok(Writable::Free)
+  Ok(Writable::Free(stat))
 }
 
 fn Memory::write_as(self : Memory, ws : String, path : String, rec : Rec, content : Option[Bytes], can : Writable) -> Result[Bool, String] {
   let kept = match self.kept.get(ws) { Some(k) => k; None => return Ok(false) }
   match can {
-    Writable::Refused => return Ok(false)
+    Writable::Refused | Writable::Changed => return Ok(false)
     Writable::RecordAlone => { kept.files.set(path, rec); return Ok(true) }
-    Writable::Free => ()
+    Writable::Free(_) => ()
   }
   let dir = self.home(ws)?
   let full = dir + "/" + path
@@ -142,9 +167,8 @@ fn Memory::take_each(self : Memory, ws : String, theirs : Map[String, Rec], give
       _ => {
         let merged = match base_codec::json_get(outcome, "rec") { Some(r) => match rec_of(r) { Some(m) => m; None => continue }; None => continue }
         let content = match self.bytes_of(merged.hash, given) { Some(c) => c; None => continue }
-        // (the version that lost is kept beside it, or neither is written)
         let can = self.writable(ws, path)?
-        if can is Writable::Refused { continue }
+        if can is Writable::Refused || can is Writable::Changed { continue }
         let mut aside : Option[(String, Rec, Bytes, Writable)] = None
         match base_codec::json_get(outcome, "beside") {
           Some(Obj(fs)) => {
@@ -152,7 +176,10 @@ fn Memory::take_each(self : Memory, ws : String, theirs : Map[String, Rec], give
             match (base_codec::json_get(b, "path"), base_codec::json_get(b, "rec")) {
               (Some(Str(bp)), Some(br)) if memory_path(bp) => match rec_of(br) {
                 Some(brec) if hash_of(kept.files.get(bp)) != Some(brec.hash) => {
-                  match self.bytes_of(brec.hash, given) { Some(lc) => aside = Some((bp, brec, lc, self.writable(ws, bp)?)); None => () }
+                  let lc = match self.bytes_of(brec.hash, given) { Some(lc) => lc; None => continue }
+                  let beside = self.writable(ws, bp)?
+                  if beside is Writable::Refused || beside is Writable::Changed { continue }
+                  aside = Some((bp, brec, lc, beside))
                 }
                 _ => ()
               }
@@ -161,11 +188,15 @@ fn Memory::take_each(self : Memory, ws : String, theirs : Map[String, Rec], give
           }
           _ => ()
         }
+        let batch = [(path, can)]
+        match aside { Some(a) => batch.push((a.0, a.3)); None => () }
+        self.still(ws, batch)?
         did.changed = true
-        if path == MEMORY_PROJECTS { did.projects = true }
-        let _ = self.write_as(ws, path, merged, Some(content), can)?
-        if merged.at > kept.clock { kept.clock = merged.at }
+        // (the version that lost is beside it before it is written over: ended between the two, there is one copy more)
         match aside { Some((bp, brec, lc, beside)) => { let _ = self.write_as(ws, bp, brec, Some(lc), beside)? }; None => () }
+        let _ = self.write_as(ws, path, merged, Some(content), can)?
+        if path == MEMORY_PROJECTS { did.projects = true }
+        if merged.at > kept.clock { kept.clock = merged.at }
       }
     }
   }
@@ -231,15 +262,18 @@ fn Memory::apart(self : Memory, ws : String, theirs : Map[String, Rec], given : 
       moved.push((to, Rec::{ hash: sha_hex(bytes), at: r.at, by: r.by, prev: [], size: bytes.length().to_int64(), mode: r.mode, origin: true }, bytes))
     }
     if lost || moved.length() == 0 { continue }
+    let batch : Array[(String, Writable)] = []
     let can_move : Array[Option[Writable]] = []
     for m in moved {
       if hash_of(kept.files.get(m.0)) == Some(m.1.hash) { can_move.push(None); continue }
       let can = self.writable(ws, m.0)?
       if can is Writable::Refused { return Ok(()) }
       can_move.push(Some(can))
+      batch.push((m.0, can))
     }
     let can_drop : Array[Writable] = []
-    if mine_aside { for f in mine { can_drop.push(self.writable(ws, f.0)?) } }
+    if mine_aside { for f in mine { let can = self.writable(ws, f.0)?; can_drop.push(can); batch.push((f.0, can)) } }
+    self.still(ws, batch)?
     did.changed = true
     for i in 0..<moved.length() {
       let (to, r, bytes) = moved[i]
@@ -332,6 +366,10 @@ fn Memory::mend(self : Memory, ws : String) -> Result[Bool, String] {
     }
   }
   let home = self.home(ws)?
+  let batch : Array[(String, Writable)] = []
+  for x in extras { batch.push((x.0, x.2)) }
+  // (edited meanwhile: mended as it is looked at again)
+  if self.still(ws, batch) is Err(_) { return Ok(false) }
   let _ = self.mended_clean.remove(ws)
   let mut changed = false
   for x in extras {

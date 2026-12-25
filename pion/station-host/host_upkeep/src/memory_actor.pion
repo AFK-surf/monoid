@@ -3,6 +3,7 @@ import "host_http"
 import "host_mesh"
 import "host_runtime"
 import "host_shim"
+import "proc"
 import "station_sys"
 
 // The memory's thread (share/memory.ts `MemorySync`'s): it serves the workspace's other stations' `memory.*`
@@ -169,15 +170,20 @@ fn MemoryHandle::page_answer(self : MemoryHandle, stop : host_runtime::CancelTok
   }
 }
 
-// What a program killed as it kept a blob left of it (`.<pid>-<n>.memory-tmp`): no blob, read by nobody.
-fn Memory::sweep_blobs(self : Memory) -> Unit {
+// What a program killed as it kept a blob left of it (`.<pid>-<n>.memory-tmp`): no blob, read by nobody. One whose
+// program still runs is that program's, another process's of this station say, and stays.
+fn Memory::sweep_blobs(self : Memory, w : World) -> Unit {
   for name in station_sys::read_dir(self.blobs()).unwrap_or([]) {
-    if name.starts_with(".") && name.ends_with(".memory-tmp") { let _ = station_sys::unlink(self.blobs() + "/" + name) }
+    if !name.starts_with(".") || !name.ends_with(".memory-tmp") { continue }
+    match base_codec::parse_int64_str(name.slice(1, name.length()).split("-")[0]) {
+      Some(pid) if pid > 0L && !proc::pid_alive(w, pid.to_int()) => { let _ = station_sys::unlink(self.blobs() + "/" + name) }
+      _ => ()
+    }
   }
 }
 
 fn Memory::run(self : Memory, w : World, l : Levels, h : MemoryHandle, plane : host_mesh::PlaneInbox) -> Unit {
-  self.sweep_blobs()
+  self.sweep_blobs(w)
   self.look_all(w, l, h, plane)
   // (stopping, what waits is the next process's: nothing more is begun)
   while !h.ends.said() {
@@ -384,7 +390,7 @@ fn Memory::look_all_on(
       Some(k) => self.dirty.contains(ws) || !kept_dir_is(k.dir, expected_at)
     }
     if needs_look {
-      match self.look(ws) { Err(e) => { on_err("the memory's files not read: " + e); continue }; Ok(_) => () }
+      match self.look(ws) { Err(_) if self.program.stop.said() => return; Err(e) => { on_err("the memory's files not read: " + e); continue }; Ok(_) => () }
     }
     // (none asked before the mesh listens unless the hub carries this workspace)
     if via_hub || plane.on_mesh() { for p in peers { self.bring_on(l, p, ws, send_req) } }
@@ -608,8 +614,9 @@ fn Memory::level_failed_on(self : Memory, l : Levels, token : Int64, e : String,
     if !stopping { on_done() }
     return
   }
+  // (cut short by this station's own stop: no failure, and the next process brings it level)
+  if stopping || self.program.stop.said() { return }
   on_err("the memory was not brought level with a station " + (if run.peer.length() > 12 { run.peer.slice(0, 12) } else { run.peer }) + " of " + run.ws + ": " + e)
-  if stopping { return }
   let wait = match l.retries.get(key) { Some(r) => if r.wait * 2L > MEMORY_RETRY_MOST_MS { MEMORY_RETRY_MOST_MS } else { r.wait * 2L }; None => MEMORY_RETRY_MS }
   // timer: a retry after a failure, with a backoff
   l.retries.set(key, Retry::{ wait: wait, due: host_shim::wall_ms() + wait })

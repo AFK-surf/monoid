@@ -174,5 +174,7 @@ pub fn MemoryProgram::ask(self : MemoryProgram, w : World, op : String, args : A
       Ok(Eof) | Err(_) => return self.lost(w, "the memory's program ended")
     }
   }
-  self.lost(w, "the memory's program did not answer")
+  // (its own word, a stop said or not: a stop never takes this long)
+  self.close(w)
+  Err("the memory's program did not answer")
 }
