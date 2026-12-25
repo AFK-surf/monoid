@@ -2,8 +2,6 @@
 // Station (`station_drivers`, `host_sessions`) and Client Core (`present`, `sync`).
 import "base_codec"
 
-let AR_FOREVER : Double = 1.0e300
-
 fn ar_at(v : base_codec::Json, k : String) -> base_codec::Json {
   base_codec::json_get(v, k).unwrap_or(base_codec::Json::Null)
 }
@@ -139,24 +137,93 @@ pub fn parse_positive_credit_balance(raw : String) -> Bool {
   seen_digit && seen_nonzero
 }
 
+/// Whether a numeric credit balance is strictly positive and finite
+/// (rejecting `0`, `-0`, negatives, `NaN`, and `+/-Infinity`).
+pub fn positive_credit_balance_num(n : Double) -> Bool {
+  n > 0.0 && (n - n) == 0.0
+}
+
+/// Whether a subscription quota's credits allow continuing past exhausted windows.
+/// Checks `state == "ok"`, `has_credits`, `unlimited || overage`, and strictly positive
+/// finite numeric (`balance_num`) or decimal-string (`balance_str`) balance.
+pub fn credits_usable(
+  state : String,
+  has_credits : Bool,
+  unlimited : Bool,
+  overage : Bool,
+  balance_str : Option[String],
+  balance_num : Option[Double],
+) -> Bool {
+  if state != "ok" || !has_credits {
+    return false
+  }
+  if unlimited || overage {
+    return true
+  }
+  match balance_num {
+    Some(n) => positive_credit_balance_num(n)
+    None => match balance_str {
+      Some(bal) => parse_positive_credit_balance(bal)
+      None => false
+    }
+  }
+}
+
 /// Whether a subscription's quota JSON reports usable credits past its windows.
 /// Accepts either a positive decimal string `balance` or a positive finite numeric `balance`.
 pub fn overage_credits_json(quota : base_codec::Json) -> Bool {
-  if ar_str(quota, "state") != Some("ok") {
-    return false
-  }
+  let state = ar_str(quota, "state").unwrap_or("")
   let c = ar_at(quota, "credits")
-  if !ar_is_obj(c) || !ar_true(c, "hasCredits") {
+  if !ar_is_obj(c) {
     return false
   }
-  if ar_true(c, "unlimited") || ar_true(c, "overage") {
-    return true
+  let (bal_str, bal_num) = match base_codec::json_get(c, "balance") {
+    Some(base_codec::Json::Str(bal)) => (Some(bal), None)
+    Some(base_codec::Json::Num(n, _)) => (None, Some(n))
+    _ => (None, None)
   }
-  match base_codec::json_get(c, "balance") {
-    Some(base_codec::Json::Str(bal)) => parse_positive_credit_balance(bal)
-    Some(base_codec::Json::Num(n, _)) => n > 0.0 && n == n && n < AR_FOREVER
-    _ => false
+  credits_usable(state, ar_true(c, "hasCredits"), ar_true(c, "unlimited"), ar_true(c, "overage"), bal_str, bal_num)
+}
+
+/// Whether a quota window with optional `resets_at` timestamp (ms) has already reset at `now_ms`.
+pub fn window_reset_ms(resets_at : Option[Int64], now_ms : Int64) -> Bool {
+  match resets_at {
+    Some(ra) => ra <= now_ms
+    None => false
   }
+}
+
+fn ar_window_reset(resets_at : Option[Double], now_ms : Double) -> Bool {
+  match resets_at {
+    Some(ra) => ra <= now_ms
+    None => false
+  }
+}
+
+/// Effective used percent for a single window at `now_ms` (`0` once reset).
+pub fn window_effective_used_pct(used_percent : Int, resets_at : Option[Int64], now_ms : Int64) -> Int {
+  if window_reset_ms(resets_at, now_ms) { 0 } else { used_percent }
+}
+
+/// Maximum effective used percent across `(used_percent, resets_at)` windows at `now_ms`
+/// (`50` when `state != "ok"` or no windows are present).
+pub fn quota_windows_used_max(state : String, windows : Array[(Int, Option[Int64])], now_ms : Int64) -> Int {
+  if state != "ok" || windows.length() == 0 {
+    return 50
+  }
+  let mut m = window_effective_used_pct(windows[0].0, windows[0].1, now_ms)
+  for i in 1..<windows.length() {
+    let u = window_effective_used_pct(windows[i].0, windows[i].1, now_ms)
+    if u > m {
+      m = u
+    }
+  }
+  m
+}
+
+/// Whether `windows` stay within allowance limits (`max effective used < 100`) at `now_ms`.
+pub fn quota_windows_within_limit(state : String, windows : Array[(Int, Option[Int64])], now_ms : Int64) -> Bool {
+  quota_windows_used_max(state, windows, now_ms) < 100
 }
 
 /// Whether a quota window with optional `win_scope` applies to `model`.
@@ -217,11 +284,7 @@ pub fn quota_exhausted(quota : base_codec::Json, model : String, now_ms : Double
   }
   for w in quota_windows_for_model(quota, model) {
     match ar_num(w, "usedPercent") {
-      Some(u) if u >= 100.0 =>
-      match ar_num(w, "resetsAt") {
-        Some(ra) => if ra > now_ms { return true }
-        None => return true
-      }
+      Some(u) if u >= 100.0 && !ar_window_reset(ar_num(w, "resetsAt"), now_ms) => return true
       _ => ()
     }
   }
@@ -237,9 +300,9 @@ pub fn quota_refill_at(quota : base_codec::Json, model : String, now_ms : Double
   let mut at = 0.0
   for w in quota_windows_for_model(quota, model) {
     match ar_num(w, "usedPercent") {
-      Some(u) if u >= 100.0 =>
+      Some(u) if u >= 100.0 && !ar_window_reset(ar_num(w, "resetsAt"), now_ms) =>
       match ar_num(w, "resetsAt") {
-        Some(ra) => if ra > now_ms && ra > at { at = ra }
+        Some(ra) => if ra > at { at = ra }
         None => return None
       }
       _ => ()
@@ -260,10 +323,7 @@ pub fn quota_left_percent(quota : base_codec::Json, model : String, now_ms : Dou
       Some(u) => u
       None => continue
     }
-    let reset = match ar_num(w, "resetsAt") {
-      Some(ra) => ra <= now_ms
-      None => false
-    }
+    let reset = ar_window_reset(ar_num(w, "resetsAt"), now_ms)
     let here = if reset || used <= 0.0 { 100.0 } else { 100.0 - used }
     left = match left {
       Some(l) if l <= here => Some(l)

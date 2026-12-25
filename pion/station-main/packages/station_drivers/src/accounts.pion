@@ -36,6 +36,10 @@ pub struct QuotaCredits {
   pub has_credits : Bool
   pub unlimited : Bool
   pub balance : Option[String]
+  /// Numeric JSON balance when `credits.balance` was encoded as a number, so
+  /// extreme values (e.g. `1e-9`, `1e305`) are evaluated by value in
+  /// `account_rules::credits_usable` rather than after `to_string()`.
+  pub balance_num : Option[Double]
   /// Past its included allowance the provider bills further use to a budget the account turned on (Copilot's
   /// additional budget), so a used-up window does not stop it (`overage`).
   pub overage : Bool
@@ -156,13 +160,9 @@ fn fresh_windows(quota : Option[ProfileQuota], now_ms : Int64) -> Array[QuotaWin
       }
       for i in 0..<q.windows.length() {
         let w = q.windows[i]
-        let used = match w.resets_at {
-          Some(r) => if r <= now_ms { 0 } else { w.used_percent }
-          None => w.used_percent
-        }
         out.push(QuotaWindow::{
           label: w.label,
-          used_percent: used,
+          used_percent: account_rules::window_effective_used_pct(w.used_percent, w.resets_at, now_ms),
           resets_at: w.resets_at,
           minutes: w.minutes,
           model_scope: w.model_scope,
@@ -174,18 +174,20 @@ fn fresh_windows(quota : Option[ProfileQuota], now_ms : Int64) -> Array[QuotaWin
   out
 }
 
+fn quota_window_pairs(q : ProfileQuota) -> Array[(Int, Option[Int64])] {
+  let out : Array[(Int, Option[Int64])] = []
+  for i in 0..<q.windows.length() {
+    let w = q.windows[i]
+    out.push((w.used_percent, w.resets_at))
+  }
+  out
+}
+
 pub fn quota_used_max(quota : Option[ProfileQuota], now_ms : Int64) -> Int {
-  let ws = fresh_windows(quota, now_ms)
-  if ws.length() == 0 {
-    return 50
+  match quota {
+    Some(q) => account_rules::quota_windows_used_max(q.state, quota_window_pairs(q), now_ms)
+    None => account_rules::quota_windows_used_max("", [], now_ms)
   }
-  let mut m = ws[0].used_percent
-  for i in 1..<ws.length() {
-    if ws[i].used_percent > m {
-      m = ws[i].used_percent
-    }
-  }
-  m
 }
 
 /// Whether a session moved off its account has room on one whose allowance reads `quota`, `load` other sessions running
@@ -291,34 +293,17 @@ pub fn quota_unavailable(h : ProfileHealth) -> Bool {
 }
 
 pub fn quota_within_windows(quota : Option[ProfileQuota], now_ms : Int64) -> Bool {
-  quota_used_max(quota, now_ms) < 100
-}
-
-fn parse_positive_credit_balance(raw : String) -> Bool {
-  account_rules::parse_positive_credit_balance(raw)
+  match quota {
+    Some(q) => account_rules::quota_windows_within_limit(q.state, quota_window_pairs(q), now_ms)
+    None => account_rules::quota_windows_within_limit("", [], now_ms)
+  }
 }
 
 pub fn quota_overage_credits(quota : Option[ProfileQuota]) -> Bool {
   match quota {
-    Some(q) => {
-      if q.state != "ok" {
-        return false
-      }
-      match q.credits {
-        Some(c) => {
-          if !c.has_credits {
-            return false
-          }
-          if c.unlimited || c.overage {
-            return true
-          }
-          match c.balance {
-            Some(bal) => parse_positive_credit_balance(bal)
-            None => false
-          }
-        }
-        None => false
-      }
+    Some(q) => match q.credits {
+      Some(c) => account_rules::credits_usable(q.state, c.has_credits, c.unlimited, c.overage, c.balance, c.balance_num)
+      None => false
     }
     None => false
   }
@@ -346,15 +331,15 @@ pub fn parse_profile_quota_json(obj : base_codec::Json) -> Option[ProfileQuota] 
         Some(b) => b
         None => false
       }
-      let bal = match station_common::json_str_field(c, "balance") {
-        Some(s) => Some(s)
+      let (bal, bal_num) = match station_common::json_str_field(c, "balance") {
+        Some(s) => (Some(s), None)
         None => match json_get_num(c, "balance") {
-          Some(n) => Some(n.to_string())
-          None => None
+          Some(n) => (Some(n.to_string()), Some(n))
+          None => (None, None)
         }
       }
       let overage = station_common::json_bool_field(c, "overage") == Some(true)
-      Some(QuotaCredits::{ has_credits: has, unlimited: unlim, balance: bal, overage: overage })
+      Some(QuotaCredits::{ has_credits: has, unlimited: unlim, balance: bal, balance_num: bal_num, overage: overage })
     }
     None => None
   }

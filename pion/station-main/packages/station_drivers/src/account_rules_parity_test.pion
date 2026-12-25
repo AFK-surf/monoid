@@ -1,0 +1,238 @@
+// Cross-side parity tests comparing `account_rules` (Client Core entry points)
+// against `station_drivers` (`parse_profile_quota_json` -> `quota_for_model` ->
+// `quota_within_windows` / `quota_overage_credits` / `profile_usable`) on the
+// exact same structured JSON fixtures across all four categories:
+// 1. Exhausted windows (unreset / reset / exact boundary / missing resetsAt)
+// 2. Model-scoped windows vs global windows (gemini/3p group & scoped Fable)
+// 3. Overage credit balance edge cases (string, numeric extremes, flags, states)
+// 4. Restricted / pinned accounts (spent, login, failed, blocked, usable)
+
+import "account_rules"
+import "base_codec"
+
+fn arp_must(ok : Bool, what : String) -> Unit {
+  if !ok { panic("account_rules_parity: " + what) }
+}
+
+fn arp_parse(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("account_rules_parity json: " + e)
+  }
+}
+
+fn arp_station_health(quota_j : base_codec::Json, model : Option[String], check_state : String, spent : Bool) -> ProfileHealth {
+  let q = parse_profile_quota_json(quota_j)
+  let eff_q = quota_for_model(q, model)
+  ProfileHealth::{
+    check: Some(ProfileCheck::{ state: check_state, detail: "", models: [], checked_at: 1000L }),
+    quota: eff_q,
+    spent: spent,
+    host_unreachable: false,
+  }
+}
+
+fn arp_raw_quota(p : base_codec::Json) -> base_codec::Json {
+  base_codec::json_get(p, "quota").unwrap_or(base_codec::Json::Null)
+}
+
+fn arp_no_refuse(_p : base_codec::Json, _m : String) -> Bool {
+  false
+}
+
+test "parity(account_rules): 1. exhausted windows before and after resetsAt" {
+  let now : Int64 = 1_700_000_000_000L
+  let now_d = now.to_double()
+  let past = (now - 1L).to_string()
+  let exact = now.to_string()
+  let future = (now + 60_000L).to_string()
+
+  let cases : Array[(String, String, Bool)] = [
+    ("all exhausted future", "{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":100,\"resetsAt\":" + future + "},{\"label\":\"week\",\"usedPercent\":105,\"resetsAt\":" + future + "}]}", false),
+    ("one exhausted future one ok", "{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":100,\"resetsAt\":" + future + "},{\"label\":\"week\",\"usedPercent\":20,\"resetsAt\":" + future + "}]}", false),
+    ("all exhausted past reset", "{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":100,\"resetsAt\":" + past + "},{\"label\":\"week\",\"usedPercent\":100,\"resetsAt\":" + past + "}]}", true),
+    ("exact reset boundary", "{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":100,\"resetsAt\":" + exact + "}]}", true),
+    ("one reset one still full", "{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":100,\"resetsAt\":" + past + "},{\"label\":\"week\",\"usedPercent\":100,\"resetsAt\":" + future + "}]}", false),
+    ("exhausted missing resetsAt", "{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":100}]}", false),
+    ("empty windows ok", "{\"state\":\"ok\",\"windows\":[]}", true),
+  ]
+
+  for c in cases {
+    let (name, raw, want_usable) = c
+    let j = arp_parse(raw)
+    let st_h = arp_station_health(j, Some("claude-sonnet-4-6"), "ok", false)
+    let st_within = quota_within_windows(st_h.quota, now)
+    let st_usable = profile_usable(st_h, now)
+    let ar_usable = !account_rules::quota_exhausted(j, "claude-sonnet-4-6", now_d)
+    arp_must(st_within == want_usable, name + ": station within_windows")
+    arp_must(st_usable == want_usable, name + ": station usable")
+    arp_must(ar_usable == want_usable, name + ": account_rules usable")
+    arp_must(st_usable == ar_usable, name + ": cross-side parity")
+  }
+}
+
+test "parity(account_rules): 2. model-scoped windows vs global windows" {
+  let now : Int64 = 1_700_000_000_000L
+  let now_d = now.to_double()
+  let future = (now + 300_000L).to_string()
+  let past = (now - 10_000L).to_string()
+
+  // Group scopes (`gemini` / `3p`) + global window: exact same raw JSON to both sides.
+  let agy_raw = "{\"state\":\"ok\",\"windows\":[" +
+  "{\"label\":\"global\",\"usedPercent\":20,\"resetsAt\":" + future + "}," +
+  "{\"label\":\"gemini\",\"usedPercent\":10,\"resetsAt\":" + future + ",\"scope\":\"gemini\"}," +
+  "{\"label\":\"3p\",\"usedPercent\":100,\"resetsAt\":" + future + ",\"scope\":\"3p\"}" +
+  "]}"
+  let agy_j = arp_parse(agy_raw)
+  let agy_models : Array[(String, Bool)] = [
+    ("google/gemini-2.5-pro", true),
+    ("gemma-3-27b", true),
+    ("anthropic/claude-sonnet-4-6", false),
+    ("us.anthropic.claude-opus-4-6@20260101", false),
+  ]
+  for entry in agy_models {
+    let (model, want_usable) = entry
+    let st_h = arp_station_health(agy_j, Some(model), "ok", false)
+    let st_usable = profile_usable(st_h, now)
+    let ar_usable = !account_rules::quota_exhausted(agy_j, model, now_d)
+    arp_must(st_usable == want_usable, "agy " + model + ": station")
+    arp_must(ar_usable == want_usable, "agy " + model + ": account_rules")
+    arp_must(st_usable == ar_usable, "agy " + model + ": parity")
+  }
+
+  // Global window exhausted dominates even when model-group window has room.
+  let global_full_raw = "{\"state\":\"ok\",\"windows\":[" +
+  "{\"label\":\"global\",\"usedPercent\":100,\"resetsAt\":" + future + "}," +
+  "{\"label\":\"gemini\",\"usedPercent\":10,\"resetsAt\":" + future + ",\"scope\":\"gemini\"}," +
+  "{\"label\":\"3p\",\"usedPercent\":10,\"resetsAt\":" + future + ",\"scope\":\"3p\"}" +
+  "]}"
+  let global_full_j = arp_parse(global_full_raw)
+  for model in ["google/gemini-2.5-pro", "anthropic/claude-sonnet-4-6"] {
+    let st_usable = profile_usable(arp_station_health(global_full_j, Some(model), "ok", false), now)
+    let ar_usable = !account_rules::quota_exhausted(global_full_j, model, now_d)
+    arp_must(!st_usable && !ar_usable, "global full dominates " + model)
+  }
+
+  // Scoped Fable window: Station merges `scoped` via `quota_for_model`; Client Core reads merged `windows`
+  // (as `present::quota_for` produces before calling `account_rules`).
+  let scoped_raw = "{\"state\":\"ok\",\"windows\":[{\"label\":\"weekly\",\"usedPercent\":10,\"resetsAt\":" + future + "}]," +
+  "\"scoped\":[{\"label\":\"weekly Fable\",\"usedPercent\":100,\"resetsAt\":" + future + ",\"scope\":\"Fable\"}]}"
+  let scoped_j = arp_parse(scoped_raw)
+  let merged_fable_j = arp_parse("{\"state\":\"ok\",\"windows\":[{\"label\":\"weekly\",\"usedPercent\":10,\"resetsAt\":" + future + "},{\"label\":\"weekly Fable\",\"usedPercent\":100,\"resetsAt\":" + future + ",\"scope\":\"Fable\"}]}")
+  let st_fable = profile_usable(arp_station_health(scoped_j, Some("claude-fable-5-2"), "ok", false), now)
+  let ar_fable = !account_rules::quota_exhausted(merged_fable_j, "claude-fable-5-2", now_d)
+  arp_must(!st_fable && !ar_fable, "fable blocked by scoped window on both sides")
+  let st_sonnet = profile_usable(arp_station_health(scoped_j, Some("sonnet"), "ok", false), now)
+  let ar_sonnet = !account_rules::quota_exhausted(merged_fable_j, "sonnet", now_d)
+  arp_must(st_sonnet && ar_sonnet, "sonnet unaffected by Fable scoped window on both sides")
+  let st_prefixed = profile_usable(arp_station_health(scoped_j, Some("fable/claude-sonnet-4"), "ok", false), now)
+  arp_must(st_prefixed, "station ignores provider prefix fable/")
+
+  // Model-scoped window past reset becomes usable again on both sides.
+  let agy_reset_j = arp_parse("{\"state\":\"ok\",\"windows\":[" +
+    "{\"label\":\"gemini\",\"usedPercent\":10,\"resetsAt\":" + future + ",\"scope\":\"gemini\"}," +
+    "{\"label\":\"3p\",\"usedPercent\":100,\"resetsAt\":" + past + ",\"scope\":\"3p\"}" +
+    "]}")
+  let st_3p_reset = profile_usable(arp_station_health(agy_reset_j, Some("claude-sonnet-4-6"), "ok", false), now)
+  let ar_3p_reset = !account_rules::quota_exhausted(agy_reset_j, "claude-sonnet-4-6", now_d)
+  arp_must(st_3p_reset && ar_3p_reset, "reset 3p window usable on both sides")
+}
+
+test "parity(account_rules): 3. overage credit balance edge cases" {
+  let now : Int64 = 1_700_000_000_000L
+  let now_d = now.to_double()
+  let full_win = "[{\"label\":\"5h\",\"usedPercent\":100,\"resetsAt\":" + (now + 60_000L).to_string() + "}]"
+
+  let cases : Array[(String, String, Bool)] = [
+    ("string $12.50", "{\"state\":\"ok\",\"windows\":" + full_win + ",\"credits\":{\"hasCredits\":true,\"balance\":\"$12.50\"}}", true),
+    ("string $0.01", "{\"state\":\"ok\",\"windows\":" + full_win + ",\"credits\":{\"hasCredits\":true,\"balance\":\"$0.01\"}}", true),
+    ("string 0.00", "{\"state\":\"ok\",\"windows\":" + full_win + ",\"credits\":{\"hasCredits\":true,\"balance\":\"0.00\"}}", false),
+    ("string $0.00", "{\"state\":\"ok\",\"windows\":" + full_win + ",\"credits\":{\"hasCredits\":true,\"balance\":\"$0.00\"}}", false),
+    ("string -1", "{\"state\":\"ok\",\"windows\":" + full_win + ",\"credits\":{\"hasCredits\":true,\"balance\":\"-1\"}}", false),
+    ("string ratio 5 / 300", "{\"state\":\"ok\",\"windows\":" + full_win + ",\"credits\":{\"hasCredits\":true,\"balance\":\"5 / 300\"}}", false),
+    ("string tiny decimal", "{\"state\":\"ok\",\"windows\":" + full_win + ",\"credits\":{\"hasCredits\":true,\"balance\":\"0.000000001\"}}", true),
+    ("string huge decimal", "{\"state\":\"ok\",\"windows\":" + full_win + ",\"credits\":{\"hasCredits\":true,\"balance\":\"999999999999999999999999999999999999\"}}", true),
+    ("string exponent 1e-9", "{\"state\":\"ok\",\"windows\":" + full_win + ",\"credits\":{\"hasCredits\":true,\"balance\":\"1e-9\"}}", false),
+    ("numeric 0", "{\"state\":\"ok\",\"windows\":" + full_win + ",\"credits\":{\"hasCredits\":true,\"balance\":0}}", false),
+    ("numeric -0", "{\"state\":\"ok\",\"windows\":" + full_win + ",\"credits\":{\"hasCredits\":true,\"balance\":-0}}", false),
+    ("numeric -1", "{\"state\":\"ok\",\"windows\":" + full_win + ",\"credits\":{\"hasCredits\":true,\"balance\":-1}}", false),
+    ("numeric 0.0001", "{\"state\":\"ok\",\"windows\":" + full_win + ",\"credits\":{\"hasCredits\":true,\"balance\":0.0001}}", true),
+    ("numeric 1e-9", "{\"state\":\"ok\",\"windows\":" + full_win + ",\"credits\":{\"hasCredits\":true,\"balance\":1e-9}}", true),
+    ("numeric 1e25", "{\"state\":\"ok\",\"windows\":" + full_win + ",\"credits\":{\"hasCredits\":true,\"balance\":1e25}}", true),
+    ("numeric 1e305", "{\"state\":\"ok\",\"windows\":" + full_win + ",\"credits\":{\"hasCredits\":true,\"balance\":1e305}}", true),
+    ("numeric 1e309 overflow", "{\"state\":\"ok\",\"windows\":" + full_win + ",\"credits\":{\"hasCredits\":true,\"balance\":1e309}}", false),
+    ("numeric 1e-400 underflow", "{\"state\":\"ok\",\"windows\":" + full_win + ",\"credits\":{\"hasCredits\":true,\"balance\":1e-400}}", false),
+    ("overage true overrides ratio", "{\"state\":\"ok\",\"windows\":" + full_win + ",\"credits\":{\"hasCredits\":true,\"overage\":true,\"balance\":\"0 / 300\"}}", true),
+    ("unlimited true no balance", "{\"state\":\"ok\",\"windows\":" + full_win + ",\"credits\":{\"hasCredits\":true,\"unlimited\":true}}", true),
+    ("hasCredits false overrides unlimited", "{\"state\":\"ok\",\"windows\":" + full_win + ",\"credits\":{\"hasCredits\":false,\"unlimited\":true,\"balance\":\"$12.50\"}}", false),
+    ("missing balance", "{\"state\":\"ok\",\"windows\":" + full_win + ",\"credits\":{\"hasCredits\":true}}", false),
+    ("null balance", "{\"state\":\"ok\",\"windows\":" + full_win + ",\"credits\":{\"hasCredits\":true,\"balance\":null}}", false),
+    ("bool balance", "{\"state\":\"ok\",\"windows\":" + full_win + ",\"credits\":{\"hasCredits\":true,\"balance\":true}}", false),
+    ("state unavailable", "{\"state\":\"unavailable\",\"windows\":" + full_win + ",\"credits\":{\"hasCredits\":true,\"unlimited\":true,\"balance\":10}}", false),
+    ("state unsupported", "{\"state\":\"unsupported\",\"windows\":" + full_win + ",\"credits\":{\"hasCredits\":true,\"balance\":\"$12.50\"}}", false),
+    ("state blocked", "{\"state\":\"blocked\",\"windows\":" + full_win + ",\"credits\":{\"hasCredits\":true,\"unlimited\":true,\"balance\":\"$12.50\"}}", false),
+  ]
+
+  for c in cases {
+    let (name, raw, want_overage) = c
+    let j = arp_parse(raw)
+    let st_h = arp_station_health(j, Some("claude-sonnet-4-6"), "ok", false)
+    let st_over = quota_overage_credits(st_h.quota)
+    let ar_over = account_rules::overage_credits_json(j)
+    arp_must(st_over == want_overage, name + ": station overage")
+    arp_must(ar_over == want_overage, name + ": account_rules overage")
+    arp_must(st_over == ar_over, name + ": overage parity")
+    // When state == "ok" and window is exhausted, usability equals overage on both sides.
+    if station_common::json_str_field(j, "state") == Some("ok") {
+      let st_usable = profile_usable(st_h, now)
+      let ar_usable = !account_rules::quota_exhausted(j, "claude-sonnet-4-6", now_d)
+      arp_must(st_usable == want_overage && ar_usable == want_overage, name + ": usable parity")
+    }
+  }
+}
+
+test "parity(account_rules): 4. restricted and pinned accounts (spent, login, failed, blocked, ok)" {
+  let now : Int64 = 1_700_000_000_000L
+  let now_d = now.to_double()
+  let future = (now + 300_000L).to_string()
+
+  let ok_q_raw = "{\"state\":\"ok\",\"checkedAt\":9000,\"windows\":[{\"label\":\"5h\",\"usedPercent\":30,\"resetsAt\":" + future + "}]}"
+  let ok_q = arp_parse(ok_q_raw)
+  let blocked_q = arp_parse("{\"state\":\"blocked\",\"windows\":[],\"credits\":{\"hasCredits\":true,\"unlimited\":true}}")
+  let full_q_raw = "{\"state\":\"ok\",\"checkedAt\":1000,\"windows\":[{\"label\":\"5h\",\"usedPercent\":100,\"resetsAt\":" + future + "}]}"
+  let full_q = arp_parse(full_q_raw)
+
+  // Normal usable.
+  let p_ok = arp_parse("{\"id\":\"p1\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\",\"checkedAt\":9000},\"quota\":" + ok_q_raw + "}")
+  arp_must(profile_usable(arp_station_health(ok_q, Some("claude-sonnet-4-6"), "ok", false), now), "normal usable station")
+  arp_must(account_rules::profile_runs_rank(p_ok, "claude", "claude-sonnet-4-6") == Some(0) && !account_rules::quota_exhausted(ok_q, "claude-sonnet-4-6", now_d), "normal usable account_rules")
+
+  // Blocked quota (even with unlimited credits).
+  let h_blocked = arp_station_health(blocked_q, Some("claude-sonnet-4-6"), "ok", false)
+  arp_must(!profile_usable(h_blocked, now) && !quota_overage_credits(h_blocked.quota), "blocked station")
+  arp_must(account_rules::quota_exhausted(blocked_q, "claude-sonnet-4-6", now_d) && !account_rules::overage_credits_json(blocked_q), "blocked account_rules")
+
+  // Login and failed check states.
+  for st in ["login", "failed"] {
+    let p_bad = arp_parse("{\"id\":\"p-bad\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"" + st + "\",\"checkedAt\":9000},\"quota\":" + ok_q_raw + "}")
+    let h_bad = arp_station_health(ok_q, Some("claude-sonnet-4-6"), st, false)
+    arp_must(!profile_usable(h_bad, now) && !signs_in(h_bad), st + " station rejected")
+    arp_must(account_rules::profile_runs_rank(p_bad, "claude", "claude-sonnet-4-6") is None, st + " account_rules rejected")
+  }
+
+  // Spent account on Station vs stale rate_limit failure on Client Core.
+  let h_spent = arp_station_health(ok_q, Some("claude-sonnet-4-6"), "ok", true)
+  arp_must(!profile_usable(h_spent, now), "spent station rejected")
+  let p_stale = arp_parse("{\"id\":\"p1\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\",\"checkedAt\":1000},\"quota\":{\"state\":\"ok\",\"checkedAt\":1000,\"windows\":[{\"usedPercent\":30,\"resetsAt\":" + future + "}]}}")
+  let reason = account_rules::stuck_reason("failed", "rate_limit: 429").unwrap_or("")
+  arp_must(reason == "rate_limit", "stuck_reason classifies rate_limit")
+  let u_stale = account_rules::local_usable_accounts([p_stale], "p1", true, [], "claude", "claude-sonnet-4-6", "", reason, 5000.0, now_d, arp_raw_quota, arp_no_refuse)
+  arp_must(u_stale == account_rules::LocalUsable::{ own_ok: false, other_ok: false }, "stale own rejected on client core")
+
+  // Pinned exhausted account ignores healthy peer.
+  let p_own_full = arp_parse("{\"id\":\"own\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\",\"checkedAt\":9000},\"quota\":" + full_q_raw + "}")
+  let p_peer_ok = arp_parse("{\"id\":\"peer\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\",\"checkedAt\":9000},\"quota\":" + ok_q_raw + "}")
+  arp_must(!profile_usable(arp_station_health(full_q, Some("claude-sonnet-4-6"), "ok", false), now), "pinned own full rejected on station")
+  let u_pinned = account_rules::local_usable_accounts([p_own_full, p_peer_ok], "own", true, [], "claude", "claude-sonnet-4-6", "", "rate_limit", 5000.0, now_d, arp_raw_quota, arp_no_refuse)
+  arp_must(u_pinned == account_rules::LocalUsable::{ own_ok: false, other_ok: false }, "pinned own ignores healthy peer on client core")
+}
