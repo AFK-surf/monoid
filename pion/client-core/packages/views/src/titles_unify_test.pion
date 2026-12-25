@@ -107,7 +107,7 @@ test "titles_unify: untitled said apart from a chat named 新对话 by hand" {
 }
 
 fn tu_brief() -> StationBrief {
-  StationBrief::{ address: "ws/st-1", id: "st-1", name: "st-1", emoji: None, icon: None, online: true, updating: false, offline_text: None, reconnecting_text: None, running: 0 }
+  StationBrief::{ address: "ws/st-1", id: "st-1", name: "st-1", emoji: None, icon: None, online: true, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0 }
 }
 
 fn tu_listed(raw : String, overlay : ChatChangeOverlay = empty_change_overlay()) -> base_codec::Json {

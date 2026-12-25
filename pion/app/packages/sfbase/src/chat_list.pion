@@ -1806,6 +1806,13 @@ pub fn chat_hides_empty(v : ChatView) -> Bool {
 }
 
 ///|
+/// What chat view `v` says of its station not back since its update (the core's `link.cause` `update_late`): for how
+/// long, and what to look at. None of one away for anything else.
+pub fn chat_away_late(v : ChatView) -> Option[String] {
+  if v.link_cause == Some("update_late") { v.offline_note } else { Option::None }
+}
+
+///|
 /// Whether chat view `v`'s station is taken for down because this device is off the network (the core's
 /// `link.cause` `network`): every station is then, so its list's foot says so quietly and offers no other station.
 pub fn chat_away_network(v : ChatView) -> Bool {

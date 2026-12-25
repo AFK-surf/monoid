@@ -165,6 +165,10 @@ pub let fix_handoff_refused : signals::Ref[Bool] = signals::ref_new(false)
 /// (chat-handoff-network: `network`, the rest `unreached`); told by `settings::fixture_changed`.
 pub let fix_away_cause : signals::Ref[String] = signals::ref_new("")
 
+///|
+/// What the core says of Willow not back since its update (`fix_away_cause` `update_late`).
+pub let away_late_note : String = "「Willow」更新后还没连上，已经 3 分钟。看看那台机器是否开着、能不能上网"
+
 // origin: chat_fixture.mbt:1439:5:44:63
 pub let fix_put_up : collections::OrderedMap[String, String] = collections::ordered_map_new()
 

@@ -47,7 +47,7 @@ fn lr_fill(db : sql::Sql, n : Int, prefix : String) -> Unit {
 
 fn lr_brief() -> views::StationBrief {
   views::StationBrief::{
-    address: LR_ST, id: LR_ST, name: "Maple", emoji: None, icon: None, online: true, updating: false, offline_text: None,
+    address: LR_ST, id: LR_ST, name: "Maple", emoji: None, icon: None, online: true, updating: false, late: false, offline_text: None,
     reconnecting_text: None, running: 0,
   }
 }

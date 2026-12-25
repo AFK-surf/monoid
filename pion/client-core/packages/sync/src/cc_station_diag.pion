@@ -40,11 +40,13 @@ pub struct StationLinkSeen {
   /// Its stream's first begun and nothing said yet (`StreamLink::opening`): being opened, which a page takes as not
   /// down (`chat_online`), though nothing is done over it on that word (`link_online`).
   opening : Bool
+  /// Of cause `update_late`: the minutes it has not been reached for (0 of any other).
+  late : Int
 }
 
 /// A link of `state` with nothing more said of it.
 fn link_seen(state : String, last : Option[String], cause : Option[String], misses : Int, retry_at : Option[Int64], down_at : Option[Int64]) -> StationLinkSeen {
-  StationLinkSeen::{ state, last, cause, message: None, old: None, retrying: false, told: false, misses, retry_at, down_at, let_go: false, net_only: false, opening: false }
+  StationLinkSeen::{ state, last, cause, message: None, old: None, retrying: false, told: false, misses, retry_at, down_at, let_go: false, net_only: false, opening: false, late: 0 }
 }
 
 /// Whether still.fail cloud lists `st` as `online: false` (`link.ts` `#cloudSaysOffline`): a station listed without
@@ -77,12 +79,11 @@ fn ClientCore::station_down_cause(self : ClientCore, st : String, down_at : Opti
 fn ClientCore::station_down_cause_with(self : ClientCore, st : String, down_at : Option[Int64], now : Int64, any_up : Bool) -> String {
   if self.cloud_down() && !any_up {
     "network"
-  } else if views::down_updating(self.chat_overview_warm(st), down_at, now) {
-    "updating"
-  } else if self.station_cloud_says_offline(st) {
-    "station"
   } else {
-    "unreached"
+    match self.update_cause(st, down_at, now) {
+      Some(c) => c
+      None => if self.station_cloud_says_offline(st) { "station" } else { "unreached" }
+    }
   }
 }
 
@@ -135,7 +136,8 @@ pub fn ClientCore::recause_station_links(self : ClientCore) -> Unit {
           continue
         }
         let next_cause = Some(self.station_down_cause_with(st, seen.down_at, now, any_up))
-        if !anew && seen.cause == next_cause {
+        let late = self.update_late_of(st, next_cause, now)
+        if !anew && seen.cause == next_cause && seen.late == late {
           continue
         }
         if anew {
@@ -150,21 +152,7 @@ pub fn ClientCore::recause_station_links(self : ClientCore) -> Unit {
           }
           continue
         }
-        let updated = StationLinkSeen::{
-          state: seen.state,
-          last: seen.last,
-          cause: next_cause,
-          message: seen.message,
-          old: seen.old,
-          retrying: seen.retrying,
-          told: seen.told,
-          misses: seen.misses,
-          retry_at: seen.retry_at,
-          down_at: seen.down_at,
-          let_go: seen.let_go,
-          net_only: seen.net_only && next_cause == Some("network"),
-          opening: seen.opening,
-        }
+        let updated = StationLinkSeen::{ ..seen, cause: next_cause, late, net_only: seen.net_only && next_cause == Some("network") }
         self.station_links.set(st, updated)
         self.push_subs_where(fn(t : protocol::Topic) -> Bool {
           t.name == "stationDiag" && topic_text(t, "station") == st
@@ -239,9 +227,6 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
   let down_since = match down_at { Some(at) => Some(at); None => Some(now) }
   let was_down_before = match was { Some(w) => views::link_down(w.state, w.last, w.cause) && !w.let_go; None => false }
   // (went down as its update took it down: said so, and taken for down, `#cause`'s `updating`)
-  let cause_updating = fn(at : Option[Int64]) -> Option[String] {
-    if views::down_updating(self.chat_overview_warm(st), at, now) { Some("updating") } else { None }
-  }
   let retry_at = match state {
     ConnectionState::Reconnecting(delay) => Some(now + delay.to_int64())
     _ => None
@@ -282,7 +267,7 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
       } else if is_down_state {
         Some(self.station_down_cause(st, since, now))
       } else if link.state != "online" {
-        cause_updating(since)
+        self.update_cause(st, since, now)
       } else {
         None
       }
@@ -303,6 +288,7 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
         let_go: false,
         net_only: false,
         opening: false,
+        late: 0,
       }
     }
     None =>
@@ -343,7 +329,7 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
     Some(w) if w.state != "online" && !w.let_go && (w.misses > 0 || views::link_down(w.state, w.last, w.cause)) => w.net_only
     _ => true
   })
-  let seen = StationLinkSeen::{ ..seen, net_only }
+  let seen = StationLinkSeen::{ ..seen, net_only, late: self.update_late_of(st, seen.cause, now) }
   let came_back = seen.state == "online" && (match was { Some(w) => w.state != "online"; None => true })
   let was_down = match was { Some(w) => views::link_down(w.state, w.last, w.cause); None => !self.link_up(st) }
   let had_up = self.any_station_link_up()
@@ -376,7 +362,7 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
   }
   self.links_moved()
   let link_surface_changed = match was {
-    Some(w) => w.state != seen.state || w.last != seen.last || w.cause != seen.cause || w.message != seen.message || w.old != seen.old || w.retrying != seen.retrying || w.told != seen.told || w.opening != seen.opening
+    Some(w) => w.state != seen.state || w.last != seen.last || w.cause != seen.cause || w.late != seen.late || w.message != seen.message || w.old != seen.old || w.retrying != seen.retrying || w.told != seen.told || w.opening != seen.opening
     None => true
   }
   self.push_subs_where(fn(t : protocol::Topic) -> Bool {
@@ -553,6 +539,9 @@ pub fn ClientCore::station_link_json(self : ClientCore, st : String, untold : Bo
     Some(c) => fs.push(("cause", base_codec::json_str(c)))
     None => ()
   }
+  if seen.late > 0 {
+    fs.push(("late", base_codec::json_int(seen.late)))
+  }
   match seen.old {
     Some(o) => fs.push(("old", base_codec::json_str(o)))
     None => ()
@@ -617,7 +606,7 @@ fn ClientCore::evaluate_station_diag_topic(self : ClientCore, id : Int64, topic 
     name: match cj_string(listed, "name") { Some(n) => if n != "" { n } else { sid }; None => sid },
     version: cj_string(listed, "version"),
     last_seen_sec: last_seen,
-    link: views::DiagLink::{ state: seen.state, cause: seen.cause, message: seen.message, last: seen.last },
+    link: views::DiagLink::{ state: seen.state, cause: seen.cause, message: seen.message, last: seen.last, late: seen.late },
     link_diag: Some(views::LinkDiag::{ misses: seen.misses, slow_backoff: false, retry_at: seen.retry_at, last_end: None, cloud_down: cloud_is_down }),
     peer_diag: None,
     net,

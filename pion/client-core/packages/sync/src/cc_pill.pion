@@ -56,7 +56,10 @@ fn ClientCore::pill_link_shown_of(self : ClientCore, st : String) -> Option[base
           fs.push(("retrying", base_codec::json_bool(true)))
         }
         match seen.cause {
-          Some(c) => fs.push(("cause", base_codec::json_str(c)))
+          Some(c) => {
+            fs.push(("cause", base_codec::json_str(c)))
+            fs.push(("late", base_codec::json_int(seen.late)))
+          }
           None => ()
         }
         match seen.old {

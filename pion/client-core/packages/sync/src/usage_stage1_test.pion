@@ -667,7 +667,7 @@ test "the windows found nearest are read once each station: another step's windo
     let briefs : Array[views::StationBrief] = []
     for i in 0..<n {
       let st = OPS_WS + "/st" + i.to_string()
-      briefs.push(views::StationBrief::{ address: st, id: "st" + i.to_string(), name: "S", emoji: None, icon: None, online: true, updating: false, offline_text: None, reconnecting_text: None, running: 0 })
+      briefs.push(views::StationBrief::{ address: st, id: "st" + i.to_string(), name: "S", emoji: None, icon: None, online: true, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0 })
       let _ = store::upsert_station_doc(core.db, st, memory_doc_kind(workload_mem_key_cc(from, to, step)), "{\"buckets\":[]}", confirmed=Some(now))
     }
     let next_from = from + step.to_int64()

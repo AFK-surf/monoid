@@ -213,7 +213,7 @@ fn pst_page(overview : Option[base_codec::Json], online : Bool, block : base_cod
       legacy_lock_wait: false,
       link_retrying: false,
       link_old: None,
-      link_cause: None,
+      link_cause: None, link_late: 0,
       safe_mode_block: block,
       mine: false,
       in_beta: false,
@@ -599,7 +599,7 @@ test "station_page and station_row project profileMode console_only and omit it 
     legacy_lock_wait: false,
     link_retrying: false,
     link_old: None,
-    link_cause: None,
+    link_cause: None, link_late: 0,
     safe_mode_block: base_codec::Json::Null,
     mine: false,
     in_beta: false,
@@ -628,4 +628,12 @@ test "station_page and station_row project profileMode console_only and omit it 
   pst_must(cj_true(std_form, "canSubmit"), "standard form allows submit")
   let co_form = fm_profile_view("ws/st", draft, pst_parse("{\"updates\":[],\"apiProviders\":[\"anthropic\"],\"profileMode\":\"console_only\"}"), true, 1, "en")
   pst_must(!cj_true(co_form, "canSubmit"), "console_only form blocks submit")
+}
+
+test "station page: not back since its update, for how long and what to look at" {
+  let c = pst_clock()
+  let summary = station_down_summary(Some("update_late"), None, c, late=3)
+  let problems = base_codec::json_stringify(station_problems(false, false, None, true, false, false, Some("update_late"), c))
+  pst_must(summary == i18n::tr(c.lang, "core-views.station.update_late_short", args=[("n", "3")]) && summary.contains("3"), "summary: " + summary)
+  pst_must(problems.contains("\"key\":\"away\"") && problems.contains(i18n::tr(c.lang, "core-views.station.update_late_check")), "problem: " + problems)
 }

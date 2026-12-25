@@ -932,11 +932,11 @@ fn ClientCore::evaluate_chat_search_topic(self : ClientCore, id : Int64, topic :
     match self.station_links.get(brief.address) {
       Some(seen) if !seen.told => {
         let link = base_codec::json_obj([
-          ("state", base_codec::json_str(seen.state)), ("cause", present::cj_opt_str(seen.cause)),
+          ("state", base_codec::json_str(seen.state)), ("cause", present::cj_opt_str(seen.cause)), ("late", base_codec::json_int(seen.late)),
         ])
         let online = !self.station_down(brief.address)
         let words = views::row_words(!self.station_link_shown(brief.address, online).down, brief.name, link, self.lang)
-        briefs.push(views::StationBrief::{ ..brief, online, updating: words.updating, offline_text: words.offline, reconnecting_text: words.reconnecting })
+        briefs.push(views::StationBrief::{ ..brief, online, updating: words.updating, late: words.late, offline_text: words.offline, reconnecting_text: words.reconnecting })
       }
       _ => briefs.push(brief)
     }
