@@ -1,0 +1,26 @@
+import "base_codec"
+import "host_runtime"
+import "station_sys"
+
+test "a Mac's desktop on demand starts as its screen is opened, for the Helper, once, and never for a preview" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  with_fake_mac(w, "mac-desktop-start", fn(mac : FakeMac, stop : host_runtime::CancelToken) -> Unit {
+    mac.capture.store(1)
+    mac.control.store(1)
+    let calls = mac.helper.data + "/calls"
+    let refuse = mac.helper.data + "/refuse"
+    let script = "echo \"$1\" >> '" + calls + "'; [ ! -e '" + refuse + "' ]"
+    let helper = DesktopHelper::{ ..mac.helper, desktop_starter: Some(["/bin/sh", "-c", script, "start"]), desktop_started: AtomicInt::new(0) }
+    let said = fn() -> String { match fs_read(w, calls) { Ok(text) => text; Err(_) => "" } }
+    let open = fn(peek : Bool) -> Result[Unit, String] { helper.view_granted(w, stop, None, peek, fn(_at : base_codec::Json) -> Result[Unit, String] { Ok(()) }) }
+    let _ = open(true)
+    debug_assert(said() == "", "a preview starts nothing: " + said())
+    debug_assert(station_sys::write_file_atomic(refuse, "".to_bytes()), "refuse")
+    debug_assert(open(false) is Err("this Mac's desktop did not start. Try again shortly."), "one that does not start is said")
+    debug_assert(station_sys::unlink(refuse), "allow")
+    debug_assert(open(false).is_ok() && open(false).is_ok(), "opened")
+    let bundle = helper.bundle(w) + "\n"
+    debug_assert(said() == bundle + bundle, "started again after it failed, then no more: " + said())
+    debug_assert(!helper.desktop_waits(), "the background may have the Helper now")
+  })
+}

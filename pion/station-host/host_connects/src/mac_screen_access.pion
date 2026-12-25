@@ -134,6 +134,7 @@ fn[T] DesktopHelper::view_granted(
   self : DesktopHelper, w : World, stop : host_runtime::CancelToken, words : Option[host_upkeep::Words], peek : Bool,
   view : (base_codec::Json) -> Result[T, String],
 ) -> Result[T, String] {
+  if !peek { self.start_desktop(w, stop)? }
   let mut status = match (self.status(w, stop), words) {
     (Ok(doc), _) => doc
     (Err(_), Some(said)) if !host_runtime::cancelled(stop) => return Err(mac_refusal(permission_refused(said, helper_silent_key(), "capture"), None))

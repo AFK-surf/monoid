@@ -461,8 +461,8 @@ test("A macOS serverless station runs L4ES's macOS image, its data on its own vo
   assert.ok(!l4es.calls.some((c) => c.path.startsWith("/api/workspaces/21/images")));
   const sent = JSON.parse(l4es.calls.at(-1)!.body) as { env: Record<string, string>; secrets: { STILLFAIL_ENROLL_TOKEN: string } };
   assert.deepEqual(sent, {
-    name: `monoid-${managed.id}`, volume: `monoid-${managed.id}`, image: "macos-27-tui", semi_persistent: true, keep: true, start: true,
-    env: { STILLFAIL_ORIGIN: h.origin, SBX_XNU_BOOT_COMMAND: macosBootCommand(), SBX_XNU_BOOT_POWEROFF: "1" },
+    name: `monoid-${managed.id}`, volume: `monoid-${managed.id}`, image: "macos-27-gui", semi_persistent: true, keep: true, start: true,
+    env: { STILLFAIL_ORIGIN: h.origin, SBX_XNU_BOOT_COMMAND: macosBootCommand(), SBX_XNU_BOOT_POWEROFF: "1", SBX_XNU_DESKTOP: "on-demand" },
     secrets: { STILLFAIL_ENROLL_TOKEN: sent.secrets.STILLFAIL_ENROLL_TOKEN }, required_secrets: [], metadata: { monoid_workspace: (await (await owner("GET", root)).json() as { id: string }).id },
   });
   // L4ES refuses an env value with a ' , a backslash or a line break.

@@ -67,17 +67,20 @@ pub struct DesktopHelper {
   test_launch_mode : AtomicInt
   test_launches : AtomicInt
   start_timeout_ms : Int64
+  /// What starts this Mac's desktop where it starts on demand (`mac_desktop_start.pion`), and 1 once it did.
+  desktop_starter : Option[ImmArray[String]]
+  desktop_started : AtomicInt
 }
 
 pub fn DesktopHelper::new(w : World, data : String, assets : String) -> Option[DesktopHelper] {
   if station_sys::os_name() != "darwin" { return None }
   let source = env_get(w, "STILLFAIL_HELPER").unwrap_or("")
   let released = assets + "/" + HELPER_APP
-  if source != "" && fs_exists(w, source + "/Contents/Info.plist") { return Some(DesktopHelper::with_hooks(data, source)) }
+  if source != "" && fs_exists(w, source + "/Contents/Info.plist") { return Some(DesktopHelper::with_hooks(data, source, desktop_starter=desktop_starter(w))) }
   let found = if fs_exists(w, released + "/Contents/Info.plist") { released }
   else if fs_exists(w, data + "/helper/" + HELPER_APP + "/Contents/Info.plist") { data + "/helper/" + HELPER_APP }
   else { "" }
-  let helper = DesktopHelper::with_hooks(data, found, release=assets)
+  let helper = DesktopHelper::with_hooks(data, found, release=assets, desktop_starter=desktop_starter(w))
   if helper.bundle(w) == "" { None } else { Some(helper) }
 }
 
@@ -90,6 +93,7 @@ fn DesktopHelper::with_hooks(
   start_timeout_ms : Int64 = HELPER_START_MS,
   folders_enabled : Bool = true,
   release : String = "",
+  desktop_starter : Option[ImmArray[String]] = None,
 ) -> DesktopHelper {
   DesktopHelper::{
     data,
@@ -107,6 +111,8 @@ fn DesktopHelper::with_hooks(
     test_launch_mode: AtomicInt::new(test_launch_mode),
     test_launches: AtomicInt::new(0),
     start_timeout_ms,
+    desktop_starter,
+    desktop_started: AtomicInt::new(0),
   }
 }
 
@@ -658,6 +664,7 @@ fn DesktopHelper::restarted(self : DesktopHelper, w : World, stop : host_runtime
 }
 
 fn DesktopHelper::ensure(self : DesktopHelper, w : World, stop : host_runtime::CancelToken, force : Bool = false) -> Result[Unit, String] {
+  if self.desktop_waits() { return Err(DESKTOP_WAITS) }
   self.ensure_with_launcher(w, stop, force=force)
 }
 

@@ -22,7 +22,7 @@ This directory is the image's one source: Monoid builds and publishes it, L4ES o
   directory changes and puts the result in the releases bucket (`scripts/l4es-image-put.ts`): the image under its
   content address, then `l4es/monoid-station.json`, which the cloud reads as a station is made.
 
-A **macOS** serverless station (the `system: "macos"` of a create) runs L4ES's own `macos-27-tui` image instead: a
+A **macOS** serverless station (the `system: "macos"` of a create) runs L4ES's own `macos-27-gui` image instead: a
 workspace cannot add a macOS image of its own, as its golden disk is L4ES's operator's. Nothing of this directory is in
 it. The cloud gives the sandbox a boot command (`SBX_XNU_BOOT_COMMAND`, cloud `src/l4es.ts` `macosBootCommand`), which
 macOS runs at each boot as `monoid-station-start` runs on Linux, and as `station/docker/entrypoint.sh` restarts a station
@@ -32,7 +32,8 @@ fails is tried again after 10 s, five tries in all. Then the sandbox powers off;
 After `stillfail uninstall` the command installs nothing and ends with 0: the
 sandbox powers off, and each wake powers it off again, so delete the station to make a new one. The
 station's data is on its volume, as a Linux station's: L4ES shares the volume into macOS over NFS at `/workspace`,
-and the data is in `/workspace/stillfail`. On NFS, macOS SQLite does not use WAL and runs in its rollback journal, so
+and the data is in `/workspace/stillfail`. Its desktop is not started at boot (`SBX_XNU_DESKTOP=on-demand`): the station
+starts it as someone opens its screen. On NFS, macOS SQLite does not use WAL and runs in its rollback journal, so
 each commit waits on the NFS server (about 46 ms each in a 2026-12 test). The data stays safe. A macOS station needs an
 L4ES ARM node release that has the boot command (l4h-sandbox#104) and the fixed JuiceFS (l4h-sandbox#142), and an ARM
 node that is ready when it wakes: L4ES answers 409 for a macOS sandbox when no node has its golden disk ready.
