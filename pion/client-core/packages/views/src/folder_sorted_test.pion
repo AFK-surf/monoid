@@ -8,7 +8,8 @@ fn fs_ids(sort : String, manual : String, collapsed~ : String = "", memo~ : Opti
   let body = parse_json_or_null("{\"days\":[{\"label\":\"D\",\"items\":[" +
     row("busy", 1, 50, ",\"tone\":\"busy\"") + "," + row("waiting", 2, 40, ",\"tone\":\"busy\",\"stateLead\":\"wait\"") + "," +
     row("done", 3, 30, ",\"tone\":\"done\"") + "," + row("ask", 4, 20, ",\"tone\":\"wait\"") + "," +
-    row("ask2", 5, 60, ",\"tone\":\"wait\"") + "," + row("failed", 6, 10, ",\"tone\":\"alert\"") + "," + row("quiet", 7, 70, "") +
+    row("ask2", 5, 60, ",\"tone\":\"wait\"") + "," + row("failed", 6, 10, ",\"tone\":\"alert\"") + "," + row("quiet", 7, 70, "") + "," +
+    row("ended", 8, 80, ",\"settled\":true,\"stateLead\":\"done\"") + "," + row("watched", 9, 5, ",\"stateLead\":\"watch\"") +
     ",{\"id\":\"loose1\",\"station\":\"s\",\"lastActiveAt\":1,\"tone\":\"busy\"},{\"id\":\"loose2\",\"station\":\"s\",\"lastActiveAt\":9}]}]}")
   let pg = group_paging_of(collapsed, None, Map::new(), folder_sort=sort)
   let made = match memo {
@@ -24,14 +25,16 @@ test "a folder goes by the device's sort, the unclassified after it as they were
   let by_hand = "[\"s/done\",\"s/busy\"]"
   let loose = ",loose1,loose2"
   for c in [
-    ("", "done,busy,quiet,failed,ask2,ask,waiting"),
-    ("created:asc", "busy,waiting,done,ask,ask2,failed,quiet"),
-    ("created:desc", "quiet,failed,ask2,ask,done,waiting,busy"),
-    ("updated:asc", "failed,ask,done,waiting,busy,ask2,quiet"),
-    ("updated:desc", "quiet,ask2,busy,waiting,done,ask,failed"),
-    ("status:wait,alert,done,busy,waiting,idle", "ask2,ask,failed,done,busy,waiting,quiet"),
-    ("status:idle,waiting,busy,done,alert,wait", "quiet,waiting,busy,done,failed,ask2,ask"),
-    ("not one", "done,busy,quiet,failed,ask2,ask,waiting"),
+    ("", "done,busy,watched,ended,quiet,failed,ask2,ask,waiting"),
+    ("created:asc", "busy,waiting,done,ask,ask2,failed,quiet,ended,watched"),
+    ("created:desc", "watched,ended,quiet,failed,ask2,ask,done,waiting,busy"),
+    ("updated:asc", "watched,failed,ask,done,waiting,busy,ask2,quiet,ended"),
+    ("updated:desc", "ended,quiet,ask2,busy,waiting,done,ask,failed,watched"),
+    ("status:wait,alert,done,busy,waiting,watch,idle,settled", "ask2,ask,failed,done,busy,waiting,watched,quiet,ended"),
+    // (an order from before the last two)
+    ("status:wait,alert,done,busy,waiting,idle", "ask2,ask,failed,done,busy,waiting,watched,quiet,ended"),
+    ("status:idle,waiting,busy,done,alert,wait", "quiet,ended,waiting,watched,busy,done,failed,ask2,ask"),
+    ("not one", "done,busy,watched,ended,quiet,failed,ask2,ask,waiting"),
   ] {
     assert_eq(fs_ids(c.0, by_hand), c.1 + loose)
   }
