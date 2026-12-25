@@ -2,7 +2,9 @@
 """Unit tests for pion/station-main/scripts/ci_plan_pion_station_main.py."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
 import json
 import os
 import pathlib
@@ -15,6 +17,7 @@ import tempfile
 import textwrap
 import tomllib
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ci_plan_pion_station_main as planner
@@ -56,6 +59,18 @@ def parse_push_paths(workflow_path: pathlib.Path) -> list[str]:
             if m:
                 out.append(m.group(1))
     return out
+
+
+def run_planner(args: list[str], payload: bytes = b"") -> tuple[int, str]:
+    """The planner's command line in this process: its exit code and what it printed (a Python started for each costs
+    the plan's job half a second). TestCiPlanPionStationMain's --help starts the real one."""
+    stdin, out = io.TextIOWrapper(io.BytesIO(payload), encoding="utf-8"), io.StringIO()
+    with mock.patch.object(sys, "stdin", stdin), contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        try:
+            code = planner.main(args)
+        except SystemExit as e:  # argparse's refusal
+            code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+    return code, out.getvalue()
 
 
 class TestPionCas(unittest.TestCase):
@@ -2861,25 +2876,16 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
         self.assertIn(f"HAS_LINUX_BIN: ${{{{ {m_lb.group(0)} }}}}", host_block)
         # CLI emits host_linux_bin_cache=false in --all / --pr / --queue-only / default modes.
         for cli_args in (["--all"], ["--pr"], ["--queue-only"], []):
-            out = subprocess.check_output(
-                [sys.executable, "-B", str(REPO_ROOT / "pion/station-main/scripts/ci_plan_pion_station_main.py"), *cli_args],
-                input="" if cli_args == ["--all"] else "pion/station-host/tests/e2e/vault-plain.test.ts\n",
-                text=True,
-            )
+            code, out = run_planner(cli_args, b"" if cli_args == ["--all"] else b"pion/station-host/tests/e2e/vault-plain.test.ts\n")
+            self.assertEqual(code, 0, cli_args)
             self.assertIn("host_linux_bin_cache=false\n", out, cli_args)
 
     def test_queue_only_mode_and_workflow_dispatch_wiring(self) -> None:
-        script = str(REPO_ROOT / "pion/station-main/scripts/ci_plan_pion_station_main.py")
-
         def run_cli(args: list[str], paths: list[str], nul: bool = True) -> dict[str, str]:
             payload = ("\0".join(paths) + ("\0" if paths else "")).encode("utf-8") if nul else ("\n".join(paths) + "\n").encode("utf-8")
-            proc = subprocess.run(
-                [sys.executable, "-B", script, *args],
-                input=payload,
-                capture_output=True,
-                check=True,
-            )
-            return dict(line.split("=", 1) for line in proc.stdout.decode("utf-8").splitlines() if line.strip())
+            code, out = run_planner(args, payload)
+            self.assertEqual(code, 0, args)
+            return dict(line.split("=", 1) for line in out.splitlines() if line.strip())
 
         # 1. Mathematical partition invariant: pr ∪ queue_only == merge_group and pr ∩ queue_only == ∅.
         partition_cases = (
@@ -2956,12 +2962,7 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
 
         # 9. Mutually exclusive mode flags reject invalid combinations (CLI and Python API).
         for conflict in ("--all", "--pr", "--main", "--schedule"):
-            proc = subprocess.run(
-                [sys.executable, "-B", script, "--queue-only", conflict],
-                input=b"",
-                capture_output=True,
-            )
-            self.assertNotEqual(proc.returncode, 0, f"--queue-only {conflict} must fail")
+            self.assertEqual(run_planner(["--queue-only", conflict])[0], 2, f"--queue-only {conflict} must fail")
         with self.assertRaises(ValueError):
             planner.plan_paths([], force_all=True, queue_only=True)
         with self.assertRaises(ValueError):
