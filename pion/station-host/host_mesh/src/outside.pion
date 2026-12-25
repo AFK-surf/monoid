@@ -393,7 +393,15 @@ fn Plane::outside_request(self : Plane, q : Exchange, env : station_mesh::PeerRe
   }
   let (queue, wake) = match part {
     Some(o) if outside_admits(self.client.store, self.client.key.id, true, env.workspace, q.peer, method, env.has_bytes, secs) => o
-    _ => { self.reply(q, station_mesh::encode_peer_answer_err("peer not admitted", true), None); return }
+    _ => {
+      let err = if !self.client.store.peers_current && !self.client.store.removed() {
+        ROSTER_NOT_CURRENT_ERR
+      } else {
+        "peer not admitted"
+      }
+      self.reply(q, station_mesh::encode_peer_answer_err(err, true), None)
+      return
+    }
   }
   q.workspace = env.workspace
   q.method = method

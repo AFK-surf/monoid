@@ -161,6 +161,7 @@ enum Job {
   PeerConnectBots(PeerConnectBotsBroadcast)
   RigDelegate(RigDelegateJob)
   RigAdd(RigAddJob)
+  RigRevokeCarry(RigRevokeCarryJob)
   RemoteMetaLookup(RemoteMetaLookupJob)
   Tool(StationTool)
   // A tool's ask of another station answered, with more to do with it (tool_asks.pion).
@@ -631,6 +632,7 @@ fn WaitPool::run_worker(
       Some(PeerConnectBots(job)) => job.run(w, forwards)
       Some(RigDelegate(job)) => run_rig_delegate_job(job)
       Some(RigAdd(job)) => job.run()
+      Some(RigRevokeCarry(job)) => job.run()
       Some(RemoteMetaLookup(job)) => run_remote_meta_lookup_job(w, job, forwards)
       Some(Tool(call)) => if !tool_asks.answer_if_closing(call) { tool_asks.take(call,call.step(w,reads=reads)) }
       Some(ToolAnswered(ask,got)) => if tool_asks.is_agents_closing() && is_readonly_peer_tool(ask.call.name) { ask.say_agents_closing(true) } else { tool_asks.take(ask.call,ask.next(got,reads~)) }
@@ -890,6 +892,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     PeerConnectForward(_) | PeerConnectBots(_) => ()
     RigDelegate(j) => j.req.answer(Err("station stopping"))
     RigAdd(j) => j.req.answer(Err("station stopping"))
+    RigRevokeCarry(j) => j.req.answer(Err("station stopping"))
     RemoteMetaLookup(j) => remote_meta_finish_inflight(j.data, j.connect, j.op, j.arg, j.gen, true, Some(j.box))
     PeerConnectRoute(j) => {
       // (its platform's reader told at once that it was not taken, so it stops waiting: the message comes again)

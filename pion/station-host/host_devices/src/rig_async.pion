@@ -11,8 +11,8 @@ fn spawn_rig_work(s : Scope, mailbox : host_runtime::Mailbox[DeviceCommand], bri
   spawn(s, fn() -> Unit {
     match move work {
       RigWork::Flush(rows, grants) => {
-        let (deleted, grant_outcomes, had_transient) = run_rig_outbox_worker_batch(bridge, ws, rig, rows, grants)
-        let _ = mailbox.send(DeviceCommand::RigOutboxAsyncDone(ws, rig, deleted, grant_outcomes, had_transient))
+        let res = run_rig_outbox_worker_batch(bridge, ws, rig, rows, grants)
+        let _ = mailbox.send(DeviceCommand::RigOutboxAsyncDone(ws, rig, res.accepted, res.refused, res.carry_transient, res.outcomes, res.had_transient))
       }
       RigWork::Describe => {
         let res = match forward_rig_rpc_raw(Some(bridge), ws, rig, [
@@ -62,7 +62,7 @@ fn handle_rig_outbox_enqueue_async_with(
   reply : Channel[Result[Bool, String]],
   dispatch_fn : (String, String, ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant], Channel[RigHostOp]) -> Unit,
 ) -> Unit {
-  if !rig_change_queue(store, ws, rig_id, kind, body_json) {
+  if !rig_change_queue(store, ws, rig_id, kind, body_json, carry_first_failed_ms=Some(rig_reqs.outbox.carry_first_failed_ms)) {
     let _ = reply.send(Err("failed to persist rig_outbox item"))
     return
   }

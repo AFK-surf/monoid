@@ -109,6 +109,13 @@ fn fsb_answered_check(p : Plane, token : Int64, ws : String, peer : String, now 
   }
 }
 
+fn fsb_assert_not_given(p : Plane, peer : String, ws : String, req : base_codec::Json, now : Int64, secs : Int64, label : String, has_bytes : Bool = false) -> Unit {
+  match fsb_send(p, peer, ws, req, now, secs, has_bytes=has_bytes) {
+    Err(e) => debug_assert(e == NOT_GIVEN_LOCK_ERR, label + ": expected NOT_GIVEN_LOCK_ERR, got " + e)
+    Ok(v) => panic(label + ": expected refusal, got " + base_codec::json_stringify(v))
+  }
+}
+
 fn fsb_assert_denied(p : Plane, peer : String, ws : String, req : base_codec::Json, now : Int64, secs : Int64, label : String, has_bytes : Bool = false) -> Unit {
   match fsb_send(p, peer, ws, req, now, secs, has_bytes=has_bytes) {
     Err(e) => debug_assert(e == "peer not admitted", label + ": expected peer not admitted, got " + e)
@@ -298,7 +305,10 @@ fn fsb_run_scenario(joined : Bool, seed_base : Int) -> Unit {
   q_rig_on_full.bootstrap_peer = true
   q_rig_on_full.allow_rig = true
   debug_assert(!exchange_admitted(store_b, st_b, q_rig_on_full, secs), mode + ": exchange_admitted denies rig.added on full station")
-  for m in ["describe", "task.list", "lock.kept", "lock.offer", "lock.get", "lock.head", "lock.person.get", "lock.bodies.get", "rig.added", "rig.proof"] {
+  for m in ["describe", "task.list", "rig.added", "rig.proof"] {
+    fsb_assert_not_given(b, st_new, ws, base_codec::json_obj([("method", base_codec::json_str(m))]), now, secs, mode + ": " + m)
+  }
+  for m in ["lock.kept", "lock.offer", "lock.get", "lock.head", "lock.person.get", "lock.bodies.get"] {
     fsb_assert_denied(b, st_new, ws, base_codec::json_obj([("method", base_codec::json_str(m))]), now, secs, mode + ": " + m)
   }
   fsb_assert_denied(b, st_new, ws, base_codec::json_obj([("method", base_codec::json_str("lock.person.offer")), ("genesis", base_codec::json_str(a_root)), ("entries", base_codec::json_arr([]))]), now, secs, mode + ": has_bytes", has_bytes=true)
@@ -368,7 +378,7 @@ fn fsb_run_scenario(joined : Bool, seed_base : Int) -> Unit {
     Ok(_) => panic(mode + ": removed st_r must not pass answered/still_admitted")
   }
   debug_assert(!fsb_accept_outsider(b, 105L, st_new, now, secs), mode + ": non-removed st_new still accepted")
-  fsb_assert_denied(b, st_new, ws, base_codec::json_obj([("method", base_codec::json_str("describe"))]), now, secs, mode + ": st_new describe still denied while syncing_moved")
+  fsb_assert_not_given(b, st_new, ws, base_codec::json_obj([("method", base_codec::json_str("describe"))]), now, secs, mode + ": st_new describe still denied while syncing_moved")
 
   // 6. Deliver bob's remaining body bb1 to finish syncing_moved and clear bootstrap_staged_logs.
   match fsb_send(b, st_new, ws, base_codec::json_obj([("method", base_codec::json_str("lock.bodies.offer")), ("bodies", base_codec::json_arr([station_rules_bridge::form_to_base(bb1)]))]), now, secs) {
@@ -439,8 +449,8 @@ test "regression(#14896): home rig with lock-pending.json stays admitted for rig
   r.pool_inbound_closed(201L, "test cleanup")
 
   // Non-bootstrap RPCs and untrusted stranger are denied; rig.added from roster peer passes admission door.
-  fsb_assert_denied(r, st_peer, ws, base_codec::json_obj([("method", base_codec::json_str("task.list"))]), now, secs, "home rig lock-pending task.list")
-  fsb_assert_denied(r, st_peer, ws, base_codec::json_obj([("method", base_codec::json_str("describe"))]), now, secs, "home rig lock-pending describe")
+  fsb_assert_not_given(r, st_peer, ws, base_codec::json_obj([("method", base_codec::json_str("task.list"))]), now, secs, "home rig lock-pending task.list")
+  fsb_assert_not_given(r, st_peer, ws, base_codec::json_obj([("method", base_codec::json_str("describe"))]), now, secs, "home rig lock-pending describe")
   fsb_assert_denied(r, st_out, ws, base_codec::json_obj([("method", base_codec::json_str("rig.added"))]), now, secs, "home rig lock-pending stranger rig.added")
   match fsb_send(r, st_peer, ws, base_codec::json_obj([("method", base_codec::json_str("rig.added"))]), now, secs) {
     Err(e) => debug_assert(e != "peer not admitted", "home rig lock-pending roster rig.added passed admission door, got " + e)

@@ -8,7 +8,7 @@ import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { NOT_GIVEN } from "../cloud/state.ts";
 import { NoLink, Refused as PeerRefused } from "../mesh/bus.ts";
 import { RIG_BRING_MS, RIG_NOT_BROUGHT, type RigWait } from "../mesh/rig-gate.ts";
-import { type Fibers, within } from "../ops/fibers.ts";
+import { type Fibers, wall, within } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import type { Json } from "../store/store.ts";
 import type { RigRequests } from "./requests.ts";
@@ -152,6 +152,8 @@ CREATE INDEX IF NOT EXISTS rig_outbox_by_rig ON rig_outbox (ws, rig, n);`;
 export function isTransientRigRefusal(message: string): boolean {
   return message === NOT_GIVEN
     || message === "workspace peer roster is not current; waiting for the control plane"
+    || message === "waiting for workspace lock"
+    || message === "waiting for owner's personal lock"
     || message === "station is starting"
     || message === "station busy"
     || message === "station stopping"
@@ -171,6 +173,11 @@ export class RigOutbox {
   /// In-memory index of peers that currently have at least one queued `rig_outbox` row (peer -> workspaces),
   /// so inbound peer traffic and `station_list` wakeups skip SQLite when nothing waits for that peer.
   readonly #peers = new Map<string, Set<string>>();
+  /// Timestamp (`ms`) of the first retryable failure per `revoke.carry` row so transient retries expire by
+  /// elapsed wall/clock time (`#carryTtlMs`, default `CARRY_FOR_MS = 1h`) rather than raw flush count.
+  readonly #carryFirstFailedAt = new Map<number, number>();
+  readonly #now: () => number;
+  readonly #carryTtlMs: number;
 
   /// `failed`: a flush that did not get through (brought again later).
   constructor(
@@ -178,11 +185,15 @@ export class RigOutbox {
     ask: (rig: string, request: Json) => Promise<Json>,
     failed: (ws: string, rig: string) => void,
     onRefused?: (ws: string, rig: string, kind: string, body: Json, error: string) => void,
+    now: () => number = () => wall.now(),
+    carryTtlMs = CARRY_FOR_MS,
   ) {
     this.#db = db;
     this.#ask = ask;
     this.#failed = failed;
     this.#onRefused = onRefused;
+    this.#now = now;
+    this.#carryTtlMs = Math.max(1, carryTtlMs);
     db.exec(SCHEMA);
     this.#end = db.prepare("SELECT 1 FROM rig_outbox WHERE ws = ? AND rig = ? AND kind IN ('revoke', 'release') LIMIT 1");
     for (const row of db.prepare("SELECT DISTINCT ws, rig FROM rig_outbox").all() as { ws: string; rig: string }[]) {
@@ -206,10 +217,27 @@ export class RigOutbox {
     if (set.size === 0) this.#peers.delete(rig);
   }
 
-  queue(ws: string, rig: string, kind: "revoke" | "release" | "delegate.release" | "settings" | "added" | "device", body: Json): void {
+  queue(ws: string, rig: string, kind: "revoke" | "revoke.carry" | "release" | "delegate.release" | "settings" | "added" | "device", body: Json): void {
     // The settings are whole each time: only the latest are brought.
     if (kind === "settings") this.#db.prepare("DELETE FROM rig_outbox WHERE ws = ? AND rig = ? AND kind = 'settings'").run(ws, rig);
-    this.#db.prepare("INSERT INTO rig_outbox (ws, rig, kind, body) VALUES (?, ?, ?, ?)").run(ws, rig, kind, JSON.stringify(body));
+    const serialized = JSON.stringify(body);
+    if (kind === "revoke" || kind === "revoke.carry") {
+      const reqId = typeof body?.signed?.body?.request === "string" ? body.signed.body.request : "";
+      if (reqId !== "") {
+        const existing = this.#db
+          .prepare("SELECT n, body FROM rig_outbox WHERE ws = ? AND rig = ? AND kind = ? AND json_extract(body, '$.signed.body.request') = ? LIMIT 1")
+          .get(ws, rig, kind, reqId) as { n: number; body: string } | undefined;
+        if (existing !== undefined) {
+          if (Array.isArray(body?.chain) && body.chain.length > 0 && existing.body !== serialized) {
+            this.#db.prepare("UPDATE rig_outbox SET body = ? WHERE n = ?").run(serialized, existing.n);
+            this.#carryFirstFailedAt.delete(existing.n);
+          }
+          this.#markPeer(ws, rig);
+          return;
+        }
+      }
+    }
+    this.#db.prepare("INSERT INTO rig_outbox (ws, rig, kind, body) VALUES (?, ?, ?, ?)").run(ws, rig, kind, serialized);
     this.#markPeer(ws, rig);
   }
 
@@ -250,24 +278,57 @@ export class RigOutbox {
     let going = this.#flushing.get(k);
     if (going === undefined) {
       going = (async () => {
+        const skipped = new Set<number>();
+        let hadTransient = false;
         for (;;) {
           // Deliver `added` ahead of other queued messages so a rig in `rig-pinning` or `waiting` (which only accepts
-          // `rig.added`/`rig.proof`) is never deadlocked behind an earlier `settings`/`revoke`/`device`/`release` row.
-          const row = this.#db.prepare("SELECT n, kind, body FROM rig_outbox WHERE ws = ? AND rig = ? ORDER BY (kind != 'added'), n LIMIT 1").get(ws, rig) as { n: number; kind: string; body: string } | undefined;
+          // `rig.added`/`rig.proof`) is never deadlocked behind an earlier `settings`/`revoke`/`device`/`release` row,
+          // and order best-effort `revoke.carry` after `delegate.release` / primary rows so transient carry refusals
+          // never head-of-line block other RPCs to the same peer.
+          const rows = this.#db
+            .prepare("SELECT n, kind, body FROM rig_outbox WHERE ws = ? AND rig = ? ORDER BY (kind != 'added'), (kind = 'revoke.carry'), n")
+            .all(ws, rig) as { n: number; kind: string; body: string }[];
+          const row = rows.find((r) => !skipped.has(r.n));
           if (row === undefined) {
-            this.#clearPeer(ws, rig);
-            return true;
+            if (rows.length === 0) this.#clearPeer(ws, rig);
+            return !hadTransient && rows.length === 0;
           }
           const parsed = JSON.parse(row.body) as Json;
+          let accepted = false;
           try {
             await this.#ask(rig, { method: `rig.${row.kind}`, workspace: ws, ...parsed });
+            accepted = true;
           } catch (error) {
+            const isRefused = error instanceof PeerRefused;
+            const msg = (error as Error).message;
+            // Best-effort `revoke.carry` rows retry transiently (including roster lag `no such rig in this workspace`)
+            // for up to `#carryTtlMs` (`CARRY_FOR_MS`) from their first retryable failure without blocking sibling rows.
+            if (row.kind === "revoke.carry" && (!isRefused || isTransientRigRefusal(msg) || msg === "no such rig in this workspace")) {
+              const now = this.#now();
+              const firstAt = this.#carryFirstFailedAt.get(row.n) ?? now;
+              if (now - firstAt >= this.#carryTtlMs) {
+                this.#carryFirstFailedAt.delete(row.n);
+                log.warn("rigs", "dropping revoke.carry after transient retry window elapsed", { rig: rig.slice(0, 12), elapsedMs: now - firstAt, error: msg });
+                this.#db.prepare("DELETE FROM rig_outbox WHERE n = ? AND body = ?").run(row.n, row.body);
+                continue;
+              }
+              this.#carryFirstFailedAt.set(row.n, firstAt);
+              skipped.add(row.n);
+              hadTransient = true;
+              continue;
+            }
             // Refused: it heard, and will not take it however often it is brought — except transient startup/waiting states.
-            if (!(error instanceof PeerRefused) || isTransientRigRefusal(error.message)) return false;
-            log.warn("rigs", "a rig refused what its person signed", { rig: rig.slice(0, 12), kind: row.kind, error: (error as Error).message });
-            this.#onRefused?.(ws, rig, row.kind, parsed, (error as Error).message);
+            if (!isRefused || isTransientRigRefusal(msg)) return false;
+            log.warn("rigs", "a rig refused what its person signed", { rig: rig.slice(0, 12), kind: row.kind, error: msg });
+            this.#onRefused?.(ws, rig, row.kind, parsed, msg);
           }
-          this.#db.prepare("DELETE FROM rig_outbox WHERE n = ?").run(row.n);
+          this.#carryFirstFailedAt.delete(row.n);
+          if (accepted) {
+            this.#db.prepare("DELETE FROM rig_outbox WHERE n = ?").run(row.n);
+          } else {
+            const res = this.#db.prepare("DELETE FROM rig_outbox WHERE n = ? AND body = ?").run(row.n, row.body);
+            if (res.changes === 0) continue;
+          }
         }
       })().finally(() => this.#flushing.delete(k));
       this.#flushing.set(k, going);

@@ -126,7 +126,7 @@ test "child out-of-order delegate.release persists durable tombstone, stays invi
     rpc_json: "{\"method\":\"rig.delegate.grant\"}",
     fallback_until: 1700003600L,
   }
-  let (_, outcomes, had_transient) = run_rig_outbox_worker_batch_with(
+  let res = run_rig_outbox_worker_batch_full(
     "ws-g2",
     G2O_RIG,
     [].to_imm(),
@@ -134,8 +134,8 @@ test "child out-of-order delegate.release persists durable tombstone, stays invi
     fn(_w, _r, _fs) { Err(RigRpcError::{ message: refuse_err, refused: true }) },
     fn(_w, _r, _s) { () },
   )
-  debug_assert(!had_transient, "tombstone refusal must not schedule retry")
-  debug_assert(outcomes.length() == 1 && (outcomes[0] is RigGrantDeliveryOutcome::GrantRefused("rq-tomb-1", _)), "parent outbox records permanent GrantRefused")
+  debug_assert(!res.had_transient, "tombstone refusal must not schedule retry")
+  debug_assert(res.outcomes.length() == 1 && (res.outcomes[0] is RigGrantDeliveryOutcome::GrantRefused("rq-tomb-1", _)), "parent outbox records permanent GrantRefused")
   store2.close()
   g2o_rm_db(db_path)
 }
@@ -162,7 +162,7 @@ test "outbox retains delegate.release on non-refused transport/mesh errors even 
 
   // Non-refused errors without transient substrings (e.g. "peer membership changed", "relay disabled", "station mesh stopped").
   for msg in ["peer membership changed", "the other station answered nothing", "relay disabled", "station mesh stopped"] {
-    let (deleted, _, had_transient) = run_rig_outbox_worker_batch_with(
+    let res = run_rig_outbox_worker_batch_full(
       "ws-g2",
       G2O_CHILD,
       rows.to_imm(),
@@ -170,7 +170,7 @@ test "outbox retains delegate.release on non-refused transport/mesh errors even 
       fn(_w, _r, _fs) { Err(RigRpcError::{ message: msg, refused: false }) },
       fn(_w, _r, _s) { () },
     )
-    debug_assert(had_transient && deleted.length() == 0, "async worker must retain row on refused=false: " + msg)
+    debug_assert(res.had_transient && res.accepted.length() == 0 && res.refused.length() == 0, "async worker must retain row on refused=false: " + msg)
     let drained = rig_outbox_drain_rows_with(
       store,
       "ws-g2",
@@ -181,7 +181,7 @@ test "outbox retains delegate.release on non-refused transport/mesh errors even 
   }
 
   // Genuine peer refusal (refused=true) with permanent message drops the row.
-  let (deleted_perm, _, had_transient_perm) = run_rig_outbox_worker_batch_with(
+  let res_perm = run_rig_outbox_worker_batch_full(
     "ws-g2",
     G2O_CHILD,
     rows.to_imm(),
@@ -189,10 +189,10 @@ test "outbox retains delegate.release on non-refused transport/mesh errors even 
     fn(_w, _r, _fs) { Err(RigRpcError::{ message: "not the parent station of this child chat", refused: true }) },
     fn(_w, _r, _s) { () },
   )
-  debug_assert(!had_transient_perm && deleted_perm.length() == 1, "permanent peer refusal deletes row")
+  debug_assert(!res_perm.had_transient && res_perm.refused.length() == 1, "permanent peer refusal deletes row")
 
   // Transient child-station refusal (refused=true with "station busy", as mapped from child persistence failures) retains row.
-  let (deleted_busy, _, had_transient_busy) = run_rig_outbox_worker_batch_with(
+  let res_busy = run_rig_outbox_worker_batch_full(
     "ws-g2",
     G2O_CHILD,
     rows.to_imm(),
@@ -200,7 +200,7 @@ test "outbox retains delegate.release on non-refused transport/mesh errors even 
     fn(_w, _r, _fs) { Err(RigRpcError::{ message: "station busy", refused: true }) },
     fn(_w, _r, _s) { () },
   )
-  debug_assert(had_transient_busy && deleted_busy.length() == 0, "async worker retains row on transient refused=true")
+  debug_assert(res_busy.had_transient && res_busy.accepted.length() == 0 && res_busy.refused.length() == 0, "async worker retains row on transient refused=true")
   let drained_busy = rig_outbox_drain_rows_with(
     store,
     "ws-g2",

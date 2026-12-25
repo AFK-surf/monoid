@@ -86,11 +86,13 @@ fn rig_carry_settle(
 ) -> Bool {
   let mut whole = true
   while let Some((rows, grants)) = sent.pop() {
-    let (deleted, outcomes, transient) = run_rig_outbox_worker_batch_with(ws, rig, rows, grants, rpc, fn(_w : String, _r : String, _s : String) -> Unit { () })
-    if transient { whole = false }
+    let res = run_rig_outbox_worker_batch_full(ws, rig, rows, grants, rpc, fn(_w : String, _r : String, _s : String) -> Unit { () })
+    if res.had_transient { whole = false }
     handle_rig_outbox_async_done_with(
-      store, rig_reqs, ws, rig, deleted, outcomes, transient, now,
+      store, rig_reqs, ws, rig, res.accepted, res.outcomes, res.had_transient, now,
       fn(_ws : String, _rig : String, rs : ImmArray[(Int64, String, String)], gs : ImmArray[RigPendingGrant], _bridge : Channel[RigHostOp]) -> Unit { sent.push((rs, gs)) },
+      refused_bodies=res.refused,
+      carry_transient=res.carry_transient,
     )
   }
   whole
