@@ -635,3 +635,175 @@ test("idempotent account, directory and socket DO calls retry once on transient 
     await h.close();
   }
 });
+
+test("account revocations serialize across Directory.revokeSessions so concurrent sign-in never loses its alarm", async () => {
+  const h = await harness();
+  try {
+    const directory = await h.object("DIRECTORY", "primary");
+    const prepareSignIn = async (who: string) => {
+      const flow = await h.begin(who);
+      const completed = await h.complete(flow);
+      return () => h.exchange(flow, completed.code);
+    };
+
+    // 1. POST /v1/auth/logout (single session and all sessions) racing with concurrent sign-in.
+    for (const [who, all] of [["logout-one-race", false], ["logout-all-race", true]] as const) {
+      const s1 = await h.login(who);
+      const account = await h.object("ACCOUNTS", s1.subject);
+      assert.notEqual(await account.alarmAt(), null, `${who}: initial sign-in arms session alarm`);
+      const signIn2 = await prepareSignIn(who);
+
+      await directory.holdRevokeSessions();
+      const out = h.fetch("/v1/auth/logout", {
+        method: "POST",
+        headers: auth(s1.refresh_token),
+        body: JSON.stringify({ all }),
+      });
+      await directory.revokeSessionsHeld();
+      const raceDuringHold = await directory.revokeRaceInfo();
+      const login2 = signIn2();
+      await directory.letRevokeSessions();
+      const [outRes, login2Res] = await Promise.all([out, login2]);
+      assert.equal(raceDuringHold.wasBlocked, true, `${who}: logout must hold blockConcurrencyWhile across revokeSessions`);
+      assert.equal((await directory.revokeRaceInfo()).upsertDuringRevoke, false, `${who}: create must not interleave during revokeSessions`);
+      assert.equal(outRes.status, 200);
+      assert.equal(login2Res.status, 200);
+      const s2 = (await login2Res.json()) as Tokens;
+      assert.equal((await h.fetch("/v1/auth/session", { headers: auth(s1.access_token) })).status, 401);
+      assert.equal((await h.fetch("/v1/auth/session", { headers: auth(s2.access_token) })).status, 200);
+      assert.equal(await account.alarmAt(), s2.refresh_expires_at * 1000, `${who}: concurrent sign-in alarm must stay armed`);
+    }
+
+    // 2. DELETE /v1/auth/sessions/:id racing with concurrent sign-in.
+    {
+      const who = "delete-session-race";
+      const s1 = await h.login(who);
+      const account = await h.object("ACCOUNTS", s1.subject);
+      const signIn2 = await prepareSignIn(who);
+
+      await directory.holdRevokeSessions();
+      const del = h.fetch(`/v1/auth/sessions/${s1.session_id}`, {
+        method: "DELETE",
+        headers: auth(s1.access_token),
+      });
+      await directory.revokeSessionsHeld();
+      const raceDuringHold = await directory.revokeRaceInfo();
+      const login2 = signIn2();
+      await directory.letRevokeSessions();
+      const [delRes, login2Res] = await Promise.all([del, login2]);
+      assert.equal(raceDuringHold.wasBlocked, true, "DELETE /v1/auth/sessions/:id must hold blockConcurrencyWhile across revokeSessions");
+      assert.equal((await directory.revokeRaceInfo()).upsertDuringRevoke, false, "create must not interleave with DELETE /v1/auth/sessions/:id");
+      assert.equal(delRes.status, 200);
+      assert.equal(login2Res.status, 200);
+      const s2 = (await login2Res.json()) as Tokens;
+      assert.equal((await h.fetch("/v1/auth/session", { headers: auth(s1.access_token) })).status, 401);
+      assert.equal((await h.fetch("/v1/auth/session", { headers: auth(s2.access_token) })).status, 200);
+      assert.equal(await account.alarmAt(), s2.refresh_expires_at * 1000, "DELETE /v1/auth/sessions/:id must not delete concurrent sign-in alarm");
+    }
+
+    // 3. Account.administer(true) racing with concurrent unblock and subsequent sign-in.
+    {
+      const who = "administer-race";
+      const s1 = await h.login(who);
+      const account = await h.object("ACCOUNTS", s1.subject);
+      const signIn2 = await prepareSignIn(who);
+
+      await directory.holdRevokeSessions();
+      const block = h.fetch(`/v1/admin/accounts/${s1.subject}`, {
+        method: "POST",
+        headers: auth(h.adminToken),
+        body: JSON.stringify({ blocked: true }),
+      });
+      await directory.revokeSessionsHeld();
+      const raceDuringHold = await directory.revokeRaceInfo();
+      const unblock = h.fetch(`/v1/admin/accounts/${s1.subject}`, {
+        method: "POST",
+        headers: auth(h.adminToken),
+        body: JSON.stringify({ blocked: false }),
+      });
+      await directory.letRevokeSessions();
+      const [blockRes, unblockRes] = await Promise.all([block, unblock]);
+      assert.equal(raceDuringHold.wasBlocked, true, "administer(true) must hold blockConcurrencyWhile across revokeSessions");
+      assert.equal(blockRes.status, 200);
+      assert.equal(unblockRes.status, 200);
+      assert.equal(await account.alarmAt(), null, "blocked account has no session alarm");
+      const login2Res = await signIn2();
+      assert.equal(login2Res.status, 200);
+      const s2 = (await login2Res.json()) as Tokens;
+      assert.equal((await h.fetch("/v1/auth/session", { headers: auth(s2.access_token) })).status, 200);
+      assert.equal(await account.alarmAt(), s2.refresh_expires_at * 1000, "sign-in after block/unblock keeps its alarm");
+    }
+
+    // 4. Account.erase() (DELETE /v1/me) racing with concurrent sign-in.
+    {
+      const who = "erase-race";
+      const s1 = await h.login(who);
+      const account = await h.object("ACCOUNTS", s1.subject);
+      const signIn2 = await prepareSignIn(who);
+
+      await directory.holdRevokeSessions();
+      const erased = h.fetch("/v1/me", {
+        method: "DELETE",
+        headers: auth(s1.access_token),
+      });
+      await directory.revokeSessionsHeld();
+      const raceDuringHold = await directory.revokeRaceInfo();
+      const login2 = signIn2();
+      await directory.letRevokeSessions();
+      const [eraseRes, login2Res] = await Promise.all([erased, login2]);
+      assert.equal(raceDuringHold.wasBlocked, true, "erase() must hold blockConcurrencyWhile across revokeSessions");
+      assert.equal((await directory.revokeRaceInfo()).upsertDuringRevoke, false, "create must not interleave during erase()");
+      assert.equal(eraseRes.status, 200);
+      assert.equal(login2Res.status, 200);
+      const s2 = (await login2Res.json()) as Tokens;
+      assert.equal((await h.fetch("/v1/auth/session", { headers: auth(s1.access_token) })).status, 401);
+      assert.equal((await h.fetch("/v1/auth/session", { headers: auth(s2.access_token) })).status, 200, "sign-in ordered after erase() must not be wiped");
+      assert.equal(await account.alarmAt(), s2.refresh_expires_at * 1000, "sign-in ordered after erase() keeps its alarm");
+    }
+  } finally {
+    await h.close();
+  }
+});
+
+test("refresh reuse revocation clears the sole session alarm and reschedules to remaining sessions", async () => {
+  const h = await harness();
+  try {
+    const refresh = (token: string) =>
+      h.fetch("/v1/auth/refresh", {
+        method: "POST",
+        headers: auth(token),
+        body: JSON.stringify({ request_id: ulid() }),
+      });
+
+    // 1. Sole session revoked for refresh reuse clears the DO alarm instead of leaving a stale wake-up.
+    const sole = await h.login("reuse-sole-alarm");
+    const soleAccount = await h.object("ACCOUNTS", sole.subject);
+    assert.equal(await soleAccount.alarmAt(), sole.refresh_expires_at * 1000);
+    const r1 = (await (await refresh(sole.refresh_token)).json()) as Tokens;
+    assert.equal((await refresh(r1.refresh_token)).status, 200);
+    const reusedSole = await refresh(sole.refresh_token);
+    assert.equal(reusedSole.status, 401);
+    assert.deepEqual(await reusedSole.json(), { error: "refresh_reused" });
+    assert.equal(await soleAccount.alarmAt(), null, "revoking the last session on refresh reuse deletes the alarm");
+
+    // 2. When an earlier session is revoked for refresh reuse, the alarm moves forward to the remaining session.
+    const first = await h.login("reuse-multi-alarm");
+    const second = await h.login("reuse-multi-alarm");
+    const multiAccount = await h.object("ACCOUNTS", first.subject);
+    const m1 = (await (await refresh(first.refresh_token)).json()) as Tokens;
+    const m2 = (await (await refresh(m1.refresh_token)).json()) as Tokens;
+    // Advance the worker clock so rotating `second` moves its idle deadline strictly past `first`'s.
+    assert.equal((await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds: 3600 }) })).status, 200);
+    const secondRotated = (await (await refresh(second.refresh_token)).json()) as Tokens;
+    assert.ok(secondRotated.refresh_expires_at > m2.refresh_expires_at);
+    assert.equal(await multiAccount.alarmAt(), m2.refresh_expires_at * 1000, "alarm initially points to the earlier first session");
+
+    const reusedFirst = await refresh(first.refresh_token);
+    assert.equal(reusedFirst.status, 401);
+    assert.deepEqual(await reusedFirst.json(), { error: "refresh_reused" });
+    assert.equal((await h.fetch("/v1/auth/session", { headers: auth(secondRotated.access_token) })).status, 200);
+    assert.equal(await multiAccount.alarmAt(), secondRotated.refresh_expires_at * 1000, "alarm reschedules to remaining session deadline");
+  } finally {
+    await h.close();
+  }
+});
