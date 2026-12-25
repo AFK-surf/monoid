@@ -1,0 +1,32 @@
+// POST /sessions/:key/settings with a `fast` that is no boolean (hub.ts, `station.admin.badFast`).
+import "base_codec"
+import "host_http"
+import "host_upkeep"
+import "sql_db"
+import "station_sys"
+
+test "settings: a fast that is no boolean is refused in the words of whoever asks, and changes nothing" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("settings-bad-fast")
+  hs_config(dir, false, false)
+  let db = hs_store(dir).db
+  let owner = hs_owner(dir)
+  let eng = r2_test_engine(dir, owner.events)
+  let key = "chat:c-fast"
+  let _ = csh_chat_seed_native(db, dir, key, "ws1", 1)
+  let before = model_test_snapshot(db, key)
+  scope(w, fn(s : Scope) -> Unit {
+    let dest = SettingsDestination::LocalSettings(host_http::Pending::waiting(Channel::new(1)))
+    for lang in ["zh", "en"] {
+      let words = host_upkeep::words_for(lang)
+      for args in ["{\"fast\":\"yes\"}", "{\"fast\":1,\"model\":\"opus\"}"] {
+        match settings_submit(w, s, eng, db, owner, key, sched_j(args), "lin@example.com", dest, words=Some(words)) {
+          Some(r) => debug_assert(r.status == 400 && field(sched_j(r.body), "error") == words.tr("station.admin.badFast", []), r.body)
+          None => panic("taken: " + args)
+        }
+      }
+    }
+    for args in ["{\"fast\":true}", "{\"fast\":null}"] { debug_assert(!bad_fast(sched_j(args)), args) }
+  })
+  debug_assert(model_test_snapshot(db, key) == before, "nothing changed")
+}

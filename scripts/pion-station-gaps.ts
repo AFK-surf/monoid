@@ -443,6 +443,8 @@ export function readTree(root: string): Files {
 // ---- The list ----
 
 const linesOf = (text: string) => text.split("\n").map((line, i) => ({ line, at: i + 1 })).filter(({ line }) => line.trim() !== "" && !line.startsWith("#"));
+/// Reasons that say a gap is left for later, not why it may stand: lines with them stood unread or stayed once mended.
+const NO_REASON = /\bnot followed yet\b|\bbeing closed\b/;
 const keyIn = (line: string) => line.split(" | ")[0]!;
 
 /// What is wrong: a gap the list does not name, a line that is no gap any more, one that says no date or reason, one out of order.
@@ -454,6 +456,7 @@ export function problems(gaps: Gap[], allowed: string): string[] {
   for (const { line, at } of linesOf(allowed)) {
     const key = keyIn(line);
     if (!/^[a-z]+ [^|]+ \| \d{4}-\d\d-\d\d \| \S.{9,}$/.test(line)) out.push(`${ALLOW}:${at}: a line is \`<gap> | <date> | <why it stands>\`: ${line}`);
+    else if (NO_REASON.test(line)) out.push(`${ALLOW}:${at}: no reason: mend the gap, or name the file and function that does it another way: ${line}`);
     else if (named.has(key)) out.push(`${ALLOW}:${at}: named twice: ${key}`);
     else if (!found.has(key)) out.push(`${ALLOW}:${at}: no gap any more, take the line out (--prune does): ${key}`);
     if (line <= before) out.push(`${ALLOW}:${at}: out of order: ${key}`);

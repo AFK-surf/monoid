@@ -84,7 +84,7 @@ test("a partial suite says how many assertions it misses, so one more is a new g
 
 test("the list names every gap, once, in order, with a date and a reason, and none that is over", () => {
   const gaps = [{ key: "setting keep", at: "a.ts:1" }, { key: "uncalled p::f", at: "b.pion:2" }];
-  const named = "# head\nsetting keep | 2026-12-24 | being closed by a change under way\n";
+  const named = "# head\nsetting keep | 2026-12-24 | kept for the app alone, with no effect\n";
   const both = named + "uncalled p::f | 2026-12-24 | the clock a test gives\n";
   const wrong = (allowed: string) => problems(gaps, allowed).join("\n");
   assert.equal(wrong(both), "");
@@ -92,6 +92,7 @@ test("the list names every gap, once, in order, with a date and a reason, and no
   assert.match(wrong(both + "uncalled p::gone | 2026-12-24 | the clock a test gives\n"), /no gap any more.*p::gone$/);
   assert.match(wrong("setting keep\n"), /a line is `<gap> \| <date> \| <why it stands>`/);
   assert.match(wrong("setting keep | 2026-12-24 | \n"), /a line is/);
+  for (const why of ["not followed yet: said otherwise, or not at all", "a gap of the audit, being closed"]) assert.match(wrong(`setting keep | 2026-12-24 | ${why}\n`), /no reason: mend the gap, or name the file and function/);
   assert.match(wrong(named + named.slice(7)), /named twice/);
-  assert.match(problems([...gaps, { key: "words a", at: "c" }], "words a | 2026-12-24 | being closed soon\n" + both).join("\n"), /out of order: setting keep/);
+  assert.match(problems([...gaps, { key: "words a", at: "c" }], "words a | 2026-12-24 | said by another key\n" + both).join("\n"), /out of order: setting keep/);
 });
