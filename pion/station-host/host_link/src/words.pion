@@ -179,6 +179,11 @@ pub enum Answer {
   Long
   /// Its `status` is not as it is asked for.
   BadStatus
+  /// Its status is told, and nothing was sent.
+  Status
+  /// The same, and there is something new to read.
+  StatusNew
+  StatusNotKept
   Stopping
   Busy
 }
@@ -200,6 +205,9 @@ pub fn answer_words(lang : String, a : Answer) -> String {
     Empty => "station.link.send.empty"
     Long => "station.link.send.long"
     BadStatus => "station.link.send.badStatus"
+    Status => "station.link.status.told"
+    StatusNew => "station.link.status.toldNew"
+    StatusNotKept => "station.link.status.notKept"
     Stopping => "station.link.stopping"
     Busy => "station.link.busy"
   })
