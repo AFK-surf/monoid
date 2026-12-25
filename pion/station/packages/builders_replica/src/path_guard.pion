@@ -402,25 +402,24 @@ pub fn Files::own_session_room(self : Files, data_dir : String, key : String, pa
   let conn = str_slice(key, 0, at)
   let rest = str_slice(key, at + 1, key.to_bytes().length())
   if rest == "" || conn == "." || conn == ".." { return None }
-  let conn_ok = if conn == "handoff" {
-    match str_find_byte(rest, 58, 0) {
+  let seg_key = room_segment(key)
+  if conn == "handoff" {
+    let has_rand = match str_find_byte(rest, 58, 0) {
       Some(c2) if c2 > 0 && c2 + 1 < rest.to_bytes().length() => true
       _ => false
     }
-  } else {
-    let seg_conn = room_segment(conn)
-    (valid_single_filename(conn) && eq(parent_conn, conn)) ||
-    (valid_single_filename(seg_conn) && eq(parent_conn, seg_conn)) ||
-    ((conn == "chat" || conn == "stillfail") && (eq(parent_conn, "chat") || eq(parent_conn, "stillfail")))
+    return if has_rand && valid_single_filename(seg_key) && eq(name, seg_key) { Some(room) } else { None }
   }
+  if eq(parent_conn, "chat") && valid_single_filename(seg_key) && eq(name, seg_key) {
+    return Some(room)
+  }
+  let seg_conn = room_segment(conn)
+  let conn_ok = (valid_single_filename(conn) && eq(parent_conn, conn)) ||
+  (valid_single_filename(seg_conn) && eq(parent_conn, seg_conn)) ||
+  ((conn == "chat" || conn == "stillfail") && (eq(parent_conn, "chat") || eq(parent_conn, "stillfail")))
   if !conn_ok { return None }
-  let seg_key = room_segment(key)
-  let name_ok = if conn == "handoff" {
-    valid_single_filename(seg_key) && eq(name, seg_key)
-  } else {
-    ((if self.win() { valid_single_filename(key) } else { valid_legacy_posix_key_name(key) }) && eq(name, key)) ||
-    (valid_single_filename(seg_key) && eq(name, seg_key))
-  }
+  let name_ok = ((if self.win() { valid_single_filename(key) } else { valid_legacy_posix_key_name(key) }) && eq(name, key)) ||
+  (valid_single_filename(seg_key) && eq(name, seg_key))
   if name_ok { Some(room) } else { None }
 }
 

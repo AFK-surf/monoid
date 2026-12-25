@@ -223,10 +223,29 @@ fn carry_rooms(files : builders_replica::Files, data : String, keys : Array[Stri
   let occupied = occupied_other_rooms(files, data, keys)?
   let rooms : Map[String,String] = Map::new()
   let workspaces : Map[String,String] = Map::new()
+  let claimed : Map[String,String] = Map::new()
   let put = fn(k : String, r : String) -> Result[Unit,String] {
-    if occupied.contains(files.key(r)) {
+    let rk = files.key(r)
+    if occupied.contains(rk) {
       return Err("session room occupied by another session")
     }
+    match claimed.get(rk) {
+      Some(other) if other != k => return Err("session room claimed by another session in handover")
+      _ => ()
+    }
+    match rooms.get(k) {
+      Some(prev) => {
+        let pk = files.key(prev)
+        if pk != rk {
+          match claimed.get(pk) {
+            Some(owner) if owner == k => claimed.remove(pk)
+            _ => ()
+          }
+        }
+      }
+      None => ()
+    }
+    claimed.set(rk,k)
     rooms.set(k,r)
     workspaces.set(k,files.join([r,"workspace"]))
     Ok(())
@@ -521,8 +540,19 @@ fn prune_carried_with_gather(
       files.each_line(jstr(s,"at"),fn(line : String) -> Result[Unit,String] {
         match base_codec::json_parse(line) { Ok(f) => {
           let p = jstr(f,"path")
-          let p_key = files.key(files.resolve(p))
-          if p != "" && !named.contains(p_key) && !local_keep.contains(p_key) && files.carried_place(data,p) && (!files.is_transcript_path(data,p) || files.transcript_path_allowed(data,p,allowed)) { gone.push(p) }
+          let rp = files.resolve(p)
+          let p_key = files.key(rp)
+          let room_ok = match files.session_room_of_path(data,p) {
+            Some(_) => {
+              let mut inside = false
+              for r in room_list {
+                if files.within(rp,files.resolve(r)) { inside = true; break }
+              }
+              inside
+            }
+            None => true
+          }
+          if p != "" && room_ok && !named.contains(p_key) && !local_keep.contains(p_key) && files.carried_place(data,p) && (!files.is_transcript_path(data,p) || files.transcript_path_allowed(data,p,allowed)) { gone.push(p) }
         }; Err(_) => () }
         Ok(())
       })?

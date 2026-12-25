@@ -62,6 +62,7 @@ test "a chat moves with its files whatever name a station gave its room, and nev
     ("bot@hub.W:C1:17.25", "bot@hub.W/C1-17-25"),
     ("bot@hub.W:C1:18.25", "bot_hub.W/bot_hub.W_C1_18.25"),
     (cue, "channel/c-" + crypto::sha256_hex(cue.to_bytes()).slice(0, 24)),
+    ("channel:c:cm:t-2", "chat/channel_c_cm_t-2"),
     ("handoff:abc123:deadbeef", "feishu-1/handoff_abc123_deadbeef"),
   ]
   for i in 0..<rooms.length() {
@@ -203,6 +204,8 @@ test "own_session_room enforces connect parent, rejects degenerate keys, handles
   let cue = "channel:c:cm:t-1"
   let cue_room = builders_replica::cmft_room_dir(d, cue)
   hrn_must(posix.own_session_room(d, cue, cue_room + "/workspace") == Some(cue_room), "cmft room")
+  hrn_must(posix.own_session_room(d, cue, "/data/sessions/chat/channel_c_cm_t-1/workspace") == Some("/data/sessions/chat/channel_c_cm_t-1"), "cue light handoff chat room_segment")
+  hrn_must(posix.own_session_room(d, cue, "/data/sessions/other_conn/channel_c_cm_t-1/workspace").is_none(), "cue non-chat cross-connect rejected")
   hrn_must(posix.own_session_room(d, "handoff:abc123:deadbeef", "/data/sessions/feishu-1/handoff_abc123_deadbeef/workspace") == Some("/data/sessions/feishu-1/handoff_abc123_deadbeef"), "handoff connect room")
 
   // Cross-connect attacks MUST be rejected
@@ -239,4 +242,83 @@ test "own_session_room enforces connect parent, rejects degenerate keys, handles
   hrn_must(win.own_session_room(wd, "chat:c-1", "c:\\data\\sessions\\chat\\nul\\workspace").is_none(), "win reserved nul rejected")
   hrn_must(win.own_session_room(wd, "chat:a", "c:\\data\\sessions\\chat\\chat:a\\workspace").is_none(), "win literal colon room rejected")
   hrn_must(win.own_session_room(wd, "handoff:id1:r1", "c:\\data\\sessions\\Feishu-1\\HANDOFF_ID1_R1\\workspace") is Some(_), "win handoff case-insensitive")
+}
+
+test "prune_carried_with_gather refuses files in sessions/ outside authorized room_list and carry_rooms rejects intra-batch collisions" (w : World) {
+  host_shim::set_world(w)
+  let base = station_sys::tmpdir() + "/sf-hrn-prune-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  let data = base + "/data"
+  let id = "ho-prune-1"
+  let files_dir = in_files(data, id)
+  let victim_ws = data + "/sessions/chat/victim/workspace"
+  let own_ws = data + "/sessions/chat/m-1/workspace"
+  hrn_must(station_sys::mkdir_p(files_dir) && station_sys::mkdir_p(victim_ws) && station_sys::mkdir_p(own_ws), "mkdirs")
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  hrn_must(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  db.close()
+
+  let victim_file = victim_ws + "/secret.txt"
+  let own_stale = own_ws + "/old.txt"
+  hrn_must(station_sys::write_file_atomic(victim_file, "victim-secret".to_bytes()), "write victim")
+  hrn_must(station_sys::write_file_atomic(own_stale, "stale-own".to_bytes()), "write own")
+
+  let put = fn(text : String) -> String {
+    let h = crypto::sha256_hex(text.to_bytes())
+    hrn_must(station_sys::write_file_atomic(files_dir + "/" + h, text.to_bytes()), "write blob")
+    h
+  }
+  let empty_list = put("")
+  let old = "/old/data"
+  let carry = put(base_codec::json_stringify(base_codec::json_obj([
+    ("v", base_codec::json_int(2)),
+    ("dataDir", base_codec::json_str(old)),
+    ("sessions", base_codec::json_arr([base_codec::json_obj([
+      ("key", base_codec::json_str("chat:m-1")),
+      ("workspace", base_codec::json_str(old + "/sessions/chat/m-1/workspace")),
+      ("room", base_codec::json_str(old + "/sessions/chat/m-1")),
+      ("list", base_codec::json_str(empty_list)),
+      ("files", base_codec::json_int(0)),
+      ("bytes", base_codec::json_int(0)),
+    ])])),
+    ("gits", base_codec::json_arr([])),
+  ])))
+
+  let files_res = with_files(data, fn(files : builders_replica::Files) -> Result[Unit, String] {
+    // Intra-batch room collision check
+    let shared_room = old + "/sessions/bot_hub.W/bot_hub.W_C1_30.25"
+    let collide_idx = base_codec::json_obj([
+      ("dataDir", base_codec::json_str(old)),
+      ("sessions", base_codec::json_arr([
+        base_codec::json_obj([("key", base_codec::json_str("bot@hub.W:C1_30.25")), ("room", base_codec::json_str(shared_room))]),
+        base_codec::json_obj([("key", base_codec::json_str("bot@hub.W:C1:30.25")), ("room", base_codec::json_str(shared_room))]),
+      ])),
+    ])
+    match carry_rooms(files, data, ["bot@hub.W:C1_30.25", "bot@hub.W:C1:30.25"], collide_idx) {
+      Err(e) => hrn_must(e.contains("claimed by another session in handover"), "unexpected collision err: " + e)
+      Ok(_) => panic("intra-batch room collision must fail")
+    }
+
+    // Prune guard check: poisoned gather lists both victim_file (outside room_list) and own_stale (inside room_list)
+    let res = prune_carried_with_gather(w, files, data, id, carry, ["chat:m-1"], base_codec::json_arr([]), fn(_f, _d, scratch, _ks) -> Result[base_codec::Json, String] {
+      let g_list = scratch + "/m1.list"
+      let g_idx = scratch + "/index.json"
+      let line_v = base_codec::json_stringify(base_codec::json_obj([("path", base_codec::json_str(victim_file)), ("hash", base_codec::json_str(crypto::sha256_hex("victim-secret".to_bytes())))]))
+      let line_o = base_codec::json_stringify(base_codec::json_obj([("path", base_codec::json_str(own_stale)), ("hash", base_codec::json_str(crypto::sha256_hex("stale-own".to_bytes())))]))
+      hrn_must(station_sys::write_file_atomic(g_list, (line_v + "\n" + line_o + "\n").to_bytes()), "write gather list")
+      hrn_must(station_sys::write_file_atomic(g_idx, base_codec::json_stringify(base_codec::json_obj([
+        ("sessions", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("chat:m-1")), ("at", base_codec::json_str(g_list))])])),
+      ])).to_bytes()), "write gather index")
+      Ok(base_codec::json_obj([("index", base_codec::json_str(g_idx))]))
+    })?
+    let pruned = match base_codec::json_get(res, "pruned") { Some(Num(n, _)) => n.to_int(); _ => -1 }
+    hrn_must(pruned == 1, "only own stale file should be pruned, got " + pruned.to_string())
+    Ok(())
+  })
+  match files_res { Ok(_) => (); Err(e) => panic(e) }
+  match station_sys::read_file_strict(victim_file) {
+    Ok(b) => hrn_must(b.to_string() == "victim-secret", "victim file untouched")
+    Err(_) => panic("victim file was wrongly pruned")
+  }
+  hrn_must(station_sys::lstat_raw(own_stale).is_none(), "own stale file was pruned")
+  let _ = upkeep_rm_rf_one_fs(station_sys::tmpdir().as_cstr(), base.as_cstr(), -1, 30000)
 }
