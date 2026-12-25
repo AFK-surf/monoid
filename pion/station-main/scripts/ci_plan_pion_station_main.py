@@ -210,6 +210,7 @@ HOST_ENGINES_TESTS_EXACT = frozenset({
 
 HOST_ROWS_PARITY_TESTS_EXACT = frozenset({
     "pion/station-host/tests/e2e/member-route-matrix-parity.test.ts",
+    "pion/station-host/tests/e2e/member-routes-by-node.json",
     "pion/station-host/tests/e2e/rows-parity.test.ts",
     "pion/station-host/tests/e2e/rows-parity-handover.test.ts",
 })

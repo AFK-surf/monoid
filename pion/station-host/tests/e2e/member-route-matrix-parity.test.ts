@@ -57,8 +57,21 @@ async function run(s: ReturnType<typeof laidOut>) {
   }));
   const station = await launch(s.data, s.app, { PATH: binOf("reply"), FAKE_OUT: s.out, FAKE_STATION: "mac", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
   const ep = await loadAddon([process.env.STILLFAIL_MESH_NATIVE!]).bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
-  const port = await given("mesh listening", () => station.meshPort(), station.err);
-  await given("online", () => readJson(join(s.data, "run", "presence.json"))?.online === true, station.err);
+  const stop = async () => {
+    try {
+      await ep.close();
+    } finally {
+      await station.stop();
+    }
+  };
+  let port: Awaited<ReturnType<typeof station.meshPort>>;
+  try {
+    port = await given("mesh listening", () => station.meshPort(), station.err);
+    await given("online", () => readJson(join(s.data, "run", "presence.json"))?.online === true, station.err);
+  } catch (e) {
+    await stop();
+    throw e;
+  }
   let member: Awaited<ReturnType<typeof openAdminConn>> | null = null;
   const connect = async (role: string, ws = "w1", viewer = ADA) => {
     member?.conn.close(0, "reconnecting");
@@ -95,10 +108,6 @@ async function run(s: ReturnType<typeof laidOut>) {
         heard += more.toString("utf8");
       }
     }
-  };
-  const stop = async () => {
-    await ep.close();
-    await station.stop();
   };
   return { ...s, connect, ask, usageCounted, stop };
 }
@@ -148,37 +157,40 @@ function request({ s, key, thread }: Chat, route: string) {
 
 test("member routes answer as the Node station's did", { skip, timeout: 60_000 }, async () => {
   const s = await run(laidOut([{ workspace: "w2", workspace_name: "Joined", name: "second", peers: [], revocations: [] }]));
-  await s.connect("owner");
-  const chat = await fixture(s);
-  const differences: string[] = [];
-  const category = (status: number) => [403, 404].includes(status) ? status : Math.floor(status / 100);
-  const mustSucceed = new Set(["GET /sessions/:p", "GET /threads/:p", "GET /jobs/:p", "GET /folders",
-    "PUT /folders", "POST /folders/migrate-from-projects", "GET /usage/recap"]);
-  await s.connect("member", "w2");
-  for (const route of ["GET /sessions/:p", "GET /threads/:p", "GET /jobs/:p", "PUT /sessions/:p/pin", "PUT /threads/:p/read", "POST /jobs/:p/stop"]) {
-    assert.equal((await request(chat, route)).status, 404, route);
-  }
-  // Viewer first. Leave archive and deletion until all reads and marks have used the same chat.
-  const last = (r: string) => r === "DELETE /sessions/:p" ? 3 : r.endsWith("/archive") ? 2 : r.startsWith("DELETE") ? 1 : 0;
-  for (const role of ["viewer", "member"] as const) {
-    await s.connect(role);
-    for (const route of [...ROUTES].sort((a, b) => last(a) - last(b))) {
-      const { status, text } = await request(chat, route);
-      const [method, path] = route.split(" ") as [string, string];
-      // These GET handlers also require drive management or pool management.
-      const managed = route === "GET /drive/folders" || route === "GET /pool/hosts";
-      const denied = role === "viewer" && (managed || !readOnlyMay({ method, path }));
-      const collection = /^POST \/(sessions|threads)\/[^/:]+$/.test(route);
-      const asked = node.status[route]![role];
-      if (status < 100 || status >= 500 || category(status) !== category(asked) ||
-          (role === "viewer" && (status === 403) !== denied) ||
-          ((collection || mustSucceed.has(route)) && !denied && status !== 200)) {
-        differences.push(`${role} ${route} Node ${asked} Pion ${status} ${text.slice(0, 200)}`);
+  try {
+    await s.connect("owner");
+    const chat = await fixture(s);
+    const differences: string[] = [];
+    const category = (status: number) => [403, 404].includes(status) ? status : Math.floor(status / 100);
+    const mustSucceed = new Set(["GET /sessions/:p", "GET /threads/:p", "GET /jobs/:p", "GET /folders",
+      "PUT /folders", "POST /folders/migrate-from-projects", "GET /usage/recap"]);
+    await s.connect("member", "w2");
+    for (const route of ["GET /sessions/:p", "GET /threads/:p", "GET /jobs/:p", "PUT /sessions/:p/pin", "PUT /threads/:p/read", "POST /jobs/:p/stop"]) {
+      assert.equal((await request(chat, route)).status, 404, route);
+    }
+    // Viewer first. Leave archive and deletion until all reads and marks have used the same chat.
+    const last = (r: string) => r === "DELETE /sessions/:p" ? 3 : r.endsWith("/archive") ? 2 : r.startsWith("DELETE") ? 1 : 0;
+    for (const role of ["viewer", "member"] as const) {
+      await s.connect(role);
+      for (const route of [...ROUTES].sort((a, b) => last(a) - last(b))) {
+        const { status, text } = await request(chat, route);
+        const [method, path] = route.split(" ") as [string, string];
+        // These GET handlers also require drive management or pool management.
+        const managed = route === "GET /drive/folders" || route === "GET /pool/hosts";
+        const denied = role === "viewer" && (managed || !readOnlyMay({ method, path }));
+        const collection = /^POST \/(sessions|threads)\/[^/:]+$/.test(route);
+        const asked = node.status[route]![role];
+        if (status < 100 || status >= 500 || category(status) !== category(asked) ||
+            (role === "viewer" && (status === 403) !== denied) ||
+            ((collection || mustSucceed.has(route)) && !denied && status !== 200)) {
+          differences.push(`${role} ${route} Node ${asked} Pion ${status} ${text.slice(0, 200)}`);
+        }
       }
     }
+    assert.deepEqual(differences, []);
+  } finally {
+    await s.stop();
   }
-  assert.deepEqual(differences, []);
-  await s.stop();
 });
 
 /// Two members' chats and the calls their agents made, as a station's own counter keeps them.
@@ -214,25 +226,28 @@ test("GET /usage/recap answers the Node station's JSON and ETag, 304 on If-None-
   const laid = laidOut();
   await recapStore(laid.data);
   const s = await run(laid);
-  await s.connect("owner");
-  await s.usageCounted();
+  try {
+    await s.connect("owner");
+    await s.usageCounted();
 
-  await s.connect("member", "w1", { sub: "u-lin", email: "lin@example.com" });
-  const lin = await s.ask("GET", RECAP);
-  assert.equal(lin.status, 200, lin.text);
-  assert.deepEqual(lin.json, node.recap.lin.body);
-  assert.equal(lin.json.total.calls, 4);
-  assert.equal(lin.headers.etag, node.recap.lin.etag);
-  const again = await s.ask("GET", RECAP, undefined, { "if-none-match": lin.headers.etag! });
-  assert.equal(again.status, 304, "304 on If-None-Match");
+    await s.connect("member", "w1", { sub: "u-lin", email: "lin@example.com" });
+    const lin = await s.ask("GET", RECAP);
+    assert.equal(lin.status, 200, lin.text);
+    assert.deepEqual(lin.json, node.recap.lin.body);
+    assert.equal(lin.json.total.calls, 4);
+    assert.equal(lin.headers.etag, node.recap.lin.etag);
+    const again = await s.ask("GET", RECAP, undefined, { "if-none-match": lin.headers.etag! });
+    assert.equal(again.status, 304, "304 on If-None-Match");
 
-  // Another member with the first one's ETag: their own year, never a 304.
-  await s.connect("member", "w1", { sub: "u-pat", email: "pat@example.com" });
-  const pat = await s.ask("GET", RECAP, undefined, { "if-none-match": lin.headers.etag! });
-  assert.equal(pat.status, 200, "no 304 across viewers");
-  assert.deepEqual(pat.json, node.recap.pat.body);
-  assert.equal(pat.json.total.calls, 2);
-  assert.equal(pat.headers.etag, node.recap.pat.etag);
-  assert.notEqual(pat.headers.etag, lin.headers.etag, "viewers' ETags differ");
-  await s.stop();
+    // Another member with the first one's ETag: their own year, never a 304.
+    await s.connect("member", "w1", { sub: "u-pat", email: "pat@example.com" });
+    const pat = await s.ask("GET", RECAP, undefined, { "if-none-match": lin.headers.etag! });
+    assert.equal(pat.status, 200, "no 304 across viewers");
+    assert.deepEqual(pat.json, node.recap.pat.body);
+    assert.equal(pat.json.total.calls, 2);
+    assert.equal(pat.headers.etag, node.recap.pat.etag);
+    assert.notEqual(pat.headers.etag, lin.headers.etag, "viewers' ETags differ");
+  } finally {
+    await s.stop();
+  }
 });
