@@ -376,7 +376,7 @@ fn visit_archive_classified(
   release : (String, String) -> Unit,
   empty : (String, String, String) -> Bool,
   age : Int64, policy_changed : () -> Unit = fn() -> Unit {}, cache : Option[SessionPathsCache] = None,
-  paused~ : () -> Bool = not_paused, idle~ : (String) -> Bool = fn(_ : String) -> Bool { true },
+  paused~ : () -> Bool = not_paused, idle~ : (String) -> Bool = fn(_ : String) -> Bool { true }, coming~ : (String) -> Bool = fn(_ : String) -> Bool { false },
 ) -> ArchiveVisit {
   if host_runtime::cancelled(stop) { return ArchiveVisit::Skipped }
   let room = match archived_room(data, ws) { Some(p) => p; None => return ArchiveVisit::Empty }
@@ -399,6 +399,8 @@ fn visit_archive_classified(
     if host_runtime::cancelled(stop) { return ArchiveVisit::Skipped }
     if archived_room(data, ws) != Some(room) || (emergency && !relieve_disk_is_low(probe, paused=paused)) ||
     !archive_matches(db, key, at, ws) || host_runtime::cancelled(stop) { return ArchiveVisit::Skipped }
+    // (a hand-over back here begun since the lease was given; one begun after this waits for the lock)
+    if coming(key) { return ArchiveVisit::Skipped }
     if empty(key, room, ws) { ArchiveVisit::Cleared } else { ArchiveVisit::YieldBlocked }
   }
   let outcome = if host_runtime::cancelled(stop) || archived_room(data, ws) != Some(room) {
@@ -440,6 +442,8 @@ struct EmptyWorkspaceJob {
   finished : AtomicInt
   progress : Mutex[ArchiveProgress]
   on_done : Option[host_runtime::BoundedChan[String]]
+  // What is being handed over here (`HandIns`).
+  coming : Option[Mutex[host_upkeep::HandInIndex]]
 }
 
 fn EmptyWorkspaceJob::finish(self : EmptyWorkspaceJob, scan : Option[ArchiveSweep], step : ArchiveStep) -> Unit {
@@ -599,7 +603,7 @@ fn EmptyWorkspaceJob::clear_moved(self : EmptyWorkspaceJob, w : World, db : sql_
     db,
     self.stop,
     self.now,
-    fn(room : String) -> MovedUse { moved_room_use(w, self.stop, room, self.age, self.now) },
+    fn(room : String, told : Int64) -> MovedUse { moved_room_use(w, self.stop, room, told, self.age, self.now) },
     fn(key : String, at : Int64, path : String, room : String, look : MovedLook) -> MovedNext {
       self.lease(
         fn(reply : Channel[MovedNext]) -> Request { Request::LeaseMoved(key, at, path, room, self.age, look, reply) },
@@ -615,7 +619,7 @@ fn EmptyWorkspaceJob::clear_moved(self : EmptyWorkspaceJob, w : World, db : sql_
         lease,
         fn(k : String, room : String) -> Unit { release_archive(self.box, self.rooms, k, room) },
         fn(k : String, room : String, path : String) -> Bool { self.empty(w, k, room, path) },
-        self.age, cache=Some(cache), idle=idle,
+        self.age, cache=Some(cache), idle=idle, coming=fn(k : String) -> Bool { is_coming_in(self.coming, k) },
       )
     },
   )
@@ -647,7 +651,7 @@ fn EmptyWorkspaceJob::inspect(self : EmptyWorkspaceJob, w : World, db : sql_db::
   let paths_cache = SessionPathsCache::new()
   let result = scan.page_classified(db, self.stop, disk, fn(key : String, at : Int64, ws : String, low : Bool) -> ArchiveVisit {
     let outcome = visit_archive_classified(db, self.stop, self.data, key, at, ws, low, disk, holds, lease, release, empty,
-      self.age, fn() -> Unit { changed = true }, cache=Some(paths_cache), paused=paused)
+      self.age, fn() -> Unit { changed = true }, cache=Some(paths_cache), paused=paused, coming=fn(k : String) -> Bool { is_coming_in(self.coming, k) })
     if changed || retry { ArchiveVisit::YieldBlocked } else { outcome }
   }, paused=paused)
   // Discard this page and its cutoff before recomputing the policy.

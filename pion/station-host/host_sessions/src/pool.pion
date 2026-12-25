@@ -527,6 +527,7 @@ fn WaitPool::try_submit_archive(self : WaitPool, owner : TurnOwner, now : Int64,
     stop: host_runtime::CancelToken::any(owner.stop, self.stop_tok),
     data: owner.data, box: owner.box, rooms: owner.rooms, now, age,
     inflight: self.empty_inflight, finished: self.empty_finished, progress: self.archive, on_done: self.on_empty_done,
+    coming: match owner.moves { Some(h) => Some(h.shown.coming); None => None },
   }
   if self.submit(Job::EmptyWorkspace(job)) { return true }
   self.empty_inflight.store(0)

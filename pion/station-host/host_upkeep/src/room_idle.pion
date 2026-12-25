@@ -53,9 +53,13 @@ pub fn room_changed_since(t : host_runtime::CancelToken, room : String, since : 
   RoomChange::Still
 }
 
+// `lsof`'s names under $1, and "failed" where it did not say all (1: some it could not read).
+let OPEN_IN_ROOM : String = "{ lsof -w -n -P -Fn 2>/dev/null; [ $? -le 1 ] || echo failed; } |" +
+" ROOM=\"n$1\" awk '$0 == \"failed\" || $0 == ENVIRON[\"ROOM\"] || index($0, ENVIRON[\"ROOM\"] \"/\") == 1'"
+
 /// Whether a process runs in `room`, runs a program of it, names a path of it in its arguments or holds a file of it open.
-/// True too where the processes cannot be read, as on Windows.
-pub fn room_has_process(w : World, t : host_runtime::CancelToken, room : String) -> Bool {
+/// None where that cannot be told, as on Windows.
+pub fn room_has_process(w : World, t : host_runtime::CancelToken, room : String) -> Option[Bool] {
   // (a process's paths are said with no link in them; its arguments as they were given)
   let named = room
   let room = real(room).unwrap_or(room)
@@ -65,7 +69,7 @@ pub fn room_has_process(w : World, t : host_runtime::CancelToken, room : String)
   let names_it = fn(args : String) -> Bool { args.contains(room + "/") || args.contains(named + "/") }
   match station_sys::os_name() {
     "linux" => {
-      let names = match station_sys::read_dir("/proc") { Some(xs) => xs; None => return true }
+      let names = match station_sys::read_dir("/proc") { Some(xs) => xs; None => return None }
       for name in names {
         if sql_db::parse_int64_strict(name).is_none() { continue }
         let of = "/proc/" + name
@@ -74,29 +78,31 @@ pub fn room_has_process(w : World, t : host_runtime::CancelToken, room : String)
         for fd in station_sys::read_dir(of + "/fd").unwrap_or([]) { links.push(of + "/fd/" + fd) }
         for link in links {
           match station_sys::readlink(link) {
-            Some(p) if inside(p) => return true
+            Some(p) if inside(p) => return Some(true)
             _ => ()
           }
         }
-        if let Ok(args) = station_sys::read_file_strict(of + "/cmdline") { if names_it(args.to_string()) { return true } }
+        if let Ok(args) = station_sys::read_file_strict(of + "/cmdline") { if names_it(args.to_string()) { return Some(true) } }
       }
-      false
+      Some(false)
     }
     "darwin" => {
       match command(w, t, ["ps", "-axww", "-o", "command="], 30000) {
-        Ok(text) => if names_it(text) { return true }
-        Err(_) => return true
+        Ok(text) => if names_it(text) { return Some(true) }
+        Err(_) => return None
       }
-      match command(w, t, ["sh", "-c", "lsof -w -n -P -Fn 2>/dev/null; [ $? -le 1 ]"], 60000) {
+      // (every open file of a busy Mac is more than `command` takes: only this room's are said)
+      match command(w, t, ["sh", "-c", OPEN_IN_ROOM, "sh", room], 60000) {
         Ok(text) => {
           for line in text.split("\n") {
-            if line.starts_with("n") && inside(line.slice(1, line.length())) { return true }
+            if line == "failed" { return None }
+            if line.starts_with("n") && inside(line.slice(1, line.length())) { return Some(true) }
           }
-          false
+          Some(false)
         }
-        Err(_) => true
+        Err(_) => None
       }
     }
-    _ => true
+    _ => None
   }
 }

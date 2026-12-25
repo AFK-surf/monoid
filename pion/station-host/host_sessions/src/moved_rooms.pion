@@ -2,7 +2,7 @@
 // (`archivedWorkspaceDays`), keeping `uploads/`, its messages and its execution history. Nothing says here that it is
 // done with it, as archiving does, so all of these hold first:
 // - nothing in it changed for those days, no process or job runs in it, and it holds no `ROOM_KEEP`: looked at before
-//   its agent is told, and again under the room's lock before it is cleared;
+//   its agent is told, and again under the room's lock before it is cleared, when nothing changed since it was told either;
 // - the station the chat is on answers that its agent was told a day ago or more (`session.left`), or that the chat was
 //   archived there for those days. A station that does not answer, or is too old to know the question, clears nothing.
 // The agent is told with its next turn: no turn is started for it. Found in use after that, it is told anew next time.
@@ -22,7 +22,7 @@ let MOVED_PASS_MS : Int64 = 3600000L
 // A pass that asked a station looks again this soon, for its answer.
 let MOVED_SOON_MS : Int64 = 60000L
 let MOVED_ANSWER_MS : Int64 = 90000L
-// How long an answer is acted on, and when it is asked for again.
+// How long an answer is acted on, and when one that said to wait, or none, is asked for again.
 let MOVED_WORD_MS : Int64 = 600000L
 let MOVED_WORD_ASK_MS : Int64 = 3000000L
 // How many stations a turn of the pass asks.
@@ -32,6 +32,8 @@ let MOVED_ASKS_MOST : Int = 8
 struct MovedWord {
   left_at : Int64
   asked_at : Int64
+  // It says the files are in use again: said until it is heard.
+  used : Bool
   mut heard_at : Int64
   mut told_for : Int64
   mut to_tell : Bool
@@ -52,26 +54,31 @@ pub enum MovedNext {
   Wait(Bool)
   // Look whether it is in use.
   Look
-  // Leased to it: clear it. Holds the paths jobs run in.
-  Leased(ImmArray[String])
+  // Leased to it: clear it. Holds the paths jobs run in, and when its agent was told: a change since is told of anew.
+  Leased(ImmArray[String], Int64)
 }
 
-fn MovedWord::asked(left_at : Int64, now : Int64) -> MovedWord {
-  MovedWord::{ left_at: left_at, asked_at: now, heard_at: -1L, told_for: -1L, to_tell: false, archived_for: -1L }
+fn MovedWord::asked(left_at : Int64, now : Int64, used~ : Bool = false) -> MovedWord {
+  MovedWord::{ left_at: left_at, asked_at: now, used: used, heard_at: -1L, told_for: -1L, to_tell: false, archived_for: -1L }
 }
 
 fn MovedWord::fresh(self : MovedWord, left_at : Int64, now : Int64) -> Bool {
   self.left_at == left_at && self.heard_at >= 0L && now >= self.heard_at && now - self.heard_at <= MOVED_WORD_MS
 }
 
-fn MovedWord::ask_again(self : MovedWord, left_at : Int64, now : Int64) -> Bool {
-  self.left_at != left_at || now < self.asked_at || now - self.asked_at >= MOVED_WORD_ASK_MS
+// Of one not fresh. (what let its room be looked at or cleared is asked for at once: the rooms before it took their time)
+fn MovedWord::ask_again(self : MovedWord, left_at : Int64, age : Int64, now : Int64) -> Bool {
+  self.left_at != left_at || now < self.asked_at || now - self.asked_at >= MOVED_WORD_ASK_MS ||
+  (self.heard_at >= 0L && !(self.next(age) is Wait(_)))
 }
+
+fn MovedWord::unheard_use(self : MovedWord, left_at : Int64) -> Bool { self.used && self.left_at == left_at && self.heard_at < 0L }
 
 // By a fresh answer (`Leased` with no paths yet: the actor leases the room).
 fn MovedWord::next(self : MovedWord, age : Int64) -> MovedNext {
-  if self.archived_for >= 0L { return if self.archived_for >= age { MovedNext::Leased([].to_imm()) } else { MovedNext::Wait(false) } }
-  if self.told_for >= MOVED_TOLD_MS { return MovedNext::Leased([].to_imm()) }
+  if self.archived_for >= 0L { return if self.archived_for >= age { MovedNext::Leased([].to_imm(), self.asked_at) } else { MovedNext::Wait(false) } }
+  // (by this station's clock, and no later than it was)
+  if self.told_for >= MOVED_TOLD_MS { return MovedNext::Leased([].to_imm(), self.asked_at - self.told_for) }
   if self.told_for >= 0L || self.to_tell { MovedNext::Wait(false) } else { MovedNext::Look }
 }
 
@@ -83,15 +90,13 @@ fn moved_ms(answer : base_codec::Json, name : String) -> Int64 {
 // and told what the worker's look found.
 fn Remoting::moved_next(self : Remoting, key : String, left_at : Int64, ws : String, age : Int64, now : Int64, look : MovedLook) -> MovedNext {
   let say = match look {
-    NotYet => {
-      match self.moved_words.get(key) {
-        Some(word) => {
-          if word.fresh(left_at, now) { return word.next(age) }
-          if !word.ask_again(left_at, now) { return MovedNext::Wait(word.heard_at < 0L && now - word.asked_at < MOVED_ANSWER_MS) }
-        }
-        None => ()
+    NotYet => match self.moved_words.get(key) {
+      Some(word) => {
+        if word.fresh(left_at, now) { return word.next(age) }
+        if !word.ask_again(left_at, age, now) { return MovedNext::Wait(word.heard_at < 0L && now - word.asked_at < MOVED_ANSWER_MS) }
+        if word.unheard_use(left_at) { "used" } else { "" }
       }
-      ""
+      None => ""
     }
     Idle => "tell"
     InUse => "used"
@@ -105,7 +110,7 @@ fn Remoting::moved_next(self : Remoting, key : String, left_at : Int64, ws : Str
     _ => return MovedNext::Wait(false)
   }
   if station == "" || space == "" { return MovedNext::Wait(false) }
-  let word = MovedWord::asked(left_at, now)
+  let word = MovedWord::asked(left_at, now, used=say == "used")
   self.moved_words.set(key, word)
   self.ask_moved(space, station, base_codec::json_obj([
     ("method", base_codec::json_str("session.left")),
@@ -116,7 +121,7 @@ fn Remoting::moved_next(self : Remoting, key : String, left_at : Int64, ws : Str
     ("leftAt", base_codec::json_int64(left_at)),
     ("keepMs", base_codec::json_int64(age)),
   ]), word, 0)
-  MovedNext::Wait(say == "")
+  MovedNext::Wait(look is NotYet)
 }
 
 fn Remoting::ask_moved(self : Remoting, ws : String, station : String, request : base_codec::Json, word : MovedWord, hops : Int) -> Unit {
@@ -167,15 +172,14 @@ fn peer_left(db : sql_db::Db, home : String, ws : String, peer : String, ask : b
     Some(r) => r
     None => return Err(reject("no chat " + key + " here"))
   }
+  // (whether it is archived or not: what it was told is not good once it is opened again)
+  let say = field(ask, "say")
+  if say == "used" { let _ = station_store::left_files_forget(db, key, peer)? }
   match sql_db::row_val(row, "archived_at") {
     Num(at, _) => return Ok(base_codec::json_obj([("archivedFor", base_codec::json_int64(now - at.to_int64()))]))
     _ => ()
   }
-  match field(ask, "say") {
-    "tell" => { let _ = station_store::left_files_tell(db, key, peer, left_at, left_files_text(field(ask, "name"), peer, path, keep_ms))? }
-    "used" => { let _ = station_store::left_files_forget(db, key, peer)? }
-    _ => ()
-  }
+  if say == "tell" { let _ = station_store::left_files_tell(db, key, peer, left_at, left_files_text(field(ask, "name"), peer, path, keep_ms))? }
   let (to_tell, told_for) = match station_store::left_files_told(db, key, peer, left_at)? {
     Some(Some(at)) => (false, base_codec::json_int64(now - at))
     Some(None) => (true, base_codec::json_null())
@@ -220,11 +224,15 @@ fn moved_rooms_due(db : sql_db::Db, cutoff : Int64) -> Array[(String, Int64, Str
   out
 }
 
-// Whether `room` is out of use at `now`.
-fn moved_room_use(w : World, t : host_runtime::CancelToken, room : String, age : Int64, now : Int64) -> MovedUse {
+// Whether `room` is out of use at `now`, and nothing in it changed after `told`.
+fn moved_room_use(w : World, t : host_runtime::CancelToken, room : String, told : Int64, age : Int64, now : Int64) -> MovedUse {
   if !(station_sys::lstat_raw_err(room + "/workspace/" + ROOM_KEEP) is Err(-2)) { return MovedUse::InUse(now + MOVED_PASS_MS) }
-  match host_upkeep::room_changed_since(t, room, now - age) {
-    Still => if host_upkeep::room_has_process(w, t, room) { MovedUse::InUse(now + MOVED_PASS_MS) } else { MovedUse::Idle }
+  match host_upkeep::room_changed_since(t, room, if told < now - age { told } else { now - age }) {
+    Still => match host_upkeep::room_has_process(w, t, room) {
+      Some(true) => MovedUse::InUse(now + MOVED_PASS_MS)
+      Some(false) => MovedUse::Idle
+      None => MovedUse::Unknown(now + MOVED_PASS_MS)
+    }
     Changed(at) => MovedUse::InUse(at + age)
     Unknown => MovedUse::Unknown(now + MOVED_PASS_MS)
   }
@@ -237,7 +245,7 @@ fn MovedRooms::step(
   db : sql_db::Db,
   t : host_runtime::CancelToken,
   now : Int64,
-  use_of : (String) -> MovedUse,
+  use_of : (String, Int64) -> MovedUse,
   ask : (String, Int64, String, String, MovedLook) -> MovedNext,
   clear : (String, Int64, String, (String, Int64, String, String) -> Option[ImmArray[String]], (String) -> Bool) -> ArchiveVisit,
 ) -> Bool {
@@ -254,9 +262,10 @@ fn MovedRooms::step(
     let mut look : Option[String] = None
     let mut used = false
     let mut read = false
+    let mut told = now
     let idle = fn(room : String) -> Bool {
       read = true
-      match use_of(room) {
+      match use_of(room, told) {
         Idle => { let _ = self.quiet.remove(key); true }
         InUse(until) => { used = true; self.quiet.set(key, until); false }
         Unknown(until) => { self.quiet.set(key, until); false }
@@ -266,7 +275,7 @@ fn MovedRooms::step(
     let visited = clear(key, at, ws, fn(k : String, a : Int64, path : String, room : String) -> Option[ImmArray[String]] {
       at_room = room
       match ask(k, a, path, room, MovedLook::NotYet) {
-        Leased(paths) => Some(paths)
+        Leased(paths, at) => { told = at; Some(paths) }
         Look => { look = Some(room); None }
         Wait(coming) => { if coming { self.soon = true; asked += 1 }; None }
       }

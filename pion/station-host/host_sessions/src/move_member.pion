@@ -32,7 +32,11 @@ fn moving_here(owner : TurnOwner, key : String) -> Bool {
 
 // Whether chat `key` is being handed here, its files put in its room before its row says so.
 fn coming_here(owner : TurnOwner, key : String) -> Bool {
-  match owner.moves { Some(h) => h.shown.coming.with_lock(fn(idx) { let on = idx.is_coming(key); on }); None => false }
+  is_coming_in(match owner.moves { Some(h) => Some(h.shown.coming); None => None }, key)
+}
+
+fn is_coming_in(coming : Option[Mutex[host_upkeep::HandInIndex]], key : String) -> Bool {
+  match coming { Some(m) => m.with_lock(fn(idx) { let on = idx.is_coming(key); on }); None => false }
 }
 
 fn session_action(method : String, action : String) -> Bool {
