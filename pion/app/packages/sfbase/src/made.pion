@@ -40,7 +40,7 @@ pub struct MadeKit {
   pub preview : () -> codec::Json
   pub file : (String) -> String
   pub play : (String) -> Option[(DriveAt, Option[player::MediaStatus])]
-  pub entry : (String, Bool, Int, String) -> codec::Json
+  pub entry : (String, Bool, Int, String) -> core_bus::TypedDriveEntry
   pub split_tabs : () -> codec::Json
   // What the made-up core is told before the first frame: downloads (fix_drive_downloads), a draft's station file
   // (fix_draft_ref), what comes and goes (fix_every_transfer, fix_transfer), a newer build (fixture_update,
