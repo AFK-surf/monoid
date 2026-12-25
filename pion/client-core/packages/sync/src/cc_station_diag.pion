@@ -106,6 +106,7 @@ fn ClientCore::any_station_link_up(self : ClientCore, except~ : String = "") -> 
 /// no other word of why (`unreached`), is given its grace anew where its stream takes it (`note_network_back`): being
 /// opened, not down, till its next tries say.
 pub fn ClientCore::recause_station_links(self : ClientCore) -> Unit {
+  self.watch_update_downs()
   let now = self.choose_now()
   // (a down station's own stream is not open: whether any is, asked once; and so whether the device is off the network)
   let any_up = self.cloud_down() && self.any_station_link_up()
@@ -347,6 +348,7 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
   let was_down = match was { Some(w) => views::link_down(w.state, w.last, w.cause); None => !self.link_up(st) }
   let had_up = self.any_station_link_up()
   self.station_links.set(st, seen)
+  self.note_station_down(st, was, seen, state)
   // (the cloud's socket down, the first station reached or the last let go: whether the device is on the network moved,
   // so why the others are down too)
   if self.cloud_down() && had_up != self.any_station_link_up() {
