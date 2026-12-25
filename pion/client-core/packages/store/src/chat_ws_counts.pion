@@ -23,7 +23,7 @@ fn drop_workspace_counts(db : sql::Sql, defs : Map[String, String]) -> sql::SqlR
   if left.length() == 0 { return sql::SqlResult::Ok(()) }
   sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     for pair in left {
-      match b.exec("DROP " + pair.1 + " " + pair.0) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+      match b.exec("DROP " + pair.1 + " IF EXISTS " + pair.0) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
     }
     sql::SqlResult::Ok(())
   })

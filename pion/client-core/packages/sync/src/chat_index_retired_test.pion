@@ -135,3 +135,50 @@ test "a database that may not be written keeps an older app's chat_ws_group and 
   core.db.close()
   s.dispose()
 }
+
+test "old chat_counts missing active still drops stranded chat_ws_counts" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let made = mt_core(rt, s)
+  cis_seed(made.db)
+  cis_must(store::maint_chat_counts(made.db, None) is store::MaintStepped::More(false), "counted")
+  made.db.close()
+  let older = prb_open(s, MT_ACCT)
+  mt_run(older, "DROP TABLE chat_counts")
+  mt_run(older, "CREATE TABLE chat_counts(station TEXT NOT NULL,project TEXT NOT NULL,project_null INTEGER NOT NULL,mine INTEGER NOT NULL,hidden INTEGER NOT NULL,watched INTEGER NOT NULL,unread INTEGER NOT NULL,n INTEGER NOT NULL,run INTEGER NOT NULL,group_run INTEGER NOT NULL,asks INTEGER NOT NULL,done INTEGER NOT NULL,alert INTEGER NOT NULL,waiting INTEGER NOT NULL,PRIMARY KEY(station,project,project_null,mine,hidden,watched,unread)) WITHOUT ROWID")
+  mt_run(older, "CREATE TABLE chat_ws_counts(ws TEXT NOT NULL,project TEXT NOT NULL,project_null INTEGER NOT NULL,mine INTEGER NOT NULL,hidden INTEGER NOT NULL,watched INTEGER NOT NULL,unread INTEGER NOT NULL,n INTEGER NOT NULL,group_run INTEGER NOT NULL,asks INTEGER NOT NULL,done INTEGER NOT NULL,alert INTEGER NOT NULL,active INTEGER NOT NULL,PRIMARY KEY(ws,project,project_null,mine,hidden,watched,unread)) WITHOUT ROWID")
+  mt_run(older, "CREATE TRIGGER chat_ws_counts_put AFTER INSERT ON chat_counts WHEN instr(new.station,'/')>1 BEGIN INSERT INTO chat_ws_counts VALUES(substr(new.station,1,instr(new.station,'/')-1),new.project,new.project_null,new.mine,new.hidden,new.watched,new.unread,new.n,new.group_run,new.asks,new.done,new.alert,0) ON CONFLICT DO UPDATE SET n=n+excluded.n; END")
+  mt_run(older, "CREATE TRIGGER chat_ws_counts_set AFTER UPDATE ON chat_counts WHEN instr(old.station,'/')>1 BEGIN UPDATE chat_ws_counts SET n=n-old.n+new.n WHERE ws=substr(old.station,1,instr(old.station,'/')-1) AND project=old.project AND project_null=old.project_null AND mine=old.mine AND hidden=old.hidden AND watched=old.watched AND unread=old.unread; END")
+  mt_run(older, "CREATE TRIGGER chat_ws_counts_drop AFTER DELETE ON chat_counts WHEN old.n>0 AND instr(old.station,'/')>1 BEGIN UPDATE chat_ws_counts SET n=n-old.n WHERE ws=substr(old.station,1,instr(old.station,'/')-1) AND project=old.project AND project_null=old.project_null AND mine=old.mine AND hidden=old.hidden AND watched=old.watched AND unread=old.unread; END")
+  mt_run(older, "INSERT INTO chat_counts VALUES('ws/a','p0',0,0,0,0,0,1,0,0,0,0,0,0)")
+  older.close()
+  let core = cis_open(rt, s)
+  cis_must(crt_left(core.db, "chat_ws_counts*") == 0 && crt_active_kept(core.db) == 1, "legacy chat_counts upgrade drops chat_ws_counts and its triggers")
+  core.maint_open()
+  let _ = core.maint_run()
+  crt_right(core.db, "after legacy chat_counts upgrade")
+  core.db.close()
+  s.dispose()
+}
+
+test "orphaned chat_ws_counts triggers with made NULL rows still open and clear" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let made = mt_core(rt, s)
+  cis_seed(made.db)
+  cis_must(store::maint_chat_counts(made.db, None) is store::MaintStepped::More(false), "counted")
+  made.db.close()
+  let older = prb_open(s, MT_ACCT)
+  for q in CRT_WHOLE { mt_run(older, q) }
+  // Leave the triggers on chat_counts pointing at a dropped chat_ws_counts table.
+  mt_run(older, "DROP TABLE chat_ws_counts")
+  mt_run(older, "UPDATE chat SET made = NULL WHERE id = 'c1'")
+  older.close()
+  let core = cis_open(rt, s)
+  cis_must(crt_left(core.db, "chat_ws_counts*") == 0 && crt_active_kept(core.db) == 1, "orphaned triggers dropped before derive updates chat")
+  core.maint_open()
+  let _ = core.maint_run()
+  crt_right(core.db, "after orphaned triggers")
+  core.db.close()
+  s.dispose()
+}

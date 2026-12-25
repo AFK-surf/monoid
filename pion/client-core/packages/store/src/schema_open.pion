@@ -502,12 +502,12 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
     }
   }
   db.verified_tables.set(CHAT_FOLDERS_TASK, station_triggers.get(CHAT_FOLDERS_KEY) == Some("1"))
+  let _ = drop_workspace_counts(db, station_triggers)
   match ensure_chat_tag_from(db, true, station_triggers.get(CHAT_MADE_KEY), Some(station_triggers)) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()
   }
   let _ = counted_open(db, station_triggers, true, whole, fill, "SELECT 1 FROM chat WHERE station >= '' LIMIT 1")
-  let _ = drop_workspace_counts(db, station_triggers)
   let _ = tag_counts_open(db, station_triggers, true)
   // A mounted connection can also be read-only or opened without this schema check.
   if names.contains("chat") && !db.indexes_later.contains("chat_visible") {
