@@ -966,22 +966,7 @@ fn fdesk_holding(hold : Array[Bool], held : Array[(Bool) -> Unit]) -> (ui::Teste
     guard name == "wsRecords" else { return tp }
     let over = slots.get()
     guard !over.is_empty() else { return tp }
-    let rows : Array[codec::Json] = match settings::field(tp.value, "rows") { Some(codec::Json::Array(a)) => a.copy(); _ => [] }
-    let mut out = rows
-    for sl in over {
-      out = collections::arr_filter(out, fn(r) { frow_key(r) != sl.1 })
-      if settings::text(Some(sl.2), "op") == "upsert" {
-        match sl.2 {
-          codec::Json::Object(m) => {
-            let c = m.copy()
-            c.remove("op") |> ignore
-            out.push(codec::Json::Object(c))
-          }
-          _ => ()
-        }
-      }
-    }
-    let v = match tp.value { Some(codec::Json::Object(m)) => { let c = m.copy(); c.set("rows", codec::Json::Array(out)); codec::Json::Object(c) }; _ => codec::Json::Object(collections::ordered_map_from_array([("rows", codec::Json::Array(out))])) }
+    let v = sffixture::fix_records_topic(params, going=collections::arr_map(over, fn(sl) { sl.2 }))
     sfbase::Topic::{ ..tp, value: Some(v), version: tp.version * 1000 + writes[0] * 10 + over.length() }
   }, call: fn(name, params, done) {
     if hold[0] && name == "wsRecords.batch" && settings::text(Some(params), "workspace") == "ws1" {

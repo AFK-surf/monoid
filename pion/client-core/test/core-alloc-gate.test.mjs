@@ -42,7 +42,7 @@ const ALLOC_BUDGET = readBudget();
 const TOPIC_SHAPE = {
   station: "StationView", chats: "ChatsView", projects: "ProjectsView", project: "ProjectDetailView", tags: "TagsView",
   chatRow: "ChatItem", profiles: "ProfilesView", profile: "WorkspaceProfile", profileModels: "ProfileModels", profilesOverview: "ProfilesOverviewView",
-  modelCache: "ModelCacheView", connects: "ConnectsView", connect: "ConnectView", connectCandidates: "ConnectCandidates",
+  modelCache: "ModelCacheView", connects: "ConnectsView", connect: "ConnectView",
   newChat: "NewChatView", pick: "PickView", settings: "SettingsView", chat: "ChatView", chatJobs: "ChatJobsView",
   history: "HistoryView", agentCard: "AgentCardView",
   agentRates: "AgentRatesView", fleet: "FleetView", stationUpdates: "StationUpdates", workspaceMarks: "WorkspaceMarksView",
@@ -52,7 +52,7 @@ const TOPIC_SHAPE = {
   vaultItems: "VaultItemsView", vaultUses: "VaultUsesView", joinable: "JoinableView", memberships: "MembershipsView",
   screens: "ScreensView", terminals: "TerminalsView", stationNet: "StationNet", workspaceWays: "WorkspaceWaysView",
   chatLetters: "ChatLettersView", chatThings: "ChatThingsView", presets: "StationPresets", otherPresets: "OtherPresetsView",
-  stationMove: "MoveView", linkPreview: "LinkPreview", filePeek: "FilePeek", messagePeek: "MessagePeek", chatPeek: "ChatItem",
+  linkPreview: "LinkPreview", filePeek: "FilePeek", messagePeek: "MessagePeek", chatPeek: "ChatItem",
   job: "Job", boardDrafts: "BoardDraftsView", chatSubchats: "ChatSubchatsView",
 };
 /// How far under its budget a count may come before the budget must be taken down to it.
