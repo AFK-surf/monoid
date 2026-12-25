@@ -21,12 +21,22 @@ setupRetireHarness();
 async function httpsService(ca: ReturnType<typeof makeCa>, host: string, says: string) {
   const leaf = makeLeaf(ca, "vault proxy test ca", host, Date.now());
   const auth: (string | undefined)[] = [];
+  let connections = 0;
+  let tlsErrors = 0;
   const server = https.createServer({ key: leaf.key.export({ format: "pem", type: "pkcs8" }), cert: pem(leaf.cert) }, (req, res) => {
     auth.push(req.headers.authorization);
     res.writeHead(200, { "content-type": "text/plain", connection: "close" }).end(says);
   });
+  server.on("connection", () => { connections++; });
+  server.on("tlsClientError", () => { tlsErrors++; });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  return { auth, port: (server.address() as AddressInfo).port, close: () => { server.closeAllConnections(); server.close(); } };
+  return {
+    auth,
+    get connections() { return connections; },
+    get tlsErrors() { return tlsErrors; },
+    port: (server.address() as AddressInfo).port,
+    close: () => { server.closeAllConnections(); server.close(); },
+  };
 }
 
 test("blackbox HTTP: /vault/plain isolates secrets strictly between w1 and w2 workspaces", { skip, timeout: 60000 }, async () => {
@@ -141,14 +151,18 @@ test("blackbox HTTP: /vault/plain isolates secrets strictly between w1 and w2 wo
     writePersonChains(a2.data, [ownerApp]);
     const bin = binOf("vault-elsewhere");
     const ca = makeCa(Date.now(), "vault proxy test ca");
-    const named = await httpsService(ca, "localhost", "named-ok");
-    const other = await httpsService(ca, "127.0.0.1", "other-ok");
-    const stA = await launch(a2.data, a2.app, { PATH: bin, FAKE_OUT: fresh("out-a"), FAKE_STATION: "alpha", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
-    const epA = await addon.bind({ secretKey: ownerApp.seed, relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
     const a = a2;
     const signMemberJwt = sign2;
+    let named: Awaited<ReturnType<typeof httpsService>> | null = null;
+    let other: Awaited<ReturnType<typeof httpsService>> | null = null;
+    let stA: Awaited<ReturnType<typeof launch>> | null = null;
+    let epA: Awaited<ReturnType<typeof addon.bind>> | null = null;
     let dbA: DatabaseSync | null = null;
     try {
+    named = await httpsService(ca, "localhost", "named-ok");
+    other = await httpsService(ca, "127.0.0.1", "other-ok");
+    stA = await launch(a2.data, a2.app, { PATH: bin, FAKE_OUT: fresh("out-a"), FAKE_STATION: "alpha", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
+    epA = await addon.bind({ secretKey: ownerApp.seed, relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
     const portA = await given("mesh A listening", () => stA.meshPort(), stA.err);
     await given("A online", () => readJson(join(a.data, "run", "presence.json"))?.online === true, stA.err);
     const mcpA = await given("mcp A", () => readJson(join(a.data, "run", "mcp.json")), stA.err);
@@ -253,14 +267,15 @@ test("blackbox HTTP: /vault/plain isolates secrets strictly between w1 and w2 wo
     const placeholder = `stillfail-secret:${proxyId}`;
     assert.ok(!childEnv.includes(proxied), "the command's environment never holds the value");
     for (const name of ["API_TOKEN", "STILLFAIL_SECRET"]) assert.match(childEnv, new RegExp(`\\b${name}=["']?${placeholder}\\b`), `${name} is the placeholder`);
+    assert.ok(named.connections > 0 && named.tlsErrors > 0, `proxy must attempt TLS handshake against named host and reject its untrusted cert (connections=${named.connections}, tlsErrors=${named.tlsErrors})`);
     assert.deepEqual(named.auth, [], "a host only claiming to be the grant's gets nothing");
     assert.deepEqual(other.auth, [`Bearer ${placeholder}`], "any other host gets the placeholder alone");
     } finally {
       dbA?.close();
-      await epA.close();
-      await stA.stop();
-      named.close();
-      other.close();
+      await epA?.close();
+      await stA?.stop();
+      named?.close();
+      other?.close();
     }
   }
 });

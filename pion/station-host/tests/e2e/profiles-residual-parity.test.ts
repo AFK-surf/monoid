@@ -19,16 +19,22 @@ const baseProfile = { id: "p", name: "p", runtime: "claude", home: "homes/p", ac
 const subProfile = { id: "subp", name: "Sub", runtime: "claude", home: "homes/subp", access: { kind: "subscription" }, models: ["claude-opus-5-5"] };
 const w1OnlyProfile = { id: "w1only", name: "W1Only", runtime: "claude", home: "homes/w1only", withheld: ["w2"], access: { kind: "anthropic-api", key: "sk-ant-w1-secret-never-leak" }, models: ["claude-opus-5-5"] };
 
-/// `binOf`'s commands, its `claude auth login` one that starts a process of its own deaf to a hang-up and a polite end,
-/// says both pids in `$FAKE_OUT/login-pids` and waits for a code.
+/// `binOf`'s commands, its `claude auth login` one that spawns an intermediate shell that forks a grandchild deaf to
+/// HUP/TERM and exits so the grandchild is reparented while staying in the same process group, then writes both pids
+/// atomically to `$FAKE_OUT/login-pids` only after the trap is armed.
 function signInWithChild(): string {
   const path = binOf("a-reply");
   renameSync(join(path, "claude"), join(path, "claude-real"));
   writeFileSync(join(path, "claude"), `#!/bin/sh
+if [ "$1" = "__grandchild" ]; then
+  trap "" HUP TERM
+  printf '%s %s\\n' "$2" "$$" > "$3.tmp"
+  mv "$3.tmp" "$3"
+  exec /bin/sleep 600
+fi
 if [ "$1" = "auth" ] && [ "$2" = "status" ]; then echo '{"loggedIn":false}'; exit 1; fi
 if [ "$1" = "auth" ]; then
-  (trap "" HUP TERM; exec /bin/sleep 600) &
-  echo "$$ $!" > "$FAKE_OUT/login-pids"
+  sh -c '"$1" __grandchild "$2" "$3" </dev/null >/dev/null 2>&1 &' sh "$0" "$$" "$FAKE_OUT/login-pids"
   echo "If the browser didn't open, visit: https://claude.com/cai/oauth/authorize?code=true&client_id=x&state=y"
   printf "Paste code here if prompted > "
   read code
@@ -39,6 +45,17 @@ exec "$(dirname "$0")/claude-real" "$@"
   chmodSync(join(path, "claude"), 0o755);
   return path;
 }
+
+const procStat = (pid: number): { ppid: number; pgid: number } | null => {
+  if (process.platform !== "linux") return null;
+  try {
+    const raw = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const rest = raw.slice(raw.lastIndexOf(")") + 2).split(" ");
+    return { ppid: Number(rest[1]), pgid: Number(rest[2]) };
+  } catch {
+    return null;
+  }
+};
 
 const alive = (pid: number) => {
   try { process.kill(pid, 0); return true; } catch { return false; }
@@ -154,11 +171,25 @@ test("Slice 2 parity: 11 /profiles/* member routes and 6 residual member routes 
     const loginGetActive = await call(owner, "GET", "/profiles/subp/login");
     assert.equal(loginGetActive.status, 200, loginGetActive.body);
     assert.ok(loginGetActive.json.job && loginGetActive.json.job.runtime === "claude", `expected active login job: ${loginGetActive.body}`);
-    loginPids = await given("the sign-in and its child", () => {
+    loginPids = await given("the sign-in and its reparented grandchild", () => {
       const pids = readFileSync(join(out, "login-pids"), "utf8").trim().split(" ").map(Number);
-      return pids.length === 2 && pids.every((pid) => Number.isInteger(pid) && pid > 1) ? pids : null;
+      if (pids.length !== 2 || !pids.every((pid) => Number.isInteger(pid) && pid > 1) || pids[0] === pids[1]) return null;
+      const g = procStat(pids[1]!);
+      if (g && g.ppid === pids[0]) return null;
+      return pids;
     }, detail);
-    assert.deepEqual(loginPids.map(alive), [true, true], "the sign-in and its child run");
+    await given("the sign-in reached needs_code after reaping intermediate shell", async () => {
+      const r = await call(owner, "GET", "/profiles/subp/login");
+      return r.status === 200 && r.json?.job?.state === "needs_code" ? true : null;
+    }, detail);
+    assert.deepEqual(loginPids.map(alive), [true, true], "the sign-in and its reparented grandchild run");
+    if (process.platform === "linux") {
+      const pStat = procStat(loginPids[0]!);
+      const gStat = procStat(loginPids[1]!);
+      assert.ok(pStat && gStat, `expected /proc stat for ${loginPids}`);
+      assert.notEqual(gStat.ppid, loginPids[0], "grandchild must be reparented so only process-group kill reaches it");
+      assert.equal(gStat.pgid, pStat.pgid, "reparented grandchild must stay in the sign-in process group");
+    }
     // Read-only viewer and cross-workspace w2Owner must NOT see or mutate the active login job!
     assert.equal((await call(viewer, "GET", "/profiles/subp/login")).json.job, null, "read-only viewer must not see active login");
     assert.equal((await call(w2Owner, "GET", "/profiles/subp/login")).json.job, null, "cross-workspace viewer must not see w1 login");

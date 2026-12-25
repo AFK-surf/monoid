@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { join } from "node:path";
@@ -14,7 +14,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { Cloud } from "../../../../station/src/cloud/state.ts";
 import { loadAddon, type Connection } from "../../../../station/src/mesh/endpoint.ts";
-import { PEER_ALPN, PEER_BYTES_ALPN, peerCall } from "../../../../station/src/mesh/peer.ts";
+import { PEER_ALPN, PEER_BYTES_ALPN, peerCall, servePeer } from "../../../../station/src/mesh/peer.ts";
 import { adminCall, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { binOf, fresh, given, launch, plane, readJson, promptsIn, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";
 
@@ -90,11 +90,28 @@ test("Slice 1 parity: Lock 7 routes, Logins/Machine-Logins 8 routes, login.call/
     peersCurrent: true,
     relays: () => [],
   });
+  const rogueServedId = "roguelogin01";
+  const rogueConns: Connection[] = [];
+  void (async () => {
+    for (;;) {
+      const conn = await epRogue.accept();
+      if (!conn) return;
+      rogueConns.push(conn);
+      void servePeer(conn, rogueCloud, {
+        handle: async (_ws: string, _peer: string, req: any) => {
+          if (req.method === "describe") return { protocol: 1, version: "0.1.99", tasks: false, peerPool: true };
+          if (req.method === "login.call") return { text: JSON.stringify({ id: rogueServedId, state: "running" }) };
+          throw new Error(`unexpected peer method ${req.method}`);
+        },
+      } as any).catch(() => {});
+    }
+  })();
   const rogueCall = peerCall(epRogue, rogueCloud, (id) => ({ id, ips: peers.find((x) => x.id === id)?.ips ?? [] }));
   const rogue = (station: string, request: Record<string, unknown>) => rogueCall(station, "w1", { workspace: "w1", ...request });
   const bind = () => addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
   const [epOwner, epMember, epViewer, epW2] = [await bind(), await bind(), await bind(), await bind()];
   const detail = () => `A:\n${sa.err()}\nB:\n${sb.err()}`;
+  let loginGate: string | null = null;
   try {
     const pa = await given("A's mesh", () => sa.meshPort(), detail);
     const pb = await given("B's mesh", () => sb.meshPort(), detail);
@@ -220,17 +237,37 @@ test("Slice 1 parity: Lock 7 routes, Logins/Machine-Logins 8 routes, login.call/
     }, detail);
 
     // P2-4 + R3: Cross-station login.call (exits non-zero -> failed) -> POST /machine-logins/:id/again on B -> new id registered on A -> exits -> login.told closes new card on A!
+    const made2 = await call(owner, "POST", "/sessions", { runtime: "claude", profile: "p", title: "Parity Other" });
+    assert.equal(made2.status, 200, made2.body);
+    const key2 = made2.json.key as string;
+    const db2 = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true });
+    const token2 = (db2.prepare("SELECT token FROM sessions WHERE key = ?").get(key2) as { token: string }).token;
+    db2.close();
     const ownerB = (await openAdminConn(epOwner, b.id, `127.0.0.1:${pb}`, signMemberJwt("w1", epOwner.id(), "owner", { sub: "u_alice", email: "alice@example.com" }))).conn;
     // (each run of the command waits at the gate until the test lets it fail)
     const gate = join(fresh("login-gate"), "gate");
+    loginGate = gate;
     execFileSync("mkfifo", [gate]);
-    const remoteFail = await mcpCall(mcpPort, token, 7, "login", { station: "b", command: `sh -c 'echo fail; read go < ${gate}; exit 1'` });
+    const gatedCmd = `sh -c 'echo $$ >> "${gate}.pids"; echo fail; read go < "${gate}"; exit 1'`;
+    const remoteFail = await mcpCall(mcpPort, token, 7, "login", { station: "b", command: gatedCmd });
     assert.equal(remoteFail.isError, undefined, JSON.stringify(remoteFail));
     const failHead = JSON.parse((remoteFail.content[0].text as string).split("\n\nScreen:")[0]) as { id: string; state: string };
     assert.ok(failHead.id && !["done", "failed", "cancelled"].includes(failHead.state), `expected active failing login: ${remoteFail.content[0].text}`);
     // A login is acted on by the station and chat that began it alone, and one asked for names its command or its id.
     await assert.rejects(rogue(b.id, { method: "login.call", session: key, args: {} }), /command/i);
     await assert.rejects(rogue(b.id, { method: "login.call", session: key, args: { id: failHead.id, cancel: true } }), new RegExp(`no login ${failHead.id}`));
+    // Another chat on the same initiating station cannot act on A's login on B (rejected by A before dialing B).
+    const otherChatAct = await mcpCall(mcpPort, token2, 8, "login", { station: "b", id: failHead.id, cancel: true });
+    assert.equal(otherChatAct.isError, true, `other chat on A must not act on login: ${JSON.stringify(otherChatAct)}`);
+    assert.match(String(otherChatAct.content?.[0]?.text ?? ""), new RegExp(`no login ${failHead.id}`));
+    // Same initiating station, same workspace, DIFFERENT session on B's own login.call gate: must be refused, while
+    // the originating session can cancel it.
+    const rogueStart = await rogue(b.id, { method: "login.call", session: key, args: { command: gatedCmd } }) as { text: string };
+    const rogueLoginId = (JSON.parse(rogueStart.text.split("\n\nScreen:")[0]) as { id: string }).id;
+    assert.ok(rogueLoginId, `expected login id started by rogue: ${rogueStart.text}`);
+    await assert.rejects(rogue(b.id, { method: "login.call", session: key2, args: { id: rogueLoginId, cancel: true } }), new RegExp(`no login ${rogueLoginId}`));
+    const rogueCancelled = await rogue(b.id, { method: "login.call", session: key, args: { id: rogueLoginId, cancel: true } }) as { text: string };
+    assert.equal((JSON.parse(rogueCancelled.text.split("\n\nScreen:")[0]) as { state: string }).state, "cancelled");
     await writeFile(gate, "\n");
     // Wait until B marks failHead.id as failed, then trigger POST /machine-logins/:id/again on B!
     await given("remote login failed on B", async () => {
@@ -256,6 +293,11 @@ test("Slice 1 parity: Lock 7 routes, Logins/Machine-Logins 8 routes, login.call/
     for (const said of [{ login: againId }, { login: failHead.id }, { login: "forged0001", from: againId }]) {
       await assert.rejects(rogue(a.id, { method: "login.told", session: key, ended: true, text: forged, ...said }), /no such login of this station's/, JSON.stringify(said));
     }
+    // Even the station running the login cannot deliver login.told to another chat on A.
+    const onRogue = await mcpCall(mcpPort, token, 9, "login", { station: "rogue", command: "fake-login" });
+    assert.equal(onRogue.isError, undefined, JSON.stringify(onRogue));
+    await assert.rejects(rogue(a.id, { method: "login.told", session: key2, login: rogueServedId, ended: true, text: forged }), /no such login of this station's/);
+    await rogue(a.id, { method: "login.told", session: key, login: rogueServedId, ended: true, text: "rogue login ended" });
     const closedCards = () => {
       const dbCheck = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true });
       const row = dbCheck.prepare("SELECT COUNT(*) AS n FROM closed_cards c JOIN entries e ON e.thread = c.thread AND e.n = c.n WHERE e.author = ? AND e.card LIKE ?").get(key, `%"login":"${againId}"%`) as { n: number };
@@ -273,7 +315,27 @@ test("Slice 1 parity: Lock 7 routes, Logins/Machine-Logins 8 routes, login.call/
     }, detail);
     assert.ok(!told.includes(forged), `a forged word reached the agent: ${told}`);
   } finally {
+    if (loginGate) {
+      for (let i = 0; i < 4; i++) {
+        try {
+          const fd = openSync(loginGate, constants.O_WRONLY | constants.O_NONBLOCK);
+          try { writeSync(fd, "\n"); } finally { closeSync(fd); }
+        } catch {
+          break;
+        }
+      }
+      const pidsFile = `${loginGate}.pids`;
+      if (existsSync(pidsFile)) {
+        for (const raw of readFileSync(pidsFile, "utf8").trim().split(/\s+/)) {
+          const pid = Number(raw);
+          if (Number.isInteger(pid) && pid > 1) {
+            try { process.kill(pid, "SIGKILL"); } catch {}
+          }
+        }
+      }
+    }
     rogueCall.close?.();
+    for (const c of rogueConns) c.close(0, "");
     await epRogue.close().catch(() => {});
     await epOwner.close().catch(() => {});
     await epMember.close().catch(() => {});
