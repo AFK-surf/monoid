@@ -144,6 +144,65 @@ let SEARCH_CORPUS_HITS : AtomicInt = AtomicInt::new(0)
 
 let SEARCH_CORPUS_WAITING : AtomicInt = AtomicInt::new(0)
 
+let SEARCH_CORPUS_REBUILD_COLD : AtomicInt = AtomicInt::new(0)
+let SEARCH_CORPUS_REBUILD_EXT : AtomicInt = AtomicInt::new(0)
+let SEARCH_CORPUS_REBUILD_OUTFLOW_ALL : AtomicInt = AtomicInt::new(0)
+let SEARCH_CORPUS_REBUILD_PROJ_ALL : AtomicInt = AtomicInt::new(0)
+let SEARCH_CORPUS_REBUILD_OPENED_ALL : AtomicInt = AtomicInt::new(0)
+let SEARCH_CORPUS_REBUILD_DIRTY_CAP : AtomicInt = AtomicInt::new(0)
+let SEARCH_CORPUS_REBUILD_OVERFLOW : AtomicInt = AtomicInt::new(0)
+
+enum RebuildReason {
+  Cold
+  ExtChanged
+  OutflowAll
+  ProjAll
+  OpenedAll
+  DirtyCap
+  Overflow
+}
+
+fn note_rebuild_reason(reason : RebuildReason) -> Unit {
+  let _ = match reason {
+    RebuildReason::Cold => SEARCH_CORPUS_REBUILD_COLD.fetch_add(1)
+    RebuildReason::ExtChanged => SEARCH_CORPUS_REBUILD_EXT.fetch_add(1)
+    RebuildReason::OutflowAll => SEARCH_CORPUS_REBUILD_OUTFLOW_ALL.fetch_add(1)
+    RebuildReason::ProjAll => SEARCH_CORPUS_REBUILD_PROJ_ALL.fetch_add(1)
+    RebuildReason::OpenedAll => SEARCH_CORPUS_REBUILD_OPENED_ALL.fetch_add(1)
+    RebuildReason::DirtyCap => SEARCH_CORPUS_REBUILD_DIRTY_CAP.fetch_add(1)
+    RebuildReason::Overflow => SEARCH_CORPUS_REBUILD_OVERFLOW.fetch_add(1)
+  }
+}
+
+/// Zero-PII counts of why `search_corpus_rebuild` was entered since process start.
+/// Semantics:
+/// - `cold`: includes LRU eviction and rebuilds after an incremental refresh failed and dropped the entry.
+/// - `ext_changed`: includes switching read connections when no external write token is available.
+/// - `outflow_all`: includes ring eviction (>2,048 threads); when multiple rings moved at once, only `outflow_all` is recorded.
+/// - Incremented on entering `search_corpus_rebuild`, so totals may differ from `SEARCH_CORPUS_FILLS` if a fill aborts or races.
+pub struct SearchCorpusRebuildCounts {
+  pub cold : Int
+  pub ext_changed : Int
+  pub outflow_all : Int
+  pub proj_all : Int
+  pub opened_all : Int
+  pub dirty_cap : Int
+  pub overflow : Int
+}
+
+/// Zero-allocation snapshot of search corpus rebuild reason counters (no PII).
+pub fn search_chats_rebuild_counts() -> SearchCorpusRebuildCounts {
+  SearchCorpusRebuildCounts::{
+    cold: SEARCH_CORPUS_REBUILD_COLD.load(),
+    ext_changed: SEARCH_CORPUS_REBUILD_EXT.load(),
+    outflow_all: SEARCH_CORPUS_REBUILD_OUTFLOW_ALL.load(),
+    proj_all: SEARCH_CORPUS_REBUILD_PROJ_ALL.load(),
+    opened_all: SEARCH_CORPUS_REBUILD_OPENED_ALL.load(),
+    dirty_cap: SEARCH_CORPUS_REBUILD_DIRTY_CAP.load(),
+    overflow: SEARCH_CORPUS_REBUILD_OVERFLOW.load(),
+  }
+}
+
 /// Lets go of everything kept (tests).
 pub fn clear_search_chats_cache() -> Unit {
   SEARCH_CORPUS_KEPT.with_lock(fn(m : Map[String, SearchCorpusFile]) -> Unit { m.clear() })
@@ -807,6 +866,7 @@ fn search_corpus_standing(
       hit = m.get(path)
     })
     let mut dv_read : Option[Int64] = None
+    let mut rebuild_reason = RebuildReason::Cold
     match hit {
       Some(f) => {
         let in_window = now_ms >= f.checked_at_ms && now_ms - f.checked_at_ms < SEARCH_CORPUS_RECHECK_MS
@@ -866,11 +926,15 @@ fn search_corpus_standing(
               Some((cur, ts)) if cur >= oring => {
                 if ts.length() > SEARCH_CORPUS_MAX_DIRTY {
                   can_inc = false
+                  rebuild_reason = RebuildReason::DirtyCap
                 } else {
                   dirty_threads = ts
                 }
               }
-              _ => can_inc = false
+              _ => {
+                can_inc = false
+                rebuild_reason = RebuildReason::OutflowAll
+              }
             }
           }
           if can_inc && (f.proj_gen != pg || f.proj_ring != pring) {
@@ -878,22 +942,39 @@ fn search_corpus_standing(
               Some((cur, ids)) if cur >= pring => {
                 for tid in ids {
                   if !dirty_threads.contains(tid) { dirty_threads.push(tid) }
-                  if dirty_threads.length() > SEARCH_CORPUS_MAX_DIRTY { can_inc = false; break }
+                  if dirty_threads.length() > SEARCH_CORPUS_MAX_DIRTY {
+                    can_inc = false
+                    rebuild_reason = RebuildReason::DirtyCap
+                    break
+                  }
                 }
               }
-              _ => can_inc = false
+              _ => {
+                can_inc = false
+                rebuild_reason = RebuildReason::ProjAll
+              }
             }
           }
           let mut dirty_sessions : Array[String] = []
           if can_inc && (f.opened_gen != vg || f.opened_ring != vring) {
             match sql_db::opened_view_sessions_touched_since(f.opened_ring) {
               Some((keys, _)) if keys.length() <= SEARCH_CORPUS_MAX_DIRTY => dirty_sessions = keys
-              _ => can_inc = false
+              Some(_) => {
+                can_inc = false
+                rebuild_reason = RebuildReason::DirtyCap
+              }
+              None => {
+                can_inc = false
+                rebuild_reason = RebuildReason::OpenedAll
+              }
             }
           }
           if f.overflow is Some(_) {
             // Session writes cannot change the number or text of threads.
             if !can_inc || dirty_threads.length() > 0 {
+              if can_inc {
+                rebuild_reason = RebuildReason::Overflow
+              }
               can_inc = false
               if f.overflow is Some(CorpusOverflow::Threads) {
                 match sp_db.first("SELECT COUNT(*) AS n FROM threads", []) {
@@ -935,6 +1016,8 @@ fn search_corpus_standing(
               Err(e) => return Err(e)
             }
           }
+        } else {
+          rebuild_reason = RebuildReason::ExtChanged
         }
       }
       _ => ()
@@ -992,7 +1075,7 @@ fn search_corpus_standing(
     }
     let (result, status) = match published {
       Some(fresh) => (Ok(SearchCorpusLookup::Ready(fresh)), FILL_PUBLISHED)
-      None => search_corpus_rebuild(sp_db, path, conn_id, og, oring, vg, vring, pg, pring, now_ms, dv_read)
+      None => search_corpus_rebuild(sp_db, path, conn_id, og, oring, vg, vring, pg, pring, now_ms, dv_read, rebuild_reason)
     }
     own_slot.status.store(status)
     SEARCH_CORPUS_FILLING.with_lock(fn(active : Map[String, FillSlot]) -> Unit {
@@ -1007,8 +1090,9 @@ fn search_corpus_standing(
 fn search_corpus_rebuild(
   sp_db : sql_db::Db, path : String, conn_id : Int64,
   og : Int, oring : Int, vg : Int, vring : Int, pg : Int, pring : Int,
-  now_ms : Int64, dv_read : Option[Int64],
+  now_ms : Int64, dv_read : Option[Int64], reason : RebuildReason,
 ) -> (Result[SearchCorpusLookup, readops_core::ReadError], Int) {
+  note_rebuild_reason(reason)
   let ext_tok = sp_db.external_write_token()
   let dv = match ext_tok {
     Some(_) => 0L

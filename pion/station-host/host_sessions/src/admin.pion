@@ -543,7 +543,7 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
       let _ = t.run("UPDATE sessions SET profile_pinned=?,profiles=? WHERE key=?",[base_codec::json_int(if wanted.length()==1 { 1 } else { 0 }),base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ids))),base_codec::json_str(key)])?
     }
     if base_codec::json_get(asked, "autoProject") is Some(Bool(false)) {
-      let _ = t.run("UPDATE threads SET auto_project = 0 WHERE id = ?1", [sql_db::int64_to_json(tid)])?
+      let _ = t.run_outflow_thread("UPDATE threads SET auto_project = 0 WHERE id = ?1", [sql_db::int64_to_json(tid)], tid)?
     }
     match initial_project {
       Some(p) => {

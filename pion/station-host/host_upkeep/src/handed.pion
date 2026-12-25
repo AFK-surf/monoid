@@ -11,6 +11,7 @@ pub struct HandedToken {
 }
 
 pub fn open_handed(db : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+  if db.has_schema("table", "pending_handed") is Ok(true) { return Ok(()) }
   db.exec("CREATE TABLE IF NOT EXISTS pending_handed(session TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, apart INTEGER NOT NULL, attempt TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(session,thread,n,apart)) WITHOUT ROWID")
 }
 
@@ -20,12 +21,15 @@ pub fn mark_handed(db : sql_db::Db, session : String, attempt : String, at : Int
   db.tx(fn(tx : sql_db::Db) -> Result[Int,sql_db::SqlError] {
     let mut marked = 0
     for token in tokens {
-      let table = if token.apart { "letter_deliveries" } else { "deliveries" }
       let s = base_codec::json_str(session)
       let t = base_codec::json_int64(token.thread)
       let n = base_codec::json_int64(token.n)
       let when = base_codec::json_int64(at)
-      let changed = tx.run("UPDATE " + table + " SET delivered_at=? WHERE session=? AND thread=? AND n=? AND delivered_at IS NULL",[when,s,t,n])?
+      let changed = if token.apart {
+        tx.run("UPDATE letter_deliveries SET delivered_at=? WHERE session=? AND thread=? AND n=? AND delivered_at IS NULL",[when,s,t,n])?
+      } else {
+        tx.run_thread_entry("UPDATE deliveries SET delivered_at=? WHERE session=? AND thread=? AND n=? AND delivered_at IS NULL",[when,s,t,n],token.thread)?
+      }
       if changed > 0 {
         let _ = tx.run("INSERT INTO pending_handed(session,thread,n,apart,attempt,at) VALUES(?,?,?,?,?,?) ON CONFLICT(session,thread,n,apart) DO UPDATE SET attempt=excluded.attempt,at=excluded.at", [s,t,n,base_codec::json_int(if token.apart { 1 } else { 0 }),base_codec::json_str(attempt),when])?
         marked += changed
