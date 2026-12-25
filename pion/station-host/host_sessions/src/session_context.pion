@@ -606,7 +606,7 @@ fn context_cleared(db : sql_db::Db, owner : TurnOwner, key : String, read_back :
     // offering 重试)
     hold_now(db,owner,key)
     let left = held_unanswered(owner,key) || owner.failover.held_said.contains(key)
-    let gives = !left && own_try_waits(db,key) is Ok(true)
+    let gives = !left && own_try_since(db,key) is Ok(Some(_))
     own_try_over(owner,key)
     let _ = stop_wait_in_db(db,key,refill=true,held=left)
     if gives { clear_failed_input(owner,key); owner.inbox_changed = true }

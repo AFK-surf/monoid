@@ -763,7 +763,7 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       Ok(Some(r)) => r
       _ => { borrow_abandon(owner, key); continue }
     }
-    if overload_input(db, owner, key) && has_pending_delivery(db, key, notices=Some(owner.notices)) { clear_failed_input(owner, key) }
+    if !held_unanswered(owner, key) && overload_input(db, owner, key) && has_pending_delivery(db, key, notices=Some(owner.notices)) { clear_failed_input(owner, key) }
     if can_give(db, owner, key) && !held_for_retry_wait(db, owner, key) {
       // (the timer is gone, so what is pending goes now; `deliver_pending` leaves alone what another failure holds)
       untaken.push(key)
