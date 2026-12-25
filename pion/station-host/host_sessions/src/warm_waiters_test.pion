@@ -6,13 +6,18 @@ import "station_sys"
 // A runtime started ahead of a message whose borrowed login is still being lent (warm_waiters.pion): started as the
 // loan comes, behind every turn, and never at the cost of a loan a turn would have.
 
-// Two chats on one borrowed Claude Code, a runner that ends at once, and what the sessions actor does on a loan's
+// Two chats on one borrowed Claude Code (its program a made-up one on the agents' PATH, so the machine needs none), a
+// runner that ends at once, and what the sessions actor does on a loan's
 // answer (`bpr_answered`, then `warm_lent`).
 fn wwt_run(w : World, name : String, body : (Scope, SessionEngine, sql_db::Db, TurnOwner, Channel[String]) -> Unit) -> Unit {
   if station_sys::os_name() == "win32" { return }
   bpr_run(w, name, ["s1", "s2"], fn(s, engine, db, base, told) {
     let cfg = match station_sys::read_file_strict(base.data + "/config.json") { Ok(b) => b.to_string(); Err(_) => panic("config") }
-    debug_assert(station_sys::write_file_atomic(base.data + "/config.json", cfg.replace("\"runtime\":\"codex\"", "\"runtime\":\"claude\"").to_bytes()), "config.json")
+    let on_path = "{\"agentEnv\":{\"PATH\":\"" + base.data + "/bin:/usr/bin:/bin\"},"
+    let claude = cfg.replace("\"runtime\":\"codex\"", "\"runtime\":\"claude\"")
+    let cfg = on_path + claude.slice(1, claude.length())
+    debug_assert(station_sys::write_file_atomic(base.data + "/config.json", cfg.to_bytes()), "config.json")
+    debug_assert(station_sys::mkdir_p(base.data + "/bin") && station_sys::write_file_atomic(base.data + "/bin/claude", "#!/bin/sh\nexit 1\n".to_bytes(), 493), "a Claude Code")
     debug_assert(db.run("UPDATE sessions SET runtime='claude', runtime_session_id=NULL", []).is_ok(), "on Claude Code")
     let assets = base.data + "/assets"
     debug_assert(station_sys::mkdir_p(assets) && station_sys::write_file_atomic(assets + "/stillfail-runner", "#!/bin/sh\nexit 1\n".to_bytes(), 493), "a runner")
