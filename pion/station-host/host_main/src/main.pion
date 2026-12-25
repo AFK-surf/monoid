@@ -637,7 +637,7 @@ fn serve_doors(w : World, loose : LooseParts, data : String, dir : String, ver :
     // (the copies' asks of the export, run by the export's actor once it runs: replica.pion)
     let exports : host_runtime::BoundedChan[host_upkeep::ExportAsk] = host_runtime::BoundedChan::new(16)
     host_upkeep::refresh_delete_routes(w, data, origin=station_id, startup=true)
-    let copies = host_upkeep::CopiesHandle::start(w,loose.parts,data,plane,exports)
+    let copies = host_upkeep::CopiesHandle::start(w,loose.parts,data,plane,exports,seed_hex=host_mesh::seed_hex(key.seed))
     // (a lost station's copy brought here: the station started again to take it back, copies_restore.pion)
     let restarts = copies.restarts
     // (the copies' `replica.level` spans, recorded on the sessions actor's one `Traces`: offered, never waited for)

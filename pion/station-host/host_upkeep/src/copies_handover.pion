@@ -189,34 +189,9 @@ fn holds_all_kept(mine : station_replica::Held, theirs : station_replica::Held) 
   holds_all_kept_with(mine, Comparing::new().held(theirs), inline_transcripts, inline_transcripts)
 }
 
-// The transcripts of a head of the copy kept here, its manifest's read (None where they cannot be, or the station stops).
-fn mine_transcripts(root : String, ws : String, origin : String, stopped : () -> Bool) -> (station_replica::Head) -> Option[Map[String, Int64]] {
-  fn(h : station_replica::Head) -> Option[Map[String, Int64]] {
-    match copies_step("kept", fn() { kept_transcript_files_of(root, ws, origin, h, stopped=stopped) }) { Ok(m) => Some(m); Err(_) => None }
-  }
-}
-
-// The theirs-side transcripts of a head there: its inline ones and its manifest's, read from that place (None where
-// its manifest cannot be read), as places.ts `holdsAllLogical` resolves them.
-fn place_transcripts(ask : (base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed], ws : String, origin : String) -> (station_replica::Head) -> Option[Map[String, Int64]] {
-  fn(h : station_replica::Head) -> Option[Map[String, Int64]] {
-    let out = h.transcript_files.unwrap_or(Map::new())
-    match h.transcript_manifest {
-      Some(m) => match place_manifest_with(ask, ws, origin, m) {
-        Ok((resolved, _)) => {
-          for k in resolved.keys() { match resolved.get(k) { Some(v) => out.set(k, v); None => () } }
-          Some(out)
-        }
-        Err(_) => None
-      }
-      None => Some(out)
-    }
-  }
-}
-
 // `holds_all_kept_with` as far as the two copies' lists say; `heads` takes each pair of heads whose transcripts are to be
 // read yet.
-fn lists_held(mine : station_replica::Held, theirs : HeldNames, by : Comparing, heads : Array[(station_replica::Head, station_replica::Head)]) -> Bool {
+fn lists_held(mine : station_replica::Held, theirs : HeldNames, by : Comparing, heads : Array[(station_replica::Head, station_replica::Head)], lists : Lists) -> Bool {
   for g in mine.gens {
     let mh = match g.head {
       None => {
@@ -226,8 +201,10 @@ fn lists_held(mine : station_replica::Held, theirs : HeldNames, by : Comparing, 
       Some(h) => h
     }
     let (tg, there) = match theirs.gens.get(g.gen) { Some(x) => x; None => return false }
-    if !by.all_in(mh.batches, there) { return false }
     let th = match tg.head { Some(h) => h; None => return false }
+    // (written anew by each on its own: the same chats in batches of other names, `copies_rewritten.pion`)
+    let apart = written_apart(mh, th, lists)
+    if !apart && !by.all_in(mh.batches, there) { return false }
     if th.to < mh.to { return false }
     if !is_subset_file_map(mh.light(),th.light()) { return false }
     if th.partial && !mh.partial { return false }
@@ -236,7 +213,8 @@ fn lists_held(mine : station_replica::Held, theirs : HeldNames, by : Comparing, 
     // places.ts `holdsAllLogical`, a manifest's transcripts read and taken with the inline ones)
     if !by.all_in(th.batches, there) { return false }
     if th.to > mh.to && !goes_on_from(th, mh) { return false }
-    if th.to == mh.to && (!station_replica::same_batches(mh.batches, th.batches) || !station_replica::same_file_map(mh.files, th.files)) { return false }
+    if apart && !is_subset_file_map(mh.files, th.files) { return false }
+    if !apart && th.to == mh.to && (!station_replica::same_batches(mh.batches, th.batches) || !station_replica::same_file_map(mh.files, th.files)) { return false }
     heads.push((mh, th))
   }
   by.all_in(mine.files, theirs.files)
@@ -250,10 +228,11 @@ fn holds_all_kept_with(
   mine_tf : (station_replica::Head) -> Option[Map[String, Int64]],
   theirs_tf : (station_replica::Head) -> Option[Map[String, Int64]],
   by~ : Comparing = Comparing::new(),
+  lists~ : Lists = Lists::Clean,
 ) -> Bool {
   if mine.has_unverified_head { return false }
   let heads : Array[(station_replica::Head, station_replica::Head)] = []
-  if !copies_step("compare", fn() { lists_held(mine, theirs, by, heads) }) { return false }
+  if !copies_step("compare", fn() { lists_held(mine, theirs, by, heads, lists) }) { return false }
   for pair in heads {
     let (mh, th) = pair
     if by.over() { return false }
@@ -277,6 +256,7 @@ fn hand_over_one_kept_track(
   mine : station_replica::Held,
   ask : (base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed],
   stopped~ : () -> Bool = fn() { false },
+  lists~ : Lists = Lists::Clean,
 ) -> (Bool, Bool, Option[Failed]) {
   if mine.has_unverified_head { return (false, false, None) }
   let mut target_zstd = false
@@ -292,6 +272,7 @@ fn hand_over_one_kept_track(
     Ok(h) => h
     Err(f) => return (false, false, Some(f))
   }
+  if held_apart(mine, theirs, mine_transcripts(root, ws, origin, stopped), place_transcripts(ask, ws, origin), lists) { return (false, false, Some(held_apart_failed())) }
   let mut uploaded = false
   // 1. Upload any missing files from `mine.files`.
   let files = copies_step("compare", fn() { by.lacking(mine.files, theirs.files) })
@@ -318,7 +299,8 @@ fn hand_over_one_kept_track(
       Some(h) => h
     }
     let (th_opt, there) = match theirs.gens.get(g.gen) { Some((tg, names)) => (tg.head, names); None => (None, Map::new()) }
-    let batches = copies_step("compare", fn() { by.lacking(mh.batches, there) })
+    let apart = match th_opt { Some(th) => written_apart(mh, th, lists); None => false }
+    let batches = if apart { [] } else { copies_step("compare", fn() { by.lacking(mh.batches, there) }) }
     if by.over() { return (false, uploaded, None) }
     for b in batches {
       let bytes = match kept_read(root, ws, origin, g.gen, b) {
@@ -365,7 +347,7 @@ fn hand_over_one_kept_track(
   } else {
     theirs
   }
-  (holds_all_kept_with(mine, after, mine_transcripts(root, ws, origin, stopped), place_transcripts(ask, ws, origin), by=by), uploaded, None)
+  (holds_all_kept_with(mine, after, mine_transcripts(root, ws, origin, stopped), place_transcripts(ask, ws, origin), by=by, lists=lists), uploaded, None)
 }
 
 fn hand_over_one_kept(
@@ -543,7 +525,7 @@ fn Copies::hand_over_origin(
   let mut seq_before = 0L
   // (each peer found holding it all, at which ask; and the last ask that sent something: one found before that is asked
   // again, as a later one had to be sent something)
-  let verified_at : Map[String, Int] = Map::new()
+  let verified_at : Map[String, (Int, Lists)] = Map::new()
   let mut step = 0
   let mut last_upload = -1
   let mut should_key = ""
@@ -552,7 +534,7 @@ fn Copies::hand_over_origin(
   // by the next process, from the start: a copy goes only once every station it goes to answered that it holds it)
   let stopped = fn() -> Bool { self.stop.load() != 0 }
   for _ in 0..<(roster.length() + 1) {
-    let should = keepers_for_origin(ws, origin, self.hand_eligible(roster))
+    let should = self.hand_keepers(ws, origin, roster, now_ms())
     if station_common::str_array_contains(should, self.here) {
       let _ = self.hand_backoff.remove(key)
       return None
@@ -625,12 +607,13 @@ fn Copies::hand_over_origin(
       }
       // (the chats deleted since either copy was made: none is handed on, and the list goes with the copy)
       let shared = self.handle.deleted_shared(root, ws, origin, peer_ask)
-      if shared is Ok(false) { return Some(self.hand_defer_quiet(key, prev_tries, should_key, RETRY_MS, now_ms())) }
+      let lists = shared.unwrap_or(Lists::Clean)
+      if lists is Wait { return Some(self.hand_defer_quiet(key, prev_tries, should_key, RETRY_MS, now_ms())) }
       let (ok, uploaded, failed) = match shared {
         Err(f) => (false, false, Some(f))
-        Ok(_) => match hand_over_one_kept_track(root, ws, origin, mine, peer_ask, stopped=stopped) {
+        Ok(_) => match hand_over_one_kept_track(root, ws, origin, mine, peer_ask, stopped=stopped, lists=lists) {
           (true, true, _) => match self.handle.deleted_shared(root, ws, origin, peer_ask) {
-            Ok(same) => (same, true, None)
+            Ok(now_said) => (!(now_said is Wait), true, None)
             Err(f) => (false, true, Some(f))
           }
           other => other
@@ -640,9 +623,16 @@ fn Copies::hand_over_origin(
       if !ok && stopped() { return None }
       if uploaded { last_upload = step }
       if ok {
-        verified_at.set(peer, step)
+        verified_at.set(peer, (step, lists))
       } else {
         all = false
+        if let Some(f) = failed {
+          if f.why == HELD_APART {
+            if !self.hand_shut(ws, origin, peer, lists, now_ms()) { return Some(self.hand_defer_quiet(key, prev_tries, should_key, RETRY_MS, now_ms())) }
+            left = true
+            break
+          }
+        }
         let out = match failed { Some(f) => self.hand_out_of(roster, peer, f); None => false }
         if out {
           left = true
@@ -666,7 +656,7 @@ fn Copies::hand_over_origin(
       let mut still_all = true
       let mut recheck_left = false
       for peer in should {
-        let at = match verified_at.get(peer) { Some(x) => x; None => continue }
+        let (at, lists) = match verified_at.get(peer) { Some(x) => x; None => continue }
         if at >= last_upload { continue }
         if stopped() { return None }
         match place_held_with(fn(r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
@@ -676,7 +666,7 @@ fn Copies::hand_over_origin(
             let by = Comparing::new(stopped=stopped)
             let there = copies_step("compare", fn() { by.held(h) })
             let peer_ask = fn(r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] { ask(ws, peer, r, b) }
-            if !holds_all_kept_with(mine, there, mine_transcripts(root, ws, origin, stopped), place_transcripts(peer_ask, ws, origin), by=by) {
+            if !holds_all_kept_with(mine, there, mine_transcripts(root, ws, origin, stopped), place_transcripts(peer_ask, ws, origin), by=by, lists=lists) {
               if stopped() { return None }
               still_all = false
               let _ = verified_at.remove(peer)

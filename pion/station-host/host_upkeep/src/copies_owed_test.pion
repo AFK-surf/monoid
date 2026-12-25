@@ -18,28 +18,34 @@ struct CotCase {
   mut c : Copies
   // What was asked: the station, the request and its token.
   asked : Array[(String, String, Int64)]
+  // Whether anything was answered since the last look, which has what is next gather first.
+  mut answered : Bool
   mut now : Int64
 }
+
+fn cot_copies(data : String) -> Copies { Copies::{ ..rsc_make_copies(data, CDT_ORIGIN, RW3_HOME, [CDT_ORIGIN, COT_B, COT_C]), owed: OwedDeletions::new(seed_hex=CDT_SEED) } }
 
 fn cot_case(w : World, tag : String) -> CotCase {
   host_shim::set_world(w)
   let (_, base) = rw3_tmp(tag)
   let db = rw3_open_db(base + "/stillfail.db")
   for name in ["gone", "stays"] { let _ = rw3_insert_chat(db, base, "chat:" + name, Some(RW3_HOME), 1) }
-  CotCase::{ base: base, data: base, db: db, c: rsc_make_copies(base, RW3_ORIGIN, RW3_HOME, [RW3_ORIGIN, COT_B, COT_C]), asked: [], now: 1000L }
+  CotCase::{ base: base, data: base, db: db, c: cot_copies(base), asked: [], answered: true, now: 1000L }
 }
 
 // The station begun again on the same data.
-fn cot_restart(t : CotCase) -> Unit { t.c = rsc_make_copies(t.data, RW3_ORIGIN, RW3_HOME, [RW3_ORIGIN, COT_B, COT_C]) }
+fn cot_restart(t : CotCase) -> Unit { t.c = cot_copies(t.data) }
 
 fn cot_delete(t : CotCase, key : String, rollback : Bool = false) -> Unit {
   let store = station_store::Store::{ db: t.db, path: t.data + "/stillfail.db", schema_version: 0, tracker: station_store::TimedTracker::new(), efforts_index: false }
   debug_assert(live_ok(catalog_sql(store.delete_session(key, rollback=rollback, now=5L))), "delete " + key)
 }
 
-// What is due asked now: the stations, in their order.
+// What is due asked now, once what gathers has: the stations, in their order.
 fn cot_look(t : CotCase) -> String {
   let before = t.asked.length()
+  if t.answered && t.c.owed.at > t.now && t.c.owed.at - t.now <= OWED_GATHER_MS { t.now = t.c.owed.at }
+  t.answered = false
   if !t.c.owed_due(t.now) { return "" }
   t.c.owed_ask_on(t.now, fn(_ : String, peer : String, r : base_codec::Json, token : Int64) -> Unit { t.asked.push((peer, base_codec::json_stringify(r), token)) }, fn(m : String) -> Unit { panic(m) })
   let out : Array[String] = []
@@ -53,13 +59,14 @@ fn cot_answer(t : CotCase, peer : String, result : Result[String, String], refus
     let ask = match t.c.owed.asked.get(a.2) { Some(x) => x; None => continue }
     let _ = t.c.owed.asked.remove(a.2)
     let r = match result { Ok(j) => Ok(host_mesh::PeerAnswer::of(json_of(j), None)); Err(e) => Err(e) }
+    t.answered = true
     t.c.owed_answered(ask, host_mesh::PeerReply::{ token: a.2, result: r, refused: refused, unreached: !refused, stopped: false, stopping: false, no_bytes: false }, t.now, fn(m : String) -> Unit { panic(m) })
     return
   }
   panic("nothing asked of " + peer)
 }
 
-fn cot_left(t : CotCase) -> Int { rw7_count_rows(t.data + "/stillfail.db", "SELECT COUNT(*) AS n FROM cloud_delete_queue") }
+fn cot_left(t : CotCase) -> Int { rw7_count_rows(t.data + "/stillfail.db", "SELECT COUNT(*) AS n FROM copy_deletions") }
 
 fn cot_end(t : CotCase) -> Unit { t.db.close(); brd_rm_rf(t.base) }
 
@@ -82,7 +89,7 @@ test "deleted chats owed: whatever the backup's setting, every other station is 
       debug_assert(cot_look(t) == keepers, config + ": then it is asked")
     } else { debug_assert(cot_look(t) == "bc", config + ": both, at once") }
     for a in t.asked {
-      debug_assert(a.1 == "{\"method\":\"replica.drop\",\"workspace\":\"" + RW3_HOME + "\",\"origin\":\"" + RW3_ORIGIN + "\",\"deleted\":[[\"chat:gone\",1]]}", "all that is said: " + a.1)
+      debug_assert(a.1 == "{\"method\":\"replica.drop\",\"workspace\":\"" + RW3_HOME + "\",\"origin\":\"" + CDT_ORIGIN + "\",\"deleted\":" + base_codec::json_stringify(deleted_json(cdt_signed([("chat:gone", 1L)]))) + "}", "all that is said: " + a.1)
     }
     cot_end(t)
   }
@@ -96,12 +103,14 @@ test "deleted chats owed: a station away is asked again with a backoff, over a r
   debug_assert(cot_look(t) == "", "one request at a time")
   cot_answer(t, COT_B, Ok(COT_CLEAN))
   cot_answer(t, COT_C, Err("peer unavailable"))
+  let mut failed = t.now
   debug_assert(cot_look(t) == "", "not at once again")
-  debug_assert(t.c.owed.at == t.now + RETRY_MS, "due later")
-  t.now += RETRY_MS
+  debug_assert(t.c.owed.at == failed + RETRY_MS, "due later")
+  t.now = failed + RETRY_MS
   debug_assert(cot_look(t) == "c", "only the one owed")
   cot_answer(t, COT_C, Err("peer unavailable"))
-  debug_assert(cot_look(t) == "" && t.c.owed.at == t.now + RETRY_MS * 2L, "twice as long")
+  failed = t.now
+  debug_assert(cot_look(t) == "" && t.c.owed.at == failed + RETRY_MS * 2L, "twice as long")
   // (the station starts again: known from the store)
   cot_restart(t)
   t.c.owed.due = true
@@ -164,13 +173,16 @@ test "deleted chats owed: a chat on its way elsewhere or undone is none, a stati
   cot_delete(t, "chat:undone", rollback=true)
   debug_assert(cot_left(t) == 0, "none of them is a deletion")
   cot_delete(t, "chat:gone")
-  t.c.of.set(RW3_HOME, [RW3_ORIGIN, COT_B])
+  t.c.of.set(RW3_HOME, [CDT_ORIGIN, COT_B])
   t.c.owed.due = true
   debug_assert(cot_look(t) == "b", "the stations there now")
   cot_answer(t, COT_B, Err("peer unavailable"))
-  t.c.of.set(RW3_HOME, [RW3_ORIGIN, COT_C])
+  t.c.of.set(RW3_HOME, [CDT_ORIGIN, COT_C])
   t.c.owed.due = true
-  debug_assert(cot_look(t) == "" && cot_left(t) == 0, "b left, its copies with it")
+  // (it may have handed its copy on as it left: the others asked once more, for that)
+  debug_assert(cot_look(t) == "c", "b left")
+  cot_answer(t, COT_C, Ok(COT_CLEAN))
+  debug_assert(cot_look(t) == "" && cot_left(t) == 0, "it is owed nothing")
   // (not worked out before the stations are known)
   cot_delete(t, "chat:stays")
   t.c.known_rosters = false
@@ -178,15 +190,103 @@ test "deleted chats owed: a chat on its way elsewhere or undone is none, a stati
   debug_assert(cot_look(t) == "" && cot_left(t) == 1, "waits for the roster")
   t.c.known_rosters = true
   debug_assert(cot_look(t) == "c", "then goes")
+  t.c.of.set(RW3_HOME, [CDT_ORIGIN])
+  t.c.owed.due = true
+  debug_assert(cot_look(t) == "" && cot_left(t) == 0, "no station left to ask")
   cot_end(t)
 }
 
-test "deleted chats owed: the cloud archive's own deletions never see them" (w : World) {
+test "deleted chats owed: a station gone back to a version from before them finds nothing of them in what it reads" (w : World) {
   let t = cot_case(w, "cot-cloud")
+  cb_run(t.db, "INSERT INTO cloud_delete_queue(target_id,target_scope,ws,origin,conversation_key,archive_id,manifest_key,created_at) VALUES('s3','scope','w-other','" + CDT_ORIGIN + "','chat:x','a','m',5)")
+  // (every statement of before that reads the queue, or asks whether a workspace has anything in the cloud)
+  let of_before = fn() -> String {
+    let all = live_ok(catalog_sql(station_store::cloud_delete_queue_list(t.db)))
+    let ready = live_ok(catalog_sql(station_store::cloud_delete_queue_list(t.db, limit=1, ready_only=true)))
+    let has = live_ok(catalog_sql(station_store::cloud_has_of(t.db, RW3_HOME, false)))
+    let next = live_ok(delete_pass(t.db, 30000L, fn(_ : Int) -> Result[Int, String] { Ok(0) }))
+    all.length().to_string() + " queued, first " + (if ready.length() > 0 { ready[0].conversation_key } else { "none" }) + ", has " + has.to_string() + ", next in " + next.to_string()
+  }
+  cb_run(t.db, "DELETE FROM sessions WHERE key='chat:stays'")
+  cb_run(t.db, "UPDATE sessions SET ws='" + RW3_HOME + "'")
   cot_delete(t, "chat:gone")
-  debug_assert(cot_left(t) == 1, "owed to other stations")
-  debug_assert(live_ok(catalog_sql(station_store::cloud_delete_queue_list(t.db))).length() == 0, "no work for S3")
-  cb_run(t.db, "DELETE FROM sessions")
-  debug_assert(!live_ok(catalog_sql(station_store::cloud_has_of(t.db, RW3_HOME, false))), "and no sign of an S3 archive")
+  let want = "1 queued, first chat:x, has false, next in 30000"
+  debug_assert(cot_left(t) == 1 && of_before() == want, "as made: " + of_before())
+  t.c.owed.due = true
+  debug_assert(cot_look(t) == "bc", "both")
+  cot_answer(t, COT_B, Err("peer unavailable"))
+  debug_assert(cot_left(t) == 2 && of_before() == want, "as asked: " + of_before())
+  cot_answer(t, COT_C, Ok(COT_HAD))
+  debug_assert(cot_left(t) == 2 && of_before() == want, "as all are asked again: " + of_before())
+  cot_end(t)
+}
+
+// `peer` up for as long as it is asked anything, the other away; how many times it was asked.
+fn cot_up(t : CotCase, peer : String, answer : String) -> Int {
+  t.now += RETRY_MOST_MS
+  t.c.owed.heard(RW3_HOME, peer)
+  let mut n = 0
+  while cot_look(t) != "" {
+    for other in [COT_B, COT_C] {
+      if !t.c.owed.asking(RW3_HOME, other) { continue }
+      if other == peer { n += 1; cot_answer(t, other, Ok(answer)) } else { cot_answer(t, other, Err("peer unavailable")) }
+    }
+    if n > 20 { panic("asked for good") }
+  }
+  n
+}
+
+test "deleted chats owed: two stations never up together are asked a known number of times, and then owed nothing" (w : World) {
+  let t = cot_case(w, "cot-turns")
+  cot_delete(t, "chat:gone")
+  t.c.owed.due = true
+  debug_assert(cot_look(t) == "bc", "both")
+  for peer in [COT_B, COT_C] { cot_answer(t, peer, Err("peer unavailable")) }
+  let said : Array[String] = []
+  for _ in 0..<4 { for peer in [COT_C, COT_B] { said.push(cot_up(t, peer, COT_CLEAN).to_string() + "/" + cot_left(t).to_string()) } }
+  debug_assert(cot_left(t) == 0, "still owed after four turns each: " + said.join(" "))
+  cot_end(t)
+}
+
+test "deleted chats owed: a copy handed on by a station told late is found by the one more round it starts" (w : World) {
+  let t = cot_case(w, "cot-handed")
+  cot_delete(t, "chat:gone")
+  t.c.owed.due = true
+  debug_assert(cot_look(t) == "bc", "both")
+  cot_answer(t, COT_B, Ok(COT_CLEAN))
+  cot_answer(t, COT_C, Err("peer unavailable"))
+  // (back, c hands its copy to b before it is told, then has none)
+  t.c.owed.heard(RW3_HOME, COT_C)
+  debug_assert(cot_look(t) == "c", "c told")
+  cot_answer(t, COT_C, Ok(COT_CLEAN))
+  debug_assert(cot_look(t) == "bc", "all once more")
+  // (c, asked meanwhile, says none for what it was asked before b said it had one: asked again)
+  cot_answer(t, COT_B, Ok(COT_HAD))
+  cot_answer(t, COT_C, Ok(COT_CLEAN))
+  debug_assert(cot_look(t) == "bc", "and once more, as one had it")
+  // (that one of them had it is taken from an answer to rows made anew since as well)
+  cot_answer(t, COT_B, Ok(COT_HAD))
+  cot_answer(t, COT_C, Ok(COT_HAD))
+  debug_assert(cot_look(t) == "bc", "for that too")
+  for peer in [COT_B, COT_C] { cot_answer(t, peer, Ok(COT_CLEAN)) }
+  debug_assert(cot_look(t) == "" && cot_left(t) == 0, "over")
+  cot_end(t)
+}
+
+test "deleted chats owed: chats deleted together are told together, one request a station" (w : World) {
+  let t = cot_case(w, "cot-many")
+  t.c.backup = station_replica::read_backup_config(json_of("{}"))
+  for i in 0..<40 {
+    let key = "chat:short-" + i.to_string()
+    let _ = rw3_insert_chat(t.db, t.data, key, Some(RW3_HOME), 1)
+    cot_delete(t, key)
+    t.c.said(w, "r{\"key\":\"" + key + "\",\"ws\":\"\",\"threads\":[]}", t.now)
+    debug_assert(!t.c.owed_due(t.now), "gathers")
+    t.now += 50L
+  }
+  debug_assert(cot_look(t) == "bc", "each once")
+  for a in t.asked { debug_assert(a.1.split("chat:short-").length() == 41, "all forty: " + a.1) }
+  for peer in [COT_B, COT_C] { cot_answer(t, peer, Ok(COT_CLEAN)) }
+  debug_assert(cot_look(t) == "" && cot_left(t) == 0, "over")
   cot_end(t)
 }

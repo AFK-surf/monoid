@@ -3,24 +3,31 @@
 // is not known here, a backup turned off or moved to another keeper leaves one behind. What is owed is the store's
 // (station_store's `copy_deletions.pion`), written with the deletion itself; this says it: as a chat is deleted, as a
 // station is heard from, as this one starts, and again with a backoff after a failure. Nothing here waits for an answer.
-// A request says which chats, by key and creation time, and nothing of what was in them; it names no `gen`, so a station
+// A request says which chats, by key and creation time, signed by this station, and nothing of what was in them; it names no `gen`, so a station
 // from before this refuses it rather than take it for a drop of nothing, and is owed it until it is updated.
 
 import "base_codec"
+import "crypto"
 import "host_mesh"
 import "sql_db"
 import "station_common"
 import "station_store"
 
 let OWED_ASK_MOST : Int = 64
+// How long deletions gather before they are told: a keeper writes its whole copy anew for each request that has one of
+// its chats, and chats kept for a set time go many at once.
+let OWED_GATHER_MS : Int64 = 3000L
 
 struct OwedAsk {
   ws : String
   peer : String
   ids : Array[Int64]
+  list : Array[(String, Int64)]
 }
 
 struct OwedDeletions {
+  // This station's mesh key, in hex, which signs what it says it deleted (`copies_deleted_list.pion`).
+  seed_hex : String
   // What is asked now, by its token: one request a station and workspace.
   asked : Map[Int64, OwedAsk]
   // Failed tries of each (`ws\nstation`) and when it is due again.
@@ -31,14 +38,17 @@ struct OwedDeletions {
   mut at : Int64
 }
 
-fn OwedDeletions::new() -> OwedDeletions {
-  OwedDeletions::{ asked: Map::new(), tries: Map::new(), owed: Map::new(), due: false, at: -1L }
+fn OwedDeletions::new(seed_hex~ : String = "") -> OwedDeletions {
+  OwedDeletions::{ seed_hex: seed_hex, asked: Map::new(), tries: Map::new(), owed: Map::new(), due: false, at: -1L }
 }
 
 fn OwedDeletions::asking(self : OwedDeletions, ws : String, peer : String) -> Bool {
   for token in self.asked.keys() { let a = self.asked[token]; if a.ws == ws && a.peer == peer { return true } }
   false
 }
+
+// Something more to tell, after what may come with it.
+fn OwedDeletions::gather(self : OwedDeletions, now : Int64) -> Unit { self.at = earliest(self.at, now + OWED_GATHER_MS) }
 
 // A station heard from: what it is owed is due now.
 fn OwedDeletions::heard(self : OwedDeletions, ws : String, peer : String) -> Unit {
@@ -73,6 +83,14 @@ fn Copies::owed_ask_on(self : Copies, now : Int64, ask : (String, String, base_c
   self.owed.at = -1L
   let rosters : Map[String, Array[String]] = Map::new()
   for ws in self.workspaces { rosters.set(ws, self.of.get(ws).unwrap_or([])) }
+  let seed = match crypto::hex_to_bytes(self.owed.seed_hex) { Some(b) if b.length() == 32 => b; _ => { log_err("copies: deleted chats not told to other stations: this station's key is not here"); return } }
+  // (each signed once, whoever is told)
+  let signed : Map[String, DeletedChat] = Map::new()
+  let sign = fn(ws : String, key : String, created : Int64) -> Result[DeletedChat, sql_db::SqlError] {
+    let name = ws + "\n" + created.to_string() + "\n" + key
+    if let Some(d) = signed.get(name) { return Ok(d) }
+    match deletion_signed(seed, ws, self.here, key, created) { Ok(d) => { signed.set(name, d); Ok(d) }; Err(why) => Err(sql_db::sql_error(1, why)) }
+  }
   let asks = self.owed_store(fn(db : sql_db::Db) -> Result[Array[(OwedAsk, base_codec::Json)], sql_db::SqlError] {
     station_store::copy_deletions_spread(db, self.here, rosters)?
     let asks : Array[(OwedAsk, base_codec::Json)] = []
@@ -88,8 +106,9 @@ fn Copies::owed_ask_on(self : Copies, now : Int64, ask : (String, String, base_c
       if self.owed_after_level(ws, peer) { self.owed.at = earliest(self.owed.at, now + RETRY_MS); continue }
       let ids : Array[Int64] = []
       let list : Array[(String, Int64)] = []
-      for d in station_store::copy_deletions_for(db, ws, peer, OWED_ASK_MOST)? { ids.push(d.id); list.push((d.key, d.created)) }
-      if ids.length() > 0 { asks.push((OwedAsk::{ ws: ws, peer: peer, ids: ids }, deleted_json(list))) }
+      let said : Array[DeletedChat] = []
+      for d in station_store::copy_deletions_for(db, ws, peer, OWED_ASK_MOST)? { ids.push(d.id); list.push((d.key, d.created)); said.push(sign(ws, d.key, d.created)?) }
+      if ids.length() > 0 { asks.push((OwedAsk::{ ws: ws, peer: peer, ids: ids, list: list }, deleted_json(said))) }
     }
     Ok(asks)
   })
@@ -123,8 +142,10 @@ fn Copies::owed_answered(self : Copies, a : OwedAsk, r : host_mesh::PeerReply, n
   }
   let kept = self.owed_store(fn(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     match said {
-      Ok(had) => station_store::copy_deletions_done(db, a.ids, had)
-      Err(why) => station_store::copy_deletions_failed(db, a.ids, why)
+      // (its rows may be made anew since it was asked: only that it had none is said of the old ones alone)
+      Ok(true) => station_store::copy_deletions_done(db, station_store::copy_deletions_owed_now(db, a.ws, a.peer, a.list)?, true)
+      Ok(false) => station_store::copy_deletions_done(db, a.ids, false)
+      Err(why) => station_store::copy_deletions_failed(db, station_store::copy_deletions_owed_now(db, a.ws, a.peer, a.list)?, why)
     }
   })
   if let Err(why) = kept { if self.stop.load() == 0 { log_err("copies: a deletion's answer not kept: " + why) } }
@@ -136,5 +157,5 @@ fn Copies::owed_answered(self : Copies, a : OwedAsk, r : host_mesh::PeerReply, n
     self.owed.tries.set(key, (tries + 1, now + (if ms > RETRY_MOST_MS { RETRY_MOST_MS } else { ms })))
   }
   // (more than one request holds, or every station to be asked once more)
-  self.owed.due = true
+  self.owed.gather(now)
 }

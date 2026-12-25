@@ -93,17 +93,22 @@ fn serve_replica_inner(data : String, disk_data : String, root : String, req : h
   let ws = jstr(request, "workspace")
   let origin = jstr(request, "origin")
   let method = jstr(request, "method")
-  let respond_json_bytes = fn(raw : Bytes) -> Unit {
+  let respond_json_bytes = fn(raw : Bytes, more : Array[(String, base_codec::Json)]) -> Unit {
     let encs = ("encodings", strs_json(["zstd"]))
     let heads = ("heads", strs_json(replica_heads()))
     if jstr(request, "acceptEncoding") == "zstd" {
       let (body, compressed) = replica_zstd_compress_if_worth(raw)
       if compressed {
-        answered_bytes(req, [("encoding", base_codec::json_str("zstd")), encs, heads], body)
+        more.push(("encoding", base_codec::json_str("zstd")))
+        more.push(encs)
+        more.push(heads)
+        answered_bytes(req, more, body)
         return
       }
     }
-    answered_bytes(req, [encs, heads], raw)
+    more.push(encs)
+    more.push(heads)
+    answered_bytes(req, more, raw)
   }
   if method == "replica.hello" {
     let accept = match base_codec::json_get(request, "acceptCopies") { Some(Bool(false)) => false; _ => true }
@@ -123,11 +128,11 @@ fn serve_replica_inner(data : String, disk_data : String, root : String, req : h
     ]), None)))
     return
   }
-  if method == "replica.list" { respond_json_bytes(base_codec::json_stringify(kept_origins(root, ws)).to_bytes()); return }
+  if method == "replica.list" { respond_json_bytes(base_codec::json_stringify(kept_origins(root, ws)).to_bytes(), []); return }
   match method {
     // (any station of the workspace may ask, as it may for the batches themselves: every member reads every chat)
     "replica.chat" => h.chats.asked(root, ws, origin, req, request)
-    "replica.held" => respond_json_bytes(base_codec::json_stringify(held_json(kept_held(root, ws, origin))).to_bytes())
+    "replica.held" => respond_json_bytes(base_codec::json_stringify(held_json(kept_held(root, ws, origin))).to_bytes(), [])
     "replica.get" => {
       let gen = match base_codec::json_get(request, "gen") { Some(Str(g)) => g; _ => "" }
       let name = jstr(request, "name")
@@ -222,7 +227,7 @@ fn serve_replica_inner(data : String, disk_data : String, root : String, req : h
         Err(e) => req.answer(Err(e))
       }
     }
-    "replica.deleted" => match h.deleted_said(root, ws, origin, request) { Ok(b) => respond_json_bytes(b); Err(e) => req.answer(Err(e)) }
+    "replica.deleted" => match h.deleted_said(root, ws, origin, request) { Ok((b, due)) => respond_json_bytes(b, [("due", base_codec::json_bool(due))]); Err(e) => req.answer(Err(e)) }
     "replica.drop" if base_codec::json_get(request, "deleted").is_some() => h.drop_deleted(root, ws, origin, req, request)
     "replica.drop" => {
       let wkey = ws + "\n" + origin

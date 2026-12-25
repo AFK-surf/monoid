@@ -88,12 +88,21 @@ test("a station that no longer backs up deletes chats, the keeper of its old cop
   beta = await start(1);
   await gone("words of the second chat deleted", secondSha);
   await whole([stays.key]);
-  await given("nothing owed any more", () => rows(a.data, "SELECT id FROM cloud_delete_queue").length === 0, both);
+  await given("nothing owed any more", () => rows(a.data, "SELECT id FROM copy_deletions").length === 0, both);
 
   // ── backed up again: beta's copy goes on, with what was said since, and brings neither chat back ──
   await alpha.stop();
   writeFileSync(join(a.data, "config.json"), JSON.stringify({ ...readJson(join(a.data, "config.json")), backup: config.backup }));
+  const before = newestHead(kept)!.head;
   alpha = await start(0);
+  // (what beta wrote anew itself names other batches than alpha's own copy does: alpha's next head still goes on it,
+  // with nothing more said)
+  await given("beta's copy level with alpha's own again", () => {
+    const own = newestHead(join(a.data, "replica", "own", "w1"));
+    const there = newestHead(kept);
+    return own !== null && there !== null && there.head.to > before.to && there.gen === own.gen && JSON.stringify(there.head.batches) === JSON.stringify(own.head.batches);
+  }, both, 60_000);
+  await whole([stays.key]);
   const laterSha = await attach(alpha.door, stays.thread, "later.txt", Buffer.from("said once it was backed up again\n"), "and one more");
   await given("the turn on it ended", () => ended(stays.key) >= 3, both);
   want = await texts(alpha.door, stays.thread);

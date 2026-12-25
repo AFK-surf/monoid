@@ -312,7 +312,7 @@ fn CopiesHandle::bring(self : CopiesHandle, w : World, data : String, plane : ho
   Ok(())
 }
 
-fn stage_restore_copy(data : String, ws : String, origin : String, gen : String, from : String, head : station_replica::Head, all_files : Bool, held_files : Map[String, Bool], get : (String, String) -> Result[Option[Bytes], (String, String)], check : () -> Result[Unit,String] = fn() { Ok(()) }, catalog : Option[Catalog] = None, live_source : Option[base_codec::Json] = None, deleted~ : Array[(String, Int64)] = [], on_plan~ : () -> Unit = fn() { () }, on_progress~ : () -> Unit = fn() { () }) -> Result[Unit, (String, String)] {
+fn stage_restore_copy(data : String, ws : String, origin : String, gen : String, from : String, head : station_replica::Head, all_files : Bool, held_files : Map[String, Bool], get : (String, String) -> Result[Option[Bytes], (String, String)], check : () -> Result[Unit,String] = fn() { Ok(()) }, catalog : Option[Catalog] = None, live_source : Option[base_codec::Json] = None, deleted~ : Array[DeletedChat] = [], on_plan~ : () -> Unit = fn() { () }, on_progress~ : () -> Unit = fn() { () }) -> Result[Unit, (String, String)] {
   let gone = fn(why : String) -> (String, String) { ("gone", why) }
   let failed = fn(why : String) -> (String, String) { ("error", why) }
   let dir = copy_dir(data)
@@ -383,7 +383,7 @@ fn stage_restore_copy(data : String, ws : String, origin : String, gen : String,
     }
     None => ()
   }
-  if deleted.length() > 0 { fields.push(("deleted", deleted_json(deleted))) }
+  if deleted.length() > 0 { fields.push(("deleted", deleted_pairs_json(deleted))) }
   if let Some(info) = live_source { fields.push(("liveSource",info)) }
   match check() { Ok(_) => (); Err(e) => return Err(failed(e)) }
   let ready = base_codec::json_obj(fields)

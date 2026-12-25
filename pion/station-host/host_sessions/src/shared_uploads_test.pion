@@ -277,8 +277,8 @@ test "shared upload paths are cleared for a surviving Slack member in another wo
         None => panic("Slack row with damaged attachments disappeared")
       }
     }
-    debug_assert(dm_count(db,"SELECT count(*) AS n FROM cloud_delete_queue WHERE target_scope<>'peer:*' AND upload_transfers='[]'",[])==1L &&
-      dm_count(db,"SELECT count(*) AS n FROM cloud_delete_queue WHERE target_scope<>'peer:*'",[])==1L,"the real queue has no attachment transfer")
+    debug_assert(dm_count(db,"SELECT count(*) AS n FROM cloud_delete_queue WHERE upload_transfers='[]'",[])==1L &&
+      dm_count(db,"SELECT count(*) AS n FROM cloud_delete_queue",[])==1L,"the real queue has no attachment transfer")
     debug_assert(decode_string_list(cleanup.removed_attachments_json)==[path],"only the original managed path is removed")
     let thumb = dir+"/thumbs/"+crypto::sha256_hex(path.to_bytes()).slice(0,32)+".p.jpg"
     let served = dir+"/remote/served/"+crypto::sha256_hex(base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(path)])).to_bytes())

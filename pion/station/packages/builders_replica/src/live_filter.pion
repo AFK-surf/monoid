@@ -3,6 +3,7 @@
 // Folded owns the temporary database. Keep both the ledger and the session scan off the heap.
 import "base_codec"
 import "crypto"
+import "locate"
 import "js_json"
 import "sql_db"
 
@@ -136,6 +137,7 @@ fn drop_sessions(folded : Folded, files : Files, from : String, data : String, w
   live_db(db.exec("CREATE TEMP TABLE departed(thread INTEGER,session TEXT,workspace TEXT,PRIMARY KEY(thread,session)) WITHOUT ROWID"))?
   let runs : Map[String, Bool] = Map::new()
   let rooms : Map[String, Bool] = Map::new()
+  let there = Files::new(files.client, sep_of(from))
   let mut gone = 0
   let mut cursor = ""
   let sessions = base_codec::json_int(order_of("sessions"))
@@ -150,7 +152,9 @@ fn drop_sessions(folded : Folded, files : Files, from : String, data : String, w
       let created = match jval_get(item, "created_at") { Some(js_json::JValue::Num(n)) => live_created(n); _ => None }
       if !dropped(name, created)? { continue }
       gone += 1
-      session_runs(db, item, name, runs, rooms)?
+      session_runs(db, item, name, runs)?
+      // (its own room alone: a directory a person gave it may hold runs of theirs, no chat's)
+      for at in places_run_in(item) { if there.own_session_room(from, name, at).is_some() { rooms.set(at, true) } }
       // A shared thread survives while this workspace still has a member.
       let threads = live_db(db.all("SELECT thread FROM rows WHERE tbl=? AND session=? AND thread IS NOT NULL", [links, base_codec::json_str(name)]))?
       let _ = live_db(db.run(
@@ -174,20 +178,34 @@ fn drop_sessions(folded : Folded, files : Files, from : String, data : String, w
   Ok(gone)
 }
 
-// A session's runtime ids and the directories it ran in, which its transcripts are told by.
-fn session_runs(db : sql_db::Db, row : js_json::JValue, name : String, runs : Map[String, Bool], rooms : Map[String, Bool]) -> Result[Unit, String] {
+/// What separates the names of a path below `dir`, a data directory as the station it is of says it.
+fn sep_of(dir : String) -> String { if dir.contains("\\") { "\\" } else { "/" } }
+
+// The directories a session ran in.
+fn places_run_in(row : js_json::JValue) -> Array[String] {
+  let out : Array[String] = []
   for place in ["cwd", "workspace"] {
     let at = live_text(row, place)
-    if at != "" { rooms.set(at, true) }
+    if at != "" { out.push(at) }
   }
-  let id = live_text(row, "runtime_session_id")
-  if id != "" { runs.set(id, true) }
+  out
+}
+
+// A session's runtime ids, which its transcripts are told by.
+fn session_runs(db : sql_db::Db, row : js_json::JValue, name : String, runs : Map[String, Bool]) -> Result[Unit, String] {
+  run_named(runs, live_text(row, "runtime_session_id"))
   for r in live_db(db.all("SELECT json_extract(line,'$.row.id') AS id FROM rows WHERE tbl=? AND session=?",
     [base_codec::json_int(order_of("runtime_sessions")), base_codec::json_str(name)]))? {
-    let id = field_text(r, "id")
-    if id != "" { runs.set(id, true) }
+    run_named(runs, field_text(r, "id"))
   }
   Ok(())
+}
+
+// A run by what its files are named by: a generic ACP runtime's by the id this station gave it.
+fn run_named(runs : Map[String, Bool], id : String) -> Unit {
+  if id == "" { return }
+  runs.set(id, true)
+  match locate::parse_acp_session_id(id) { Some(acp) => runs.set(acp.local, true); None => () }
 }
 
 // Whether a transcript at `path` is of one of `runs`: below its runtime's directory, a name that is the run's id or
@@ -207,7 +225,7 @@ fn transcript_of(path : String, runs : Map[String, Bool]) -> Bool {
   match codex_rollout_session_id(parts[parts.length()-1]) { Some(id) => map_has(runs, id); None => false }
 }
 
-// The transcripts of the sessions gone, told by a run's id or by the directory it ran in, unless one left has it too.
+// The transcripts of the sessions gone, told by a run's id or by their own rooms, unless one left has it too.
 fn drop_transcripts(folded : Folded, runs : Map[String, Bool], rooms : Map[String, Bool]) -> Result[Unit, String] {
   folded.flush()?
   let db = folded.db
@@ -219,7 +237,10 @@ fn drop_transcripts(folded : Folded, runs : Map[String, Bool], rooms : Map[Strin
       [base_codec::json_int(order_of("sessions")), base_codec::json_str(cursor)]))?
     for r in rows {
       cursor = field_text(r, "k")
-      if let Some(item) = jval_get(js_json::parse(field_text(r, "line"))?, "row") { session_runs(db, item, live_text(item, "key"), left_runs, left_rooms)? }
+      if let Some(item) = jval_get(js_json::parse(field_text(r, "line"))?, "row") {
+        session_runs(db, item, live_text(item, "key"), left_runs)?
+        for at in places_run_in(item) { left_rooms.set(at, true) }
+      }
     }
     if rows.length() < 256 { break }
   }

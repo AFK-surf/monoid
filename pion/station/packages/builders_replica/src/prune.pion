@@ -107,7 +107,8 @@ pub fn prune_copy(client : builders_core::ShellClient, sep : String, dir : Strin
     for name in named { each_batch_line(files, files.join([log, name]), fn(line : String) -> Result[Unit, String] { folded.apply(line) })? }
     let before = named_blobs(folded)?
     let from = text_or(jval_get(head, "dataDir"), "")
-    let _ = drop_sessions(folded, files, from, from, text_or(jval_get(head, "workspace"), ""),
+    // (its paths are read as the station it is of writes them, whichever system this one runs)
+    let _ = drop_sessions(folded, Files::new(client, sep_of(from)), from, from, text_or(jval_get(head, "workspace"), ""),
       fn(name : String, created : Option[Int64]) -> Result[Bool, String] { Ok(is_deleted(gone, name, created)) })?
     let after = named_blobs(folded)?
     let less : Map[String, Bool] = Map::new()
@@ -153,10 +154,11 @@ pub fn prune_copy(client : builders_core::ShellClient, sep : String, dir : Strin
     let kept : Array[(String, Double)] = []
     let mut freed = 0.0
     let held = files.join([files.dir_of(dir), "files"])
-    for chunk in verify_manifest_dir(files, held, root)? {
+    let all = verify_manifest_dir(files, held, root)?
+    for chunk in all {
       if map_has(less, chunk.0) { freed += chunk.1 } else { kept.push(chunk) }
     }
-    if freed > 0.0 {
+    if kept.length() < all.length() {
       let m = encode_transcript_manifest(kept)?
       let put = fn(hash : String, body : Bytes) -> Result[Unit, String] {
         if files.meta(files.join([held, hash])).is_some() { return Ok(()) }

@@ -143,7 +143,7 @@ test "cold replay checks every member again before it deletes a shared chat" (w 
     Some(pin) => debug_assert(pin.hash==state.pin.hash,"save the verified pin")
     None => panic("missing replay pin")
   }
-  debug_assert(count("threads")+count("entries")+count("cloud_archives")+count("cloud_delete_queue WHERE target_scope<>'peer:*'")==0L,"no remaining rows")
+  debug_assert(count("threads")+count("entries")+count("cloud_archives")+count("cloud_delete_queue")==0L,"no remaining rows")
   no_files()
   stop()
   host_upkeep::publish_delete_routes(old)
