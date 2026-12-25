@@ -230,6 +230,14 @@ export class LoginAttempt extends DurableObject<Env> {
   private afkUnavailable(lang: Lang): string {
     return tr(lang, "cloud.login.afk.unavailable", { name: this.#env.AFK_OIDC_NAME || "AFK" });
   }
+  private providerUnavailable(lang: Lang): string {
+    const issuer = this.#env.OIDC_ISSUER?.trim();
+    const parsed = issuer ? URL.parse(issuer) : null;
+    const name = !issuer || parsed?.origin === "https://accounts.google.com"
+      ? "Google"
+      : this.#env.OIDC_NAME?.trim() || parsed?.host || "OIDC";
+    return tr(lang, "cloud.login.afk.unavailable", { name });
+  }
   private apple(id: string, attempt: Attempt, browser: string): Response {
     return redirect(appleAuthorizeUrl(this.#env, id, attempt.nonce, this.#env.PUBLIC_ORIGIN), cookie(this.#env.PUBLIC_ORIGIN, id, browser, LOGIN_TTL_SEC));
   }
@@ -420,9 +428,15 @@ export class LoginAttempt extends DurableObject<Env> {
       } catch {
         return reply({ error: "invalid_login_state" }, 400);
       }
+      let response: Response;
+      try {
+        response = await this.google(id, attempt, browser);
+      } catch {
+        return reply({ error: "oidc_login_unavailable", message: this.providerUnavailable(lang) }, 503);
+      }
       attempt.phase = "started";
       this.ctx.storage.kv.put("attempt", attempt);
-      return this.google(id, attempt, browser);
+      return response;
     }));
   }
   async cancelDevice(verifier: string): Promise<Response> {
@@ -518,12 +532,18 @@ export class LoginAttempt extends DurableObject<Env> {
           }
         }
       }
+      if (!provider && !choosing) {
+        try {
+          response = await this.google(id, attempt, browser);
+        } catch {
+          return reply({ error: "oidc_login_unavailable", message: this.providerUnavailable(attempt.lang!) }, 503);
+        }
+      }
       this.ctx.storage.kv.put("attempt", attempt);
       await this.ctx.storage.setAlarm(attempt.expires * 1000);
       if (response) return response;
       if (provider === "apple") return this.apple(id, attempt, browser);
-      // Without email codes or Apple, straight to Google, as before there was another way.
-      return choosing ? this.choosePage(attempt.lang!, id, attempt, browser) : this.google(id, attempt, browser);
+      return this.choosePage(attempt.lang!, id, attempt, browser);
     }));
   }
 
@@ -766,7 +786,13 @@ export class LoginAttempt extends DurableObject<Env> {
         // Keep the other sign-in methods available during an AFK discovery outage.
       }
     }
-    if (this.#env.OIDC_ISSUER && providerConfigured(this.#env)) sources.push(new URL((await provider(this.#env)).authorization).origin);
+    if (this.#env.OIDC_ISSUER && providerConfigured(this.#env)) {
+      try {
+        sources.push(new URL((await provider(this.#env)).authorization).origin);
+      } catch {
+        // Keep the other sign-in methods available during an OIDC discovery outage.
+      }
+    }
     if (appleConfigured(this.#env)) sources.push("https://appleid.apple.com");
     return sources.length ? sources.join(" ") : undefined;
   }
@@ -981,12 +1007,18 @@ export class LoginAttempt extends DurableObject<Env> {
       };
       const via = form.get("via");
       if (via === "google" && providerConfigured(this.#env)) {
+        let response: Response;
+        try {
+          response = await this.google(id, attempt, browser);
+        } catch {
+          return this.choosePage(lang, id, attempt, browser, "", this.providerUnavailable(lang));
+        }
         delete attempt.provider;
         delete attempt.posted;
         delete attempt.pendingApple;
         attempt.phase = "started";
         this.ctx.storage.kv.put("attempt", attempt);
-        return this.google(id, attempt, browser);
+        return response;
       }
       if (via === "afk" && afkConfigured(this.#env)) {
         let response: Response;

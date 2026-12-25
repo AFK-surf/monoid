@@ -358,3 +358,103 @@ test("an address starts ten sign-ins a minute; a local cloud told LOGIN_LIMIT_TI
     }
   }
 });
+
+test("an OIDC discovery outage keeps the sign-in chooser usable, lets the same attempt fall back to email, and lets device login retry", async () => {
+  let oidcStatus: number | "wrong-issuer" = 503;
+  const withMail = await harness({ oidc: true, mail: true, oidcDiscovery: () => oidcStatus });
+  try {
+    // 1. Opening the chooser page during an OIDC discovery outage must render 200 (not 500).
+    const verifier = randomSecret();
+    const state = randomSecret();
+    const query = new URLSearchParams({ state, redirect_uri: "http://127.0.0.1:32145/oauth/callback", code_challenge: await digest(verifier), code_challenge_method: "S256" });
+    const start = await withMail.fetch("/v1/auth/google/start?" + query, {
+      redirect: "manual",
+      headers: { "cf-connecting-ip": "10.10.0.1", "accept-language": "en" },
+    });
+    assert.equal(start.status, 200);
+    const html = await start.text();
+    const action = /action="(\/v1\/auth\/login\/[A-Za-z0-9_-]+)"/.exec(html)![1]!;
+    const cookie = start.headers.get("set-cookie")!.split(";")[0]!;
+    const csrf = cookie.split("=")[1]!;
+    const post = (fields: Record<string, string>) =>
+      withMail.fetch(action, {
+        method: "POST",
+        redirect: "manual",
+        headers: { "content-type": "application/x-www-form-urlencoded", origin: withMail.origin, cookie, "cf-connecting-ip": "10.10.0.1", "accept-language": "en" },
+        body: new URLSearchParams({ csrf, ...fields }).toString(),
+      });
+
+    // 2. Clicking OIDC during the outage shows a retryable error on the chooser without bricking the attempt.
+    const failedOidc = await post({ via: "google" });
+    assert.equal(failedOidc.status, 200);
+    const failedHtml = await failedOidc.text();
+    assert.match(failedHtml, /Example SSO is unavailable/);
+    assert.match(failedHtml, /type="email"/);
+
+    // 3. The same login attempt can immediately continue and complete via email code.
+    const sent = await post({ via: "email", email: "fallback@example.test" });
+    assert.equal(sent.status, 200);
+    const done = await post({ via: "code", code: codeFor(withMail, "fallback@example.test") });
+    assert.equal(done.status, 302);
+    const back = new URL(done.headers.get("location")!);
+    const exchanged = await withMail.fetch("/v1/auth/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ code: back.searchParams.get("code"), code_verifier: verifier, redirect_uri: "http://127.0.0.1:32145/oauth/callback" }),
+    });
+    assert.equal(exchanged.status, 200);
+    assert.equal(((await exchanged.json()) as Tokens).email, "fallback@example.test");
+  } finally {
+    await withMail.close();
+  }
+
+  // 4. OIDC-only direct start returns 503 (not 500), and device login stays retryable once OIDC recovers.
+  const oidcOnly = await harness({ oidc: true, oidcDiscovery: () => oidcStatus });
+  try {
+    const query = new URLSearchParams({ state: randomSecret(), redirect_uri: "http://127.0.0.1:32145/oauth/callback", code_challenge: await digest(randomSecret()), code_challenge_method: "S256" });
+    const direct = await oidcOnly.fetch("/v1/auth/google/start?" + query, {
+      redirect: "manual",
+      headers: { "cf-connecting-ip": "10.10.0.2", "accept-language": "en" },
+    });
+    assert.equal(direct.status, 503);
+    assert.equal(((await direct.json()) as { error: string }).error, "oidc_login_unavailable");
+
+    const id = randomSecret();
+    const verifier = randomSecret();
+    const started = await oidcOnly.fetch("/v1/auth/device", {
+      method: "POST",
+      headers: { "content-type": "application/json", "cf-connecting-ip": "10.10.0.2" },
+      body: JSON.stringify({ id, code_challenge: await digest(verifier), name: "sso-box" }),
+    });
+    assert.equal(started.status, 200);
+    const { verification_uri } = (await started.json()) as { verification_uri: string };
+    const path = new URL(verification_uri).pathname;
+    const page = await oidcOnly.fetch(path, { headers: { "cf-connecting-ip": "10.10.0.2", "accept-language": "en" } });
+    assert.equal(page.status, 200);
+    await page.text();
+    const cookie = page.headers.get("set-cookie")!.split(";")[0]!;
+    const csrf = cookie.split("=")[1]!;
+
+    const failedPost = await oidcOnly.fetch(path, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "content-type": "application/x-www-form-urlencoded", origin: oidcOnly.origin, cookie, "cf-connecting-ip": "10.10.0.2", "accept-language": "en" },
+      body: new URLSearchParams({ csrf }).toString(),
+    });
+    assert.equal(failedPost.status, 503);
+    assert.equal(((await failedPost.json()) as { error: string }).error, "oidc_login_unavailable");
+
+    // Once OIDC recovers, retrying the same device authorization page redirects to OIDC.
+    oidcStatus = 200;
+    const retried = await oidcOnly.fetch(path, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "content-type": "application/x-www-form-urlencoded", origin: oidcOnly.origin, cookie, "cf-connecting-ip": "10.10.0.2", "accept-language": "en" },
+      body: new URLSearchParams({ csrf }).toString(),
+    });
+    assert.equal(retried.status, 302);
+    assert.equal(new URL(retried.headers.get("location")!).origin, "https://sso.example.test");
+  } finally {
+    await oidcOnly.close();
+  }
+});
