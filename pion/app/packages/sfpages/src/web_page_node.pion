@@ -282,7 +282,7 @@ fn web_act_on(s : sfbase::WebSession, close : Option[() -> Unit], action : Strin
     "web.browser" => true
     "web.address" => {
       s.field.focus()
-      s.field.set(signals::untracked(fn() { s.view.page_at().0 }))
+      s.field.set(sfbase::web_url_now(s))
       s.field.pick(0, utf16::len(s.field.text()))
       true
     }
@@ -530,8 +530,8 @@ let web_side_bar_in : Double = 6.0
 /// can), then its size.
 fn web_more_lines(lines : Array[Option[sf::MenuItem]], s : sfbase::WebSession, keys : WebKeys) -> Unit {
   let view = s.view
-  lines.push(Some(sf::menu_item_of(sf::t("web-pages.webPage.openInSystem"), fn() { web_open_in_system(view) }, icon="arrow-up-right")))
-  lines.push(Some(sf::menu_item_of(sf::t("common.link.copy"), fn() { sfbase::copy_out(signals::untracked(fn() { view.page_at().0 }), said=sf::t("common.link.copied")) }, icon="copy")))
+  lines.push(Some(sf::menu_item_of(sf::t("web-pages.webPage.openInSystem"), fn() { web_open_in_system(s) }, icon="arrow-up-right")))
+  lines.push(Some(sf::menu_item_of(sf::t("common.link.copy"), fn() { sfbase::copy_out(sfbase::web_url_now(s), said=sf::t("common.link.copied")) }, icon="copy")))
   lines.push(Some(sf::menu_item_of(sf::t("web-pages.webPage.find"), fn() { web_find_open(s) }, icon="search")))
   match keys.window {
     Some((shown, open)) if signals::untracked(shown) => lines.push(Some(sf::menu_item_of(sf::t("web-pages.screen.window"), open, icon="external")))
@@ -584,8 +584,8 @@ fn web_foot_bar_node(parent : view::View, s : sfbase::WebSession, keys : WebKeys
         slot.row(.Is(true)).lines_up(.Is(Some(.Middle))) |> ignore
         sf::bar_key_node(slot, fn() { "more" }, fn() { sf::t("web-main.menu.more") }, fn() {
           let lines : Array[Option[sf::MenuItem]] = [
-            Some(sf::menu_item_of(sf::t("web-pages.webPage.openInSystem"), fn() { web_open_in_system(view) }, icon="arrow-up-right")),
-            Some(sf::menu_item_of(sf::t("common.link.copy"), fn() { sfbase::copy_out(signals::untracked(fn() { view.page_at().0 }), said=sf::t("common.link.copied")) }, icon="copy")),
+            Some(sf::menu_item_of(sf::t("web-pages.webPage.openInSystem"), fn() { web_open_in_system(s) }, icon="arrow-up-right")),
+            Some(sf::menu_item_of(sf::t("common.link.copy"), fn() { sfbase::copy_out(sfbase::web_url_now(s), said=sf::t("common.link.copied")) }, icon="copy")),
             Some(sf::menu_item_of(sf::t("web-pages.webPage.find"), fn() { web_find_open(s) }, icon="search")),
           ]
           match keys.quote {
@@ -615,8 +615,8 @@ let web_foot_gap : Double = 8.0
 
 ///|
 /// The page at its address now, opened by the system's browser, said when nothing took it.
-fn web_open_in_system(view : ui::NativeView) -> Unit {
-  web_open_url(signals::untracked(fn() { view.page_at().0 }))
+fn web_open_in_system(s : sfbase::WebSession) -> Unit {
+  web_open_url(sfbase::web_url_now(s))
 }
 
 ///|
@@ -641,7 +641,7 @@ fn web_address_node(parent : view::View, s : sfbase::WebSession, way : WebPageIn
     // (pressed into: the whole address in it, all of it picked, whatever it said at a glance)
     slot.reacts(fn() { s.field.focused() }, fn(on) {
       // (only what it said at a glance: a draft written in it, a menu or panel over it taken back, kept as it is)
-      let full = signals::untracked(fn() { view.page_at().0 })
+      let full = sfbase::web_url_now(s)
       if on && s.field.text() == sfbase::web_display_address(full) && s.field.text() != full {
         s.field.set(full)
         s.field.pick(0, utf16::len(full))
@@ -649,7 +649,7 @@ fn web_address_node(parent : view::View, s : sfbase::WebSession, way : WebPageIn
     }, at_start=false)
     let loading = fn() { view.page_at().3 }
     sf::address_field_node(slot, s.field, fn() {
-      let url = view.page_at().0
+      let url = sfbase::web_url_of(s)
       if s.field.focused() {
         url
       } else {
@@ -665,9 +665,8 @@ fn web_address_node(parent : view::View, s : sfbase::WebSession, way : WebPageIn
         Option::None => sfbase::toast_later(sf::t("web-pages.webPage.badAddress"))
       }
     }, fn() { sf::t("web-pages.webPage.address") }, placeholder=fn() { sf::t("web-pages.webPage.addressHint") }, lead=fn(b) {
-      // (its safety as its address says it: a shield over https, the web's mark over plain http)
-      let secure = fn() { utf16::to_lower(view.page_at().0).starts_with("https://") }
-      sf::icon_node(b, "shield-check", sf::theme().bars.icon, .By(fn() { sf::theme().p.muted }), name_now=fn() { if secure() { "shield-check" } else { "web" } }) |> ignore
+      // (a shield over a page that is there over https, else the web's mark)
+      sf::icon_node(b, "shield-check", sf::theme().bars.icon, .By(fn() { sf::theme().p.muted }), name_now=fn() { if sfbase::web_secure(s) { "shield-check" } else { "web" } }) |> ignore
       if titled {
         b.show(at_once=true, fn() { view.page_at().4.trim() != "" && !s.field.focused() }, fn(t) {
           t.shrink(.Is(1.0)).min_width(.Is(Some(0.0))).max_width(.Is(Some(web_title_most))) |> ignore
@@ -740,7 +739,7 @@ fn web_stage_node(parent : view::View, s : sfbase::WebSession, tips : sf::TipLay
     sf::empty_state_node(e, "web", fn() { sf::t("web-pages.webPage.failed") }, note=fn() { view.page_error() }, action=fn(a) {
       sf::button_node(a, fn() { sf::t("web-main.preview.reload") }, fn() { sfbase::web_page_reloaded(at) }, tone=.Primary) |> ignore
       // (where it does not load here at all, a way on still: the system's browser)
-      sf::button_node(a, fn() { sf::t("web-pages.webPage.openInSystem") }, fn() { web_open_in_system(view) }) |> ignore
+      sf::button_node(a, fn() { sf::t("web-pages.webPage.openInSystem") }, fn() { web_open_in_system(s) }) |> ignore
     })
     |> ignore
   })
