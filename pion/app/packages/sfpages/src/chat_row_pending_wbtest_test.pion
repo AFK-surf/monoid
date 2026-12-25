@@ -189,8 +189,8 @@ test "a folder pin shows Remove from folder with folder-minus while keeping top-
     let labels = collections::arr_filter_map(menu, fn(i) { collections::opt_map(i, fn(m) { m.label }) })
     let want_label = if in_folder { sf::t("web-pages.remote.folders.moveOut") } else if pinned { sf::t("web-main.chat.unpin") } else { sf::t("web-main.chat.pin") }
     let want_icon = if in_folder { "folder-minus" } else if pinned { "pin-off" } else { "pin" }
-    guard menu[0] is Some(first) && first.quick && first.label == want_label && first.icon == want_icon else {
-      panic("pin quick action mismatch for " + item.session)
+    guard menu[0] is Some(first) && first.quick == !in_folder && first.label == want_label && first.icon == want_icon else {
+      panic("pin action mismatch for " + item.session)
     }
     if labels.contains(sf::t("web-pages.remote.folders.moveOut")) != in_folder { panic("moveOut visibility: " + item.session) }
     if labels.contains(sf::t("web-main.chat.unpin")) != (pinned && !in_folder) { panic("unpin visibility: " + item.session) }

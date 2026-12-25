@@ -2613,19 +2613,12 @@ test "folders: folder-pinned chat shows Remove from folder without clipping or m
       })
       if !run_ok { panic("\{tag}: clipped or truncated label \{word}") }
     }
-    if (r_move.1 - r_arch.1).abs() <= 1.0 {
-      // Horizontal quick bar: left-to-right, equal widths, sitting cleanly above the list rows.
-      if !(r_move.0 < r_arch.0) { panic("\{tag}: quick tiles out of order") }
-      if (r_move.2 - r_arch.2).abs() > 2.0 { panic("\{tag}: unequal quick tile widths \{r_move.2} vs \{r_arch.2}") }
-      if !(r_move.1 + r_move.3 < r_org.1) { panic("\{tag}: quick bar overlaps list rows") }
-    } else {
-      // Fallback vertical rows (e.g. 390x844 at 1.3x English): full-width aligned rows, no overlap.
-      if (r_move.0 - r_arch.0).abs() > 1.0 || (r_move.2 - r_arch.2).abs() > 2.0 || (r_arch.2 - r_org.2).abs() > 2.0 {
-        panic("\{tag}: fallback rows misaligned: move=\{r_move.2} arch=\{r_arch.2} org=\{r_org.2}")
-      }
-      if !(r_move.1 + r_move.3 <= r_arch.1 + 1.0 && r_arch.1 + r_arch.3 <= r_org.1 + 1.0) {
-        panic("\{tag}: fallback rows overlap")
-      }
+    // Folder removal stays a full-width aligned menu row (never cramped inside a quick-bar tile).
+    if (r_move.0 - r_arch.0).abs() > 1.0 || (r_move.2 - r_arch.2).abs() > 2.0 || (r_arch.2 - r_org.2).abs() > 2.0 {
+      panic("\{tag}: folder menu rows misaligned: move=\{r_move.2} arch=\{r_arch.2} org=\{r_org.2}")
+    }
+    if !(r_move.1 + r_move.3 <= r_arch.1 + 1.0 && r_arch.1 + r_arch.3 <= r_org.1 + 1.0) {
+      panic("\{tag}: folder menu rows overlap")
     }
     let faults = collections::arr_filter(t.corner_faults(), fn(x) { !x.starts_with("「预设 ") })
     if !faults.is_empty() { panic("\{tag}: corner faults: \{faults.join("; ")}") }

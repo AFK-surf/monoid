@@ -342,26 +342,25 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
     }
   }
   // Only the actions the station supports. A lone Archive stays a list row.
+  // Keep top quick-action tiles to short verbs (Pin/Unpin, Mute, Archive); folder removal stays a full-width row so
+  // multi-word labels ("Remove from folder", etc.) never cramp or widen the menu.
   let in_folder = item.pin_folder.unwrap_or("") != ""
   let p = sfbase::pinned_any(item)
-  if p || item.pinned.is_some() {
-    let pin_label = if in_folder {
-      "web-pages.remote.folders.moveOut"
-    } else if p {
-      "web-main.chat.unpin"
-    } else {
-      "web-main.chat.pin"
-    }
-    let pin_icon = if in_folder {
-      "folder-minus"
-    } else if p {
-      "pin-off"
-    } else {
-      "pin"
-    }
-    items.push(Some(sf::menu_item_of(sf::t(pin_label), icon=pin_icon, quick=true, fn() {
+  let has_mute = item.thread is Some(_) && item.muted is Some(_)
+  let push_move_out = fn() {
+    items.push(Some(sf::menu_item_of(sf::t("web-pages.remote.folders.moveOut"), icon="folder-minus", fn() {
       ui::haptic(ui::Haptic::Confirm)
       // Removing either kind of pin returns the chat to the timeline.
+      flip_arm_pin(item, false)
+      let acted = sfbase::acted_here_row("pin", r, fn(x) { !sfbase::pinned_any(x) }, absent=true)
+      sfbase::chat_pin(src, item, false, on_done=fn(ok) { sfbase::acted_here_done(acted, ok) })
+    }),))
+  }
+  if in_folder {
+    if !has_mute { push_move_out() }
+  } else if p || item.pinned.is_some() {
+    items.push(Some(sf::menu_item_of(sf::t(if p { "web-main.chat.unpin" } else { "web-main.chat.pin" }), icon=if p { "pin-off" } else { "pin" }, quick=true, fn() {
+      ui::haptic(ui::Haptic::Confirm)
       flip_arm_pin(item, !p)
       let acted = sfbase::acted_here_row("pin", r, fn(x) { if p { !sfbase::pinned_any(x) } else { x.pinned == Some(true) } }, absent=p)
       sfbase::chat_pin(src, item, !p, on_done=fn(ok) { sfbase::acted_here_done(acted, ok) })
@@ -378,6 +377,7 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
     archived()
     archive_row(src, item, here=here)
   }),))
+  if in_folder && has_mute { push_move_out() }
   rule_after(items)
   // Pending decision dismissal on row menus (its page shows cards under their posts)
   if page is None {
