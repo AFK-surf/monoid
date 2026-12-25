@@ -215,6 +215,27 @@ export class Pairing extends ProductionPairing {
   getAlarm() {
     return this.ctx.storage.getAlarm();
   }
+  runAlarm() {
+    return this.alarm();
+  }
+  /** Makes the next `send` on `conn`'s accepted WebSocket throw, simulating a socket that broke before send. */
+  failNextSend(conn: number) {
+    const ws = this.ctx.getWebSockets(`conn:${conn}`)[0];
+    if (!ws) throw new Error(`missing socket conn:${conn}`);
+    Object.defineProperty(ws, "send", {
+      configurable: true,
+      value() {
+        throw new Error("socket send failed");
+      },
+    });
+  }
+  /** Simulates Cloudflare's abnormal WebSocket termination path where `webSocketError` fires before `webSocketClose`. */
+  async errorAndCloseSocket(conn: number) {
+    const ws = this.ctx.getWebSockets(`conn:${conn}`)[0];
+    if (!ws) throw new Error(`missing socket conn:${conn}`);
+    await this.webSocketError(ws);
+    await this.webSocketClose(ws);
+  }
   protected override async scheduleAlarm(atMs: number): Promise<void> {
     const gate = this.#alarmGate;
     if (gate) {

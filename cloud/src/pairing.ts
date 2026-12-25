@@ -32,7 +32,7 @@ export type PairingEvent = { n: number } & (
   | { event: "left"; conn: number }
   | { event: "expired" }
 );
-type Kept = { id: string; sub: string; workspace: string; rig: boolean; made: number; expires: number; conns: number; n: number; arrived: boolean; events: PairingEvent[] };
+type Kept = { id: string; sub: string; workspace: string; rig: boolean; made: number; expires: number; conns: number; n: number; arrived: boolean; events: PairingEvent[]; left?: number[] };
 
 const nowSec = () => Math.floor(clock.now() / 1000);
 
@@ -69,6 +69,15 @@ export class Pairing extends DurableObject<Env> {
     return this.ctx.storage.setAlarm(atMs); // timer: the pairing's own deadline
   }
 
+  /** Schedules the expiry alarm and reconciles if the slot's pairing or deadline changed while awaiting storage. */
+  async #scheduleExpiry(id: string, expires: number): Promise<boolean> {
+    await this.scheduleAlarm(expires * 1000);
+    const current = this.ctx.storage.kv.get<Kept>("pairing");
+    if (current === undefined) return false;
+    if (current.expires !== expires) await this.scheduleAlarm(current.expires * 1000);
+    return current.id === id;
+  }
+
   /** The slot taken for a new pairing; false while another holds it. */
   async open(id: string, sub: string, workspace: string, rig: boolean): Promise<{ expires_at: number } | null> {
     if (this.#kept() !== null) return null;
@@ -76,7 +85,7 @@ export class Pairing extends DurableObject<Env> {
     const made = nowSec();
     const kept: Kept = { id, sub, workspace, rig, made, expires: made + PAIRING_TTL_SEC, conns: 0, n: 0, arrived: false, events: [] };
     this.ctx.storage.kv.put("pairing", kept);
-    await this.scheduleAlarm(kept.expires * 1000);
+    await this.#scheduleExpiry(kept.id, kept.expires);
     return { expires_at: kept.expires };
   }
 
@@ -93,8 +102,12 @@ export class Pairing extends DurableObject<Env> {
     if (text.length > MESSAGE_BYTES) fail(400, "invalid_request");
     const socket = this.ctx.getWebSockets(`conn:${String(conn)}`).find((ws) => ws.readyState === WebSocket.OPEN);
     if (!socket) return { sent: false };
-    socket.send(text);
-    return { sent: true };
+    try {
+      socket.send(text);
+      return { sent: true };
+    } catch {
+      return { sent: false };
+    }
   }
 
   /** The app is done with it: the slot free again. */
@@ -123,14 +136,7 @@ export class Pairing extends DurableObject<Env> {
     kept.expires = kept.made + PAIRING_ARRIVED_TTL_SEC;
     // Persist before awaiting the alarm so concurrent connects, CPace messages, retries, or end() cannot race a stale snapshot.
     const frame = this.#record(kept, { event: "arrived", host, os });
-    await this.scheduleAlarm(kept.expires * 1000);
-    const current = this.ctx.storage.kv.get<Kept>("pairing");
-    if (current === undefined) return true;
-    if (current.id !== kept.id) {
-      if (current.expires < kept.expires) await this.scheduleAlarm(current.expires * 1000);
-      return true;
-    }
-    await this.tell(kept.sub, frame);
+    if (await this.#scheduleExpiry(kept.id, kept.expires)) await this.tell(kept.sub, frame);
     return true;
   }
 
@@ -167,7 +173,11 @@ export class Pairing extends DurableObject<Env> {
   async webSocketClose(ws: WebSocket): Promise<void> {
     const { conn, id } = ws.deserializeAttachment() as { conn: number; id: string };
     const kept = this.#kept();
-    if (kept !== null && kept.id === id) await this.#event(kept, { event: "left", conn });
+    if (kept === null || kept.id !== id) return;
+    const left = kept.left ?? [];
+    if (left.includes(conn)) return;
+    kept.left = [...left, conn];
+    await this.#event(kept, { event: "left", conn });
   }
 
   async webSocketError(ws: WebSocket): Promise<void> {
@@ -177,7 +187,7 @@ export class Pairing extends DurableObject<Env> {
   async alarm(): Promise<void> {
     const kept = this.ctx.storage.kv.get<Kept>("pairing");
     if (!kept) return;
-    if (kept.expires > nowSec()) return void (await this.scheduleAlarm(kept.expires * 1000));
+    if (kept.expires > nowSec()) return void (await this.#scheduleExpiry(kept.id, kept.expires));
     this.#clear("expired");
     await this.tell(kept.sub, JSON.stringify({ type: "station_pairing", id: kept.id, n: kept.n + 1, event: "expired" }));
   }
