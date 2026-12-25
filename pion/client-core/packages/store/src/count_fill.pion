@@ -7,7 +7,6 @@ enum CountSource {
   ConnectActive
   MovedListed
   Tags
-  Workspace
 }
 
 fn CountSource::defs(self : CountSource, filling : Bool) -> Array[(String, String)] {
@@ -17,7 +16,6 @@ fn CountSource::defs(self : CountSource, filling : Bool) -> Array[(String, Strin
     CountSource::ConnectActive => connect_active_defs(filling)
     CountSource::Running => run_count_defs(filling)
     CountSource::Tags => tag_count_defs(filling)
-    CountSource::Workspace => workspace_count_defs(filling)
   }
 }
 
@@ -29,7 +27,6 @@ fn count_step(db : sql::Sql, n : Int, source : CountSource) -> sql::SqlResult[Bo
     CountSource::ConnectActive => ("station, key", "session_connect_active_fill", "session", "?, ?", "station")
     CountSource::Running => ("station, archived, id", "chat_running_counts_fill", "chat", "?, ?, ?", "station")
     CountSource::Tags => ("tag, archived, station, id", "chat_tag_counts_fill", "chat_tag", "?, ?, ?, ?", "tag")
-    CountSource::Workspace => (CHAT_WS_KEYS, "chat_ws_counts_fill", "chat_counts", "?,?,?,?,?,?,?", "station")
   }
   let params : Array[base_codec::Json] = match db.all("SELECT " + keys + " FROM " + cursor + " WHERE k = 1") {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -47,7 +44,6 @@ fn count_step(db : sql::Sql, n : Int, source : CountSource) -> sql::SqlResult[Bo
       CountSource::ConnectRunning => connect_count_page(page)
       CountSource::MovedListed => moved_listed_page(page)
       CountSource::ConnectActive => connect_active_page(page)
-      CountSource::Workspace => if params.length() == 1 { CHAT_WS_FIRST } else { CHAT_WS_NEXT }
       CountSource::Running =>
       "INSERT INTO chat_running_counts SELECT station, 1 FROM (SELECT station, archived, id, state" + page + ") WHERE archived=0 AND state IS 'run' AND id<>'' ON CONFLICT DO UPDATE SET n=n+1"
       CountSource::Tags =>

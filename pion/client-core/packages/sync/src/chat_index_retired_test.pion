@@ -1,0 +1,133 @@
+// What this core keeps no more of `chat`: `chat_station_active`, `chat_ws_group` and the workspace buckets that second
+// index served (`chat_ws_counts`). An older app's are read past, the buckets dropped as the database opens, the indexes
+// by the register's step; made again by a downgrade they go again; a handle that may not write leaves them.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+/// The older app's statements of them.
+let CRT_INDEXES : Array[String] = [
+  "CREATE INDEX chat_station_active ON chat (station, archived, last_active DESC) WHERE archived = 0 AND last_active IS NOT NULL",
+  "CREATE INDEX chat_ws_group ON chat (substr(station,1,instr(station,'/')-1),project,coalesce(mine = 1, 0),(coalesce(hidden, 0) = 1),coalesce(watched = 1, 0),coalesce(unread = 1, 0),last_active DESC) WHERE archived = 0 AND coalesce(led, 0) = 0",
+]
+let CRT_WHOLE : Array[String] = [
+  "CREATE TABLE chat_ws_counts(ws TEXT NOT NULL,project TEXT NOT NULL,project_null INTEGER NOT NULL,mine INTEGER NOT NULL,hidden INTEGER NOT NULL,watched INTEGER NOT NULL,unread INTEGER NOT NULL,n INTEGER NOT NULL,group_run INTEGER NOT NULL,asks INTEGER NOT NULL,done INTEGER NOT NULL,alert INTEGER NOT NULL,active INTEGER NOT NULL,PRIMARY KEY(ws,project,project_null,mine,hidden,watched,unread)) WITHOUT ROWID",
+  "CREATE TRIGGER chat_ws_counts_put AFTER INSERT ON chat_counts WHEN instr(new.station,'/')>1 BEGIN INSERT INTO chat_ws_counts VALUES(substr(new.station,1,instr(new.station,'/')-1),new.project,new.project_null,new.mine,new.hidden,new.watched,new.unread,new.n,new.group_run,new.asks,new.done,new.alert,new.active) ON CONFLICT DO UPDATE SET n=n+excluded.n,group_run=group_run+excluded.group_run,asks=asks+excluded.asks,done=done+excluded.done,alert=alert+excluded.alert,active=active+excluded.active; END",
+  "CREATE TRIGGER chat_ws_counts_set AFTER UPDATE ON chat_counts WHEN instr(old.station,'/')>1 BEGIN UPDATE chat_ws_counts SET n=n-old.n+new.n,group_run=group_run-old.group_run+new.group_run,asks=asks-old.asks+new.asks,done=done-old.done+new.done,alert=alert-old.alert+new.alert,active=active-old.active+new.active WHERE ws=substr(old.station,1,instr(old.station,'/')-1) AND project=old.project AND project_null=old.project_null AND mine=old.mine AND hidden=old.hidden AND watched=old.watched AND unread=old.unread; DELETE FROM chat_ws_counts WHERE new.n<=0 AND ws=substr(old.station,1,instr(old.station,'/')-1) AND project=old.project AND project_null=old.project_null AND mine=old.mine AND hidden=old.hidden AND watched=old.watched AND unread=old.unread AND n<=0; END",
+  "CREATE TRIGGER chat_ws_counts_drop AFTER DELETE ON chat_counts WHEN old.n>0 AND instr(old.station,'/')>1 BEGIN UPDATE chat_ws_counts SET n=n-old.n,group_run=group_run-old.group_run,asks=asks-old.asks,done=done-old.done,alert=alert-old.alert,active=active-old.active WHERE ws=substr(old.station,1,instr(old.station,'/')-1) AND project=old.project AND project_null=old.project_null AND mine=old.mine AND hidden=old.hidden AND watched=old.watched AND unread=old.unread; DELETE FROM chat_ws_counts WHERE ws=substr(old.station,1,instr(old.station,'/')-1) AND project=old.project AND project_null=old.project_null AND mine=old.mine AND hidden=old.hidden AND watched=old.watched AND unread=old.unread AND n<=0; END",
+]
+/// As it leaves them while their fill is under way.
+let CRT_FILLING : Array[String] = [
+  "CREATE TABLE chat_ws_counts(ws TEXT NOT NULL,project TEXT NOT NULL,project_null INTEGER NOT NULL,mine INTEGER NOT NULL,hidden INTEGER NOT NULL,watched INTEGER NOT NULL,unread INTEGER NOT NULL,n INTEGER NOT NULL,group_run INTEGER NOT NULL,asks INTEGER NOT NULL,done INTEGER NOT NULL,alert INTEGER NOT NULL,active INTEGER NOT NULL,PRIMARY KEY(ws,project,project_null,mine,hidden,watched,unread)) WITHOUT ROWID",
+  "CREATE TABLE chat_ws_counts_fill(k INTEGER PRIMARY KEY CHECK(k=1),station TEXT NOT NULL,project TEXT NOT NULL,project_null INTEGER NOT NULL,mine INTEGER NOT NULL,hidden INTEGER NOT NULL,watched INTEGER NOT NULL,unread INTEGER NOT NULL) WITHOUT ROWID",
+  "CREATE TRIGGER chat_ws_counts_fill_put AFTER INSERT ON chat_counts WHEN instr(new.station,'/')>1 AND (new.station,new.project,new.project_null,new.mine,new.hidden,new.watched,new.unread) <= (SELECT station,project,project_null,mine,hidden,watched,unread FROM chat_ws_counts_fill WHERE k=1) BEGIN INSERT INTO chat_ws_counts VALUES(substr(new.station,1,instr(new.station,'/')-1),new.project,new.project_null,new.mine,new.hidden,new.watched,new.unread,new.n,new.group_run,new.asks,new.done,new.alert,new.active) ON CONFLICT DO UPDATE SET n=n+excluded.n,group_run=group_run+excluded.group_run,asks=asks+excluded.asks,done=done+excluded.done,alert=alert+excluded.alert,active=active+excluded.active; END",
+  "CREATE TRIGGER chat_ws_counts_fill_set AFTER UPDATE ON chat_counts WHEN instr(old.station,'/')>1 AND (old.station,old.project,old.project_null,old.mine,old.hidden,old.watched,old.unread) <= (SELECT station,project,project_null,mine,hidden,watched,unread FROM chat_ws_counts_fill WHERE k=1) BEGIN UPDATE chat_ws_counts SET n=n-old.n+new.n,group_run=group_run-old.group_run+new.group_run,asks=asks-old.asks+new.asks,done=done-old.done+new.done,alert=alert-old.alert+new.alert,active=active-old.active+new.active WHERE ws=substr(old.station,1,instr(old.station,'/')-1) AND project=old.project AND project_null=old.project_null AND mine=old.mine AND hidden=old.hidden AND watched=old.watched AND unread=old.unread; DELETE FROM chat_ws_counts WHERE new.n<=0 AND ws=substr(old.station,1,instr(old.station,'/')-1) AND project=old.project AND project_null=old.project_null AND mine=old.mine AND hidden=old.hidden AND watched=old.watched AND unread=old.unread AND n<=0; END",
+  "CREATE TRIGGER chat_ws_counts_fill_drop AFTER DELETE ON chat_counts WHEN old.n>0 AND instr(old.station,'/')>1 AND (old.station,old.project,old.project_null,old.mine,old.hidden,old.watched,old.unread) <= (SELECT station,project,project_null,mine,hidden,watched,unread FROM chat_ws_counts_fill WHERE k=1) BEGIN UPDATE chat_ws_counts SET n=n-old.n,group_run=group_run-old.group_run,asks=asks-old.asks,done=done-old.done,alert=alert-old.alert,active=active-old.active WHERE ws=substr(old.station,1,instr(old.station,'/')-1) AND project=old.project AND project_null=old.project_null AND mine=old.mine AND hidden=old.hidden AND watched=old.watched AND unread=old.unread; DELETE FROM chat_ws_counts WHERE ws=substr(old.station,1,instr(old.station,'/')-1) AND project=old.project AND project_null=old.project_null AND mine=old.mine AND hidden=old.hidden AND watched=old.watched AND unread=old.unread AND n<=0; END",
+]
+let CRT_REFILL : String = "INSERT INTO chat_ws_counts SELECT substr(station,1,instr(station,'/')-1),project,project_null,mine,hidden,watched,unread,n,group_run,asks,done,alert,active FROM chat_counts WHERE instr(station,'/')>1 ON CONFLICT DO UPDATE SET n=n+excluded.n,group_run=group_run+excluded.group_run,asks=asks+excluded.asks,done=done+excluded.done,alert=alert+excluded.alert,active=active+excluded.active"
+
+fn crt_left(db : sql::Sql, like : String) -> Int {
+  prb_count(db, "SELECT count(*) FROM sqlite_master WHERE name GLOB '" + like + "'")
+}
+
+fn crt_indexes_left(db : sql::Sql) -> Int {
+  prb_count(db, "SELECT count(*) FROM sqlite_master WHERE name IN ('chat_station_active', 'chat_ws_group')")
+}
+
+fn crt_older(db : sql::Sql, filling : Bool) -> Unit {
+  for q in CRT_INDEXES { mt_run(db, q) }
+  for q in (if filling { CRT_FILLING } else { CRT_WHOLE }) { mt_run(db, q) }
+  mt_run(db, if filling { "INSERT INTO chat_ws_counts_fill VALUES (1, 'ws/a', 'p0', 0, 0, 0, 0, 0)" } else { CRT_REFILL })
+}
+
+/// The kept buckets are what the rows say, and a workspace's groups are read of them.
+fn crt_right(db : sql::Sql, label : String) -> Unit {
+  let kept = "SELECT station, project, project_null, sum(n), sum(group_run), sum(asks), sum(done), sum(alert) FROM chat_counts GROUP BY 1, 2, 3"
+  let rows = "SELECT station, coalesce(project, ''), project IS NULL, count(*), sum(state IS 'run'), sum(coalesce(asks = 1, 0)), sum(tone IS 'done'), sum(tone IS 'alert') FROM chat WHERE archived = 0 AND coalesce(led, 0) = 0 GROUP BY 1, 2, 3"
+  for diff in [kept + " EXCEPT " + rows, rows + " EXCEPT " + kept] {
+    cis_must(prb_count(db, "SELECT count(*) FROM (" + diff + ")") == 0, label + ": counts")
+  }
+  let q = store::ChatWindowQuery::{ stations: ["ws/a", "ws/b"], mine: false, hidden: 2, watching: false, apart_threads: [], apart_sessions: [], limit: 10 }
+  match store::query_chat_group_sums(db, q, store::chat_list_filter_none()) {
+    sql::SqlResult::Ok(sums) => {
+      let mut n = 0
+      let mut latest = 0L
+      for s in sums {
+        n += s.chat_count
+        if s.latest > latest { latest = s.latest }
+      }
+      cis_must(n == prb_count(db, "SELECT count(*) FROM chat WHERE archived = 0 AND coalesce(led, 0) = 0"), label + ": groups")
+      let want = mt_rows(db, "SELECT max(last_active) FROM chat WHERE archived = 0 AND coalesce(led, 0) = 0")
+      cis_must(sql::col_opt_int64(want[0], 0) == Some(latest), label + ": latest")
+    }
+    sql::SqlResult::Err(e) => panic(label + ": " + e.message)
+  }
+}
+
+test "an older app's chat_station_active, chat_ws_group and workspace buckets go, and go again after a downgrade" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let made = mt_core(rt, s)
+  cis_must(crt_left(made.db, "chat_ws_*") == 0 && crt_indexes_left(made.db) == 0, "a new database makes none")
+  cis_seed(made.db)
+  cis_must(store::maint_chat_counts(made.db, None) is store::MaintStepped::More(false), "counted")
+  made.db.close()
+  for i, filling in [false, true, false] {
+    let label = "round " + i.to_string()
+    let older = prb_open(s, MT_ACCT)
+    crt_older(older, filling)
+    // (it writes on with its own triggers)
+    mt_run(older, "UPDATE chat SET state = 'run', last_active = last_active + 1000 WHERE id = 'c" + (2 + i * 3).to_string() + "'")
+    older.close()
+    let core = cis_open(rt, s)
+    let db = core.db
+    cis_must(crt_left(db, "chat_ws_counts*") == 0, label + ": the buckets go at the open")
+    cis_must(crt_indexes_left(db) == 2 && db.indexes_later.length() == 0, label + ": the indexes stay till after the first views, no read without its own")
+    crt_right(db, label + " opened")
+    mt_run(db, "UPDATE chat SET tone = 'done', last_active = last_active + 5000 WHERE id = 'c" + (3 + i * 3).to_string() + "'")
+    core.maint_open()
+    let _ = core.maint_run()
+    cis_must(crt_indexes_left(db) == 0 && cis_slim_made(db), label + ": the indexes go")
+    crt_right(db, label + " after")
+    db.close()
+    let from = s.ran.length()
+    let again = cis_open(rt, s)
+    for n in from..<s.ran.length() {
+      cis_must(!s.ran[n].starts_with("DROP ") && !s.ran[n].starts_with("CREATE "), label + ": opened again: " + s.ran[n])
+    }
+    again.db.close()
+  }
+  s.dispose()
+}
+
+test "a database that may not be written keeps an older app's indexes and buckets, and reads past them" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let made = mt_core(rt, s)
+  cis_seed(made.db)
+  cis_must(store::maint_chat_counts(made.db, None) is store::MaintStepped::More(false), "counted")
+  made.db.close()
+  let older = prb_open(s, MT_ACCT)
+  crt_older(older, false)
+  let version = prb_count(older, "PRAGMA user_version")
+  prb_exec(older, "PRAGMA user_version=99")
+  older.close()
+  let h = match store::open_account_db(s.sh, MT_ACCT) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  cis_must(h.read_only && crt_left(h.db, "chat_ws_counts*") == 4 && crt_indexes_left(h.db) == 2, "left as they are")
+  crt_right(h.db, "read only")
+  h.db.close()
+  let raw = prb_open(s, MT_ACCT)
+  prb_exec(raw, "PRAGMA user_version=" + version.to_string())
+  raw.close()
+  let core = cis_open(rt, s)
+  cis_must(crt_left(core.db, "chat_ws_counts*") == 0, "written again, they go")
+  crt_right(core.db, "writable")
+  core.db.close()
+  s.dispose()
+}

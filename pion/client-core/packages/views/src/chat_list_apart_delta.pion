@@ -173,7 +173,7 @@ fn shrink_window_from_rows(
 }
 
 /// Apply a pure add or remove of 1..8 canonical `apart` keys directly to cached counts,
-/// `group_sums`, and `workspace_sums`, reusing the single index point lookup for `shrink_window`.
+/// and `group_sums`, reusing the single index point lookup for `shrink_window`.
 /// Returns `Some(shrink_opt)` when delta succeeded (caller skips `drop_changed_counts`), or `None`
 /// to fall back cleanly to the existing `drop_changed_counts` + `shrink_window` path.
 fn ListReads::try_apart_delta_and_shrink(
@@ -264,20 +264,6 @@ fn ListReads::try_apart_delta_and_shrink(
         if !ok { self.drop_groups(st) }
       }
       _ => ()
-    }
-  }
-  if self.group_sums.length() == 0 {
-    match self.workspace_sums {
-      Some((sums, idx)) => {
-        let mut ok = true
-        for row in effective_rows {
-          if !change_group_delta(sums, idx, row, sign) { ok = false; break }
-        }
-        if !ok || idx.pending.length() > 0 {
-          self.workspace_sums = None
-        }
-      }
-      None => ()
     }
   }
   let can_shrink = flat &&

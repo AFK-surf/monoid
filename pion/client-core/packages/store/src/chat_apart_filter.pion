@@ -7,7 +7,7 @@ import "base_codec"
 import "sql"
 
 /// One live row matched by an `apart` key delta, carrying the exact fields needed to update
-/// `counts`, `group_sums`, `workspace_sums`, and the flat window in one covering/key lookup.
+/// `counts`, `group_sums`, and the flat window in one covering/key lookup.
 pub struct ChatApartDeltaRow {
   pub rowid : String
   pub station : String
