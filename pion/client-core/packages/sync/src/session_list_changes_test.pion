@@ -73,6 +73,28 @@ test "session changes: the rows held are offered by digest and an unchanged list
   r.over()
 }
 
+test "session changes: the rows a station lists are read once for the offer, the answer and the pages, and again once one moved" {
+  let r = slc_rig("slc-once", "[" + SLC_A + "," + SLC_B + "]")
+  let rows = "SELECT key, summary FROM session"
+  let kept = r.core.transcripts.sessions_rows
+  let start = r.s.ran.length()
+  ch_must(kept.list(r.core.db, r.st).length() == 2, "a page's list")
+  r.read()
+  r.changes("{\"order\":[\"a\",\"b\"],\"rows\":[]}")
+  ch_must(kept.list(r.core.db, r.st).length() == 2, "a page's list again")
+  ch_must(co_ran(r.s, start, rows) == 1, "one read of the rows: " + co_ran(r.s, start, rows).to_string())
+  // What is held in memory alone shows over the rows kept.
+  let now = "{\"key\":\"b\",\"title\":\"Two\",\"process\":\"busy\"}"
+  ch_must(store::session_volatile_put(r.core.db, r.st, "b", true, now), "held over its row")
+  ch_must(ch_s(kept.list(r.core.db, r.st)[1], "process") == "busy", "as it is now")
+  // A row written is read anew, and another station's list is its own.
+  css_told(r.core, "9", "{\"key\":\"a\",\"title\":\"Renamed\"}")
+  ch_must(ch_s(kept.list(r.core.db, r.st)[0], "title") == "Renamed", "the row as written")
+  ch_must(kept.list(r.core.db, ch_st("st2")).length() == 0, "another station's")
+  ch_must(kept.list(r.core.db, r.st).length() == 2, "the first station's again")
+  r.over()
+}
+
 test "session changes: a row changed, one new, one gone and a new order make the station's list" {
   let r = slc_rig("slc-moved", "[" + SLC_A + "," + SLC_B + "," + SLC_C + "]")
   r.read()

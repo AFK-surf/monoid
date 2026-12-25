@@ -2314,6 +2314,8 @@ test("live contract: POST /changed/threads and /changed/sessions send the held d
       sessions: agents,
       answer(gets) {
         const answers = gets.map(get => {
+          const key = /^\/sessions\/([a-d])\?turns=0&jobs=now$/.exec(get)?.[1];
+          if (key) return { status: 200, body: { key, turns: [], threads: [] } };
           const thread = Number(/^\/threads\/(\d+)\/entries/.exec(get)?.[1]);
           assert.ok(thread > 0, get);
           return { status: 200, body: { last: 1, entries: [{ thread, n: 1, kind: "message", text: "Hello" }] } };

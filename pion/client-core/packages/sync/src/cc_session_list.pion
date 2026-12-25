@@ -37,7 +37,7 @@ fn session_changes_not_taken(status : Int) -> Bool {
 
 fn ClientCore::session_offer(self : ClientCore, st : String) -> Option[SessionOffer] {
   if self.db.is_closed() { return None }
-  match store::sessions_listed_texts(self.db, st) {
+  match self.transcripts.sessions_rows.texts(self.db, st) {
     sql::SqlResult::Ok(texts) if texts.length() > 0 => Some(SessionOffer::{ db: self.db.id, losses: self.db.soon_rollback_count(), texts, rows: Map::new(), sums: [] })
     _ => None
   }
@@ -124,7 +124,7 @@ fn ClientCore::session_list_of_changes(
     }
   }
   let now : Map[String, String] = Map::new()
-  match store::sessions_listed_texts(self.db, st) {
+  match self.transcripts.sessions_rows.texts(self.db, st) {
     sql::SqlResult::Ok(texts) => { for t in texts { now.set(t.0, t.1) } }
     sql::SqlResult::Err(_) => return None
   }
