@@ -232,6 +232,8 @@ struct CloudArchive {
   mut store_stop : Option[CloudStoreStop]
   mut threads : Option[host_mesh::ShutdownTracker]
   mut thread : String
+  /// Images stored encoded anew, as stations before did (`cas_pack`): set by tests of reading those.
+  mut recode : Bool
 }
 
 fn CloudArchive::new(cfg : CloudArchiveConfig, recover_most : Int = CLOUD_RECOVER_MOST) -> CloudArchive {
@@ -256,6 +258,7 @@ fn CloudArchive::new(cfg : CloudArchiveConfig, recover_most : Int = CLOUD_RECOVE
     store_stop: None,
     threads: None,
     thread: "",
+    recode: false,
   }
 }
 
@@ -781,7 +784,7 @@ fn CloudArchive::put_blob(self : CloudArchive, writer : ArchiveWriter, session :
   let (sha,size) = ca_file_sha256(file,cancelled=fn() { self.is_stopping() })?
   if size > CLOUD_BLOB_MOST { return Err("Cloud attachment exceeds 1 GiB") }
   let probe = if size >= 16384L && size <= 16777216L { station_sys::read_range(file,0L,32L) } else { None }
-  let (meta,packed) = if probe is Some(b) && cas_candidate(b,size) { cas_pack(ca_piece(file,0L,size)?) } else {
+  let (meta,packed) = if probe is Some(b) && cas_candidate(b,size) { cas_pack(ca_piece(file,0L,size)?,recode=self.recode) } else {
     (station_replica::FileMeta::{ orig_sha256:sha,orig_size:size,stored_sha256:sha,stored_size:size,codec:"raw" },Bytes::new(0))
   }
   if meta.orig_sha256 != sha || meta.orig_size != size { return Err("Attachment changed during seal") }
