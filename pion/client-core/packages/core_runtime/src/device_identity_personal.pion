@@ -101,35 +101,46 @@ fn DeviceIdentity::personal_id_read_k(self : DeviceIdentity, k : (Result[Option[
       return
     }
     // (another read, or a key made meanwhile, took it first: what it took stands)
-    let may_update = match self.personal_id {
-      Err(e) => e == "not read yet"
-      Ok(None) => self.peek_pub_key.is_some()
-      Ok(Some(_)) => false
-    }
-    if may_update {
-      let cached = match r {
-        Ok(Some(b)) => {
-          let id = personal_bytes_text(b)
-          if is_personal_key_id(id) { Ok(Some(id)) } else { Err("personal-signer-id kept is no key's id") }
+    match self.personal_id {
+      Err(e) if e == "not read yet" => {
+        let cached = match r {
+          Ok(Some(b)) => {
+            let id = personal_bytes_text(b)
+            if is_personal_key_id(id) { Ok(Some(id)) } else { Err("personal-signer-id kept is no key's id") }
+          }
+          Ok(None) => Ok(None)
+          Err(e2) => Err(self.read_fault("personal-signer-id not read: " + e2))
         }
-        Ok(None) => Ok(None)
-        Err(e2) => Err(self.read_fault("personal-signer-id not read: " + e2))
+        self.personal_id = match self.peek_pub_key {
+          Some(peek) => match peek(PERSONAL_KEY, true) {
+            Ok(Some(id)) if is_personal_key_id(id) => {
+              // Authenticated SFV2 envelope is authoritative over missing or stale cache.
+              if cached != Ok(Some(id)) {
+                keep.set_plain(PERSONAL_KEY_ID, id.to_bytes(), fn(_ : Result[Unit, String]) -> Unit { () })
+              }
+              Ok(Some(id))
+            }
+            Ok(Some(_)) => Err("personal-signer envelope pub_key is invalid")
+            Ok(None) => cached
+            Err(pe) => Err(self.read_fault("personal-signer not verified: " + pe))
+          }
+          None => cached
+        }
       }
-      self.personal_id = match self.peek_pub_key {
+      Ok(None) =>
+      match self.peek_pub_key {
         Some(peek) => match peek(PERSONAL_KEY, true) {
           Ok(Some(id)) if is_personal_key_id(id) => {
-            // Authenticated SFV2 envelope is authoritative over missing or stale cache.
-            if cached != Ok(Some(id)) {
-              keep.set_plain(PERSONAL_KEY_ID, id.to_bytes(), fn(_ : Result[Unit, String]) -> Unit { () })
-            }
-            Ok(Some(id))
+            self.personal_id = Ok(Some(id))
+            keep.set_plain(PERSONAL_KEY_ID, id.to_bytes(), fn(_ : Result[Unit, String]) -> Unit { () })
           }
-          Ok(Some(_)) => Err("personal-signer envelope pub_key is invalid")
-          Ok(None) => cached
-          Err(pe) => Err(self.read_fault("personal-signer not verified: " + pe))
+          Ok(Some(_)) => self.personal_id = Err("personal-signer envelope pub_key is invalid")
+          Ok(None) => ()
+          Err(pe) => self.personal_id = Err(self.read_fault("personal-signer not verified: " + pe))
         }
-        None => cached
+        None => ()
       }
+      _ => ()
     }
     k(self.personal_id)
   })
@@ -425,9 +436,10 @@ pub fn DeviceIdentity::sign_personal(self : DeviceIdentity, handle : Int, bytes 
   }
 }
 
-/// The key of id `id`, made with nobody asked and taken up by nothing (`beginQuietly`'s `#keyFresh`), forgotten: its id
-/// no longer kept, so the next quiet begin makes another (the sealed seed left as `personal-lock.ts` leaves it, read by
-/// nothing without its id). Nothing where another id is kept now, or the id's removal failed; `k` with whether it went.
+/// Forget the quiet key `id` (`beginQuietly`'s `#keyFresh`) when nothing else has taken it up. Removes plain
+/// `PERSONAL_KEY_ID` first so a crash leaves no dangling id, then deletes sealed `PERSONAL_KEY` without prompting so
+/// `secure/v2` does not resurrect it on retry or restart. Answers `false` when closed, another id is kept, or either
+/// removal fails (keeping `personal_id` while an authoritative sealed envelope remains).
 pub fn DeviceIdentity::forget_fresh_personal_k(self : DeviceIdentity, id : String, k : (Bool) -> Unit) -> Unit {
   let keep = match self.personal_keep {
     Some(x) => x
@@ -445,6 +457,10 @@ pub fn DeviceIdentity::forget_fresh_personal_k(self : DeviceIdentity, id : Strin
       done()
       k(gone)
     }
+    if self.closed {
+      finish(false)
+      return
+    }
     // (only the key made with nobody asked and taken up by nothing since, still the one kept)
     if self.personal_fresh != Some(id) {
       finish(false)
@@ -460,18 +476,43 @@ pub fn DeviceIdentity::forget_fresh_personal_k(self : DeviceIdentity, id : Strin
         return
       }
     }
-    // (its seed kept beside it wiped first, whatever the id's removal comes to)
+    // (its seed kept beside it wiped first, whatever the removal comes to)
     self.clear_fresh_seed_personal()
     keep.delete_plain(PERSONAL_KEY_ID, fn(r : Result[Unit, String]) -> Unit {
+      if self.closed {
+        finish(false)
+        return
+      }
       match r {
-        Ok(_) => {
-          if !self.closed {
-            self.personal_id = Ok(None)
-          }
-          self.clear_fresh_personal()
-          finish(true)
-        }
         Err(_) => finish(false)
+        Ok(_) =>
+        keep.delete_sealed(PERSONAL_KEY, fn(sr : Result[Unit, String]) -> Unit {
+          match sr {
+            Ok(_) => {
+              if !self.closed {
+                self.personal_id = Ok(None)
+              }
+              self.clear_fresh_personal()
+              finish(true)
+            }
+            Err(_) => {
+              if !self.closed {
+                let sealed_authoritative = match self.peek_pub_key {
+                  Some(peek) => match peek(PERSONAL_KEY, true) {
+                    Ok(None) => false
+                    _ => true
+                  }
+                  None => false
+                }
+                if !sealed_authoritative {
+                  self.personal_id = Err("not read yet")
+                  self.clear_fresh_personal()
+                }
+              }
+              finish(false)
+            }
+          }
+        })
       }
     })
   })
