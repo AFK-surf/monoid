@@ -1,0 +1,142 @@
+fn mbl_open(capacity : Int, lines : Int) -> Mailbox[Int] {
+  let opened : Result[Mailbox[Int], String] = Mailbox::with_lines(capacity, lines)
+  match opened { Ok(b) => b; Err(e) => panic(e) }
+}
+
+fn mbl_say(box : Mailbox[Int], n : Int, opens~ : Bool = true, bytes~ : Int = 1) -> String {
+  match box.send_on("a", n, "t", bytes, opens, fn(last : Int) -> Option[(Int, Int)] { if last >= 100 && n >= 100 { Some((last + n, 1)) } else { None } }) {
+    LineSend::Placed => "placed"
+    LineSend::Joined => "joined"
+    LineSend::Stopped => "stopped"
+  }
+}
+
+fn mbl_rest(box : Mailbox[Int]) -> String {
+  let out : Array[String] = []
+  while true { match box.receive() { Some(n) => out.push(n.to_string()); None => break } }
+  out.join(" ")
+}
+
+test "a line stands in one place in its order, let into a mailbox full of messages, and others have their turn between its messages" {
+  let box = mbl_open(1, 1)
+  debug_assert(box.send(1) && !box.try_send(2), "full")
+  debug_assert(mbl_say(box, 10) == "placed" && mbl_say(box, 11) == "joined" && mbl_say(box, 12, opens=false) == "joined", "the line is let in")
+  debug_assert(mbl_say(box, 100) == "joined" && mbl_say(box, 101) == "joined", "two put together")
+  debug_assert(box.most_waiting() == 5, "as many as there are places and messages on lines")
+  debug_assert(box.receive() == Some(1) && box.receive() == Some(10) && box.waiting(), "the line is not over")
+  debug_assert(box.try_send(2), "room again")
+  debug_assert(mbl_rest(box) == "2 11 12 201", "another first, then the line as it was sent")
+  debug_assert(!box.waiting() && box.try_send(3) && !box.try_send(4), "each place given back once")
+}
+
+test "a message sent as a line's last was just taken has a place and a wake of its own" {
+  let box = mbl_open(4, 4)
+  for by_next in [false, true] {
+    debug_assert(mbl_say(box, 1) == "placed", "opened")
+    if by_next {
+      debug_assert(mbl_say(box, 2) == "joined", "behind it")
+      debug_assert(box.receive() == Some(1), "the first")
+      // Come before the last was taken: taken with the line.
+      debug_assert(mbl_say(box, 3) == "joined", "while in hand")
+      debug_assert(box.next_on("a", fn(_ : Int) -> Bool { true }) == Some(2), "the next in hand")
+      debug_assert(box.next_on("a", fn(n : Int) -> Bool { n != 3 }) is None, "one not wanted is left")
+      debug_assert(box.waiting() && box.next_on("a", fn(_ : Int) -> Bool { true }) == Some(3), "and still there")
+    } else {
+      debug_assert(box.receive() == Some(1), "the only one")
+    }
+    debug_assert(!box.waiting(), "nothing left")
+    // Come right after: never held to be told by the place just given up.
+    debug_assert(box.next_on("a", fn(_ : Int) -> Bool { true }) is None, "the line is over")
+    debug_assert(mbl_say(box, 4) == "placed" && box.waiting() && box.receive() == Some(4) && !box.waiting(), "seen by itself")
+  }
+}
+
+test "a sender over a line's most waits until something of it is taken, or the mailbox stops, and what was sent is still received" (w : World) {
+  let box = mbl_open(4, 4)
+  let waits = fn() -> Unit {
+    let mut there = false
+    while !there { box.lines.with_lock(fn(ls) { there = match ls.open.get("a") { Some(l) => l.room is Some(_); None => false } }) }
+  }
+  let said : Channel[String] = Channel::new(4)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { for n in 1..<5 { let _ = said.send(mbl_say(box, n, bytes=LINE_MOST_BYTES)) } })
+    debug_assert(said.recv() == Some("placed"), "one too large by itself is let in")
+    waits()
+    debug_assert(box.receive() == Some(1), "taken")
+    debug_assert(said.recv() == Some("placed"), "the second goes on")
+    waits()
+    debug_assert(box.receive() == Some(2) && said.recv() == Some("placed"), "and the third")
+    waits()
+    box.stop()
+    debug_assert(said.recv() == Some("stopped"), "the fourth is let go")
+  })
+  debug_assert(mbl_rest(box) == "3", "what was sent is received")
+  let left = mbl_open(1, 1)
+  for n in 1..<5 { let _ = mbl_say(left, n) }
+  debug_assert(left.receive() == Some(1), "one taken, the line in hand")
+  left.stop()
+  debug_assert(mbl_rest(left) == "2 3 4" && mbl_say(left, 5) == "stopped" && mbl_say(left, 5, opens=false) == "stopped", "all of it, then nothing more")
+}
+
+test "a line is open only with its place in the queue: what is sent while its opener waits for one is never told it joined and then lost to a stop" (w : World) {
+  let box = mbl_open(4, 1)
+  debug_assert(box.line_place().recv() is Some(_), "every place for lines is taken")
+  let said : Channel[String] = Channel::new(2)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { let _ = said.send("asks"); let _ = said.send(mbl_say(box, 1)) })
+    debug_assert(said.recv() == Some("asks"), "the opener")
+    for _ in 0..<2000 {
+      debug_assert(mbl_say(box, 2, opens=false) == "placed" && box.receive() == Some(2), "by itself, and received")
+    }
+    box.stop()
+    debug_assert(said.recv() == Some("stopped"), "the opener is let go")
+  })
+  debug_assert(mbl_rest(box) == "", "nothing was taken in")
+}
+
+test "a message is taken in or refused in one step: what a stop finds sent is just what senders were told was" (w : World) {
+  for round in 0..<100 {
+    let box = mbl_open(64, 4)
+    let sent : Channel[Int] = Channel::new(4096)
+    let begun : Channel[Bool] = Channel::new(4)
+    let mut taken : Array[Int] = []
+    scope(w, fn(s : Scope) -> Unit {
+      for t in 0..<4 {
+        spawn(s, fn() -> Unit {
+          let _ = begun.send(true)
+          for i in 0..<16 { let n = t * 100 + i; if (if i % 2 == 0 { box.send(n) } else { box.try_send(n) }) { let _ = sent.send(n) } }
+        })
+      }
+      for _ in 0..<4 { let _ = begun.recv() }
+      box.stop()
+    })
+    while true { match box.receive() { Some(n) => taken.push(n); None => break } }
+    sent.close()
+    let told : Map[Int, Bool] = Map::new()
+    while true { match sent.recv() { Some(n) => told.set(n, true); None => break } }
+    debug_assert(taken.length() == told.length(), "round " + round.to_string() + ": " + taken.length().to_string() + " of " + told.length().to_string())
+    for n in taken { debug_assert(told.contains(n), "received though refused: " + n.to_string()) }
+    box.release(w)
+  }
+}
+
+test "a mailbox has no fewer lines than none" {
+  let refused : Result[Mailbox[Int], String] = Mailbox::with_lines(1, -1)
+  debug_assert(refused is Err(_), "no fewer lines than none")
+}
+
+test "a message stands in the queue only under the lock a stop closes it with" (w : World) {
+  let box = mbl_open(1, 1)
+  let said : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    let old = box.ready.lock()
+    spawn(s, fn() -> Unit { let _ = said.send(box.send(1)) })
+    while box.slots.try_recv() is Ok(_) { let _ = box.slots.send(0) }
+    // The sender has its slot.
+    let mut early = false
+    for _ in 0..<200000 { if box.places.try_recv() is Ok(_) || box.queue.try_recv() is Ok(_) { early = true } }
+    box.set_ready(old, old.balance, old.closing)
+    debug_assert(said.recv() == Some(true) && !early, "nothing of it is in the queue before")
+  })
+  debug_assert(mbl_rest(box) == "1", "then all of it")
+}

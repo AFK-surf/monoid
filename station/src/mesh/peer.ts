@@ -17,6 +17,7 @@ import { answerLock, answerLockBootstrap } from "./lock-sync.ts";
 import { answerMarks, stationMarksOf } from "./station-marks.ts";
 import { answerRecords, wsRecordsOf } from "./ws-records.ts";
 import { answerWays, waysOf } from "./ways.ts";
+import { type RigWait, rigNeedsGrant } from "./rig-gate.ts";
 import { goesThrough, onRelaysChanged, stationAddr } from "./relays.ts";
 import { peerRelaysOf } from "./peer-relays.ts";
 import { Reader } from "./serve.ts";
@@ -601,6 +602,13 @@ export function peerCall(
       && (cloud.state?.joined ?? []).some((j) => j.workspace === workspace && j.peers.some((p) => p?.id === target));
     const ws = proof || offered ? workspace : workspaceFor(cloud, target, workspace, outside);
     askedIn.set(target, ws);
+    const gate: RigWait | null = rigNeedsGrant(request?.method) ? { until: null } : null;
+    const first = gate && cloud.rigFirst?.(ws, target, gate);
+    if (first != null) {
+      await first;
+      // (still this workspace's after the wait)
+      workspaceFor(cloud, target, ws, outside);
+    }
     // (a background sync to a station whose dial timed out a moment ago: not dialed again until its cooldown is over,
     // nothing sent; one open or being dialed is taken as any request takes it)
     if (!offered && request?.[REUSE_ONLY] !== true && isBackgroundSyncMethod(request?.method) && syncOfflineUntil.has(target)) {
@@ -699,7 +707,6 @@ export function peerCall(
         if (!conn.alpn().equals(PEER_BYTES_ALPN) && body !== null) throw new NoBytes("that station takes files only in chunks (it is not updated yet)");
         try {
           stream = await open(conn);
-          break;
         } catch (error) {
           if (attempt > 0 || !reused || reuseOnly || !closedBeforeWrite(conn, error)) throw error;
           if (connections.get(target) === conn) connections.delete(target);
@@ -709,7 +716,19 @@ export function peerCall(
           opened = null;
           if (stale !== null) void stale.reset(STOPPED).catch(() => {});
           log.info("mesh", "a station's kept connection was closed before a request went on it: dialed anew", { peer: target.slice(0, 12) });
+          continue;
         }
+        const ended = gate && cloud.rigFirst?.(ws, target, gate);
+        if (ended == null) break;
+        // (a grant ended while it was dialed: nothing written, its stream let go, and it goes from the start once the rig
+        // was told; given up meanwhile, it is as one whose connection never came)
+        opened = null;
+        conn = null;
+        void stream.reset(STOPPED).catch(() => {});
+        await ended;
+        workspaceFor(cloud, target, ws, outside);
+        if (dialTimedOut) throw new NoLink(NOT_CONNECTED);
+        attempt = -1;
       }
       if (!conn.alpn().equals(PEER_BYTES_ALPN)) {
         const before = received(conn);

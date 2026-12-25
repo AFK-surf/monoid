@@ -2,6 +2,7 @@ import "station_jobs"
 import "host_native"
 import "base_codec"
 import "crypto"
+import "js_json"
 import "station_common"
 import "station_drivers"
 import "station_ops"
@@ -258,8 +259,12 @@ fn sh_mkdir_p(w : Option[World], path : String) -> Bool {
   match w { Some(w) => fs_mkdir_p(w,path); None => station_sys::mkdir_p(path) }
 }
 
+fn format_sh_log_line(ms : Int64, msg : String) -> String {
+  js_json::format_iso_ms(ms) + "  WARN " + msg
+}
+
 fn sh_log(w : Option[World], msg : String) -> Unit {
-  match w { Some(w) => io_eprintln(w,msg); None => () }
+  match w { Some(w) => io_eprintln(w, format_sh_log_line(clock_now_ms(w), msg)); None => () }
 }
 
 fn sh_now(w : Option[World]) -> Int64 {

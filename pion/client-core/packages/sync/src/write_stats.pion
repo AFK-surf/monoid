@@ -38,6 +38,7 @@ pub fn take_write_stats(cores : Array[ClientCore]) -> Array[(String, String)] {
     ("stillfail.pref.write_top", merge_db_write_top(dbs, store::take_pref_writes)),
     ("stillfail.session.summary_diff", merge_db_write_top(dbs, store::take_session_summary_diffs)),
     ("stillfail.chat.json_diff", take_chat_json_diffs_all(cores)),
+    ("stillfail.vault.write_fields", take_vault_field_writes_all(cores)),
   ] {
     if said.1 != "" { out.push(said) }
   }

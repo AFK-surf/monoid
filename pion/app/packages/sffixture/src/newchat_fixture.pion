@@ -681,7 +681,7 @@ fn fix_from_maple(o : codec::Json) -> codec::Json {
 fn fix_route_ask(route : String) -> codec::Json {
   let s = fn(x : String) { codec::Json::String(x) }
   let (note, there, action) = if route == "move" {
-    ("此模型在 Maple 上，使用前需将对话迁移过去。", "对话会迁到这台 station 继续，文件和执行历史留在原 station。", "迁移并使用")
+    ("此模型在 Maple 上，使用前需将对话迁移过去。", "对话会迁到这台 station 继续。文件和执行历史留在原 station，文件长期没人用会自动清理。", "迁移并使用")
   } else {
     ("此模型在 Maple 上，新对话会改在那里运行。", "新对话会在这台 station 上运行。", "使用")
   }

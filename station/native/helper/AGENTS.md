@@ -27,3 +27,6 @@
 - `control` is input that reaches every app. From macOS 27.3 a person may allow it for chosen apps alone, and
   `AXIsProcessTrusted` says yes to that too: ask `Control.now()` only, and say the narrower one as `controlChosen`.
 - Nothing asks macOS for a grant unless a person asked for what needs it (a press in the app, a view opened).
+- Its Swift tests run one at a time (`node scripts/helper-tests.ts`, on a Mac; `helper-tests` runs them): they wait on
+  threads, and side by side on a Mac of few cores they hold every thread that what they wait for needs. A test that
+  takes 60 s is ended and fails.

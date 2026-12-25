@@ -707,7 +707,7 @@ fn drain_probe_child(
 }
 
 // `claude auth status` for config directory `home` (profiles.ts): whether it says it is signed in, its email,
-// subscriptionType, and rateLimitTier (Ok(None): it did not answer as it does; Err: pool egress refused before spawn).
+// subscriptionType, and rateLimitTier (Ok(None): cancelled; Err: pre-spawn refusal or failure logged with redacted diagnostics).
 fn claude_auth_status(
   w : World,
   stop : host_runtime::CancelToken,
@@ -726,24 +726,96 @@ fn claude_auth_status(
   }
   let run_argv = pool_cgroup_prepare_spawn(w, ["claude","auth","status"], env, unset)?
   let options = proc::SpawnOptions::{..proc::spawn_options(),cwd:home,env_set:env,env_unset:unset}
-  let child = match proc::child_spawn(w,run_argv,options) { Ok(c) => c; Err(_) => return Ok(None) }
-  proc::child_close_stdin(w,child)
-  let text = StringBuilder::new()
-  let deadline = clock_monotonic_us() / 1000L + 30000L
-  while clock_monotonic_us() / 1000L < deadline && !host_runtime::cancelled(stop) {
-    let _ = proc::child_read_stderr_timeout(w,child,65536,0)
-    match proc::child_read_stdout_timeout(w,child,65536,100) {
-      Ok(Data(bytes)) => text.write_string(bytes.to_string())
-      Ok(Timeout) => ()
-      _ => break
+  let child = match proc::child_spawn(w,run_argv,options) {
+    Ok(c) => c
+    Err(e) => {
+      let (short_err, log_detail) = claude_auth_status_spawn_error(e.to_string())
+      io_eprintln(w, claude_auth_status_log_line(profile_id, log_detail))
+      return Err("claude auth status: " + short_err)
     }
   }
-  let _ = proc::child_kill_tree(w,child)
-  let _ = proc::child_wait(w,child)
+  proc::child_close_stdin(w,child)
+  let stderr_tail = StderrTail::new()
+  let stdout_buf = StringBuilder::new()
+  let mut stdout_len = 0
+  let mut stdout_truncated = false
+  let mut out_ended = false
+  let mut err_ended = false
+  let mut timed_out = false
+  let deadline = clock_monotonic_us() / 1000L + 30000L
+  while (!out_ended || !err_ended) && !host_runtime::cancelled(stop) {
+    if clock_monotonic_us() / 1000L >= deadline {
+      timed_out = true
+      break
+    }
+    let mut err_got = false
+    if !err_ended {
+      let err_wait_ms = if out_ended { 50 } else { 0 }
+      match proc::child_read_stderr_timeout(w,child,65536,err_wait_ms) {
+        Ok(Data(bytes)) => {
+          stderr_tail.push(bytes)
+          err_got = true
+        }
+        Ok(Timeout) => ()
+        _ => err_ended = true
+      }
+    }
+    if !out_ended {
+      let out_wait_ms = if err_got { 0 } else if err_ended { 50 } else { 20 }
+      match proc::child_read_stdout_timeout(w,child,65536,out_wait_ms) {
+        Ok(Data(bytes)) => {
+          let chunk = bytes.to_string()
+          if stdout_len < CLAUDE_AUTH_STATUS_STDOUT_MAX {
+            let room = CLAUDE_AUTH_STATUS_STDOUT_MAX - stdout_len
+            if chunk.length() <= room {
+              stdout_buf.write_string(chunk)
+              stdout_len += chunk.length()
+            } else {
+              stdout_buf.write_string(claude_auth_status_cut_bytes(chunk, room))
+              stdout_len = CLAUDE_AUTH_STATUS_STDOUT_MAX
+              stdout_truncated = true
+            }
+          } else {
+            stdout_truncated = true
+          }
+        }
+        Ok(Timeout) => ()
+        _ => out_ended = true
+      }
+    }
+  }
+  let mut status : Option[Result[proc::ExitStatus, String]] = None
+  if out_ended && err_ended && !timed_out && !host_runtime::cancelled(stop) {
+    while status.is_none() && clock_monotonic_us() / 1000L < deadline && !host_runtime::cancelled(stop) {
+      match proc::child_try_wait(w,child) {
+        Ok(Some(st)) => status = Some(Ok(st))
+        Ok(None) => sleep_ms(w,2)
+        Err(e) => {
+          status = Some(Err(e.to_string()))
+          break
+        }
+      }
+    }
+    if status.is_none() && !host_runtime::cancelled(stop) {
+      timed_out = true
+    }
+  }
+  let cancelled = host_runtime::cancelled(stop)
+  match status { Some(Ok(_)) => (); _ => { let _ = proc::child_kill_tree(w,child) } }
+  let final_status : Result[proc::ExitStatus, String] = match status {
+    Some(st) => st
+    None => match proc::child_wait(w,child) {
+      Ok(st) => Ok(st)
+      Err(e) => Err(e.to_string())
+    }
+  }
   proc::child_close(w,child)
-  match base_codec::json_parse(text.to_string().trim()) {
-    Ok(j) => Ok(Some((prop(j,"loggedIn") is Bool(true),field(j,"email"),field(j,"subscriptionType"),field(j,"rateLimitTier"))))
-    Err(_) => Ok(None)
+  match claude_auth_status_classify(cancelled, timed_out, final_status, stdout_buf.to_string(), stdout_truncated, stderr_tail.buf, stderr_tail.truncated) {
+    Ok(v) => Ok(v)
+    Err((short_err, log_detail)) => {
+      io_eprintln(w, claude_auth_status_log_line(profile_id, log_detail))
+      Err("claude auth status: " + short_err)
+    }
   }
 }
 

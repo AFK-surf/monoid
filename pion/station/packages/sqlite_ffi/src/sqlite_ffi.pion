@@ -131,6 +131,7 @@ pub fn has_search_match() -> Bool { stq_has_search_match() != 0 }
 extern "C" fn stq_open(path : Ptr, flags : Int, busy_timeout_ms : Int) -> Int64
 extern "C" fn stq_set_no_ckpt_on_close_all(enable : Int) -> Unit
 extern "C" fn stq_set_no_ckpt_on_close(db : Int64, enable : Int) -> Int
+extern "C" fn stq_set_qpsg(db : Int64, enable : Int) -> Int
 extern "C" fn stq_close(db : Int64) -> Int
 extern "C" fn stq_table_use(what : Int) -> Int64
 extern "C" fn stq_errmsg(db : Int64, out_len : Ptr) -> Ptr
@@ -336,6 +337,10 @@ pub fn set_no_ckpt_on_close_all(enable : Bool) -> Unit {
 
 pub fn Db::set_no_ckpt_on_close(self : Db, enable : Bool) -> Bool {
   stq_set_no_ckpt_on_close(self.handle, if enable { 1 } else { 0 }) == 0
+}
+
+pub fn Db::set_qpsg(self : Db, enable : Bool) -> Bool {
+  stq_set_qpsg(self.handle, if enable { 1 } else { 0 }) == 0
 }
 
 pub fn Db::close(self : Db) -> Int {

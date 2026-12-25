@@ -35,7 +35,7 @@ test "archived_workspace policy changed while both leases are held" (w : World) 
     let mut changed = false
     db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
       // lease_archive also checks the row before taking the leases. Wait for the locked check.
-      if sql == "SELECT 1 FROM sessions WHERE key=?1 AND archived_at=?2 AND workspace=?3 AND COALESCE(running,0)=0" && !changed && owner.rooms.held("first") {
+      if sql == ARCHIVE_MATCH_SQL && !changed && owner.rooms.held("first") {
         debug_assert(owner.rooms.held("first") && owner.rooms.held(room), "key and path")
         changed = true
         if value == "" {

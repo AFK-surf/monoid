@@ -3537,7 +3537,8 @@ export class Secrets {
     const r = h.request;
     if (lock !== null && r.ws !== lock.ws) return { see: false, change: false, vault: null };
     if (r.vault === PLAIN) {
-      const own = r.owner === this.#libraryOf(r.ws, viewer);
+      const library = this.#libraryOf(r.ws, viewer);
+      const own = library !== "" && r.owner === library;
       return { see: own, change: own, vault: null };
     }
     if (lock === null) return { see: false, change: false, vault: null };

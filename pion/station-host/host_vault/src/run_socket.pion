@@ -18,7 +18,30 @@ extern "C" fn strlen(path : Ptr) -> Int64
 // Windows' shell takes no listening socket by its descriptor: the proxy's listener is one the shell binds itself.
 fn shell_binds_listeners() -> Bool { station_sys::os_name() == "win32" }
 
+// Extra CA certificates trusted by the vault proxy besides Mozilla's roots: an explicit test `trust_file`, else
+// the station process's own `SSL_CERT_FILE` (or `NODE_EXTRA_CA_CERTS`, never the child command's environment).
+// Fails explicitly if the named file cannot be read or holds no PEM certificate; strict DER validation runs in the
+// shell's `tls_config_with_strict_ca` on every upstream TLS dial.
+fn resolve_proxy_trust(w : World, trust_file : String) -> Result[String, String] {
+  let pem = if trust_file != "" {
+    match fs_read(w, trust_file) {
+      Ok(p) => p
+      Err(_) => return Err("cannot read the trusted certificates")
+    }
+  } else {
+    match host_native::env_ca_pem()? {
+      Some(p) => p
+      None => return Ok("")
+    }
+  }
+  if !pem.contains("-----BEGIN CERTIFICATE-----") {
+    return Err("invalid caPem: no certificates found")
+  }
+  Ok(pem)
+}
+
 fn VaultDoor::socket_command(self : VaultDoor,w : World,grant : RunGrant,cmd : String,cwd : String,variable : String,env : Map[String,String],end : Int64,keep : Keep,trust_file : String = "",used_hosts : Option[Channel[String]] = None) -> Result[Ran,String] {
+  let trust_pem = if grant.mode == "proxy" { resolve_proxy_trust(w, trust_file)? } else { "" }
   let dir = private_directory()?
   let fd = if grant.mode == "ssh" { vault_ssh_listener((dir + "/agent.sock").as_cstr()) } else if shell_binds_listeners() { -1 } else { tcp_listen(w,"127.0.0.1",0) }
   if fd < 0 && (grant.mode == "ssh" || !shell_binds_listeners()) { let _ = vault_remove_directory(dir.as_cstr()); return Err("cannot open the grant listener") }
@@ -26,6 +49,7 @@ fn VaultDoor::socket_command(self : VaultDoor,w : World,grant : RunGrant,cmd : S
   let ready : Channel[Result[String,String]] = Channel::new(1)
   let result : Channel[Result[Ran,String]] = Channel::new(1)
   let rsa512_refused : Mutex[Array[Bool]] = Mutex::new([false])
+  let ca_error : Mutex[Array[String]] = Mutex::new([])
   scope(w,fn(s : Scope) -> Unit {
     spawn(s,fn() -> Unit {
       let reactor : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
@@ -45,14 +69,15 @@ fn VaultDoor::socket_command(self : VaultDoor,w : World,grant : RunGrant,cmd : S
           } else {
             match Proxy::open(grant,clock_now_ms(w)) {
               Err(e) => { let _ = ready.send(Err(e)) }
-              Ok(proxy) => match fs_write_atomic_bytes(dir + "/ca.pem",proxy_bundle(w,proxy.ca_pem()).to_bytes()) {
+              Ok(proxy) => match fs_write_atomic_bytes(dir + "/ca.pem",proxy_bundle(w,proxy.ca_pem(),extra_ca=trust_pem).to_bytes()) {
                 Err(e) => { let _ = ready.send(Err(e)) }
                 Ok(_) => match proxy_listener(w,fd) {
                   Err(e) => { let _ = ready.send(Err(e)) }
                   Ok((listener,port)) => {
                     let _ = ready.send(Ok("http://run:" + proxy.password + "@127.0.0.1:" + port.to_string()))
                     let on_use = match used_hosts { Some(ch) => Some(fn(h : String) -> Unit { let _ = ch.send(h) }); None => None }
-                    listen_shell(w,stop,listener,end,fn(conn : Int64,ms : Int) -> Unit { let _ = proxy.connection(w,conn,stop,ms,active,trust_file=trust_file,on_use=on_use) })
+                    let on_ca_error = fn(err : String) -> Unit { ca_error.with_lock(fn(errs) { if errs.length() == 0 { errs.push(err) } }) }
+                    listen_shell(w,stop,listener,end,fn(conn : Int64,ms : Int) -> Unit { let _ = proxy.connection(w,conn,stop,ms,active,trust_pem=trust_pem,on_use=on_use,on_ca_error=Some(on_ca_error)) })
                   }
                 }
               }
@@ -95,6 +120,8 @@ fn VaultDoor::socket_command(self : VaultDoor,w : World,grant : RunGrant,cmd : S
   let _ = fs_remove(w,dir + "/ca.pem")
   let _ = vault_remove_directory(dir.as_cstr())
   let res = result.recv().unwrap_or(Err("grant command stopped"))
+  let bad_ca = ca_error.with_lock(fn(errs) { if errs.length() > 0 { errs[0] } else { "" } })
+  if bad_ca != "" { return Err(bad_ca) }
   let refused = rsa512_refused.with_lock(fn(f) {
     let refused = f[0]
     refused
@@ -180,11 +207,12 @@ fn file_command(w : World,grant : RunGrant,cmd : String,cwd : String,variable : 
   result
 }
 
-fn proxy_bundle(w : World,ca : String) -> String {
+fn proxy_bundle(w : World,ca : String,extra_ca : String = "") -> String {
+  let tail = if extra_ca == "" { ca } else { ca + "\n" + extra_ca }
   for path in ["/etc/ssl/certs/ca-certificates.crt","/etc/pki/tls/certs/ca-bundle.crt","/etc/ssl/cert.pem"] {
-    match fs_read(w,path) { Ok(roots) if roots.contains("-----BEGIN CERTIFICATE-----") => return roots + "\n" + ca; _ => () }
+    match fs_read(w,path) { Ok(roots) if roots.contains("-----BEGIN CERTIFICATE-----") => return roots + "\n" + tail; _ => () }
   }
-  ca
+  tail
 }
 
 // Starts a loopback TLS 1.3 MITM proxy for test verification (`STILLFAIL_TEST_UI_ASK`),

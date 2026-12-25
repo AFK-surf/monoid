@@ -333,13 +333,7 @@ pub fn run_group_worker(
         continue
       }
     }
-    // P1-2: if rebound as a different member than before, drop old cursors (station/src/group/index.ts:99).
-    if cfg.group_member_id != "" && cfg.group_member_id != me.member {
-      st.threads.drop(cfg.id)
-    }
-    st.joined = true
-    st.bot_user_id = me.member
-    st.bot_name = me.name
+    st.let_in(cfg, me.member, me.name)
 
     let conn_stop = host_runtime::CancelToken::new()
     let sse_ch : Channel[GroupSseMsg] = Channel::new(128)

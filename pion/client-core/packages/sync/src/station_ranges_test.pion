@@ -70,7 +70,7 @@ test "profilesOverview's pace asks the stations' addresses alone, and its rows a
     let q = s.ran[k]
     if q.contains("LEFT JOIN profile_row r") {
       wsr_must(q.contains("s.address >= ?2 AND s.address < ?3") && !q.contains("substr(s.address"), "ranged: " + q)
-      let _ = wsr_ranged_plan(core, q, if q.contains("?4") { 4 } else { 3 })
+      let _ = wsr_ranged_plan(core, q, if q.contains("?4") { 4 } else { 3 }, covering=true)
       seen += 1
     }
   }

@@ -1,0 +1,224 @@
+import "base_codec"
+import "host_shim"
+import "sql_db"
+import "station_drivers"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+// Targeted tests: switching runtime or model clears stale sessions.context & context_before
+// unless a new context cap is explicitly provided, while effort/profile-only changes preserve them.
+
+fn msc_check(ok : Bool, why : String) -> Unit { if !ok { panic(why) } }
+
+fn msc_ctx_pair(db : sql_db::Db, key : String) -> (base_codec::Json, base_codec::Json) {
+  match db.first("SELECT context, context_before FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => (sql_db::row_val(r, "context"), sql_db::row_val(r, "context_before"))
+    _ => panic("missing session " + key)
+  }
+}
+
+test "configure: same-runtime model switch clears context and context_before; explicit context applies; effort/account-only preserves" (w : World) {
+  station_sys::set_world(w)
+  let db = configure_store()
+  let picked : Array[String] = []
+  msc_check(
+    db.run(
+      "UPDATE sessions SET runtime='codex', profile='p-codex', model='gpt-6', effort='medium', context=160000, context_before=120000 WHERE key='me'",
+      [],
+    ).is_ok(),
+    "seed session",
+  )
+
+  // 1) Effort-only change keeps context and context_before.
+  let (_, _, _, eff_effort) = match configure_here_with_effect(
+    db, test_cloud(), Some("ws1"), "me", test_args("{\"effort\":\"high\"}"), 1000L, no_presets, test_picker(picked),
+  ) {
+    Ok(v) => v
+    Err(e) => panic("effort change: " + e.message)
+  }
+  let (c1, cb1) = msc_ctx_pair(db, "me")
+  msc_check(base_codec::json_stringify(c1) == "160000" && base_codec::json_stringify(cb1) == "120000", "effort-only keeps context")
+  msc_check(eff_effort.before.context == Some(160000L) && eff_effort.after.context == Some(160000L), "effort effect keeps context")
+
+  // 2) Account/profile-only repick keeps context and context_before.
+  let (_, _, _, eff_repick) = match configure_here_with_effect(
+    db, test_cloud(), Some("ws1"), "me", test_args("{\"repick\":true}"), 1000L, no_presets, test_picker(picked),
+  ) {
+    Ok(v) => v
+    Err(e) => panic("repick: " + e.message)
+  }
+  let (c2, cb2) = msc_ctx_pair(db, "me")
+  msc_check(base_codec::json_stringify(c2) == "160000" && base_codec::json_stringify(cb2) == "120000", "repick keeps context")
+  msc_check(eff_repick.before.context == eff_repick.after.context, "repick effect keeps context")
+
+  // 3) Same-model spelling keeps context and context_before.
+  let (_, _, _, eff_same) = match configure_here_with_effect(
+    db, test_cloud(), Some("ws1"), "me", test_args("{\"runtime\":\"codex\",\"model\":\"GPT-6\"}"), 1000L, no_presets, test_picker(picked),
+  ) {
+    Ok(v) => v
+    Err(e) => panic("same model: " + e.message)
+  }
+  let (c3, cb3) = msc_ctx_pair(db, "me")
+  msc_check(base_codec::json_stringify(c3) == "160000" && base_codec::json_stringify(cb3) == "120000", "same model keeps context")
+  msc_check(eff_same.before.context == eff_same.after.context, "same model effect keeps context")
+
+  // 4) Same-runtime model switch without context clears context & context_before, and ConfigureEffect reflects context change.
+  let (_, out_sw, _, eff_sw) = match configure_here_with_effect(
+    db, test_cloud(), Some("ws1"), "me", test_args("{\"model\":\"gpt-7\"}"), 1000L, no_presets, test_picker(picked),
+  ) {
+    Ok(v) => v
+    Err(e) => panic("model switch: " + e.message)
+  }
+  let (c4, cb4) = msc_ctx_pair(db, "me")
+  msc_check(c4 is Null && cb4 is Null, "model switch clears context and context_before")
+  msc_check(eff_sw.before.context == Some(160000L) && eff_sw.after.context is None, "ConfigureEffect detects context cleared for process eviction")
+  msc_check(prop(out_sw, "contextWarning") is Null, "no stale low-context warning after clearing")
+
+  // 5) Same-runtime model switch WITH explicit context applies the explicit value.
+  let (_, _, _, eff_exp) = match configure_here_with_effect(
+    db, test_cloud(), Some("ws1"), "me", test_args("{\"model\":\"gpt-8\",\"context\":320000}"), 1000L, no_presets, test_picker(picked),
+  ) {
+    Ok(v) => v
+    Err(e) => panic("explicit context switch: " + e.message)
+  }
+  let (c5, cb5) = msc_ctx_pair(db, "me")
+  msc_check(base_codec::json_stringify(c5) == "320000" && cb5 is Null, "explicit context applied on model switch")
+  msc_check(eff_exp.after.context == Some(320000L), "effect reflects explicit context")
+
+  db.close()
+}
+
+test "cmft_set_runtime and cmft_converge_with clear context on runtime/model switch and keep it on effort/profile-only change" (w : World) {
+  station_sys::set_world(w)
+  let data = station_sys::tmpdir() + "/host-sessions-msc-cmft-" + host_shim::pid().to_string()
+  msc_check(station_sys::mkdir_p(data), "mkdir")
+  let cfg_text = "{\"profiles\":[{\"id\":\"p-agy-1\",\"runtime\":\"agy\",\"home\":\"h-agy-1\",\"models\":[\"gemini-4-hydrogen\",\"gemini-4-neon\"]},{\"id\":\"p-agy-2\",\"runtime\":\"agy\",\"home\":\"h-agy-2\",\"models\":[\"gemini-4-hydrogen\",\"gemini-4-neon\"]},{\"id\":\"p-cc\",\"runtime\":\"claude\",\"home\":\"h-cc\",\"models\":[\"claude-opus-5-5\"]}]}"
+  msc_check(station_sys::write_file_mode(data + "/config.json", cfg_text.to_bytes(), 420, false), "config")
+  let cfg = match base_codec::json_parse(cfg_text) { Ok(j) => j; Err(_) => panic("cfg") }
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  msc_check(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
+  let accounts = cmft_accounts(w, data, cfg, None, None)
+  let choose = fn(_rt : String, _m : Option[String], listed : Array[String]) -> String { listed[0] }
+  let key = "channel:c:comma-1:cmft:router:p1"
+  msc_check(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,title,runtime,profile,model,effort,context,context_before,workspace,token,created_at,last_active_at,ws) VALUES(?1,'channel','all','R','agy','p-agy-1','gemini-4-hydrogen','low',160000,120000,'/w','tok',1,1,'ws-1')",
+      [base_codec::json_str(key)],
+    ).is_ok(),
+    "seed",
+  )
+
+  let load_row = fn() -> Map[String, base_codec::Json] {
+    match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+      Ok(Some(r)) => r
+      _ => panic("row")
+    }
+  }
+
+  // 1) cmft_converge_with: effort-only change keeps context and context_before.
+  let t_effort = CmftTarget::{ runtime: "agy", model: Some("gemini-4-hydrogen"), effort: "high", profiles: None, from_bind: true }
+  let (ch1, ok1) = cmft_converge_with(db, data, cfg, accounts, key, load_row(), t_effort, 100L, choose)
+  msc_check(ch1 && ok1, "effort converged")
+  let (c1, cb1) = msc_ctx_pair(db, key)
+  msc_check(base_codec::json_stringify(c1) == "160000" && base_codec::json_stringify(cb1) == "120000", "cmft effort-only keeps context")
+
+  // 2) cmft_set_runtime: profile-only change (same runtime + same model) keeps context.
+  let pick_same = CmftPick::{ runtime: "agy", profile: "p-agy-2", pinned: true, profiles: Some(["p-agy-2"]), model: Some("gemini-4-hydrogen") }
+  msc_check(cmft_set_runtime(db, key, load_row(), pick_same, Some("high"), 200L).is_ok(), "profile-only set_runtime")
+  let (c2, cb2) = msc_ctx_pair(db, key)
+  msc_check(base_codec::json_stringify(c2) == "160000" && base_codec::json_stringify(cb2) == "120000", "cmft profile-only keeps context")
+
+  // 3) cmft_converge_with: same-runtime model switch clears context & context_before.
+  let t_model = CmftTarget::{ runtime: "agy", model: Some("gemini-4-neon"), effort: "high", profiles: Some(["p-agy-2"]), from_bind: true }
+  let (ch3, ok3) = cmft_converge_with(db, data, cfg, accounts, key, load_row(), t_model, 300L, choose)
+  msc_check(ch3 && ok3, "model converged")
+  let (c3, cb3) = msc_ctx_pair(db, key)
+  msc_check(c3 is Null && cb3 is Null, "cmft same-runtime model switch clears context")
+
+  // 4) cmft_set_runtime: model switch via set_runtime clears context & context_before.
+  msc_check(db.run("UPDATE sessions SET context=180000, context_before=140000 WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "reseed ctx")
+  let pick_model = CmftPick::{ runtime: "agy", profile: "p-agy-1", pinned: true, profiles: Some(["p-agy-1"]), model: Some("gemini-4-hydrogen") }
+  msc_check(cmft_set_runtime(db, key, load_row(), pick_model, Some("medium"), 400L).is_ok(), "model set_runtime")
+  let (c4, cb4) = msc_ctx_pair(db, key)
+  msc_check(c4 is Null && cb4 is Null, "cmft_set_runtime model switch clears context")
+
+  // 5) cmft_converge_with: runtime switch clears context & context_before.
+  msc_check(db.run("UPDATE sessions SET context=180000, context_before=140000 WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "reseed ctx 2")
+  let t_rt = CmftTarget::{ runtime: "claude", model: Some("claude-opus-5-5"), effort: "", profiles: None, from_bind: true }
+  let (ch5, ok5) = cmft_converge_with(db, data, cfg, accounts, key, load_row(), t_rt, 500L, choose)
+  msc_check(ch5 && ok5, "runtime converged")
+  let (c5, cb5) = msc_ctx_pair(db, key)
+  msc_check(c5 is Null && cb5 is Null, "cmft runtime switch clears context")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "tier_apply_connect clears context on runtime/model switch and preserves it when unchanged" {
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  msc_check(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
+  let key = "chat:tier-ctx"
+  msc_check(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,model,effort,context,context_before,workspace,token,created_at,last_active_at) VALUES(?1,'slack','all','agy','p-agy','gemini-4-hydrogen','low',160000,120000,'/w','tok',1,1)",
+      [base_codec::json_str(key)],
+    ).is_ok(),
+    "seed",
+  )
+  let load_row = fn() -> Map[String, base_codec::Json] {
+    match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+      Ok(Some(r)) => r
+      _ => panic("row")
+    }
+  }
+
+  // 1) Same runtime + same model (effort change only) keeps context & context_before.
+  let run_same = InboundRun::{ runtime: "agy", profile: "p-agy", pinned: false, profiles: base_codec::json_null(), model: Some("gemini-4-hydrogen"), effort: base_codec::json_str("high") }
+  msc_check(tier_apply_connect(db, load_row(), run_same), "apply same")
+  let (c1, cb1) = msc_ctx_pair(db, key)
+  msc_check(base_codec::json_stringify(c1) == "160000" && base_codec::json_stringify(cb1) == "120000", "tier same model keeps context")
+
+  // 2) Same runtime + different model clears context & context_before.
+  let run_model = InboundRun::{ runtime: "agy", profile: "p-agy", pinned: false, profiles: base_codec::json_null(), model: Some("gemini-4-neon"), effort: base_codec::json_str("high") }
+  msc_check(tier_apply_connect(db, load_row(), run_model), "apply model")
+  let (c2, cb2) = msc_ctx_pair(db, key)
+  msc_check(c2 is Null && cb2 is Null, "tier model change clears context")
+
+  // 3) Different runtime clears context & context_before.
+  msc_check(db.run("UPDATE sessions SET context=180000, context_before=140000 WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "reseed")
+  let run_rt = InboundRun::{ runtime: "claude", profile: "p-cc", pinned: false, profiles: base_codec::json_null(), model: Some("claude-opus-5-5"), effort: base_codec::json_null() }
+  msc_check(tier_apply_connect(db, load_row(), run_rt), "apply rt")
+  let (c3, cb3) = msc_ctx_pair(db, key)
+  msc_check(c3 is Null && cb3 is Null, "tier runtime change clears context")
+
+  db.close()
+}
+
+test "apply_handoff_target clears context on runtime or model switch and preserves it otherwise" {
+  let original = test_args("{\"runtime\":\"codex\",\"model\":\"gpt-6\",\"effort\":\"medium\",\"speed\":\"fast\",\"fast\":true,\"tui\":null,\"context\":160000}")
+
+  // 1) Same-runtime model switch without context clears context to Null.
+  let same_rt_model = apply_handoff_target(original, Some(test_args("{\"model\":\"gpt-7\"}")))
+  msc_check(field(same_rt_model, "model") == "gpt-7" && prop(same_rt_model, "context") is Null, "handoff same-runtime model switch clears context")
+
+  // 2) Same-runtime model switch WITH explicit context applies the explicit value.
+  let explicit = apply_handoff_target(original, Some(test_args("{\"model\":\"gpt-7\",\"context\":320000}")))
+  msc_check(base_codec::json_stringify(prop(explicit, "context")) == "320000", "handoff explicit context applies")
+
+  // 3) Same-model different case preserves context.
+  let same_case = apply_handoff_target(original, Some(test_args("{\"model\":\"GPT-6\"}")))
+  msc_check(base_codec::json_stringify(prop(same_case, "context")) == "160000", "handoff same-model case keeps context")
+
+  // 4) Effort-only change preserves context.
+  let effort_only = apply_handoff_target(original, Some(test_args("{\"effort\":\"high\"}")))
+  msc_check(base_codec::json_stringify(prop(effort_only, "context")) == "160000", "handoff effort-only keeps context")
+
+  // 5) Pure migration (change = None) preserves context.
+  let pure_move = apply_handoff_target(original, None)
+  msc_check(base_codec::json_stringify(prop(pure_move, "context")) == "160000", "handoff pure move keeps context")
+
+  // 6) Cross-runtime switch clears context to Null.
+  let cross_rt = apply_handoff_target(original, Some(test_args("{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\"}")))
+  msc_check(field(cross_rt, "runtime") == "claude" && prop(cross_rt, "context") is Null, "handoff cross-runtime clears context")
+}

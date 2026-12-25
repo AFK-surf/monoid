@@ -13,7 +13,7 @@ const check = process.argv.includes("--check");
 const { SHAPES, TOPIC_SHAPES } = await import(path.join(root, "shared/shapes/schema.ts"));
 
 /// The shapes the Pion core sends through `conform`, and every shape they reach.
-const ROOTS = ["Overview", "DraftView", "LinkPreview", "FilePeek", "StationView", "ChatAgent", "HostRow", "AgentCardView", "HistoryView", "Live", "Session", "SessionDetail", "OpenedChat", "VaultsView", "VaultItemsView", "VaultUsesView", "VaultKeyAsk", "RigsView", "DevicesView", "MachineLoginsView", "MachineLoginShown", "MachineLoginScreen", "ChangelogView", "AppRelease", "Buddy", "ChatLettersView", "ChatFeedbackView", "ChatThingsView", "ChatOutlineView", "ChatSubchatsView", "ImageNear", "StationNet", "JobLogView", "ScreenCard", "TerminalCard", "ConnectsView", "ProfilesOverviewView", "ModelCacheView", "MessagePeek", "MoveView", "WorkspaceProfile", "ConnectView", "ConnectCandidates", "StationRecordsView", "JoinableView", "ChatItem"];
+const ROOTS = ["Overview", "DraftView", "LinkPreview", "FilePeek", "StationView", "ChatAgent", "HostRow", "AgentCardView", "HistoryView", "Live", "Session", "SessionDetail", "OpenedChat", "VaultsView", "VaultItemsView", "VaultUsesView", "VaultKeyAsk", "RigsView", "DevicesView", "MachineLoginsView", "MachineLoginShown", "MachineLoginScreen", "ChangelogView", "AppRelease", "Buddy", "ChatLettersView", "ChatFeedbackView", "ChatThingsView", "ChatOutlineView", "ChatSubchatsView", "ImageNear", "StationNet", "JobLogView", "ScreenCard", "TerminalCard", "ProfilesOverviewView", "ModelCacheView", "MessagePeek", "MoveView", "WorkspaceProfile", "ConnectCandidates", "StationRecordsView", "JoinableView", "ChatItem"];
 
 const reached = new Map();
 const reach = (ty) => {

@@ -16,6 +16,7 @@ struct BorrowRetry {
   turn : String
   tid : Int64
   due_mono_ms : Int64
+  scheduled_at : Int64
 }
 
 let BORROW_REDELIVER : Mutex[Map[String, BorrowRetry]] = Mutex::new(Map::new())
@@ -126,7 +127,9 @@ fn borrow_schedule_auto_resume(w : Option[World], db : sql_db::Db, owner : TurnO
   let secs = borrow_next(owner, key, BORROW_AUTO_RESUMES)
   if secs == 0L { return false }
   let sk = owner.slot_key(key)
-  let item = BorrowRetry::{ key, host, cache, turn, tid, due_mono_ms: now + secs * 1000L }
+  // Match Borrowing::drain's wall-clock domain (clock_now_ms) even when tests substitute ActorClock for turns.
+  let scheduled_at = match w { Some(world) => clock_now_ms(world); None => 0L }
+  let item = BorrowRetry::{ key, host, cache, turn, tid, due_mono_ms: now + secs * 1000L, scheduled_at }
   BORROW_AUTO_RESUME_QUEUE.with_lock(fn(m : Map[String, BorrowRetry]) -> Unit { m.set(sk, item) })
   true
 }
@@ -139,9 +142,9 @@ fn borrow_open_failed(
   let (host, cache) = match borrow_target(w, db, owner, key) { Some(target) => target; None => { borrow_forget(owner, key); return false } }
   let secs = borrow_next(owner, key, if pending.is_some() { BORROW_STARTS } else { BORROW_RETRIES })
   if secs == 0L { return false }
-  net_tell(w, db, owner, key, turn, at)
+  net_tell(w, db, owner, key, turn, at, notice="station.notice.borrowNotLentRetrying")
   engine.app.gen().counters.now = at.to_double()
-  let _ = engine.store("setWaitFor", [base_codec::json_str(turn), base_codec::json_str(net_words(w, owner.data, "station.wait.network")), base_codec::json_bool(false)])
+  let _ = engine.store("setWaitFor", [base_codec::json_str(turn), base_codec::json_str(net_words(w, owner.data, "station.wait.borrowHost")), base_codec::json_bool(false)])
   if engine.end_turn(turn, "failed", base_codec::json_str("borrow_not_lent: " + err), base_codec::json_str("waiting"), base_codec::json_num(secs.to_double()), stop_key=Some(key)) is Err(_) {
     borrow_forget(owner, key)
     return false
@@ -153,7 +156,8 @@ fn borrow_open_failed(
     Some(p) => {
       fail_input(owner, key, p.newest)
       let sk = owner.slot_key(key)
-      let item = BorrowRetry::{ key, host, cache, turn, tid: 0L, due_mono_ms: due }
+      let scheduled_at = match w { Some(world) => clock_now_ms(world); None => at }
+      let item = BorrowRetry::{ key, host, cache, turn, tid: 0L, due_mono_ms: due, scheduled_at }
       BORROW_REDELIVER.with_lock(fn(m : Map[String, BorrowRetry]) -> Unit { m.set(sk, item) })
     }
     None => owner.waiting.set(key, WaitingTimer::{ due_mono_ms: due, seconds: secs })
@@ -201,9 +205,9 @@ fn borrow_due(_w : Option[World], db : sql_db::Db, owner : TurnOwner, queue : Mu
       borrow_drop_resume(sk)
       continue
     }
-    borrow_clear_error(owner, item.cache)
+    if owner.borrow.lent_at.get(item.cache).unwrap_or(0L) <= item.scheduled_at { borrow_clear_error(owner, item.cache) }
     let current = lend_key(text_column(row, "profile"), text_column(row, "ws"))
-    if current != item.cache { borrow_clear_error(owner, current) }
+    if current != item.cache && owner.borrow.lent_at.get(current).unwrap_or(0L) <= item.scheduled_at { borrow_clear_error(owner, current) }
     due.push(item)
   }
   due
