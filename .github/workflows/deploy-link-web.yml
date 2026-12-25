@@ -1,0 +1,230 @@
+# https://monoid.link, the page people chat on without an account (Worker `monoid-link-web`): built and deployed by hand.
+#
+# - `build` has no secret. It builds a commit of the public repository `AFK-surf/monoid-link-client`, and uploads the bundle.
+# - `deploy` enters `environment: production` for a Cloudflare token of its own, and runs nothing of that repository:
+#   `cloud/monoid-link/web_deploy.py` checks the bundle and writes the Wrangler config itself.
+#
+# 1. Start it as it is (`dry_run`). The run's summary gives the SHA-256 of the bundle's manifest.
+# 2. Try the bundle that this run uploaded.
+# 3. Start it for the same commit without `dry_run`, with that SHA-256. A build that differs from the one tried stops there.
+name: deploy-link-web
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_sha:
+        description: "40-char lowercase hex commit SHA already on AFK-surf/monoid-link-client origin/main"
+        required: true
+        type: string
+      dry_run:
+        description: "Build and check, deploy nothing"
+        required: false
+        type: boolean
+        default: true
+      manifest_sha256:
+        description: "To deploy: the manifest SHA-256 of the bundle that was tried"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  # The compiler the source is tested with (its own CI pins it too).
+  PION_REV: b50e85852ecb57100de0e6ab2409bd8c8ebbb797
+
+jobs:
+  build:
+    if: github.repository == 'AFK-surf/monoid' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check the inputs
+        shell: bash
+        env:
+          COMMIT_SHA: ${{ inputs.commit_sha }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          LC_ALL=C
+          if [[ ! "$COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::commit_sha must be a 40-character lowercase hex SHA" >&2
+            exit 1
+          fi
+          if [[ "$DRY_RUN" != true && ! "$MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::to deploy, give the manifest_sha256 of the bundle that was tried (a dry run gives it)" >&2
+            exit 1
+          fi
+
+      - name: Checkout monoid
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup
+        with:
+          pnpm-save: 'false'
+
+      - name: Install the pinned Wrangler and run the deploy script's tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm --dir cloud install --frozen-lockfile --prefer-offline
+          python3 -m unittest cloud/monoid-link/web_deploy_test.py
+
+      - name: Checkout AFK-surf/monoid-link-client
+        uses: actions/checkout@v7
+        with:
+          repository: AFK-surf/monoid-link-client
+          ref: refs/heads/main
+          fetch-depth: 0
+          persist-credentials: false
+          path: monoid-link-client
+
+      - name: Require commit_sha on origin/main and detach HEAD
+        shell: bash
+        env:
+          COMMIT_SHA: ${{ inputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          if ! git -C monoid-link-client merge-base --is-ancestor "$COMMIT_SHA" origin/main; then
+            echo "::error::commit_sha is not on AFK-surf/monoid-link-client origin/main" >&2
+            exit 1
+          fi
+          git -C monoid-link-client checkout --quiet --detach "$COMMIT_SHA"
+          [ "$(git -C monoid-link-client rev-parse HEAD)" = "$COMMIT_SHA" ]
+          python3 cloud/monoid-link/web_deploy.py check-source monoid-link-client/packages/link_web_app/worker/wrangler.jsonc.template
+          if ! grep -qF "pion-rev: $PION_REV" monoid-link-client/.github/workflows/ci.yml; then
+            echo "::error::the source is tested with another pionc than this workflow's PION_REV" >&2
+            exit 1
+          fi
+
+      - name: Fetch the pinned pionc
+        id: pionc
+        uses: AFK-surf/pion/.github/actions/setup-pion@b50e85852ecb57100de0e6ab2409bd8c8ebbb797
+        with:
+          mode: fetch
+          pion-rev: ${{ env.PION_REV }}
+          toolchain-sha256: |
+            linux-x86_64 f073546e783c397d76a14f686e4d2309a12b2d15bb5e8a7c337a4cc1fa504759
+
+      - name: Require the pinned pionc
+        shell: bash
+        env:
+          HIT: ${{ steps.pionc.outputs.toolchain-hit }}
+          MISS: ${{ steps.pionc.outputs.miss-reason }}
+        run: |
+          if [[ "$HIT" != true ]]; then
+            echo "::error title=pionc unavailable::$MISS"
+            exit 1
+          fi
+
+      # (the versions that `build-dist.mjs` asks for; it stops at any other)
+      - name: Fetch the pinned wasm-opt and esbuild
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/tools"
+          fetch() { # url, sha256, the program in it
+            curl -fsSL --retry 3 --connect-timeout 10 --max-time 90 -o "$RUNNER_TEMP/tool.tar.gz" "$1"
+            echo "$2  $RUNNER_TEMP/tool.tar.gz" | sha256sum -c --quiet
+            tar -xzf "$RUNNER_TEMP/tool.tar.gz" -C "$RUNNER_TEMP/tools" "$3"
+          }
+          fetch https://github.com/WebAssembly/binaryen/releases/download/version_134.a/binaryen-version_134.a-x86_64-linux.tar.gz \
+            1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd binaryen-version_134.a/bin/wasm-opt
+          fetch https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.25.12.tgz \
+            f7efc127658a108dcda9d4210b01804ee8f5d6b3acbd6d63f20aa51d3b50bd5f package/bin/esbuild
+
+      - name: Read the revision of Invar that the source pins
+        id: invar
+        shell: bash
+        run: |
+          set -euo pipefail
+          rev="$(sed -nE 's|^host_web = \{ git = "https://github\.com/AFK-surf/invar\.git", rev = "([0-9a-f]{40})".*|\1|p' monoid-link-client/pion.toml)"
+          if [[ ! "$rev" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::no pinned host_web in the source's pion.toml" >&2
+            exit 1
+          fi
+          echo "rev=$rev" >> "$GITHUB_OUTPUT"
+
+      # (pionc fetches only the packages it compiles, and the page also needs Invar's `web/`)
+      - name: Checkout the web host of AFK-surf/invar
+        uses: actions/checkout@v7
+        with:
+          repository: AFK-surf/invar
+          ref: ${{ steps.invar.outputs.rev }}
+          sparse-checkout: web
+          persist-credentials: false
+          path: invar
+
+      - name: Build the page
+        working-directory: monoid-link-client
+        shell: bash
+        run: |
+          set -euo pipefail
+          node packages/link_web_app/build-dist.mjs --out "$RUNNER_TEMP/dist" --invar-dir "$GITHUB_WORKSPACE/invar" \
+            --wasm-opt "$RUNNER_TEMP/tools/binaryen-version_134.a/bin/wasm-opt" --esbuild "$RUNNER_TEMP/tools/package/bin/esbuild"
+
+      - name: Bundle its Worker
+        working-directory: monoid-link-client/packages/link_web_app/worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$GITHUB_WORKSPACE/cloud/node_modules/.bin/wrangler" deploy src/index.ts --dry-run \
+            --name monoid-link-web --compatibility-date 2026-09-08 --outdir "$RUNNER_TEMP/worker"
+
+      - name: Pack and check the bundle
+        shell: bash
+        env:
+          COMMIT_SHA: ${{ inputs.commit_sha }}
+          MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          python3 cloud/monoid-link/web_deploy.py pack --dist "$RUNNER_TEMP/dist" --worker "$RUNNER_TEMP/worker/index.js" \
+            --commit "$COMMIT_SHA" --out "$RUNNER_TEMP/bundle" | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 cloud/monoid-link/web_deploy.py deploy "$RUNNER_TEMP/bundle" --manifest-sha256 "$MANIFEST_SHA256" --dry-run
+
+      - name: Upload the bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: monoid-link-web
+          path: ${{ runner.temp }}/bundle
+          retention-days: 14
+          if-no-files-found: error
+
+  deploy:
+    needs: build
+    if: github.repository == 'AFK-surf/monoid' && github.ref == 'refs/heads/main' && !inputs.dry_run
+    runs-on: ubuntu-24.04
+    environment: production
+    concurrency:
+      group: monoid-link-web-production
+      cancel-in-progress: false
+    # scripts/ci-timeouts.py LONGER: a new host takes up to ~5m to get its certificate.
+    timeout-minutes: 10
+    steps:
+      - name: Checkout monoid
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup
+        with:
+          pnpm-save: 'false'
+
+      - name: Install the pinned Wrangler
+        run: pnpm --dir cloud install --frozen-lockfile --prefer-offline
+
+      - name: Download the bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: monoid-link-web
+          path: ${{ runner.temp }}/bundle
+
+      - name: Deploy, and read every file back
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_LINK_WEB_CLOUDFLARE_API_TOKEN }}
+          MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
+        run: python3 cloud/monoid-link/web_deploy.py deploy "$RUNNER_TEMP/bundle" --manifest-sha256 "$MANIFEST_SHA256"
