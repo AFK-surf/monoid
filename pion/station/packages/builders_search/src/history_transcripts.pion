@@ -1029,6 +1029,8 @@ struct TailRun {
   tail : Tail
   had : Int
   mut read : Int
+  // where the record begins that `take` could not read
+  mut unread_at : Int64
 }
 
 fn TailRun::take(self : TailRun, piece : Bytes) -> Result[Unit, String] {
@@ -1064,7 +1066,10 @@ fn TailRun::take(self : TailRun, piece : Bytes) -> Result[Unit, String] {
         Some(r) => {
           match timeline_of(tail.runtime, r, tail.state, entries) {
             Ok(_) => ()
-            Err(e) => return Err(e)
+            Err(e) => {
+              self.unread_at = base + from.to_int64()
+              return Err(e)
+            }
           }
         }
         None => ()
@@ -1094,12 +1099,22 @@ fn TailRun::take(self : TailRun, piece : Bytes) -> Result[Unit, String] {
   Ok(())
 }
 
+/// Goes back to the record `take` could not read, for the next read to begin with it: what came before it is counted, and
+/// it changed nothing itself (the runtimes whose records can fail keep no state).
+fn TailRun::back(self : TailRun) -> Unit {
+  self.tail.offset = self.unread_at
+  self.tail.hold(Bytes::new(0))
+}
+
 fn TailRun::end(self : TailRun) -> Unit {
   self.tail.count = self.tail.count + self.read
 }
 
-fn Tail::begin(self : Tail, stamp : Option[String], size : Int64) -> Option[TailRun] {
-  self.packed_stamp = stamp
+/// A read's start, `None` where all of `size` was read before. The stamp says that all of the file it names was read, so
+/// there is none from here till the read is known to have come to the end: kept by one that broke off, no later one would
+/// go on from there.
+fn Tail::begin(self : Tail, size : Int64) -> Option[TailRun] {
+  self.packed_stamp = None
   if size < self.offset {
     self.anew = true
     self.offset = 0.to_int64()
@@ -1111,7 +1126,7 @@ fn Tail::begin(self : Tail, stamp : Option[String], size : Int64) -> Option[Tail
     return None
   }
   self.began = Some(self.count)
-  Some(TailRun::{ tail: self, had: self.count, read: 0 })
+  Some(TailRun::{ tail: self, had: self.count, read: 0, unread_at: 0.to_int64() })
 }
 
 /// Reads on from where it is to the transcript's end. An error once `client` is told to stop (`ShellClient::going`),
@@ -1129,12 +1144,13 @@ fn Tail::read_pieces(self : Tail, client : builders_core::ShellClient) -> Result
       Some(d) => d
     }
     let size = delta.from + delta.bytes.length().to_int64()
-    if self.begin(Some(delta.stamp),size) is Some(run) {
+    if self.begin(size) is Some(run) {
       let start = self.offset - delta.from
       self.offset = size
       run.take(delta.bytes.slice(start.to_int(),delta.bytes.length()))?
       run.end()
     }
+    self.packed_stamp = Some(delta.stamp)
     return Ok(())
   }
   let compressed = match tr_meta(client, self.path) {
@@ -1152,7 +1168,6 @@ fn Tail::read_pieces(self : Tail, client : builders_core::ShellClient) -> Result
   }
   let mut whole : Option[Bytes] = None
   let mut size = disk_size
-  // (the stamp says that all of the file was read: kept by a read that broke off, no later one would go on from there)
   let mut read_as = if compressed { Some(stamp) } else { None }
   if compressed {
     match transcript_io::packed_written_size(client, disk) {
@@ -1175,10 +1190,28 @@ fn Tail::read_pieces(self : Tail, client : builders_core::ShellClient) -> Result
       Err(_) => { client.note_unread(); return Ok(()) }
     }
   }
-  let run = match self.begin(read_as, size) {
-    Some(r) => r
-    None => return Ok(())
+  let all = match self.begin(size) {
+    Some(run) => self.read_on(client, run, disk, compressed, whole, size)?
+    None => true
   }
+  if all {
+    self.packed_stamp = read_as
+  }
+  Ok(())
+}
+
+/// Takes in what `run` has to read, of a put-away file from `whole` where it had to be unpacked at once; whether it came
+/// to the end. One that did not left the place to go on from.
+fn Tail::read_on(
+  self : Tail,
+  client : builders_core::ShellClient,
+  run : TailRun,
+  disk : String,
+  compressed : Bool,
+  whole : Option[Bytes],
+  size : Int64,
+) -> Result[Bool, String] {
+  let mut all = true
   match whole {
     Some(b) => {
       let mut at = self.offset
@@ -1207,14 +1240,17 @@ fn Tail::read_pieces(self : Tail, client : builders_core::ShellClient) -> Result
             self.offset = self.offset + piece.length().to_int64()
             match run.take(piece) {
               Ok(_) => Ok(true)
-              Err(err) => Err(err)
+              Err(err) => {
+                run.back()
+                Err(err)
+              }
             }
           },
         )
         // (a file gone as it is read ends the segments early, with no error)
         if read.is_err() || self.offset < size {
           client.note_unread()
-          self.packed_stamp = None
+          all = false
         }
       } else {
         while self.offset < size {
@@ -1229,17 +1265,17 @@ fn Tail::read_pieces(self : Tail, client : builders_core::ShellClient) -> Result
               self.offset = self.offset + piece.length().to_int64()
               match run.take(piece) {
                 Ok(_) => ()
-                Err(_) => { client.note_unread(); break }
+                Err(_) => { client.note_unread(); all = false; break }
               }
             }
-            _ => { client.note_unread(); break }
+            _ => { client.note_unread(); all = false; break }
           }
         }
       }
     }
   }
   run.end()
-  Ok(())
+  Ok(all)
 }
 
 /// read/transcripts.ts `marksDir`.
