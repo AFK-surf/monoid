@@ -106,6 +106,8 @@ struct FailoverState {
   cap_queue : CapQueue
   // The accounts' checks the pass of `deliver_pending` under way judges by (profile_status_snapshot.pion).
   pass_status : PassStatus
+  // What waited in the store as the station began to serve, given a step at a time (catch_up.pion).
+  catch_up : CatchUp
   // Background trailing-60m booked call count per account (`accountResilience.maxCallsPerHour`).
   hourly_calls : HourlyCalls
   mut hourly_calls_seen_rev : Int64
@@ -241,6 +243,7 @@ fn FailoverState::new() -> FailoverState {
     in_flight_claims: Map::new(),
     cap_queue: CapQueue::new(),
     pass_status: PassStatus::{ on: false, kept: None },
+    catch_up: CatchUp::new(),
     hourly_calls: HourlyCalls::new(),
     hourly_calls_seen_rev: 0L,
     rate_cap_stops: Map::new(),

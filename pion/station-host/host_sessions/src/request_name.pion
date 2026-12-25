@@ -74,6 +74,7 @@ fn request_name(req : Request) -> String {
     Request::RemoteJobNotice(_, _) => "RemoteJobNotice"
     Request::StopJobNow(_) => "StopJobNow"
     Request::PlatformIdentityResolved(_) => "PlatformIdentityResolved"
+    Request::PlatformUsersFound(_) => "PlatformUsersFound"
     Request::TracePayload(_) => "TracePayload"
     Request::MemoryPressure(_) => "MemoryPressure"
     Request::RunningSessions(_) => "RunningSessions"
