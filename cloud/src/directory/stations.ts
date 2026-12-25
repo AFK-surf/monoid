@@ -28,6 +28,28 @@ export class DirectoryStations {
     this.#host = host;
   }
 
+  /**
+   * Read-only authorization for `rig_revoke.put`: `sender` must be an active full (non-rig, non-oneway) station
+   * in `workspace`, and `rig` must be an active rig (`rig = 1`, non-oneway) in `workspace` enrolled by `sub`.
+   */
+  rigRevokeAuthorize(sender: string, workspace: string, rig: string, sub: string): boolean {
+    if (!sender || !workspace || !rig || !sub) return false;
+    const onewayGuard = this.#db.enterprise.hasOrgSchema ? " AND access IS NOT 'oneway'" : "";
+    const senderRow = this.#db.one(
+      `SELECT 1 AS x FROM station_members WHERE station = ? AND workspace = ? AND rig IS NULL${onewayGuard}`,
+      sender,
+      workspace,
+    );
+    if (!senderRow) return false;
+    const rigRow = this.#db.one(
+      `SELECT 1 AS x FROM station_members WHERE station = ? AND workspace = ? AND rig = 1 AND enrolled_by = ?${onewayGuard}`,
+      rig,
+      workspace,
+      sub,
+    );
+    return Boolean(rigRow);
+  }
+
   /** A person no longer in a workspace: their rigs and unused rig enrollment tokens leave it with them. Returns whether any removed rig was shared with another workspace. */
   rigsGone(workspace: string, sub: string): boolean {
     this.#db.run("DELETE FROM enrollments WHERE workspace = ? AND created_by = ? AND rig = 1", workspace, sub);

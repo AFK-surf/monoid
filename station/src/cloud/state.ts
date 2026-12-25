@@ -744,6 +744,20 @@ export class Cloud {
   toolCalls: ((request: unknown) => Promise<unknown>) | null = null;
   /// Runs an allowlisted org_rpc request that came over the presence socket (accounts/org-rpc.ts), while the mesh is up.
   orgRpcCalls: ((frame: { method: string; params?: unknown; actor?: unknown }) => Promise<{ status: number; body: unknown }>) | null = null;
+  /// Sends a JSON frame over the active still.fail cloud presence socket while open; null when disconnected or non-stillfail.
+  presenceSend: ((frame: unknown) => boolean) | null = null;
+  /// Station-A sender hook for `rig_revoke.put` / `rig_revoke.put.ack` over the still.fail presence socket.
+  rigRevokeSender: {
+    onOpen: (send: (frame: unknown) => boolean) => void;
+    onClose: () => void;
+    onAck: (frame: any) => void;
+  } | null = null;
+  /// Rig-side receiver hook for `rig_revoke.sync`, `rig_revoke`, and `rig_revoke.batch` over the still.fail presence socket.
+  rigRevokeReceiver: {
+    onOpen: (send: (frame: unknown) => boolean) => void;
+    onClose: () => void;
+    onFrame: (frame: any, send: (frame: unknown) => boolean) => void;
+  } | null = null;
   /// The workspace's lock, once pinned (null: none, the control plane is trusted as before). Its state null: lock.json
   /// is broken, nobody is admitted.
   lock: KeptLock | null;

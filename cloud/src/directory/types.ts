@@ -137,7 +137,7 @@ export const FAMILIES: Record<string, string> = {
   accountFor: "signin", federatedAccount: "signin", appleAccount: "signin", linkApple: "signin", upsertUser: "signin", joinBySignIn: "signin", openToSignIn: "admin",
   me: "me", invitationsFor: "me", referral: "me", claimReferral: "me", setOwnPicture: "me", deleteAccount: "me", revokeSessions: "me", userClassicChanged: "me",
   isBeta: "beta",
-  seen: "sockets", closed: "sockets", stationConnected: "sockets", stationState: "sockets", stationLeft: "sockets", stationSaid: "sockets", stationPersonLockAsks: "sockets",
+  seen: "sockets", closed: "sockets", stationConnected: "sockets", stationState: "sockets", stationLeft: "sockets", stationSaid: "sockets", stationPersonLockAsks: "sockets", rigRevokeAuthorize: "sockets",
   fetch: "sockets", webSocketMessage: "sockets", webSocketClose: "sockets", webSocketError: "sockets",
   enroll: "stations", isStation: "stations", verifyProvisionKey: "stations", createProvisionedEnrollment: "stations", pushTargets: "stations", addFeedback: "stations", fixedForStation: "stations", fixedUntold: "stations", reporterReply: "stations", toldFixed: "stations", markFixed: "stations",
   registerActivity: "push", advanceActivities: "push", dropActivity: "push",

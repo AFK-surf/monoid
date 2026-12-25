@@ -1,0 +1,53 @@
+// Cloud revocation mailbox WebSocket bridge on `Plane` (`stillfail` provider only).
+import "base_codec"
+import "station_cloud"
+
+pub enum RigRevokePlaneEvent {
+  CloudOpened
+  CloudClosed
+  Ack(String)
+  Push(String)
+  Batch(String)
+}
+
+pub fn PlaneInbox::send_cloud_frame(self : PlaneInbox, frame_json : String) -> Bool {
+  if self.stopping.load() != 0 { return false }
+  self.input.try_send(PlaneMessage::SendCloudFrame(frame_json))
+}
+
+pub fn PlaneInbox::set_rig_revoke_sink(self : PlaneInbox, sink : Channel[RigRevokePlaneEvent]) -> Bool {
+  if self.stopping.load() != 0 { return false }
+  self.input.send(PlaneMessage::SetRigRevokeSink(sink))
+}
+
+fn Plane::emit_rig_revoke_event(self : Plane, ev : RigRevokePlaneEvent) -> Unit {
+  match self.mesh_ops.rig_revoke_sink {
+    Some(ch) => { let _ = ch.try_send(ev) }
+    None => ()
+  }
+}
+
+fn Plane::handle_set_rig_revoke_sink(self : Plane, sink : Channel[RigRevokePlaneEvent]) -> Unit {
+  self.mesh_ops.rig_revoke_sink = Some(sink)
+  if self.client.ws_handle.is_some()
+  && station_cloud::provider_eq(self.client.store.provider(), station_cloud::Provider::Stillfail) {
+    let _ = sink.try_send(RigRevokePlaneEvent::CloudOpened)
+  }
+}
+
+fn Plane::handle_send_cloud_frame(self : Plane, frame_json : String, now : Int64, secs : Int64) -> Unit {
+  if !station_cloud::provider_eq(self.client.store.provider(), station_cloud::Provider::Stillfail) {
+    return
+  }
+  match self.client.ws_handle {
+    Some(id) => {
+      self.queued.push(frame_json)
+      if self.queued.length() > 256 {
+        self.disconnect(None, "presence send queue full", now, secs)
+      } else {
+        self.send_next(id)
+      }
+    }
+    None => ()
+  }
+}

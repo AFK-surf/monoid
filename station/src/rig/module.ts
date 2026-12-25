@@ -69,6 +69,9 @@ export class Rig {
   readonly #closing = Promise.withResolvers<void>();
   /// Unique id for this rig process so stations pair it with `grants.rev()` to drop stale out-of-order snapshots.
   readonly #boot = randomBytes(8).toString("hex");
+  /// Live cloud presence sender (`stillfail` provider only) and whether `rig_revoke.sync` was sent on this socket.
+  #cloudSend: ((frame: Json) => boolean) | null = null;
+  #cloudSyncedOnOpen = false;
 
   constructor(deps: RigDeps) {
     this.#d = deps;
@@ -101,12 +104,21 @@ export class Rig {
       fibers: this.#fibers,
     });
     this.#unlistenChains = personChainsOf(cloud).listen((genesis) => this.#syncPersonChain(genesis));
+    cloud.rigRevokeReceiver = {
+      onOpen: (send) => this.#onCloudOpen(send),
+      onClose: () => this.#onCloudClose(),
+      onFrame: (frame, send) => this.#onCloudRevokeFrame(frame, send),
+    };
+    if (cloud.presenceSend !== null) this.#onCloudOpen(cloud.presenceSend);
     if (deps.beforeServe !== undefined) {
       const ready = Promise.race([deps.beforeServe, this.#closing.promise])
         .catch((error) => log.warn("rig", "the process before this one was not waited for", { error: (error as Error).message }))
         .then(() => (this.#closed ? undefined : this.grants.reload()))
         .then(() => {
-          if (!this.#closed) this.#syncPersonChain();
+          if (!this.#closed) {
+            this.#syncPersonChain();
+            this.#maybeSyncCloudRevokes();
+          }
         })
         .catch((error) => log.warn("rig", "the rig's grants were not read again", { error: (error as Error).message }))
         .finally(() => {
@@ -182,7 +194,9 @@ export class Rig {
           pinnedByWs.delete(ws);
         }
       }
+      let addedRigWs = false;
       for (const ws of nowRigWs) {
+        if (!prevRigWs.has(ws)) addedRigWs = true;
         const w = ws === cloud.home() ? null : ws;
         const wasWaiting = waitedByWs.get(ws) ?? false;
         const nowWaiting = cloud.waiting(w);
@@ -195,10 +209,112 @@ export class Rig {
         this.#tellAll(ws, true, !becameReady);
       }
       this.#syncPersonChain();
+      if (addedRigWs || (nowRigWs.size > 0 && !this.#cloudSyncedOnOpen)) {
+        this.#cloudSyncedOnOpen = false;
+        this.#maybeSyncCloudRevokes();
+      }
       // Clean up any #untold / #known entries for workspaces no longer rig.
       this.#pruneUntold();
       prevRigWs = nowRigWs;
     });
+  }
+
+  #onCloudOpen(send: (frame: Json) => boolean): void {
+    this.#cloudSend = send;
+    this.#cloudSyncedOnOpen = false;
+    this.#maybeSyncCloudRevokes();
+  }
+
+  #onCloudClose(): void {
+    this.#cloudSend = null;
+    this.#cloudSyncedOnOpen = false;
+  }
+
+  #maybeSyncCloudRevokes(): void {
+    if (this.#closed || this.#cloudSend === null || this.grants.held() || this.workspaces().length === 0) return;
+    if (this.#cloudSend({ type: "rig_revoke.sync", after: this.grants.revSeq() })) {
+      this.#cloudSyncedOnOpen = true;
+    }
+  }
+
+  #applyCloudRevokeEntry(workspace: string, signed: unknown, chain: unknown): boolean {
+    if (this.selfFor(workspace) === null) return true;
+    try {
+      this.grants.revoke(workspace, signed, chain ?? null);
+      return true;
+    } catch (error) {
+      if (error instanceof Refusal) {
+        log.warn("rig", "cloud revocation mailbox entry refused", { workspace, error: error.message });
+        return true;
+      }
+      log.warn("rig", "cloud revocation mailbox entry failed to persist", { workspace, error: (error as Error).message });
+      return false;
+    }
+  }
+
+  #onCloudRevokeFrame(frame: Json, send: (frame: Json) => boolean): void {
+    if (this.#closed || this.grants.held()) return;
+    const type = frame?.type;
+    if (type === "rig_revoke") {
+      const seq = frame.seq;
+      const ws = frame.workspace;
+      if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq <= 0 || typeof ws !== "string" || ws === "") return;
+      if (!this.#applyCloudRevokeEntry(ws, frame.signed, frame.chain)) return;
+      const cur = this.grants.revSeq();
+      if (seq === cur + 1) {
+        try {
+          this.grants.advanceRevSeq(seq);
+        } catch (error) {
+          log.warn("rig", "failed to advance rig revocation cursor", { seq, error: (error as Error).message });
+        }
+      } else if (seq > cur + 1) {
+        send({ type: "rig_revoke.sync", after: cur });
+      }
+      return;
+    }
+    if (type === "rig_revoke.batch") {
+      const after = typeof frame.after === "number" && Number.isSafeInteger(frame.after) && frame.after >= 0 ? frame.after : 0;
+      const headSeq = typeof frame.head_seq === "number" && Number.isSafeInteger(frame.head_seq) && frame.head_seq >= 0 ? frame.head_seq : 0;
+      const more = frame.more === true;
+      const rawEntries = Array.isArray(frame.entries) ? frame.entries : [];
+      const entries = [...rawEntries].filter(
+        (e): e is Json => e !== null && typeof e === "object" && typeof e.seq === "number" && Number.isSafeInteger(e.seq) && e.seq > 0 && typeof e.workspace === "string" && e.workspace !== "",
+      );
+      entries.sort((a, b) => (a.seq as number) - (b.seq as number));
+      let lastSeq = after;
+      let ioFailed = false;
+      for (const entry of entries) {
+        if (!this.#applyCloudRevokeEntry(entry.workspace as string, entry.signed, entry.chain)) {
+          ioFailed = true;
+          break;
+        }
+        if ((entry.seq as number) > lastSeq) lastSeq = entry.seq as number;
+      }
+      if (ioFailed) {
+        if (lastSeq > this.grants.revSeq()) {
+          try { this.grants.advanceRevSeq(lastSeq); } catch { /* retry on next sync */ }
+        }
+        return;
+      }
+      if (more) {
+        if (lastSeq > this.grants.revSeq()) {
+          try { this.grants.advanceRevSeq(lastSeq); } catch (error) {
+            log.warn("rig", "failed to advance rig revocation cursor during batch sync", { lastSeq, error: (error as Error).message });
+            return;
+          }
+        }
+        if (lastSeq > after) {
+          send({ type: "rig_revoke.sync", after: Math.max(this.grants.revSeq(), lastSeq) });
+        }
+        return;
+      }
+      const target = Math.max(lastSeq, headSeq);
+      if (target > this.grants.revSeq()) {
+        try { this.grants.advanceRevSeq(target); } catch (error) {
+          log.warn("rig", "failed to advance rig revocation cursor to head_seq", { target, error: (error as Error).message });
+        }
+      }
+    }
   }
 
   /// Once the grants hold: at once on a cold start, after the process before this one is gone and they are read again
@@ -477,6 +593,9 @@ export class Rig {
   async close(): Promise<void> {
     this.#closed = true;
     this.#closing.resolve();
+    this.#cloudSend = null;
+    this.#cloudSyncedOnOpen = false;
+    this.#d.cloud.rigRevokeReceiver = null;
     this.#unlisten?.();
     this.#unlistenChains?.();
     for (const waiting of this.#untold.values()) waiting.stop();

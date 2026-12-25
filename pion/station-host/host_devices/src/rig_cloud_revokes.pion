@@ -1,0 +1,597 @@
+// Cloud revocation mailbox persistence/retry (Station A) and WS push/sync cursor handler (Rig),
+// 1:1 with Node `station/src/rigs/cloud-revokes.ts` and `station/src/rig/module.ts`.
+import "base_codec"
+import "form"
+import "sqlite_ffi"
+import "station_rig"
+
+let RIG_CLOUD_REVOKES_DDL : String =
+  "CREATE TABLE IF NOT EXISTS rig_cloud_revokes (" +
+  "n INTEGER PRIMARY KEY AUTOINCREMENT, ws TEXT NOT NULL, rig TEXT NOT NULL, request TEXT NOT NULL, body TEXT NOT NULL, UNIQUE(ws, rig, request));" +
+  "CREATE INDEX IF NOT EXISTS rig_cloud_revokes_order ON rig_cloud_revokes (n);"
+
+let RIG_CLOUD_REVOKE_EXPIRY_SECS : Int64 = 30L * 86400L + 3600L
+let RIG_CLOUD_REVOKE_ACK_TIMEOUT_MS : Int64 = 15000L
+
+pub enum RigCloudRevokeEvent {
+  Opened
+  Closed
+  Ack(String)
+  Push(String)
+  Batch(String)
+}
+
+struct RigCloudRevokeRetry {
+  mut step : Int
+  mut due_ms : Int64
+}
+
+struct RigCloudRevokeState {
+  mut cloud_ws_open : Bool
+  mut rig_synced_on_conn : Bool
+  inflight : Map[String, Int64]
+  retries : Map[String, RigCloudRevokeRetry]
+}
+
+fn RigCloudRevokeState::new() -> RigCloudRevokeState {
+  RigCloudRevokeState::{
+    cloud_ws_open: false,
+    rig_synced_on_conn: false,
+    inflight: Map::new(),
+    retries: Map::new(),
+  }
+}
+
+fn rig_cloud_revoke_key(ws : String, rig : String, req_id : String) -> String {
+  ws + "\u{0000}" + rig + "\u{0000}" + req_id
+}
+
+fn rig_cloud_revoke_retry_ms(step : Int) -> Int64 {
+  match step {
+    0 => 5000L
+    1 => 10000L
+    2 => 20000L
+    3 => 40000L
+    _ => 60000L
+  }
+}
+
+fn ensure_rig_cloud_revokes_schema(db : sqlite_ffi::Db) -> Unit {
+  let _ = db.exec(RIG_CLOUD_REVOKES_DDL)
+}
+
+fn rig_cloud_send_frame(store : DevicesStore, frame_json : String) -> Bool {
+  match store.rig_host_bridge {
+    Some(ch) => match ch.try_send(RigHostOp::SendCloudFrame(frame_json)) {
+      Ok(true) => true
+      _ => false
+    }
+    None => false
+  }
+}
+
+fn rig_cloud_revoke_is_expired(frame_json : String, now_secs : Int64) -> Bool {
+  match base_codec::json_parse(frame_json) {
+    Ok(j) => match base_codec::json_get(j, "signed") {
+      Some(s) => match base_codec::json_get(s, "body") {
+        Some(b) => match base_codec::json_get(b, "at") {
+          Some(Num(f, _)) => {
+            let at = f.to_int64()
+            at > 0L && at + RIG_CLOUD_REVOKE_EXPIRY_SECS <= now_secs
+          }
+          _ => false
+        }
+        None => false
+      }
+      None => false
+    }
+    Err(_) => false
+  }
+}
+
+fn rig_cloud_revoke_delete_row(db : sqlite_ffi::Db, ws : String, rig : String, req_id : String) -> Unit {
+  ensure_rig_cloud_revokes_schema(db)
+  match db.prepare("DELETE FROM rig_cloud_revokes WHERE ws = ?1 AND rig = ?2 AND request = ?3") {
+    Ok(stmt) => {
+      let _ = stmt.bind_text(1, ws)
+      let _ = stmt.bind_text(2, rig)
+      let _ = stmt.bind_text(3, req_id)
+      let _ = stmt.step()
+      stmt.finalize()
+    }
+    Err(_) => ()
+  }
+}
+
+fn rig_cloud_revoke_delete_by_n(db : sqlite_ffi::Db, n : Int64) -> Unit {
+  ensure_rig_cloud_revokes_schema(db)
+  match db.prepare("DELETE FROM rig_cloud_revokes WHERE n = ?1") {
+    Ok(stmt) => {
+      let _ = stmt.bind_int64(1, n)
+      let _ = stmt.step()
+      stmt.finalize()
+    }
+    Err(_) => ()
+  }
+}
+
+fn rig_cloud_revoke_load_all(db : sqlite_ffi::Db) -> Array[(Int64, String, String, String, String)] {
+  ensure_rig_cloud_revokes_schema(db)
+  let out : Array[(Int64, String, String, String, String)] = []
+  match db.prepare("SELECT n, ws, rig, request, body FROM rig_cloud_revokes ORDER BY n ASC") {
+    Ok(stmt) => {
+      while stmt.step() == sqlite_ffi::SQLITE_ROW {
+        out.push((
+          stmt.column_int64(0),
+          stmt.column_text(1),
+          stmt.column_text(2),
+          stmt.column_text(3),
+          stmt.column_text(4),
+        ))
+      }
+      let _ = stmt.finalize()
+    }
+    Err(_) => ()
+  }
+  out
+}
+
+fn rig_cloud_revoke_load_one(db : sqlite_ffi::Db, ws : String, rig : String, req_id : String) -> Option[String] {
+  ensure_rig_cloud_revokes_schema(db)
+  let mut out : Option[String] = None
+  match db.prepare("SELECT body FROM rig_cloud_revokes WHERE ws = ?1 AND rig = ?2 AND request = ?3 LIMIT 1") {
+    Ok(stmt) => {
+      let _ = stmt.bind_text(1, ws)
+      let _ = stmt.bind_text(2, rig)
+      let _ = stmt.bind_text(3, req_id)
+      if stmt.step() == sqlite_ffi::SQLITE_ROW {
+        out = Some(stmt.column_text(0))
+      }
+      let _ = stmt.finalize()
+    }
+    Err(_) => ()
+  }
+  out
+}
+
+fn rig_cloud_revoke_prune_expired(db : sqlite_ffi::Db, now_secs : Int64) -> Unit {
+  for row in rig_cloud_revoke_load_all(db) {
+    if rig_cloud_revoke_is_expired(row.4, now_secs) {
+      rig_cloud_revoke_delete_by_n(db, row.0)
+    }
+  }
+}
+
+fn rig_cloud_revoke_schedule_retry(state : RigCloudRevokeState, k : String, now_ms : Int64) -> Unit {
+  match state.retries.get(k) {
+    Some(r) => {
+      if r.due_ms > now_ms { return }
+      let wait = rig_cloud_revoke_retry_ms(r.step)
+      if r.step < 5 { r.step = r.step + 1 }
+      r.due_ms = now_ms + wait
+    }
+    None => {
+      state.retries.set(k, RigCloudRevokeRetry::{ step: 1, due_ms: now_ms + rig_cloud_revoke_retry_ms(0) })
+    }
+  }
+}
+
+fn rig_cloud_revoke_send_one(
+  state : RigCloudRevokeState,
+  ws : String,
+  rig : String,
+  req_id : String,
+  frame_json : String,
+  now_ms : Int64,
+  send_fn : (String) -> Bool,
+) -> Unit {
+  if !state.cloud_ws_open { return }
+  let k = rig_cloud_revoke_key(ws, rig, req_id)
+  if state.inflight.contains(k) { return }
+  if send_fn(frame_json) {
+    state.inflight.set(k, now_ms)
+  } else {
+    rig_cloud_revoke_schedule_retry(state, k, now_ms)
+  }
+}
+
+/// Queue a signed rig revocation for cloud mailbox delivery (Station A side).
+/// Independent of `rig_outbox` and `rig_unsent` (`rigFirst`).
+fn rig_cloud_revoke_queue_with(
+  store : DevicesStore,
+  state : RigCloudRevokeState,
+  ws : String,
+  rig : String,
+  body_json : String,
+  now_ms : Int64,
+  send_fn : (String) -> Bool,
+) -> Unit {
+  if ws == "" || rig == "" { return }
+  let parsed = match base_codec::json_parse(body_json) {
+    Ok(j) => j
+    Err(_) => return
+  }
+  let signed_j = match base_codec::json_get(parsed, "signed") {
+    Some(s) => s
+    None => return
+  }
+  let req_id = match base_codec::json_get(signed_j, "body") {
+    Some(b) => json_str_field(b, "request")
+    None => ""
+  }
+  if req_id == "" { return }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("type", base_codec::json_str("rig_revoke.put")),
+    ("workspace", base_codec::json_str(ws)),
+    ("rig", base_codec::json_str(rig)),
+    ("signed", signed_j),
+  ]
+  match base_codec::json_get(parsed, "chain") {
+    Some(Arr(xs)) => fields.push(("chain", base_codec::json_arr(xs)))
+    _ => ()
+  }
+  let frame_json = base_codec::json_stringify(base_codec::json_obj(fields))
+  ensure_rig_cloud_revokes_schema(store.db)
+  match store.db.prepare("INSERT OR REPLACE INTO rig_cloud_revokes (ws, rig, request, body) VALUES (?1, ?2, ?3, ?4)") {
+    Ok(stmt) => {
+      let _ = stmt.bind_text(1, ws)
+      let _ = stmt.bind_text(2, rig)
+      let _ = stmt.bind_text(3, req_id)
+      let _ = stmt.bind_text(4, frame_json)
+      let _ = stmt.step()
+      stmt.finalize()
+    }
+    Err(_) => return
+  }
+  let k = rig_cloud_revoke_key(ws, rig, req_id)
+  let _ = state.retries.remove(k)
+  let _ = state.inflight.remove(k)
+  if state.cloud_ws_open {
+    rig_cloud_revoke_send_one(state, ws, rig, req_id, frame_json, now_ms, send_fn)
+  }
+}
+
+fn rig_cloud_revoke_on_open_with(
+  store : DevicesStore,
+  rigs : Map[String, RigState],
+  rig_mod : station_rig::Rig,
+  state : RigCloudRevokeState,
+  now_ms : Int64,
+  send_fn : (String) -> Bool,
+) -> Unit {
+  state.cloud_ws_open = true
+  state.rig_synced_on_conn = false
+  state.inflight.clear()
+  state.retries.clear()
+  rig_cloud_revoke_prune_expired(store.db, now_ms / 1000L)
+  for row in rig_cloud_revoke_load_all(store.db) {
+    rig_cloud_revoke_send_one(state, row.1, row.2, row.3, row.4, now_ms, send_fn)
+  }
+  rig_cloud_revoke_maybe_sync_with(rigs, rig_mod, state, send_fn)
+}
+
+fn rig_cloud_revoke_on_close(state : RigCloudRevokeState) -> Unit {
+  state.cloud_ws_open = false
+  state.rig_synced_on_conn = false
+  state.inflight.clear()
+  state.retries.clear()
+}
+
+fn rig_cloud_revoke_on_ack_with(
+  store : DevicesStore,
+  state : RigCloudRevokeState,
+  ack_json : String,
+  now_ms : Int64,
+) -> Unit {
+  let j = match base_codec::json_parse(ack_json) {
+    Ok(v) => v
+    Err(_) => return
+  }
+  let ws = json_str_field(j, "workspace")
+  let rig = json_str_field(j, "rig")
+  let req_id = json_str_field(j, "request")
+  if ws == "" || rig == "" || req_id == "" { return }
+  let k = rig_cloud_revoke_key(ws, rig, req_id)
+  let _ = state.inflight.remove(k)
+  let ok = match base_codec::json_get(j, "ok") { Some(Bool(true)) => true; _ => false }
+  let permanent = match base_codec::json_get(j, "retryable") { Some(Bool(false)) => true; _ => false }
+  if ok || permanent {
+    rig_cloud_revoke_delete_row(store.db, ws, rig, req_id)
+    let _ = state.retries.remove(k)
+  } else {
+    rig_cloud_revoke_schedule_retry(state, k, now_ms)
+  }
+}
+
+fn rig_cloud_revoke_tick_with(
+  store : DevicesStore,
+  state : RigCloudRevokeState,
+  now_ms : Int64,
+  send_fn : (String) -> Bool,
+) -> Unit {
+  if !state.cloud_ws_open { return }
+  let timed_out : Array[String] = []
+  for k in state.inflight.keys() {
+    match state.inflight.get(k) {
+      Some(sent_at) if now_ms - sent_at >= RIG_CLOUD_REVOKE_ACK_TIMEOUT_MS => timed_out.push(k)
+      _ => ()
+    }
+  }
+  for k in timed_out {
+    let _ = state.inflight.remove(k)
+    rig_cloud_revoke_schedule_retry(state, k, now_ms)
+  }
+  let due : Array[String] = []
+  for k in state.retries.keys() {
+    if state.inflight.contains(k) { continue }
+    match state.retries.get(k) {
+      Some(r) if r.due_ms <= now_ms => due.push(k)
+      _ => ()
+    }
+  }
+  let now_secs = now_ms / 1000L
+  for k in due {
+    let _ = state.retries.remove(k)
+    let parts = k.split("\u{0000}")
+    if parts.length() != 3 { continue }
+    let (ws, rig, req_id) = (parts[0], parts[1], parts[2])
+    match rig_cloud_revoke_load_one(store.db, ws, rig, req_id) {
+      None => ()
+      Some(frame_json) => {
+        if rig_cloud_revoke_is_expired(frame_json, now_secs) {
+          rig_cloud_revoke_delete_row(store.db, ws, rig, req_id)
+        } else {
+          rig_cloud_revoke_send_one(state, ws, rig, req_id, frame_json, now_ms, send_fn)
+        }
+      }
+    }
+  }
+}
+
+fn rig_cloud_revoke_sync_frame(after : Int64) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("type", base_codec::json_str("rig_revoke.sync")),
+    ("after", base_codec::json_int64(after)),
+  ]))
+}
+
+fn rig_cloud_revoke_maybe_sync_with(
+  rigs : Map[String, RigState],
+  rig_mod : station_rig::Rig,
+  state : RigCloudRevokeState,
+  send_fn : (String) -> Bool,
+) -> Unit {
+  if !state.cloud_ws_open || state.rig_synced_on_conn || rig_mod.grants.held() || rig_mod.grants.load_failed || rigs.length() == 0 {
+    return
+  }
+  if send_fn(rig_cloud_revoke_sync_frame(rig_mod.grants.rev_seq())) {
+    state.rig_synced_on_conn = true
+  }
+}
+
+fn rig_cloud_revoke_apply_entry(
+  cfg : DevicesConfig,
+  store : DevicesStore,
+  rigs : Map[String, RigState],
+  rig_tunnels : Map[Int64, ActiveRigTunnel],
+  rig_mod : station_rig::Rig,
+  event_subs : Array[DeviceEventsQueue],
+  ws : String,
+  signed_j : base_codec::Json,
+  chain_j_opt : Option[base_codec::Json],
+  now_ms : Int64,
+  now_secs : Int64,
+) -> Bool {
+  let r = match find_rig_for_workspace(rigs, ws) {
+    Some(found) => found
+    None => return true
+  }
+  if r.held { return false }
+  if rig_mod.grants.load_failed {
+    let grants_path = parent_dir_of(cfg.db_path) + "/rig/grants.json"
+    let _ = rig_mod.grants.try_recover_from_load_failure(fn() -> Result[Option[String], String] { read_optional_file_strict(grants_path) })
+    if rig_mod.grants.load_failed { return false }
+  }
+  let chain_f : Option[Array[form::Json]] = match chain_j_opt {
+    Some(Arr(xs)) => {
+      let arr : Array[form::Json] = []
+      for x in xs { arr.push(host_base_to_form(x)) }
+      Some(arr)
+    }
+    _ => None
+  }
+  match rig_mod.grants.revoke(ws, host_base_to_form(signed_j), chain_f) {
+    Ok(_) => {
+      let _ = reload_one_rig(cfg, store, r, rig_tunnels, now_secs)
+      recheck_rig_tunnels_ws(rigs, rig_tunnels, ws, r.rig_id, now_secs)
+      push_rig_device_event(event_subs, ws, "rig.revoke", now_ms)
+      true
+    }
+    Err(refusal) => !(refusal.code is station_rig::RefusalCode::IoError)
+  }
+}
+
+fn json_nonneg_i64(j : base_codec::Json, key : String) -> Option[Int64] {
+  match base_codec::json_get(j, key) {
+    Some(Num(f, _)) => {
+      let n = f.to_int64()
+      if n >= 0L && n.to_double() == f { Some(n) } else { None }
+    }
+    _ => None
+  }
+}
+
+fn rig_cloud_revoke_on_push_with(
+  cfg : DevicesConfig,
+  store : DevicesStore,
+  rigs : Map[String, RigState],
+  rig_tunnels : Map[Int64, ActiveRigTunnel],
+  rig_mod : station_rig::Rig,
+  event_subs : Array[DeviceEventsQueue],
+  frame_json : String,
+  now_ms : Int64,
+  now_secs : Int64,
+  send_fn : (String) -> Bool,
+) -> Unit {
+  if rig_mod.grants.held() || rig_mod.grants.load_failed { return }
+  let j = match base_codec::json_parse(frame_json) { Ok(v) => v; Err(_) => return }
+  let seq = match json_nonneg_i64(j, "seq") { Some(n) if n > 0L => n; _ => return }
+  let ws = json_str_field(j, "workspace")
+  if ws == "" { return }
+  let signed_j = match base_codec::json_get(j, "signed") { Some(s) => s; None => return }
+  if !rig_cloud_revoke_apply_entry(cfg, store, rigs, rig_tunnels, rig_mod, event_subs, ws, signed_j, base_codec::json_get(j, "chain"), now_ms, now_secs) {
+    return
+  }
+  let cur = rig_mod.grants.rev_seq()
+  if seq == cur + 1L {
+    let _ = rig_mod.grants.advance_rev_seq(seq)
+  } else if seq > cur + 1L {
+    let _ = send_fn(rig_cloud_revoke_sync_frame(cur))
+  }
+}
+
+fn rig_cloud_revoke_on_batch_with(
+  cfg : DevicesConfig,
+  store : DevicesStore,
+  rigs : Map[String, RigState],
+  rig_tunnels : Map[Int64, ActiveRigTunnel],
+  rig_mod : station_rig::Rig,
+  event_subs : Array[DeviceEventsQueue],
+  frame_json : String,
+  now_ms : Int64,
+  now_secs : Int64,
+  send_fn : (String) -> Bool,
+) -> Unit {
+  if rig_mod.grants.held() || rig_mod.grants.load_failed { return }
+  let j = match base_codec::json_parse(frame_json) { Ok(v) => v; Err(_) => return }
+  let after = json_nonneg_i64(j, "after").unwrap_or(0L)
+  let head_seq = json_nonneg_i64(j, "head_seq").unwrap_or(0L)
+  let more = match base_codec::json_get(j, "more") { Some(Bool(true)) => true; _ => false }
+  let entries : Array[(Int64, String, base_codec::Json, Option[base_codec::Json])] = []
+  match base_codec::json_get(j, "entries") {
+    Some(Arr(xs)) => {
+      for x in xs {
+        match json_nonneg_i64(x, "seq") {
+          Some(seq) if seq > 0L => {
+            let ws = json_str_field(x, "workspace")
+            match base_codec::json_get(x, "signed") {
+              Some(signed_j) if ws != "" => entries.push((seq, ws, signed_j, base_codec::json_get(x, "chain")))
+              _ => ()
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  // Insertion sort by seq ascending (batch page <= 64).
+  for i in 1..<entries.length() {
+    let cur = entries[i]
+    let mut j_idx = i - 1
+    while j_idx >= 0 && entries[j_idx].0 > cur.0 {
+      entries[j_idx + 1] = entries[j_idx]
+      j_idx = j_idx - 1
+    }
+    entries[j_idx + 1] = cur
+  }
+  let mut last_seq = after
+  let mut io_failed = false
+  for e in entries {
+    if !rig_cloud_revoke_apply_entry(cfg, store, rigs, rig_tunnels, rig_mod, event_subs, e.1, e.2, e.3, now_ms, now_secs) {
+      io_failed = true
+      break
+    }
+    if e.0 > last_seq { last_seq = e.0 }
+  }
+  if io_failed {
+    if last_seq > rig_mod.grants.rev_seq() { let _ = rig_mod.grants.advance_rev_seq(last_seq) }
+    return
+  }
+  if more {
+    if last_seq > rig_mod.grants.rev_seq() {
+      if rig_mod.grants.advance_rev_seq(last_seq) is Err(_) { return }
+    }
+    if last_seq > after {
+      let cur = rig_mod.grants.rev_seq()
+      let next_after = if cur > last_seq { cur } else { last_seq }
+      let _ = send_fn(rig_cloud_revoke_sync_frame(next_after))
+    }
+    return
+  }
+  let target = if head_seq > last_seq { head_seq } else { last_seq }
+  if target > rig_mod.grants.rev_seq() {
+    let _ = rig_mod.grants.advance_rev_seq(target)
+  }
+}
+
+fn handle_rig_cloud_revoke_event(
+  cfg : DevicesConfig,
+  store : DevicesStore,
+  rigs : Map[String, RigState],
+  rig_tunnels : Map[Int64, ActiveRigTunnel],
+  rig_mod : station_rig::Rig,
+  rig_reqs : RigReqHostState,
+  event_subs : Array[DeviceEventsQueue],
+  ev : RigCloudRevokeEvent,
+  now_ms : Int64,
+  now_secs : Int64,
+) -> Unit {
+  let send_fn = fn(f : String) -> Bool { rig_cloud_send_frame(store, f) }
+  match ev {
+    RigCloudRevokeEvent::Opened => rig_cloud_revoke_on_open_with(store, rigs, rig_mod, rig_reqs.cloud_revokes, now_ms, send_fn)
+    RigCloudRevokeEvent::Closed => rig_cloud_revoke_on_close(rig_reqs.cloud_revokes)
+    RigCloudRevokeEvent::Ack(raw) => rig_cloud_revoke_on_ack_with(store, rig_reqs.cloud_revokes, raw, now_ms)
+    RigCloudRevokeEvent::Push(raw) => rig_cloud_revoke_on_push_with(cfg, store, rigs, rig_tunnels, rig_mod, event_subs, raw, now_ms, now_secs, send_fn)
+    RigCloudRevokeEvent::Batch(raw) => rig_cloud_revoke_on_batch_with(cfg, store, rigs, rig_tunnels, rig_mod, event_subs, raw, now_ms, now_secs, send_fn)
+  }
+}
+
+fn rig_cloud_revoke_next_wait_ms(state : RigCloudRevokeState, now_ms : Int64) -> Option[Int64] {
+  if !state.cloud_ws_open { return None }
+  let mut best : Option[Int64] = None
+  for k in state.inflight.keys() {
+    match state.inflight.get(k) {
+      Some(sent_at) => {
+        let rem = sent_at + RIG_CLOUD_REVOKE_ACK_TIMEOUT_MS - now_ms
+        let clamped = if rem < 0L { 0L } else { rem }
+        match best {
+          None => best = Some(clamped)
+          Some(b) if clamped < b => best = Some(clamped)
+          _ => ()
+        }
+      }
+      None => ()
+    }
+  }
+  for k in state.retries.keys() {
+    if state.inflight.contains(k) { continue }
+    match state.retries.get(k) {
+      Some(r) => {
+        let rem = r.due_ms - now_ms
+        let clamped = if rem < 0L { 0L } else { rem }
+        match best {
+          None => best = Some(clamped)
+          Some(b) if clamped < b => best = Some(clamped)
+          _ => ()
+        }
+      }
+      None => ()
+    }
+  }
+  best
+}
+
+fn rig_cloud_revoke_resync(
+  store : DevicesStore,
+  rigs : Map[String, RigState],
+  rig_mod : station_rig::Rig,
+  rig_reqs : RigReqHostState,
+) -> Unit {
+  rig_reqs.cloud_revokes.rig_synced_on_conn = false
+  rig_cloud_revoke_maybe_sync_with(rigs, rig_mod, rig_reqs.cloud_revokes, fn(f) { rig_cloud_send_frame(store, f) })
+}
+
+pub fn DevicesService::on_rig_cloud_revoke_event(self : DevicesService, ev : RigCloudRevokeEvent) -> Unit {
+  let _ = self.mailbox.send(DeviceCommand::RigCloudRevoke(ev))
+}
