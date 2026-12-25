@@ -779,6 +779,8 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     })
     .Setting(settings::Route::Workspace) =>
     made("workspace", fn(p, core, here, frame, stint, _acts) { sfpages::workspace_node(p, core, here, on_back=core.pop, frame=frame, stint=stint) })
+    .Setting(settings::Route::Members) =>
+    made("members", fn(p, core, here, frame, stint, _acts) { sfpages::members_node(p, core, here, on_back=core.pop, frame=frame, stint=stint) })
     .Setting(.VaultItems) =>
     made("vault-items", fn(p, core, here, frame, _stint, _acts) { sfpages::vault_items_node(p, core, here, on_back=core.pop, frame=frame) })
     .Setting(.VaultGrants) =>

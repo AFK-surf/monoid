@@ -65,7 +65,7 @@ let sl_station_asks : Channel[link_ui::StationCall] = Channel::new(0)
 
 // monoid-process-global: UI-thread-only active Source and fixture override.
 let sl_ui_src : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
-/// What the last identity asked was refused with, shown at the page's foot ("": none, or one came since).
+/// What the last identity asked was refused with, which the page says under its reason ("": none, or one came since).
 let sl_refused : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
 let sl_ready_gen : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
 // (told as a chat's link waits to be opened: sfbase::monoid_link_waiting_take)
@@ -131,7 +131,7 @@ fn finish_auth_cb(req_id : Int, expected_sub : String, res : link_ui::MonoidIden
 /// wait its time out.
 fn ask_again() -> link_ui::MonoidIdentityTokenResult {
   identity_noted("account-left", "")
-  link_ui::MonoidIdentityTokenResult::NetworkError("asked as another account")
+  link_ui::MonoidIdentityTokenResult::Refused
 }
 
 fn let_go_auth_cbs() -> Unit {
@@ -274,6 +274,7 @@ fn make_embedded_host(calls : Option[Channel[link_ui::StationCall]]) -> link_ui:
     send_button: None,
     on_share_link: None,
     on_mend_ai: None,
+    sign_in_code: None,
     link_station: calls,
     room_statuses: None,
     ai_sessions: None,
@@ -299,6 +300,7 @@ fn hosted_in(host : link_ui::LinkPluginHost, src : sfbase::Source, frame : sfbas
     // (a phone's share sheet alone: beside a desktop's window the link is copied)
     on_share_link: if frame.is_mobile { Some(fn(link) { hostapi::share(sfbase::monoid_link_given(link), "", "text/plain", "".to_bytes()) }) } else { None },
     on_mend_ai: Some(fn(why) { mend_ai(src, why) }),
+    sign_in_code: Some(fn() { sl_refused.get() }),
     room_statuses: Some(fn() { room_statuses_of(sfbase::link_rooms_shown(src)) }),
     ai_sessions: Some(link_ui::AiSessions::{
       chats: fn() { chats_with_session(sfbase::link_rooms_shown(src)) },
@@ -383,15 +385,25 @@ fn back_told(tell : (Option[sfbase::MonoidLinkBack]) -> Unit) -> (Option[link_ui
   }
 }
 
-/// No identity of the account signed in here: never told as nobody signed in, whatever the core's code. It says
-/// `signed_out` too while its accounts are not read yet, or as another sign-in took the token; an account really gone
-/// leaves the app's accounts, which the runtime is told by itself (sflink_account_changed). The log says where it
-/// stopped (`step`) and the code, the page the same two: never the account, the nonce, a token or the core's words.
+/// No identity of the account signed in here, told as what its code is known to be (`identity_why`). The log says where
+/// it stopped (`step`) and the code, the page the same two: never the account, the nonce, a token or the core's words.
 fn identity_failed(step : String, code : String, words : String) -> link_ui::MonoidIdentityTokenResult {
   let code = identity_code(code, words)
   identity_noted(step, code)
   sl_refused.set(if code == "" { step } else { step + "/" + code })
-  link_ui::MonoidIdentityTokenResult::NetworkError(if words == "" { step } else { words })
+  identity_why(code)
+}
+
+/// What a person is told of a code. The network is only what is known to be it: a code not known here (a newer core or
+/// cloud) is a refusal like any other. The core says `signed_out` too while its accounts are not read yet, or as another
+/// sign-in took the token: the page asks once more before it says so, and goes on asking while the app names the account.
+fn identity_why(code : String) -> link_ui::MonoidIdentityTokenResult {
+  match code {
+    "host-network" => link_ui::MonoidIdentityTokenResult::NetworkError(code)
+    "rate_limited" => link_ui::MonoidIdentityTokenResult::TooOften
+    "signed_out" | "session_invalidated" | "invalid_session" => link_ui::MonoidIdentityTokenResult::SignedOut
+    _ => link_ui::MonoidIdentityTokenResult::Refused
+  }
 }
 
 /// `host` told apart as the core's `host_failure` does, which says it in its words alone: the network, or this device.
@@ -719,21 +731,6 @@ fn sflink_account_changed(sub : String, label : String, name : String) -> Unit {
   if left { let_go_auth_cbs() }
 }
 
-/// Why the last identity was refused, as its code: so that a picture of the page says it. It lies over the page, which
-/// fills all of its room itself, and moves nothing of it: at its foot, on a desktop under the person's own half, where
-/// the page says that it failed.
-fn refused_node(parent : view::View, is_mobile : Bool) -> Unit {
-  parent.show(fn() { sl_refused.get() != "" }, fn(foot) {
-    foot
-    .over_edges(.Is((if is_mobile { view::Edge::Pt(20.0) } else { view::Edge::Share(0.5) }, view::Edge::Auto, view::Edge::Pt(if is_mobile { 20.0 } else { 8.0 }), view::Edge::Pt(if is_mobile { 40.0 } else { 24.0 }))), loc="src/sflink_native/native.pion@stillfail")
-    .lines_up(.Is(Some(if is_mobile { view::Along::Start } else { view::Along::Middle })), loc="src/sflink_native/native.pion@stillfail")
-    .points(.Is(false))
-    |> ignore
-    sf::words_node(foot, fn() { sf::t("web-pages.experimental.monoidLink.refused", args=[("code", sl_refused.get())]) }, fn() { ui::text_style(size=.Meta, color=.Subtle) }, loc="src/sflink_native/native.pion@stillfail") |> ignore
-  }, loc="src/sflink_native/native.pion@stillfail")
-  |> ignore
-}
-
 fn sflink_system_wake() -> Unit {
   let mut handle_opt : Option[link_runtime::LinkRuntimeHandle] = None
   sl_state.with_lock(fn(st : SflinkState) -> Unit {
@@ -788,6 +785,7 @@ fn sflink_mount(parent : view::View, src : sfbase::Source, frame : sfbase::Monoi
         send_button: None,
         on_share_link: None,
         on_mend_ai: None,
+        sign_in_code: None,
         link_station: None,
         room_statuses: None,
         ai_sessions: None,
@@ -862,7 +860,6 @@ fn sflink_mount(parent : view::View, src : sfbase::Source, frame : sfbase::Monoi
             initial_snapshot=init_snap,
           )
         })
-        refused_node(slot, is_mobile)
         // (after the page: what the link leads to is shown on it)
         slot.reacts(fn() { sl_link_waits.get() }, fn(_n) {
           match sfbase::monoid_link_waiting_take() { Some(link) => worker.send(link_ui::Cmd::OpenLink(link)), None => () }

@@ -77,7 +77,7 @@ test("a Pion host's sessions actor that stalls keeps neither the mesh nor the ha
     const back = s.said.length;
     Twins.layOut(s.app, "node");
     s.child.kill("SIGUSR2");
-    const handed = await until(`${at}: handed over`, () => /handing over from Pion \d+ to Node \d+/.test(s.said.slice(back)) && Date.now(), s.tail, 60_000, s.exited);
+    const handed = await until(`${at}: handed over`, () => /handing over from Pion \d+ to Pion \d+/.test(s.said.slice(back)) && Date.now(), s.tail, 60_000, s.exited);
     await untilGone(s, pion, `${at}: the Pion host gone`);
     const gone = Date.now() - handed;
     await until(`${at}: Node took over`, () => s.takenOver()[2], s.tail, 60_000, s.exited);
@@ -131,7 +131,7 @@ test("a Pion host handed back to Node while its sessions actor stands still is g
     const back = s.said.length;
     Twins.layOut(s.app, "node");
     s.child.kill("SIGUSR2");
-    const handed = await until(`${at}: handed over`, () => /handing over from Pion \d+ to Node \d+/.test(s.said.slice(back)) && Date.now(), s.tail, 60_000, s.exited);
+    const handed = await until(`${at}: handed over`, () => /handing over from Pion \d+ to Pion \d+/.test(s.said.slice(back)) && Date.now(), s.tail, 60_000, s.exited);
     await untilGone(s, pion, `${at}: the Pion host gone`);
     const gone = Date.now() - handed;
     await until(`${at}: Node took over`, () => s.takenOver()[2], s.tail, 60_000, s.exited);
@@ -244,7 +244,7 @@ test("a Pion host whose shutdown worker join hangs still exits before the launch
     const back = s.said.length;
     Twins.layOut(s.app, "node");
     s.child.kill("SIGUSR2");
-    const handed = await until(`${at}: handed over`, () => /handing over from Pion \d+ to Node \d+/.test(s.said.slice(back)) && Date.now(), s.tail, 60_000, s.exited);
+    const handed = await until(`${at}: handed over`, () => /handing over from Pion \d+ to Pion \d+/.test(s.said.slice(back)) && Date.now(), s.tail, 60_000, s.exited);
     await until(`${at}: the Pion host gone`, () => !alive(pion), s.tail, 35_000, s.exited);
     const gone = Date.now() - handed;
     await until(`${at}: Node took over`, () => s.takenOver()[2], s.tail, 60_000, s.exited);
@@ -311,7 +311,7 @@ async function heldTurn(twins: Twins, s: Station) {
   };
 }
 
-test("fallback for stalls, Pion → Node: a turn under way is taken up by Node, ended once, its message given once", { skip, timeout: 240_000 }, async () => {
+test("fallback for stalls, to the release before (Node here): a turn under way is taken up by Node, ended once, its message given once", { skip, timeout: 240_000 }, async () => {
   const twins = new Twins();
   const stallOn = join(fresh("stall"), "now");
   twins.env = { STILLFAIL_TEST_SESSIONS_STALL_ON: stallOn, STILLFAIL_TEST_SESSIONS_STALL_END_MS: "1000", STILLFAIL_LAUNCHER_TIMES: "backoff=10,backoff_max=20" };
@@ -320,7 +320,7 @@ test("fallback for stalls, Pion → Node: a turn under way is taken up by Node, 
     await twins.start([]);
     const s = await twins.station("pion", { later: true });
     twins.stations.push(s);
-    Twins.layOut(s.app, "both");
+    Twins.keepNode(s.data);
     await twins.launch(s);
     at = "the turn under way";
     const held = await heldTurn(twins, s);
@@ -331,7 +331,7 @@ test("fallback for stalls, Pion → Node: a turn under way is taken up by Node, 
     const node = await until("Node took over", () => { const pid = s.takenOver().at(-1); return pid && commandOf(pid).includes("main.js") ? pid : null; }, s.tail, 60_000, s.exited);
     const record = readJson(join(s.data, "run", "engine-circuit-breaker.json"));
     assert.equal(record?.cause, "stall", JSON.stringify(record));
-    assert.equal(record?.fallbackEngine, "node", JSON.stringify(record));
+    assert.equal(record?.fallbackEngine, "pion-prev", JSON.stringify(record));
     assert.match(String(record?.step), /its round/, "the step it stood still on");
     assert.equal(s.said.split("ERROR sessions: sessions actor: no round for").length - 1, 5, "five stalls");
     await until("Node's mesh listening", () => s.meshPorts().length > mesh && readJson(join(s.data, "run", "health.json"))?.pid === node, s.tail, 30_000, s.exited);
@@ -348,24 +348,25 @@ test("fallback for stalls, Pion → Node: a turn under way is taken up by Node, 
   }
 });
 
-// The launcher starts Pion beside Node by itself once the record's time comes (its own black-box tests); here that
+// The launcher starts the release's Pion beside the one before by itself once the record's time comes (its own black-box tests); here that
 // time is written into the record and the launcher told to hand over, so nothing waits for it.
-test("fallback for stalls, Node → Pion: once its time comes a turn under way is taken up by Pion, ended once, its message given once", { skip, timeout: 240_000 }, async () => {
+test("fallback for stalls, back to the release's Pion: once its time comes a turn under way is taken up by Pion, ended once, its message given once", { skip, timeout: 240_000 }, async () => {
   const twins = new Twins();
   let at = "start";
   try {
     await twins.start([]);
     const s = await twins.station("node", { later: true });
     twins.stations.push(s);
-    Twins.layOut(s.app, "both");
+    Twins.keepNode(s.data);
+    Twins.layOut(s.app, "pion");
     const version = spawnSync(join(s.app, "station", "stillfail-station-pion"), ["--version"], { encoding: "utf8" }).stdout.split(" ")[1]!;
     const file = join(s.data, "run", "engine-circuit-breaker.json");
-    const record = (retryAtMs: number) => writeFileSync(file, JSON.stringify({ trippedAtMs: 1, reason: "station kept stalling", pionVersion: version, crashes: [], cause: "stall", stalls: 5, step: "its round", delayMs: 3_600_000, retryAtMs, fallbackEngine: "node" }));
+    const record = (retryAtMs: number) => writeFileSync(file, JSON.stringify({ trippedAtMs: 1, reason: "station kept stalling", pionVersion: version, crashes: [], cause: "stall", stalls: 5, step: "its round", delayMs: 3_600_000, retryAtMs, fallbackEngine: "pion-prev" }));
     mkdirSync(join(s.data, "run"), { recursive: true });
     record(Date.now() + 3_600_000);
     await twins.launch(s);
     const node = s.takenOver().at(-1)!;
-    assert.ok(commandOf(node).includes("main.js"), `held on Node: ${commandOf(node)}`);
+    assert.ok(commandOf(node).includes("main.js"), `held on the release before: ${commandOf(node)}`);
     at = "the turn under way";
     const held = await heldTurn(twins, s);
     at = "Pion taking over";

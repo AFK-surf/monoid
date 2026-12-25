@@ -30,8 +30,9 @@ export type GrantBody = { v: 1; sub: string; ws: string; rig: string; station: s
 export type RevokeBody = { v: 1; sub: string; ws: string; rig: string; request: string; at: number };
 /// The rig's settings, each one whole and numbered (`seq`): a rig keeps the highest it has seen, so one from before
 /// cannot be brought again. `open` (免批准): every chat of the workspace uses it with no grant, as a station's.
+/// `offline`: offline LAN mode (rig-wide only, default false); continues allowing already-granted calls while offline.
 /// `device`: one of its devices' settings, numbered on their own.
-export type SettingsBody = { v: 1; sub: string; ws: string; rig: string; seq: number; open: boolean; at: number; device?: string };
+export type SettingsBody = { v: 1; sub: string; ws: string; rig: string; seq: number; open: boolean; offline?: boolean; at: number; device?: string };
 /// The rig taken into a workspace in security mode by its person, who compared its code: what the stations there
 /// take in the place of the cloud's word that it is one of the workspace's rigs. `lock`: an entry of the workspace's
 /// lock (its hash), which a rig that pins none yet pins where its person's own lock signed this (FB-45: one that joined
@@ -138,7 +139,9 @@ export function wellFormed(kind: Kind, signed: unknown): boolean {
     case "revoke":
       return text(b.request, 128) && b.request !== "";
     case "settings":
-      return time(b.seq) && typeof b.open === "boolean" && (b.device === undefined || (typeof b.device === "string" && DEVICE_ID.test(b.device)));
+      return time(b.seq) && typeof b.open === "boolean"
+        && (b.offline === undefined || (typeof b.offline === "boolean" && b.device === undefined))
+        && (b.device === undefined || (typeof b.device === "string" && DEVICE_ID.test(b.device)));
     case "device":
       return deviceRefusal(b.device) === null && typeof b.removed === "boolean";
     case "add":

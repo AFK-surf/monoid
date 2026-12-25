@@ -1282,8 +1282,9 @@ pub fn session_known(db : sql::Sql, st : String, key : String) -> Bool {
 }
 
 /// `patchDetail` of a job's event (`station/sync.ts` `onJob`): the job in place among the held session's detail's
-/// `jobs` (by its id), else first among them; nothing where no detail with jobs is held. Whether it changed.
-pub fn session_detail_job_in_burst(b : sql::Burst, st : String, key : String, job : base_codec::Json) -> sql::SqlResult[Bool] {
+/// `jobs` (by its id), else first among them; nothing where no detail with jobs is held. Whether it changed. `open_row`:
+/// the caller puts the same text in the job's open row in this burst (`job_put_in_burst`), whatever this answers.
+pub fn session_detail_job_in_burst(b : sql::Burst, st : String, key : String, job : base_codec::Json, open_row~ : Bool = false) -> sql::SqlResult[Bool] {
   // (its id as `===` takes it: a string or a number, the same words)
   let id = match base_codec::json_get(job, "id") {
     Some(v) => match v {
@@ -1292,7 +1293,7 @@ pub fn session_detail_job_in_burst(b : sql::Burst, st : String, key : String, jo
     }
     None => None
   }
-  detail_jobs_patched(b, st, key, JobsEdit::In(job, id))
+  detail_jobs_patched(b, st, key, JobsEdit::In(job, id, open_row))
 }
 
 /// `patchDetail` of a job's `job-removed` event (`station/sync.ts`): the job of id `id` (a string, as `!==` takes it)

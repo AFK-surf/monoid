@@ -62,8 +62,9 @@ test "borrow retry: a temporary outage does not interrupt upgrade resume" (w : W
         if mode == "success" { Ok(ResumeTurnOutcome::Started) } else { Err((500, br_outage())) }
       }, clock.now_wall())
     }
-    debug_assert(owner.interrupted.contains("s") == (mode != "success"))
-    debug_assert(if mode == "success" { notices.length() == 0 } else { notices == ["failed"] })
+    debug_assert(owner.interrupted.contains("s") == (mode == "exhausted"))
+    debug_assert(if mode == "exhausted" { notices == ["failed"] } else { notices.length() == 0 })
+    debug_assert(turn_left_under_way(st.db, "s", None) == (if mode == "handover" { Some("t") } else { None }), "a handover leaves it to the next process")
     debug_assert(owner.retries.count_of(RetryCountKind::BorrowAutoResumes, "s") == 0 && borrow_retry_delay_ms(owner, 0L) == -1L)
     owner.opener = None
     engine.close()
@@ -425,9 +426,9 @@ test "borrow retry: handover settles a restart awaiting a transient slot grant o
     launch_auto_resume_turn(w, s, engine, db, owner, "s1", "t-s1", 1L)
     debug_assert(owner.borrow.slot_asking.contains("s1") && owner.failover.cap_queue.is_queued("s1"))
     for _i in 0..<2 { settle_login_holds_for_handover(db, owner, 300L, fn(_) {}) }
-    debug_assert(states == ["failed"] && owner.interrupted.contains("s1"))
+    debug_assert(states.length() == 0 && !owner.interrupted.contains("s1") && turn_left_under_way(db, "s1", None) == Some("t-s1"), "left to the next process")
     debug_assert(!owner.borrow.slot_asking.contains("s1") && !owner.failover.cap_queue.is_queued("s1"))
-    debug_assert(int_column(ma_row(db, "SELECT about_n FROM turns WHERE id='t-s1'"), "about_n") > 0L)
+    debug_assert(int_column(ma_row(db, "SELECT about_n FROM turns WHERE id='t-s1'"), "about_n") <= 0L, "its chat told nothing")
     owner.opener = None
   })
 }

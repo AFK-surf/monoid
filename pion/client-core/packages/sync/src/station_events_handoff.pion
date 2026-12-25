@@ -34,6 +34,8 @@ struct StreamHandoff {
   mut first : Bool
   // how the stream before ended, as the next one opened again says it (`link.ts` `previous`): why, how long it lasted
   mut previous : Option[(String, Int64)]
+  // why the stream is opened this time, a code always said (`opening_why`): its trace's, and the return's it is part of
+  mut why : String
   // the last event the one taken over from told: what the new one tells again up to it is not told twice
   mut skip_through : Option[String]
   // what the stream opening or open asks for (`events_path` without its `since`): a change back to it is none
@@ -85,6 +87,7 @@ fn StreamHandoff::new() -> StreamHandoff {
     tries: 0,
     first: false,
     previous: None,
+    why: "started",
     skip_through: None,
     wants_said: "",
     first_done: false,
@@ -351,6 +354,7 @@ fn StationEvents::probe_open(self : StationEvents, rt : effect::Runtime) -> Unit
     Some(r) if r.enabled => {
       r.fresh.on_try(self.station)
       let t = r.begin_station_trace(self.station, false)
+      t.put("stillfail.reason", base_codec::json_str("handover"))
       headers.push(t.header())
       Some((r, t))
     }
@@ -661,6 +665,21 @@ fn StreamProbe::attach(self : StreamProbe, sink : ProbeSink) -> Unit {
       (sink.on_done)(ex)
     }
     None => self.sink = Some(sink)
+  }
+}
+
+/// Why a stream is opened: another taken over from (`adopted`), what it is wanted for changed while it was not alive
+/// (`first`: `reconcile_wants`), how the one before ended, or `started` where none was. Never empty.
+fn opening_why(adopted : Bool, first : Bool, previous : Option[(String, Int64)]) -> String {
+  if adopted {
+    "handover"
+  } else if first {
+    "wants"
+  } else {
+    match previous {
+      Some((why, _)) => why
+      None => "started"
+    }
   }
 }
 

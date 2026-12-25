@@ -147,6 +147,7 @@ fn Sharing::serve(self : Sharing, w : Option[World], req : host_mesh::PeerReques
         get_fields.push(("policyUpgrade", base_codec::json_bool(true)))
       }
       if jtrue(jget(p,"share"),"allowAuto") { get_fields.push(("allowAuto",base_codec::json_bool(true))) }
+      said_selector(get_fields,p)
       answer_json(req,base_codec::json_obj(get_fields))
     }
     "share.slotClaim" => {
@@ -258,7 +259,10 @@ fn Sharing::auto_describe_answered(self : Sharing, w : Option[World], peer : Str
     Ok(a) => {
       let got = a.json()
       let sessions_ok = match base_codec::json_get(got,"sessions") { Some(Bool(false)) => false; _ => true }
-      let on = jtrue(got,"acceptAutoChats") && jstr(got,"mode") != "tasks" && sessions_ok
+      // (a station that reads selectors (`shareSelector`) is on the whitelist by its label alone, whatever it says of
+      // taking chats; one from before by `acceptAutoChats`)
+      let listed = if jtrue(got,"shareSelector") { on_whitelist(jget(got,"scheduling")) } else { jtrue(got,"acceptAutoChats") }
+      let on = listed && jstr(got,"mode") != "tasks" && sessions_ok
       self.auto_peers_checked.set(peer,true)
       let rescheduled = if scheduled { self.heard_scheduling(peer,jget(got,"scheduling")) } else { !self.sel.said.contains(peer) }
       match kept_auto_peer(self.state.auto_peers,peer,on,fn() -> Result[Unit,String] { self.state.save(w,self.data) }) {
@@ -294,16 +298,21 @@ fn kept_auto_peer(auto : Map[String,Bool], peer : String, on : Bool, save : () -
   }
 }
 
-// What this station says of itself (`share.autoChats`: whether it takes chats assigned automatically, or only runs
+// What this station says of itself (`share.autoChats`: whether it is on the workspace's whitelist, or only runs
 // tasks, and its scheduling's labels and egress group, which a host reads a `share.selector` by), told to each station
-// of its workspaces once a run and whenever it changes (index.ts `notifyAutoChats`).
+// of its workspaces once a run and whenever it changes (index.ts `notifyAutoChats`). The whitelist is the label
+// `WHITELIST_LABEL` now (share_whitelist_label.pion), never `acceptAutoChats`, which says only whether new chats are
+// assigned here: a host from before that still lends by `allowAuto`, and an account pool's whitelist
+// (`accept_auto_chats`), lend by the label so.
 fn Sharing::tell_auto(self : Sharing, w : Option[World]) -> Unit {
   let cfg = match sh_read_json(w,self.data + "/config.json") { Ok(cfg) => cfg; Err(_) => return }
-  let accept = jtrue(cfg,"acceptAutoChats")
   let scheduling = scheduling_said(cfg)
+  let accept = on_whitelist(scheduling)
   let said = base_codec::json_obj([("acceptAutoChats",base_codec::json_bool(accept)),("tasksOnly",base_codec::json_bool(self.rosters.rig)),("scheduling",scheduling)])
   let text = base_codec::json_stringify(said)
   if text != self.auto_said {
+    // (its labels or egress group changed: its account pools asked again at once, as they lend by them)
+    if self.auto_said != "" { self.pool_list_soon(w) }
     self.auto_said = text
     self.auto_told.clear()
   }
@@ -379,6 +388,7 @@ fn Sharing::heard(self : Sharing, w : Option[World], peer : String, ws : String,
       if ws != "" { base_codec::json_obj_set(made,"workspace",base_codec::json_str(ws)) }
       base_codec::json_obj_set(made,"allow",allow_of(jget(request,"allow")))
       if jtrue(request,"allowAuto") { base_codec::json_obj_set(made,"allowAuto",base_codec::json_bool(true)) } else { remove_key(made,"allowAuto") }
+      keep_said_selector(made,request)
       base_codec::json_obj_set(made,"stale",base_codec::json_bool(true))
       self.state.borrowed.set(id,made)
       // (its host's new version: a lend asked of it before still stands, as `lent_here` checks its host)
@@ -418,15 +428,41 @@ fn station_list(j : base_codec::Json) -> Option[Array[String]] {
 
 // A profile shared (with who may use it: null, every station), its stations changed, or no longer shared
 // (index.ts `shareProfile`). `among`: the stations a person chose from; the others keep what they had.
-fn Sharing::share_profile(self : Sharing, w : Option[World], profile : String, body : String, by : String) -> host_http::Reply {
+// `selector` (share_selector.pion): one given, checked by pion/sched, shares it by that alone (its `allow` null, no
+// `allowAuto`); null shares it by none any more; none given keeps the one it has, so an older app never widens it.
+// `translate`: a person's (or agent's) request, where `allowAuto` is the whitelist label's selector now
+// (`whitelist_selector`), never kept as `allowAuto`; a move's own requests (share_move.pion, share_take.pion) keep
+// what a profile not migrated (`migrate_whitelist_label`) follows as it was.
+fn Sharing::share_profile(self : Sharing, w : Option[World], profile : String, body : String, by : String, translate~ : Bool = true) -> host_http::Reply {
   let input = match base_codec::json_parse(body) { Ok(Obj(f)) => base_codec::json_obj(f); Ok(Null) => base_codec::json_obj([]); _ => return refused(400,"invalid request") }
   let on = match jget(input,"on") { Bool(false) => false; _ => true }
-  let auto = on && jtrue(input,"allowAuto")
+  match base_codec::json_obj_get(obj_fields(input),"allow") {
+    Some(a) => match share_allow_problem(a) { Some(e) => return refused(400,e); None => () }
+    None => ()
+  }
+  let mut auto = on && jtrue(input,"allowAuto")
+  // (None: the selector it has kept; Some(Null): none; Some(s): `s`)
+  let selector : Option[base_codec::Json] = match base_codec::json_obj_get(obj_fields(input),"selector") {
+    None if translate && auto => {
+      match jget(input,"allow") { Arr(a) if a.length() > 0 => return refused(400,WHITELIST_EXTRA); _ => () }
+      auto = false
+      Some(whitelist_selector())
+    }
+    None => None
+    Some(Null) => { if translate && auto { return refused(400,WHITELIST_EXTRA) }; Some(base_codec::json_null()) }
+    Some(s) if !on => Some(s)
+    Some(s) => match selector_problem(s) { Some(e) => return refused(400,e); None => { auto = false; Some(s) } }
+  }
   let p = match profile_by_id_disk(self.data,profile) { Some(p) => p; None => return refused(409,"unknown profile " + profile) }
   if borrowed_profile(p) { return refused(409,"this profile is another station's") }
   if on { match share_refused_reply(p) { Some(r) => return r; None => () } }
+  // (a list for one shared by a selector only with `selector: null`: never a list kept beside the selector it has)
+  if on && selector is None && !(jget(jget(p,"share"),"selector") is Null) && (!(jget(input,"allow") is Null) || !(jget(input,"among") is Null)) {
+    return refused(400,SELECTOR_LIST)
+  }
   let allow = match station_list(jget(input,"allow")) { Some(a) => station_common::json_str_arr(a); None => base_codec::json_null() }
   let stored = match station_list(jget(input,"among")) {
+    _ if selector is Some(Obj(_)) => base_codec::json_null()
     _ if auto => match allow { Arr(a) if a.length() > 0 => allow; _ => base_codec::json_null() }
     None => allow
     Some(among) if on => match self.allow_among(w,p,allow,among) { Ok(a) => a; Err(e) => return refused(409,e) }
@@ -441,8 +477,12 @@ fn Sharing::share_profile(self : Sharing, w : Option[World], profile : String, b
         Obj(f) => if !on { remove_key(f,"share") } else {
           let share : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(id)),("allow",stored)]
           if auto { share.push(("allowAuto",base_codec::json_bool(true))) }
-          // (its selector is none of what is asked here: kept, never dropped by a change of who else may use it)
-          match jget(jget(x,"share"),"selector") { Null => (); selector => share.push(("selector",selector)) }
+          // (a selector not asked of here is kept, never dropped by a change of who else may use it)
+          match selector {
+            None => match jget(jget(x,"share"),"selector") { Null => (); kept => share.push(("selector",kept)) }
+            Some(Null) => ()
+            Some(s) => share.push(("selector",s))
+          }
           base_codec::json_obj_set(f,"share",base_codec::json_obj(share))
         }
         _ => ()
@@ -471,9 +511,9 @@ fn new_share_id() -> Result[String,String] {
 fn Sharing::allow_among(self : Sharing, w : Option[World], p : base_codec::Json, allow : base_codec::Json, among : Array[String]) -> Result[base_codec::Json,String] {
   let me = self.rosters.station
   let yes = match allow { Arr(_) => json_strings(allow); _ => among }
-  // (one that followed the whitelist: the stations it made, so that another workspace's keep what they had)
+  // (one that followed the whitelist or a selector: the stations it made, so that another workspace's keep what they had)
   let share = jget(p,"share")
-  let before = if jtrue(share,"allowAuto") { Some(json_strings(self.allow_now(p))) } else { match jget(share,"allow") { Arr(_) => Some(json_strings(jget(share,"allow"))); _ => None } }
+  let before = if has_selector(p) || jtrue(share,"allowAuto") { Some(json_strings(self.allow_now(p))) } else { match jget(share,"allow") { Arr(_) => Some(json_strings(jget(share,"allow"))); _ => None } }
   let reached : Option[Array[String]] = if self.rosters.known {
     let r : Array[String] = []
     for peer in self.rosters.of.keys() { if self.reach(p,peer).is_some() { r.push(peer) } }

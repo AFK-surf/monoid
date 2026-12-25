@@ -417,7 +417,8 @@ fn stop_waiting_session(db : sql_db::Db, owner : TurnOwner, key : String) -> Boo
   let _ = owner.failover.refill_failures.remove(key)
   let _ = owner.failover.overloaded_retries.remove(key)
   if owner.failover.cap_queue.remove(key) { owner.release_slot(key) }
-  stop_wait_in_db(db, key, refill=had_wait) || kept
+  let put_off = stop_put_off_resume(owner, key)
+  stop_wait_in_db(db, key, refill=had_wait) || kept || put_off
 }
 
 fn cancel_waiting_for_downgrade(db : sql_db::Db, owner : TurnOwner, due_ws : Array[String], home_ws : String, rig_only : Bool) -> Unit {

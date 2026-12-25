@@ -519,6 +519,7 @@ export class RigRequests {
       return "your app version does not support approving cross-station child rig requests yet: update the app and try again";
     }
     if (b.sub !== sub || b.ws !== r.ws || b.rig !== r.rig || b.station !== expectedStation || b.session !== r.session || b.chat !== r.chat || b.request !== r.id || b.title !== r.title || b.by !== r.by || b.device !== r.device) return "signed for something else than this request";
+    // Keep `b.exp <= b.at + TIMEOUT_MAX` (via `latest`) for rolling-upgrade compatibility with older cores (`OLDEST_CORE` 7-day window).
     if (b.exp > latest(b.at, b.timeout)) return "signed for longer than its timeout";
     if (b.exp <= this.#secs()) return "the grant has expired";
     r.signed = s;

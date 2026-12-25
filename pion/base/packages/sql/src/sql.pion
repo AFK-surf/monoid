@@ -22,6 +22,8 @@ pub struct Sql {
   mut on_failure : Option[(String) -> Unit]
   mut on_write : Option[(String) -> Unit]
   mut trace_reads : Option[(String) -> Unit]
+  /// While reads give way (`giving_way`): whether one did.
+  mut given_way : Option[GivenWay]
   pub mut full_error : Option[String]
   mut full_changed : Bool
   mut page_bytes : Int64
@@ -93,7 +95,7 @@ pub let WAL_INHERITED_MIN_BYTES : Int64 = 8388608L
 pub let WAL_INHERITED_SEED_BYTES : Int64 = 4194304L
 
 fn Sql::made(sh : shell::Shell, id : Int, temporary : Bool, use_native : Bool) -> Sql {
-  Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), tasks_later: Map::new(), temporary: temporary, on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, bin_supported: true, closed: false, tx_open: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), watches: Map::new(), next_scope: 0L, row_caches: Map::new(), list_caches: Map::new(), json_caches: Map::new(), soon_open: false, soon_deadline_ms: None, soon_ready: None, soon_commits: 0L, soon_losses: 0L, savepoint_seq: 0L, savepoint_owners: [], savepoint_depth: 0, savepoint_undo: [], in_soon_depth: 0, cancel_soon: None, soon_before_commit: [], soon_batches: 0L, use_native: use_native, wal_dirty_writes: 0L, wal_dirty_bytes: 0L, pref_writes: Map::new(), session_summary_diffs: Map::new(), write_stats: true }
+  Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), tasks_later: Map::new(), temporary: temporary, on_failure: None, on_write: None, trace_reads: None, given_way: None, full_error: None, full_changed: false, bin_supported: true, closed: false, tx_open: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), watches: Map::new(), next_scope: 0L, row_caches: Map::new(), list_caches: Map::new(), json_caches: Map::new(), soon_open: false, soon_deadline_ms: None, soon_ready: None, soon_commits: 0L, soon_losses: 0L, savepoint_seq: 0L, savepoint_owners: [], savepoint_depth: 0, savepoint_undo: [], in_soon_depth: 0, cancel_soon: None, soon_before_commit: [], soon_batches: 0L, use_native: use_native, wal_dirty_writes: 0L, wal_dirty_bytes: 0L, pref_writes: Map::new(), session_summary_diffs: Map::new(), write_stats: true }
 }
 
 /// A handle on the host's own SQLite, as the driver opened it.
@@ -959,8 +961,14 @@ pub fn Sql::as_built(self : Sql, sql : String) -> String {
 pub fn Sql::all(self : Sql, sql : String, params : Array[base_codec::Json] = []) -> SqlResult[Array[Array[base_codec::Json]]] {
   match self.trace_reads { Some(trace) => trace(sql); None => () }
   let q = self.as_built(sql)
+  let b = self.read_budget()
   if self.use_native {
-    return match self.native_all(q, params_of_json(params), None) {
+    let read = match self.native_all(q, params_of_json(params), b) {
+      SqlResult::Err(e) if b.is_some() && read_refused(e) => self.native_all(q, params_of_json(params), None)
+      r => r
+    }
+    return match read {
+      SqlResult::Err(e) if self.read_gave_way(b, e) => SqlResult::Err(e)
       SqlResult::Err(e) => self.failed(e)
       SqlResult::Ok(rows) => {
         self.note_tx_sql(q, allow_multi=false)
@@ -968,12 +976,20 @@ pub fn Sql::all(self : Sql, sql : String, params : Array[base_codec::Json] = [])
       }
     }
   }
-  let args = base_codec::json_obj([
+  let args = [
     ("id", base_codec::json_int(self.id)),
     ("sql", base_codec::json_str(q)),
     ("params", base_codec::json_arr(params)),
-  ])
-  match self.read_rows(args) {
+  ]
+  let read = match b {
+    Some(way) => match self.read_rows(base_codec::json_obj([args[0], args[1], args[2], ("budget", way.json())])) {
+      SqlResult::Err(e) if read_refused(e) => self.read_rows(base_codec::json_obj(args))
+      r => r
+    }
+    None => self.read_rows(base_codec::json_obj(args))
+  }
+  match read {
+    SqlResult::Err(e) if self.read_gave_way(b, e) => SqlResult::Err(e)
     SqlResult::Err(e) => self.failed(e)
     SqlResult::Ok(rows) => {
       self.note_tx_sql(q, allow_multi=false)

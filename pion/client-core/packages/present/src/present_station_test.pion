@@ -642,6 +642,17 @@ test "station_page and station_row project profileMode console_only and omit it 
   let co_row = station_row_view(StationRowIn::{ page: page_in, row: Some(pst_parse("{\"viewer\":{\"via\":\"m\"},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profileMode\":\"console_only\",\"consoleManaged\":true}")), overview_unreadable: false, updatable: false }, pst_clock())
   pst_must(cj_string(co_row, "profileMode") == Some("console_only"), "console_only StationRow projects top-level profileMode")
   pst_must(cj_true(co_row, "consoleManaged"), "console_only StationRow projects top-level consoleManaged")
+  pst_must(cj_get(std_row, "labels").is_none() && cj_get(std_row, "egressGroup").is_none(), "a StationRow saying no scheduling has no labels or egressGroup")
+  let sched_part = "{\"viewer\":{\"via\":\"m\"},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"scheduling\":{\"station\":{\"labels\":{\"gpu\":\"a100\"},\"egressGroup\":\"hk\",\"maxSessions\":4},\"canEdit\":true}}"
+  let sched_row = station_row_view(StationRowIn::{ page: page_in, row: Some(pst_parse(sched_part)), overview_unreadable: false, updatable: false }, pst_clock())
+  pst_must(cj_string(cj_at(sched_row, "labels"), "gpu") == Some("a100") && cj_string(sched_row, "egressGroup") == Some("hk"), "StationRow carries its scheduling labels and egressGroup")
+  pst_must(share_selector_matches(pst_parse("{\"matchLabels\":{\"gpu\":\"a100\"},\"egressGroup\":\"hk\"}"), cj_at(sched_row, "labels"), cj_string(sched_row, "egressGroup").unwrap_or("")), "a selector matches a StationRow by what it carries")
+  let shaped_sched = as_shaped("StationRow", sched_row)
+  pst_must(cj_string(cj_at(shaped_sched, "labels"), "gpu") == Some("a100") && cj_string(shaped_sched, "egressGroup") == Some("hk") && cj_get(shaped_sched, "scheduling").is_none(), "StationRow shape keeps labels and egressGroup alone")
+  let unread_row = station_row_view(StationRowIn::{ page: page_in, row: Some(pst_parse(sched_part)), overview_unreadable: true, updatable: false }, pst_clock())
+  pst_must(cj_get(unread_row, "labels").is_none(), "an unreadable overview's row says no labels")
+  let empty_row = station_row_view(StationRowIn::{ page: page_in, row: Some(pst_parse("{\"viewer\":{\"via\":\"m\"},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"scheduling\":{\"station\":{\"labels\":{},\"egressGroup\":\"\"}}}")), overview_unreadable: false, updatable: false }, pst_clock())
+  pst_must(cj_get(empty_row, "labels").is_none() && cj_get(empty_row, "egressGroup").is_none(), "empty labels and egress group stay absent")
   // NewChatStation shape preserves both consoleManaged and profileMode while omitting them on standard stations
   let shaped_co = as_shaped("NewChatStation", co_row)
   pst_must(cj_string(shaped_co, "profileMode") == Some("console_only") && cj_true(shaped_co, "consoleManaged"), "NewChatStation preserves profileMode and consoleManaged")

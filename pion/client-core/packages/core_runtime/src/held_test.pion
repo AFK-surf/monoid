@@ -292,7 +292,7 @@ fn held_driver(us : Array[Int64], misses : Array[Int64]) -> sql::SqlDriver {
     exec: fn(_i : Int, _s : String) -> Result[Unit, shell::ShellError] { Err(no()) },
     run: fn(_i : Int, _s : String, _p : Array[sql::SqlParam], _b : Option[sql::Budget]) -> Result[Int, shell::ShellError] { Err(no()) },
     all: fn(_i : Int, _s : String, _p : Array[sql::SqlParam], _b : Option[sql::Budget]) -> Result[Array[Array[base_codec::Json]], shell::ShellError] { Err(no()) },
-    query_each: fn(_i : Int, _s : String, _p : Array[sql::SqlParam], _r : (sql::SqlRow) -> Bool) -> Result[Unit, shell::ShellError] { Err(no()) },
+    query_each: fn(_i : Int, _s : String, _p : Array[sql::SqlParam], _r : (sql::SqlRow) -> Bool, _b : Option[sql::Budget]) -> Result[Unit, shell::ShellError] { Err(no()) },
     in_transaction: fn(_i : Int) -> Result[Bool, shell::ShellError] { Ok(false) },
     begin: fn(_i : Int, _b : sql::Budget) -> Result[Unit, shell::ShellError] { Err(no()) },
     end: fn(_i : Int, _c : Bool) -> Result[base_codec::Json, shell::ShellError] { Err(no()) },

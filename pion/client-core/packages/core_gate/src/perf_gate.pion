@@ -1275,6 +1275,15 @@ fn t_physical(g : PerfGate, world : World) -> Result[Unit, String] {
   let dirty = num(ok, ["sessionDetailSplit", "dirtyPages"])
   let per_update = dirty / num(ok, ["sessionDetailSplit", "updates"])
   ensure(dirty > 0.0 && per_update <= 5.0, "session.summary updates with 120 KB session_detail must dirty <= 5 pages/update: " + sd)?
+  // (b2) A step of an open job of 5 KB (its latest 20 runs) writes its text once, in place: 80 pages for 20 steps (257
+  // with the text in its session's slot too and its row put anew), 220 for 10 commits of 10 jobs' steps (575). Over, the
+  // slot takes the text back and the row is put anew, the latest kept: 253 for 20 (259).
+  let jr = said(["jobRuns"])
+  ensure(num(ok, ["jobRuns", "jobBytes"]) >= 5120.0, "a job with runs must hold >= 5 KB: " + jr)?
+  for want in [("steps", 100.0, 20.0), ("tens", 280.0, 10.0), ("ends", 300.0, 20.0)] {
+    let pages = num(ok, ["jobRuns", want.0, "dirtyPages"])
+    ensure(pages > 0.0 && pages <= want.1 && num(ok, ["jobRuns", want.0, "commits"]) == want.2, "an open job's " + want.0 + " must dirty <= " + want.1.to_string() + " pages: " + jr)?
+  }
   // (c) Batch sync real COMMIT coalescing gate: 50 new entries in one burst must commit in O(1) real commits.
   // Baseline measured: 1 real commit, 12 dirty pages; ceiling: <= 2 commits, <= 24 dirty pages.
   let bc = said(["burstCommit"])

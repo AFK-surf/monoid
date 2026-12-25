@@ -64,7 +64,7 @@ test "the settings' list scrolls by the keys under the pointer, a desktop's wind
   let t = wide_tester([], mode="settings", h=430.0, platform=0)
   t.click(.Button, label=sf::t("web-pages.settings.title"))
   t.run_for(ui::move_most_ms)
-  let (x, y, w, _) = collections::opt_unwrap(t.rect_of("Station"))
+  let (x, y, w, _) = collections::opt_unwrap(t.rect_of("通用"))
   t.move_to(x + w / 2.0, y)
   let line = view::scroll_key_line
   let down = key_shift(t, ui::key_code_down, 0.0, x + 300.0)
@@ -76,7 +76,7 @@ test "the settings' list scrolls by the keys under the pointer, a desktop's wind
   let foot = t.shown_of("关于")
   t.key(ui::key_code_home)
   t.frame()
-  let (_, home_y, _, _) = collections::opt_unwrap(t.rect_of("Station"))
+  let (_, home_y, _, _) = collections::opt_unwrap(t.rect_of("通用"))
   if !((down, up, page > line, page_up, foot is Some(_), home_y) == (line, -line, true, -page, true, y)) { panic("assert_eq failed at scroll_keys_wbtest.mbt:75") }
 }
 
@@ -88,7 +88,7 @@ test "the settings' list keeps still under the keys while a field has the focus"
   let (sx, sy) = collections::opt_unwrap(t.find("搜索设置"))
   t.tap(sx, sy)
   t.frame()
-  let (x, y, w, _) = collections::opt_unwrap(t.rect_of("Station"))
+  let (x, y, w, _) = collections::opt_unwrap(t.rect_of("通用"))
   t.move_to(x + w / 2.0, y)
   let moved = [
     key_shift(t, ui::key_code_page_down, 0.0, x + 300.0),
@@ -131,7 +131,7 @@ test "the settings' list scrolls by the keys where the finger last was, a phone'
   let t = wide_tester([], mode="settings", w=390.0, h=760.0, platform=2)
   t.click(.Button, label=sf::t("web-pages.settings.title"))
   t.run_for(ui::move_most_ms)
-  let (x, y, w, _) = collections::opt_unwrap(t.rect_of("Station"))
+  let (x, y, w, _) = collections::opt_unwrap(t.rect_of("通用"))
   t.move_to(x + w / 2.0, y)
   let line = view::scroll_key_line
   let down = key_shift(t, ui::key_code_down, 0.0, 390.0)

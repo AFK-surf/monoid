@@ -261,9 +261,37 @@ fn vault_items(rows : Array[DetailRow], id : String, value : codec::Json) -> Uni
   }
 }
 
+fn role_words(role : String) -> String {
+  match role {
+    "owner" => tui_words::tr("tui.ui.settings.lists.roleOwner")
+    "admin" => tui_words::tr("tui.ui.settings.lists.roleAdmin")
+    "member" => tui_words::tr("tui.ui.settings.lists.roleMember")
+    "viewer" => tui_words::tr("tui.ui.settings.lists.roleViewer")
+    _ => role
+  }
+}
+
+/// The workspace's people, read-only: those in it, then (for its managers, as the app's page shows them) those added
+/// or invited who have not joined.
+fn members_to(rows : Array[DetailRow], workspace : codec::Json) -> Unit {
+  for person in array(get(workspace, "members")) {
+    let email = field(person, "email")
+    let lines = if email == "" { [] } else { [email] }
+    rows.push(setting_info("member:" + first(person, ["sub", "email"]), first(person, ["name", "email", "sub"]), role_words(field(person, "role")), lines))
+  }
+  let role = field(workspace, "role")
+  if role != "owner" && role != "admin" { return }
+  for group in ["added", "invitations"] {
+    for person in array(get(workspace, group)) {
+      let role = role_words(field(person, "role"))
+      rows.push(setting_info(group + ":" + first(person, ["id", "email"]), first(person, ["email", "id"]), tui_words::tr("tui.ui.settings.lists.notJoined"), if role == "" { [] } else { [role] }))
+    }
+  }
+}
+
 fn setting_sections() -> Array[Route] {
   [
-    Route::Me, Route::Workspace, Route::Stations, Route::Profiles(""), Route::Connects(""),
+    Route::Me, Route::Members, Route::Workspace, Route::Stations, Route::Profiles(""), Route::Connects(""),
     Route::Security, Route::Vault, Route::Usage, Route::Jobs, Route::Tags, Route::Presets, Route::Memories, Route::McpServers,
     Route::Plugins, Route::Archive, Route::Archiving, Route::Backup,
     Route::Network, Route::LocalStation, Route::Appearance, Route::Shortcuts, Route::Notifications,
@@ -471,6 +499,7 @@ fn Settings::rebuild_list(self : Settings) -> Unit {
         for item in array(get(day, "items")) { rows.push(search_chat(item, field(item, "station"))) }
       }
     }
+    Route::Members => members_to(rows, self.data("workspace"))
     Route::Security => {
       let value = self.data("lock")
       rows.push(title_row(value, tui_words::tr("tui.ui.settings.lists.safeMode"), scalar_lines(value, [("stateText", tui_words::tr("tui.ui.settings.lists.status")), ("description", tui_words::tr("tui.ui.settings.lists.details")), ("confirmText", tui_words::tr("tui.ui.settings.lists.confirmation"))])))

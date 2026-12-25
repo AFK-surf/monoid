@@ -14,11 +14,16 @@ fn tr(lang : String, key : String, args~ : Array[(String, String)] = []) -> Stri
 }
 
 /// The news: said once for whatever is unread, and again only for what came after the agent read.
-pub fn news_words(lang : String) -> String { tr(lang, "station.link.wake.news") }
+pub fn news_words(lang : String) -> String { tr(lang, "station.link.wake.newsAsked") }
+
+/// Whether `text` is the news, in the words of a station from before too: a wake of its may still wait.
+fn is_news(lang : String, text : String) -> Bool { text == news_words(lang) || text == tr(lang, "station.link.wake.news") }
 
 /// The first news of an agent that takes an earlier one's place: it sees nothing from before it came in, and is never
 /// woken for having come in.
-pub fn again_words(lang : String) -> String { news_words(lang) + "\n\n" + tr(lang, "station.link.wake.again") }
+pub fn again_words(lang : String) -> String { again_after(lang, news_words(lang)) }
+
+fn again_after(lang : String, news : String) -> String { news + "\n\n" + tr(lang, "station.link.wake.again") }
 
 /// The other side's agent came in, told once to the agent of the member who made the room. `task` is that member's
 /// own words; with none (`no_task`) the agent reads first, and only asks where nobody said what to do.
@@ -33,7 +38,7 @@ fn task_words(lang : String, task : String) -> String {
 /// Whether `text` is one of the texts a room wakes its agent with.
 pub fn is_wake(lang : String, text : String, task : String) -> Bool {
   // (a station from before told the apps' words for no task as one)
-  text == news_words(lang) || text == again_words(lang) || text == opening_words(lang, task) || text == task_words(lang, task)
+  is_news(lang, text) || text == again_words(lang) || text == again_after(lang, tr(lang, "station.link.wake.news")) || text == opening_words(lang, task) || text == task_words(lang, task)
 }
 
 /// A room's title: its member's own task, or for one let in by another, that person's name and task as they wrote them.
@@ -142,6 +147,8 @@ pub fn reading_words(r : Reading) -> String {
   let ms : Array[base_codec::Json] = []
   for m in r.messages { ms.push(message_json(r.lang, m.0, m.1)) }
   f.push(("messages", base_codec::json_arr(ms)))
+  // (after the messages it is about: the last thing read)
+  if ms.length() > 0 { f.push(("answering", say("station.link.read.asked"))) }
   if r.unreadable > 0 { f.push(("unreadable", base_codec::json_int(r.unreadable))) }
   if r.more { f.push(("more", say("station.link.read.more"))) }
   base_codec::json_stringify(base_codec::json_obj(f))

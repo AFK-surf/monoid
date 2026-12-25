@@ -331,12 +331,17 @@ test "wide: settings' sidebar taller than a short window scrolls to its last row
   let t = wide_tester(calls, h=h)
   t.key(ui::key_of_char(','), mods=ui::mod_cmd)
   t.run_for(ui::move_most_ms)
-  let below = match t.rect_of("本机缓存") {
+  let below = match t.rect_of("高级") {
     Some((_, y, _, _)) => y
-    Option::None => { panic("abort: fail at wide_wbtest.mbt:318: no 本机缓存 row") }
+    Option::None => { panic("abort: fail at wide_wbtest.mbt:318: no 高级 row") }
   }
   if !(below > h) { panic("assertion failed at wide_wbtest.mbt:320: under the window's foot at first: \{dmath::format_double_shortest(below)}") }
   let (x, _) = collections::opt_unwrap(t.find("返回会话"))
+  t.wheel(x, h / 2.0, 3000.0)
+  t.run_for(ui::move_most_ms)
+  // (the seldom ones folded: opened, they come over the list's end)
+  t.tap_text("高级")
+  t.run_for(ui::move_most_ms)
   t.wheel(x, h / 2.0, 3000.0)
   t.run_for(ui::move_most_ms)
   let (_, y, _, rh) = collections::opt_unwrap(t.rect_of("本机缓存"))
@@ -1369,14 +1374,20 @@ test "wide: words picked with the pointer from a message's heading into its list
 }
 
 ///|
-test "wide: settings' pages as the web's: 通知 (提醒方式, each kind), 权限, 归档 (the hint, each station's), a station's archiving" {
+test "wide: settings' pages as the web's: 通知 (提醒方式, each kind), 权限, 归档 (each station's), a station's archiving" {
   let calls : Array[Made] = []
   let t = wide_tester(calls)
   t.key(ui::key_of_char(','), mods=ui::mod_cmd)
-  // the sidebar has them all
-  for label in ["通知", "归档", "本机缓存", "关于"] {
+  // the sidebar has them all, each in its scope
+  t.run_for(ui::move_most_ms)
+  t.tap_text("高级")
+  t.run_for(ui::move_most_ms)
+  for label in ["通知", "本机缓存", "关于"] {
     if !(t.find(label) is Some(_)) { panic("assertion failed at wide_wbtest.mbt:1375: " + label) }
   }
+  t.tap_text("Workspace")
+  t.run_for(ui::move_most_ms)
+  if !(t.find("归档") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:1375: 归档") }
   sfbase::app.nav.push(sfbase::Page::Setting(settings::Route::Notifications))
   t.run_for(ui::move_most_ms)
   if !(t.find("提醒方式") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:1379: expected true") }
@@ -1391,7 +1402,7 @@ test "wide: settings' pages as the web's: 通知 (提醒方式, each kind), 权�
   if !(t.find("已允许") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:1385: expected true") }
   sfbase::app.nav.push(sfbase::Page::Setting(settings::Route::Archiving))
   t.run_for(ui::move_most_ms)
-  if !(t.find("提示归档") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:1388: expected true") }
+  if !(t.find("提示归档") is Option::None) { panic("assertion failed at wide_wbtest.mbt:1388: the archive hint is this device's: 通用's") }
   if !(t.find("自动归档") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:1389: expected true") }
   if !(t.find("Willow") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:1390: expected true") }
   // a station's own (the settings' fixture's Willow: idle a day, Slack's three)
@@ -2090,7 +2101,7 @@ test "wide: words with no face chosen are set in the desktop app's face (Inter, 
 }
 
 ///|
-test "wide: the workspace's page as on a phone: its mark and name at its head, who you are there; 成员 and those waiting, 添加成员 at their heading's end, a person pressed for what can be done; 中继; leaving and deleting in red, asked first" {
+test "wide: the workspace's page as on a phone: its mark and name at its head, who you are there; 中继; leaving and deleting in red, asked first; 成员 beside it, 添加成员 at its title's end, a person pressed for what can be done" {
   new_run()
   let page = settings::fixture_page("settings-workspace")
   let src = sffixture::fixture("settings")
@@ -2099,26 +2110,28 @@ test "wide: the workspace's page as on a phone: its mark and name at its head, w
   t.draw()
   t.run_for(ui::move_most_ms)
   if !(t.find("星火工作室") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2117: expected true") }
-  if !(t.find("你是 Owner") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2118: who you are") }
-  if !(t.find("成员") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2119: expected true") }
-  if !(t.query(.Button, label="添加成员") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2120: expected true") }
-  if !(t.find("管理员") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2121: a role at its row's end") }
+  if !(t.find("你的角色：Owner") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2118: who you are") }
   // the relays and the ways behind one row (workspace_page.mbt ws_ways_panel)
   if !(t.find("中继") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2123: expected true") }
   if !(t.find("添加中继") is Option::None) { panic("assertion failed at wide_wbtest.mbt:2124: expected true") }
+  t.wheel(950.0, 750.0, 1200.0)
+  t.run_for(ui::move_most_ms)
+  t.tap_text("退出此 workspace")
+  t.run_for(ui::move_most_ms)
+  if !(t.find("退出工作区") is Some(_) && t.find("星火工作室") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2135: asked again") }
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  // its people, their own row in the sidebar
+  t.click(.Link, label="成员")
+  t.run_for(ui::move_most_ms)
+  if !(t.query(.Button, label="添加成员") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2120: expected true") }
+  if !(t.find("管理员") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2121: a role at its row's end") }
   // a person pressed: what can be done about them, beside them
   if sf::presenting() { panic("assertion failed at wide_wbtest.mbt:2126: expected false") }
   t.tap_text("ana@example.com")
   t.frame()
   if !(sf::presenting()) { panic("assertion failed at wide_wbtest.mbt:2129: expected true") }
   if !(t.find("移出 workspace") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2130: " + t.drawn_text()) }
-  t.key(ui::key_escape)
-  t.run_for(ui::move_most_ms)
-  t.wheel(950.0, 750.0, 1200.0)
-  t.run_for(ui::move_most_ms)
-  t.tap_text("退出此 workspace")
-  t.run_for(ui::move_most_ms)
-  if !(t.find("退出工作区") is Some(_) && t.find("星火工作室") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2135: asked again") }
 }
 
 ///|

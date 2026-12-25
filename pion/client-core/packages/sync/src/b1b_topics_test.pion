@@ -187,6 +187,9 @@ test "B1b stationMove targetsOnly with a chat: a station that would refuse it li
   let st1 = ChStation::new()
   let core = ch_core(rt, st1)
   ch_session(core)
+  // Default `p1` is shared so the initial full-move checks verify `light` vs `why == ""` before the no-auto-share cases below.
+  ch_overview(core, "st1", "{\"move\":{\"offered\":true},\"profiles\":[{\"id\":\"p1\",\"name\":\"Work\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"},\"share\":{\"id\":\"sh1\"}}]}")
+  core.invalidate_overview_cache(ch_st("st1"))
   let agent = core.agent_session(ch_st("st1"), "s-1").unwrap_or(base_codec::Json::Null)
   let (runtime, model) = (cj_string(agent, "runtime").unwrap_or(""), cj_string(agent, "model").unwrap_or(""))
   ch_must(runtime != "" && model != "", "the chat's runtime and model: " + bc_s(agent))
@@ -242,10 +245,19 @@ test "B1b stationMove targetsOnly with a chat: a station that would refuse it li
   ch_must(said(pion, one(away, "another-model", "")) == none, "no account, and none comes")
   held[0] = false
   ch_must(said("", account(model, "")) == old, "too old alone: a full move goes")
-  // (a station whose accounts Monoid Console manages borrows none, whatever the chat's own could do)
+  // (an unshared or borrowed profile is never auto-shared on a move)
   ch_overview(core, "st1", "{\"move\":{\"offered\":true},\"profiles\":[{\"id\":\"p1\",\"runtimes\":[\"claude\"]}]}")
   core.invalidate_overview_cache(ch_st("st1"))
-  ch_must(said(pion, account(model, spent)) == "额度已用完：恢复后可选", "used up: a full move brings one")
+  held[0] = true
+  ch_must(said(pion, account(model, spent)) == "额度已用完：恢复后可选", "used up: unshared profile is not lent")
+  ch_overview(core, "st1", "{\"move\":{\"offered\":true},\"profiles\":[{\"id\":\"p1\",\"runtimes\":[\"claude\"],\"share\":{\"id\":\"sh1\",\"borrowed\":true}}]}")
+  core.invalidate_overview_cache(ch_st("st1"))
+  ch_must(said(pion, account(model, spent)) == "额度已用完：恢复后可选", "used up: borrowed profile is not re-lent")
+  held[0] = false
+  // (a station whose accounts Monoid Console manages borrows none, whatever the chat's own could do)
+  ch_overview(core, "st1", "{\"move\":{\"offered\":true},\"profiles\":[{\"id\":\"p1\",\"runtimes\":[\"claude\"],\"share\":{\"id\":\"sh1\"}}]}")
+  core.invalidate_overview_cache(ch_st("st1"))
+  ch_must(said(pion, account(model, spent)) == "额度已用完：恢复后可选", "used up: a full move brings one shared account")
   held[0] = true
   ch_must(said(pion, account(model, spent) + ",\"profileMode\":\"console_only\"") == "额度已用完：恢复后可选", "managed: none is lent there")
   held[0] = false
@@ -299,12 +311,12 @@ test "stationMove of a chat to go on with from its backup: answered with its sta
 test "a full move brings the chat's account unless it surely cannot: not lent, there already, or used up itself" {
   let agent = dk_parse("{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"profile\":\"p1\"}")
   let there = [dk_parse("{\"id\":\"b1\",\"share\":{\"id\":\"sh-1\"}}")]
-  let lends = fn(more : String) -> Bool { full_move_lends(Some([dk_parse("{\"id\":\"p1\"" + more + "}")]), there, agent, "ws", 1.0) }
-  ch_must(lends("") && lends(",\"shareable\":true,\"share\":{\"id\":\"sh-2\"}"), "lent")
+  let lends = fn(more : String) -> Bool { full_move_lends(Some([dk_parse("{\"id\":\"p1\"" + more + "}")]), there, agent, "ws", 1.0, to_station="st-b") }
+  ch_must(lends(",\"shareable\":true,\"share\":{\"id\":\"sh-2\"}") && lends(",\"share\":{\"id\":\"sh-2\",\"allow\":[\"st-b\"]}") && lends(",\"share\":{\"id\":\"sh-2\",\"allowAuto\":true,\"allow\":[\"st-b\"]}"), "pre-shared and allowed: lent")
   ch_must(full_move_lends(None, there, agent, "ws", 1.0) && full_move_lends(Some([]), there, agent, "ws", 1.0), "not read, or not among them: it may")
   for more in [
-    ",\"shareable\":false", ",\"enabled\":false", ",\"machine\":true", ",\"withheld\":[\"ws\"]", ",\"check\":{\"state\":\"login\"}", ",\"share\":{\"id\":\"sh-1\"}",
-    ",\"quota\":{\"state\":\"ok\",\"windows\":[{\"usedPercent\":100,\"resetsAt\":99999999999999}]}",
+    "", ",\"share\":{\"id\":\"sh-2\",\"allow\":[\"st-a\"]}", ",\"share\":{\"id\":\"sh-2\",\"allowAuto\":true}", ",\"share\":{\"id\":\"sh-2\",\"allowAuto\":true,\"allow\":[\"st-a\"]}", ",\"shareable\":false,\"share\":{\"id\":\"sh-2\"}", ",\"enabled\":false,\"share\":{\"id\":\"sh-2\"}", ",\"machine\":true,\"share\":{\"id\":\"sh-2\"}", ",\"withheld\":[\"ws\"],\"share\":{\"id\":\"sh-2\"}", ",\"check\":{\"state\":\"login\"},\"share\":{\"id\":\"sh-2\"}", ",\"share\":{\"id\":\"sh-1\"}",
+    ",\"share\":{\"id\":\"sh-2\"},\"quota\":{\"state\":\"ok\",\"windows\":[{\"usedPercent\":100,\"resetsAt\":99999999999999}]}",
   ] {
     ch_must(!lends(more), "brings nothing: " + more)
   }

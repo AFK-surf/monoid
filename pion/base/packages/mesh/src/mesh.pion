@@ -261,6 +261,8 @@ pub struct Mesh {
   mut live : Array[Link]
   mut change : effect::Deferred[Unit]
   racing : Map[String, Race]
+  // the link each place's last wake race replaced, heard a while longer (`replaced_heed.pion`)
+  heeding : Map[String, ReplacedHeed]
   health : Map[String, Bool]
   mut window : HealthWindow
   mut health_waits : Array[HealthWait]
@@ -470,6 +472,7 @@ pub fn Mesh::make_k(
                     live: [],
                     change: effect::Deferred::new(),
                     racing: Map::new(),
+                    heeding: Map::new(),
                     health: Map::new(),
                     window: HealthWindow::new(sh.rt.now()),
                     health_waits: [],
@@ -1077,6 +1080,7 @@ fn Mesh::let_go(self : Mesh, place : Place, reason : String) -> Unit {
   }
   self.release_pinned()
   self.end_race(place)
+  self.unheed_replaced(pk, "left")
   self.changed()
   self.tell_health(place)
   self.eased()
@@ -1408,6 +1412,7 @@ pub fn Mesh::close_k(self : Mesh, k : (effect::Exit[Unit]) -> Unit) -> Unit {
   self.count_open()
   self.keep_days()
   self.closed = true
+  self.unheed_all()
   self.way_dials.clear()
   self.owner[0] = None
   let lks = self.links.keys()

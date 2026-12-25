@@ -129,13 +129,23 @@ pub fn fx_folders_mode(mode : String) -> Unit {
 ///|
 /// What the `i`th chat of projects-arc-order-status says of itself: each status in turn, none alike beside each other.
 fn fx_status_row(i : Int) -> collections::OrderedMap[String, codec::Json] {
-  let tones = ["busy", "", "done", "wait", "", "waiting", "alert", "done", "busy"]
+  let tones = ["busy", "", "done", "wait", "settled", "watch", "waiting", "alert", "done", "busy", "settled"]
   let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   match tones[i % tones.length()] {
     "" => ()
     "waiting" => {
       out.set("tone", codec::Json::String("busy"))
       out.set("stateLead", codec::Json::String("wait"))
+    }
+    "watch" => {
+      out.set("stateText", codec::Json::String("监控中：每 5 分钟看一次主干的构建"))
+      out.set("stateLead", codec::Json::String("watch"))
+      out.set("stateRest", codec::Json::String("监控中：每 5 分钟看一次主干的构建"))
+    }
+    "settled" => {
+      out.set("settled", codec::Json::True)
+      out.set("stateText", codec::Json::String("做完了"))
+      out.set("stateLead", codec::Json::String("done"))
     }
     t => out.set("tone", codec::Json::String(t))
   }

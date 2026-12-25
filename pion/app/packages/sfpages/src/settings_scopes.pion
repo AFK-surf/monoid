@@ -1,0 +1,249 @@
+import "codec"
+import "collections"
+import "motion"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+// The two scopes of the settings' list, 个人 and Workspace: what is the person's own (this device's, or gone with their
+// account) apart from what is the workspace's in view, one scope on screen at a time. Which row is in which, in what
+// group and order is said here alone; a page a row does not name (a station's, a vault item's) is in its row's scope.
+// A place the rail has beside the list is not listed again under it: the rail says there itself what is wrong with it
+// (settings_place_marked), and one taken off the rail is back in the list.
+
+///|
+/// A scope of the settings' list: the person's own (`Mine`), the workspace's in view (`Theirs`).
+
+#derive(Eq)
+pub enum SettingsScope {
+  Mine
+  Theirs
+}
+
+///|
+// monoid-process-global: immutable.
+let settings_device_keys : Array[String] = ["general", "appearance", "notifications", "permissions", "bars", "shortcuts", "plugins"]
+
+///|
+// monoid-process-global: immutable.
+let settings_follows_keys : Array[String] = ["progress", "classic"]
+
+///|
+/// Seldom gone to: folded in a sidebar (settings_side_fold_node).
+// monoid-process-global: immutable.
+let settings_advanced_keys : Array[String] = ["skydive", "local-station", "adb", "network", "files", "experimental"]
+
+///|
+/// The places a rail can have too.
+// monoid-process-global: immutable.
+let settings_run_keys : Array[String] = ["stations", "connects", "profiles", "usage"]
+
+///|
+// monoid-process-global: immutable.
+let settings_work_keys : Array[String] = ["presets", "memory", "mcp", "jobs", "tags"]
+
+///|
+// monoid-process-global: immutable.
+let settings_access_keys : Array[String] = ["security", "vault", "archiving", "backup"]
+
+///|
+/// The scope a small screen's list shows.
+let settings_home_scope : ui::WindowSlot[SettingsScope] = ui::WindowSlot::new(fn() { SettingsScope::Mine }, same=fn(a, b) { a == b })
+
+///|
+/// The row each scope was last left on, none while not gone to.
+let settings_mine_left : ui::WindowSlot[Option[settings::Route]] = ui::WindowSlot::new(fn() { Option::None }, same=fn(a, b) { a == b })
+
+///|
+let settings_theirs_left : ui::WindowSlot[Option[settings::Route]] = ui::WindowSlot::new(fn() { Option::None }, same=fn(a, b) { a == b })
+
+///|
+/// Whether the sidebar's 高级 is open.
+let settings_advanced_open : ui::WindowSlot[Bool] = ui::WindowSlot::new(fn() { false }, same=fn(a, b) { a == b })
+
+///|
+/// The scopes' names, in their order (settings_scope_at's).
+pub fn settings_scopes() -> Array[String] {
+  [sf::t("web-pages.settings.scope.mine"), sf::t("web-pages.settings.scope.workspace")]
+}
+
+///|
+/// Where `side` is among the scopes' names (settings_scopes).
+pub fn settings_scope_at(side : SettingsScope) -> Int {
+  match side { .Mine => 0, .Theirs => 1 }
+}
+
+///|
+/// The person's own row (its key) a settings page is under, `""` for a page of the workspace's.
+fn settings_mine_key(route : settings::Route) -> String {
+  match settings_row_of(route) {
+    .Me => "me"
+    .General => "general"
+    .Appearance => "appearance"
+    .Notifications => "notifications"
+    .Permissions => "permissions"
+    .BarSettings => "bars"
+    .Shortcuts => "shortcuts"
+    .Plugins => "plugins"
+    .Progress => "progress"
+    .Classic => "classic"
+    .Skydive => "skydive"
+    .LocalStation => "local-station"
+    .AdbShare(_) => "adb"
+    .Network => "network"
+    .KeptFiles => "files"
+    .Experimental => "experimental"
+    .About => "about"
+    _ => ""
+  }
+}
+
+///|
+/// The scope of the settings page open (`route`), so the scope chosen and the page beside it never disagree; the
+/// person's own with none open.
+pub fn settings_scope_of(route : Option[settings::Route]) -> SettingsScope {
+  match route {
+    Some(r) if settings_mine_key(r) == "" => .Theirs
+    _ => .Mine
+  }
+}
+
+///|
+/// Page `route` is the one open: what its scope comes back to (settings_scope_last); one under 高级 opens it, so the
+/// row lit is seen.
+fn settings_scope_left(route : settings::Route) -> Unit {
+  let row = settings_row_of(route)
+  let key = settings_mine_key(row)
+  if key == "" {
+    settings_theirs_left.set(Some(row))
+  } else {
+    settings_mine_left.set(Some(row))
+    if settings_advanced_keys.contains(key) { settings_advanced_open.set(true) }
+  }
+}
+
+///|
+/// The page scope `i` (settings_scopes' order) opens: the one it was last left on, else its first; the first too where the
+/// list has no row of the one left: another workspace's in view now (its org hides that page, or it has none), or a
+/// place the rail has (`railed`) come to by a search.
+pub fn settings_scope_last(core : settings::Core, here : settings::Here, i : Int, railed : Array[String]) -> settings::Route {
+  signals::untracked(fn() {
+    let (side, left) = if i == 0 { (SettingsScope::Mine, settings_mine_left.get()) } else { (SettingsScope::Theirs, settings_theirs_left.get()) }
+    settings_scope_open(settings_scoped(settings_rows_of(core, here, bars=false, kept=""), false, side, railed, false), side, left)
+  })
+}
+
+///|
+/// Of the list `parts` of scope `side`, the page to open: the one `left` where it is there, else the scope's first.
+fn settings_scope_open(parts : Array[SettingsPart], side : SettingsScope, left : Option[settings::Route]) -> settings::Route {
+  match left {
+    Some(route) if collections::arr_iter(parts).any(fn(p) { collections::arr_iter(p.rows).any(fn(r) { r.route == route }) }) => route
+    _ => match side { .Mine => .Me, .Theirs => .Workspace }
+  }
+}
+
+///|
+/// `rows` in the groups of scope `side`, each in its order, a group with none left out: `railed`, the places the rail beside
+/// the list has, not listed again under it. While a search looks through them (`searching`), every row of both scopes,
+/// a group each. In this device's own space (`own`), which has one person and names no workspace: no scopes, the groups
+/// of both under each other.
+fn settings_scoped(rows : Array[SettingsRow], own : Bool, side : SettingsScope, railed : Array[String], searching : Bool) -> Array[SettingsPart] {
+  let part = fn(key : String, heading : String, keys : Array[String]) -> SettingsPart {
+    let out : Array[SettingsRow] = []
+    for k in keys {
+      if !searching && settings_run_keys.contains(k) && railed.contains(k) { continue }
+      for r in rows {
+        if r.key == k { out.push(r) }
+      }
+    }
+    SettingsPart::{ key: key, heading: heading, rows: out }
+  }
+  let mine = fn() {
+    [
+      // (none over a face or a mark: they say whose they are)
+      part("who", "", ["me"]),
+      part("device", sf::t("android-settings.home.device"), settings_device_keys),
+      part("follows", sf::t("web-pages.settings.group.follows"), settings_follows_keys),
+    ]
+  }
+  let theirs = fn() {
+    [
+      part("space", "", ["workspace", "members"]),
+      part("run", sf::t("web-pages.settings.group.run"), settings_run_keys),
+      part("work", sf::t("web-pages.settings.group.work"), settings_work_keys),
+      part("access", sf::t("web-pages.settings.group.access"), settings_access_keys),
+    ]
+  }
+  // (at the foot of the person's own)
+  let rest = fn() { [part("advanced", sf::t("web-pages.settings.group.advanced"), settings_advanced_keys), part("about", "", ["about"])] }
+  let parts : Array[SettingsPart] = []
+  if searching {
+    let (all_mine, all_theirs) = settings_scopes_keys()
+    parts.push(part("found-mine", if own { "" } else { sf::t("web-pages.settings.scope.mine") }, all_mine))
+    parts.push(part("found-theirs", if own { "" } else { sf::t("web-pages.settings.scope.workspace") }, all_theirs))
+  } else {
+    if own || side == .Mine { parts.extend(mine()) }
+    if own || side == .Theirs { parts.extend(theirs()) }
+    if own || side == .Mine { parts.extend(rest()) }
+  }
+  collections::arr_filter(parts, fn(p) { !p.rows.is_empty() })
+}
+
+///|
+/// Every row's key, the person's own and the workspace's, each in its scope's order.
+fn settings_scopes_keys() -> (Array[String], Array[String]) {
+  let mine = ["me"]
+  for keys in [settings_device_keys, settings_follows_keys, settings_advanced_keys] { mine.extend(keys) }
+  mine.push("about")
+  let theirs = ["workspace", "members"]
+  for keys in [settings_run_keys, settings_work_keys, settings_access_keys] { theirs.extend(keys) }
+  (mine, theirs)
+}
+
+///|
+/// Whether what is behind the rail's place `place` needs a look, as its row in the list says in red (settings_rows_of):
+/// a station down, a connect failing, an account short. Reads that place's topic alone.
+pub fn settings_place_marked(src : sfbase::Source, w : sfbase::Workspace, place : String) -> Bool {
+  let core = sfbase::settings_core(src, w)
+  match place {
+    "stations" =>
+    match settings::stations_of(core, settings::here_of(core, w.id, w.name)).value {
+      Some(codec::Json::Array(a)) => stations_down(Some(a))
+      _ => false
+    }
+    "connects" =>
+    match sfbase::connects_view_of((core.topic)("connects", collections::ordered_map_from_array([("scope", codec::Json::String(w.id)), ("mine", codec::Json::False)])).get().value) {
+      Some(cv) => collections::arr_iter(cv.items.items.to_array()).any(fn(x) { x.connect.presence == "error" })
+      Option::None => false
+    }
+    "profiles" => sfbase::count((core.topic)("profiles", collections::ordered_map_from_array([("scope", codec::Json::String(w.id))])).get().value, "attention") > 0
+    _ => false
+  }
+}
+
+///|
+/// 高级 in a sidebar's list: a row of its own, the rows of `keys` (each made by `row`) folding open under it.
+fn settings_side_fold_node(parent : view::View, row : (view::View, String) -> Unit, keys : () -> Array[String], at : sf::ListAt) -> Unit {
+  let on = fn() { settings_advanced_open.get() }
+  let words = fn() { sf::t("web-pages.settings.group.advanced") }
+  sf::action_box_node(parent, words, fn(_) { settings_advanced_open.set(!settings_advanced_open.untracked()) }, expanded=on, fn(r) {
+    sf::style_node(r, fn() { sf::side_row_at(at).then(settings_side_across()) }, loc="src/sfpages/settings_scopes.pion@stillfail")
+    sf::nav_ground_node(r, fn() { false })
+    let turn = motion::NodeWay::new(if signals::untracked(on) { 1.0 } else { 0.0 })
+    r.reacts(at_start=false, on, fn(o) { turn.go(r, if o { 1.0 } else { 0.0 }, motion::moved(points=8.0), loc="src/sfpages/settings_scopes.pion@stillfail") })
+    let mark = sf::icon_node(r, "chevron-right", settings_side_mark, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/settings_scopes.pion@stillfail")
+    mark.turn(.By(fn() { turn.shown(mark) * 1.5707963 }), loc="src/sfpages/settings_scopes.pion@stillfail") |> ignore
+    r.box(fn(w) {
+      sf::style_node(w, fn() { settings_side_words() }, in_row=true, loc="src/sfpages/settings_scopes.pion@stillfail")
+      sf::words_node(w, words, fn() { sf::theme().chat_list.title.then(settings_side_title) }, loc="src/sfpages/settings_scopes.pion@stillfail") |> ignore
+    }, loc="src/sfpages/settings_scopes.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/settings_scopes.pion@stillfail")
+  |> ignore
+  sf::fold_part_node(parent, on, fn(b) {
+    b.each(keys, fn(k) { k }, at_once=true, fn(line, k) { row(line, k.untracked()) }, loc="src/sfpages/settings_scopes.pion@stillfail")
+  }, loc="src/sfpages/settings_scopes.pion@stillfail")
+}

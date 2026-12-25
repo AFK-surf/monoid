@@ -178,6 +178,7 @@ pub struct TypedStationOverview {
   pub machine_logins : ImmArray[TypedMachineLogin]
   pub sharing : Bool
   pub share_allow_auto : Bool
+  pub share_selector : Bool
   pub claude_token_sign_in : Option[Bool]
   pub qoder_profiles : Option[Bool]
   pub can_manage_acp : Option[Bool]
@@ -614,6 +615,7 @@ fn tst_overview_of(v : Option[base_codec::Json], prev : Option[TypedStationOverv
     machine_logins: kept_list(v, was, "machineLogins", prev, fn(p) { p.machine_logins }, "runtime", tp_machine_login_of),
     sharing: bflag(v, "sharing"),
     share_allow_auto: bflag(v, "shareAllowAuto"),
+    share_selector: bflag(v, "shareSelector"),
     claude_token_sign_in: tc_opt_bool(v, "claudeTokenSignIn"),
     qoder_profiles: tc_opt_bool(v, "qoderProfiles"),
     can_manage_acp: tc_opt_bool(v, "canManageAcp"),
@@ -897,6 +899,7 @@ fn tst_overview_same(a : Option[TypedStationOverview], b : Option[TypedStationOv
       rows_same(x.machine_logins, y.machine_logins) &&
       x.sharing == y.sharing &&
       x.share_allow_auto == y.share_allow_auto &&
+      x.share_selector == y.share_selector &&
       x.claude_token_sign_in == y.claude_token_sign_in &&
       x.qoder_profiles == y.qoder_profiles &&
       x.can_manage_acp == y.can_manage_acp &&

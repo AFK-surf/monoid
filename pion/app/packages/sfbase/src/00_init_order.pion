@@ -3616,6 +3616,7 @@ let words_keys : String =
 "android-settings.signIn.title\u{1e}" +
 "android-settings.signIn.waiting\u{1e}" +
 "android-settings.version.update\u{1e}" +
+"android-settings.workspace.role\u{1e}" +
 "android-settings.workspace.title\u{1e}" +
 "common.back\u{1e}" +
 "common.cancel\u{1e}" +
@@ -4594,6 +4595,7 @@ let words_keys : String =
 "web-main.monoidHint.refusedOpen\u{1e}" +
 "web-main.monoidHint.refusedTitle\u{1e}" +
 "web-main.monoidHint.title\u{1e}" +
+"web-main.monoidHint.tooManySessions\u{1e}" +
 "web-main.monoidHint.unkeptBody\u{1e}" +
 "web-main.monoidHint.unkeptOut\u{1e}" +
 "web-main.monoidHint.unkeptRetry\u{1e}" +
@@ -5726,6 +5728,9 @@ let words_keys : String =
 "web-pages.addProfile.region\u{1e}" +
 "web-pages.addProfile.station\u{1e}" +
 "web-pages.admin.hub\u{1e}" +
+"web-pages.agyFileInput.note\u{1e}" +
+"web-pages.agyFileInput.noteReadOnly\u{1e}" +
+"web-pages.appearance.archive.note\u{1e}" +
 "web-pages.appearance.theme.title\u{1e}" +
 "web-pages.appearance.title\u{1e}" +
 "web-pages.archive.about\u{1e}" +
@@ -6422,7 +6427,6 @@ let words_keys : String =
 "web-pages.experimental.monoidLink.ask.title\u{1e}" +
 "web-pages.experimental.monoidLink.ask.words\u{1e}" +
 "web-pages.experimental.monoidLink.needsBeta\u{1e}" +
-"web-pages.experimental.monoidLink.refused\u{1e}" +
 "web-pages.files.addFavorite\u{1e}" +
 "web-pages.files.alreadyFavorite\u{1e}" +
 "web-pages.files.applyAll\u{1e}" +
@@ -6784,13 +6788,13 @@ let words_keys : String =
 "web-pages.profiles.batch.all\u{1e}" +
 "web-pages.profiles.batch.applies\u{1e}" +
 "web-pages.profiles.batch.appliesSkip\u{1e}" +
-"web-pages.profiles.batch.autoOld\u{1e}" +
 "web-pages.profiles.batch.done\u{1e}" +
 "web-pages.profiles.batch.mixed\u{1e}" +
 "web-pages.profiles.batch.none\u{1e}" +
 "web-pages.profiles.batch.ownKept\u{1e}" +
 "web-pages.profiles.batch.partial\u{1e}" +
 "web-pages.profiles.batch.selected\u{1e}" +
+"web-pages.profiles.batch.selectorOld\u{1e}" +
 "web-pages.profiles.batch.share\u{1e}" +
 "web-pages.profiles.batch.sharesAll\u{1e}" +
 "web-pages.profiles.batch.sharesSkip\u{1e}" +
@@ -7082,11 +7086,10 @@ let words_keys : String =
 "web-pages.profiles.savedChecking\u{1e}" +
 "web-pages.profiles.selectAllModels\u{1e}" +
 "web-pages.profiles.selectNewestModels\u{1e}" +
+"web-pages.profiles.share.bySelector\u{1e}" +
+"web-pages.profiles.share.bySelectorNote\u{1e}" +
+"web-pages.profiles.share.bySelectorValue\u{1e}" +
 "web-pages.profiles.share.copy\u{1e}" +
-"web-pages.profiles.share.followAuto\u{1e}" +
-"web-pages.profiles.share.followAutoEmpty\u{1e}" +
-"web-pages.profiles.share.followAutoNote\u{1e}" +
-"web-pages.profiles.share.followAutoOld\u{1e}" +
 "web-pages.profiles.share.goHost\u{1e}" +
 "web-pages.profiles.share.here\u{1e}" +
 "web-pages.profiles.share.hereNote\u{1e}" +
@@ -7108,6 +7111,20 @@ let words_keys : String =
 "web-pages.profiles.share.poolSessionFollowHint\u{1e}" +
 "web-pages.profiles.share.poolSessionOverCap\u{1e}" +
 "web-pages.profiles.share.poolUnreachable\u{1e}" +
+"web-pages.profiles.share.selectorAdd\u{1e}" +
+"web-pages.profiles.share.selectorEgress\u{1e}" +
+"web-pages.profiles.share.selectorEgressBad\u{1e}" +
+"web-pages.profiles.share.selectorEgressHint\u{1e}" +
+"web-pages.profiles.share.selectorEmpty\u{1e}" +
+"web-pages.profiles.share.selectorExprBad\u{1e}" +
+"web-pages.profiles.share.selectorExprHint\u{1e}" +
+"web-pages.profiles.share.selectorExprLabel\u{1e}" +
+"web-pages.profiles.share.selectorLabelBad\u{1e}" +
+"web-pages.profiles.share.selectorLabelHint\u{1e}" +
+"web-pages.profiles.share.selectorMatched\u{1e}" +
+"web-pages.profiles.share.selectorMore\u{1e}" +
+"web-pages.profiles.share.selectorNone\u{1e}" +
+"web-pages.profiles.share.selectorOld\u{1e}" +
 "web-pages.profiles.share.stationHostUnprotected\u{1e}" +
 "web-pages.profiles.share.stationUnprotected\u{1e}" +
 "web-pages.profiles.share.stationUnprotectedTooOld\u{1e}" +
@@ -7122,13 +7139,13 @@ let words_keys : String =
 "web-pages.profiles.sharing.column\u{1e}" +
 "web-pages.profiles.sharing.empty\u{1e}" +
 "web-pages.profiles.sharing.filter.custom\u{1e}" +
+"web-pages.profiles.sharing.filter.labels\u{1e}" +
 "web-pages.profiles.sharing.filter.unshared\u{1e}" +
-"web-pages.profiles.sharing.filter.whitelist\u{1e}" +
 "web-pages.profiles.sharing.filterEmpty\u{1e}" +
 "web-pages.profiles.sharing.policy.all\u{1e}" +
+"web-pages.profiles.sharing.policy.labels\u{1e}" +
 "web-pages.profiles.sharing.policy.stations\u{1e}" +
 "web-pages.profiles.sharing.policy.unshared\u{1e}" +
-"web-pages.profiles.sharing.policy.whitelist\u{1e}" +
 "web-pages.profiles.sharing.severalAction\u{1e}" +
 "web-pages.profiles.sharing.stopOneBody\u{1e}" +
 "web-pages.profiles.sharing.stopOneTitle\u{1e}" +
@@ -7136,8 +7153,6 @@ let words_keys : String =
 "web-pages.profiles.sharing.summarySharedCount\u{1e}" +
 "web-pages.profiles.sharing.summaryUnshared\u{1e}" +
 "web-pages.profiles.sharing.title\u{1e}" +
-"web-pages.profiles.sharing.whitelistEmpty\u{1e}" +
-"web-pages.profiles.sharing.whitelistEmptyNote\u{1e}" +
 "web-pages.profiles.signIn\u{1e}" +
 "web-pages.profiles.signInNote\u{1e}" +
 "web-pages.profiles.signInUnfinished\u{1e}" +
@@ -7676,9 +7691,9 @@ let words_keys : String =
 "web-pages.settings.garden.unbound\u{1e}" +
 "web-pages.settings.garden.workspace\u{1e}" +
 "web-pages.settings.group.access\u{1e}" +
-"web-pages.settings.group.more\u{1e}" +
+"web-pages.settings.group.advanced\u{1e}" +
+"web-pages.settings.group.follows\u{1e}" +
 "web-pages.settings.group.run\u{1e}" +
-"web-pages.settings.group.who\u{1e}" +
 "web-pages.settings.group.work\u{1e}" +
 "web-pages.settings.l4es.connect\u{1e}" +
 "web-pages.settings.l4es.lead\u{1e}" +
@@ -7693,7 +7708,9 @@ let words_keys : String =
 "web-pages.settings.l4es.updated\u{1e}" +
 "web-pages.settings.l4es.url\u{1e}" +
 "web-pages.settings.members.all\u{1e}" +
+"web-pages.settings.members.in\u{1e}" +
 "web-pages.settings.members.none\u{1e}" +
+"web-pages.settings.members.pending\u{1e}" +
 "web-pages.settings.nav.backToChats\u{1e}" +
 "web-pages.settings.nav.backToInbox\u{1e}" +
 "web-pages.settings.nav.changelog\u{1e}" +
@@ -7737,6 +7754,9 @@ let words_keys : String =
 "web-pages.settings.provisionKeys.revoked\u{1e}" +
 "web-pages.settings.provisionKeys.secret\u{1e}" +
 "web-pages.settings.provisionKeys.title\u{1e}" +
+"web-pages.settings.scope.label\u{1e}" +
+"web-pages.settings.scope.mine\u{1e}" +
+"web-pages.settings.scope.workspace\u{1e}" +
 "web-pages.settings.search\u{1e}" +
 "web-pages.settings.search.perStation\u{1e}" +
 "web-pages.settings.serverless.add\u{1e}" +
@@ -8018,6 +8038,7 @@ let words_keys : String =
 "web-pages.stations.mcpUrlRequired\u{1e}" +
 "web-pages.stations.move.all\u{1e}" +
 "web-pages.stations.move.allBack\u{1e}" +
+"web-pages.stations.move.anthropicWarn\u{1e}" +
 "web-pages.stations.move.back\u{1e}" +
 "web-pages.stations.move.choose\u{1e}" +
 "web-pages.stations.move.full\u{1e}" +
@@ -8034,6 +8055,7 @@ let words_keys : String =
 "web-pages.stations.move.module.repos\u{1e}" +
 "web-pages.stations.move.module.settings\u{1e}" +
 "web-pages.stations.move.module.vault\u{1e}" +
+"web-pages.stations.move.modulesToMove\u{1e}" +
 "web-pages.stations.move.move\u{1e}" +
 "web-pages.stations.move.need.accounts\u{1e}" +
 "web-pages.stations.move.need.chats\u{1e}" +
@@ -9243,6 +9265,7 @@ let en_packed : String =
 "Keep your agents working\u{1e}" +
 "Finish signing in in your browser\u{1e}" +
 "Update to {version}\u{1e}" +
+"Your role: {role}\u{1e}" +
 "Workspace\u{1e}" +
 "Back\u{1e}" +
 "Cancel\u{1e}" +
@@ -10221,6 +10244,7 @@ let en_packed : String =
 "Open {legacy}\u{1e}" +
 "That didn’t work\u{1e}" +
 "Switch to monoid\u{1e}" +
+"You have reached the signed-in device limit. Sign out of an older device and try again.\u{1e}" +
 "Just try again. Your chats are all there.\u{1e}" +
 "Sign out\u{1e}" +
 "Try again\u{1e}" +
@@ -11353,6 +11377,9 @@ let en_packed : String =
 "Region\u{1e}" +
 "Add to station\u{1e}" +
 "Monoid Hub\u{1e}" +
+"Messages to Antigravity go as temporary files the agent reads; chats still show the text. Applies to everyone in this workspace\u{1e}" +
+"Applies to everyone in this workspace. Only its managers can change it\u{1e}" +
+"Fades a chat in the sidebar once it is done, nothing waits for your decision and you have read it. Only on this device\u{1e}" +
 "Theme\u{1e}" +
 "Appearance\u{1e}" +
 "Chats archived manually, plus finished chats idle for over a day (not running, not blocked, no unread messages). A chat returns to the list when it gets a new message.\u{1e}" +
@@ -12049,7 +12076,6 @@ let en_packed : String =
 "Open this chat with monoid.link?\u{1e}" +
 "Someone invited you and your AI to a chat. This feature is still in beta.\u{1e}" +
 "You need the Monoid beta to open this\u{1e}" +
-"Code: {code}\u{1e}" +
 "Add to favorites\u{1e}" +
 "Already in favorites\u{1e}" +
 "Do this for the other {n}\u{1f}Do this for the other {n}\u{1e}" +
@@ -12411,13 +12437,13 @@ let en_packed : String =
 "Select all\u{1e}" +
 "Applies to {n} accounts\u{1f}Applies to 1 account\u{1e}" +
 "Applies to {n} accounts, skipping {skip} that can't be shared\u{1e}" +
-"Some accounts are on older stations; update them to follow the workspace whitelist\u{1e}" +
 "Updated {n} accounts\u{1f}Updated 1 account\u{1e}" +
 "Sharing & stations\u{1e}" +
 "Deselect all\u{1e}" +
 "Each account's own station always keeps using it\u{1e}" +
 "Updated {ok}, {failed} failed: {why}\u{1e}" +
 "{n} selected\u{1e}" +
+"Some accounts are on stations that need an update to share by labels\u{1e}" +
 "Share\u{1e}" +
 "Shares {n} accounts and sets the stations they can use\u{1f}Shares 1 account and sets the stations it can use\u{1e}" +
 "{said}, skipping {skip} that can't be shared\u{1e}" +
@@ -12709,11 +12735,10 @@ let en_packed : String =
 "Saved, checking\u{1e}" +
 "Select all\u{1e}" +
 "Newest only\u{1e}" +
+"By station labels\u{1e}" +
+"Only stations with these labels; follows label changes\u{1e}" +
+"Labels: {labels}\u{1e}" +
 "This profile is shared from {station}; edit it there\u{1e}" +
-"Follow whitelist\u{1e}" +
-"Whitelist empty; add stations in workspace settings\u{1e}" +
-"{n} stations on the whitelist; follows it\u{1f}1 station on the whitelist; follows it\u{1e}" +
-"Update this station to use it\u{1e}" +
 "Go to {station}\u{1e}" +
 "This station\u{1e}" +
 "Let chats on this station use this shared account\u{1e}" +
@@ -12735,6 +12760,20 @@ let en_packed : String =
 "Enter a positive integer. Leave blank or enter 0 to follow Monoid.\u{1e}" +
 "Cannot exceed the Monoid cap ({cap})\u{1e}" +
 "Cannot connect to the account pool right now\u{1e}" +
+"Add\u{1e}" +
+"Egress group\u{1e}" +
+"Egress group cannot contain spaces\u{1e}" +
+"Another egress group\u{1e}" +
+"Choose at least one label or condition\u{1e}" +
+"Write a condition as key in a,b, key notin a, key (has it) or !key (lacks it)\u{1e}" +
+"Condition, e.g. env in prod,dev or !gpu\u{1e}" +
+"Conditions\u{1e}" +
+"Write a label as key=value, without spaces\u{1e}" +
+"Add a label, e.g. gpu=a100\u{1e}" +
+"Matches {n} stations: {stations}\u{1f}Matches 1 station: {stations}\u{1e}" +
+"More conditions\u{1e}" +
+"No station matches these labels yet\u{1e}" +
+"Update this station to share by labels\u{1e}" +
 "Protected · cannot receive shares from unprotected host\u{1e}" +
 "Unprotected · cannot receive shares\u{1e}" +
 "Outdated & unprotected · update first\u{1e}" +
@@ -12749,13 +12788,13 @@ let en_packed : String =
 "Sharing\u{1e}" +
 "No accounts to manage\u{1e}" +
 "Manual\u{1e}" +
+"By labels\u{1e}" +
 "Unshared\u{1e}" +
-"Whitelist\u{1e}" +
 "No accounts match this filter\u{1e}" +
 "All stations\u{1e}" +
+"By labels\u{1e}" +
 "{n} stations\u{1f}1 station\u{1e}" +
 "Off\u{1e}" +
-"Whitelist\u{1e}" +
 "Set per station\u{1e}" +
 "Other stations can no longer use this account, and their copies will be removed\u{1e}" +
 "Stop sharing this account?\u{1e}" +
@@ -12763,8 +12802,6 @@ let en_packed : String =
 "{shared}/{total} shared\u{1e}" +
 "{n} unshared\u{1f}1 unshared\u{1e}" +
 "Manage\u{1e}" +
-"No stations on whitelist\u{1e}" +
-"Tap to add stations so accounts following the whitelist can reach them\u{1e}" +
 "Sign in\u{1e}" +
 "Sign-in happens on the machine hosting {name}; you only need to authorize in the browser\u{1e}" +
 "Sign-in didn't finish\u{1e}" +
@@ -13303,9 +13340,9 @@ let en_packed : String =
 "Not connected\u{1e}" +
 "Workspace\u{1e}" +
 "Security and data\u{1e}" +
-"More\u{1e}" +
+"Advanced\u{1e}" +
+"Follows your account\u{1e}" +
 "Running and connections\u{1e}" +
-"Account and workspace\u{1e}" +
 "Work and tools\u{1e}" +
 "Connect L4ES\u{1e}" +
 "Authorize an L4ES workspace you belong to in your browser. Then create serverless stations here: they sleep when idle and wake when needed.\u{1e}" +
@@ -13320,7 +13357,9 @@ let en_packed : String =
 "Connected\u{1e}" +
 "Service URL\u{1e}" +
 "All\u{1e}" +
+"Joined {n}\u{1e}" +
 "None\u{1e}" +
+"Pending {n}\u{1e}" +
 "Chats\u{1e}" +
 "Inbox\u{1e}" +
 "Changelog\u{1e}" +
@@ -13364,6 +13403,9 @@ let en_packed : String =
 "Provisioning key revoked\u{1e}" +
 "Key\u{1e}" +
 "Provisioning keys\u{1e}" +
+"Settings scope\u{1e}" +
+"Personal\u{1e}" +
+"Workspace\u{1e}" +
 "Search settings\u{1e}" +
 "{name} (set on each station's page)\u{1e}" +
 "New serverless station\u{1e}" +
@@ -13645,6 +13687,7 @@ let en_packed : String =
 "Enter a server URL\u{1e}" +
 "Move everything\u{1e}" +
 "Move everything back\u{1e}" +
+"If Anthropic accounts are included, moving across regions may trigger risk controls due to IP changes. Leaving accounts unchecked keeps chats needing them (unless the target station can already use the same account) and bound connects here.\u{1e}" +
 "Move back\u{1e}" +
 "Choose a station\u{1e}" +
 "Full move (with files and jobs)\u{1e}" +
@@ -13661,6 +13704,7 @@ let en_packed : String =
 "Repository cache\u{1e}" +
 "Station settings\u{1e}" +
 "Vault\u{1e}" +
+"Items to move\u{1e}" +
 "Move\u{1e}" +
 "accounts\u{1e}" +
 "chats\u{1e}" +
@@ -14858,6 +14902,7 @@ let ja_packed : String =
 "agent を動かし続ける\u{1e}" +
 "ブラウザでサインインを完了してください\u{1e}" +
 "{version} にアップデート\u{1e}" +
+"あなたの役割：{role}\u{1e}" +
 "ワークスペース\u{1e}" +
 "戻る\u{1e}" +
 "キャンセル\u{1e}" +
@@ -15836,6 +15881,7 @@ let ja_packed : String =
 "{legacy} を開く\u{1e}" +
 "切り替えできませんでした\u{1e}" +
 "monoid に切り替える\u{1e}" +
+"ログイン中の端末数が上限に達しています。古い端末を1台ログアウトしてからやり直してください。\u{1e}" +
 "もう一度試してください。チャットはそのままです。\u{1e}" +
 "ログアウト\u{1e}" +
 "もう一度試す\u{1e}" +
@@ -16968,6 +17014,9 @@ let ja_packed : String =
 "リージョン\u{1e}" +
 "station に追加\u{1e}" +
 "Monoid Hub\u{1e}" +
+"Antigravity へのメッセージを一時ファイルにし、agent が読み込みます。チャットには原文が表示されます。このワークスペースの全員に適用されます\u{1e}" +
+"このワークスペースの全員に適用されます。変更できるのは管理者のみです\u{1e}" +
+"完了し、あなたの判断待ちがなく、既読のチャットをサイドバーで薄く表示します。このデバイスにのみ適用されます\u{1e}" +
 "テーマ\u{1e}" +
 "外観\u{1e}" +
 "手動でアーカイブしたチャット、および完了後に 1 日以上アイドル状態のチャット（実行中でない・ブロックされていない・未読なし）が表示されます。新しいメッセージが届くと自動的に一覧へ戻ります。\u{1e}" +
@@ -17664,7 +17713,6 @@ let ja_packed : String =
 "monoid.link でこのチャットを開きますか？\u{1e}" +
 "あなたとあなたの AI がチャットに招待されています。この機能はまだベータ版です。\u{1e}" +
 "開くには Monoid のベータ版が必要です\u{1e}" +
-"コード: {code}\u{1e}" +
 "お気に入りに追加\u{1e}" +
 "お気に入りに追加済み\u{1e}" +
 "残り {n} 項目にも同じ操作を適用\u{1f}残り {n} 項目にも同じ操作を適用\u{1e}" +
@@ -18026,13 +18074,13 @@ let ja_packed : String =
 "すべて選択\u{1e}" +
 "{n} 件のアカウントに適用されます\u{1f}1 件のアカウントに適用されます\u{1e}" +
 "{n} 件のアカウントに適用されます（共有できない {skip} 件はスキップ）\u{1e}" +
-"一部のアカウントは古い station 上にあるため、ワークスペースのホワイトリストに従うにはアップデートが必要です\u{1e}" +
 "{n} 件のアカウントを更新しました\u{1f}1 件のアカウントを更新しました\u{1e}" +
 "共有と station\u{1e}" +
 "選択を解除\u{1e}" +
 "各アカウントの所属 station では常に利用権限が維持されます\u{1e}" +
 "{ok} 件を更新、{failed} 件が失敗：{why}\u{1e}" +
 "{n} 件選択中\u{1e}" +
+"一部のアカウントの station はバージョンが古いため、アップデート後にラベルで共有できます\u{1e}" +
 "共有をオンにする\u{1e}" +
 "{n} 件のアカウントの共有をオンにし、利用可能な station を一括設定します\u{1f}1 件のアカウントの共有をオンにし、利用可能な station を設定します\u{1e}" +
 "{said}（共有できない {skip} 件はスキップ）\u{1e}" +
@@ -18324,11 +18372,10 @@ let ja_packed : String =
 "保存しました。確認中\u{1e}" +
 "すべて選択\u{1e}" +
 "最新のみ\u{1e}" +
+"ラベルで共有\u{1e}" +
+"これらのラベルを持つ station のみ。ラベルの変更に追従します\u{1e}" +
+"ラベル：{labels}\u{1e}" +
 "このプロファイルは {station} から共有されています。変更はその station で行ってください\u{1e}" +
-"ホワイトリストに従う\u{1e}" +
-"ホワイトリストは空です。ワークスペース設定から追加できます\u{1e}" +
-"ホワイトリストに {n} 台の station があり、リストと同期されます\u{1f}ホワイトリストに 1 台の station があり、リストと同期されます\u{1e}" +
-"この station はバージョンが古いため、アップデート後に利用できます\u{1e}" +
 "{station} へ移動\u{1e}" +
 "この station\u{1e}" +
 "この station のチャットでこの共有アカウントの使用を許可します\u{1e}" +
@@ -18350,6 +18397,20 @@ let ja_packed : String =
 "正の整数を入力してください。空欄または 0 で Monoid に従います\u{1e}" +
 "Monoid の上限（{cap}）を超えることはできません\u{1e}" +
 "現在、アカウントプールに接続できません\u{1e}" +
+"追加\u{1e}" +
+"出口グループ\u{1e}" +
+"出口グループにスペースは使えません\u{1e}" +
+"ほかの出口グループ\u{1e}" +
+"ラベルか条件を 1 つ以上選んでください\u{1e}" +
+"条件は キー in 値1,値2、キー notin 値1、キー（ラベルあり）、!キー（ラベルなし）のいずれかで書きます\u{1e}" +
+"条件（例：env in prod,dev、!gpu）\u{1e}" +
+"条件\u{1e}" +
+"ラベルは キー=値 の形式で、スペースは使えません\u{1e}" +
+"ラベルを追加（例：gpu=a100）\u{1e}" +
+"{n} 台の station が一致：{stations}\u{1f}1 台の station が一致：{stations}\u{1e}" +
+"その他の条件\u{1e}" +
+"これらのラベルに一致する station はまだありません\u{1e}" +
+"この station はバージョンが古いため、アップデート後にラベルで共有できます\u{1e}" +
 "保護済み・未保護 station からの共有は不可\u{1e}" +
 "未保護のため共有を受信できません\u{1e}" +
 "バージョンが古く未保護・先に更新が必要\u{1e}" +
@@ -18364,13 +18425,13 @@ let ja_packed : String =
 "共有\u{1e}" +
 "管理できるアカウントがありません\u{1e}" +
 "手動\u{1e}" +
+"ラベル\u{1e}" +
 "未共有\u{1e}" +
-"ホワイトリスト\u{1e}" +
 "この条件に一致するアカウントはありません\u{1e}" +
 "すべての station\u{1e}" +
+"ラベル\u{1e}" +
 "{n} 台を指定\u{1f}1 台を指定\u{1e}" +
 "オフ\u{1e}" +
-"ホワイトリスト\u{1e}" +
 "station ごとに設定\u{1e}" +
 "他の station ではこのアカウントを使用できなくなり、コピーも削除されます\u{1e}" +
 "このアカウントの共有を停止しますか？\u{1e}" +
@@ -18378,8 +18439,6 @@ let ja_packed : String =
 "{shared}/{total} 共有済み\u{1e}" +
 "{n} 件未共有\u{1f}1 件未共有\u{1e}" +
 "一括管理\u{1e}" +
-"ホワイトリストに station がありません\u{1e}" +
-"ここをタップして station を追加すると、ホワイトリストに従うアカウントが同期されます\u{1e}" +
 "サインイン\u{1e}" +
 "サインインは {name} が動作しているマシン上で行われます。ブラウザで認可するだけで完了します\u{1e}" +
 "サインインが完了しませんでした\u{1e}" +
@@ -18918,9 +18977,9 @@ let ja_packed : String =
 "未接続\u{1e}" +
 "ワークスペース\u{1e}" +
 "セキュリティとデータ\u{1e}" +
-"その他\u{1e}" +
+"詳細設定\u{1e}" +
+"アカウントと同期\u{1e}" +
 "実行と接続\u{1e}" +
-"アカウントとワークスペース\u{1e}" +
 "作業とツール\u{1e}" +
 "L4ES に接続\u{1e}" +
 "ブラウザで、あなたが所属する L4ES ワークスペースの利用を許可します。その後ここでサーバーレス Station を作成できます。アイドル時は休止し、必要なときに起動します。\u{1e}" +
@@ -18935,7 +18994,9 @@ let ja_packed : String =
 "接続日時\u{1e}" +
 "サービス URL\u{1e}" +
 "すべて選択\u{1e}" +
+"参加中 {n}\u{1e}" +
 "選択解除\u{1e}" +
+"参加待ち {n}\u{1e}" +
 "チャットに戻る\u{1e}" +
 "受信トレイに戻る\u{1e}" +
 "更新履歴\u{1e}" +
@@ -18979,6 +19040,9 @@ let ja_packed : String =
 "プロビジョニングキーを失効しました\u{1e}" +
 "キー\u{1e}" +
 "プロビジョニングキー\u{1e}" +
+"設定の範囲\u{1e}" +
+"個人\u{1e}" +
+"ワークスペース\u{1e}" +
 "設定を検索\u{1e}" +
 "{name}（各 Station のページで設定）\u{1e}" +
 "サーバーレス Station を作成\u{1e}" +
@@ -19260,6 +19324,7 @@ let ja_packed : String =
 "サーバー URL を入力してください\u{1e}" +
 "すべて移行\u{1e}" +
 "すべて戻す\u{1e}" +
+"Anthropic アカウントが含まれる場合、地域をまたぐ移行では IP 変更により制限がかかる可能性があります。チェックを外すと、これらのアカウントを使うチャット（移行先で同じアカウントが使える場合を除く）と紐付いた接続もここに残ります。\u{1e}" +
 "戻す\u{1e}" +
 "station を選択\u{1e}" +
 "完全移行（ファイルとジョブも）\u{1e}" +
@@ -19276,6 +19341,7 @@ let ja_packed : String =
 "リポジトリキャッシュ\u{1e}" +
 "Station 設定\u{1e}" +
 "キー保管庫\u{1e}" +
+"移行する項目\u{1e}" +
 "移行\u{1e}" +
 "アカウント\u{1e}" +
 "チャット\u{1e}" +
@@ -20473,6 +20539,7 @@ let ko_packed : String =
 "agent가 멈추지 않고 일하도록\u{1e}" +
 "브라우저에서 로그인을 완료하세요\u{1e}" +
 "{version} 버전으로 업데이트\u{1e}" +
+"내 역할: {role}\u{1e}" +
 "워크스페이스\u{1e}" +
 "뒤로\u{1e}" +
 "취소\u{1e}" +
@@ -21451,6 +21518,7 @@ let ko_packed : String =
 "{legacy} 열기\u{1e}" +
 "바꾸지 못했어요\u{1e}" +
 "monoid로 바꾸기\u{1e}" +
+"로그인한 기기 수가 한도에 도달했습니다. 기존 기기에서 하나를 로그아웃한 뒤 다시 시도해 주세요.\u{1e}" +
 "다시 시도하면 돼요. 채팅은 그대로예요.\u{1e}" +
 "로그아웃\u{1e}" +
 "다시 시도\u{1e}" +
@@ -22583,6 +22651,9 @@ let ko_packed : String =
 "리전\u{1e}" +
 "station에 추가\u{1e}" +
 "Monoid Hub\u{1e}" +
+"Antigravity로 보내는 메시지를 임시 파일로 전달해 agent가 읽습니다. 대화에는 원문이 표시됩니다. 이 워크스페이스의 모든 사람에게 적용됩니다\u{1e}" +
+"이 워크스페이스의 모든 사람에게 적용되며, 관리자만 바꿀 수 있습니다\u{1e}" +
+"완료되었고 결정할 일이 없으며 이미 읽은 대화를 사이드바에서 흐리게 표시합니다. 이 기기에만 적용됩니다\u{1e}" +
 "테마\u{1e}" +
 "모양\u{1e}" +
 "직접 보관한 대화와, 완료된 후 하루 이상 유휴 상태인 대화(실행 중 아님, 대기 중 아님, 읽지 않은 메시지 없음)가 여기에 표시됩니다. 새 메시지가 오면 자동으로 목록으로 돌아옵니다.\u{1e}" +
@@ -23279,7 +23350,6 @@ let ko_packed : String =
 "monoid.link로 이 채팅을 열까요?\u{1e}" +
 "누군가 당신과 당신의 AI를 채팅에 초대했습니다. 이 기능은 아직 베타입니다.\u{1e}" +
 "열려면 Monoid 베타가 필요합니다\u{1e}" +
-"코드: {code}\u{1e}" +
 "즐겨찾기에 추가\u{1e}" +
 "이미 즐겨찾기에 있음\u{1e}" +
 "나머지 {n}개 항목에도 동일하게 적용\u{1f}나머지 {n}개 항목에도 동일하게 적용\u{1e}" +
@@ -23641,13 +23711,13 @@ let ko_packed : String =
 "전체 선택\u{1e}" +
 "계정 {n}개에 적용됩니다\u{1f}계정 1개에 적용됩니다\u{1e}" +
 "계정 {n}개에 적용됩니다. 공유할 수 없는 {skip}개는 건너뜁니다\u{1e}" +
-"일부 계정이 구버전 station에 있습니다. 워크스페이스 화이트리스트를 따르려면 업데이트하세요\u{1e}" +
 "계정 {n}개 업데이트됨\u{1f}계정 1개 업데이트됨\u{1e}" +
 "공유 및 station\u{1e}" +
 "선택 해제\u{1e}" +
 "각 계정이 속한 원래 station은 항상 사용 권한을 유지합니다\u{1e}" +
 "{ok}개 업데이트됨, {failed}개 실패: {why}\u{1e}" +
 "{n}개 선택됨\u{1e}" +
+"일부 계정의 station 버전이 오래되어 업데이트 후 라벨로 공유할 수 있습니다\u{1e}" +
 "공유 켜기\u{1e}" +
 "계정 {n}개의 공유를 켜고 사용 가능한 station을 일괄 설정합니다\u{1f}계정 1개의 공유를 켜고 사용 가능한 station을 설정합니다\u{1e}" +
 "{said}. 공유할 수 없는 {skip}개는 건너뜁니다\u{1e}" +
@@ -23939,11 +24009,10 @@ let ko_packed : String =
 "저장됨, 확인 중\u{1e}" +
 "모두 선택\u{1e}" +
 "최신만\u{1e}" +
+"라벨로 공유\u{1e}" +
+"이 라벨이 있는 station만 사용하며 라벨 변경을 따릅니다\u{1e}" +
+"라벨: {labels}\u{1e}" +
 "이 프로필은 {station}에서 공유되었습니다. 해당 station에서 수정하세요\u{1e}" +
-"워크스페이스 화이트리스트 따르기\u{1e}" +
-"화이트리스트가 비어 있습니다. 워크스페이스 설정에서 station을 추가하세요\u{1e}" +
-"화이트리스트에 station {n}대가 있으며 목록과 동기화됩니다\u{1f}화이트리스트에 station 1대가 있으며 목록과 동기화됩니다\u{1e}" +
-"이 station의 버전이 오래되었습니다. 업데이트 후 사용할 수 있습니다\u{1e}" +
 "{station}(으)로 이동\u{1e}" +
 "이 station\u{1e}" +
 "이 station의 대화가 이 공유 계정을 사용하도록 허용\u{1e}" +
@@ -23965,6 +24034,20 @@ let ko_packed : String =
 "양의 정수를 입력하세요. 비워 두거나 0을 입력하면 Monoid 설정을 따릅니다\u{1e}" +
 "Monoid 상한({cap})을 초과할 수 없습니다\u{1e}" +
 "지금은 계정 풀에 연결할 수 없습니다\u{1e}" +
+"추가\u{1e}" +
+"송신 그룹\u{1e}" +
+"송신 그룹에는 공백을 넣을 수 없습니다\u{1e}" +
+"다른 송신 그룹\u{1e}" +
+"라벨이나 조건을 하나 이상 선택하세요\u{1e}" +
+"조건은 키 in 값1,값2, 키 notin 값1, 키(라벨 있음), !키(라벨 없음) 중 하나로 입력하세요\u{1e}" +
+"조건 (예: env in prod,dev 또는 !gpu)\u{1e}" +
+"조건\u{1e}" +
+"라벨은 키=값 형식으로, 공백 없이 입력하세요\u{1e}" +
+"라벨 추가 (예: gpu=a100)\u{1e}" +
+"station {n}대 일치: {stations}\u{1f}station 1대 일치: {stations}\u{1e}" +
+"추가 조건\u{1e}" +
+"아직 이 라벨과 일치하는 station이 없습니다\u{1e}" +
+"이 station의 버전이 오래되었습니다. 업데이트 후 라벨로 공유할 수 있습니다\u{1e}" +
 "보호됨 · 미보호 station의 공유를 받을 수 없음\u{1e}" +
 "미보호 상태 · 공유를 받을 수 없음\u{1e}" +
 "구버전 미보호 · 먼저 업데이트 필요\u{1e}" +
@@ -23979,13 +24062,13 @@ let ko_packed : String =
 "공유\u{1e}" +
 "관리할 계정이 없습니다\u{1e}" +
 "수동\u{1e}" +
+"라벨\u{1e}" +
 "미공유\u{1e}" +
-"화이트리스트\u{1e}" +
 "현재 필터와 일치하는 계정이 없습니다\u{1e}" +
 "모든 station\u{1e}" +
+"라벨\u{1e}" +
 "station {n}대\u{1f}station 1대\u{1e}" +
 "미공유\u{1e}" +
-"화이트리스트\u{1e}" +
 "station별 개별 설정\u{1e}" +
 "다른 station에서 더 이상 이 계정을 사용할 수 없으며, 해당 station의 사본이 삭제됩니다\u{1e}" +
 "이 계정의 공유를 중지하시겠습니까?\u{1e}" +
@@ -23993,8 +24076,6 @@ let ko_packed : String =
 "{shared}/{total} 공유됨\u{1e}" +
 "미공유 {n}개\u{1f}미공유 1개\u{1e}" +
 "일괄 관리\u{1e}" +
-"화이트리스트에 station 없음\u{1e}" +
-"화이트리스트를 따르는 계정이 사용할 수 있도록 여기를 눌러 station을 추가하세요\u{1e}" +
 "로그인\u{1e}" +
 "로그인은 {name} 호스팅 기기에서 진행되며 브라우저에서 승인만 하면 됩니다\u{1e}" +
 "로그인이 완료되지 않음\u{1e}" +
@@ -24533,9 +24614,9 @@ let ko_packed : String =
 "연결 안 됨\u{1e}" +
 "워크스페이스\u{1e}" +
 "보안 및 데이터\u{1e}" +
-"더보기\u{1e}" +
+"고급\u{1e}" +
+"계정에 따라 적용\u{1e}" +
 "실행 및 연결\u{1e}" +
-"계정 및 워크스페이스\u{1e}" +
 "작업 및 도구\u{1e}" +
 "L4ES 연결\u{1e}" +
 "브라우저에서 내가 속한 L4ES 워크스페이스 사용을 승인하세요. 그러면 여기에서 서버리스 Station을 만들 수 있습니다. 유휴 시 절전하고 필요할 때 깨어납니다.\u{1e}" +
@@ -24550,7 +24631,9 @@ let ko_packed : String =
 "연결 시간\u{1e}" +
 "서비스 URL\u{1e}" +
 "모두 선택\u{1e}" +
+"참여 중 {n}\u{1e}" +
 "선택 안 함\u{1e}" +
+"대기 중 {n}\u{1e}" +
 "대화 목록으로\u{1e}" +
 "받은편지함으로\u{1e}" +
 "변경 로그\u{1e}" +
@@ -24594,6 +24677,9 @@ let ko_packed : String =
 "프로비저닝 키를 철회했습니다\u{1e}" +
 "키\u{1e}" +
 "프로비저닝 키\u{1e}" +
+"설정 범위\u{1e}" +
+"개인\u{1e}" +
+"워크스페이스\u{1e}" +
 "설정 검색\u{1e}" +
 "{name} (각 Station 페이지에서 설정)\u{1e}" +
 "새 서버리스 Station\u{1e}" +
@@ -24875,6 +24961,7 @@ let ko_packed : String =
 "서버 URL을 입력하세요\u{1e}" +
 "모두 이전\u{1e}" +
 "모두 되돌리기\u{1e}" +
+"Anthropic 계정이 포함된 경우 지역 간 이전 시 IP 변경으로 제한이 걸릴 수 있습니다. 선택을 해제하면 해당 계정이 필요한 대화(대상 station에서 같은 계정을 이미 사용할 수 있는 경우 제외)와 연결된 커넥트도 여기에 남습니다.\u{1e}" +
 "되돌리기\u{1e}" +
 "station 선택\u{1e}" +
 "전체 이전(파일과 작업 포함)\u{1e}" +
@@ -24891,6 +24978,7 @@ let ko_packed : String =
 "저장소 캐시\u{1e}" +
 "Station 설정\u{1e}" +
 "키 보관함\u{1e}" +
+"이전할 항목\u{1e}" +
 "이전\u{1e}" +
 "계정\u{1e}" +
 "대화\u{1e}" +
@@ -26088,6 +26176,7 @@ let zh_packed : String =
 "让 agent 持续工作\u{1e}" +
 "在浏览器中完成登录\u{1e}" +
 "更新到 {version}\u{1e}" +
+"你的角色：{role}\u{1e}" +
 "Workspace\u{1e}" +
 "返回\u{1e}" +
 "取消\u{1e}" +
@@ -27066,6 +27155,7 @@ let zh_packed : String =
 "打开 {legacy}\u{1e}" +
 "没换成\u{1e}" +
 "换到 monoid\u{1e}" +
+"已登录的设备数量已达上限，请先退出一台旧设备后再试。\u{1e}" +
 "再试一次就好，聊天都在。\u{1e}" +
 "退出登录\u{1e}" +
 "再试一次\u{1e}" +
@@ -28198,6 +28288,9 @@ let zh_packed : String =
 "区域\u{1e}" +
 "添加到 station\u{1e}" +
 "Monoid Hub\u{1e}" +
+"发给 Antigravity 的消息改成临时文件，由 agent 自己读；聊天里仍显示原文。对这个 workspace 的所有人生效\u{1e}" +
+"对这个 workspace 的所有人生效，只有管理员能改\u{1e}" +
+"做完、没有待你决定的事、你也读过的对话，在侧栏里变淡。只对这台设备生效\u{1e}" +
 "主题\u{1e}" +
 "外观\u{1e}" +
 "手动归档的对话，以及空闲超过一天且已完成的对话（未在运行、未停在 block、无未读）。对话收到新消息时会自动回到列表。\u{1e}" +
@@ -28894,7 +28987,6 @@ let zh_packed : String =
 "用 monoid.link 打开这个聊天？\u{1e}" +
 "有人请你和你的 AI 一起聊。这个功能还在测试。\u{1e}" +
 "要用 Monoid 测试版才能打开\u{1e}" +
-"代码：{code}\u{1e}" +
 "添加到收藏\u{1e}" +
 "已收藏\u{1e}" +
 "对其余 {n} 项都这样做\u{1f}对其余 {n} 项都这样做\u{1e}" +
@@ -29256,13 +29348,13 @@ let zh_packed : String =
 "全选\u{1e}" +
 "将应用于 {n} 个账号\u{1f}将应用于 1 个账号\u{1e}" +
 "将应用于 {n} 个账号，已跳过 {skip} 个不能分享的账号\u{1e}" +
-"有账号所在的 station 版本较旧，更新后才能跟随工作区白名单\u{1e}" +
 "已更新 {n} 个账号\u{1f}已更新 1 个账号\u{1e}" +
 "分享与 station\u{1e}" +
 "取消全选\u{1e}" +
 "每个账号所在的 station 始终保留使用权限\u{1e}" +
 "已更新 {ok} 个，{failed} 个失败：{why}\u{1e}" +
 "已选 {n} 项\u{1e}" +
+"有账号所在的 station 版本较旧，更新后才能按标签分享\u{1e}" +
 "开启分享\u{1e}" +
 "将为 {n} 个账号开启分享，并统一设置可用的 station\u{1f}将为 1 个账号开启分享，并设置可用的 station\u{1e}" +
 "{said}，已跳过 {skip} 个不能分享的账号\u{1e}" +
@@ -29554,11 +29646,10 @@ let zh_packed : String =
 "已保存，正在检查\u{1e}" +
 "全选\u{1e}" +
 "只选最新\u{1e}" +
+"按标签分享\u{1e}" +
+"只给带这些标签的 station 用，标签变了自动跟随\u{1e}" +
+"按标签：{labels}\u{1e}" +
 "此 Profile 由 {station} 分享，请在该 station 上修改\u{1e}" +
-"跟随工作区白名单\u{1e}" +
-"白名单为空，可在工作区设置中添加\u{1e}" +
-"白名单内现有 {n} 台 station，随白名单同步\u{1f}白名单内现有 1 台 station，随白名单同步\u{1e}" +
-"该 station 版本较旧，更新后可用\u{1e}" +
 "去 {station}\u{1e}" +
 "此 station\u{1e}" +
 "允许此 station 上的对话使用此共享账号\u{1e}" +
@@ -29580,6 +29671,20 @@ let zh_packed : String =
 "填写正整数。留空或填 0 可跟随 Monoid\u{1e}" +
 "不能超过 Monoid 上限（{cap}）\u{1e}" +
 "暂时无法连接号池\u{1e}" +
+"添加\u{1e}" +
+"出口组\u{1e}" +
+"出口组不能有空格\u{1e}" +
+"其他出口组\u{1e}" +
+"选择至少一个标签或条件\u{1e}" +
+"条件写法：键 in 值1,值2、键 notin 值1、键（有此标签）或 !键（没有此标签）\u{1e}" +
+"条件，如 env in prod,dev 或 !gpu\u{1e}" +
+"条件\u{1e}" +
+"标签写成 键=值，键和值里不能有空格\u{1e}" +
+"添加标签，如 gpu=a100\u{1e}" +
+"匹配 {n} 台 station：{stations}\u{1f}匹配 1 台 station：{stations}\u{1e}" +
+"更多条件\u{1e}" +
+"当前没有 station 匹配这些标签\u{1e}" +
+"该 station 版本较旧，更新后可按标签分享\u{1e}" +
 "已受保护，无法接收未受保护 station 分享\u{1e}" +
 "未受保护，暂无法接收分享\u{1e}" +
 "版本过旧未受保护，需先更新\u{1e}" +
@@ -29594,13 +29699,13 @@ let zh_packed : String =
 "共享\u{1e}" +
 "暂无可管理的账号\u{1e}" +
 "手动\u{1e}" +
+"按标签\u{1e}" +
 "未分享\u{1e}" +
-"白名单\u{1e}" +
 "当前筛选下没有账号\u{1e}" +
 "所有 station\u{1e}" +
+"按标签\u{1e}" +
 "指定 {n} 台\u{1f}指定 1 台\u{1e}" +
 "未分享\u{1e}" +
-"白名单\u{1e}" +
 "各站分别设置\u{1e}" +
 "其他 station 将不能再使用此账号，它们那里的副本会被移除\u{1e}" +
 "停止分享此账号？\u{1e}" +
@@ -29608,8 +29713,6 @@ let zh_packed : String =
 "{shared}/{total} 已共享\u{1e}" +
 "{n} 个未分享\u{1f}1 个未分享\u{1e}" +
 "批量管理\u{1e}" +
-"白名单暂无 station\u{1e}" +
-"点此添加自动分配对话的 station，以便账号跟随白名单同步\u{1e}" +
 "登录\u{1e}" +
 "登录在运行 {name} 的机器上完成，你只需在浏览器中授权\u{1e}" +
 "登录未完成\u{1e}" +
@@ -30148,9 +30251,9 @@ let zh_packed : String =
 "未连接\u{1e}" +
 "工作区\u{1e}" +
 "安全与数据\u{1e}" +
-"更多\u{1e}" +
+"高级\u{1e}" +
+"跟随账号\u{1e}" +
 "运行与连接\u{1e}" +
-"账号与工作区\u{1e}" +
 "工作与工具\u{1e}" +
 "连接 L4ES\u{1e}" +
 "在浏览器中授权使用你所在的一个 L4ES 工作区，之后即可在这里新建无服务器 Station：空闲时休眠，需要时自动唤醒。\u{1e}" +
@@ -30165,7 +30268,9 @@ let zh_packed : String =
 "连接时间\u{1e}" +
 "服务地址\u{1e}" +
 "全选\u{1e}" +
+"已加入 {n}\u{1e}" +
 "全不选\u{1e}" +
+"待加入 {n}\u{1e}" +
 "返回会话\u{1e}" +
 "返回收件箱\u{1e}" +
 "更新日志\u{1e}" +
@@ -30209,6 +30314,9 @@ let zh_packed : String =
 "配置密钥已吊销\u{1e}" +
 "密钥\u{1e}" +
 "配置密钥\u{1e}" +
+"设置范围\u{1e}" +
+"个人\u{1e}" +
+"Workspace\u{1e}" +
 "搜索设置\u{1e}" +
 "{name}（在各台 Station 的页面里设置）\u{1e}" +
 "新建无服务器 Station\u{1e}" +
@@ -30490,6 +30598,7 @@ let zh_packed : String =
 "请填写服务地址\u{1e}" +
 "全部迁移\u{1e}" +
 "全部迁回\u{1e}" +
+"含 Anthropic 账号时，跨地区 IP 变化可能触发风控。取消勾选后，用到这些账号的聊天（除非目标站已能用同一账号）及绑定的连接会留在原站。\u{1e}" +
 "迁回\u{1e}" +
 "选择 station\u{1e}" +
 "全量迁移（含文件和后台任务）\u{1e}" +
@@ -30506,6 +30615,7 @@ let zh_packed : String =
 "仓库缓存\u{1e}" +
 "Station 设置\u{1e}" +
 "密钥库\u{1e}" +
+"要迁移的项\u{1e}" +
 "迁移\u{1e}" +
 "账号\u{1e}" +
 "聊天\u{1e}" +
@@ -31703,6 +31813,7 @@ let zh_tw_packed : String =
 "讓 agent 持續工作\u{1e}" +
 "在瀏覽器中完成登入\u{1e}" +
 "更新到 {version}\u{1e}" +
+"你的角色：{role}\u{1e}" +
 "Workspace\u{1e}" +
 "返回\u{1e}" +
 "取消\u{1e}" +
@@ -32681,6 +32792,7 @@ let zh_tw_packed : String =
 "打開 {legacy}\u{1e}" +
 "沒換成\u{1e}" +
 "換到 monoid\u{1e}" +
+"已登入的裝置數量已達上限，請先登出一台舊裝置後再試。\u{1e}" +
 "再試一次就好，聊天都在。\u{1e}" +
 "登出\u{1e}" +
 "再試一次\u{1e}" +
@@ -33813,6 +33925,9 @@ let zh_tw_packed : String =
 "區域\u{1e}" +
 "新增至 station\u{1e}" +
 "Monoid Hub\u{1e}" +
+"傳給 Antigravity 的訊息改成暫存檔，由 agent 自己讀；對話裡仍顯示原文。對這個 workspace 的所有人生效\u{1e}" +
+"對這個 workspace 的所有人生效，只有管理員能改\u{1e}" +
+"做完、沒有待你決定的事、你也讀過的對話，在側欄裡變淡。只對這台裝置生效\u{1e}" +
 "主題\u{1e}" +
 "外觀\u{1e}" +
 "手動封存的對話，以及閒置超過一天且已完成的對話（未在執行、未停在 block、無未讀）。對話收到新訊息時會自動回到列表。\u{1e}" +
@@ -34509,7 +34624,6 @@ let zh_tw_packed : String =
 "用 monoid.link 開啟這個聊天？\u{1e}" +
 "有人請你和你的 AI 一起聊。這個功能還在測試。\u{1e}" +
 "要用 Monoid 測試版才能開啟\u{1e}" +
-"代碼：{code}\u{1e}" +
 "加入個人收藏\u{1e}" +
 "已收藏\u{1e}" +
 "對其餘 {n} 項都這樣做\u{1f}對其餘 {n} 項都這樣做\u{1e}" +
@@ -34871,13 +34985,13 @@ let zh_tw_packed : String =
 "全選\u{1e}" +
 "將套用於 {n} 個帳號\u{1f}將套用於 1 個帳號\u{1e}" +
 "將套用於 {n} 個帳號，已略過 {skip} 個無法分享的帳號\u{1e}" +
-"有帳號所在的 station 版本較舊，更新後才能跟隨工作區白名單\u{1e}" +
 "已更新 {n} 個帳號\u{1f}已更新 1 個帳號\u{1e}" +
 "分享與 station\u{1e}" +
 "取消全選\u{1e}" +
 "每個帳號所在的 station 始終保留使用權限\u{1e}" +
 "已更新 {ok} 個，{failed} 個失敗：{why}\u{1e}" +
 "已選 {n} 項\u{1e}" +
+"有帳號所在的 station 版本較舊，更新後才能按標籤分享\u{1e}" +
 "開啟分享\u{1e}" +
 "將為 {n} 個帳號開啟分享，並統一設定可用的 station\u{1f}將為 1 個帳號開啟分享，並設定可用的 station\u{1e}" +
 "{said}，已略過 {skip} 個無法分享的帳號\u{1e}" +
@@ -35169,11 +35283,10 @@ let zh_tw_packed : String =
 "已儲存，正在檢查\u{1e}" +
 "全選\u{1e}" +
 "只選最新\u{1e}" +
+"按標籤分享\u{1e}" +
+"只給帶這些標籤的 station 用，標籤變了自動跟隨\u{1e}" +
+"按標籤：{labels}\u{1e}" +
 "此 Profile 由 {station} 分享，請在該 station 上修改\u{1e}" +
-"跟隨工作區白名單\u{1e}" +
-"白名單為空，可在工作區設定中新增\u{1e}" +
-"白名單內現有 {n} 台 station，隨白名單同步\u{1f}白名單內現有 1 台 station，隨白名單同步\u{1e}" +
-"該 station 版本較舊，更新後可用\u{1e}" +
 "前往 {station}\u{1e}" +
 "此 station\u{1e}" +
 "允許此 station 上的對話使用此共享帳號\u{1e}" +
@@ -35195,6 +35308,20 @@ let zh_tw_packed : String =
 "填寫正整數。留空或填 0 可跟隨 Monoid\u{1e}" +
 "不能超過 Monoid 上限（{cap}）\u{1e}" +
 "暫時無法連線至號池\u{1e}" +
+"新增\u{1e}" +
+"出口組\u{1e}" +
+"出口組不能有空格\u{1e}" +
+"其他出口組\u{1e}" +
+"選擇至少一個標籤或條件\u{1e}" +
+"條件寫法：鍵 in 值1,值2、鍵 notin 值1、鍵（有此標籤）或 !鍵（沒有此標籤）\u{1e}" +
+"條件，如 env in prod,dev 或 !gpu\u{1e}" +
+"條件\u{1e}" +
+"標籤寫成 鍵=值，鍵和值裡不能有空格\u{1e}" +
+"新增標籤，如 gpu=a100\u{1e}" +
+"符合 {n} 台 station：{stations}\u{1f}符合 1 台 station：{stations}\u{1e}" +
+"更多條件\u{1e}" +
+"目前沒有 station 符合這些標籤\u{1e}" +
+"該 station 版本較舊，更新後可按標籤分享\u{1e}" +
 "已受保護，無法接收未受保護 station 分享\u{1e}" +
 "未受保護，暫無法接收分享\u{1e}" +
 "版本過舊未受保護，需先更新\u{1e}" +
@@ -35209,13 +35336,13 @@ let zh_tw_packed : String =
 "共享\u{1e}" +
 "暫無可管理的帳號\u{1e}" +
 "手動\u{1e}" +
+"按標籤\u{1e}" +
 "未分享\u{1e}" +
-"白名單\u{1e}" +
 "目前篩選條件下沒有帳號\u{1e}" +
 "所有 station\u{1e}" +
+"按標籤\u{1e}" +
 "指定 {n} 台\u{1f}指定 1 台\u{1e}" +
 "未分享\u{1e}" +
-"白名單\u{1e}" +
 "各站分別設定\u{1e}" +
 "其他 station 將無法再使用此帳號，它們那裡的副本會被移除\u{1e}" +
 "停止分享此帳號？\u{1e}" +
@@ -35223,8 +35350,6 @@ let zh_tw_packed : String =
 "{shared}/{total} 已共享\u{1e}" +
 "{n} 個未分享\u{1f}1 個未分享\u{1e}" +
 "批次管理\u{1e}" +
-"白名單暫無 station\u{1e}" +
-"點此新增自動分配對話的 station，以便帳號跟隨白名單同步\u{1e}" +
 "登入\u{1e}" +
 "登入在執行 {name} 的機器上完成，你只需在瀏覽器中授權\u{1e}" +
 "登入未完成\u{1e}" +
@@ -35763,9 +35888,9 @@ let zh_tw_packed : String =
 "未連線\u{1e}" +
 "工作區\u{1e}" +
 "安全與資料\u{1e}" +
-"更多\u{1e}" +
+"進階\u{1e}" +
+"跟隨帳號\u{1e}" +
 "執行與連接\u{1e}" +
-"帳號與工作區\u{1e}" +
 "工作與工具\u{1e}" +
 "連接 L4ES\u{1e}" +
 "在瀏覽器中授權使用你所在的一個 L4ES 工作區，之後即可在這裡新建無伺服器 Station：閒置時休眠，需要時自動喚醒。\u{1e}" +
@@ -35780,7 +35905,9 @@ let zh_tw_packed : String =
 "連接時間\u{1e}" +
 "服務位址\u{1e}" +
 "全選\u{1e}" +
+"已加入 {n}\u{1e}" +
 "全不選\u{1e}" +
+"待加入 {n}\u{1e}" +
 "返回對話\u{1e}" +
 "返回收件匣\u{1e}" +
 "更新日誌\u{1e}" +
@@ -35824,6 +35951,9 @@ let zh_tw_packed : String =
 "配置金鑰已撤銷\u{1e}" +
 "金鑰\u{1e}" +
 "配置金鑰\u{1e}" +
+"設定範圍\u{1e}" +
+"個人\u{1e}" +
+"Workspace\u{1e}" +
 "搜尋設定\u{1e}" +
 "{name}（在各台 Station 的頁面裡設定）\u{1e}" +
 "新建無伺服器 Station\u{1e}" +
@@ -36105,6 +36235,7 @@ let zh_tw_packed : String =
 "請填寫服務位址\u{1e}" +
 "全部遷移\u{1e}" +
 "全部遷回\u{1e}" +
+"含 Anthropic 帳號時，跨地區 IP 變化可能觸發風控。取消勾選後，用到這些帳號的聊天（除非目標站已能用同一帳號）及綁定的連線會留在原站。\u{1e}" +
 "遷回\u{1e}" +
 "選擇 station\u{1e}" +
 "全量遷移（含檔案和背景任務）\u{1e}" +
@@ -36121,6 +36252,7 @@ let zh_tw_packed : String =
 "儲存庫快取\u{1e}" +
 "Station 設定\u{1e}" +
 "金鑰庫\u{1e}" +
+"要遷移的項\u{1e}" +
 "遷移\u{1e}" +
 "帳號\u{1e}" +
 "聊天\u{1e}" +

@@ -12,15 +12,39 @@ fn shorten(text : String, limit : Int) -> String {
   text.slice(0, i)
 }
 
+let event_lines : Int = 50
+
+// What is kept for one more line: the oldest go first, the self-heal's own before any other (told every few minutes while
+// nothing runs, they would push out the crashes that led there).
+fn kept_events(text : String) -> Array[String] {
+  let lines : Array[String] = []
+  let mut heals = 0
+  for line in text.split("\n") {
+    if line.trim() != "" {
+      lines.push(line)
+      if self_heal_line(line) { heals = heals + 1 }
+    }
+  }
+  let over = lines.length() - (event_lines - 1)
+  let mut old_heals = if over < heals { over } else { heals }
+  let mut others = over - old_heals
+  let out : Array[String] = []
+  for line in lines {
+    if self_heal_line(line) && old_heals > 0 {
+      old_heals = old_heals - 1
+    } else if !self_heal_line(line) && others > 0 {
+      others = others - 1
+    } else { out.push(line) }
+  }
+  out
+}
+
+fn self_heal_line(line : String) -> Bool { line.contains("\"kind\":\"engine_self_heal_") }
+
 fn event(w : World, s : State, kind : String, fields : String) -> Unit {
   let path = s.c.run + "launcher-events.jsonl"
-  let before = read(w, path).trim().split("\n")
   let out = StringBuilder()
-  let mut i = if before.length() > 49 { before.length() - 49 } else { 0 }
-  while i < before.length() {
-    if before[i].trim() != "" { out.write_string(before[i] + "\n") }
-    i = i + 1
-  }
+  for line in kept_events(read(w, path)) { out.write_string(line + "\n") }
   let at = clock_now_ms(w)
   let level = if listed("node_hung_killed,node_crashed,front_hung_killed,mesh_unready_recover", kind) { "error" } else { "warn" }
   out.write_string("{\"at\":" + at.to_string() + ",\"kind\":" + quote(kind) + ",\"level\":" + quote(level) + "," + fields)

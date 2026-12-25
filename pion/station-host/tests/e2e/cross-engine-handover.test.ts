@@ -512,9 +512,8 @@ test("simulated un-renewed old launcher hot-upgrade: config.json engine=pion + t
     twins.scripts = fresh("scripts-shim");
     writeFileSync(join(twins.scripts, "nudge.sh"), script([["nudge", mcp(1, "chat_post", { to: "$TO", text: "named it", title: "Shim chat", kind: "all_done", done: "named the chat" })]]));
 
-    // Release layout with `station/stillfail-station-pion` + `station/main.js` + `station/stillfail-runner`
+    // Release layout with `station/stillfail-station-pion` + `station/stillfail-runner`
     const app = fresh("app-shim");
-    Twins.layOut(app, "node");
     Twins.layOut(app, "pion");
     const bin = fresh("bin-shim");
     fakeClaude(bin);
@@ -703,7 +702,7 @@ test("simulated un-renewed old launcher hot-upgrade: config.json engine=pion + t
   }
 });
 
-test("real new launcher with config.json engine=moonbit and full release layout selects Node directly, logs retirement, and survives two SIGUSR2 handovers on the same ports", { skip, timeout: 180_000 }, async () => {
+test("real new launcher with config.json engine=moonbit and full release layout logs retirement, runs the release's station, and survives two SIGUSR2 handovers on the same ports", { skip, timeout: 180_000 }, async () => {
   const twins = new Twins();
   let at = "setup";
   try {
@@ -740,10 +739,10 @@ test("real new launcher with config.json engine=moonbit and full release layout 
     twins.stations = [s];
     await twins.launch(s);
 
-    // Verify the new launcher logged retirement and launched Node main.js directly
-    assert.match(s.said, /the station engine "moonbit" is retired; starting Node instead/);
+    // Verify the new launcher logged retirement and started the release's station (Node here)
+    assert.match(s.said, /the setting that picks the station engine "moonbit" no longer does anything; starting Pion/);
     const firstPid = s.takenOver()[0]!;
-    assert.ok(commandOf(firstPid).includes("main.js"), `new launcher should start Node directly: ${commandOf(firstPid)}`);
+    assert.ok(commandOf(firstPid).includes("main.js"), `new launcher should start the release's station: ${commandOf(firstPid)}`);
     const ports0 = readJson(join(data, "run", "ports.json")) as { admin: number };
     const mcp0 = readJson(join(data, "run", "mcp.json")) as { port: number };
     assert.ok(ports0?.admin > 0 && mcp0?.port > 0);

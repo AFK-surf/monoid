@@ -83,5 +83,7 @@ pub struct TypedStationMoveView {
   pub nothing : String
   #json(default = false)
   pub full_only : Bool
+  #json(default = false)
+  pub can_skip_modules : Bool
   pub size : Option[TypedMoveSize]
 }

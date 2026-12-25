@@ -232,6 +232,8 @@ struct CloudArchive {
   mut store_stop : Option[CloudStoreStop]
   mut threads : Option[host_mesh::ShutdownTracker]
   mut thread : String
+  /// Images stored encoded anew, as stations before did (`cas_pack`): set by tests of reading those.
+  mut recode : Bool
 }
 
 fn CloudArchive::new(cfg : CloudArchiveConfig, recover_most : Int = CLOUD_RECOVER_MOST) -> CloudArchive {
@@ -256,6 +258,7 @@ fn CloudArchive::new(cfg : CloudArchiveConfig, recover_most : Int = CLOUD_RECOVE
     store_stop: None,
     threads: None,
     thread: "",
+    recode: false,
   }
 }
 
@@ -781,7 +784,7 @@ fn CloudArchive::put_blob(self : CloudArchive, writer : ArchiveWriter, session :
   let (sha,size) = ca_file_sha256(file,cancelled=fn() { self.is_stopping() })?
   if size > CLOUD_BLOB_MOST { return Err("Cloud attachment exceeds 1 GiB") }
   let probe = if size >= 16384L && size <= 16777216L { station_sys::read_range(file,0L,32L) } else { None }
-  let (meta,packed) = if probe is Some(b) && cas_candidate(b,size) { cas_pack(ca_piece(file,0L,size)?) } else {
+  let (meta,packed) = if probe is Some(b) && cas_candidate(b,size) { cas_pack(ca_piece(file,0L,size)?,recode=self.recode) } else {
     (station_replica::FileMeta::{ orig_sha256:sha,orig_size:size,stored_sha256:sha,stored_size:size,codec:"raw" },Bytes::new(0))
   }
   if meta.orig_sha256 != sha || meta.orig_size != size { return Err("Attachment changed during seal") }
@@ -890,191 +893,9 @@ fn ArchiveWriter::chat(self : ArchiveWriter, anchor : String, archive_id : Strin
   }
 }
 
-fn CloudArchive::stage_archive(self : CloudArchive, writer : ArchiveWriter, conv : station_store::CloudConversation) -> Result[station_store::CloudReceipt,String] {
-  let db = writer.db
-  let cat = writer.cat
-  let anchor = conv.anchor
-  let target = cat.client.target
-  let ws = cat.ws
-  let archive_id = station_sys::random_hex(16)?
-  let manifest_key = "a:"+archive_id
-  let (real_data,files,_) = self.exclusive_files(db,conv)?
-  let transcripts : Array[station_replica::CloudTranscript] = []
-  let attachments : Array[station_replica::CloudAttachment] = []
-  let mut bytes_transcripts = 0L
-  let mut bytes_uploads = 0L
-  for f in files {
-    let tr = self.put_file(writer,real_data,f.0,f.1,anchor)?
-    bytes_transcripts += tr.size
-    transcripts.push(tr)
-  }
-  let tags : Array[String] = []
-  for m in conv.members {
-    tags.push(catalog_s3(cat.fence.session_tag(m.key,m.created_at))?)
-    for file in ca_uploads_of(self.cfg.data,m.key,m.workspace,real_data)? {
-      (self.cfg.yield_asks)()
-      if self.is_stopping() || cloud_is_deleting(anchor) { return Err("Archive cancelled") }
-      let a = self.put_blob(writer,m.key,file,anchor)?
-      bytes_uploads += a.size
-      attachments.push(a)
-    }
-  }
-  let (chat_key,chat_sha,chat_raw_size,chat_comp_size,row_count) = writer.chat(anchor,archive_id,fn(take) {
-    station_store::cloud_rows(db,conv,fn(page) {
-      (self.cfg.yield_asks)()
-      if self.is_stopping() || cloud_is_deleting(anchor) { return Err("Archive cancelled") }
-      let sb = StringBuilder::new()
-      for row in page {
-        sb.write_string(base_codec::json_stringify(base_codec::json_obj([("t",base_codec::json_str(row.table)),("r",row.row)])))
-        sb.write_string("\n")
-      }
-      take(sb.to_string().to_bytes(),page.length().to_int64())
-    })
-  })?
-  let member_keys : Array[String] = []
-  for m in conv.members { member_keys.push(m.key) }
-  let now = (self.cfg.now)()
-  let manifest = station_replica::CloudManifest::{
-    ws: ws,
-    origin: self.cfg.origin,
-    archive_id: archive_id,
-    conversation_key: anchor,
-    sealed_at: now,
-    max_archived_at: conv.max_archived_at,
-    max_entry_n_json: station_store::max_n_to_json(conv.max_n),
-    chat_key: chat_key,
-    chat_sha256: chat_sha,
-    chat_raw_size: chat_raw_size,
-    chat_comp_size: chat_comp_size,
-    chat_rows: row_count,
-    threads: conv.threads,
-    members: member_keys,
-    transcripts: transcripts,
-    attachments: attachments,
-  }
-  let manifest_plain = station_replica::cloud_manifest_to_json(manifest).to_bytes()
-  let manifest_sha = crypto::sha256_hex(manifest_plain)
-  if manifest_plain.length() > 33554432 { return Err("Cloud manifest too large") }
-  cat.set(manifest_key,Some(manifest_plain.to_string()))?
-  cat.set("m:"+archive_id,Some(tags.join(" ")))?
-  let receipt = station_store::CloudReceipt::{
-    target_scope: delete_target_scope(target),
-    conversation_key: anchor,
-    target_id: target.id,
-    ws: ws,
-    archive_id: archive_id,
-    manifest_key: manifest_key,
-    manifest_sha256: manifest_sha,
-    max_archived_at: conv.max_archived_at,
-    max_n: conv.max_n,
-    has_chat: true,
-    has_transcripts: true,
-    uploaded_at: now,
-    evicted_at: None,
-    touched_at: None,
-    bytes_chat: chat_raw_size,
-    bytes_transcripts: bytes_transcripts,
-    bytes_uploads: bytes_uploads,
-    origin: self.cfg.origin,
-  }
-  Ok(receipt)
-}
-
 fn CloudArchive::seal_batch(self : CloudArchive,db : sql_db::Db,t : station_replica::NormalizedS3Target,ws : String,
   anchors : Array[String]) -> Result[Array[station_store::CloudReceipt],String] {
   Ok(self.seal_batch_taking(db,t,ws,anchors)?.0)
-}
-
-/// A seal waits its turn for the catalog: one that gave up while another wrote never came to run beside a live copy
-/// always under way. `wait_ms` bounds the wait (`catalog_busy`).
-/// A batch's receipts and how many of `anchors` it went through (all, or up to the one that filled it: cloud-archive.ts
-/// `#batch` `took`).
-fn CloudArchive::seal_batch_taking(self : CloudArchive,db : sql_db::Db,t : station_replica::NormalizedS3Target,ws : String,
-  anchors : Array[String], wait_ms : Option[Int64] = None) -> Result[(Array[station_store::CloudReceipt],Int),String] {
-  let until = match wait_ms { Some(ms) => Some(clock_monotonic_us() + ms * 1000L); None => None }
-  let waited_out = fn() { match until { Some(at) => clock_monotonic_us() >= at; None => false } }
-  let result = with_catalog_write_lock(t,ws,self.cfg.origin,fn() { self.is_stopping() || waited_out() },fn() {
-    let cat = self.catalog(db,t,ws,self.cfg.origin)?
-    cat.unpublished = Some([])
-    let result = self.stage_seal_batch(cat,db,t,ws,anchors)
-    if result.is_err() { let _ = cat.discard_unpublished() }
-    result
-  },try_only=match wait_ms { Some(ms) => ms <= 0L; None => false },on_wait=self.cfg.yield_asks,op="seal_batch_taking")
-  // (the catalog let go first: a deletion worker woken takes it next)
-  if self.deletes_queued {
-    self.deletes_queued = false
-    (self.wake_deletes)()
-  }
-  match result {
-    Err(e) if e == catalog_wait_cancelled && !self.is_stopping() => Err(catalog_busy)
-    r => r
-  }
-}
-
-fn CloudArchive::stage_seal_batch(self : CloudArchive,cat : Catalog,db : sql_db::Db,t : station_replica::NormalizedS3Target,
-  ws : String,anchors : Array[String]) -> Result[(Array[station_store::CloudReceipt],Int),String] {
-  let writer = ArchiveWriter::{ db:db,cat:cat,seen:Map::new() }
-  let staged : Array[(station_store::CloudConversation,station_store::CloudReceipt)] = []
-  let receipts : Array[station_store::CloudReceipt] = []
-  let mut bytes = 0L
-  let mut took = anchors.length()
-  let mut i = 0
-  for anchor in anchors {
-    i += 1
-    if self.is_stopping() || cloud_is_deleting(anchor) { return Err("Archive cancelled") }
-    let conv = catalog_sql(station_store::cloud_conversation(db,anchor))?
-    if conv.blocked.is_some() || conv.evicted || self.ws_of(conv) != ws { continue }
-    self.active_anchor = anchor
-    let result = self.stage_archive(writer,conv)
-    self.active_anchor = ""
-    let r = result?
-    staged.push((conv,r))
-    bytes += r.bytes_transcripts + r.bytes_uploads + r.bytes_chat
-    if bytes >= CLOUD_SEAL_BATCH_BYTES { took = i; break }
-  }
-  if staged.length()==0 { return Ok((receipts,took)) }
-  let check = fn() -> Result[Unit,String] {
-    for pair in staged {
-      let c = pair.0
-      let now = catalog_sql(station_store::cloud_conversation(db,c.anchor))?
-      if self.is_stopping() || cloud_is_deleting(c.anchor) || now.blocked.is_some() || now.evicted || !ca_same_state(c,now) {
-        return Err("Conversation changed during seal")
-      }
-    }
-    Ok(())
-  }
-  check()?
-  let binding = delete_target_scope(t)
-  // A receipt written over another of the same target queues the archive it replaced (`put_cloud_receipt_if`), and one
-  // the conversation changed under queues its own: either way the deletion workers are woken once the catalog is free.
-  let receipted = fn() -> Result[Unit,String] {
-    self.deletes_queued = true
-    for pair in staged {
-      let r = pair.1
-      if !cloud_is_deleting(r.conversation_key) && catalog_sql(station_store::put_cloud_receipt_if(db,r,fn(cur) {
-        cur.blocked.is_none() && !cur.evicted && ca_same_state(pair.0,cur)
-      },target_scope=binding))? { receipts.push(r) } else {
-        catalog_sql(station_store::cloud_delete_queue_enqueue_one(db,t.id,ws,cat.origin,r.conversation_key,r.archive_id,r.manifest_key,
-          r.manifest_sha256,"","[]",(self.cfg.now)(),target_scope=binding))?
-      }
-    }
-    Ok(())
-  }
-  let mut kept = false
-  let done = cat.commit([],(self.cfg.now)(),before_publish=Some(check),publish=fn(step) {
-    self.settled(fn() {
-      self.during("publish",step)?
-      self.during("receipts",receipted)?
-      kept = true
-      Ok(())
-    })
-  })
-  match done {
-    // (what this commit retired stays named in the catalog: its next writer deletes it)
-    Err(e) if kept => { if !self.is_stopping() { (self.cfg.log_warn)("Archive kept, old pages not deleted: "+e) }; Ok((receipts,took)) }
-    Err(e) => Err(e)
-    Ok(_) => Ok((receipts,took))
-  }
 }
 
 fn CloudArchive::seal(self : CloudArchive,db : sql_db::Db,anchor : String,target_id : String) -> Result[station_store::CloudReceipt,String] {

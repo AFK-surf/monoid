@@ -1,0 +1,29 @@
+// A station's head as the accounts kept apart (`pc_*`, cc_pc_accounts.pion) read it of its overview.
+
+import "base_codec"
+import "present"
+
+/// What an account's page reads of a station's overview but its profiles and connects (`StationView.overview`'s
+/// flags, the labels and egress group a selector matches), and whether it was up as it was read; of no language or clock.
+fn pc_head_of_overview(ov : base_codec::Json, online : Bool) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = [("online", base_codec::json_bool(online))]
+  for k in ["sharing", "shareAllowAuto", "shareSelector", "profileWithheld", "profileMode", "claudeTokenSignIn", "canManageAcp", "profileDisabledModels", "profileModelDelta"] {
+    match present::cj_get(ov, k) {
+      Some(v) => fs.push((k, v))
+      None => ()
+    }
+  }
+  match present::cj_get(present::cj_at(ov, "autoChats"), "enabled") {
+    Some(v) => fs.push(("autoChats", base_codec::json_obj([("enabled", v)])))
+    None => ()
+  }
+  match present::cj_get(present::cj_at(ov, "mesh"), "reached") {
+    Some(v) => fs.push(("mesh", base_codec::json_obj([("reached", v)])))
+    None => ()
+  }
+  match present::scheduling_said_of(ov) {
+    base_codec::Json::Null => ()
+    said => fs.push(("scheduling", said))
+  }
+  base_codec::json_obj(fs)
+}

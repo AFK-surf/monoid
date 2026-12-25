@@ -328,6 +328,25 @@ fn ClientCore::light_move_gate(self : ClientCore, id : Int64, name : String, par
   }
 }
 
+/// A whole-station move carrying non-empty `skipModules` asked of a station that does not say `moveSkipModules`: refused
+/// and never sent, because an older station ignores unknown body fields and would move skipped accounts anyway.
+fn ClientCore::skip_modules_gate(self : ClientCore, id : Int64, name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  if name != "move.start" { return None }
+  let has_skip = match base_codec::json_get(params, "skipModules") {
+    Some(base_codec::Json::Arr(xs)) => xs.length() > 0
+    _ => false
+  }
+  if !has_skip { return None }
+  match self.choose_overview(cj_string(params, "station").unwrap_or("")) {
+    Some(ov) if store::station_has_capability(ov, "moveSkipModules") => None
+    None => {
+      let st = cj_string(params, "station").unwrap_or("")
+      Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "offline", message: i18n::tr(self.lang, "core-views.station.offline", [("name", self.station_name_of(st, self.own_topic_host()))]) }))
+    }
+    _ => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "skip_modules_unknown", message: i18n::tr(self.lang, "core-logic.looks.moving.skipUnknown", []) }))
+  }
+}
+
 /// The source row of a share is known only after xshare_add resolves its id.
 fn ClientCore::moving_share_refusal(self : ClientCore, station : String, session : String, row : base_codec::Json) -> Option[protocol::CoreError] {
   if !self.any_moving(station) { return None }

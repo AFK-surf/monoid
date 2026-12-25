@@ -28,39 +28,54 @@ fn save_move_asks(data : String, asks : Array[base_codec::Json]) -> Result[Unit,
 }
 
 // Builds the multilingual confirmation card payload with stable option IDs (`confirm` / `decline`).
-fn build_move_all_card(lang : host_upkeep::Words, ask_id : String, to_name : String, item_count : Int) -> (String, String, base_codec::Json) {
+fn build_move_all_card(lang : host_upkeep::Words, ask_id : String, to_name : String, item_count : Int, skip_modules~ : Array[String] = []) -> (String, String, String, base_codec::Json) {
   let confirm = move_words(lang, "station.move.card.confirm", [])
+  let no_accounts = move_words(lang, "station.move.card.confirmNoAccounts", [])
   let decline = move_words(lang, "station.move.card.decline", [])
   let title = move_words(lang, "station.move.card.title", [("to", to_name), ("n", item_count.to_string())])
+  let opts : Array[base_codec::Json] = [
+    base_codec::json_obj([
+      ("id", base_codec::json_str("confirm")),
+      ("label", base_codec::json_str(confirm)),
+      ("detail", base_codec::json_str(move_words(lang, "station.move.card.confirmDetail", []))),
+      ("action", base_codec::json_str("close")),
+      ("recommended", base_codec::json_bool(true)),
+    ]),
+  ]
+  if !skip_modules.contains("accounts") {
+    opts.push(base_codec::json_obj([
+      ("id", base_codec::json_str("confirm-no-accounts")),
+      ("label", base_codec::json_str(no_accounts)),
+      ("detail", base_codec::json_str(move_words(lang, "station.move.card.confirmNoAccountsDetail", []))),
+      ("action", base_codec::json_str("close")),
+    ]))
+  }
+  opts.push(base_codec::json_obj([
+    ("id", base_codec::json_str("decline")),
+    ("label", base_codec::json_str(decline)),
+    ("detail", base_codec::json_str(move_words(lang, "station.move.card.declineDetail", []))),
+    ("action", base_codec::json_str("close")),
+  ]))
   let card = base_codec::json_obj([
     ("type", base_codec::json_str("options")),
-    ("options", base_codec::json_arr([
-      base_codec::json_obj([
-        ("id", base_codec::json_str("confirm")),
-        ("label", base_codec::json_str(confirm)),
-        ("detail", base_codec::json_str(move_words(lang, "station.move.card.confirmDetail", []))),
-        ("action", base_codec::json_str("close")),
-        ("recommended", base_codec::json_bool(true)),
-      ]),
-      base_codec::json_obj([
-        ("id", base_codec::json_str("decline")),
-        ("label", base_codec::json_str(decline)),
-        ("detail", base_codec::json_str(move_words(lang, "station.move.card.declineDetail", []))),
-        ("action", base_codec::json_str("close")),
-      ]),
-    ])),
+    ("options", base_codec::json_arr(opts)),
     ("move", base_codec::json_obj([("ask", base_codec::json_str(ask_id))])),
   ])
-  (title, confirm, card)
+  (title, confirm, no_accounts, card)
 }
 
-// Matches `station/src/store/card-choice.ts` `choiceConfirms`:
-// checks `option_id` when present ("confirm" -> true, anything else -> false);
-// falls back to trimmed label comparison against the persisted posted `confirm` label.
-fn move_choice_confirms(option : String, confirm_label : String, option_id : Option[String]) -> Bool {
+// Matches `station/src/store/card-choice.ts` `choiceConfirms` plus `confirm-no-accounts`:
+// returns None when declined, Some([]) for confirm, Some(["accounts"]) for confirm-no-accounts.
+fn move_choice_skips(option : String, confirm_label : String, no_accounts_label : String, option_id : Option[String]) -> Option[Array[String]] {
   match option_id {
-    Some(id) if id.trim() != "" => id.trim() == "confirm"
-    _ => option.trim() == confirm_label.trim()
+    Some(id) if id.trim() != "" => {
+      let k = id.trim()
+      if k == "confirm" { Some([]) } else if k == "confirm-no-accounts" { Some(["accounts"]) } else { None }
+    }
+    _ => {
+      let t = option.trim()
+      if t == confirm_label.trim() { Some([]) } else if no_accounts_label != "" && t == no_accounts_label.trim() { Some(["accounts"]) } else { None }
+    }
   }
 }
 
@@ -89,16 +104,17 @@ fn ask_move_all_card(
   item_count : Int,
   post_card : (String, String, base_codec::Json) -> Result[Option[(Int, String)], String],
   wait_busy : Bool = true,
+  skip_modules~ : Array[String] = [],
 ) -> Result[base_codec::Json, String] {
   if session == "" { return Err("moving all of a station is confirmed on a card in a chat on it") }
   let ask_id = "mv-" + host_upkeep::random_hex(6)
-  let (title, confirm, card) = build_move_all_card(lang, ask_id, to_name, item_count)
+  let (title, confirm, no_accounts, card) = build_move_all_card(lang, ask_id, to_name, item_count, skip_modules=skip_modules)
   let (thread, ts) = match post_card(session, title, card)? {
     Some(p) => p
     None => return Err("cannot post confirmation card in chat " + session)
   }
   let asks = load_move_asks(data)
-  let rec = base_codec::json_obj([
+  let fields : Array[(String, base_codec::Json)] = [
     ("id", base_codec::json_str(ask_id)),
     ("session", base_codec::json_str(session)),
     ("ws", base_codec::json_str(ws)),
@@ -108,14 +124,20 @@ fn ask_move_all_card(
     ("thread", base_codec::json_int(thread)),
     ("ts", base_codec::json_str(ts)),
     ("confirm", base_codec::json_str(confirm)),
+    ("confirmNoAccounts", base_codec::json_str(no_accounts)),
     ("wait", base_codec::json_bool(wait_busy)),
-  ])
-  asks.push(rec)
+  ]
+  if skip_modules.length() > 0 {
+    let xs : Array[base_codec::Json] = []
+    for m in skip_modules { xs.push(base_codec::json_str(m)) }
+    fields.push(("skipModules", base_codec::json_arr(xs)))
+  }
+  asks.push(base_codec::json_obj(fields))
   save_move_asks(data, asks)?
   Ok(base_codec::json_obj([
     ("ask", base_codec::json_str(ask_id)),
     ("card", base_codec::json_str("posted")),
-    ("say", base_codec::json_str("A card is in this chat: an owner or admin of the workspace confirms it (" + confirm + ") in the still.fail app; nothing moves until then. You are told what came of it.")),
+    ("say", base_codec::json_str("A card is in this chat: an owner or admin of the workspace confirms it (" + confirm + ") in the " + lang.product.name + " app; nothing moves until then. You are told what came of it.")),
   ]))
 }
 
@@ -227,7 +249,7 @@ fn move_card_chosen(
   ts : String,
   option_id : Option[String],
   notify : (String, String) -> Unit,
-  on_confirm : (String, String, String, String, String, Bool) -> Result[Unit, String],
+  on_confirm : (String, String, String, String, String, Bool, Array[String]) -> Result[Unit, String],
   on_confirm_item~ : (String, String, String, String, Bool, String) -> Result[Unit, String] = fn(_ws : String, _to_name : String, _sess : String, _by : String, _back : Bool, _body : String) -> Result[Unit, String] { Err("account confirmation handler not configured") },
 ) -> Bool {
   let asks = load_move_asks(data)
@@ -250,7 +272,22 @@ fn move_card_chosen(
   let stored_confirm = field(a, "confirm")
   let default_key = if is_item { if back { "station.move.card.accountBackConfirm" } else { "station.move.card.accountConfirm" } } else { "station.move.card.confirm" }
   let confirm_label = if stored_confirm != "" { stored_confirm } else { move_words(lang, default_key, []) }
-  let confirmed = move_choice_confirms(option, confirm_label, option_id)
+  let chosen_skips = if is_item {
+    match option_id {
+      Some(id) => {
+        let k = id.trim()
+        if k == "confirm" { Some([]) }
+        else if k == "" { if option.trim() == confirm_label.trim() { Some([]) } else { None } }
+        else { None }
+      }
+      None => if option.trim() == confirm_label.trim() { Some([]) } else { None }
+    }
+  } else {
+    let stored_no_accts = field(a, "confirmNoAccounts")
+    let no_accts_label = if stored_no_accts != "" { stored_no_accts } else { move_words(lang, "station.move.card.confirmNoAccounts", []) }
+    move_choice_skips(option, confirm_label, no_accts_label, option_id)
+  }
+  let confirmed = chosen_skips.is_some()
   let updated_fields : Array[(String, base_codec::Json)] = match a {
     Obj(fs) => { let c : Array[(String, base_codec::Json)] = []; for kv in fs { c.push(kv) }; c }
     _ => []
@@ -259,9 +296,17 @@ fn move_card_chosen(
   base_codec::json_obj_set(updated_fields, "by", base_codec::json_str(viewer))
   asks[idx] = base_codec::json_obj(updated_fields)
   let _ = save_move_asks(data, asks)
-  if !confirmed {
-    notify(session, viewer + " chose " + option.trim() + " on the card: nothing was moved.")
-    return true
+  let extra_skips = match chosen_skips {
+    Some(xs) => xs
+    None => {
+      notify(session, viewer + " chose " + option.trim() + " on the card: nothing was moved.")
+      return true
+    }
+  }
+  let merged_skips : Array[String] = []
+  match base_codec::json_get(a, "skipModules") {
+    Some(Arr(xs)) => { for x in xs { match x { Str(s) if s != "" && !merged_skips.contains(s) => merged_skips.push(s); _ => () } } }
+    _ => ()
   }
   if is_item {
     let body_fields : Array[(String, base_codec::Json)] = [
@@ -286,7 +331,8 @@ fn move_card_chosen(
     }
     return true
   }
-  match on_confirm(ws, to_id, to_name, session, viewer, wait_busy) {
+  for s in extra_skips { if !merged_skips.contains(s) { merged_skips.push(s) } }
+  match on_confirm(ws, to_id, to_name, session, viewer, wait_busy, merged_skips) {
     Ok(_) => ()
     Err(e) => notify(session, viewer + " confirmed moving everything to " + to_name + ", but it did not begin: " + e)
   }

@@ -459,14 +459,16 @@ fn Borrowing::drop_parked_of(self : Borrowing, key : String) -> Unit {
 }
 
 // At a handover, each place held for what waited on a login let go of, what waited not done here: an auto-resume's turn
-// cut off is left to be resumed by hand, as its entry leaves one it cannot take up (adopt_turn.pion: its retry notice
-// bound to it); a retry, compaction or resume asked is let go of, as all that is kept for a login is (none of it is
-// kept on disk).
+// cut off is left to the next process, whatever it waited for, its room or its workspace too (`leave_restart_to_next`); a retry,
+// compaction or resume asked is let go of, as all that is kept for a login is (none of it is kept on disk).
 fn settle_login_holds_for_handover(db : sql_db::Db, owner : TurnOwner, at : Int64, release : (host_runtime::Mailbox[String]) -> Unit) -> Unit {
   for item in borrow_items(owner, BorrowQueueKind::AutoResume) {
     borrow_forget(owner, item.key)
-    manual_resume_notice(None, db, owner, item.key, item.turn, at)
+    leave_restart_to_next(db, owner, item.key, item.turn, at)
   }
+  for item in owner.rooms.take_deferred_recoveries() { leave_restart_to_next(db, owner, item.0, item.1, at) }
+  for key in owner.failover.unbound_resumes.keys() { leave_restart_to_next(db, owner, key, owner.failover.unbound_resumes[key].0, at) }
+  owner.failover.unbound_resumes.clear()
   let keys : Array[String] = []
   let queue = owner.failover.cap_queue
   queue.state.with_lock(fn(st) { for k in st.order { keys.push(k) } })
@@ -475,7 +477,7 @@ fn settle_login_holds_for_handover(db : sql_db::Db, owner : TurnOwner, at : Int6
       let _ = queue.remove(key)
       owner.release_slot(key)
       owner.retries.drop_borrow_resume(key)
-      manual_resume_notice(None, db, owner, key, restart, at)
+      leave_restart_to_next(db, owner, key, restart, at)
     }
   }
   let held : Array[String] = []
@@ -484,10 +486,8 @@ fn settle_login_holds_for_handover(db : sql_db::Db, owner : TurnOwner, at : Int6
     let turn = owner.failover.login_holds.get(key).unwrap_or("")
     owner.borrow.drop_parked_of(key)
     let_go_login_hold(owner, key, release)
-    if turn != "" {
-      let (said, code) = cut_off_notice(failover_words_for(None, owner.data))
-      let _ = turn_notice_at(db, key, turn, said, at, bind_retry=true, notice=Some(code), owner=Some(owner))
-    }
+    // (one a person stopped goes on nowhere)
+    if turn != "" && owner.stopping.get(key) != Some(turn) { leave_restart_to_next(db, owner, key, turn, at) }
   }
 }
 

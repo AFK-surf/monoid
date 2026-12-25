@@ -57,7 +57,7 @@ fn S3Backup::start(w : World, loose : Scope, data : String, exports : host_runti
 
 /// The connections' round trips (mesh/peer.ts `rtts`), never how long a request took: a busy station answers late with
 /// nothing queued at this machine's uplink. Connections direct to the local network are left out: they never cross the
-/// uplink, and enough of them would hide a queue there from the pace's median.
+/// uplink, and any of them would hide a queue there from the pace, which goes by the least.
 fn S3Backup::sample_rtts(self : S3Backup) -> Array[station_replica::RttSample] {
   let out : Array[station_replica::RttSample] = []
   match self.plane {

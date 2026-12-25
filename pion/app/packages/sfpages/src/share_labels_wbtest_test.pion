@@ -1,0 +1,80 @@
+import "codec"
+import "settings"
+
+test "a share condition's values are cut at commas alone: a comma left out is refused, never run together" {
+  let values = fn(raw : String) -> Option[codec::Json] {
+    match share_expr_parse(raw) {
+      Some(e) => settings::field(Some(e), "values")
+      Option::None => Option::None
+    }
+  }
+  let two = Some(codec::Json::Array([settings::str("prod"), settings::str("dev")]))
+  if values("env in prod,dev") != two { panic("prod,dev") }
+  if values("env in prod, dev") != two { panic("prod, dev") }
+  if values("env notin  prod ,dev ") != two { panic("spaced around commas") }
+  if share_expr_parse("env in prod dev") is Some(_) { panic("a comma left out must be refused") }
+  if share_expr_parse("env in prod,,dev") is Some(_) { panic("an empty value must be refused") }
+  if share_expr_parse("env in prod,") is Some(_) { panic("a trailing comma must be refused") }
+  if settings::text(share_expr_parse("env in prod"), "operator") != "In" { panic("one value") }
+  if settings::text(share_expr_parse("!gpu"), "operator") != "DoesNotExist" { panic("!gpu") }
+}
+
+test "an egress group typed with a space in it is refused, never taken as one name" {
+  if share_egress_parse(" hk ") != Some("hk") { panic("trimmed") }
+  if share_egress_parse("hk tokyo") is Some(_) { panic("a space must be refused") }
+  if share_egress_parse("   ") is Some(_) { panic("empty") }
+}
+
+test "a tab, line break or carriage return inside a label or condition is refused, as a space is" {
+  if share_label_parse("gpu=a100") != Some(("gpu", "a100")) { panic("gpu=a100") }
+  if share_label_parse(" gpu=a100\r\n") != Some(("gpu", "a100")) { panic("trimmed at its ends") }
+  for raw in ["gpu\tx=a100", "gpu=a\t100", "gpu\n=a100", "gpu=a\n100", "gp\ru=a100", "gpu=a1\r00"] {
+    if share_label_parse(raw) is Some(_) { panic("label with a blank inside must be refused") }
+  }
+  for raw in ["gp\tu", "!gp\nu", "env in prod,d\tev", "env in pro\rd", "en\rv in prod"] {
+    if share_expr_parse(raw) is Some(_) { panic("condition with a blank inside must be refused") }
+  }
+  if settings::text(share_expr_parse("env in prod,dev\r\n"), "operator") != "In" { panic("trimmed condition") }
+  if share_egress_parse("h\tk") is Some(_) || share_egress_parse("h\rk") is Some(_) { panic("egress group with a blank inside") }
+}
+
+test "a selector's egressGroup null says no egress group, as pion/sched reads it" {
+  let gpu = settings::obj([("name", settings::str("gpu")), ("labels", settings::obj([("gpu", settings::str("a100"))]))])
+  let sel = fn(egress : codec::Json, labels : Bool) -> codec::Json {
+    let fs = [("egressGroup", egress)]
+    if labels { fs.push(("matchLabels", settings::obj([("gpu", settings::str("a100"))]))) }
+    settings::obj(fs)
+  }
+  if !share_sel_matches(sel(codec::Json::Null, true), gpu) { panic("labels with egressGroup null must match") }
+  if share_sel_matches(sel(codec::Json::Null, false), gpu) { panic("egressGroup null alone names nothing") }
+  if share_sel_matches(sel(settings::str("hk"), true), gpu) { panic("an egress group it is not in") }
+}
+
+test "a batch of old and new stations' accounts set to every station or chosen ones: each new one lets its selector go" {
+  let st = fn(id : String) { settings::obj([("id", settings::str(id)), ("station", settings::str("ws/" + id)), ("name", settings::str(id))]) }
+  let rows = [
+    ProfileRow::{ ..no_profile_row, station: "ws/new", key: "a", id: "a", shared: true, sel_ok: true, share_selector: Some(share_whitelist_selector()) },
+    ProfileRow::{ ..no_profile_row, station: "ws/old", key: "b", id: "b", shared: true, sel_ok: false, share_auto: true },
+  ]
+  // (as 批量管理 opens for such a mix: undecided, 按标签 not to be chosen as one of them lends by none)
+  let pick = share_pick_of([st("new"), st("old")], "", Option::None, true, Option::None, false, false).with_sel_ok(false)
+  for mode in [ShareMode::All, ShareMode::Picked] {
+    pick.mode.set(mode)
+    let calls = share_many_calls(pick, rows)
+    if calls.length() != 2 { panic("a call a row") }
+    if settings::field(Some(calls[0].2), "selector") != Some(codec::Json::Null) { panic("the new station's account must let its selector go") }
+    if settings::has(Some(calls[1].2), "selector") { panic("the old station's account must say no selector") }
+  }
+  // (one following the whitelist and one by its label share one selector, whatever their keys' order)
+  let a = settings::obj([("matchLabels", settings::obj([("x", settings::str("1")), ("y", settings::str("2"))]))])
+  let b = settings::obj([("matchLabels", settings::obj([("y", settings::str("2")), ("x", settings::str("1"))]))])
+  if !share_json_same(a, b) { panic("keys in another order say the same") }
+  if share_json_same(a, share_whitelist_selector()) { panic("other labels") }
+}
+
+test "a share letting a selector go waits for its answer, as the core leaves it to the station" {
+  let p = fn(fs : Array[(String, codec::Json)]) { settings::obj(fs) }
+  if !pb_at_once("profile.share", p([("on", codec::Json::True), ("allow", codec::Json::Array([settings::str("a")]))])) { panic("a list of its own shows at once") }
+  if pb_at_once("profile.share", p([("on", codec::Json::True), ("allow", codec::Json::Array([settings::str("a")])), ("selector", codec::Json::Null)])) { panic("selector null must wait") }
+  if pb_at_once("profile.share", p([("on", codec::Json::True), ("selector", share_whitelist_selector())])) { panic("by labels must wait") }
+}

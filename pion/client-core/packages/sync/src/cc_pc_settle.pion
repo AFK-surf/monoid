@@ -173,7 +173,9 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
   let profiles = self.db.table_generation("pc_profile")
   if profiles != self.pc.profile_generation {
     let stale : Array[String] = []
-    for w in self.pc.whole.keys() {
+    let held = self.pc.whole.keys()
+    for w in self.pc.partial.keys() { if !held.contains(w) { held.push(w) } }
+    for w in held {
       if w == ws { continue }
       let shares = match self.pc.rosters.get(w) {
         Some(r) => {
@@ -189,6 +191,7 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
     }
     for w in stale {
       self.pc.whole.remove(w)
+      self.pc.partial.remove(w)
     }
   }
   self.pc.profile_generation = profiles

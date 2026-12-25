@@ -265,10 +265,10 @@ fn session_jobs_text(db : sql::Sql, st : String, key : String) -> Option[String]
 /// without jobs need the card query, which also warms the next chat open.
 pub fn session_jobs_many(db : sql::Sql, st : String, keys : Array[String]) -> Map[String, Option[Array[base_codec::Json]]] {
   let out : Map[String, Option[Array[base_codec::Json]]] = Map::new()
-  let tbl_guard = DbGuard::new(["session", "session_detail", "session_detail_jobs", "session_job", "session_job_meta"])
+  let tbl_guard = DbGuard::new(["session", "session_detail", "session_detail_jobs", "session_job", "session_job_meta", "job"])
   let trusted = !(tbl_guard.settle(db) is DbSettle::Unusable)
   let sg = if trusted { tbl_guard.gens[0] } else { 0L }
-  let jg = if trusted { tbl_guard.gens[1] + tbl_guard.gens[2] + tbl_guard.gens[3] + tbl_guard.gens[4] } else { 0L }
+  let jg = if trusted { tbl_guard.gens[1] + tbl_guard.gens[2] + tbl_guard.gens[3] + tbl_guard.gens[4] + tbl_guard.gens[5] } else { 0L }
   let missed : Array[String] = []
   for key in keys {
     if key == "" || out.contains(key) { continue }
@@ -353,7 +353,7 @@ pub enum SessionJobSummaryItem {
 /// array path fails parsing the whole group and returns empty, while this query still returns the remaining
 /// valid rows.
 pub fn sql_session_jobs_summary(one : Bool) -> String {
-  let fetch_legacy = "CASE WHEN m.is_service < 0 THEN (SELECT s2.json FROM session_job s2 WHERE s2.station = m.station AND s2.key = m.key AND s2.ord = m.ord) ELSE NULL END"
+  let fetch_legacy = "CASE WHEN m.is_service < 0 THEN (SELECT " + sj_text("s2") + " FROM session_job s2 WHERE s2.station = m.station AND s2.key = m.key AND s2.ord = m.ord) ELSE NULL END"
   let first_id = " AND NOT EXISTS (SELECT 1 FROM session_job p INDEXED BY session_job_jid WHERE p.station = m.station AND p.key = m.key AND p.jid = m.jid AND p.ord < m.ord)"
   if one {
     "SELECT m.ord, m.jid, m.is_service, m.tone, m.ended_at, " + fetch_legacy +
@@ -419,9 +419,9 @@ fn decode_summary_items(payload : String) -> Option[Array[SessionJobSummaryItem]
 }
 
 fn keep_jobs_summary(db : sql::Sql, sg : Int64, jg : Int64, entry : String, items : Option[Array[SessionJobSummaryItem]], split : Bool = false) -> Unit {
-  let tbl_guard = DbGuard::new(["session", "session_detail", "session_detail_jobs", "session_job", "session_job_meta"])
+  let tbl_guard = DbGuard::new(["session", "session_detail", "session_detail_jobs", "session_job", "session_job_meta", "job"])
   if tbl_guard.settle(db) is DbSettle::Unusable { return }
-  if tbl_guard.gens[0] != sg || tbl_guard.gens[1] + tbl_guard.gens[2] + tbl_guard.gens[3] + tbl_guard.gens[4] != jg { return }
+  if tbl_guard.gens[0] != sg || tbl_guard.gens[1] + tbl_guard.gens[2] + tbl_guard.gens[3] + tbl_guard.gens[4] + tbl_guard.gens[5] != jg { return }
   let prefix = if split { "2" } else { "1" }
   let encoded = match items { Some(xs) => prefix + encode_summary_items(xs); None => "0" }
   projection_put_pair(db, CACHE_SESSION_JOBS_SUMMARY, sg, jg, entry, encoded)
@@ -451,10 +451,10 @@ pub fn session_jobs_summary_many(
   split_out : Array[String] = [],
 ) -> Map[String, Option[Array[SessionJobSummaryItem]]] {
   let out : Map[String, Option[Array[SessionJobSummaryItem]]] = Map::new()
-  let tbl_guard = DbGuard::new(["session", "session_detail", "session_detail_jobs", "session_job", "session_job_meta"])
+  let tbl_guard = DbGuard::new(["session", "session_detail", "session_detail_jobs", "session_job", "session_job_meta", "job"])
   let trusted = !(tbl_guard.settle(db) is DbSettle::Unusable)
   let sg = if trusted { tbl_guard.gens[0] } else { 0L }
-  let jg = if trusted { tbl_guard.gens[1] + tbl_guard.gens[2] + tbl_guard.gens[3] + tbl_guard.gens[4] } else { 0L }
+  let jg = if trusted { tbl_guard.gens[1] + tbl_guard.gens[2] + tbl_guard.gens[3] + tbl_guard.gens[4] + tbl_guard.gens[5] } else { 0L }
   let missed : Array[String] = []
   for key in keys {
     if key == "" || out.contains(key) { continue }

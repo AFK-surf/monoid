@@ -40,7 +40,7 @@ fn pm_values(row : ProfileRow, field : String, sts : Array[codec::Json]) -> Arra
     "status" => if pm_row_has_issue(row) { [("issue", sf::t("web-pages.profiles.manage.statusIssue"))] } else { [("ok", sf::t("web-pages.profiles.manage.statusOk"))] }
     "sharing" => {
       if pm_matches_share(row, 4) { return [("pool", profile_pool_label())] }
-      if pm_matches_share(row, 2) { return [("auto", sf::t("web-pages.profiles.sharing.filter.whitelist"))] }
+      if pm_matches_share(row, 2) { return [("auto", sf::t("web-pages.profiles.sharing.filter.labels"))] }
       if pm_matches_share(row, 3) { return [("manual", sf::t("web-pages.profiles.sharing.filter.custom"))] }
       [("off", sf::t("web-pages.profiles.sharing.filter.unshared"))]
     }

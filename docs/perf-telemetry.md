@@ -28,7 +28,14 @@ Real Android Doze / OEM background socket freezing, carrier CGNAT half-open TCP 
   - `stillfail.links_open`, `stillfail.links_main`, `stillfail.links_raced`, `stillfail.links_restarted`, `stillfail.pinned_endpoints`
   - `stillfail.dead_relays_cleared`, `stillfail.stuck_preserved`, `stillfail.hot_relays`
 - **`mesh.race`** (enriched):
-  - `stillfail.race` (`old|new|neither`), `stillfail.wake`, `stillfail.main_timed_out`, `stillfail.pinned`, `stillfail.via`
+  - `stillfail.race` (`old|new|neither`), `stillfail.wake`, `stillfail.main_timed_out`, `stillfail.pinned`, `stillfail.reconnect_relays`, `stillfail.reconnect_ms` (from the race's start to the relays' reconnect)
+- **`mesh.replaced`** (`replaced_heed.pion`): the link a wake's race replaced, heard for up to 5 s more, a child of the race. It only records: it never chooses a link.
+  - `stillfail.replaced`: `answered` (`stillfail.answered_ms` from the race's start), `silent`, `closed`, or `left` (let go of early: the background, another race, the station let go of).
+  - `answered` alone does not say the link was alive: one whose relay connection was dead answers too once the relay is dialled anew, by the race (`stillfail.reconnect_ms`) or by iroh itself (nothing says so). Read it with `stillfail.relayed` (the link went by a relay as the race began) and `stillfail.lost` (its path lost packets since), and count `relayed` ones only, as a direct path loses packets anyway:
+    - `lost` false: alive all along, only slower than the dial. A lower bound of those alive.
+    - `lost` true: its relay connection was dead, or it was alive and cut as its relay was dialled anew. Which of the two is not known: an upper bound of those dead.
+    - `lost` absent: it changed path meanwhile, or its packets were not known. Count it as neither.
+- **`station.back`**, **`station.connect`**, **`station.reconnect`**: `stillfail.back.reason` / `stillfail.reason` say why the stream was opened (`replaced|idle|auth_gen_changed|failed|ended|open_failed|sql_failed|handover|wants|started`), `stillfail.back.reopen_ms` when the first reopening after the return began. `handover` is a stream that stayed open until its successor opened.
 - **`mesh.connect` / `mesh.route` / `mesh.path`** (existing): per-dial timing (`onto_ms`, `dialled_ms`, `credential_ms`), relay failover reasons, and path loss.
 - **`mesh.open`** (`open_watch.pion`): one request whose stream took at least 1 s to open on its link, a child of the request's span. A slow request without one waited for its answer.
   - `stillfail.ms`, `stillfail.streams` (streams of the app's own open on the link meanwhile; near 100 the app itself filled it) and `stillfail.outcome`: `opened`, `replaced` (the link was taken for gone after 5 s), `lost` (the link ended otherwise) or `left` (the request was cancelled).

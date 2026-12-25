@@ -5,7 +5,7 @@ import "host_upkeep"
 import "station_sys"
 
 fn mq_move(m : MoveHandle, item : String, wait_done? : Channel[String]) -> Int {
-  let turn = MoveTurn::Go("st-b","Birch","ws","chats",item,"lin@example.com",false,false,wait_done,false,"without",false,true)
+  let turn = MoveTurn::Go("st-b","Birch","ws","chats",item,"lin@example.com",false,false,wait_done,false,"without",false,true,[])
   let q = QueuedMove::{data:station_sys::tmpdir() + "/move-queue-test",ws:"ws",item,to:"st-b",to_name:"Birch",turn,wait_done,cut:"cut"}
   m.take_or_queue(w18s_en_words(),q,[item]).status
 }
@@ -19,7 +19,7 @@ fn mq_stage(m : MoveHandle, item : String) -> String {
 
 // The item of the turn the mover would run next.
 fn mq_next(m : MoveHandle) -> String {
-  match m.turns.try_recv() { Ok(Some(Go(_,_,_,_,item,_,_,_,_,_,_,_,_))) => item; Ok(Some(_)) => "other"; _ => "" }
+  match m.turns.try_recv() { Ok(Some(Go(_,_,_,_,item,_,_,_,_,_,_,_,_,_))) => item; Ok(Some(_)) => "other"; _ => "" }
 }
 
 test "move queue: a second chat waits its turn and begins as the one before it ends" (w : World) {
@@ -88,7 +88,7 @@ test "move queue: stop without item clears queued items for the same workspace o
   let ch_other : Channel[String] = Channel::new(1)
   debug_assert(mq_move(m,"k1") == 202 && mq_next(m) == "k1","k1 runs")
   debug_assert(mq_move(m,"k2",wait_done=ch2) == 202,"k2 waits in ws")
-  let other_turn = MoveTurn::Go("st-b","Birch","ws-2","chats","other","sam@example.com",false,false,Some(ch_other),false,"without",false,true)
+  let other_turn = MoveTurn::Go("st-b","Birch","ws-2","chats","other","sam@example.com",false,false,Some(ch_other),false,"without",false,true,[])
   let other_q = QueuedMove::{data:station_sys::tmpdir() + "/move-queue-test",ws:"ws-2",item:"other",to:"st-b",to_name:"Birch",turn:other_turn,wait_done:Some(ch_other),cut:"cut"}
   debug_assert(m.take_or_queue(lang,other_q,["other"]).status == 202,"other waits in ws-2")
   // stop_reply without item drops k2, stops k1, leaves ws-2's queued item intact.

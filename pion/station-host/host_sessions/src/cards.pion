@@ -448,6 +448,7 @@ fn close_card_in_tx_db_matched(db : sql_db::Db, tid_i64 : Int64, n_i64 : Int64, 
       None => return Err(reject("card does not offer that choice"))
     }
     if within is None && sched_card_ask(card) is Some(_) { return Err(reject("a scheduling policy is confirmed in the app alone")) }
+    if within is None && label_share_card_ask(card) is Some(_) { return Err(reject("a labels and shares change is confirmed in the app alone")) }
     if t.first("SELECT 1 FROM closed_cards WHERE thread=?1 AND n=?2", [id, n])?.is_some() { return Ok(("", matched_label, matched_id)) }
     if card_ended_after_in_tx(t, id, n)? { return Err(reject("the card has changed")) }
     let now = sql_db::int64_to_json(now_ms)
@@ -550,10 +551,18 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
     Some(c) => match sched_card_press(db, owner, words, c, press, label, option_id, now_ms) { PressRefused(rep) => return rep; PressTaken(p) => p }
     None => None
   }
+  // (a labels and shares change's: judged by who presses, made by its stations once the card closed: label_share_card.pion)
+  let label_card = label_share_card_at(db, tid_i64, n_i64)
+  let label_row = match label_card {
+    Some((ask, ts, c)) => match label_share_press(db, owner, words, ask, tid_i64, ts, c, press, label, option_id, now_ms) { Err(rep) => return rep; Ok(p) => p }
+    None => None
+  }
   let sched_kept : Array[SchedPolicy] = []
-  let within : Option[(sql_db::Db, Option[String]) -> Result[Unit, sql_db::SqlError]] = match (sched_card, sched_row) {
-    (Some(_), Some(p)) => Some(fn(t : sql_db::Db, matched : Option[String]) -> Result[Unit, sql_db::SqlError] { sched_card_decide(t, p, matched, viewer, now_ms, sched_kept) })
-    (Some(_), None) => Some(fn(_ : sql_db::Db, _ : Option[String]) -> Result[Unit, sql_db::SqlError] { Ok(()) })
+  let within : Option[(sql_db::Db, Option[String]) -> Result[Unit, sql_db::SqlError]] = match (sched_card, sched_row, label_card, label_row) {
+    (Some(_), Some(p), _, _) => Some(fn(t : sql_db::Db, matched : Option[String]) -> Result[Unit, sql_db::SqlError] { sched_card_decide(t, p, matched, viewer, now_ms, sched_kept) })
+    (Some(_), None, _, _) => Some(fn(_ : sql_db::Db, _ : Option[String]) -> Result[Unit, sql_db::SqlError] { Ok(()) })
+    (_, _, Some(_), Some((p, _))) => Some(fn(t : sql_db::Db, matched : Option[String]) -> Result[Unit, sql_db::SqlError] { label_share_decide(t, p, matched == Some("confirm"), viewer, now_ms) })
+    (_, _, Some(_), None) => Some(fn(_ : sql_db::Db, _ : Option[String]) -> Result[Unit, sql_db::SqlError] { Ok(()) })
     _ => None
   }
   let r = close_card_in_tx_db_matched(db, tid_i64, n_i64, label, viewer, now_ms, option_id, hooks=hooks, chosen_words=fn(label : String) -> String { words.tr("station.card.chosen", [("option", label)]) }, told=read, within=within)
@@ -575,9 +584,9 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
           if move_card_chosen(
             o.data, lang, c, viewer, kept_label, tid_i64, ts, matched_id,
             fn(sess : String, text : String) -> Unit { let _ = tell_agent(db, o, sess, text) },
-            fn(ws_id : String, to_id : String, to_name : String, sess : String, by : String, wait_busy : Bool) -> Result[Unit, String] {
+            fn(ws_id : String, to_id : String, to_name : String, sess : String, by : String, wait_busy : Bool, skip_modules : Array[String]) -> Result[Unit, String] {
               match o.moves {
-                Some(m) => m.confirm_whole_later(ws_id, to_id, to_name, sess, by, wait_busy=wait_busy)
+                Some(m) => m.confirm_whole_later(ws_id, to_id, to_name, sess, by, wait_busy=wait_busy, skip_modules=skip_modules)
                 None => Err("mover not available")
               }
             },
@@ -594,6 +603,7 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
         _ => ()
       }
       match sched_row { Some(p) if card_ts != "" => sched_card_done(db, owner, read, press, p, matched_id, viewer, sched_kept); _ => () }
+      match label_row { Some((p, _)) if card_ts != "" => label_share_done(w, db, owner, p, matched_id == Some("confirm"), viewer); _ => () }
       if card_ts != "" {
         // (in a connect plugin's thread its plugin is told the choice: plugin_connect_peer.pion)
         match owner { Some(o) => plugin_card_answered(db, home_workspace(w, o.data).unwrap_or(""), tid_i64, n_i64, kept_label); None => () }
@@ -617,9 +627,9 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
         }
       }
       said_coded(words, 409, "station.admin.waitChanged")
-    } else if sched_card.is_some() {
+    } else if sched_card.is_some() || label_card.is_some() {
       // (nothing was closed nor kept: the card can be pressed again)
-      io_eprintln(w, "scheduling: a proposal not saved: " + err.message)
+      io_eprintln(w, (if label_card.is_some() { "label share" } else { "scheduling" }) + ": a proposal not saved: " + err.message)
       said_coded(words, 500, "station.refused.scheduling.notSaved")
     } else {
       said(409, err.message)

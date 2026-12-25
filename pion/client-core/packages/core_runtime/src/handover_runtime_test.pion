@@ -601,7 +601,7 @@ test "handover take: the lock not written down, nothing is linked or read, and t
 }
 
 test "handover take: refused, given back, of another account or an older cloud, nobody is signed in" {
-  for way in ["refused", "fallback", "other", "old"] {
+  for way in ["refused", "fallback", "too_many_sessions", "other", "old"] {
     pion_rt_test_secure_store(1)
     let h = Harness::new()
     let d = hr_disk()
@@ -621,7 +621,8 @@ test "handover take: refused, given back, of another account or an older cloud, 
       h.reply(hr_asked(h, "/v1/auth/device/token"), 200, hr_tokens("u-c"))
       hr_run(h, sess, d)
     } else {
-      hr_call(h, sess, d, 54, "handover.receive", hr_text("answer", hr_answer(r, if way == "refused" { sync::HandoverEnd::Refused } else { sync::HandoverEnd::Fallback })))
+      hr_call(h, sess, d, 54, "handover.receive", hr_text("answer", hr_answer(r, match way { "refused" => sync::HandoverEnd::Refused; "fallback" => sync::HandoverEnd::Fallback; _ => sync::HandoverEnd::TooManySessions })))
+      hr_must(emitted("\"id\":54,\"ok\":{\"end\":\"" + way + "\"}") == 1, way + ": said to the page: " + emitted_text())
       hr_must(sess.handover.said == way && hr_count(h, HR_ORIGIN + "/v1/auth/device/token") == 0, way + ": nothing taken")
     }
     hr_must(sess.accounts.length() == 0 && hr_topic(sess, "take", "step") == "" && hr_step(d, HANDOVER_TAKE_KEY) == "", way + ": let go of")

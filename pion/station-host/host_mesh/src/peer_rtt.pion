@@ -117,7 +117,7 @@ fn Plane::ask_rtt(self : Plane, conn_id : Int64, peer : String, now : Int64) -> 
   let book = self.inbox.peer_rtts
   if self.front.is_none() {
     let (json, error) = conn_paths_now(conn_id)
-    if error == "" { book.paths_said(conn_id, peer, json) }
+    book.paths_said(conn_id, peer, if error == "" { json } else { "" })
     return
   }
   let args = base_codec::json_obj([("id", base_codec::json_int64(conn_id))])
@@ -133,14 +133,21 @@ fn Plane::peer_rtt_completed(self : Plane, d : host_shim::ShellDone) -> Bool {
     entry
   })
   let (conn_id, peer, _) = match entry { Some(v) => v; None => return false }
-  if d.error == "" { self.inbox.peer_rtts.paths_said(conn_id, peer, d.json) }
+  self.inbox.peer_rtts.paths_said(conn_id, peer, if d.error == "" { d.json } else { "" })
   true
+}
+
+/// What was last said of an open connection is not so any more: one that says nothing holds nobody back, nor hides them.
+fn PeerRttBook::unsaid(self : PeerRttBook, conn_id : Int64) -> Unit {
+  self.active.with_lock(fn(a) {
+    match a.get(conn_id) { Some(c) => a.set(conn_id, ConnRtt::{ peer: c.peer, said: None }); None => () }
+  })
 }
 
 fn PeerRttBook::paths_said(self : PeerRttBook, conn_id : Int64, peer : String, json : String) -> Unit {
   match selected_path_rtt(decoded(json)) {
     Some((path, ms)) => self.said(conn_id, peer, path, ms)
-    None => ()
+    None => self.unsaid(conn_id)
   }
 }
 
@@ -160,12 +167,14 @@ fn Plane::rtt_tick(self : Plane, now : Int64) -> Unit {
   book.wanted.store(0)
   // (one slow to say holds back itself alone)
   let asked : Map[Int64, Bool] = Map::new()
+  let silent : Array[Int64] = []
   book.probes.with_lock(fn(p) {
     for serial in p.keys() {
       let (conn_id, _, since) = p[serial]
-      if now - since >= RTT_ANSWER_MS { let _ = p.remove(serial) } else { asked.set(conn_id, true) }
+      if now - since >= RTT_ANSWER_MS { let _ = p.remove(serial); silent.push(conn_id) } else { asked.set(conn_id, true) }
     }
   })
+  for id in silent { book.unsaid(id) }
   let open : Array[(Int64, String)] = []
   book.active.with_lock(fn(a) {
     for id in a.keys() { if !asked.contains(id) { open.push((id, a[id].peer)) } }

@@ -51,6 +51,26 @@ consequence nobody asked about: a station that is alone in its pool takes no wor
 - "恢复默认" / "停用策略": the policy as it is with `mode` "off". "撤回刚才的改动": `{action: "revert"}`: the policy this station kept
   before. Each station remembers its own, so one that was offline may know an older one: say what the card says will change.
 
+## Labels and shares
+
+The same tool reads and changes stations' labels and egress group, accounts' labels, and whom an account is shared with
+(`items`: at most 64 changes, each naming its `station` id from `read`).
+
+- `profile_labels_read` (`station` to narrow): the stations' labels and egress group, the accounts with `labels`, `share`
+  and `matchedStations` (those its share lends it to now). `unreachable` stations were not heard: change nothing there.
+- `station_set` `{station, labels?, egressGroup?}`: `labels` is a patch (a key set to null is taken off), `egressGroup`
+  "" for none. The answer's `affectedShares` lists each shared account whose stations change, before and after: say them.
+- `profile_labels_set` `{station, profile, labels}`: an account's own labels, matched by the policy alone, never by a share.
+- `share_set` `{station, profile, on, allow?, selector?}`: `selector` (`matchLabels`, `matchExpressions`, `egressGroup`)
+  lends the account to every station whose labels match, and replaces `allow`; null takes it off. `allow` is null
+  (every station, those to come too) or a list of station ids; to share a selector's account by a list, give
+  `selector: null` with it. The workspace whitelist is the label `工作区白名单: "true"`.
+
+Turning a share off or taking stations off its list is made at once. Anything that lends an account to a station it
+was not lent to (a share turned on or given a selector, a station added, a label a selector matches) posts a card
+instead (`status` "waiting"): say what changes and end with need_human, as for a policy. Changing a label changes
+every share whose selector reads it; while a station does not answer, a `station_set` posts a card too.
+
 ## When it is refused or void
 
 - Refused for leaving something with nowhere to run: no card was posted. Read which work it names, add a tier or widen

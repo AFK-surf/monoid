@@ -63,6 +63,8 @@ typedef int64_t (*mb_core_driver_wake_fn)(void *);
 extern void mb_core_register_wake(mb_core_driver_wake_fn on_wake, void *user_ctx);
 extern void mb_core_wake(void);
 extern int64_t mb_core_queued(void);
+extern int64_t mb_core_open_waiting(void);
+extern const int64_t *mb_core_open_waiting_word(void);
 extern int64_t mb_core_taken_wait_ms(void);
 extern void mb_core_register_trim(void (*on_trim_thread)(void), void (*on_trim_all)(void));
 extern void mb_core_set_trim_interval_ms(int64_t interval_ms);
@@ -1146,6 +1148,8 @@ static void run_queue_tests(void) {
         mb_core_send(msg, sizeof(msg) - 1, NULL, 0);
     }
     assert(mb_core_queued() == 3);
+    // (none of them opens a chat: what a chat list gives way to counts none)
+    assert(mb_core_open_waiting() == 0 && *mb_core_open_waiting_word() == 0);
     // (held a few milliseconds more, on the monotonic clock, so their wait is more than none)
     int64_t until = now_ns() + 3000000LL;
     while (now_ns() < until) {

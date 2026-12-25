@@ -730,9 +730,14 @@ export function peerCall(
         if (dialTimedOut) throw new NoLink(NOT_CONNECTED);
         attempt = -1;
       }
+      const knownRevSeq = gate !== null ? (cloud.rigRevSeq?.(target) ?? 0) : 0;
+      const wireRequest =
+        knownRevSeq > 0 && request !== null && typeof request === "object" && !("revSeq" in request)
+          ? { ...request, revSeq: knownRevSeq }
+          : request;
       if (!conn.alpn().equals(PEER_BYTES_ALPN)) {
         const before = received(conn);
-        const bytes = Buffer.from(JSON.stringify({ workspace: ws, request }));
+        const bytes = Buffer.from(JSON.stringify({ workspace: ws, request: wireRequest }));
         if (bytes.length > MAX_MESSAGE) throw new Error("peer request too large");
         beforeWrite();
         await stream.write(bytes);
@@ -748,7 +753,7 @@ export function peerCall(
       }
       // (what was heard before the request went: anything after it says its other end is there)
       const before = received(conn);
-      const head = Buffer.from(JSON.stringify({ workspace: ws, request, ...(body === null ? {} : { bytes: true }) }) + "\n");
+      const head = Buffer.from(JSON.stringify({ workspace: ws, request: wireRequest, ...(body === null ? {} : { bytes: true }) }) + "\n");
       if (head.length > MAX_MESSAGE) throw new Error("peer request too large");
       const reader = new Reader(stream, MAX_MESSAGE);
       let answer: any;
@@ -864,8 +869,8 @@ export function peerCall(
     void thereNow(kept).then((yes) => { if (!yes) drop(target, kept); });
   };
   /// The round trip of each connection kept to another station, its chosen path's: what queues at this machine's uplink
-  /// shows on most (replica/pace.ts gives way by their median). One direct to the local network is left out: it never
-  /// crosses the uplink, and enough of them would hide a queue there.
+  /// shows on every one (replica/pace.ts gives way by the least). One direct to the local network is left out: it never
+  /// crosses the uplink, and would hide a queue there.
   const rtts = (): Rtt[] => {
     const out: Rtt[] = [];
     for (const [key, conn] of connections) {

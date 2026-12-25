@@ -260,6 +260,7 @@ pub struct ClientCore {
   profiles_overview : present::ProfilesOverviewMemo
   mut profiles_yield_now : Option[() -> Bool]
   mut profiles_yielded : Bool
+  profiles_resume : ProfilesResume
   profile_rows_memo : Map[String, ProfileRowsKept]
   profiles_overview_rows_memo : Map[String, ProfileRowsKept]
   /// What the accounts' lists were last made of, station by station (`views::ProfilePartsMemo`).
@@ -603,6 +604,7 @@ pub struct ClientCore {
   /// Where each moved chat asked is now, held by chat while `moved` stands as read (`cc_moved_cached.pion`).
   moved_cache : MovedStationsCache
   station_now_cache : store::DbKeyedCache[String]
+  share_scope_heads : store::DbKeyedCache[base_codec::Json]
   file_kept_cache : store::DbKeyedCache[Bool]
   linked_agents_cache : LinkedAgentsCache
   /// The opened lists' and links' targets read of `chat` that `chat_opened_named` did not keep, written after the view.
@@ -835,7 +837,7 @@ pub fn ClientCore::new(
     pace_ov_due: Map::new(),
     pace_legacy_swept: Map::new(),
     profiles_overview: present::ProfilesOverviewMemo::new(),
-    profiles_yield_now: None, profiles_yielded: false,
+    profiles_yield_now: None, profiles_yielded: false, profiles_resume: ProfilesResume::new(),
     profile_rows_memo: Map::new(),
     profiles_overview_rows_memo: Map::new(),
     profile_parts: views::ProfilePartsMemo::new(),
@@ -1071,6 +1073,7 @@ pub fn ClientCore::new(
     drawn_named_seq: NamedSeq::new(),
     moved_cache: MovedStationsCache::new(),
     station_now_cache: store::DbKeyedCache::new(["station"], max_entries=512),
+    share_scope_heads: store::DbKeyedCache::new(["pc_station_head"], max_entries=512),
     file_kept_cache: store::DbKeyedCache::new(["file_kept"], max_entries=FILE_KEPT_HELD),
     linked_agents_cache: LinkedAgentsCache::new(),
     opened_pack: OpenedPackPending::{ pending: Map::new() },
@@ -1462,6 +1465,3 @@ fn ClientCore::chat_profile_parsed(self : ClientCore, station : String, id : Str
     }
   }
 }
-
-pub fn ClientCore::set_profiles_yield(self : ClientCore, f : Option[() -> Bool]) -> Unit { self.profiles_yield_now = f }
-pub fn ClientCore::take_profiles_yielded(self : ClientCore) -> Bool { let y = self.profiles_yielded; self.profiles_yielded = false; y }

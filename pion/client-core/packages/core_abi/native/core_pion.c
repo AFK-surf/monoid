@@ -800,6 +800,8 @@ static int64_t g_deadline_ns = 0;
 static int g_in_flight_wake = 0;
 // Messages queued and not yet taken, read without the lock by `mb_core_queued` (`on_wake` yields to them).
 static volatile int64_t g_queued = 0;
+// Of those, the chats being opened (`CORE_MSG_PRIO_CHAT_SUB`), read the same way by `mb_core_open_waiting`.
+static volatile int64_t g_open_waiting = 0;
 // How long the message `on_send` runs now waited in the queue (ms), set by the worker before each `on_send`.
 static int64_t g_taken_wait_ms = 0;
 
@@ -903,6 +905,7 @@ static void drain_queue_locked(void) {
     g_head = NULL;
     g_tail = NULL;
     __atomic_store_n(&g_queued, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_open_waiting, 0, __ATOMIC_RELEASE);
     g_taken_wait_ms = 0;
     while (cur != NULL) {
         core_msg_node_t *next = cur->next;
@@ -1095,6 +1098,9 @@ static void *core_worker_main(void *arg) {
                 g_tail = NULL;
             }
             __atomic_sub_fetch(&g_queued, 1, __ATOMIC_RELEASE);
+            if (node->prio == CORE_MSG_PRIO_CHAT_SUB) {
+                __atomic_sub_fetch(&g_open_waiting, 1, __ATOMIC_RELEASE);
+            }
             g_taken_wait_ms = (mono_now_ns() - node->queued_ns) / 1000000;
             watch_work(1);
             mb_core_driver_t cur_drv = g_driver;
@@ -1278,6 +1284,17 @@ const int64_t *mb_core_queued_word(void) {
     return (const int64_t *)&g_queued;
 }
 
+// How many of the messages waiting open a chat (its `subscribe`), read as `mb_core_queued` is: a chat list being made
+// gives way to them part way through, and to nothing else (a word typed or sent never stops one).
+int64_t mb_core_open_waiting(void) {
+    return __atomic_load_n(&g_open_waiting, __ATOMIC_ACQUIRE);
+}
+
+// Where `g_open_waiting` is, for that list's statements (`shell_native::with_waiting`).
+const int64_t *mb_core_open_waiting_word(void) {
+    return (const int64_t *)&g_open_waiting;
+}
+
 // How long (ms) the message `on_send` runs now waited in the queue before the worker took it: read on the worker
 // within `on_send` (a chat's opening tells it, `queued_ms`).
 int64_t mb_core_taken_wait_ms(void) {
@@ -1373,6 +1390,9 @@ void mb_core_send(const char *json, size_t len, const uint8_t *bytes, size_t ble
     queue_locked(node);
     watch_work(0);
     __atomic_add_fetch(&g_queued, 1, __ATOMIC_RELEASE);
+    if (node->prio == CORE_MSG_PRIO_CHAT_SUB) {
+        __atomic_add_fetch(&g_open_waiting, 1, __ATOMIC_RELEASE);
+    }
     pthread_cond_signal(&g_cond);
     pthread_mutex_unlock(&g_lock);
 }

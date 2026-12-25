@@ -7,15 +7,8 @@ import "sffixture"
 import "signals"
 import "ui"
 
-fn skydive_has_row(parts : Array[SettingsPart], key : String) -> Bool {
-  for p in parts {
-    for r in p.rows {
-      if r.key == key {
-        return true
-      }
-    }
-  }
-  false
+fn skydive_has_row(rows : Array[SettingsRow], key : String) -> Bool {
+  collections::arr_iter(rows).any(fn(r) { r.key == key })
 }
 
 test "skydive settings row is visible only on macOS and Windows desktops" {
@@ -32,8 +25,8 @@ test "skydive settings row is visible only on macOS and Windows desktops" {
     let src = sffixture::fixture("settings")
     let core = sfbase::settings_core(src, rig_workspace)
     let here = settings::here_of(core, rig_workspace.id, rig_workspace.name)
-    let parts = settings_parts_of(core, here, bars=false, kept="")
-    let got = skydive_has_row(parts, "skydive")
+    let rows = settings_rows_of(core, here, bars=false, kept="")
+    let got = skydive_has_row(rows, "skydive")
     let _ = t
     if got != want {
       panic("platform " + platform.to_string() + ": expected skydive row visible=" + want.to_string())
@@ -1652,10 +1645,8 @@ test "skydive picker lists every workspace's accounts under its name, and says w
     panic("the chosen account of another workspace must say where it is")
   }
   let value = fn() -> String {
-    for part in settings_parts_of(core, here(), bars=false, kept="") {
-      for row in part.rows {
-        if row.key == "skydive" { return row.value }
-      }
+    for row in settings_rows_of(core, here(), bars=false, kept="") {
+      if row.key == "skydive" { return row.value }
     }
     ""
   }

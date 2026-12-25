@@ -7,9 +7,24 @@ import "signals"
 // `store::folder_sort_parse`): said here at once over what the core says till it says the same, as `list_compact`'s.
 
 ///|
-/// Every status a chat's row says (`row_tone`; `idle` where it says none), first to last before a person moves one.
+/// Every status a chat's row says (`row_status`), first to last before a person moves one.
 pub fn folder_statuses() -> Array[String] {
-  ["wait", "alert", "done", "busy", "waiting", "idle"]
+  ["wait", "alert", "done", "busy", "waiting", "watch", "idle", "settled"]
+}
+
+///|
+/// Which of `folder_statuses` a chat's row says: its mark, else what its line leads with (watching, waiting, offered to
+/// archive); `idle` where it says none. As the core sorts by it (`views::folder_row_status`).
+pub fn row_status(item : ChatItem) -> String {
+  match row_tone(item) {
+    "" => match item.state_lead {
+      "need" => "wait"
+      "wait" => "waiting"
+      "watch" => "watch"
+      _ => if item.settled { "settled" } else { "idle" }
+    }
+    tone => tone
+  }
 }
 
 ///|
@@ -34,12 +49,16 @@ pub fn folder_sort_now(src : Source) -> String {
 }
 
 ///|
-/// The statuses first to last, as sorting by status puts them.
+/// The statuses first to last, as sorting by status puts them: one the order kept does not name (kept by an app from
+/// before it) after the one it comes after unmoved.
 pub fn folder_status_order(src : Source) -> Array[String] {
   let all = folder_statuses()
   let out : Array[String] = []
   for s in folder_sort_kept(src).1.split(",") { if all.contains(s) && !out.contains(s) { out.push(s) } }
-  for s in all { if !out.contains(s) { out.push(s) } }
+  for i, s in all {
+    if out.contains(s) { continue }
+    out.insert(if i == 0 { 0 } else { collections::arr_search(out, all[i - 1]).unwrap_or(-1) + 1 }, s)
+  }
   out
 }
 

@@ -959,6 +959,7 @@ test "forceRemovePending stays unavailable for archiveHeld, uncoded conflicts an
 test "backup tab and per-station backup page: sidebar row, unified apply with shared generated key, per-station flat config, S3 form, restore from S3, offline/non-admin read-only, audit clean" {
   // 1. Settings list has 备份 right under 归档, both after 用量
   let nav = setting_tester(.Home, 390.0, platform=2, h=1800.0)
+  nav.tap_text("Workspace")
   nav.run_for(ui::move_most_ms)
   let arch_y = collections::opt_unwrap(nav.find("归档")).1
   let back_y = collections::opt_unwrap(nav.find("备份")).1

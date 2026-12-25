@@ -1,4 +1,4 @@
-// A stand-in for the station's Node side in the launcher's tests: it speaks the control socket's protocol and answers a
+// A stand-in for the station in the launcher's tests (its Pion station execs it): it speaks the control socket's protocol and answers a
 // TCP connection on each port it is given with "<pid> mcp|admin". What it does is set by <data>/fake.conf (key=value
 // lines, read as it starts): version=…, ready=no (never says ready), ready_after=ms, crash_after=ms (exits 1 that long
 // after ready), crash=once (the data directory's first Node exits 1 once ready), start=crash (exits 1 at once),
@@ -74,6 +74,7 @@ pipe.on("data", (chunk) => {
     if (message.op === "handover" && args.includes("--launcher-carries")) say({ carry: { from: process.pid } });
     if (message.op === "handover" || message.op === "stop") quit(0);
     else if (message.op === "drain") say({ drained: "idle" });
+    else if (message.op === "finish") say({ finished: true });
   }
 });
 const closed = () => {

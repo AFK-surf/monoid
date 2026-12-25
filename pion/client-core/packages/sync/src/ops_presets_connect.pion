@@ -194,6 +194,12 @@ fn ops_preset_profile_request(op : String, params : base_codec::Json) -> OpResul
     if p_has(params, "allowAuto") {
       fields.push(("allowAuto", base_codec::json_bool(p_bool(params, "allowAuto"))))
     }
+    // (by its stations' labels: an object shares by it, null takes it away, none keeps it as it is)
+    match p_get(params, "selector") {
+      Some(base_codec::Json::Obj(fs)) => fields.push(("selector", base_codec::Json::Obj(fs)))
+      Some(base_codec::Json::Null) => fields.push(("selector", base_codec::Json::Null))
+      _ => ()
+    }
     match p_get(params, "among") {
       Some(v) => fields.push(("among", v))
       None => ()

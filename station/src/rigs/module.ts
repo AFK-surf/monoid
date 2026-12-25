@@ -328,7 +328,7 @@ export function enqueueRigAddRecovery(ws: string, rig: Rig, adds: RigAdds, outbo
 
 /// What a rig says of itself (rig/module.ts `described`): who may use it.
 type Described = {
-  owner: string; person: string; open: boolean; settings: number; owner_email?: string; owner_name?: string; proof?: boolean;
+  owner: string; person: string; open: boolean; offline?: boolean; settings: number; owner_email?: string; owner_name?: string; proof?: boolean;
   grants: { request: string; station: string; session: string; chat: string; title: string; by: string; timeout: Timeout; exp: number; until: number; device?: string }[];
   /// Its devices (rig/grants.ts), each with its own 免批准; none from a rig from before devices.
   devices?: (Device & { open: boolean; settings: number })[];
@@ -606,7 +606,17 @@ export const RigsLive = Layer.effectDiscard(
     const flush = outbox.flush.bind(outbox);
     const carry: RigCarry = carrying(outbox, () => requests, time);
     yield* Effect.addFinalizer(() => Effect.sync(() => carry.close()));
-    const cloudRevokes = new RigCloudRevokes({ db, after: (ms, f) => time.after(ms, f), now: () => time.now() });
+    const knownRevSeq = new Map<string, number>();
+    const noteRevSeq = (rig: string, seq: unknown) => {
+      if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq <= 0) return;
+      if (seq > (knownRevSeq.get(rig) ?? 0)) knownRevSeq.set(rig, seq);
+    };
+    const cloudRevokes = new RigCloudRevokes({
+      db,
+      after: (ms, f) => time.after(ms, f),
+      now: () => time.now(),
+      onSeq: (_ws, rig, seq) => noteRevSeq(rig, seq),
+    });
     cloud.rigRevokeSender = {
       onOpen: (send) => cloudRevokes.onOpen(send),
       onClose: () => cloudRevokes.onClose(),
@@ -618,7 +628,11 @@ export const RigsLive = Layer.effectDiscard(
       cloudRevokes.close();
     }));
     cloud.rigFirst = rigFirst(outbox, carry, time);
-    yield* Effect.addFinalizer(() => Effect.sync(() => (cloud.rigFirst = () => null)));
+    cloud.rigRevSeq = (rig) => knownRevSeq.get(rig) ?? 0;
+    yield* Effect.addFinalizer(() => Effect.sync(() => {
+      cloud.rigFirst = () => null;
+      cloud.rigRevSeq = () => 0;
+    }));
 
     const requests = new RigRequests({
       db, hub: hub as any, cardOutcomes, home: () => cloud.home(), self, now: () => wall.now(),
@@ -638,10 +652,12 @@ export const RigsLive = Layer.effectDiscard(
             });
             if (got?.delivered !== true) throw new Error("child station adopted grant but rig is not reached yet");
             order.accept(key(r.ws, r.rig), got?.boot, got?.rev);
+            noteRevSeq(r.rig, got?.revSeq);
             return { until: Number.isSafeInteger(got?.until) ? got.until : (r.signed?.body.exp ?? 0) };
           }
           const got = await ask(r.rig, { method: "rig.grant", workspace: r.ws, signed: r.signed as unknown as Json, chain: (r.chain ?? null) as Json });
           order.accept(key(r.ws, r.rig), got?.boot, got?.rev);
+          noteRevSeq(r.rig, got?.revSeq);
           return { until: Number.isSafeInteger(got?.until) ? got.until : (r.signed?.body.exp ?? 0) };
         } catch (error) {
           if (error instanceof PeerRefused && !isTransientRigRefusal(error.message)) throw new Refused(error.message);
@@ -689,7 +705,7 @@ export const RigsLive = Layer.effectDiscard(
           ...(vouched === undefined ? {} : { vouched }),
           reached: h === undefined ? null : h.reached, at: h?.at ?? null,
           ...(load === undefined ? {} : { load }),
-          ...(d === null ? {} : { open: d.open, settings: d.settings, person: d.person, grants: d.grants.map((g) => ({ ...g, stationName: nameOf(cloud, g.station) })), devices: d.devices ?? [] }),
+          ...(d === null ? {} : { open: d.open, offline: d.offline === true, settings: d.settings, person: d.person, grants: d.grants.map((g) => ({ ...g, stationName: nameOf(cloud, g.station) })), devices: d.devices ?? [] }),
           requests: requests.ofRig(ws, rig.id).filter((r) => r.status === "pending" || r.delivered !== true)
             .map((r) => ({
               id: r.id, station: self(), session: r.session, chat: r.chat, title: r.title, by: r.by, reason: r.reason, timeout: r.signed?.body.timeout ?? r.timeout, at: r.at, status: r.status,
@@ -738,6 +754,7 @@ export const RigsLive = Layer.effectDiscard(
     /// longer lists ended, with why when it said.
     const take = (ws: string, rig: string, answer: Json, coalesce = false) => {
       if (!order.accept(key(ws, rig), answer?.boot, answer?.rev)) return;
+      noteRevSeq(rig, answer?.revSeq);
       const d = describedOf(answer);
       heard.set(key(ws, rig), { workspace: ws, rig: d, load: answer?.load ?? null, at: wall.now(), reached: true });
       const ended = answer?.ended;

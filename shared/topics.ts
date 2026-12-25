@@ -140,7 +140,7 @@ export const TOPICS = {
   chatOutline: { station: S, thread: ["u64", "req"] },
   chatSubchats: { station: S, thread: ["u64", "opt"], session: ["string", "opt"], q: S, places: ["bool", "skipFalse"] },
   imageNear: { station: S, thread: ["u64", "opt"], session: ["string", "opt"], path: S, at: ["string", "skip"] },
-  longJobs: { scope: S, every: ["bool", "skipFalse"] },
+  longJobs: { scope: S, every: ["bool", "skipFalse"], summary: ["bool", "skipFalse"] },
   stationRates: { station: S },
   usage: { scope: S, days: ["u32", "skip"], split: ["string", "skip"], only: ["object", "skip"], day: ["string", "skip"], all: ["bool", "skip"], prices: ["bool", "skip"], autoToOwner: ["bool", "skip"] },
   usageWorkload: { scope: S, days: ["u32", "skip"], day: ["string", "skip"], station: ["string", "skip"] },
