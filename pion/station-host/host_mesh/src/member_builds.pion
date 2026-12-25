@@ -62,7 +62,7 @@ fn builds_sql_err(e : sql_db::SqlError) -> String {
 fn open_builds_db_raw(store : station_cloud::CloudStore) -> Result[Option[sql_db::Db], String] {
   let path = db_path_of(store)
   if !(store.fs.exists)(path) { return Ok(None) }
-  match sql_db::Db::attach(path, wait_ms=1000) {
+  match sql_db::Db::attach_brief(path, wait_ms=1000) {
     Ok(db) => Ok(Some(db))
     Err(e) => Err(builds_sql_err(e))
   }
@@ -176,7 +176,7 @@ fn DeviceBuilds::ensure_loaded_checked(self : DeviceBuilds, store : station_clou
 fn open_builds_db(store : station_cloud::CloudStore, wait_ms : Int = BUILDS_DB_WAIT_MS) -> Option[sql_db::Db] {
   let path = db_path_of(store)
   if !(store.fs.exists)(path) { return None }
-  match sql_db::Db::attach(path, wait_ms=wait_ms) {
+  match sql_db::Db::attach_brief(path, wait_ms=wait_ms) {
     Ok(db) => {
       match ensure_builds_tables(db) {
         Ok(_) => Some(db)

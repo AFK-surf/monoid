@@ -336,7 +336,10 @@ fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
                     let now = (src.now)()
                     match most {
                       Some(_) => (working_clock_words(since, most, now), false)
-                      Option::None => {
+                      Option::None =>
+                      if a().wait is Some(_) {
+                        (working_clock_words(since, Option::None, now), false)
+                      } else {
                         let n = settings::field(settings::field(live(), "activity"), "now")
                         let num = fn(k : String) {
                           match settings::field(n, k) {

@@ -134,7 +134,7 @@ fn share_group_tab_label(key : String, title : String) -> String {
 pub fn accounts_share_open(core : settings::Core, scope_ : () -> String) -> Unit {
   let was : signals::Ref[Array[ProfileRow]] = signals::ref_new([])
   let entries = signals::computed(fn(_) {
-    collections::arr_filter(profile_rows_of(accounts_topic(core, scope_()), was), fn(r) { sfbase::has_quota(r.quota) })
+    collections::arr_filter(profile_rows_of(accounts_topic(core, scope_()), was), fn(r) { sfbase::quota_is_now(r.quota) })
   }, same=rows_same, loc="src/sfpages/share_quota.pion@stillfail")
   let all_groups = signals::computed(fn(_) { profile_groups(entries.get()) }, loc="src/sfpages/share_quota.pion@stillfail")
   let chosen_group : signals::Signal[String] = signals::signal("")
@@ -236,7 +236,7 @@ fn share_mask_tabs_node(v : view::View) -> Unit {
 /// Whether the workspace has an account whose allowance a picture can show (its share offered only then).
 pub fn accounts_shareable(core : settings::Core, scope_ : String) -> Bool {
   collections::arr_iter(settings::items(accounts_topic(core, scope_), "items")).any(fn(e) {
-    sfbase::has_quota(sfbase::profile_quota_of(settings::field(settings::field(Some(e), "profile"), "quota")))
+    sfbase::quota_is_now(sfbase::profile_quota_of(settings::field(settings::field(Some(e), "profile"), "quota")))
   })
 }
 

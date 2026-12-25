@@ -69,7 +69,7 @@ test "monoid.link chats: read as they are shown, again as the station tells of a
   lrt_show(core, 2)
   rg_must(asks() == 0, "not read again")
   // (its stream opened: what was told meanwhile was missed)
-  core.link_rooms_moved(LRT_ST)
+  core.link_rooms_stream_opened(LRT_ST)
   rg_must(asks() == 1, "read as its stream opens")
   let _ = rg_answer(st, "GET /link/rooms", 500, "{}")
   rg_must(lrt_now(core).contains("c4"), "a failure takes nothing back")
@@ -94,7 +94,7 @@ test "monoid.link chats: a station from before, one that refuses, and access tha
     lrt_show(core, 1)
     let _ = rt.run_ready()
     let _ = rg_answer(st, "GET /link/rooms", 200, lrt_rooms([lrt_room("c1", "one", 5)]))
-    core.link_rooms_moved(LRT_ST)
+    core.link_rooms_stream_opened(LRT_ST)
     let _ = rt.run_ready()
     let _ = rg_answer(st, "GET /link/rooms", row.0, "{}")
     rg_must(lrt_now(core) == "[]", row.0.to_string() + ": " + lrt_now(core))
@@ -145,5 +145,118 @@ test "monoid.link chats: one row a chat, the latest any station says, and never 
       }
     }
     _ => panic("no items")
+  }
+}
+
+/// How many times the station was asked for its chats, answered or not.
+fn lrt_sent(st : LwStation) -> Int {
+  rg_held(st, "GET /link/rooms") + rg_held(st, "answered GET /link/rooms")
+}
+
+test "monoid.link chats: a read a page began after the stream opened stands as its background reconnect comes late" {
+  for answered in [false, true] {
+    let rt = effect::Runtime::new()
+    let st = LwStation::new(rt)
+    let core = lrt_open(rt, "lrt-late-" + answered.to_string(), st)
+    // (its background reconnect waits its turn: three stations' cold reads out fill the budget)
+    for k in ["q1", "q2", "q3"] {
+      rg_must(core.reconnect_bg_slots.take(k), "a place for " + k)
+    }
+    core.station_stream_opened(LRT_ST)
+    let _ = rt.run_ready()
+    rg_must(core.reconnect_bg_slots.waits(LRT_ST), "its background reconnect waits")
+    rg_must(lrt_sent(st) == 0, "nothing shows them: not read")
+    lrt_show(core, 1)
+    let _ = rt.run_ready()
+    rg_must(lrt_sent(st) == 1, "read as shown")
+    if answered {
+      let _ = rg_answer(st, "GET /link/rooms", 200, lrt_rooms([lrt_room("c1", "one", 5)]))
+    }
+    let opened = core.vault.opening_seq
+    core.reconnect_bg_slots.release("q1")
+    core.reconnect_bg_pump()
+    let _ = rt.run_ready()
+    rg_must(core.vault.opening_seq == opened + 1L, "its background reconnect ran")
+    rg_must(!core.link_rooms.again.contains(LRT_ST), "nothing asked after the read out")
+    if !answered {
+      let _ = rg_answer(st, "GET /link/rooms", 200, lrt_rooms([lrt_room("c1", "one", 5)]))
+    }
+    rg_must(lrt_sent(st) == 1 && rg_held(st, "GET /link/rooms") == 0, answered.to_string() + ": read once: " + lrt_sent(st).to_string())
+    rg_must(lrt_now(core) == "[" + lrt_item("c1", "one", 5) + "]", "what it said shows")
+    core.stop()
+  }
+}
+
+test "monoid.link chats: a read begun before the stream opened, out or answered, is read again as it opens, resumed or not" {
+  for row in [(false, false), (true, false), (false, true), (true, true)] {
+    let (answered, resumed) = row
+    let label = "answered " + answered.to_string() + ", resumed " + resumed.to_string()
+    let rt = effect::Runtime::new()
+    let st = LwStation::new(rt)
+    let core = lrt_open(rt, "lrt-before-" + answered.to_string() + "-" + resumed.to_string(), st)
+    lrt_show(core, 1)
+    let _ = rt.run_ready()
+    rg_must(lrt_sent(st) == 1, label + ": read as shown")
+    if answered {
+      let _ = rg_answer(st, "GET /link/rooms", 200, lrt_rooms([lrt_room("c1", "old", 5)]))
+    }
+    core.station_stream_opened(LRT_ST, resumed=resumed)
+    let _ = rt.run_ready()
+    if !answered {
+      rg_must(lrt_sent(st) == 1 && core.link_rooms.again.contains(LRT_ST), label + ": one after the read out, not beside it")
+      let _ = rg_answer(st, "GET /link/rooms", 200, lrt_rooms([lrt_room("c1", "old", 5)]))
+    }
+    rg_must(lrt_sent(st) == 2 && rg_held(st, "GET /link/rooms") == 1, label + ": read again: " + lrt_sent(st).to_string())
+    let _ = rg_answer(st, "GET /link/rooms", 200, lrt_rooms([lrt_room("c1", "new", 6)]))
+    rg_must(lrt_now(core) == "[" + lrt_item("c1", "new", 6) + "]", label + ": what changed meanwhile shows")
+    rg_must(lrt_sent(st) == 2, label + ": and nothing more")
+    core.stop()
+  }
+}
+
+test "monoid.link chats: told of a change after the stream opened, out or answered, it is read again" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let core = lrt_open(rt, "lrt-told", st)
+  let told = fn() -> Unit { core.station_memory_told(LRT_ST, "link_rooms", base_codec::json_obj([])) }
+  core.station_stream_opened(LRT_ST)
+  let _ = rt.run_ready()
+  lrt_show(core, 1)
+  let _ = rt.run_ready()
+  rg_must(lrt_sent(st) == 1, "read as shown")
+  // (told while the read is out: once more after it)
+  told()
+  let _ = rt.run_ready()
+  rg_must(lrt_sent(st) == 1 && core.link_rooms.again.contains(LRT_ST), "one after the read out")
+  let _ = rg_answer(st, "GET /link/rooms", 200, lrt_rooms([lrt_room("c1", "one", 5)]))
+  rg_must(lrt_sent(st) == 2, "read again for what was told: " + lrt_sent(st).to_string())
+  let _ = rg_answer(st, "GET /link/rooms", 200, lrt_rooms([lrt_room("c1", "two", 6)]))
+  rg_must(!core.link_rooms.again.contains(LRT_ST) && core.link_rooms.fresh.contains(LRT_ST), "said it all")
+  // (told once all was answered: read again at once)
+  told()
+  let _ = rt.run_ready()
+  rg_must(lrt_sent(st) == 3 && !core.link_rooms.fresh.contains(LRT_ST), "read again: " + lrt_sent(st).to_string())
+  let _ = rg_answer(st, "GET /link/rooms", 200, lrt_rooms([lrt_room("c1", "three", 7)]))
+  rg_must(lrt_now(core) == "[" + lrt_item("c1", "three", 7) + "]", "the latest shows")
+  core.stop()
+}
+
+test "monoid.link chats: a stream opening while nothing shows them asks nothing, and they are read as shown" {
+  for resumed in [false, true] {
+    let rt = effect::Runtime::new()
+    let st = LwStation::new(rt)
+    let core = lrt_open(rt, "lrt-unshown-" + resumed.to_string(), st)
+    lrt_show(core, 1)
+    let _ = rt.run_ready()
+    let _ = rg_answer(st, "GET /link/rooms", 200, lrt_rooms([lrt_room("c1", "one", 5)]))
+    let _ = core.handle_wire("{\"id\":1,\"unsubscribe\":true}")
+    core.station_stream_opened(LRT_ST, resumed=resumed)
+    let _ = rt.run_ready()
+    rg_must(lrt_sent(st) == 1, resumed.to_string() + ": not read while nothing shows them")
+    // (what it said may be old now: the next page reads it)
+    lrt_show(core, 2)
+    let _ = rt.run_ready()
+    rg_must(lrt_sent(st) == 2, resumed.to_string() + ": read as shown again")
+    core.stop()
   }
 }

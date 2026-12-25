@@ -51,7 +51,9 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   workspaces out (`is_rig_allowed_rpc_method`, `OUTSIDE_METHODS`), and a request flagged as theirs is refused here.
   Methods answering with bytes stay off the hub (`station_mesh::HUB_STREAM_ONLY_METHODS`). Nothing of it goes to
   `cloud/`.
-- A failed exchange is tried again with a backoff and said once until it works; never a timer to look for changes.
+- A failed exchange is tried again with a backoff and said once until it works; never a timer to look for changes. One
+  this station had no slot for is no failure of the other's: it is due as slots free (`PlaneInbox::watch_slots`), its
+  backoff not grown, and never waits for one on a syncing thread, which answers the workspace's members too.
 - A plugin's tool is listed and called from one reckoning (`reckon`: the registry read and its head checked once;
   `Reckoning::usable`, not quarantined, `tool:<name>` granted; a listing reads no module, a call its own through
   `load_entry`), and every policy check of a call is given the effective manifest

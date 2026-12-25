@@ -159,6 +159,7 @@ function world(profiles: Json[]) {
         shareMoves: {
           move: (pid, to, made) => st.sharing.moveProfile(pid, to, undefined, made),
           unshare: (share, sts) => st.sharing.unshareMoved(share, sts),
+          canLendTo: (pid, to) => st.sharing.canLendTo(pid, to),
           lend: (pid, to) => st.sharing.lendTo(pid, to),
           unlend: (share, to, made, widened) => st.sharing.unlend(share, to, made, widened),
         },

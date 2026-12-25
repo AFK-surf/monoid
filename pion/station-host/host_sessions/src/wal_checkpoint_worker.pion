@@ -63,6 +63,7 @@ pub fn run_wal_checkpoint_worker(
   while !host_runtime::cancelled(token) {
     if checkpoint_handover(handover) { break }
     last_dv = tracked_checkpoint_step(db, last_dv, in_flight)
+    sql_db::rest_brief()
     if checkpoint_handover(handover) { break }
     // (a look with nothing committed since reads one pragma and writes nothing)
     // timer: the log written into the database at most once a WAL_CHECKPOINT_INTERVAL_MS (read/pool.ts CHECKPOINT_MS)

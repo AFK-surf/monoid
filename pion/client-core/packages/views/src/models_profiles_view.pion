@@ -255,6 +255,18 @@ fn conform_quota_mpv(raw : base_codec::Json, lang : String, times : Bool) -> bas
         _ => None
       }
       push_opt_str(out, "creditsText", match credits_said { Some(t) => Some(t); None => j_opt_str(raw, "creditsText") })
+      // (what was last read of one that cannot be read now, its times kept for the row's clock)
+      match (times, base_codec::json_get(raw, "last")) {
+        (true, Some(base_codec::Json::Obj(lf))) => {
+          let last = base_codec::Json::Obj(lf)
+          let lo : Array[(String, base_codec::Json)] = []
+          match base_codec::json_get(last, "checkedAt") { Some(at) => lo.push(("checkedAt", at)); None => () }
+          let drawn = conform_quota_mpv(last, lang, true)
+          lo.push(("windows", match base_codec::json_get(drawn, "windows") { Some(ws) => ws; None => base_codec::json_arr([]) }))
+          out.push(("last", base_codec::json_obj(lo)))
+        }
+        _ => ()
+      }
       base_codec::json_obj(out)
     }
     _ => base_codec::json_null()

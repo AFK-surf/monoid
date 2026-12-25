@@ -427,7 +427,7 @@ test "parity(share-allow-auto): restarted host probes describe on demand before 
   mesh.cleanup()
 }
 
-test "parity(share-allow-auto): lend_to off-whitelist widens allow keeping allowAuto, unlend restores whitelist, and explicit among drops allowAuto" (w : World) {
+test "parity(share-allow-auto): lend_to off-whitelist refuses without widening allow, and explicit among drops allowAuto" (w : World) {
   station_sys::set_world(w)
   let mesh = ShareMesh::new()
   let a_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -440,23 +440,19 @@ test "parity(share-allow-auto): lend_to off-whitelist widens allow keeping allow
 
   let _ = a.sharing.share_profile(None, "deepseek", "{\"on\":true,\"allow\":null,\"allowAuto\":true}", "lin@example.com")
   mesh.settle([a_id, b_id, c_id])
+  let share_id = jstr(jget(sa_prof(a.data, "deepseek"), "share"), "id")
 
-  // Move-lending to off-whitelist C widens allow=[C] while keeping allowAuto=true and places copy at once.
+  // Move-lending to off-whitelist C refuses without widening allow or sending a copy.
   let lent_ch : Channel[Result[LentShare, String]] = Channel::new(1)
   a.sharing.lend_to(None, "deepseek", c_id, "w", lent_ch)
   mesh.pump()
-  let lent = match lent_ch.try_recv() { Ok(Some(Ok(l))) => l; Ok(Some(Err(e))) => panic("lend_to err: " + e); _ => panic("no lend_to reply") }
-  debug_assert(lent.widened && !lent.made, "widened existing allowAuto share")
-  let share_after_lend = jget(sa_prof(a.data, "deepseek"), "share")
-  debug_assert(jtrue(share_after_lend, "allowAuto") && json_strings(jget(share_after_lend, "allow")) == [c_id], "allow=[C], allowAuto=true")
-  debug_assert(sa_has_copy(c, lent.share), "C received copy immediately via share.borrow")
-
-  // Unlend restores allow=null, allowAuto=true and removes C's copy on settle.
-  debug_assert(a.sharing.unlend(None, lent.share, c_id, lent.made, lent.widened), "unlend ok")
-  let share_after_unlend = jget(sa_prof(a.data, "deepseek"), "share")
-  debug_assert(jtrue(share_after_unlend, "allowAuto") && (jget(share_after_unlend, "allow") is Null), "restored allow=null, allowAuto=true")
-  mesh.settle([a_id, b_id, c_id])
-  debug_assert(!sa_has_copy(c, lent.share) && sa_has_copy(b, lent.share), "C loses copy after unlend")
+  match lent_ch.try_recv() {
+    Ok(Some(Err(e))) => debug_assert(e.contains("not shared") || e.contains("未共享给目标"), "expected not shared refusal: " + e)
+    _ => panic("expected lend_to refusal for off-whitelist C")
+  }
+  let share_after = jget(sa_prof(a.data, "deepseek"), "share")
+  debug_assert(jtrue(share_after, "allowAuto") && (jget(share_after, "allow") is Null), "allow=null, allowAuto=true unchanged")
+  debug_assert(!sa_has_copy(c, share_id) && sa_has_copy(b, share_id), "C has no copy, B keeps whitelist copy")
 
   // Choosing explicitly among workspace stations drops allowAuto and starts from whitelist stations.
   let body = base_codec::json_stringify(base_codec::json_obj([
@@ -472,7 +468,7 @@ test "parity(share-allow-auto): lend_to off-whitelist widens allow keeping allow
   allowed.sort()
   debug_assert(allowed == [a_id, c_id], "explicit allow=[A, C]")
   mesh.settle([a_id, b_id, c_id])
-  debug_assert(!sa_has_copy(b, lent.share) && sa_has_copy(c, lent.share), "B loses copy, C gains copy")
+  debug_assert(!sa_has_copy(b, share_id) && sa_has_copy(c, share_id), "B loses copy, C gains copy")
   mesh.cleanup()
 }
 

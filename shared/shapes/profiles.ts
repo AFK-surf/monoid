@@ -298,7 +298,12 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["resets", opt(vec("QuotaReset")), { doc: "As Quota's." }],
     ["machines", opt(vec("ProfileMachine")), { doc: "As Quota's: a row each in a section of their own on its page." }],
     ["time", opt(map("Ago")), { doc: "When it was read (`checkedAt`), in words." }],
+    ["last", opt("QuotaLast"), { doc: "What was last read of one that cannot be read now; absent where it can, where nothing ever was, once all of it has refilled, and from a station of before." }],
   ], { doc: "An allowance as a profile's row, chips and page read it (quota_chip.mbt, profiles.mbt quota_section, accounts.mbt):\neach window's chip, why it cannot be read, its credits, its resets, its machines, when it was read. The rest of a\nQuota (its plan, its credits' figures, its windows' percentages and times, what its machines' words are made of) is the\ncore's." }),
+  QuotaLast: struct([
+    ["ago", "String", { doc: "How long ago it was read, in words." }],
+    ["windows", vec("PickQuotaWindow"), { doc: "Its windows then, but those that have refilled since." }],
+  ], { doc: "What was last read of an allowance, shown greyed with its age while it cannot be read. No account is picked by it." }),
   ProfileMachine: struct([
     ["id", "String"],
     ["title", "String", { doc: "As QuotaMachine's." }],
@@ -509,6 +514,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["windows", vec("RowQuotaWindow")],
     ["detail", opt("String"), { said: true }],
     ["creditsText", opt("String")],
+    ["last", opt("QuotaLast"), { doc: "As ProfileQuota's." }],
   ], { doc: "An allowance as an account's row draws it: its windows' chips, why it has none, its credits." }),
   WorkspaceProfile: struct([
     ["key", "String", { doc: "The share's id, or station/profile for one on a station only." }],

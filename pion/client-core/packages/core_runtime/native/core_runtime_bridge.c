@@ -8,6 +8,7 @@
 #endif
 #include "core_former_file.h"
 #include "core_offcpu.h"
+#include "core_turn_watch.h"
 #include "core_worker_slot.h"
 
 #ifdef _MSC_VER
@@ -1139,6 +1140,20 @@ int64_t pion_core_process_cpu_us(void) {
 
 int64_t pion_core_asleep_us(void) {
     return pion_core_offcpu_asleep_us_raw();
+}
+
+// A turn of the core's thread begins and ends (`core_turn_watch.h`), and what was seen of the one that ended last where
+// it was slow: at most `cap` bytes of JSON into `out`, its length, 0 where nothing was (every platform but Android).
+void pion_core_turn_begin(void) {
+    ctw_begin();
+}
+
+void pion_core_turn_end(void) {
+    ctw_end();
+}
+
+int64_t pion_core_turn_seen(char *out, int64_t cap) {
+    return out == NULL || cap <= 0 ? 0 : ctw_take(out, (size_t)cap);
 }
 
 int32_t pion_core_dscp_supported(void) {

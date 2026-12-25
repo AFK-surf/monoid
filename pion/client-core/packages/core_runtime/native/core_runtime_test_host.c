@@ -251,6 +251,39 @@ int64_t pion_rt_test_process_reads(void) {
     return g_process_reads;
 }
 
+// What was seen of a slow turn (`core_turn_watch.h`), as the test says, else nothing; the turns begun and ended, and
+// how often it was asked.
+static char g_turn_seen[512];
+static int64_t g_turn_seen_n = 0;
+static int64_t g_turns_begun = 0;
+static int64_t g_turns_ended = 0;
+static int64_t g_turn_seen_asked = 0;
+
+void pion_core_turn_begin(void) {
+    g_turns_begun++;
+}
+
+void pion_core_turn_end(void) {
+    g_turns_ended++;
+}
+
+int64_t pion_core_turn_seen(char *out, int64_t cap) {
+    g_turn_seen_asked++;
+    int64_t n = g_turn_seen_n <= cap ? g_turn_seen_n : 0;
+    memcpy(out, g_turn_seen, (size_t)n);
+    return n;
+}
+
+void pion_rt_test_set_turn_seen(const char *said, int64_t n) {
+    g_turn_seen_n = n > 0 && n <= (int64_t)sizeof(g_turn_seen) ? n : 0;
+    if (g_turn_seen_n > 0) memcpy(g_turn_seen, said, (size_t)g_turn_seen_n);
+}
+
+// `which`: 0 the turns begun, 1 those ended, 2 how often what was seen was asked.
+int64_t pion_rt_test_turns(int32_t which) {
+    return which == 0 ? g_turns_begun : which == 1 ? g_turns_ended : g_turn_seen_asked;
+}
+
 // The app's messages waiting on the core thread (`core_pion.c` `mb_core_queued`), as the test says; and how long the
 // one being handled waited (`mb_core_taken_wait_ms`).
 void pion_rt_test_set_queued(int64_t n, int64_t taken_wait_ms) {
