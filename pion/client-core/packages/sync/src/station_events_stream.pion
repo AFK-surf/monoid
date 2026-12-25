@@ -400,7 +400,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
             deferred_heard[0] = Some(id)
           }
         }
-        Some(id) if b.is_open() && self.heard_commit_timer.is_some() && self.heard_saved_within_minute() => {
+        Some(id) if !staged.nested && b.is_open() && self.heard_commit_timer.is_some() && self.mirror.commit_timer.is_some() && self.db.has_soon_open() && self.heard_saved_within_minute() => {
           // Throttle station_heard writes across burst writes too; kept in memory for stop/hidden/outbox flush.
           staged.deferred_id = Some(id)
         }

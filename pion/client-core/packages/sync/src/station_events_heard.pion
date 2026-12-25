@@ -26,6 +26,7 @@ struct MirrorSoon {
   mut pending_commit : Bool
   mut heard_saved : Option[(store::EventCursor, Int64)]
   mut heard_unflushed : Option[(store::EventCursor, String)]
+  mut heard_solo_batch : Option[(Int64, store::EventCursor, String, Option[(store::EventCursor, Int64)])]
   mut should_flush_soon : () -> Bool
   mut on_stream_sql_fail : Option[() -> Unit]
 }
@@ -40,6 +41,7 @@ fn MirrorSoon::new(db : sql::Sql) -> MirrorSoon {
     pending_commit: false,
     heard_saved: None,
     heard_unflushed: None,
+    heard_solo_batch: None,
     should_flush_soon: fn() -> Bool { false },
     on_stream_sql_fail: None,
   }
@@ -80,6 +82,7 @@ fn StationEvents::mirror_note_pending(self : StationEvents) -> Unit {
   self.mirror.soon_commits = self.db.soon_commit_count()
   self.mirror.soon_losses = self.db.soon_rollback_count()
   self.mirror.pending_commit = true
+  self.mirror.heard_solo_batch = None
 }
 
 fn StationEvents::mirror_sync_soon_losses(self : StationEvents) -> Bool {
@@ -105,6 +108,7 @@ fn StationEvents::mirror_sync_soon_losses(self : StationEvents) -> Bool {
   self.mirror.soon_losses = losses
   self.mirror.heard_saved = None
   self.mirror.heard_unflushed = None
+  self.mirror.heard_solo_batch = None
   self.clear_overview_baselines(clear_disk=false)
   self.rd.let_go_kept()
   self.replay_reset_from_sqlite()
@@ -157,13 +161,29 @@ pub fn ClientCore::sync_soon_losses_all(self : ClientCore) -> Unit {
   }
 }
 
+fn StationEvents::heard_reset_soon(self : StationEvents, db : sql::Sql) -> Unit {
+  self.heard_soon_batch = 0L
+  self.heard_soon_commits = db.soon_commit_count()
+  self.heard_soon_losses = db.soon_rollback_count()
+  self.heard_pending_commit = false
+  self.mirror.heard_solo_batch = None
+}
+
+fn StationEvents::heard_note_pending(self : StationEvents) -> Unit {
+  self.heard_soon_batch = self.db.soon_batch()
+  self.heard_soon_commits = self.db.soon_commit_count()
+  self.heard_soon_losses = self.db.soon_rollback_count()
+  self.heard_pending_commit = true
+  self.mirror.heard_solo_batch = None
+}
+
 fn StationEvents::note_sse_burst_written(self : StationEvents, wrote : Bool) -> Unit {
   if wrote {
     if self.mirror.pending_commit {
-      self.heard_soon_losses = self.db.soon_rollback_count()
-      self.heard_pending_commit = true
+      self.heard_note_pending()
     } else {
       self.heard_pending_commit = false
+      self.mirror.heard_solo_batch = None
     }
   }
 }
@@ -222,10 +242,15 @@ fn StationEvents::mirror_in_tx_held[T](
               let _ = self.stage_heard_deferred(false)
               match self.db.flush_soon() {
                 sql::SqlResult::Err(e) => {
+                  self.heard_sync_soon_losses()
                   let _ = self.handle_deferred_commit_loss_if_any()
                   return sql::SqlResult::Err(e)
                 }
-                sql::SqlResult::Ok(_) => self.mirror.pending_commit = false
+                sql::SqlResult::Ok(_) => {
+                  self.mirror.pending_commit = false
+                  self.heard_pending_commit = false
+                  self.mirror.heard_solo_batch = None
+                }
               }
             }
           }
@@ -271,7 +296,7 @@ fn StationEvents::heard_released(self : StationEvents, staged : HeardStaged) -> 
         store::heard_stage_in_soon(self.db, self.workspace, self.heard_address(), id)
       }
       None => match staged.deferred_id {
-        Some(id) if (self.mirror.should_flush_soon)() => {
+        Some(id) if self.db.has_soon_open() && (self.mirror.should_flush_soon)() => {
           match store::heard_stage_in_soon(self.db, self.workspace, self.heard_address(), id) {
             sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
             sql::SqlResult::Ok(_) => {
@@ -306,9 +331,33 @@ pub fn StationEvents::set_heard_commit_timer(self : StationEvents, timer : (() -
 }
 
 fn StationEvents::heard_sync_soon_losses(self : StationEvents) -> Unit {
-  if self.heard_pending_commit && self.db.soon_rollback_count() != self.heard_soon_losses {
-    self.heard_forget_kept()
-    self.heard_pending_commit = false
+  if !self.heard_pending_commit {
+    return
+  }
+  let losses = self.db.soon_rollback_count()
+  let commits = self.db.soon_commit_count()
+  if losses == self.heard_soon_losses {
+    if commits != self.heard_soon_commits && (!self.db.has_soon_open() || self.db.soon_batch() != self.heard_soon_batch) {
+      self.heard_pending_commit = false
+      self.mirror.heard_solo_batch = None
+    }
+    return
+  }
+  let ended = self.db.soon_batch() - self.heard_soon_batch + (if self.db.has_soon_open() { 0L } else { 1L })
+  let settled = ended > 0L && commits - self.heard_soon_commits == ended
+  self.heard_pending_commit = false
+  if settled {
+    self.mirror.heard_solo_batch = None
+    return
+  }
+  self.heard_soon_losses = losses
+  match self.mirror.heard_solo_batch {
+    Some((batch, cursor_snap, id, prev_saved)) if batch == self.db.soon_batch() && physical_equal(cursor_snap, self.cursor) => {
+      self.mirror.heard_solo_batch = None
+      self.mirror.heard_saved = prev_saved
+      self.mirror.heard_unflushed = Some((cursor_snap, id))
+    }
+    _ => self.heard_forget_kept()
   }
 }
 
@@ -398,6 +447,7 @@ pub fn StationEvents::heard_reading(self : StationEvents) -> Int {
   self.heard_pending_commit = false
   self.mirror.heard_saved = None
   self.mirror.heard_unflushed = None
+  self.mirror.heard_solo_batch = None
   self.cursor.reading()
   self.cursor.restored = false
   self.handoff.restored_shared_pending = false
@@ -489,6 +539,7 @@ fn StationEvents::heard_write(self : StationEvents, keep : Option[String]) -> Un
 fn StationEvents::heard_forget_kept(self : StationEvents) -> Unit {
   self.mirror.heard_saved = None
   self.mirror.heard_unflushed = None
+  self.mirror.heard_solo_batch = None
   self.cursor.forget_kept()
 }
 
@@ -559,19 +610,31 @@ fn StationEvents::stage_heard_deferred(self : StationEvents, write_if_idle : Boo
         sql::SqlResult::Err(e)
       }
       sql::SqlResult::Ok(_) => {
-        self.heard_soon_losses = self.db.soon_rollback_count()
-        self.heard_pending_commit = true
+        self.heard_note_pending()
         self.heard_saved_now()
         sql::SqlResult::Ok(())
       }
     }
   } else {
+    let solo = !self.mirror.pending_commit && !self.heard_pending_commit
+    let cursor_snap = self.cursor
+    let prev_saved = self.mirror.heard_saved
     match self.heard_store(id) {
       sql::SqlResult::Err(e) => {
-        self.heard_forget_kept()
+        if solo && physical_equal(cursor_snap, self.cursor) {
+          self.mirror.heard_saved = prev_saved
+          self.mirror.heard_unflushed = Some((cursor_snap, id))
+        } else {
+          self.heard_forget_kept()
+        }
         sql::SqlResult::Err(e)
       }
-      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+      sql::SqlResult::Ok(_) => {
+        if solo && self.db.has_soon_open() {
+          self.mirror.heard_solo_batch = Some((self.db.soon_batch(), cursor_snap, id, prev_saved))
+        }
+        sql::SqlResult::Ok(())
+      }
     }
   }
 }
@@ -601,8 +664,7 @@ fn StationEvents::heard_store(self : StationEvents, id : String) -> sql::SqlResu
     Some(timer) => match store::heard_put_soon(self.db, self.workspace, self.heard_address(), id, timer, deadline_ms=Some(self.db.shell.rt.now() + HEARD_FLUSH_MS.to_int64())) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => {
-        self.heard_soon_losses = self.db.soon_rollback_count()
-        self.heard_pending_commit = true
+        self.heard_note_pending()
         sql::SqlResult::Ok(())
       }
     }

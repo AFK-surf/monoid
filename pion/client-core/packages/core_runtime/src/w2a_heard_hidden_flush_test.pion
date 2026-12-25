@@ -85,3 +85,141 @@ test "w2a core_runtime hide flushes throttled station_heard when idle, co-staged
 
   pf_close(f, "w2a hidden flush")
 }
+
+test "w2a core_runtime P1-1 outer savepoint rollback cannot leave throttled heard_unflushed ahead of entries" {
+  let f = pf_open(1)
+  let st = pf_address(1)
+  let db = f.sess.core.db
+  let ev = match f.sess.core.station_events(st) {
+    Some(v) => v
+    None => panic("missing station_events for " + st)
+  }
+  let _ = db.flush_soon()
+  let _ = match ev.apply_sse_batch([wire::Event::{ id: Some("af.1"), name: "workload", data: "{}" }]) {
+    sql::SqlResult::Ok(n) => n
+    sql::SqlResult::Err(e) => panic("seed heard: " + e.message)
+  }
+  wc_after(f, 5000)
+  pf_must(store::heard_read(db, IT_WS1, st) == Some("af.1"), "seed af.1 committed")
+
+  let schedule = fn(_cb : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let outer_res = db.in_soon_tx(schedule, fn(_outer : sql::Burst) -> sql::SqlResult[Unit] {
+    let rb = sql::Burst::new(db).in_tx(fn(sp : sql::Burst) -> sql::SqlResult[Unit] {
+      match sp.begin() {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      pf_must(db.in_savepoint(), "outer savepoint open before apply_sse_batch")
+      let _ = match ev.apply_sse_batch([wire::Event::{ id: Some("af.2"), name: "thread", data: "{\"id\":88,\"entries\":[{\"n\":1,\"thread\":88,\"kind\":\"message\",\"text\":\"rolled back\"}]}" }]) {
+        sql::SqlResult::Ok(n) => n
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      sql::SqlResult::Err(shell::ShellError::{ message: "outer savepoint failed" })
+    })
+    pf_must(rb is sql::SqlResult::Err(_), "inner savepoint rolled back")
+    sql::SqlResult::Ok(())
+  })
+  pf_must(outer_res is sql::SqlResult::Ok(_), "outer soon_tx survived savepoint rollback")
+  wc_hide(9601)
+  f.sess.core.stop()
+  pf_must(store::history_entry_numbers(db, st, 88) == [], "entries rolled back")
+  pf_must(store::heard_read(db, IT_WS1, st) == Some("af.1"), "disk cursor must stay at af.1 after outer savepoint rollback, got " + store::heard_read(db, IT_WS1, st).unwrap_or("None"))
+  pf_close(f, "w2a p1-1")
+}
+
+test "w2a core_runtime P1-2 unrelated soon_tx rollback cannot clear committed heard_unflushed" {
+  let f = pf_open(1)
+  let st = pf_address(1)
+  let db = f.sess.core.db
+  let ev = match f.sess.core.station_events(st) {
+    Some(v) => v
+    None => panic("missing station_events for " + st)
+  }
+  let _ = db.flush_soon()
+  let _ = match ev.apply_sse_batch([wire::Event::{ id: Some("af.1"), name: "workload", data: "{}" }]) {
+    sql::SqlResult::Ok(n) => n
+    sql::SqlResult::Err(e) => panic("seed af.1: " + e.message)
+  }
+  wc_after(f, 5000)
+  let _ = match ev.apply_sse_batch([wire::Event::{ id: Some("af.2"), name: "session", data: "{\"key\":\"s-p12\",\"process\":\"running\",\"turns\":1,\"pending\":0,\"lastActiveAt\":1000}" }]) {
+    sql::SqlResult::Ok(n) => n
+    sql::SqlResult::Err(e) => panic("af.2: " + e.message)
+  }
+  wc_after(f, 4000)
+  wc_hide(9602)
+  pf_must(store::heard_read(db, IT_WS1, st) == Some("af.2"), "hide persisted af.2")
+  wc_show(9603)
+  let _ = match ev.apply_sse_batch([wire::Event::{ id: Some("af.3"), name: "session", data: "{\"key\":\"s-p12\",\"process\":\"running\",\"turns\":2,\"pending\":0,\"lastActiveAt\":2000}" }]) {
+    sql::SqlResult::Ok(n) => n
+    sql::SqlResult::Err(e) => panic("af.3: " + e.message)
+  }
+  wc_after(f, 4000)
+  pf_must(!db.has_soon_open() && store::heard_read(db, IT_WS1, st) == Some("af.2"), "af.3 committed data, cursor throttled at af.2")
+
+  let schedule = fn(_cb : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  match store::pref_put_soon_staged(db, IT_WS1, "links", "[[\"p12\",\"1\"]]", schedule) {
+    sql::SqlResult::Err(e) => panic("stage links: " + e.message)
+    _ => ()
+  }
+  f.s.fail_commits = 1
+  pf_must(db.flush_soon() is sql::SqlResult::Err(_), "unrelated pref batch rolled back")
+  wc_hide(9604)
+  pf_must(store::heard_read(db, IT_WS1, st) == Some("af.3"), "unrelated rollback must not clear committed af.3 cursor, got " + store::heard_read(db, IT_WS1, st).unwrap_or("None"))
+  pf_close(f, "w2a p1-2")
+}
+
+test "w2a core_runtime P2-1 idle hide transient COMMIT failure preserves heard_unflushed while uncommitted rollback clears it" {
+  // (a) Data already committed, cursor throttled at af.1: first hide fails COMMIT -> retry persists af.2.
+  let f = pf_open(1)
+  let st = pf_address(1)
+  let db = f.sess.core.db
+  let ev = match f.sess.core.station_events(st) {
+    Some(v) => v
+    None => panic("missing station_events for " + st)
+  }
+  let _ = db.flush_soon()
+  let _ = match ev.apply_sse_batch([wire::Event::{ id: Some("af.1"), name: "workload", data: "{}" }]) {
+    sql::SqlResult::Ok(n) => n
+    sql::SqlResult::Err(e) => panic("seed af.1: " + e.message)
+  }
+  wc_after(f, 5000)
+  let _ = match ev.apply_sse_batch([wire::Event::{ id: Some("af.2"), name: "session", data: "{\"key\":\"s-p21\",\"process\":\"running\",\"turns\":1,\"pending\":0,\"lastActiveAt\":1000}" }]) {
+    sql::SqlResult::Ok(n) => n
+    sql::SqlResult::Err(e) => panic("af.2: " + e.message)
+  }
+  wc_after(f, 4000)
+  pf_must(!db.has_soon_open() && store::heard_read(db, IT_WS1, st) == Some("af.1"), "af.2 data committed, cursor throttled at af.1")
+  f.s.fail_commits = 1
+  wc_hide(9605)
+  pf_must(store::heard_read(db, IT_WS1, st) == Some("af.1"), "failed idle hide left af.1")
+  wc_show(9606)
+  wc_hide(9607)
+  pf_must(store::heard_read(db, IT_WS1, st) == Some("af.2"), "retry hide must persist af.2, got " + store::heard_read(db, IT_WS1, st).unwrap_or("None"))
+  pf_close(f, "w2a p2-1a")
+
+  // (b) Uncommitted data + hide COMMIT failure -> stop must stay strictly at af.1.
+  let f2 = pf_open(1)
+  let st2 = pf_address(1)
+  let db2 = f2.sess.core.db
+  let ev2 = match f2.sess.core.station_events(st2) {
+    Some(v) => v
+    None => panic("missing station_events for " + st2)
+  }
+  let _ = db2.flush_soon()
+  let _ = match ev2.apply_sse_batch([wire::Event::{ id: Some("af.1"), name: "workload", data: "{}" }]) {
+    sql::SqlResult::Ok(n) => n
+    sql::SqlResult::Err(e) => panic("seed b af.1: " + e.message)
+  }
+  wc_after(f2, 5000)
+  let _ = match ev2.apply_sse_batch([wire::Event::{ id: Some("af.2"), name: "thread", data: "{\"id\":88,\"entries\":[{\"n\":1,\"thread\":88,\"kind\":\"message\",\"text\":\"lost\"}]}" }]) {
+    sql::SqlResult::Ok(n) => n
+    sql::SqlResult::Err(e) => panic("b af.2: " + e.message)
+  }
+  pf_must(db2.has_soon_open(), "b af.2 still uncommitted")
+  f2.s.fail_commits = 1
+  wc_hide(9608)
+  f2.sess.core.stop()
+  pf_must(store::history_entry_numbers(db2, st2, 88) == [], "b entry rolled back")
+  pf_must(store::heard_read(db2, IT_WS1, st2) == Some("af.1"), "b disk cursor stays at af.1")
+  pf_close(f2, "w2a p2-1b")
+}

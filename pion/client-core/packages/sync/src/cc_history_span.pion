@@ -101,7 +101,7 @@ fn ClientCore::history_in_tx[T](self : ClientCore, f : (sql::Burst) -> sql::SqlR
             self.sync_soon_losses_all()
             return sql::SqlResult::Err(e)
           }
-          sql::SqlResult::Ok(_) => ()
+          sql::SqlResult::Ok(_) => self.sync_soon_losses_all()
         }
       }
       sql::SqlResult::Ok(out)
