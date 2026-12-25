@@ -1313,9 +1313,16 @@ pub fn seq_key(station : String, thread : Double, seq : Double) -> String {
 }
 
 ///|
-/// What is left up long in workspace `ws` as it is asked (the `longJobs` topic): one ask wherever it is read.
+/// What is left up long in workspace `ws` as it is asked (the `longJobs` topic): one ask wherever its rows are read.
 pub fn long_jobs_asked(ws : String) -> collections::OrderedMap[String, codec::Json] {
   ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(ws))]; collections::ordered_map_from_array(pairs) })
+}
+
+///|
+/// What the bell reads of those left up long in workspace `ws` (the `longJobs` topic's `summary`): whether they light it
+/// and which they are, no row of them. Held all along; the rows are asked only as what lists them opens.
+pub fn long_jobs_summary_asked(ws : String) -> collections::OrderedMap[String, codec::Json] {
+  collections::ordered_map_from_array([("scope", codec::Json::String(ws)), ("summary", codec::Json::True)])
 }
 
 ///|
@@ -1336,14 +1343,14 @@ pub fn long_jobs(src : Source, w : Workspace) -> Int {
 }
 
 ///|
-/// What is left up long in the workspace in view (the `longJobs` topic) held by node `v` from when it is made, asked
-/// with the chats' list it shows under (Home's) rather than once that list has come: Home opens on both (sfapp's
-/// home_opens).
+/// What the bell reads of those left up long in the workspace in view (long_jobs_summary_asked) held by node `v` from
+/// when it is made, asked with the chats' list it shows under (Home's) rather than once that list has come: Home opens
+/// on both (sfapp's home_opens). None where `inbox` is on: the bell reads none of them then.
 pub fn long_jobs_read(v : view::View, src : Source, workspace : () -> Option[Workspace]) -> Unit {
   v.reacts(fn() {
     match workspace() {
-      Some(w) => src.topic("longJobs", long_jobs_asked(w.id)).get().value is Some(_)
-      Option::None => false
+      Some(w) if !inbox_on(src) => src.topic("longJobs", long_jobs_summary_asked(w.id)).get().value is Some(_)
+      _ => false
     }
   }, fn(_) { () })
 }
@@ -1382,14 +1389,14 @@ pub fn long_stop(station : String, job : Option[codec::Json]) -> (String, codec:
 /// Whether those left up long light the rail's bell (the `longJobs` topic's `lit`: one it has not shown yet, and the
 /// bell lit by them).
 pub fn long_jobs_lit(src : Source, w : Workspace) -> Bool {
-  settings::flag(src.topic("longJobs", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(w.id))]; collections::ordered_map_from_array(pairs) })).get().value, "lit")
+  settings::flag(src.topic("longJobs", long_jobs_summary_asked(w.id)).get().value, "lit")
 }
 
 ///|
 /// The bell has shown those left up long: kept, so they no longer light it (`prefs.set {jobsSeen}` with the
 /// `longJobs` topic's `ids`).
 pub fn long_jobs_seen(src : Source, w : Workspace) -> Unit {
-  let ids = settings::field(src.topic("longJobs", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(w.id))]; collections::ordered_map_from_array(pairs) })).get().value, "ids").unwrap_or(codec::Json::Array([]))
+  let ids = settings::field(src.topic("longJobs", long_jobs_summary_asked(w.id)).get().value, "ids").unwrap_or(codec::Json::Array([]))
   let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   m.set(w.id, ids)
   (src.call)("prefs.set", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("jobsSeen", codec::Json::Object(m))]; collections::ordered_map_from_array(pairs) })), answer_unread)

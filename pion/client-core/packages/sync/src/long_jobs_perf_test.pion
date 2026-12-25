@@ -160,6 +160,9 @@ test "longJobs SQLite: keep the other eighteen visible stations and read the rem
   for i in 2..<20 { rest.push(cf_brief(ch_st("st" + i.to_string()), "S")) }
   ts_must(core.chat_station_parts(rest).length() == 18, "visible")
   let start = rt.now() - 2L * LJF_HR
+  // (the viewer's Slack identities are read as a job's chat one of Slack's began is met)
+  ljs_chat(core, core.station, "c", 1, true, LJC_SLACK_LIN)
+  ljs_chat(core, ch_st("st1"), "far", 1, true, LJC_SLACK_LIN)
   ljf_jobs(core, core.station, [ljf_job("local", "c", start), ljf_job("remote", "remote:" + CH_WS + ":st1:far", start)])
   let memo = core.overview_cache.station_rows
   let at = sh.ran.length()

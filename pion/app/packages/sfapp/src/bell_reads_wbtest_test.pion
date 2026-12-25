@@ -1,6 +1,7 @@
 import "codec"
 import "collections"
 import "settings"
+import "sf"
 import "sfbase"
 import "sfdesk"
 import "sffixture"
@@ -412,4 +413,84 @@ fn bell_card_again(quick : Bool) -> Unit {
   // (and it can be let go again)
   let_go()
   if quick && replies.v != 3 { panic("both returned cards must accept a new answer") }
+}
+
+///|
+/// The `longJobs` asks on the wire in `heard` from `from`: how many of the summary, how many of the rows.
+fn long_jobs_wire(heard : Array[String], from : Int) -> (Int, Int) {
+  let mut summary = 0
+  let mut rows = 0
+  for i in from..<heard.length() {
+    let h = heard[i]
+    if h.starts_with("out ") && h.contains("\"subscribe\"") && h.contains("\"topic\":\"longJobs\"") {
+      if h.contains("\"summary\":true") { summary += 1 } else { rows += 1 }
+    }
+  }
+  (summary, rows)
+}
+
+///|
+/// Home over a core that has something left up long, `inbox` as given, its long jobs' rows and the marks' items
+/// open_late_ms late.
+fn bell_reads_tester(heard : Array[String], inbox~ : Bool, w~ : Double, h~ : Double) -> ui::Tester {
+  let base = sffixture::fixture("home")
+  let src : sfbase::Source = sfbase::Source::{ ..sffixture::round_trip_again(sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let got = (base.topic_read)(name, params)
+    match (name, got.value) {
+      ("longJobs", _) => sfbase::Topic::{ ..got, value: Some(open_jobs_shared()) }
+      ("prefs", Some(.Object(m))) => {
+        let prefs = m.copy()
+        prefs.set("features", settings::obj([("inbox", if inbox { codec::Json::True } else { codec::Json::False })]))
+        sfbase::Topic::{ ..got, value: Some(codec::Json::Object(prefs)) }
+      }
+      _ => got
+    }
+  } }, 0.0, heard=fn(l) { heard.push(l) }, late=fn(name, params) {
+    if (name == "longJobs" || name == "workspaceMarks") && !params.contains("summary") { open_late_ms } else { 0.0 }
+  }), reads_ahead: fn() { true } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=if w < 600.0 { 2 } else { 0 }, loc="src/sfapp/bell_reads_wbtest_test.pion@stillfail")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+test "the bell holds only the summary of what is left up long; pressed, its panel opens whole once the rows come, and lets them go as it closes" {
+  for size in [(390.0, 844.0), (1280.0, 800.0)] {
+    let at = size.0.to_string()
+    new_run()
+    let heard : Array[String] = []
+    let t = bell_reads_tester(heard, inbox=false, w=size.0, h=size.1)
+    if long_jobs_wire(heard, 0) != (1, 0) { panic(at + ": the bell asks the summary once and no rows") }
+    let from = heard.length()
+    let (bx, by, bw, bh) = collections::opt_unwrap(t.query(.Button, label="待处理")).rect
+    let t0 = t.time()
+    t.tap(bx + bw / 2.0, by + bh / 2.0)
+    let listed = fn() { t.find("长时间运行的网页服务") is Some(_) }
+    let empty = fn() { t.find(sf::t("web-main.attention.empty")) is Some(_) }
+    let mut first = -1.0
+    while t.time() < t0 + ui::move_most_ms {
+      t.run_for(ui::frame_period_default)
+      if empty() { panic(at + ": nothing waiting said before the rows came") }
+      if first < 0.0 && listed() { first = t.time() - t0 }
+    }
+    if first < open_late_ms || first > sf::open_hold_ms { panic(at + ": the rows seen " + first.to_string() + " ms after the press") }
+    if long_jobs_wire(heard, from) != (0, 1) { panic(at + ": the press asks the rows once") }
+    let held = wire_subs(heard).length()
+    t.key_told(ui::key_escape, 0, t.time())
+    t.run_for(ui::move_most_ms)
+    if listed() { panic(at + ": closed") }
+    let after = wire_subs(heard)
+    let mut let_go = false
+    for i in held..<after.length() { if after[i] == "unsub longJobs" { let_go = true } }
+    if !let_go { panic(at + ": the rows held on after the panel closed") }
+  }
+}
+
+///|
+test "小屏 Home with `inbox` on asks nothing of what is left up long" {
+  new_run()
+  let heard : Array[String] = []
+  let _ = bell_reads_tester(heard, inbox=true, w=390.0, h=844.0)
+  if long_jobs_wire(heard, 0) != (0, 0) { panic("Home asks what nothing on it reads") }
 }

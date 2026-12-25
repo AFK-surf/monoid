@@ -32,7 +32,18 @@ fn att_line_legacy() -> ui::TextStyle {
 
 /// long is looked at, as the panel beside the bell's (kept: no longer lighting the bell), listed while it is open.
 pub fn open_attention_panel(src : sfbase::Source, w : sfbase::Workspace, from : sf::Anchor) -> Unit {
-  attention_present(src, w, from, sf::t("web-main.attention.entry"), true, fn(close) { close }, tall=0.92, hugs=true, grows=true, gone=fn() { attention.trouble_seen = Option::None }, reviews=true)
+  attention_answered(src, w, true, fn() {
+    attention_present(src, w, from, sf::t("web-main.attention.entry"), true, fn(close) { close }, tall=0.92, hugs=true, grows=true, gone=fn() { attention.trouble_seen = Option::None }, reviews=true)
+  }) |> ignore
+}
+
+///|
+/// 待处理's panel opened by `open` once what it lists is answered, so it opens whole: the marks' items and, where it
+/// lists them (`railed`), those left up long. The bell holds only their summaries, so the press asks for these.
+fn attention_answered(src : sfbase::Source, w : sfbase::Workspace, railed : Bool, open : () -> Unit, let_go? : () -> Unit) -> sfbase::PressWait {
+  let asks : Array[(String, collections::OrderedMap[String, codec::Json])] = [("workspaceMarks", sfbase::marks_items_asked())]
+  if railed { asks.push(("longJobs", sfbase::long_jobs_asked(w.id))) }
+  sfbase::open_answered(src, sfbase::decision_open(asks), open, let_go?=let_go, most=sf::open_hold_ms)
 }
 
 ///|

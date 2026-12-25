@@ -98,16 +98,35 @@ fn attention_open_now(src : sfbase::Source, w : sfbase::Workspace) -> Unit {
       _ => (.Unanchored, .Bottom, attention_off_side)
     }
   }
-  attention_present(src, w, from, "", railed, fn(_) { fn() { attention_set(false) } }, width=attention_w, foot_style=att_foot_beside(), side=side, along=.Start, offset=offset, gone=fn() {
-    attention_shown.v = 0
-    attention_set(false)
+  let given_up = signals::ref_new(false)
+  let wait = attention_answered(src, w, railed, fn() {
+    attention_present(src, w, from, "", railed, fn(_) { fn() { attention_set(false) } }, width=attention_w, foot_style=att_foot_beside(), side=side, along=.Start, offset=offset, gone=fn() {
+      attention_shown.v = 0
+      attention_set(false)
+    })
+    attention_shown.v = sf::last_presented()
+  }, let_go=fn() {
+    // (left before it was answered: not open. Closed here, whoever closed it says so)
+    if !given_up.v { attention_set(false) }
   })
-  attention_shown.v = sf::last_presented()
+  if wait.waiting() {
+    attention_opening.v = Some(fn() {
+      given_up.v = true
+      wait.give_up()
+    })
+  }
 }
 
 ///|
 /// 待处理's panel over the wide frame closed, where it is presented.
 fn attention_close_now() -> Unit {
+  match attention_opening.v {
+    Some(give_up) => {
+      attention_opening.v = Option::None
+      give_up()
+    }
+    Option::None => ()
+  }
   let shown = attention_shown.v
   if shown > 0 {
     attention_shown.v = 0

@@ -172,9 +172,27 @@ fn real_size_match(name : String, params : collections::OrderedMap[String, codec
       asked.remove("cursor") |> ignore
       settings::profile_places_said(real_size_value("profile", asked), params)
     }
+    // (what the bell reads of those left up long, of the list whole)
+    "longJobs" if params.contains("summary") =>
+    match real_size_value(name, long_jobs_whole(params)) {
+      Some(codec::Json::Object(whole)) => {
+        let said = whole.copy()
+        for k in ["otherGroups", "otherCount", "otherText"] { said.remove(k) }
+        said.set("groups", codec::Json::Array([]))
+        Some(codec::Json::Object(said))
+      }
+      _ => Option::None
+    }
     _ => Option::None
   }
   (params, derived)
+}
+
+/// The `longJobs` list whole of the ask `params` of its `summary`.
+fn long_jobs_whole(params : collections::OrderedMap[String, codec::Json]) -> collections::OrderedMap[String, codec::Json] {
+  let whole = params.copy()
+  whole.remove("summary")
+  whole
 }
 
 ///|
@@ -237,6 +255,22 @@ pub fn real_size_changed(name : String, params : collections::OrderedMap[String,
     let full = params.copy()
     full.remove("openedSummary")
     return real_size_changed(name, full, naming_too=naming_too)
+  }
+  if changes.is_empty() && name == "longJobs" && params.contains("summary") {
+    // (only what its summary says: `lit` and `ids`)
+    return collections::arr_map(real_size_changed(name, long_jobs_whole(params), naming_too=naming_too), fn(c) {
+      (c.0, collections::arr_map(c.1, fn(message) {
+        match message {
+          codec::Json::Array(ops) => codec::Json::Array(collections::arr_filter(ops, fn(op) {
+            match settings::field(Some(op), "path") {
+              Some(codec::Json::Array(path)) if path.length() > 0 => path[0] == codec::Json::String("ids") || path[0] == codec::Json::String("lit")
+              _ => false
+            }
+          }))
+          _ => message
+        }
+      }))
+    })
   }
   changes
 }

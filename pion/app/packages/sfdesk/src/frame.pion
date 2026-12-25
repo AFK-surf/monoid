@@ -178,6 +178,7 @@ fn wide_reset() -> Unit {
   wide.rail_menu.set(Option::None)
   rail_menus_reset()
   attention_shown.v = 0
+  attention_opening.v = Option::None
   wide.rail_drag.set(Option::None)
   rail_lifted.set("")
   attention_from.v = Option::None

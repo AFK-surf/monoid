@@ -144,7 +144,7 @@ export const TOPICS = {
   chatOutline: { station: S, thread: ["u64", "req"] },
   chatSubchats: { station: S, thread: ["u64", "opt"], session: ["string", "opt"], q: S, places: ["bool", "skipFalse"] },
   imageNear: { station: S, thread: ["u64", "opt"], session: ["string", "opt"], path: S, at: ["string", "skip"] },
-  longJobs: { scope: S, every: ["bool", "skipFalse"] },
+  longJobs: { scope: S, every: ["bool", "skipFalse"], summary: ["bool", "skipFalse"] },
   stationUsage: { station: S },
   stationWorkload: { station: S, from: ["u64", "req"], to: ["u64", "req"], stepMs: ["u32", "req"] },
   stationRates: { station: S },
