@@ -1,0 +1,195 @@
+import "base_codec"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_sys"
+
+// Two of each kind match `needle`, so `limit: 1` is a complete page with `more: true` and `limit: 2` one without.
+fn am_seed_db(path : String) -> Unit {
+  p0_seed_db(path, "needle one message", "needle job one")
+  let db = match sql_db::Db::attach(path, wait_ms=1000) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(
+    db.exec(
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(2,'chat','CHAT','t2','beta needle chat',2,1);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(2,'s1','ember',2);" +
+      "INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(2,1,'message',NULL,'person','p','needle two message',2);" +
+      "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('j2','s1','needle job two','run needle','/w','jt2','exited',2,'');",
+    ).is_ok(),
+    "seed second rows",
+  )
+  db.close()
+}
+
+// The group of `kind` in a search result, as its JSON text.
+fn am_group(raw : String, kind : String) -> Option[base_codec::Json] {
+  match base_codec::json_parse(raw) {
+    Ok(v) => match base_codec::json_get(v, "groups") {
+      Some(Arr(gs)) => {
+        for g in gs {
+          match base_codec::json_get(g, "kind") {
+            Some(Str(k)) if k == kind => return Some(g)
+            _ => ()
+          }
+        }
+        None
+      }
+      _ => None
+    }
+    Err(_) => None
+  }
+}
+
+fn am_group_text(raw : String, kind : String) -> String {
+  match am_group(raw, kind) {
+    Some(g) => base_codec::json_stringify(g)
+    None => ""
+  }
+}
+
+fn am_more(raw : String, kind : String) -> Bool {
+  match am_group(raw, kind) {
+    Some(g) => base_codec::json_get(g, "more") is Some(Bool(true))
+    None => false
+  }
+}
+
+fn am_hits(raw : String, kind : String) -> Int {
+  match am_group(raw, kind) {
+    Some(g) => match base_codec::json_get(g, "hits") {
+      Some(Arr(xs)) => xs.length()
+      _ => -1
+    }
+    None => -1
+  }
+}
+
+test "search again: a complete page with more: true is cached by limit, reused in part, and a deadline cut never is" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir()
+  let dir = spd_tmp("again-more")
+  let db_path = dir + "/stillfail.db"
+  am_seed_db(db_path)
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+
+  let db = match sql_db::Db::attach(db_path, wait_ms=1000) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.set_read_pragmas(query_only=false).is_ok(), "set_read_pragmas")
+  let viewer = UpkeepViewer::{ workspace: "W", home: true, scopes: ["write"], email: "", lang: "", manage: false }
+  let noop_read = fn(_p : String) -> Result[String, String] { Err("missing") }
+  let noop_log = fn(_m : String) -> Unit { () }
+  let noop_files = fn(_v : UpkeepViewer, _ws : Array[String], _l : Int, _t : host_runtime::CancelToken, _d : Int64) -> Result[Option[base_codec::Json], String] {
+    Ok(None)
+  }
+  let file_hit = fn(_v : UpkeepViewer, _ws : Array[String], _l : Int, _t : host_runtime::CancelToken, _d : Int64) -> Result[Option[base_codec::Json], String] {
+    Ok(Some(base_codec::json_obj([
+      ("kind", base_codec::json_str("file")),
+      ("hits", base_codec::json_arr([])),
+    ])))
+  }
+  let cache = SearchAgainCache::new()
+  let typing = DbSearchTypingState::new()
+  let corpus = SearchCorpusState::new()
+  let logs : Array[(String, Array[(String, base_codec::Json)])] = []
+  let cap_log = fn(msg : String, fields : Array[(String, base_codec::Json)]) -> Unit {
+    if msg == "search summary" { logs.push((msg, fields)) }
+  }
+  let clock = [host_shim::now_ms()]
+  let now_fn = fn() -> Int64 { clock[0] }
+  let stop = host_runtime::CancelToken::new()
+  let qcount = [0]
+  let search = fn(raw : String, files : (UpkeepViewer, Array[String], Int, host_runtime::CancelToken, Int64) -> Result[Option[base_codec::Json], String], deadline : Option[Int64]) -> String {
+    logs.clear()
+    qcount[0] = 0
+    db.set_query_observer(Some(fn(_sql, _p, _r, _vm) { qcount[0] = qcount[0] + 1 }))
+    let out = match run_local_search_with(
+      db, dir, stop, viewer, raw, noop_read, files, noop_log,
+      typing_state=typing, again_cache=cache, log_info=cap_log, clock_ms=now_fn, corpus_state=corpus,
+      deadline_ms=deadline,
+    ) { Ok(s) => s; Err(e) => panic("search " + raw + ": " + e) }
+    db.set_query_observer(None)
+    debug_assert(logs.length() == 1, "one summary for " + raw)
+    out
+  }
+  let hit_of = fn() -> String { p0_log_str(logs[0].1, "cacheHit") }
+  let paged_log = fn() -> Bool {
+    p0_log_bool(logs[0].1, "truncated") && !p0_log_bool(logs[0].1, "deadlineTruncated") && p0_log_bool(logs[0].1, "moreHits")
+  }
+
+  let lim1 = "{\"query\":\"needle\",\"kinds\":[\"chat\",\"message\",\"job\"],\"typist\":\"more-u\",\"limit\":1}"
+  let lim1_again = "{\"query\":\"needle\",\"kinds\":[\"chat\",\"message\",\"job\"],\"typist\":\"more-u\",\"limit\":1,\"again\":true}"
+  let lim2_again = "{\"query\":\"needle\",\"kinds\":[\"chat\",\"message\",\"job\"],\"typist\":\"more-u\",\"limit\":2,\"again\":true}"
+  let lim1_files_again = "{\"query\":\"needle\",\"kinds\":[\"chat\",\"message\",\"file\"],\"typist\":\"more-u\",\"limit\":1,\"again\":true}"
+
+  // Builds the indexes, so what follows reads with building=false.
+  let _ = search("{\"query\":\"needle\",\"kinds\":[\"chat\",\"message\",\"job\"],\"typist\":\"warm\",\"limit\":5}", noop_files, None)
+
+  // 1. limit=1 over two matches of each kind: one hit, more: true, read whole (no deadline cut), and kept.
+  let kept0 = cache.entries.with_lock(fn(m) { m.length() })
+  let r1 = search(lim1, noop_files, None)
+  debug_assert(r1.contains("\"building\":false"), "r1 building=false: " + r1)
+  for kind in ["chat", "message", "job"] {
+    debug_assert(am_hits(r1, kind) == 1 && am_more(r1, kind), "r1 " + kind + " is one hit with more: " + r1)
+  }
+  debug_assert(hit_of() == "none" && paged_log(), "r1 none, paged not cut")
+  debug_assert(cache.entries.with_lock(fn(m) { m.length() }) == kept0 + 1, "r1 cached its threads and jobs")
+
+  // again=true answers the same bytes from the cache, with no SQL at all.
+  let r2 = search(lim1_again, noop_files, None)
+  debug_assert(r2 == r1, "r2 same JSON as r1\nr1=" + r1 + "\nr2=" + r2)
+  debug_assert(qcount[0] == 0, "full hit ran 0 queries, got " + qcount[0].to_string())
+  debug_assert(hit_of() == "full" && paged_log(), "r2 full, paged not cut")
+
+  // 2. Another limit is another key: limit=2 reads (both of each kind, no more) and leaves limit=1's entry alone.
+  let r_l2 = search(lim2_again, noop_files, None)
+  debug_assert(hit_of() == "none" && qcount[0] > 0, "limit=2 does not take limit=1's entry")
+  for kind in ["chat", "message", "job"] {
+    debug_assert(am_hits(r_l2, kind) == 2 && !am_more(r_l2, kind), "limit=2 " + kind + " whole: " + r_l2)
+  }
+  debug_assert(!p0_log_bool(logs[0].1, "moreHits") && !p0_log_bool(logs[0].1, "deadlineTruncated"), "limit=2 no more")
+  let r1_back = search(lim1_again, noop_files, None)
+  debug_assert(r1_back == r1 && hit_of() == "full" && qcount[0] == 0, "limit=1 still full after limit=2")
+
+  // 3. Partial: the kept threads (more: true) with files read now (no more). moreHits still says the kept groups'.
+  let r_part = search(lim1_files_again, file_hit, None)
+  debug_assert(hit_of() == "partial", "threads kept + files read is partial")
+  debug_assert(p0_group_kinds(r_part) == ["chat", "message", "file"], "partial order chat, message, file: " + r_part)
+  debug_assert(
+    am_group_text(r_part, "chat") == am_group_text(r1, "chat") && am_group_text(r_part, "message") == am_group_text(r1, "message"),
+    "partial reuses the kept groups byte for byte: " + r_part,
+  )
+  debug_assert(!am_more(r_part, "file"), "files group has no more")
+  debug_assert(paged_log(), "partial moreHits=true from kept groups, deadlineTruncated=false")
+
+  // 4. A write to entries drops the kept threads at once (the jobs stay); a write to jobs drops the jobs.
+  let w1 = match sql_db::Db::attach(db_path, wait_ms=1000) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(w1.exec("INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(1,2,'message',NULL,'person','p','needle three message',3)").is_ok(), "write entry")
+  w1.close()
+  let r_e = search(lim1_again, noop_files, None)
+  debug_assert(hit_of() == "partial" && qcount[0] > 0, "entries write reads threads again, jobs kept")
+  debug_assert(am_group_text(r_e, "job") == am_group_text(r1, "job") && am_more(r_e, "message") && paged_log(), "r_e: " + r_e)
+  let w2 = match sql_db::Db::attach(db_path, wait_ms=1000) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(w2.exec("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('j3','s1','needle job three','run','/w','jt3','exited',3,'')").is_ok(), "write job")
+  w2.close()
+  let r_j = search(lim1_again, noop_files, None)
+  debug_assert(hit_of() != "full" && qcount[0] > 0, "jobs write reads jobs again")
+  debug_assert(am_hits(r_j, "job") == 1 && am_more(r_j, "job") && paged_log(), "r_j: " + r_j)
+
+  // 5. A deadline cut is never kept, threads or jobs, even with more: true pages around it.
+  let cut_q = [
+    ("{\"query\":\"needle\",\"kinds\":[\"chat\",\"message\"],\"typist\":\"cut-u\",\"limit\":1}", "{\"query\":\"needle\",\"kinds\":[\"chat\",\"message\"],\"typist\":\"cut-u\",\"limit\":1,\"again\":true}"),
+    ("{\"query\":\"needle\",\"kinds\":[\"job\"],\"typist\":\"cut-j\",\"limit\":1}", "{\"query\":\"needle\",\"kinds\":[\"job\"],\"typist\":\"cut-j\",\"limit\":1,\"again\":true}"),
+  ]
+  for q in cut_q {
+    let before = cache.entries.with_lock(fn(m) { m.length() })
+    let _ = search(q.0, noop_files, Some(clock[0] - 1000L))
+    debug_assert(p0_log_bool(logs[0].1, "deadlineTruncated"), "expired deadline is a cut: " + q.0)
+    debug_assert(cache.entries.with_lock(fn(m) { m.length() }) == before, "a cut is not kept: " + q.0)
+    let r_after = search(q.1, noop_files, None)
+    debug_assert(hit_of() == "none" && qcount[0] > 0, "again after a cut reads: " + q.1)
+    debug_assert(!p0_log_bool(logs[0].1, "deadlineTruncated") && p0_log_bool(logs[0].1, "moreHits"), "read whole after the cut: " + r_after)
+  }
+
+  db.close()
+  host_native::release_shell()
+  let _ = remove_tree_under_root(root, dir)
+}

@@ -236,7 +236,7 @@ test "w116 SearchAgainCache + summary logs + 30m O(1) corpus log" (w : World) {
   debug_assert(r4.contains("needle msg two"), "r4 sees new msg")
   debug_assert(p0_log_str(logs[0].1, "cacheHit") == "partial", "r4 partial hit after entry write")
 
-  // 6. Truncated result (more: true) is NOT cached.
+  // 6. A complete page with more matches than the limit (more: true, no deadline cut) IS cached as is.
   let raw_lim1 = "{\"query\":\"needle\",\"kinds\":[\"job\"],\"typist\":\"dev-1\",\"limit\":1}"
   let raw_lim1_again = "{\"query\":\"needle\",\"kinds\":[\"job\"],\"typist\":\"dev-1\",\"limit\":1,\"again\":true}"
   logs.clear()
@@ -244,13 +244,14 @@ test "w116 SearchAgainCache + summary logs + 30m O(1) corpus log" (w : World) {
     db, dir, stop, viewer, raw_lim1, noop_read, noop_files, noop_log,
     typing_state=typing, again_cache=cache, log_info=cap_log, clock_ms=now_fn, corpus_state=corpus,
   ) { Ok(s) => s; Err(e) => panic(e) }
-  debug_assert(r_lim.contains("\"more\":true") && p0_log_bool(logs[0].1, "truncated"), "limit=1 truncated")
+  debug_assert(r_lim.contains("\"more\":true") && p0_log_bool(logs[0].1, "truncated"), "limit=1 has more")
+  debug_assert(!p0_log_bool(logs[0].1, "deadlineTruncated") && p0_log_bool(logs[0].1, "moreHits"), "limit=1 is paged, not cut")
   logs.clear()
-  let _ = run_local_search_with(
+  let r_lim_again = match run_local_search_with(
     db, dir, stop, viewer, raw_lim1_again, noop_read, noop_files, noop_log,
     typing_state=typing, again_cache=cache, log_info=cap_log, clock_ms=now_fn, corpus_state=corpus,
-  )
-  debug_assert(p0_log_str(logs[0].1, "cacheHit") == "none", "truncated group must not cache")
+  ) { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(p0_log_str(logs[0].1, "cacheHit") == "full" && r_lim_again == r_lim, "paged group is cached: " + r_lim_again)
 
   // 7. Zero-hit search IS cached.
   let raw_zero = "{\"query\":\"zzzznomatch\",\"kinds\":[\"chat\",\"message\",\"job\"],\"typist\":\"dev-1\",\"limit\":8}"

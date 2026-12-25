@@ -573,7 +573,7 @@ pub fn run_repo_packs_upkeep(
     daily,
     now,
     failures,
-    fn() -> Bool { host_runtime::cancelled(t) || clones_active() },
+    clones_active,
     git_fn,
     on_warn=Some(on_warn),
     round_budget_ms=gc_round_budget_ms,
@@ -582,6 +582,7 @@ pub fn run_repo_packs_upkeep(
     elapsed_ms=Some(clock_fn),
     daily_seed_pending=Some(pack_state.daily_seed_pending),
     on_error=on_error,
+    cancelled=fn() -> Bool { host_runtime::cancelled(t) },
   )
   let failures_now = station_jobs::repo_gc_failures_to_json(failures)
   if base_codec::json_stringify(failures_now) != failures_before {

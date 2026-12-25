@@ -1018,8 +1018,13 @@ test "first station gate across workspace places and settings" {
     sfbase::app.nav.replace(page)
     t.run_for(ui::move_most_ms)
     if t.find("添加第一台 station") is None || t.find("添加这台 Mac") is None || t.find("添加其他电脑或服务器") is None { panic("missing workspace onboarding \{collections::arr_map(t.words(), fn(w) { w.0 }).join("|")}") }
-    let (x, _) = collections::opt_unwrap(t.find("添加第一台 station"))
-    if (x - 640.0).abs() > 2.0 { panic("onboarding off center: \{x}") }
+    let col_left = (1280.0 - 480.0) / 2.0
+    let col_right = col_left + 480.0
+    let (hx, _, _, _) = collections::opt_unwrap(t.rect_of("添加第一台 station"))
+    let (bx, _, bw, _) = collections::opt_unwrap(t.query(.Button, label="连接 L4ES")).rect
+    if hx < col_left || hx > col_left + 28.0 || bx + bw > col_right || bx + bw < col_right - 32.0 || ((hx + bx + bw) / 2.0 - 640.0).abs() > 4.0 {
+      panic("onboarding column off center: hx=\{hx} br=\{bx + bw} col=[\{col_left}, \{col_right}]")
+    }
     if t.placed_faults() != [] || t.corner_faults() != [] { panic("onboarding layout") }
   }
   sfbase::open_page(.Setting(.Workspace))
@@ -1049,10 +1054,11 @@ test "first station gate shows the workspace switcher, settings and two secondar
   if sf::presenting() || t.find("添加第一台 station") is None { panic("hidden rail accepted a press") }
   let (wx, wy) = collections::opt_unwrap(t.find("星火工作室"))
   if wx < 640.0 || wy > 80.0 { panic("workspace outside the top bar") }
+  let (_, connect) = collections::opt_unwrap(t.find("连接 L4ES"))
   let (_, primary) = collections::opt_unwrap(t.find("添加这台 Mac"))
-  let (left, other) = collections::opt_unwrap(t.find("添加其他电脑或服务器"))
-  let (right, reuse) = collections::opt_unwrap(t.find("从其他 workspace 添加"))
-  if !(primary < other && left < right && (other - reuse).abs() <= 1.0) { panic("desktop action order") }
+  let (_, other) = collections::opt_unwrap(t.find("添加其他电脑或服务器"))
+  let (_, reuse) = collections::opt_unwrap(t.find("从其他 workspace 添加"))
+  if !(connect < primary && primary < other && other < reuse) { panic("desktop action order: connect=\{connect} primary=\{primary} other=\{other} reuse=\{reuse}") }
   t.tap_text("星火工作室")
   t.run_for(ui::move_most_ms)
   if !sf::presenting() || t.find("个人") is None { panic("workspace switcher did not open") }
@@ -1129,10 +1135,11 @@ test "first station gate on phone keeps settings accessible and hides the bar" {
     sfbase::app.nav.replace(page)
     t.run_for(ui::move_most_ms)
     if t.find("添加第一台 station") is None { panic("no phone onboarding \{collections::arr_map(t.words(), fn(w) { w.0 }).join("|")}") }
-    let (_, reuse) = collections::opt_unwrap(t.find("从其他 workspace 添加"))
+    let (_, connect) = collections::opt_unwrap(t.find("连接 L4ES"))
     let (_, command) = collections::opt_unwrap(t.find("用终端命令添加"))
-    let (_, copy) = collections::opt_unwrap(t.find("复制地址"))
-    if !(reuse < command && command < copy) { panic("phone action order") }
+    let (_, reuse) = collections::opt_unwrap(t.find("从其他 workspace 添加"))
+    let (_, desktop) = collections::opt_unwrap(t.find("在桌面端一键添加电脑"))
+    if !(connect < command && command < reuse && reuse < desktop) { panic("phone action order: connect=\{connect} command=\{command} reuse=\{reuse} desktop=\{desktop}") }
     if narrow_bar_shown(s, collections::opt_unwrap(sfbase::workspace_in_view(s).0)) { panic("bar covers onboarding") }
   }
   sfbase::open_page(.Setting(.Workspace))
@@ -1319,8 +1326,13 @@ test "first station gate stays reachable from global inbox via workspace switch,
   if w1.id != "ws1" { panic("did not switch back to ws1: " + w1.id) }
   if sfbase::app.nav.pages()[0] == .Place("attention") { panic("switching workspace from global inbox stayed in inbox") }
   if t.find("添加第一台 station") is None || t.query(.Button, label="对话") is Some(_) { panic("switching from inbox to 0-station workspace did not show full-window onboarding") }
-  let (ox, _) = collections::opt_unwrap(t.find("添加第一台 station"))
-  if (ox - 640.0).abs() > 2.0 { panic("onboarding off center after inbox switch: \{ox}") }
+  let col_left = (1280.0 - 480.0) / 2.0
+  let col_right = col_left + 480.0
+  let (hx, _, _, _) = collections::opt_unwrap(t.rect_of("添加第一台 station"))
+  let (bx, _, bw, _) = collections::opt_unwrap(t.query(.Button, label="连接 L4ES")).rect
+  if hx < col_left || hx > col_left + 28.0 || bx + bw > col_right || bx + bw < col_right - 32.0 || ((hx + bx + bw) / 2.0 - 640.0).abs() > 4.0 {
+    panic("onboarding column off center after inbox switch: hx=\{hx} br=\{bx + bw} col=[\{col_left}, \{col_right}]")
+  }
   if t.placed_faults() != [] || t.corner_faults() != [] { panic("onboarding layout faults after inbox round-trip") }
 }
 

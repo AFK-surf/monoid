@@ -4621,3 +4621,225 @@ test "uninstalled runtime rows hide 未安装 and place 安装 inline at the tra
     }
   }
 }
+
+///|
+fn station_has_online_dot(t : ui::Tester) -> Bool {
+  let green = sf::theme().p.online
+  let side = sf::dot_across
+  collections::arr_iter(t.drawn_rects()).any(fn(r) {
+    (r.2 - side).abs() < 0.5 && (r.3 - side).abs() < 0.5 && r.4 == green
+  })
+}
+
+///|
+fn station_patch_fields(v : Option[codec::Json], patch : Array[(String, codec::Json)]) -> Option[codec::Json] {
+  match v {
+    Some(codec::Json::Object(m)) => {
+      let next = m.copy()
+      for pair in patch {
+        next.set(pair.0, pair.1)
+      }
+      Some(codec::Json::Object(next))
+    }
+    _ => v
+  }
+}
+
+///|
+test "station detail header shows reconnecting state when online and reconnecting, matching sidebar, and normal online or offline otherwise" {
+  for pair in [(1280.0, 0), (390.0, 2)] {
+    let (w, platform) = pair
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let online_sig : signals::Signal[Bool] = signals::signal(true)
+    let reconn_sig : signals::Signal[Bool] = signals::signal(false)
+    let retrying_sig : signals::Signal[Bool] = signals::signal(false)
+    let text_sig : signals::Signal[String] = signals::signal("2 个 agent 正在运行")
+    let busy_sig : signals::Signal[Bool] = signals::signal(true)
+    let wakes : Array[codec::Json] = []
+    let t = setting_tester(.Station("ws1/st1"), w, platform=platform, h=2400.0, over_pages=fn(s) {
+      sfbase::Source::{
+        ..s,
+        topic_read: fn(name, params) {
+          let base = (s.topic_read)(name, params)
+          if name == "station" && params.get("station") == Some(settings::str("ws1/st1")) {
+            let link_obj = settings::obj([
+              ("state", settings::str(if reconn_sig.get() { "connecting" } else if online_sig.get() { "online" } else { "offline" })),
+              ("message", codec::Json::Null),
+              ("retrying", if retrying_sig.get() { codec::Json::True } else { codec::Json::False }),
+            ])
+            let patched = station_patch_fields(base.value, [
+              ("online", if online_sig.get() { codec::Json::True } else { codec::Json::False }),
+              ("reconnecting", if reconn_sig.get() { codec::Json::True } else { codec::Json::False }),
+              ("stateText", settings::str(text_sig.get())),
+              ("stateBusy", if busy_sig.get() { codec::Json::True } else { codec::Json::False }),
+              ("link", link_obj),
+              ("problems", codec::Json::Array([])),
+            ])
+            sfbase::Topic::{ ..base, value: patched }
+          } else {
+            base
+          }
+        },
+        call: fn(name, params, done) {
+          if name == "client.wake" {
+            wakes.push(params)
+            done(Ok(codec::Json::Object(collections::ordered_map_new())))
+          } else {
+            (s.call)(name, params, done)
+          }
+        },
+      }
+    })
+    t.run_for(ui::move_most_ms)
+
+    // 1. Healthy online: shows running agents, green dot, and no Retry button.
+    if t.find("2 个 agent 正在运行").is_none() { panic("\{at}: online header missing stateText") }
+    if t.find(sf::t("common.reconnecting")).is_some() { panic("\{at}: online header must not show reconnecting") }
+    if !station_has_online_dot(t) { panic("\{at}: online header must draw green online dot") }
+    if t.query(.Button, label=sf::t("common.retry")).is_some() { panic("\{at}: online header must not show Retry") }
+    if t.audit() != [] { panic("\{at}: online audit: " + t.audit().join("; ")) }
+    if t.squeeze_faults() != [] { panic("\{at}: online squeeze: " + t.squeeze_faults().join("; ")) }
+
+    // 2. Online + reconnecting (split-brain case): shows reconnecting label, hides green dot, offers station-scoped Retry.
+    reconn_sig.set(true)
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if t.find(sf::t("common.reconnecting")).is_none() { panic("\{at}: reconnecting header must show common.reconnecting") }
+    if t.find("2 个 agent 正在运行").is_some() { panic("\{at}: reconnecting header must replace stale online stateText") }
+    if station_has_online_dot(t) { panic("\{at}: reconnecting header must not draw green online dot") }
+    if t.query(.Button, label=sf::t("common.retry")).is_none() { panic("\{at}: reconnecting header must offer Retry") }
+    if t.audit() != [] { panic("\{at}: reconnecting audit: " + t.audit().join("; ")) }
+    if t.squeeze_faults() != [] { panic("\{at}: reconnecting squeeze: " + t.squeeze_faults().join("; ")) }
+    t.click(.Button, label=sf::t("common.retry"))
+    t.draw()
+    if wakes.length() != 1 || settings::text(Some(wakes[0]), "station") != "ws1/st1" || settings::text(Some(wakes[0]), "asleep") != "" || !settings::flag(Some(wakes[0]), "retry") || !settings::flag(Some(wakes[0]), "network") {
+      panic("\{at}: reconnecting Retry must send station-scoped client.wake, got " + wakes.length().to_string())
+    }
+
+    // 2a. While link.retrying is true, Retry is disabled and does not fire another wake; 1.3x scale and English stay clean.
+    retrying_sig.set(true)
+    t.set_font_scale(1.3)
+    sf::set_language(Some("en"))
+    t.draw()
+    if t.find("Reconnecting").is_none() || station_has_online_dot(t) {
+      sf::set_language(Option::None)
+      panic("\{at}: English 1.3x reconnecting header mismatch")
+    }
+    if !t.get(.Button, label="Retry").disabled {
+      sf::set_language(Option::None)
+      panic("\{at}: Retry button must disable while link.retrying is true")
+    }
+    if t.audit() != [] {
+      let faults = t.audit().join("; ")
+      sf::set_language(Option::None)
+      panic("\{at}: English 1.3x reconnecting audit: " + faults)
+    }
+    if t.squeeze_faults() != [] {
+      let faults = t.squeeze_faults().join("; ")
+      sf::set_language(Option::None)
+      panic("\{at}: English 1.3x reconnecting squeeze: " + faults)
+    }
+    sf::set_language(Option::None)
+    t.set_font_scale(1.0)
+    retrying_sig.set(false)
+    t.draw()
+
+    // 2b. Empty stateText while reconnecting still shows common.reconnecting and never leaks a green dot beside facts.
+    text_sig.set("")
+    busy_sig.set(false)
+    t.draw()
+    if t.find(sf::t("common.reconnecting")).is_none() || station_has_online_dot(t) {
+      panic("\{at}: reconnecting with empty stateText must still show reconnecting without green dot")
+    }
+
+    // 3. Offline (even if reconnecting flag is stale true): shows offline text, no reconnecting label, no green dot.
+    online_sig.set(false)
+    text_sig.set("3 分钟前在线")
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if t.find("3 分钟前在线").is_none() { panic("\{at}: offline header missing offline stateText") }
+    if t.find(sf::t("common.reconnecting")).is_some() { panic("\{at}: offline header must not show reconnecting") }
+    if station_has_online_dot(t) { panic("\{at}: offline header must not draw green online dot") }
+    reconn_sig.set(false)
+    t.draw()
+    if t.find("3 分钟前在线").is_none() || t.find(sf::t("common.reconnecting")).is_some() || station_has_online_dot(t) {
+      panic("\{at}: offline (reconnecting=false) header mismatch")
+    }
+
+    // 4. Back online: restores normal running state, green dot, and hides Retry.
+    online_sig.set(true)
+    text_sig.set("2 个 agent 正在运行")
+    busy_sig.set(true)
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if t.find("2 个 agent 正在运行").is_none() || t.find(sf::t("common.reconnecting")).is_some() || !station_has_online_dot(t) || t.query(.Button, label=sf::t("common.retry")).is_some() {
+      panic("\{at}: restored online header mismatch")
+    }
+    if t.audit() != [] { panic("\{at}: restored online audit: " + t.audit().join("; ")) }
+  }
+}
+
+///|
+test "station detail Retry button sends station-scoped client.wake for regular stations and unscoped asleep wake for serverless stations" {
+  // Regular offline station: station-scoped client.wake without asleep.
+  let regular_wakes : Array[codec::Json] = []
+  let t1 = setting_tester(.Station("ws1/st1"), 1280.0, platform=0, h=2400.0, over_pages=fn(s) {
+    sfbase::Source::{
+      ..s,
+      topic_read: fn(name, params) {
+        let base = (s.topic_read)(name, params)
+        if name == "station" && params.get("station") == Some(settings::str("ws1/st1")) {
+          sfbase::Topic::{ ..base, value: station_patch_fields(base.value, [("online", codec::Json::False), ("reconnecting", codec::Json::False), ("stateText", settings::str("3 分钟前在线")), ("stateBusy", codec::Json::False)]) }
+        } else {
+          base
+        }
+      },
+      call: fn(name, params, done) {
+        if name == "client.wake" {
+          regular_wakes.push(params)
+          done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        } else {
+          (s.call)(name, params, done)
+        }
+      },
+    }
+  })
+  t1.run_for(ui::move_most_ms)
+  t1.click(.Button, label=sf::t("common.retry"))
+  t1.draw()
+  if regular_wakes.length() != 1 { panic("expected 1 regular client.wake call, got " + regular_wakes.length().to_string()) }
+  if settings::text(Some(regular_wakes[0]), "station") != "ws1/st1" || settings::text(Some(regular_wakes[0]), "asleep") != "" || !settings::flag(Some(regular_wakes[0]), "retry") || !settings::flag(Some(regular_wakes[0]), "network") || settings::number(Some(regular_wakes[0]), "away") != 0.0 {
+    panic("regular station Retry payload mismatch: " + regular_wakes[0].stringify())
+  }
+
+  // Serverless offline station: workspace-level client.wake with asleep and no station scope.
+  let serverless_wakes : Array[codec::Json] = []
+  let t2 = setting_tester(.Station("ws1/st2"), 1280.0, platform=0, mode="settings-stations-serverless", h=2400.0, over_pages=fn(s) {
+    sfbase::Source::{
+      ..s,
+      topic_read: fn(name, params) {
+        let base = (s.topic_read)(name, params)
+        if name == "station" && params.get("station") == Some(settings::str("ws1/st2")) {
+          sfbase::Topic::{ ..base, value: station_patch_fields(base.value, [("online", codec::Json::False), ("reconnecting", codec::Json::False), ("stateText", settings::str("已休眠")), ("stateBusy", codec::Json::False)]) }
+        } else {
+          base
+        }
+      },
+      call: fn(name, params, done) {
+        if name == "client.wake" {
+          serverless_wakes.push(params)
+          done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        } else {
+          (s.call)(name, params, done)
+        }
+      },
+    }
+  })
+  t2.run_for(ui::move_most_ms)
+  t2.click(.Button, label=sf::t("common.retry"))
+  t2.draw()
+  if serverless_wakes.length() != 1 { panic("expected 1 serverless client.wake call, got " + serverless_wakes.length().to_string()) }
+  if settings::text(Some(serverless_wakes[0]), "asleep") != "ws1/st2" || settings::text(Some(serverless_wakes[0]), "station") != "" || !settings::flag(Some(serverless_wakes[0]), "retry") || !settings::flag(Some(serverless_wakes[0]), "network") || settings::number(Some(serverless_wakes[0]), "away") != 0.0 {
+    panic("serverless station Retry payload mismatch: " + serverless_wakes[0].stringify())
+  }
+}
