@@ -299,8 +299,9 @@ fn apply_rig_grants_json_for_rig(
     Some(form::Json::Null) | None => ()
     Some(_) => return Err("corrupt rig/grants.json field devices: expected JSON object")
   }
-  // 3. Rig-wide signed settings (default `open: false`)
+  // 3. Rig-wide signed settings (default `open: false`, `offline: false`)
   rebuilt.open = false
+  rebuilt.offline = false
   match form::json_obj_get(root, "settings") {
     Some(sv) => {
       let maybe_s : Option[form::Json] = match sv {
@@ -326,8 +327,9 @@ fn apply_rig_grants_json_for_rig(
             }
           } else {
             match verify_signed_rig_settings(s_entry, rebuilt.workspace, rebuilt.rig_id, rebuilt.owner, None, auth_keys) {
-              Ok((open, seq)) => {
+              Ok((open, offline, seq)) => {
                 rebuilt.open = open
+                rebuilt.offline = offline
                 rebuilt.settings_seq = seq
               }
               Err(e) => if !is_skippable_reload_grant_err(e) { return Err(e) }
@@ -365,7 +367,7 @@ fn apply_rig_grants_json_for_rig(
               return Err("cannot verify signed device settings without verified personal lock chain")
             }
             match verify_signed_rig_settings(dsv, rebuilt.workspace, rebuilt.rig_id, rebuilt.owner, Some(dev_id), auth_keys) {
-              Ok((open, seq)) => rebuilt.devices.set(dev_id, rig_proto::RigDeviceSpec::{ ..cur, open: open, settings: seq })
+              Ok((open, _, seq)) => rebuilt.devices.set(dev_id, rig_proto::RigDeviceSpec::{ ..cur, open: open, settings: seq })
               Err(e) => if !is_skippable_reload_grant_err(e) { return Err(e) }
             }
           }

@@ -10,6 +10,8 @@ import "lock"
 
 pub let timeout_min : Int64 = 60.to_int64()
 pub let timeout_max : Int64 = 2592000.to_int64() // 30 * 86400
+pub let idle_cap_min : Int64 = 86400.to_int64() // 24h
+pub let idle_cap_max : Int64 = 604800.to_int64() // 7 * 86400
 pub let full_for : Int64 = 3600.to_int64()
 let max_safe_double : Double = 9007199254740991.0
 
@@ -23,11 +25,22 @@ pub struct Timeout {
   pub seconds : Int64
 }
 
-///| Until when a grant signed at `at` holds at the latest: a fixed one its length, an idle one 30 days.
+///| Until when a grant signed at `at` holds at the latest: a fixed one its length; an idle one clamped to
+///| `[24h, 7d]` at `4 * timeout` when `timeout <= 7d`, or `min(30d, timeout)` when explicitly longer than 7 days.
 pub fn latest(at : Int64, timeout : Timeout) -> Int64 {
   match timeout.kind {
     TimeoutKind::Fixed => at + timeout.seconds
-    TimeoutKind::Idle => at + timeout_max
+    TimeoutKind::Idle => {
+      if timeout.seconds <= idle_cap_max {
+        let quad = timeout.seconds * 4L
+        let lo = if quad < idle_cap_min { idle_cap_min } else { quad }
+        let cap = if lo > idle_cap_max { idle_cap_max } else { lo }
+        at + cap
+      } else {
+        let cap = if timeout.seconds < timeout_max { timeout.seconds } else { timeout_max }
+        at + cap
+      }
+    }
   }
 }
 
@@ -200,6 +213,7 @@ pub struct SettingsBody {
   pub rig : String
   pub seq : Int64
   pub open : Bool
+  pub offline : Option[Bool]
   pub at : Int64
   pub device : Option[String]
 }
@@ -781,7 +795,12 @@ pub fn parse_signed_settings(signed : form::Json) -> Option[Signed[SettingsBody]
   let seq = match safe_nonneg_int(form::json_obj_get(b, "seq")) { Some(n) => n; None => return None }
   let open = match form::json_obj_get(b, "open") { Some(form::Json::Bool(v)) => v; _ => return None }
   let device = match opt_hex_field(b, "device", is_device_id) { Ok(d) => d; Err(_) => return None }
-  Some(Signed::{ body: SettingsBody::{ v: 1, sub: sub, ws: ws, rig: rig, seq: seq, open: open, at: at, device: device }, sig: sig })
+  let offline = match form::json_obj_get(b, "offline") {
+    None => None
+    Some(form::Json::Bool(v)) => if device is Some(_) { return None } else { Some(v) }
+    _ => return None
+  }
+  Some(Signed::{ body: SettingsBody::{ v: 1, sub: sub, ws: ws, rig: rig, seq: seq, open: open, offline: offline, at: at, device: device }, sig: sig })
 }
 
 pub fn parse_signed_device(signed : form::Json) -> Option[Signed[DeviceBody]] {
@@ -1124,9 +1143,11 @@ pub struct RigView {
   pub owner : String
   pub person : String
   pub open : Bool
+  pub offline : Bool
   pub settings : Int64
   pub software_seq : Int64
   pub network_seq : Int64
+  pub rev_seq : Int64
   pub grants : Array[ViewGrant]
   pub devices : Array[ViewDevice]
 }

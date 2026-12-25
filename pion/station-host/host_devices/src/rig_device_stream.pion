@@ -10,6 +10,7 @@ fn handle_open_rig_device_tunnel(
   rigs : Map[String, RigState],
   rig_tunnels : Map[Int64, ActiveRigTunnel],
   rig_mod : station_rig::Rig,
+  cloud_revokes : RigCloudRevokeState,
   seq : Int64,
   now_ms : Int64,
   now_secs : Int64,
@@ -31,6 +32,13 @@ fn handle_open_rig_device_tunnel(
       let _ = reply.send(Err(RigTunnelError::{ status: 404, message: "unknown rig" }))
       return
     }
+  }
+  match rig_freshness_check_device(rig, device_id, rig_mod, cloud_revokes.freshness, now_ms) {
+    Some(err) => {
+      let _ = reply.send(Err(err))
+      return
+    }
+    None => ()
   }
   let (_, _, dver, req_opt) = match rig_check_device_access(rig, workspace, station, session, device_id, now_secs, true, for_dial=false) {
     Err(e) => {

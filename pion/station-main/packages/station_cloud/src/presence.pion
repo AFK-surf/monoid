@@ -631,10 +631,11 @@ pub struct ApplyFrameResult {
   /// The station's membership token and when it expires (seconds), as the cloud gives it (`{ type: "membership",
   /// token, expires_at }`, cloud/src/grants.ts; Node `station/src/cloud/presence.ts:833-839`).
   pub membership_token : Option[(String, Int64)]
-  /// Rig revocation mailbox frames on the `stillfail` presence WebSocket (`rig_revoke.put.ack`, `rig_revoke`, `rig_revoke.batch`).
+  /// Rig revocation mailbox frames on the `stillfail` presence WebSocket (`rig_revoke.put.ack`, `rig_revoke`, `rig_revoke.batch`, `rig_revoke.head`).
   pub rig_revoke_ack : Option[base_codec::Json]
   pub rig_revoke_push : Option[base_codec::Json]
   pub rig_revoke_batch : Option[base_codec::Json]
+  pub rig_revoke_head : Option[base_codec::Json]
 }
 
 fn plain_frame_res(out : Array[base_codec::Json]) -> ApplyFrameResult {
@@ -656,6 +657,7 @@ fn plain_frame_res(out : Array[base_codec::Json]) -> ApplyFrameResult {
     rig_revoke_ack: None,
     rig_revoke_push: None,
     rig_revoke_batch: None,
+    rig_revoke_head: None,
   }
 }
 
@@ -1422,6 +1424,8 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
     return ApplyFrameResult::{ ..plain_frame_res(out), rig_revoke_push: Some(body) }
   } else if typ == "rig_revoke.batch" && provider_eq(store.provider(), Provider::Stillfail) {
     return ApplyFrameResult::{ ..plain_frame_res(out), rig_revoke_batch: Some(body) }
+  } else if typ == "rig_revoke.head" && provider_eq(store.provider(), Provider::Stillfail) {
+    return ApplyFrameResult::{ ..plain_frame_res(out), rig_revoke_head: Some(body) }
   }
   plain_frame_res(out)
 }

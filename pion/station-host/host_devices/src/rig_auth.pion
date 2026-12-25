@@ -417,7 +417,7 @@ pub fn verify_signed_rig_settings(
   expected_owner_sub : String,
   expected_device : Option[String],
   owner_keys : Array[String],
-) -> Result[(Bool, Int64), String] {
+) -> Result[(Bool, Bool, Int64), String] {
   let body_val = match form::json_field(Some(signed_val), "body") {
     Some(form::Json::Obj(m)) => form::Json::Obj(m)
     _ => return Err("not a rig settings statement: missing body")
@@ -454,6 +454,14 @@ pub fn verify_signed_rig_settings(
   if dev_field != expected_device {
     return Err("settings device scope mismatch")
   }
+  let offline = match form::json_field(Some(body_val), "offline") {
+    None | Some(form::Json::Null) => false
+    Some(form::Json::Bool(b)) => {
+      if dev_field.is_some() { return Err("offline setting is rig-wide only") }
+      b
+    }
+    _ => return Err("invalid settings offline field")
+  }
   verify_form_rig_sig("settings", body_val, sig_val, owner_keys)?
-  Ok((open, seq))
+  Ok((open, offline, seq))
 }

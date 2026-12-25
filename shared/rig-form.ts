@@ -11,6 +11,8 @@ export type Timeout = { kind: "idle" | "fixed"; seconds: number };
 export const TIMEOUT_DEFAULT: Timeout = { kind: "idle", seconds: 3600 };
 export const TIMEOUT_MIN = 60;
 export const TIMEOUT_MAX = 30 * 86400;
+export const IDLE_CAP_MIN = 86400;
+export const IDLE_CAP_MAX = 7 * 86400;
 
 /// Why `t` is no timeout a grant may have, or null: idle or fixed, whole minutes, a minute to 30 days.
 export function timeoutRefusal(t: unknown): string | null {
@@ -30,8 +32,9 @@ export type GrantBody = { v: 1; sub: string; ws: string; rig: string; station: s
 export type RevokeBody = { v: 1; sub: string; ws: string; rig: string; request: string; at: number };
 /// The rig's settings, each one whole and numbered (`seq`): a rig keeps the highest it has seen, so one from before
 /// cannot be brought again. `open` (免批准): every chat of the workspace uses it with no grant, as a station's.
+/// `offline`: offline LAN mode (rig-wide only, default false); continues allowing already-granted calls while offline.
 /// `device`: one of its devices' settings, numbered on their own.
-export type SettingsBody = { v: 1; sub: string; ws: string; rig: string; seq: number; open: boolean; at: number; device?: string };
+export type SettingsBody = { v: 1; sub: string; ws: string; rig: string; seq: number; open: boolean; offline?: boolean; at: number; device?: string };
 /// The rig taken into a workspace in security mode by its person, who compared its code: what the stations there
 /// take in the place of the cloud's word that it is one of the workspace's rigs. `lock`: an entry of the workspace's
 /// lock (its hash), which a rig that pins none yet pins where its person's own lock signed this (FB-45: one that joined
@@ -138,7 +141,9 @@ export function wellFormed(kind: Kind, signed: unknown): boolean {
     case "revoke":
       return text(b.request, 128) && b.request !== "";
     case "settings":
-      return time(b.seq) && typeof b.open === "boolean" && (b.device === undefined || (typeof b.device === "string" && DEVICE_ID.test(b.device)));
+      return time(b.seq) && typeof b.open === "boolean"
+        && (b.offline === undefined || (typeof b.offline === "boolean" && b.device === undefined))
+        && (b.device === undefined || (typeof b.device === "string" && DEVICE_ID.test(b.device)));
     case "device":
       return deviceRefusal(b.device) === null && typeof b.removed === "boolean";
     case "add":
@@ -150,5 +155,12 @@ export function wellFormed(kind: Kind, signed: unknown): boolean {
   }
 }
 
-/// Until when a grant signed at `at` holds at the latest: a fixed one its length, an idle one 30 days.
-export const latest = (at: number, timeout: Timeout): number => at + (timeout.kind === "fixed" ? timeout.seconds : TIMEOUT_MAX);
+/// Until when a grant signed at `at` holds at the latest: a fixed one its length; an idle one clamped to
+/// `[24h, 7d]` at `4 * timeout` when `timeout <= 7d`, or `min(30d, timeout)` when explicitly longer than 7 days.
+export const latest = (at: number, timeout: Timeout): number => {
+  if (timeout.kind === "fixed") return at + timeout.seconds;
+  if (timeout.seconds <= IDLE_CAP_MAX) {
+    return at + Math.min(IDLE_CAP_MAX, Math.max(IDLE_CAP_MIN, 4 * timeout.seconds));
+  }
+  return at + Math.min(TIMEOUT_MAX, timeout.seconds);
+};

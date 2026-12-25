@@ -129,6 +129,18 @@ pub fn RigGrants::has_persisted_grant(
 }
 pub fn RigGrants::rev(self : RigGrants) -> Int64 { self.rev_num }
 pub fn RigGrants::rev_seq(self : RigGrants) -> Int64 { self.kept.rev_seq }
+pub fn RigGrants::rev_checked_at(self : RigGrants) -> Int64 { self.kept.rev_checked_at }
+
+/// Record the latest authoritative cloud freshness check timestamp (unix ms), persisting at most once per 60s
+/// unless `force_persist` is true.
+pub fn RigGrants::note_rev_checked_at(self : RigGrants, at_ms : Int64, force_persist : Bool = false) -> Unit {
+  if self.held_flag || self.load_failed || at_ms <= 0L || at_ms <= self.kept.rev_checked_at { return }
+  let prev = self.kept.rev_checked_at
+  self.kept.rev_checked_at = at_ms
+  if force_persist || at_ms - prev >= 60000L {
+    let _ = self.save()
+  }
+}
 
 /// Monotonically advance and persist the cloud revocation mailbox sequence cursor in `grants.json`.
 pub fn RigGrants::advance_rev_seq(self : RigGrants, seq : Int64) -> Result[Unit, Refusal] {
@@ -1144,6 +1156,17 @@ pub fn RigGrants::open(self : RigGrants, workspace : String) -> Bool {
   }
 }
 
+pub fn RigGrants::offline(self : RigGrants, workspace : String) -> Bool {
+  if self.load_failed { return false }
+  let self_ws = match (self.deps.self_for)(workspace) { Some(s) => s; None => return false }
+  match self.kept.settings.get(workspace) {
+    Some((s, _)) => s.body.device is None && s.body.offline == Some(true) && s.body.rig == self_ws.id
+    && s.body.ws == self_ws.workspace && s.body.sub == self_ws.owner
+    && self.person_matches(workspace, self_ws, s.sig.key)
+    None => false
+  }
+}
+
 pub fn RigGrants::refusal_detail(self : RigGrants, workspace : String, station : String, session : String) -> Option[Refusal] {
   if self.load_failed { return Some(refusal_err(RefusalCode::IoError, LOAD_FAILED_MSG)) }
   if (self.deps.self_for)(workspace) is None {
@@ -1246,8 +1269,8 @@ pub fn RigGrants::view(self : RigGrants, workspace : String) -> Option[RigView] 
   let sw_seq = get_software_floor(self.kept, workspace, self_ws.person)
   let net_seq = get_network_floor(self.kept, workspace, self_ws.person)
   Some(RigView::{
-    owner: self_ws.owner, person: self_ws.person, open: self.open(workspace),
-    settings: settings_seq, software_seq: sw_seq, network_seq: net_seq, grants: grants_out, devices: devices_out,
+    owner: self_ws.owner, person: self_ws.person, open: self.open(workspace), offline: self.offline(workspace),
+    settings: settings_seq, software_seq: sw_seq, network_seq: net_seq, rev_seq: self.kept.rev_seq, grants: grants_out, devices: devices_out,
   })
 }
 

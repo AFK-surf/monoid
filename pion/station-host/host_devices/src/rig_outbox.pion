@@ -506,7 +506,10 @@ fn handle_rig_outbox_async_done_with(
     match outcome {
       RigGrantDeliveryOutcome::GrantDelivered(req_id, until, raw_res) => {
         match base_codec::json_parse(raw_res) {
-          Ok(res) => { let _ = rig_snapshot_order_accept(rig_reqs.outbox, ws, rig_id, res) }
+          Ok(res) => {
+            let _ = rig_snapshot_order_accept(rig_reqs.outbox, ws, rig_id, res)
+            match json_nonneg_i64(res, "revSeq") { Some(seq) if seq > 0L => store.rig_unsent.note_rev_seq(rig_id, seq); _ => () }
+          }
           Err(_) => ()
         }
         rig_reqs.reqs.apply_delivery(req_id, Ok(until))
@@ -714,6 +717,13 @@ fn reconcile_rig_snapshot(
   let rig_obj = match base_codec::json_get(snap, "rig") {
     Some(Obj(fs)) => base_codec::json_obj(fs)
     _ => snap
+  }
+  match json_nonneg_i64(snap, "revSeq") {
+    Some(seq) if seq > 0L => store.rig_unsent.note_rev_seq(rig_id, seq)
+    _ => match json_nonneg_i64(rig_obj, "revSeq") {
+      Some(seq) if seq > 0L => store.rig_unsent.note_rev_seq(rig_id, seq)
+      _ => ()
+    }
   }
   match base_codec::json_get(rig_obj, "grants") {
     Some(Arr(gs)) => {

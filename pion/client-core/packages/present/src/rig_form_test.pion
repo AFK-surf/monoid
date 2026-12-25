@@ -89,7 +89,13 @@ test "4H-22a rig_form: a grant's timeout, its latest end and its tag" {
     }
   }
   rf_must(rig_latest(1000L, "fixed", 600L) == 1600L, "fixed: its length")
-  rf_must(rig_latest(1000L, "idle", 600L) == 1000L + 2592000L, "idle: 30 days")
+  rf_must(rig_latest(1000L, "idle", 600L) == 1000L + 86400L, "idle <= 6h: clamped to 24h")
+  rf_must(rig_latest(1000L, "idle", 3600L) == 1000L + 86400L, "idle 1h: clamped to 24h")
+  rf_must(rig_latest(1000L, "idle", 86400L) == 1000L + 4L * 86400L, "idle 1d: 4d")
+  rf_must(rig_latest(1000L, "idle", 3L * 86400L) == 1000L + 7L * 86400L, "idle 3d: clamped to 7d")
+  rf_must(rig_latest(1000L, "idle", 7L * 86400L) == 1000L + 7L * 86400L, "idle 7d: 7d")
+  rf_must(rig_latest(1000L, "idle", 10L * 86400L) == 1000L + 10L * 86400L, "idle > 7d: explicit length")
+  rf_must(rig_latest(1000L, "idle", 30L * 86400L) == 1000L + 2592000L, "idle 30d: capped at 30d")
   rf_must(rig_tag("grant") == Some("stillfail-rig-grant/1") && rig_tag("join") == Some("stillfail-rig-join/1") && rig_tag("device") == Some("stillfail-rig-device/1"), "tags")
   rf_must(rig_tag("phone").is_none(), "no tag of another kind")
 }

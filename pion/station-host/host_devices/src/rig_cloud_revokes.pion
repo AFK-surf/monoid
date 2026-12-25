@@ -11,6 +11,7 @@ pub enum RigCloudRevokeEvent {
   Ack(String)
   Push(String)
   Batch(String)
+  Head(String)
 }
 
 enum RigCloudRevokeApply {
@@ -54,6 +55,7 @@ struct RigCloudRevokeState {
   retries : Map[String, RigCloudRevokeRetry]
   mem_fallback : Map[String, RigCloudRevokeFallback]
   mut last_db_err : Option[String]
+  freshness : RigFreshnessState
 }
 
 fn RigCloudRevokeState::new() -> RigCloudRevokeState {
@@ -70,6 +72,7 @@ fn RigCloudRevokeState::new() -> RigCloudRevokeState {
     retries: Map::new(),
     mem_fallback: Map::new(),
     last_db_err: None,
+    freshness: RigFreshnessState::new(),
   }
 }
 
@@ -357,6 +360,7 @@ fn rig_cloud_revoke_on_open_with(
   state.open_replay = None
   state.inflight.clear()
   state.retries.clear()
+  rig_freshness_on_open(state.freshness, now_ms)
   rig_cloud_revoke_replay_all_with(store, state, now_ms, send_fn)
   let _ = rig_cloud_revoke_sync_known_workspaces(rigs, state)
   if state.needs_full_sync {
@@ -375,6 +379,7 @@ fn rig_cloud_revoke_on_close(state : RigCloudRevokeState) -> Unit {
   state.open_replay = None
   state.inflight.clear()
   state.retries.clear()
+  rig_freshness_on_close(state.freshness)
 }
 
 fn rig_cloud_revoke_on_overflow_with(
@@ -414,6 +419,7 @@ fn rig_cloud_revoke_on_ack_with(
   let ok = match base_codec::json_get(j, "ok") { Some(Bool(true)) => true; _ => false }
   let permanent = match base_codec::json_get(j, "retryable") { Some(Bool(false)) => true; _ => false }
   if ok || permanent {
+    if ok { match json_nonneg_i64(j, "seq") { Some(seq) if seq > 0L => store.rig_unsent.note_rev_seq(rig, seq); _ => () } }
     match rig_cloud_revoke_delete_row(store.db, ws, rig, req_id) {
       Ok(_) => ()
       Err(err) => { state.last_db_err = Some(err) }
@@ -583,7 +589,7 @@ fn rig_cloud_revoke_on_push_with(
   if seq == cur + 1L {
     if rig_mod.grants.advance_rev_seq(seq) is Err(_) {
       rig_cloud_revoke_schedule_sync_retry(state, cur, false, now_ms)
-    }
+    } else { rig_freshness_on_push_caught_up(rig_mod, state, now_ms) }
   } else if seq > cur + 1L {
     rig_cloud_revoke_send_sync_with(rigs, rig_mod, state, cur, false, now_ms, send_fn)
   }
@@ -692,6 +698,7 @@ fn rig_cloud_revoke_on_batch_with(
   if batch_is_full {
     state.needs_full_sync = false
   }
+  rig_freshness_on_batch_done(rig_mod, state, head_seq, now_ms)
 }
 
 fn handle_rig_cloud_revoke_event(
@@ -714,6 +721,7 @@ fn handle_rig_cloud_revoke_event(
     RigCloudRevokeEvent::Ack(raw) => rig_cloud_revoke_on_ack_with(store, rig_reqs.cloud_revokes, raw, now_ms)
     RigCloudRevokeEvent::Push(raw) => rig_cloud_revoke_on_push_with(cfg, store, rigs, rig_tunnels, rig_mod, rig_reqs.cloud_revokes, event_subs, raw, now_ms, now_secs, send_fn)
     RigCloudRevokeEvent::Batch(raw) => rig_cloud_revoke_on_batch_with(cfg, store, rigs, rig_tunnels, rig_mod, rig_reqs.cloud_revokes, event_subs, raw, now_ms, now_secs, send_fn)
+    RigCloudRevokeEvent::Head(raw) => rig_freshness_on_head_with(rigs, rig_mod, rig_reqs.cloud_revokes, raw, now_ms, send_fn)
   }
 }
 

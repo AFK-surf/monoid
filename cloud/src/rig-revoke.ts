@@ -107,6 +107,13 @@ export function rigRevokeBatchFrame(result: RigRevokeSyncResult): string {
   });
 }
 
+export function rigRevokeHeadFrame(headSeq: number): string {
+  return JSON.stringify({
+    type: "rig_revoke.head",
+    head_seq: headSeq,
+  });
+}
+
 function ackFrame(ack: Omit<RigRevokePutAck, "type">): string {
   return JSON.stringify({ type: "rig_revoke.put.ack", ...ack });
 }

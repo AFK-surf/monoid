@@ -20,6 +20,7 @@ struct KeptState {
   device_settings_floors : form::OrderedMap[form::OrderedMap[form::OrderedMap[Int64]]]
   device_floors : form::OrderedMap[form::OrderedMap[form::OrderedMap[Int64]]]
   mut rev_seq : Int64
+  mut rev_checked_at : Int64
 }
 
 fn empty_kept() -> KeptState {
@@ -40,6 +41,7 @@ fn empty_kept() -> KeptState {
     device_settings_floors: form::OrderedMap::new(),
     device_floors: form::OrderedMap::new(),
     rev_seq: 0L,
+    rev_checked_at: 0L,
   }
 }
 
@@ -333,6 +335,7 @@ fn serialize_kept(k : KeptState) -> String {
     ("deviceSettingsFloors", om3_i64_to_json(k.device_settings_floors)),
     ("deviceFloors", om3_i64_to_json(k.device_floors)),
     ("revSeq", form::Json::Num(k.rev_seq.to_double())),
+    ("revCheckedAt", form::Json::Num(k.rev_checked_at.to_double())),
   ]))
 }
 
@@ -717,6 +720,13 @@ fn parse_kept_strict(text : String, lc : lock::Crypto) -> Result[KeptState, Stri
     Some(rv) => match parse_safe_int(rv, true) {
       Some(n) => out.rev_seq = n
       None => return Err("corrupt rig grants field `revSeq`: expected non-negative integer")
+    }
+  }
+  match form::json_obj_get(root, "revCheckedAt") {
+    None => ()
+    Some(rv) => match parse_safe_int(rv, true) {
+      Some(n) => out.rev_checked_at = n
+      None => return Err("corrupt rig grants field `revCheckedAt`: expected non-negative integer")
     }
   }
   Ok(out)

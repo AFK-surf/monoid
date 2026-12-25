@@ -29,6 +29,20 @@ const AGAIN_MAX_MS = 60_000;
 const AGAIN_FOR_MS = 3_600_000;
 /// The most lines of the command log a station is given at once.
 const LOG_MAX = 200;
+/// Maximum age of the last authoritative cloud revocation freshness confirmation before online-mode grants fail closed.
+export const REV_FRESH_MS = 300_000;
+/// Periodic lightweight `rig_revoke.check` heartbeat interval while the cloud presence socket is open.
+export const REV_HEARTBEAT_MS = 180_000;
+/// Grace period before stopping running tasks and cutting open device tunnels once freshness expires.
+export const REV_STALE_GRACE_MS = 30_000;
+/// Minimum interval between peer-triggered `rig_revoke.check` probes (bounds cloud load under spoofed `revSeq`).
+export const PEER_REV_CHECK_COOLDOWN_MS = 5_000;
+/// Allowed backward wall-clock drift (ms) before a persisted `revCheckedAt` is treated as untrusted/stale.
+const REV_CLOCK_DRIFT_MS = 60_000;
+export const REV_STALE_REFUSAL =
+  "this rig has not confirmed revocations with the cloud recently: wait for it to reconnect, or enable offline LAN mode in its settings";
+export const PEER_REV_CHECK_REFUSAL =
+  "this rig is checking for recent revocations with the cloud: try again in a moment";
 
 export type RigDeps = {
   data: string;
@@ -71,6 +85,7 @@ export class Rig {
   readonly #boot = randomBytes(8).toString("hex");
   /// Live cloud presence sender (`stillfail` provider only) and sync retry/timeout state.
   #cloudSend: ((frame: Json) => boolean) | null = null;
+  #cloudEverOpened = false;
   #cloudSyncedOnOpen = false;
   #knownRigWs = new Set<string>();
   #needsFullCloudSync = false;
@@ -80,6 +95,15 @@ export class Rig {
   #cloudSyncRetry: { step: number; after: number; full: boolean; cancel: () => void } | null = null;
   #cloudSyncTimeout: { after: number; full: boolean; cancel: () => void } | null = null;
   #cloudRevokeChain: Promise<void> = Promise.resolve();
+  /// Revocation freshness heartbeat, deadline, stale grace window, and anti-spoof peer watermark state.
+  #revHeartbeat: (() => void) | null = null;
+  #freshnessTimer: (() => void) | null = null;
+  #staleGrace: (() => void) | null = null;
+  #staleSwept = false;
+  #peerCheckPending = false;
+  #peerMaxRevSeq = 0;
+  #lastPeerCheckAt = 0;
+  #peerCheckTimer: (() => void) | null = null;
 
   constructor(deps: RigDeps) {
     this.#d = deps;
@@ -129,6 +153,8 @@ export class Rig {
             this.#syncPersonChain();
             if (this.grants.revSeq() > 0) this.#needsFullCloudSync = true;
             this.#maybeSyncCloudRevokes();
+            this.#armHeartbeat();
+            this.#armFreshnessTimers();
           }
         })
         .catch((error) => log.warn("rig", "the rig's grants were not read again", { error: (error as Error).message }))
@@ -138,6 +164,7 @@ export class Rig {
       this.#ready = ready;
     } else {
       this.#syncPersonChain();
+      this.#armFreshnessTimers();
     }
     bus.guarded((workspace, peer, request) => {
       // (a full workspace's request is not the rig's to hold)
@@ -250,19 +277,28 @@ export class Rig {
     if (added) {
       this.#cloudSyncedOnOpen = false;
       this.#sendCloudSync(0, this.#needsFullCloudSync);
+      this.#armHeartbeat();
+      this.#armFreshnessTimers();
     } else if (this.#knownRigWs.size > 0 && !this.#cloudSyncedOnOpen) {
       this.#maybeSyncCloudRevokes();
+      this.#armHeartbeat();
+      this.#armFreshnessTimers();
+    } else if (this.#knownRigWs.size === 0) {
+      this.#clearFreshnessTimers();
     }
   }
 
   #onCloudOpen(send: (frame: Json) => boolean): void {
     this.#cloudSend = send;
+    this.#cloudEverOpened = true;
     this.#cloudSyncedOnOpen = false;
     this.#activeCloudSync = null;
     this.#cloudSyncEpoch += 1;
     this.#clearCloudSyncTimers();
     this.#syncKnownRigWorkspaces();
     this.#maybeSyncCloudRevokes();
+    this.#armHeartbeat();
+    this.#armFreshnessTimers();
   }
 
   #onCloudClose(): void {
@@ -271,6 +307,204 @@ export class Rig {
     this.#activeCloudSync = null;
     this.#cloudSyncEpoch += 1;
     this.#clearCloudSyncTimers();
+    this.#revHeartbeat?.();
+    this.#revHeartbeat = null;
+    this.#peerCheckTimer?.();
+    this.#peerCheckTimer = null;
+  }
+
+  /// Whether cloud revocation freshness enforcement applies to this rig (`stillfail` cloud only; never Comma or
+  /// synthetic offline-only tests without an origin/cloud presence connection).
+  #freshnessActive(): boolean {
+    const s = this.#d.cloud.state;
+    if (s === null) return false;
+    if (s.provider !== undefined && s.provider !== "stillfail") return false;
+    return (typeof s.origin === "string" && s.origin !== "") || this.#cloudEverOpened || this.grants.revCheckedAt() > 0;
+  }
+
+  #isRevFresh(now: number): boolean {
+    const checkedAt = this.grants.revCheckedAt();
+    return checkedAt > 0 && now >= checkedAt - REV_CLOCK_DRIFT_MS && now - checkedAt < REV_FRESH_MS;
+  }
+
+  #hasOnlineEnforcedWorkspace(): boolean {
+    for (const w of this.workspaces()) {
+      if (!this.grants.offline(w.workspace) && !this.grants.open(w.workspace)) return true;
+    }
+    return false;
+  }
+
+  #clearFreshnessTimers(): void {
+    this.#revHeartbeat?.();
+    this.#revHeartbeat = null;
+    this.#freshnessTimer?.();
+    this.#freshnessTimer = null;
+    this.#staleGrace?.();
+    this.#staleGrace = null;
+    this.#peerCheckTimer?.();
+    this.#peerCheckTimer = null;
+  }
+
+  #armHeartbeat(): void {
+    this.#revHeartbeat?.();
+    this.#revHeartbeat = null;
+    if (this.#closed || this.#cloudSend === null || this.grants.held() || this.workspaces().length === 0) return;
+    // timer: periodic rig_revoke.check heartbeat every 180s while cloud presence socket is open
+    const cancel = this.#fibers.after(REV_HEARTBEAT_MS, () => {
+      if (this.#revHeartbeat !== cancel) return;
+      this.#revHeartbeat = null;
+      if (this.#closed || this.#cloudSend === null || this.grants.held() || this.workspaces().length === 0) return;
+      if (this.#needsFullCloudSync) {
+        if (!this.#fullCloudSyncPending()) this.#sendCloudSync(0, true);
+      } else {
+        this.#cloudSend({ type: "rig_revoke.check" });
+      }
+      this.#armHeartbeat();
+    });
+    this.#revHeartbeat = cancel;
+  }
+
+  #armFreshnessTimers(): void {
+    this.#freshnessTimer?.();
+    this.#freshnessTimer = null;
+    if (this.#closed || this.grants.held() || !this.#freshnessActive() || !this.#hasOnlineEnforcedWorkspace()) {
+      this.#staleGrace?.();
+      this.#staleGrace = null;
+      this.#staleSwept = false;
+      return;
+    }
+    const now = this.#fibers.now();
+    if (this.#isRevFresh(now)) {
+      this.#staleGrace?.();
+      this.#staleGrace = null;
+      this.#staleSwept = false;
+      const wait = Math.max(1, this.grants.revCheckedAt() + REV_FRESH_MS - now);
+      // timer: fire when T_fresh (300s) revocation freshness window expires
+      const cancel = this.#fibers.after(wait, () => {
+        if (this.#freshnessTimer !== cancel) return;
+        this.#freshnessTimer = null;
+        this.#onFreshnessExpired();
+      });
+      this.#freshnessTimer = cancel;
+    } else if (!this.#staleSwept) {
+      this.#enterStaleGrace();
+    }
+  }
+
+  #onFreshnessExpired(): void {
+    if (this.#closed || this.grants.held() || !this.#freshnessActive() || !this.#hasOnlineEnforcedWorkspace()) return;
+    if (this.#isRevFresh(this.#fibers.now())) {
+      this.#armFreshnessTimers();
+      return;
+    }
+    this.#enterStaleGrace();
+  }
+
+  #enterStaleGrace(): void {
+    if (this.#staleGrace !== null || this.#staleSwept) return;
+    // Only arm the 30s stop/cut grace timer when there is actually something running or wired to cut.
+    const hasActiveWork = this.#d.running().some((r) => {
+      return this.selfFor(r.workspace) !== null && !this.grants.offline(r.workspace) && !this.grants.open(r.workspace);
+    }) || [...this.#wired].some((w) => {
+      return this.selfFor(w.workspace) !== null && !this.grants.offline(w.workspace) && !this.grants.open(w.workspace) && !this.grants.deviceOpen(w.workspace, w.device);
+    });
+    if (!hasActiveWork) return;
+    // timer: 30s grace window before stopping running tasks and cutting open device tunnels when stale
+    const cancel = this.#fibers.after(REV_STALE_GRACE_MS, () => {
+      if (this.#staleGrace !== cancel) return;
+      this.#staleGrace = null;
+      this.#enforceStaleCut();
+    });
+    this.#staleGrace = cancel;
+  }
+
+  #enforceStaleCut(): void {
+    if (this.#closed || this.grants.held() || !this.#freshnessActive()) return;
+    if (this.#isRevFresh(this.#fibers.now())) {
+      this.#armFreshnessTimers();
+      return;
+    }
+    this.#staleSwept = true;
+    for (const r of this.#d.running()) {
+      if (this.selfFor(r.workspace) === null) continue;
+      if (this.grants.offline(r.workspace) || this.grants.open(r.workspace)) continue;
+      void this.#d.stop(r.workspace, r.station, r.session);
+    }
+    for (const w of [...this.#wired]) {
+      if (this.selfFor(w.workspace) === null) continue;
+      if (this.grants.offline(w.workspace) || this.grants.open(w.workspace) || this.grants.deviceOpen(w.workspace, w.device)) continue;
+      this.#wired.delete(w);
+      w.socket.destroy();
+    }
+  }
+
+  #markRevFresh(now: number, forcePersist = false): void {
+    this.grants.noteRevCheckedAt(now, forcePersist);
+    this.#staleSwept = false;
+    this.#staleGrace?.();
+    this.#staleGrace = null;
+    this.#armFreshnessTimers();
+  }
+
+  #clearPeerCheckPending(): void {
+    this.#peerCheckPending = false;
+    this.#peerMaxRevSeq = this.grants.revSeq();
+    this.#peerCheckTimer?.();
+    this.#peerCheckTimer = null;
+  }
+
+  #maybeTriggerPeerRevCheck(): void {
+    if (this.#closed || this.#cloudSend === null || this.grants.held()) return;
+    const now = this.#fibers.now();
+    const elapsed = now - this.#lastPeerCheckAt;
+    if (this.#lastPeerCheckAt > 0 && elapsed >= 0 && elapsed < PEER_REV_CHECK_COOLDOWN_MS) {
+      if (this.#peerCheckTimer === null) {
+        const wait = Math.max(1, PEER_REV_CHECK_COOLDOWN_MS - elapsed);
+        // timer: cooldown backoff (5s) before sending peer-triggered rig_revoke.check to cloud
+        const cancel = this.#fibers.after(wait, () => {
+          if (this.#peerCheckTimer !== cancel) return;
+          this.#peerCheckTimer = null;
+          if (this.#peerCheckPending) this.#maybeTriggerPeerRevCheck();
+        });
+        this.#peerCheckTimer = cancel;
+      }
+      return;
+    }
+    this.#peerCheckTimer?.();
+    this.#peerCheckTimer = null;
+    this.#lastPeerCheckAt = now;
+    if (this.#needsFullCloudSync) {
+      if (!this.#fullCloudSyncPending()) this.#sendCloudSync(0, true);
+    } else {
+      this.#cloudSend({ type: "rig_revoke.check" });
+    }
+  }
+
+  #notePeerRevSeq(workspace: string, request: Json): void {
+    if (!this.#freshnessActive() || this.grants.offline(workspace) || this.grants.open(workspace)) return;
+    const peerRevSeq =
+      typeof request?.revSeq === "number" && Number.isSafeInteger(request.revSeq) && request.revSeq > 0
+        ? request.revSeq
+        : 0;
+    if (peerRevSeq > this.grants.revSeq()) {
+      if (peerRevSeq > this.#peerMaxRevSeq) this.#peerMaxRevSeq = peerRevSeq;
+      this.#peerCheckPending = true;
+      this.#maybeTriggerPeerRevCheck();
+    }
+  }
+
+  #freshnessRefusal(workspace: string): string | null {
+    if (!this.#freshnessActive() || this.grants.offline(workspace)) return null;
+    const now = this.#fibers.now();
+    if (!this.#isRevFresh(now)) {
+      this.#enterStaleGrace();
+      return REV_STALE_REFUSAL;
+    }
+    if (this.#peerCheckPending) {
+      this.#maybeTriggerPeerRevCheck();
+      return PEER_REV_CHECK_REFUSAL;
+    }
+    return null;
   }
 
   #clearCloudSyncTimers(): void {
@@ -393,6 +627,12 @@ export class Rig {
       if (seq === cur + 1) {
         if (!(await this.grants.saveAndAdvanceRevSeq(seq))) {
           this.#scheduleCloudSyncRetry(cur, false);
+          return;
+        }
+        const headOk = typeof frame.head_seq !== "number" || !Number.isSafeInteger(frame.head_seq) || this.grants.revSeq() >= frame.head_seq;
+        if (!this.#needsFullCloudSync && headOk) {
+          this.#markRevFresh(this.#fibers.now());
+          if (this.grants.revSeq() >= this.#peerMaxRevSeq) this.#clearPeerCheckPending();
         }
       } else {
         if (!(await this.grants.saveNow())) {
@@ -401,6 +641,24 @@ export class Rig {
         }
         if (seq > cur + 1) {
           this.#sendCloudSync(cur, false);
+        }
+      }
+      return;
+    }
+    if (type === "rig_revoke.head") {
+      const headSeq = frame.head_seq;
+      if (typeof headSeq !== "number" || !Number.isSafeInteger(headSeq) || headSeq < 0) return;
+      if (this.#needsFullCloudSync) {
+        if (!this.#fullCloudSyncPending()) this.#sendCloudSync(0, true);
+        return;
+      }
+      if (headSeq <= this.grants.revSeq()) {
+        this.#markRevFresh(this.#fibers.now());
+        this.#clearPeerCheckPending();
+      } else {
+        const active = this.#activeCloudSync;
+        if (active === null || active.after > this.grants.revSeq()) {
+          this.#sendCloudSync(this.grants.revSeq(), false);
         }
       }
       return;
@@ -473,6 +731,10 @@ export class Rig {
       if (batchIsFull && this.#cloudSyncEpoch === epoch) {
         this.#needsFullCloudSync = false;
       }
+      if (!this.#needsFullCloudSync && this.#cloudSyncEpoch === epoch) {
+        this.#markRevFresh(this.#fibers.now(), true);
+        this.#clearPeerCheckPending();
+      }
     }
   }
 
@@ -511,7 +773,7 @@ export class Rig {
     const view = this.grants.view(ws);
     return {
       sessions: false, messages: false, reads: false, chats: false,
-      boot: this.#boot, rev: this.grants.rev(),
+      boot: this.#boot, rev: this.grants.rev(), revSeq: this.grants.revSeq(),
       rig: view === null ? null : { ...view, owner_email: rig.owner_email, owner_name: rig.owner_name, ...(this.grants.proof(ws) !== null ? { proof: true } : {}) },
     };
   }
@@ -520,6 +782,10 @@ export class Rig {
   async device(peer: string, workspace: string, session: string, id: string, probe: boolean): Promise<Duplex | null> {
     if (this.#ready !== null) await this.#ready;
     if (this.grants.held()) throw new DeviceRefused(503, "the rig is stopping");
+    if (!this.grants.open(workspace) && !this.grants.deviceOpen(workspace, id)) {
+      const freshWhy = this.#freshnessRefusal(workspace);
+      if (freshWhy !== null) throw new DeviceRefused(503, freshWhy);
+    }
     const why = this.grants.deviceRefusal(workspace, peer, session, id, !probe);
     if (why !== null) throw new DeviceRefused(/no such device/.test(why) ? 404 : 403, why);
     if (probe) return null;
@@ -546,6 +812,10 @@ export class Rig {
   stationRefusal(peer: string, workspace: string): string | null {
     // (asked at once: the grants not read again yet let no one in by what may be out of date)
     if (this.grants.held()) return "the rig is starting";
+    if (!this.grants.open(workspace)) {
+      const freshWhy = this.#freshnessRefusal(workspace);
+      if (freshWhy !== null) return freshWhy;
+    }
     return this.grants.stationRefusal(workspace, peer);
   }
 
@@ -563,6 +833,11 @@ export class Rig {
     if (UNGATED.has(method) || method.startsWith("rig.")) return;
     const session = typeof request?.session === "string" ? request.session : "";
     if (session === "") throw new Refused("a rig runs only what a chat asks of it (no session named)");
+    if (!this.grants.open(workspace)) {
+      this.#notePeerRevSeq(workspace, request);
+      const freshWhy = this.#freshnessRefusal(workspace);
+      if (freshWhy !== null) throw new Refused(freshWhy);
+    }
     const why = this.grants.refusal(workspace, peer, session);
     if (why !== null) throw new Refused(why);
     if (method === "task.prepare" && typeof request?.spec?.command === "string") {
@@ -602,15 +877,22 @@ export class Rig {
         case "rig.describe":
           return this.#withLoad(this.described(workspace));
         case "rig.grant":
-          return { ...this.grants.grant(workspace, peer, request.signed, request.chain), boot: this.#boot, rev: this.grants.rev() };
+          return { ...this.grants.grant(workspace, peer, request.signed, request.chain), boot: this.#boot, rev: this.grants.rev(), revSeq: this.grants.revSeq() };
         case "rig.revoke":
           this.grants.revoke(workspace, request.signed, request.chain);
           return { ok: true };
         case "rig.release":
           return { released: this.grants.release(workspace, peer, String(request.request ?? "")) };
-        case "rig.settings":
+        case "rig.settings": {
+          const wasOffline = this.grants.offline(workspace);
+          const wasOpen = this.grants.open(workspace);
           this.grants.settings(workspace, request.signed, request.chain);
+          if (wasOffline !== this.grants.offline(workspace) || wasOpen !== this.grants.open(workspace)) {
+            if (wasOffline || wasOpen) this.#staleSwept = false;
+            this.#armFreshnessTimers();
+          }
           return { ok: true };
+        }
         case "rig.device":
           this.grants.device(workspace, request.signed, request.chain);
           return { ok: true };
@@ -755,6 +1037,7 @@ export class Rig {
     this.#cloudSend = null;
     this.#cloudSyncedOnOpen = false;
     this.#clearCloudSyncTimers();
+    this.#clearFreshnessTimers();
     this.#d.cloud.rigRevokeReceiver = null;
     await this.#cloudRevokeChain;
     this.#unlisten?.();

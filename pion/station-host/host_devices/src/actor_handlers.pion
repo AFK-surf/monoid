@@ -259,7 +259,7 @@ fn handle_command(
       teardown_removed_workspace_phones_from_cloud(data_dir, phones, retired_phones, store, event_subs, now_ms)
       rig_mod.grants.reload()
       let sub_reply : Channel[Result[Int, String]] = Channel::new(1)
-      handle_sync_rigs_from_cloud(cfg, store, rigs, rig_tunnels, now_secs, data_dir, sub_reply, event_subs=Some(event_subs), now_ms=now_ms)
+      handle_sync_rigs_from_cloud(cfg, store, rigs, rig_tunnels, now_secs, data_dir, sub_reply, event_subs=Some(event_subs), now_ms=now_ms); rig_freshness_sync_cloud_origin(rig_reqs.cloud_revokes.freshness, data_dir)
       sync_all_rig_person_chains_to_grants(cfg, store, rigs, rig_mod)
       match recover_undelivered_local_rig_grants(cfg, store, rigs, rig_mod, event_subs, now_ms, now_secs) {
         Ok(_) => ()
@@ -296,13 +296,13 @@ fn handle_command(
       handle_probe_rig_tunnel(rigs, now_secs, workspace, rig_id, station, session, device_id, reply)
     }
     DeviceCommand::OpenRigDeviceTunnel(workspace, rig_id, station, session, device_id, cancel, reply) => {
-      handle_open_rig_device_tunnel(w, cfg, store, rigs, rig_tunnels, rig_mod, seq, now_ms, now_secs, workspace, rig_id, station, session, device_id, cancel, reply)
+      handle_open_rig_device_tunnel(w, cfg, store, rigs, rig_tunnels, rig_mod, rig_reqs.cloud_revokes, seq, now_ms, now_secs, workspace, rig_id, station, session, device_id, cancel, reply)
     }
     DeviceCommand::PrepareRigTunnel(workspace, rig_id, station, session, device_id, reply) => {
-      handle_prepare_rig_tunnel(w, cfg, store, rigs, now_secs, workspace, rig_id, station, session, device_id, reply)
+      handle_prepare_rig_tunnel(w, cfg, store, rigs, rig_mod, rig_reqs.cloud_revokes, now_ms, now_secs, workspace, rig_id, station, session, device_id, reply)
     }
     DeviceCommand::AttachRigTunnel(workspace, rig_id, station, session, device_id, exp_host, exp_port, exp_ver, client_fd, target_fd, timeout_ms, ext_tok, reply) => {
-      handle_attach_rig_tunnel(w, s, cfg, store, actor_mailbox, rigs, rig_tunnels, seq, now_secs, workspace, rig_id, station, session, device_id, exp_host, exp_port, exp_ver, client_fd, target_fd, timeout_ms, ext_tok, reply)
+      handle_attach_rig_tunnel(w, s, cfg, store, actor_mailbox, rigs, rig_tunnels, rig_mod, rig_reqs.cloud_revokes, seq, now_ms, now_secs, workspace, rig_id, station, session, device_id, exp_host, exp_port, exp_ver, client_fd, target_fd, timeout_ms, ext_tok, reply)
     }
     DeviceCommand::ReleaseRigTunnel(tid) => {
       let _ = rig_tunnels.remove(tid)
@@ -311,13 +311,13 @@ fn handle_command(
       let _ = reply.send(rig_tunnels.length())
     }
     DeviceCommand::HandleRigPeerRpc(workspace, peer, req_json, require_person_trust, reply) => {
-      handle_rig_peer_rpc(w, cfg, store, rigs, rig_tunnels, rig_mod, event_subs, now_ms, now_secs, workspace, peer, req_json, require_person_trust, reply)
+      handle_rig_peer_rpc(w, cfg, store, rigs, rig_tunnels, rig_mod, rig_reqs.cloud_revokes, event_subs, now_ms, now_secs, workspace, peer, req_json, require_person_trust, reply)
     }
-    DeviceCommand::CheckRigSessionAccess(workspace, rig_id, station, session, touch, reply) => {
-      handle_check_rig_session_access(w, cfg, store, rigs, rig_mod, now_secs, workspace, rig_id, station, session, touch, reply)
+    DeviceCommand::CheckRigSessionAccess(workspace, rig_id, station, session, touch, peer_rev_seq, for_running, reply) => {
+      handle_check_rig_session_access(w, cfg, store, rigs, rig_mod, rig_reqs.cloud_revokes, now_ms, now_secs, workspace, rig_id, station, session, touch, peer_rev_seq, for_running, reply)
     }
     DeviceCommand::CheckRigStation(workspace, peer, reply) => {
-      handle_check_rig_station(cfg, store, rigs, rig_mod, now_secs, workspace, peer, reply)
+      handle_check_rig_station(cfg, store, rigs, rig_mod, rig_reqs.cloud_revokes, now_ms, now_secs, workspace, peer, reply)
     }
     DeviceCommand::RecordRigCommand(workspace, station, session, key, name, command, secret) => {
       handle_record_rig_command(rig_mod, now_ms, workspace, station, session, key, name, command, secret)

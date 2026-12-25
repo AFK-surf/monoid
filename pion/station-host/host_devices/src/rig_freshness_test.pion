@@ -1,0 +1,277 @@
+// Zero-sleep tests for Pion rig revocation freshness enforcement, 180s heartbeat,
+// 30s stale grace window, offline LAN mode bypass/re-enforcement, anti-spoof peer revSeq
+// watermark cooldown, and rig-wide `offline` settings verification.
+import "base_codec"
+import "crypto"
+import "form"
+import "host_runtime"
+import "lock"
+import "rig_proto"
+import "station_cloud"
+import "station_rig"
+import "station_sys"
+
+let RF_RIG : String = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+let RF_WS : String = "ws-rf"
+
+fn rf_tmp_dir(tag : String) -> String {
+  let d = station_sys::tmpdir() + "/sf-rf-" + tag + "-" + station_sys::random_hex(6).unwrap_or("1")
+  let _ = station_sys::mkdir_p(d)
+  d
+}
+
+fn rf_make_person(seed_byte : Int, sub : String) -> (Bytes, String, String, Array[form::Json]) {
+  let seed = Bytes::new(32)
+  for i in 0..<32 { seed[i] = seed_byte.to_byte() }
+  let pub_hex = match station_cloud::StationKey::from_seed(seed) { Ok(k) => k.id; Err(e) => panic(e) }
+  let key_id = "ed25519:" + pub_hex
+  let lc = station_rig::default_rig_crypto().lock_crypto
+  let unsigned = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:" + sub)),
+    ("seq", form::Json::Num(0.0)),
+    ("prev", form::Json::Null),
+    ("at", form::Json::Num(1000.0)),
+    ("kind", form::Json::Str("genesis")),
+    ("body", form::Json::Obj([
+      ("sub", form::Json::Str(sub)),
+      ("device", form::Json::Obj([
+        ("key", form::Json::Str(key_id)),
+        ("id", form::Json::Str(pub_hex)),
+        ("label", form::Json::Str("first")),
+      ])),
+    ])),
+  ])
+  let h = match lock::entry_hash(unsigned, lc) { Ok(v) => v; Err(e) => panic(lock::error_msg(e)) }
+  let hbytes = match crypto::hex_to_bytes(h) { Some(b) => b; None => panic("bad hex") }
+  let prefix = "stillfail-lock/1 sig\u{0000}".to_bytes()
+  let msg = Bytes::new(prefix.length() + hbytes.length())
+  for i in 0..<prefix.length() { msg[i] = prefix[i] }
+  for j in 0..<hbytes.length() { msg[prefix.length() + j] = hbytes[j] }
+  let sig_hex = match station_cloud::StationKey::from_seed(seed) {
+    Ok(k) => match k.sign_bytes(msg) { Ok(s) => s; Err(e) => panic(e) }
+    Err(e) => panic(e)
+  }
+  let signed = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:" + sub)),
+    ("seq", form::Json::Num(0.0)),
+    ("prev", form::Json::Null),
+    ("at", form::Json::Num(1000.0)),
+    ("kind", form::Json::Str("genesis")),
+    ("body", form::Json::Obj([
+      ("sub", form::Json::Str(sub)),
+      ("device", form::Json::Obj([
+        ("key", form::Json::Str(key_id)),
+        ("id", form::Json::Str(pub_hex)),
+        ("label", form::Json::Str("first")),
+      ])),
+    ])),
+    ("sig", form::Json::Obj([
+      ("key", form::Json::Str(key_id)),
+      ("alg", form::Json::Str("Ed25519")),
+      ("sig", form::Json::Str(sig_hex)),
+    ])),
+  ])
+  (seed, key_id, h, [signed])
+}
+
+fn rf_sign_settings(seed : Bytes, key_id : String, sub : String, ws : String, rig_id : String, open : Bool, offline : Option[Bool], device : Option[String], seq : Int64) -> String {
+  let fs : Array[(String, form::Json)] = [
+    ("v", form::Json::Num(1.0)),
+    ("sub", form::Json::Str(sub)),
+    ("ws", form::Json::Str(ws)),
+    ("rig", form::Json::Str(rig_id)),
+    ("open", form::Json::Bool(open)),
+    ("seq", form::Json::Num(seq.to_double())),
+    ("at", form::Json::Num(1800000000.0)),
+  ]
+  match offline { Some(v) => fs.push(("offline", form::Json::Bool(v))); None => () }
+  match device { Some(d) => fs.push(("device", form::Json::Str(d))); None => () }
+  let body = form::Json::Obj(fs)
+  let bytes = match station_rig::signed_bytes(station_rig::Kind::Settings, body) { Ok(b) => b; Err(e) => panic(e) }
+  let sig_hex = match station_cloud::StationKey::from_seed(seed) {
+    Ok(k) => match k.sign_bytes(bytes) { Ok(s) => s; Err(e) => panic(e) }
+    Err(e) => panic(e)
+  }
+  form::json_stringify(form::Json::Obj([
+    ("body", body),
+    ("sig", form::Json::Obj([
+      ("key", form::Json::Str(key_id)),
+      ("sig", form::Json::Str(sig_hex)),
+    ])),
+  ]))
+}
+
+fn rf_make_rig_mod(grants_path : String, genesis : String, now_ms : Int64) -> station_rig::Rig {
+  let gdeps = station_rig::GrantsDeps::{
+    read_text: fn() -> Option[String] {
+      match read_optional_file_strict(grants_path) { Ok(v) => v; Err(_) => None }
+    },
+    write_text: fn(text : String) -> Result[Unit, String] {
+      fs_write_atomic_bytes(grants_path, text.to_bytes())
+    },
+    now_ms: fn() -> Int64 { now_ms },
+    self_for: fn(ws : String) -> Option[station_rig::RigWs] {
+      if ws == RF_WS { Some(station_rig::RigWs::{ id: RF_RIG, workspace: RF_WS, owner: "pat", person: genesis }) } else { None }
+    },
+    workspaces: fn() -> Array[station_rig::RigWs] {
+      [station_rig::RigWs::{ id: RF_RIG, workspace: RF_WS, owner: "pat", person: genesis }]
+    },
+    busy: fn(_ws : String, _st : String, _sess : String) -> Bool { false },
+    stop: fn(_ws : String, _st : String, _sess : String) -> Unit { () },
+    running: fn() -> Array[station_rig::RunningChat] { [] },
+    ended: fn(_ev : station_rig::Ended) -> Unit { () },
+    cut: fn(_ws : String, _dev : String, _st : Option[String], _sess : Option[String]) -> Unit { () },
+    changed: fn(_ws : String) -> Unit { () },
+    held: false,
+    crypto: station_rig::default_rig_crypto(),
+  }
+  let log_backend = station_rig::LogBackend::{
+    ensure_dir: fn(_p : String) -> Bool { true }, stat_size: fn(_p : String) -> Int64 { 0L },
+    rename: fn(_a : String, _b : String) -> Bool { true }, append: fn(_p : String, _d : Bytes) -> Bool { true },
+    read_tail: fn(_p : String, _m : Int64) -> Option[(Bytes, Int64)] { None },
+  }
+  let mdeps = station_rig::RigModuleDeps::{
+    boot: "b-rf", now_ms: fn() -> Int64 { now_ms }, is_rig_workspace: fn(ws : String) -> Bool { ws == RF_WS },
+    owner_meta: fn(_ws : String) -> Option[station_rig::RigOwnerMeta] { None },
+    on_pending_lock: fn(_ws : String, _h : String) -> Result[Unit, String] { Ok(()) },
+    on_full_pending: fn(_ws : String, _at : Int64) -> Result[Unit, String] { Ok(()) },
+    on_join: fn(_t : String, _p : String, _l : Option[String], _ws : String) -> Result[station_rig::JoinResult, String] { Err("unused") },
+    on_software: station_rig::default_on_software,
+    on_network: station_rig::default_on_network,
+    reach_device: fn(_d : station_rig::Device) -> Result[() -> Unit, String] { Err("unused") },
+    stop_session: fn(_ws : String, _st : String, _sess : String) -> Unit { () }, running: fn() -> Array[station_rig::RunningChat] { [] },
+  }
+  station_rig::Rig::new(station_rig::RigGrants::new(gdeps), station_rig::CommandLog::new(grants_path + ".log", log_backend), mdeps)
+}
+
+test "rig freshness: cold start fails closed, revCheckedAt persists across reload, 180s heartbeat & 30s grace cut tunnels" (w : World) {
+  station_sys::set_world(w)
+  let dir = rf_tmp_dir("fresh")
+  let grants_path = dir + "/grants.json"
+  let (_, _, genesis, _) = rf_make_person(61, "pat")
+  let rig_mod = rf_make_rig_mod(grants_path, genesis, 1800000000000L)
+
+  let rigs : Map[String, RigState] = Map::new()
+  let rig = RigState::new(RF_RIG, RF_WS, "pat", genesis, rig_proto::StationMode::Tasks, false)
+  rigs.set(rig_map_key(RF_WS, RF_RIG), rig)
+  let st = RigCloudRevokeState::new()
+  st.freshness.cloud_stillfail_origin = true
+  let t0 = 1800000000000L
+
+  // 1. Cold start (rev_checked_at == 0): new call refused, running task allowed during 30s grace.
+  debug_assert(rig_freshness_refusal(rig, rig_mod, st.freshness, t0, for_running=false) == Some(RIG_REV_STALE_REFUSAL), "cold start refuses new call")
+  debug_assert(rig_freshness_refusal(rig, rig_mod, st.freshness, t0, for_running=true).is_none(), "running task allowed during grace")
+  debug_assert(st.freshness.stale_grace_due_ms == t0 + RIG_REV_STALE_GRACE_MS, "30s grace armed")
+
+  // 2. Cloud opens & confirms head_seq=0 -> fresh & persisted!
+  let sent : Array[String] = []
+  let send_fn = fn(f : String) -> Bool { sent.push(f); true }
+  st.cloud_ws_open = true
+  st.needs_full_sync = false
+  rig_freshness_on_open(st.freshness, t0)
+  rig_freshness_on_head_with(rigs, rig_mod, st, "{\"type\":\"rig_revoke.head\",\"head_seq\":0}", t0 + 1000L, send_fn)
+  debug_assert(rig_mod.grants.rev_checked_at() == t0 + 1000L, "rev_checked_at updated")
+  debug_assert(rig_freshness_refusal(rig, rig_mod, st.freshness, t0 + 1000L, for_running=false).is_none(), "fresh allows calls")
+  debug_assert(st.freshness.stale_grace_due_ms == 0L, "grace cleared on fresh confirmation")
+
+  // 3. 180s heartbeat fires rig_revoke.check via tick.
+  let t_hb = t0 + RIG_REV_HEARTBEAT_MS
+  let tunnels : Map[Int64, ActiveRigTunnel] = Map::new()
+  let evs : Array[DeviceEventsQueue] = [DeviceEventsQueue::new()]
+  rig_freshness_tick_with(rigs, tunnels, rig_mod, st, evs, t_hb, send_fn)
+  debug_assert(sent.length() == 1 && sent[0] == "{\"type\":\"rig_revoke.check\"}", "180s heartbeat sent rig_revoke.check")
+  rig_freshness_on_head_with(rigs, rig_mod, st, "{\"type\":\"rig_revoke.head\",\"head_seq\":0}", t_hb + 50L, send_fn)
+  debug_assert(rig_is_rev_fresh(rig_mod, t0 + RIG_REV_FRESH_MS + 10000L), "heartbeat refreshed freshness past initial 300s")
+
+  // 4. Persisted rev_checked_at survives reload across restart.
+  rig_mod.grants.note_rev_checked_at(t_hb + 50L, force_persist=true)
+  rig_mod.grants.reload()
+  debug_assert(rig_mod.grants.rev_checked_at() == t_hb + 50L, "rev_checked_at persisted across reload")
+
+  // 5. Disconnect cloud WS -> past 300s, new calls fail closed, 30s grace sweeps & cuts active device tunnels.
+  st.cloud_ws_open = false
+  rig_freshness_on_close(st.freshness)
+  let tok = host_runtime::CancelToken::new()
+  tunnels.set(1L, ActiveRigTunnel::{
+    tunnel_id: 1L, workspace: RF_WS, rig_id: RF_RIG, device_id: "dev-1", station: "st-1", session: "s-1",
+    token: tok, alive: AtomicInt::new(1),
+  })
+  let t_stale = t_hb + 50L + RIG_REV_FRESH_MS + 1L
+  rig_freshness_tick_with(rigs, tunnels, rig_mod, st, evs, t_stale, send_fn)
+  debug_assert(!st.freshness.stale_swept && !host_runtime::cancelled(tok), "tunnel survives during 30s grace")
+  debug_assert(rig_freshness_refusal(rig, rig_mod, st.freshness, t_stale, for_running=false) == Some(RIG_REV_STALE_REFUSAL), "new call refused at stale")
+  debug_assert(rig_freshness_refusal(rig, rig_mod, st.freshness, t_stale, for_running=true).is_none(), "running task still allowed before grace expires")
+  rig_freshness_tick_with(rigs, tunnels, rig_mod, st, evs, t_stale + RIG_REV_STALE_GRACE_MS, send_fn)
+  debug_assert(st.freshness.stale_swept && host_runtime::cancelled(tok) && tunnels.length() == 0, "stale grace expiry sweeps & cuts tunnels")
+  debug_assert(rig_freshness_refusal(rig, rig_mod, st.freshness, t_stale + RIG_REV_STALE_GRACE_MS, for_running=true) == Some(RIG_REV_STALE_REFUSAL), "running task refused after grace swept")
+
+  // 6. Offline LAN mode bypasses freshness; disabling offline re-arms grace while stale.
+  rig.offline = true
+  rig_freshness_on_settings_changed(rigs, rig_mod, st.freshness, t_stale + RIG_REV_STALE_GRACE_MS + 100L)
+  debug_assert(rig_freshness_refusal(rig, rig_mod, st.freshness, t_stale + RIG_REV_STALE_GRACE_MS + 100L, for_running=false).is_none(), "offline=true bypasses freshness")
+  rig.offline = false
+  rig_freshness_on_settings_changed(rigs, rig_mod, st.freshness, t_stale + RIG_REV_STALE_GRACE_MS + 200L)
+  debug_assert(rig_freshness_refusal(rig, rig_mod, st.freshness, t_stale + RIG_REV_STALE_GRACE_MS + 200L, for_running=false) == Some(RIG_REV_STALE_REFUSAL), "offline=false re-enforces freshness")
+  debug_assert(st.freshness.stale_grace_due_ms == t_stale + RIG_REV_STALE_GRACE_MS + 200L + RIG_REV_STALE_GRACE_MS, "offline=false arms fresh 30s grace")
+
+  let _ = station_sys::unlink(grants_path)
+  let _ = station_sys::unlink(dir + "/commands.log")
+}
+
+test "rig freshness anti-spoof peer revSeq watermark: 5s cooldown, never stops running, clears on spoofed head_seq" (w : World) {
+  station_sys::set_world(w)
+  let dir = rf_tmp_dir("peer-rev")
+  let (_, _, genesis, _) = rf_make_person(62, "pat")
+  let rig_mod = rf_make_rig_mod(dir + "/grants.json", genesis, 1800000000000L)
+  let rigs : Map[String, RigState] = Map::new()
+  let rig = RigState::new(RF_RIG, RF_WS, "pat", genesis, rig_proto::StationMode::Tasks, false)
+  rigs.set(rig_map_key(RF_WS, RF_RIG), rig)
+  let st = RigCloudRevokeState::new()
+  st.cloud_ws_open = true
+  st.needs_full_sync = false
+  st.freshness.cloud_stillfail_origin = true
+  let t0 = 1800000000000L
+  rig_mark_rev_fresh(rig_mod, st.freshness, t0)
+
+  let sent : Array[String] = []
+  let send_fn = fn(f : String) -> Bool { sent.push(f); true }
+
+  // Peer advertises revSeq=99 while local rev_seq=0 -> triggers 1 check, refuses new calls, NEVER refuses running tasks.
+  rig_freshness_note_peer_rev_seq_with(rigs, rig_mod, st, 99L, t0 + 100L, send_fn)
+  rig_freshness_note_peer_rev_seq_with(rigs, rig_mod, st, 100L, t0 + 500L, send_fn)
+  debug_assert(sent.length() == 1 && sent[0] == "{\"type\":\"rig_revoke.check\"}", "5s cooldown bounds peer-triggered cloud checks")
+  debug_assert(rig_freshness_refusal(rig, rig_mod, st.freshness, t0 + 500L, for_running=false) == Some(RIG_PEER_REV_CHECK_REFUSAL), "new call gated during peer rev check")
+  debug_assert(rig_freshness_refusal(rig, rig_mod, st.freshness, t0 + 500L, for_running=true).is_none(), "running task NEVER stopped by peer revSeq")
+
+  // Cloud responds head_seq=0 (spoofed peer!) -> clears peer_check_pending immediately.
+  rig_freshness_on_head_with(rigs, rig_mod, st, "{\"type\":\"rig_revoke.head\",\"head_seq\":0}", t0 + 600L, send_fn)
+  debug_assert(!st.freshness.peer_check_pending, "spoofed peer cleared by authoritative cloud head_seq")
+  debug_assert(rig_freshness_refusal(rig, rig_mod, st.freshness, t0 + 600L, for_running=false).is_none(), "new call resumes immediately")
+
+  // Real behind case: cloud responds head_seq=5 > local 0 -> triggers rig_revoke.sync(after=0) instead of clearing!
+  sent.clear()
+  rig_freshness_on_head_with(rigs, rig_mod, st, "{\"type\":\"rig_revoke.head\",\"head_seq\":5}", t0 + 700L, send_fn)
+  debug_assert(sent.length() == 1 && sent[0].contains("\"type\":\"rig_revoke.sync\""), "behind head_seq triggers rig_revoke.sync")
+}
+
+test "verify_signed_rig_settings accepts rig-wide offline flag and rejects device-level offline" {
+  let (seed, key_id, _, _) = rf_make_person(63, "pat")
+  let ok_signed = match form::parse_json(rf_sign_settings(seed, key_id, "pat", RF_WS, RF_RIG, false, Some(true), None, 1L)) {
+    Ok(v) => v
+    Err(e) => panic("bad ok_signed json: " + e)
+  }
+  match verify_signed_rig_settings(ok_signed, RF_WS, RF_RIG, "pat", None, [key_id]) {
+    Ok((open, offline, seq)) => debug_assert(!open && offline && seq == 1L, "rig-wide offline=true accepted")
+    Err(e) => panic("expected valid offline settings, got: " + e)
+  }
+  let bad_dev = match form::parse_json(rf_sign_settings(seed, key_id, "pat", RF_WS, RF_RIG, false, Some(true), Some("dev-1"), 2L)) {
+    Ok(v) => v
+    Err(e) => panic("bad bad_dev json: " + e)
+  }
+  match verify_signed_rig_settings(bad_dev, RF_WS, RF_RIG, "pat", Some("dev-1"), [key_id]) {
+    Err(_) => ()
+    Ok(_) => panic("device-level offline must be rejected")
+  }
+}

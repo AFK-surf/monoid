@@ -58,4 +58,52 @@ test "RigGrants persists revSeq across reload, enforces monotonicity, and rolls 
     Err(r) => assert_true(refusal_code_eq(r.code, RefusalCode::IoError), "IoError on write failure")
   }
   assert_i64_eq(g2.rev_seq(), 9L, "rev_seq rolled back on write failure")
+  fail_write[0] = false
+
+  // rev_checked_at persists across reload when forced or after 60s throttle.
+  g2.note_rev_checked_at(1700000100000L, force_persist=true)
+  assert_i64_eq(g2.rev_checked_at(), 1700000100000L, "rev_checked_at set")
+  let g3 = make()
+  assert_i64_eq(g3.rev_checked_at(), 1700000100000L, "rev_checked_at preserved across reload")
+
+  // idle_cap_min / idle_cap_max bounds [24h, 7d] in latest() and offline settings validation.
+  assert_i64_eq(idle_cap_min, 86400L, "idle_cap_min = 24h")
+  assert_i64_eq(idle_cap_max, 604800L, "idle_cap_max = 7d")
+  assert_i64_eq(latest(1000L, Timeout::{ kind: TimeoutKind::Idle, seconds: 3600L }), 1000L + 86400L, "1h idle clamps up to 24h")
+  assert_i64_eq(latest(1000L, Timeout::{ kind: TimeoutKind::Idle, seconds: 86400L }), 1000L + 4L * 86400L, "1d idle caps at 4d")
+  assert_i64_eq(latest(1000L, Timeout::{ kind: TimeoutKind::Idle, seconds: 3L * 86400L }), 1000L + 7L * 86400L, "3d idle clamps down to 7d")
+  assert_i64_eq(latest(1000L, Timeout::{ kind: TimeoutKind::Idle, seconds: 10L * 86400L }), 1000L + 10L * 86400L, ">7d explicit idle preserves timeout")
+  let dummy_sig = "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab"
+  let good_s = form::Json::Obj([
+    ("body", form::Json::Obj([
+      ("v", form::Json::Num(1.0)),
+      ("sub", form::Json::Str("pat")),
+      ("ws", form::Json::Str(ws)),
+      ("rig", form::Json::Str(rig_id)),
+      ("open", form::Json::Bool(false)),
+      ("offline", form::Json::Bool(true)),
+      ("seq", form::Json::Num(1.0)),
+      ("at", form::Json::Num(1700000000.0)),
+    ])),
+    ("sig", form::Json::Obj([("key", form::Json::Str("ed25519:" + rig_id)), ("sig", form::Json::Str(dummy_sig))])),
+  ])
+  match parse_signed_settings(good_s) {
+    Some(s) => assert_true(s.body.offline == Some(true), "valid offline=true parsed")
+    None => panic("expected valid settings with offline")
+  }
+  let bad_dev_offline = form::Json::Obj([
+    ("body", form::Json::Obj([
+      ("v", form::Json::Num(1.0)),
+      ("sub", form::Json::Str("pat")),
+      ("ws", form::Json::Str(ws)),
+      ("rig", form::Json::Str(rig_id)),
+      ("device", form::Json::Str("dev-1")),
+      ("open", form::Json::Bool(false)),
+      ("offline", form::Json::Bool(true)),
+      ("seq", form::Json::Num(2.0)),
+      ("at", form::Json::Num(1700000000.0)),
+    ])),
+    ("sig", form::Json::Obj([("key", form::Json::Str("ed25519:" + rig_id)), ("sig", form::Json::Str(dummy_sig))])),
+  ])
+  assert_true(parse_signed_settings(bad_dev_offline).is_none(), "device-level offline rejected")
 }

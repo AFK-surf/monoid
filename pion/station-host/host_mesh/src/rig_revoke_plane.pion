@@ -12,6 +12,7 @@ pub enum RigRevokePlaneEvent {
   Ack(String)
   Push(String)
   Batch(String)
+  Head(String)
 }
 
 struct RigRevokeSinkInner {

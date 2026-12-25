@@ -13,6 +13,10 @@ pub let RIG_TIMEOUT_MIN : Int64 = 60L
 
 pub let RIG_TIMEOUT_MAX : Int64 = 2592000L
 
+pub let RIG_IDLE_CAP_MIN : Int64 = 86400L
+
+pub let RIG_IDLE_CAP_MAX : Int64 = 604800L
+
 pub let RIG_TIMEOUT_DEFAULT_KIND : String = "idle"
 
 pub let RIG_TIMEOUT_DEFAULT_SECONDS : Double = 3600.0
@@ -59,9 +63,21 @@ pub fn rig_timeout_refusal(kind : String, seconds : Double) -> Option[String] {
   None
 }
 
-/// Until when a grant signed at `at` holds at the latest (`latest`): a fixed one its length, an idle one 30 days.
+/// Until when a grant signed at `at` holds at the latest (`latest`): a fixed one its length; an idle one clamped to
+/// `[24h, 7d]` at `4 * timeout` when `timeout <= 7d`, or `min(30d, timeout)` when explicitly longer than 7 days.
 pub fn rig_latest(at : Int64, kind : String, seconds : Int64) -> Int64 {
-  at + (if kind == "fixed" { seconds } else { RIG_TIMEOUT_MAX })
+  if kind == "fixed" {
+    return at + seconds
+  }
+  if seconds <= RIG_IDLE_CAP_MAX {
+    let quad = seconds * 4L
+    let lo = if quad < RIG_IDLE_CAP_MIN { RIG_IDLE_CAP_MIN } else { quad }
+    let cap = if lo > RIG_IDLE_CAP_MAX { RIG_IDLE_CAP_MAX } else { lo }
+    at + cap
+  } else {
+    let cap = if seconds < RIG_TIMEOUT_MAX { seconds } else { RIG_TIMEOUT_MAX }
+    at + cap
+  }
 }
 
 let RIG_DEVICE_KINDS : Array[String] = ["adb", "tcp", "serial", "airplay", "android_tv"]

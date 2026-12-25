@@ -66,6 +66,28 @@ fn Plane::rig_unsent(self : Plane) -> Option[host_runtime::RigUnsent] {
   got
 }
 
+/// Attaches Station A's highest known cloud revocation watermark (`revSeq`) for rig `id` onto gated
+/// outgoing peer RPCs so the rig can detect missed revocations even before its next heartbeat.
+fn Plane::with_rig_rev_seq(self : Plane, id : String, request : base_codec::Json) -> base_codec::Json {
+  let method = station_common::json_str_field(request, "method").unwrap_or("")
+  if !rig_needs_grant(method) { return request }
+  let seq = match self.rig_unsent() {
+    Some(unsent) => unsent.known_rev_seq(id)
+    None => 0L
+  }
+  if seq <= 0L { return request }
+  match request {
+    base_codec::Json::Obj(fs) => {
+      if base_codec::json_obj_get(fs, "revSeq").is_some() { return request }
+      let out : Array[(String, base_codec::Json)] = []
+      for kv in fs { out.push(kv) }
+      out.push(("revSeq", base_codec::json_int64(seq)))
+      base_codec::json_obj(out)
+    }
+    _ => request
+  }
+}
+
 // The workspace whose queued revokes or releases rig `id` has not been told, when what is asked in `wanted` is for it.
 fn Plane::rig_behind(self : Plane, wanted : Option[String], id : String, secs : Int64) -> Option[String] {
   let unsent = self.rig_unsent()?

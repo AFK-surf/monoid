@@ -887,6 +887,10 @@ fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now 
           Some(j) => self.emit_rig_revoke_event(RigRevokePlaneEvent::Batch(base_codec::json_stringify(j)))
           None => ()
         }
+        match applied.rig_revoke_head {
+          Some(j) => self.emit_rig_revoke_event(RigRevokePlaneEvent::Head(base_codec::json_stringify(j)))
+          None => ()
+        }
         match applied.person_wakeup_sub {
           Some(sub) => self.person_lock_retries.cancel_sub(sub)
           None => ()

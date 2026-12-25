@@ -981,7 +981,7 @@ function applyFrame(s: CloudState, body: any, send: (frame: unknown) => unknown,
     if (had?.token !== body.token) s.onMembership?.();
   } else if (body?.type === "rig_revoke.put.ack" && s.provider() === "stillfail") {
     s.rigRevokeSender?.onAck(body);
-  } else if ((body?.type === "rig_revoke" || body?.type === "rig_revoke.batch") && s.provider() === "stillfail") {
+  } else if ((body?.type === "rig_revoke" || body?.type === "rig_revoke.batch" || body?.type === "rig_revoke.head") && s.provider() === "stillfail") {
     s.rigRevokeReceiver?.onFrame(body, (frame) => send(frame) !== false);
   }
 }

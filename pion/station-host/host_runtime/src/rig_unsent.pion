@@ -13,11 +13,12 @@ pub enum RigNote {
 /// anything that needs a grant: one lock orders the two. A shared handle.
 pub struct RigUnsent {
   marks : Mutex[Map[String, Bool]]
+  rev_seqs : Mutex[Map[String, Int64]]
   notes : BoundedChan[RigNote]
 }
 
 pub fn RigUnsent::new() -> RigUnsent {
-  RigUnsent::{ marks: Mutex::new(Map::new()), notes: BoundedChan::new(256) }
+  RigUnsent::{ marks: Mutex::new(Map::new()), rev_seqs: Mutex::new(Map::new()), notes: BoundedChan::new(256) }
 }
 
 fn rig_unsent_key(ws : String, rig : String) -> String { ws + "\u{0000}" + rig }
@@ -49,3 +50,19 @@ pub fn RigUnsent::tell(self : RigUnsent, note : RigNote) -> Bool { self.notes.tr
 pub fn RigUnsent::next(self : RigUnsent) -> Option[RigNote] { self.notes.recv() }
 
 pub fn RigUnsent::close(self : RigUnsent) -> Unit { self.notes.close() }
+
+pub fn RigUnsent::note_rev_seq(self : RigUnsent, rig : String, seq : Int64) -> Unit {
+  if rig == "" || seq <= 0L { return }
+  let key = rig + ""
+  self.rev_seqs.with_lock(fn(m) {
+    let cur = m.get(key).unwrap_or(0L)
+    if seq > cur { m.set(key, seq) }
+  })
+}
+
+pub fn RigUnsent::known_rev_seq(self : RigUnsent, rig : String) -> Int64 {
+  if rig == "" { return 0L }
+  let mut seq = 0L
+  self.rev_seqs.with_lock(fn(m) { seq = m.get(rig).unwrap_or(0L) })
+  seq
+}
