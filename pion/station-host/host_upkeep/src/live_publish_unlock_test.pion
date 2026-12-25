@@ -330,3 +330,63 @@ test "live_publish replaces broken prior c:<stored> entry for compressed attachm
   lpu_verify_all(level.client, head)
   brd_rm_rf(rig.root)
 }
+
+test "live_publish retries when concurrent archive release deletes unreferenced chunk and attachment" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("lpu-arch-rel")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let plain_level = lpu_level(target, base_send)
+
+  // Seed one archive-only uncompressed attachment and one archive-only transcript chunk (no live head, no tombstone).
+  let att_files = rig.parts("arch-att-", 1, small=true)
+  let chunk_files = rig.parts("arch-chunk-", 1, small=true)
+  let mut att_hash = ""
+  for h in att_files.keys() { att_hash = h }
+  let mut chunk_hash = ""
+  for h in chunk_files.keys() { chunk_hash = h }
+  let att_bytes = match s3_file_bytes(rig.paths[att_hash], att_hash) { Ok(Some(b)) => b; _ => Bytes::new(0) }
+  let chunk_bytes = match s3_file_bytes(rig.paths[chunk_hash], chunk_hash) { Ok(Some(b)) => b; _ => Bytes::new(0) }
+  let seed_cat = lpu_open(plain_level.client)
+  let att_key = seed_cat.allocate("cas")
+  let chunk_key = seed_cat.allocate("cas")
+  live_ok(seed_cat.upload(att_key, live_ok(station_replica::sfb1_seal(seed_cat.key, seed_cat.ctx("cas/" + att_hash), att_bytes, live_ok(ca_nonce())))))
+  live_ok(seed_cat.upload(chunk_key, live_ok(station_replica::sfb1_seal(seed_cat.key, seed_cat.ctx("cas/" + chunk_hash), chunk_bytes, live_ok(ca_nonce())))))
+  live_ok(seed_cat.set("c:" + att_hash, Some(att_key)))
+  live_ok(seed_cat.set("c:" + chunk_hash, Some(chunk_key)))
+  live_ok(seed_cat.commit([], 1700000000000L))
+  let objs = rig.bucket.objects_in(target.bucket)
+  debug_assert(objs.contains(att_key) && objs.contains(chunk_key), "seeded archive-only objects")
+
+  // During Phase 1B upload of a new big CAS blob, simulate a concurrent archive release without tombstone.
+  let mut released = false
+  let mut release_ok = false
+  let level = lpu_level(target, fn(method, url, headers, body) {
+    let prefix = "http://127.0.0.1:9000/" + target.bucket + "/"
+    let without_q = url.split("?")[0]
+    let named = if without_q.starts_with(prefix) { ca_unquote(without_q.slice(prefix.length(), without_q.length())) } else { ca_unquote(without_q) }
+    if method == "PUT" && named.contains("/objects/cas/") && !released {
+      released = true
+      let side_client = station_replica::S3Client::new(target, fn() { 1700000001000L }, base_send)
+      let side = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+        let c = lpu_open(side_client)
+        c.set("c:" + att_hash, None)?
+        c.set("c:" + chunk_hash, None)?
+        let _ = objs.remove(att_key)
+        let _ = objs.remove(chunk_key)
+        c.commit([], 1700000001000L)
+      }, try_only=true, op="archive_release")
+      release_ok = side.is_ok()
+    }
+    base_send(method, url, headers, body)
+  })
+  let files = rig.parts("trigger-big-", 1)
+  files.set(att_hash, att_files[att_hash])
+  let head = lps_head(2L, files, chunk_files)
+  let got = lpu_publish(level, rig, head)
+  debug_assert(released && release_ok, "concurrent archive release ran during Phase 1B")
+  debug_assert(live_ok(got) == 0, "live_publish retries and commits complete head")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  lpu_verify_all(plain_level.client, head)
+  brd_rm_rf(rig.root)
+}

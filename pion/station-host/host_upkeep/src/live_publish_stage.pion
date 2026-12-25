@@ -674,6 +674,23 @@ fn live_commit_pass(
     let m = stager.meta[hash]
     if inv.present.contains(m.stored_sha256) { meta.set(hash, m) }
   }
+  if contended {
+    for hash in tf.keys() {
+      if plan.inv.present.contains(hash) && !inv.present.contains(hash) {
+        return Ok(Retry)
+      }
+    }
+    for hash in head.files.keys() {
+      let must_back = originals || light.contains(hash) || tf.contains(hash)
+      if must_back && plan.meta.contains(hash) && !meta.contains(hash) {
+        return Ok(Retry)
+      }
+      match stager.meta.get(hash) {
+        Some(m) if !inv.present.contains(m.stored_sha256) => return Ok(Retry)
+        _ => ()
+      }
+    }
+  }
   match current {
     Some(old) if stager.stepped && !old.head.partial => {
       let (claimed, claims) = live_claimed(old, head, tf, meta, inv.present)
