@@ -65,8 +65,6 @@ struct SealReusedEntry {
 
 struct SealCarry {
   cas : Map[String, SealStagedCas]
-  bundle_entries : Map[String, SealStagedBundle]
-  bundles : Map[String, SealStagedBundle]
   chats : Map[String, SealStagedChat]
   archive_ids : Map[String, String]
   all_paths : Array[String]
@@ -76,8 +74,6 @@ struct SealCarry {
 fn SealCarry::new() -> SealCarry {
   SealCarry::{
     cas: Map::new(),
-    bundle_entries: Map::new(),
-    bundles: Map::new(),
     chats: Map::new(),
     archive_ids: Map::new(),
     all_paths: [],
@@ -96,23 +92,8 @@ fn SealCarry::drop_cas(self : SealCarry, stored : String) -> Unit {
   let _ = self.cas.remove(stored)
 }
 
-fn SealCarry::drop_bundle(self : SealCarry, b : SealStagedBundle) -> Unit {
-  let _ = self.bundles.remove(b.path)
-  for e in b.entries {
-    let logical = catalog_logical(e.hash, e.stored)
-    if let Some(cur) = self.bundle_entries.get(logical) {
-      if cur.path == b.path { let _ = self.bundle_entries.remove(logical) }
-    }
-  }
-}
-
 fn SealCarry::drop_chat(self : SealCarry, anchor : String) -> Unit {
   let _ = self.chats.remove(anchor)
-}
-
-fn SealCarry::clear_bundles(self : SealCarry) -> Unit {
-  self.bundles.clear()
-  self.bundle_entries.clear()
 }
 
 struct SealPlan {
@@ -147,7 +128,6 @@ struct SealStagedPass {
   cas_order : Array[SealStagedCas]
   cas_by_stored : Map[String, SealStagedCas]
   bundles : Array[SealStagedBundle]
-  bundles_seen : Map[String, Bool]
   bundle_items : Array[station_replica::BundleItem]
   bundle_item_set : Map[String, Bool]
   chats : Array[SealStagedChat]
@@ -189,7 +169,6 @@ fn SealStagedPass::new(
     cas_order: [],
     cas_by_stored: Map::new(),
     bundles: [],
-    bundles_seen: Map::new(),
     bundle_items: [],
     bundle_item_set: Map::new(),
     chats: [],
@@ -290,18 +269,9 @@ fn SealStagedPass::remember_carry_cas(self : SealStagedPass, id : String, c : Se
   self.present.set(id, true)
 }
 
-fn SealStagedPass::remember_carry_bundle(self : SealStagedPass, id : String, b : SealStagedBundle) -> Unit {
-  if !self.bundles_seen.contains(b.path) {
-    self.bundles_seen.set(b.path, true)
-    self.bundles.push(b)
-  }
-  self.present.set(id, true)
-}
-
 fn SealStagedPass::stage_small(
   self : SealStagedPass,
   arch : CloudArchive,
-  carry : SealCarry,
   session : String,
   hash : String,
   size : Int,
@@ -311,10 +281,6 @@ fn SealStagedPass::stage_small(
   let id = (if stored { "c:" } else { "b:r:" }) + hash
   let logical = catalog_logical(hash, stored)
   if self.present.contains(id) { return Ok(id) }
-  if let Some(b) = carry.bundle_entries.get(logical) {
-    self.remember_carry_bundle(id, b)
-    return Ok(id)
-  }
   if self.known(arch, id)? { return Ok(id) }
   if !self.bundle_item_set.contains(logical) {
     let (tier, expiry) = cloud_tier(self.db, session)?
@@ -365,7 +331,7 @@ fn SealStagedPass::put_file(
         let start = off - raw_len
         let put = fn() -> Result[String, String] {
           if small {
-            return self.stage_small(arch, carry, session, stored, piece.length(), already_zst, fn() { ca_piece(real_path, start, raw_len) })
+            return self.stage_small(arch, session, stored, piece.length(), already_zst, fn() { ca_piece(real_path, start, raw_len) })
           }
           let id = "c:" + stored
           if self.present.contains(id) { return Ok(id) }
@@ -421,24 +387,19 @@ fn SealStagedPass::put_blob(
   let id = "c:" + meta.stored_sha256
   if station_replica::bundle_eligible(size.to_int()) {
     let logical = catalog_logical(meta.stored_sha256, true)
-    if !self.present.contains(id) {
-      match carry.bundle_entries.get(logical) {
-        Some(b) => self.remember_carry_bundle(id, b)
-        None => if !self.known(arch, id)? {
-          if !self.bundle_item_set.contains(logical) {
-            let (tier, expiry) = cloud_tier(self.db, session)?
-            let load = self.attachment_loader(file, meta, packed, fn() {
-              if arch.is_stopping() || cloud_is_deleting(anchor) { return Err("Archive cancelled") }
-              Ok(())
-            })
-            self.bundle_item_set.set(logical, true)
-            self.bundle_items.push(station_replica::BundleItem::{
-              hash: meta.stored_sha256, raw_size: size.to_int(), stored: true, tier: tier, expiry: expiry, session: session, load: load,
-            })
-          }
-          self.present.set(id, true)
-        }
+    if !self.present.contains(id) && !self.known(arch, id)? {
+      if !self.bundle_item_set.contains(logical) {
+        let (tier, expiry) = cloud_tier(self.db, session)?
+        let load = self.attachment_loader(file, meta, packed, fn() {
+          if arch.is_stopping() || cloud_is_deleting(anchor) { return Err("Archive cancelled") }
+          Ok(())
+        })
+        self.bundle_item_set.set(logical, true)
+        self.bundle_items.push(station_replica::BundleItem::{
+          hash: meta.stored_sha256, raw_size: size.to_int(), stored: true, tier: tier, expiry: expiry, session: session, load: load,
+        })
       }
+      self.present.set(id, true)
     }
   } else if !self.present.contains(id) {
     match carry.cas.get(meta.stored_sha256) {
@@ -562,7 +523,7 @@ fn SealStagedPass::chat(
   match stream {
     None => {
       result?
-      let id = self.stage_small(arch, carry, anchor, hash, size.to_int(), false, fn() { Ok(bytes_concat(first, size.to_int())) })?
+      let id = self.stage_small(arch, anchor, hash, size.to_int(), false, fn() { Ok(bytes_concat(first, size.to_int())) })?
       Ok((id, hash, size, size, rows))
     }
     Some(out) => {
@@ -602,11 +563,6 @@ fn SealStagedPass::pack_bundles(self : SealStagedPass, arch : CloudArchive, carr
       path: path, locator: locator, proof: w, entries: entries, uploaded_at_ms: self.client.catalog_time(),
     }
     self.bundles.push(staged)
-    self.bundles_seen.set(path, true)
-    carry.bundles.set(path, staged)
-    for e in entries {
-      carry.bundle_entries.set(catalog_logical(e.hash, e.stored), staged)
-    }
     Ok(())
   }, ca_nonce, ca_zstd_all)
 }

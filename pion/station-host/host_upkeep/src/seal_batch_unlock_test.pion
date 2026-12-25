@@ -638,3 +638,158 @@ test "seal_batch drops carried multi-conversation bundle on retry so evicted con
   rig.db.close()
   ca_cleanup(rig.root)
 }
+
+test "seal_batch allows more than 8 total snapshot refreshes across distinct CAS entries" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let _ = rig.add_archived("s0", 1L, 1000L, "rt-0")
+  let (tr1, small1, ws1) = rig.add_archived("s1", 2L, 1000L, "rt-1")
+  let tr1_bytes = "{\"type\":\"user\",\"text\":\"s1 per-entry refresh budget transcript\"}\n".to_bytes()
+  let small1_bytes = "s1 per-entry refresh budget small upload".to_bytes()
+  debug_assert(station_sys::write_file_mode(tr1, tr1_bytes), "write tr1")
+  debug_assert(station_sys::write_file_mode(small1, small1_bytes), "write small1")
+
+  // Craft 11 distinct incompressible CAS files (> 8) whose `c:<stored>` keys land in 11 distinct `B<nibble>` leaves
+  // disjoint from `tr1` and `shot.png` so each `u01..u10` misses cache and `tr1`'s leaf is fetched once pre-commit.
+  let tr_bucket = catalog_route("b:r:" + crypto::sha256_hex(tr1_bytes)).slice(0, 2)
+  let small_bucket = catalog_route("c:" + crypto::sha256_hex(small1_bytes)).slice(0, 2)
+  let base_noise = sbu_noise(123L, 614400)
+  let used_nibbles : Map[String, Bool] = Map::new()
+  used_nibbles.set(tr_bucket, true)
+  used_nibbles.set(small_bucket, true)
+  let restore_files : Array[(String, Bytes)] = [(tr1, tr1_bytes), (small1, small1_bytes)]
+  let mut seed_idx = 0
+  let total_cas = 11
+  let mut created = 0
+  while created < total_cas {
+    let candidate = bytes_concat([base_noise], base_noise.length())
+    candidate[0] = (seed_idx & 0xFF).to_byte()
+    candidate[1] = ((seed_idx >> 8) & 0xFF).to_byte()
+    seed_idx += 1
+    let stored = crypto::sha256_hex(candidate)
+    let bucket = catalog_route("c:" + stored).slice(0, 2)
+    if used_nibbles.contains(bucket) { continue }
+    used_nibbles.set(bucket, true)
+    let name = (if created < 10 { "u0" } else { "u" }) + created.to_string() + ".bin"
+    let path = ws1 + "/uploads/" + name
+    debug_assert(station_sys::write_file_mode(path, candidate), "write " + name)
+    restore_files.push((path, candidate))
+    created += 1
+  }
+  rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+
+  let plain_cloud = rig.cloud()
+  let t = plain_cloud.targets(true)[0]
+  debug_assert(match plain_cloud.seal_batch_taking(rig.db, t, "ws", ["s0"]) { Ok((rs, _)) => rs.length() == 1; Err(_) => false }, "seed s0")
+
+  // Split the catalog's B family into 16 leaf pages (`B0`..`Bf`) so consecutive distinct CAS entries
+  // miss the 8-leaf cache after each snapshot refresh and hit a fresh `/idx/` read.
+  let seed_cat = live_ok(plain_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let a_rows : Map[String, String] = Map::new()
+  let b_buckets : Map[String, Map[String, String]] = Map::new()
+  let hex_digits = "0123456789abcdef"
+  for i in 0..<16 {
+    b_buckets.set("B" + hex_digits.slice(i, i + 1), Map::new())
+  }
+  let orig_page = live_ok(seed_cat.page(""))
+  for k in orig_page.keys() {
+    if catalog_family(k) == "A" {
+      a_rows.set(k, orig_page[k])
+    } else {
+      let bp = catalog_route(k).slice(0, 2)
+      b_buckets[bp].set(k, orig_page[k])
+    }
+  }
+  seed_cat.remove_page("")
+  let a_wire = live_ok(catalog_pack_page(catalog_encode("P1", a_rows)))
+  seed_cat.set_page("A", live_ok(seed_cat.write_page("P1", a_wire)))
+  for i in 0..<16 {
+    let p = "B" + hex_digits.slice(i, i + 1)
+    let b_wire = live_ok(catalog_pack_page(catalog_encode("P1", b_buckets[p])))
+    seed_cat.set_page(p, live_ok(seed_cat.write_page("P1", b_wire)))
+  }
+  seed_cat.root_dirty = true
+  live_ok(seed_cat.commit([], rig.now_ref[0]))
+  let split_cat = live_ok(plain_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(split_cat.pages.length() == 17, "catalog split into A + B0..Bf")
+  let tr_leaf_id = split_cat.pages[tr_bucket]
+
+  let total_rotations = 10
+  // Precompute one `x:<id>` marker key per `B<nibble>` bucket so each concurrent write rotates
+  // the exact leaf page Phase 1B is currently reading.
+  let marker_by_bucket : Map[String, String] = Map::new()
+  let mut m_idx = 0
+  while marker_by_bucket.length() < 16 {
+    let raw_hex = crypto::sha256_hex(("p22-marker-" + m_idx.to_string()).to_bytes()).slice(0, 32)
+    m_idx += 1
+    let bp = catalog_route("x:" + raw_hex).slice(0, 2)
+    if !marker_by_bucket.contains(bp) { marker_by_bucket.set(bp, raw_hex) }
+  }
+  let used_markers : Array[String] = []
+  let marker_val = crypto::sha256_hex("per-entry-refresh-budget".to_bytes())
+  let mut rotations = 0
+  let mut cas_puts = 0
+  let mut fence_gets = 0
+  let mut pre_commit_tr_gets = 0
+  let mut active_leaf_read = false
+  let rotated_for_put : Map[Int, Bool] = Map::new()
+  let base_send = rig.bucket.send("kept")
+  let cloud = sbu_custom_cloud(rig, fn(method, url, headers, body) {
+    let named = sbu_key_from_url("kept", url)
+    if method == "GET" && url.ends_with("/fence.enc") {
+      fence_gets += 1
+    }
+    if method == "GET" && named.ends_with("/idx/" + tr_leaf_id + ".enc") && cas_puts < total_cas {
+      pre_commit_tr_gets += 1
+    }
+    if method == "GET" && named.contains("/idx/") && fence_gets >= 1 && !active_leaf_read &&
+    cas_puts >= 1 && cas_puts < total_cas && rotations < total_rotations && !rotated_for_put.contains(cas_puts) {
+      if catalog_write_locks_held() == 0 {
+        active_leaf_read = true
+        let parts = named.split("/")
+        let req_file = parts[parts.length() - 1]
+        let req_id = if req_file.ends_with(".enc") { req_file.slice(0, req_file.length() - 4) } else { req_file }
+        let mut rotated_id = ""
+        let r = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+          let side = rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)?
+          let mut target_p = ""
+          for p in side.pages.keys() {
+            if side.pages[p] == req_id && p.starts_with("B") { target_p = p; break }
+          }
+          if target_p == "" { return Ok(()) }
+          rotated_id = marker_by_bucket[target_p]
+          side.set("x:" + rotated_id, Some(marker_val))?
+          side.commit([], rig.now_ref[0] + (rotations + 1).to_int64() * 1000L)
+        }, try_only=true, op="leaf_rotate")
+        debug_assert(r.is_ok(), "concurrent leaf rotation commit succeeded")
+        if rotated_id != "" {
+          rotated_for_put.set(cas_puts, true)
+          used_markers.push(rotated_id)
+          rotations += 1
+        }
+        active_leaf_read = false
+      }
+    }
+    if method == "PUT" && named.contains("/objects/cas/") { cas_puts += 1 }
+    base_send(method, url, headers, body)
+  })
+  let (receipts, took) = match cloud.seal_batch_taking(rig.db, t, "ws", ["s1"]) {
+    Ok(v) => v
+    Err(e) => panic("seal across 10 per-entry leaf rotations failed: " + e)
+  }
+  debug_assert(rotations == total_rotations, "expected 10 leaf rotations, got " + rotations.to_string())
+  debug_assert(cas_puts == total_cas, "expected 11 distinct CAS PUTs, got " + cas_puts.to_string())
+  // Single pass: 1 (Phase 1A) + 10 (1 refresh per u01..u10) + 1 (Phase 2 contended open) = 12,
+  // and `tr1`'s disjoint leaf is read once before all 11 CAS PUTs complete (SealRetry reads it >= 2 times).
+  debug_assert(fence_gets == 1 + total_rotations + 1, "expected single-pass 12 fence GETs, got " + fence_gets.to_string())
+  debug_assert(pre_commit_tr_gets == 1, "expected single-pass seal without SealRetry, got " + pre_commit_tr_gets.to_string())
+  debug_assert(receipts.length() == 1 && took == 1, "s1 sealed in one pass")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  let final_cat = live_ok(plain_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  for id in used_markers {
+    debug_assert(live_ok(final_cat.get("x:" + id)) == Some(marker_val), "concurrent rotation entry preserved: " + id)
+  }
+  sbu_verify_restore(rig, "s1", restore_files, 2)
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
