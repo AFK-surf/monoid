@@ -1,0 +1,61 @@
+// A lock written and signed by Node: `shared/lock.ts` (`entryHash`, `signedBytes`, `endpointBytes`) with `node:crypto`'s
+// Ed25519, once, by a throwaway key. This host verifies it as Node would, and none with a bit changed.
+import "form"
+import "lock"
+
+let LNS_WS : String = "ws-node-interop"
+let LNS_KEY : String = "60e29c62f3fc51d48b9ed8ab33bee4325b59d8baa2dade4338603c28f56b21e9"
+let LNS_ENDPOINT_PROOF : String = "fd25e5d6ba3532513a828a3fbc2d273686e51da40b45e466c5d5f8d927b090151cedf76e832546e9550384378606293d6398c1851e909a7ae6cfdb8d21de0700"
+let LNS_GENESIS : String = "{\"v\":1,\"ws\":\"ws-node-interop\",\"seq\":0,\"prev\":null,\"at\":1700000000,\"kind\":\"genesis\",\"body\":{\"owner\":\"u-node\",\"rp_id\":\"still.fail\",\"origins\":[\"https://still.fail\"],\"members\":[{\"sub\":\"u-node\",\"email\":\"alice@example.com\",\"role\":\"owner\"}],\"devices\":[{\"id\":\"60e29c62f3fc51d48b9ed8ab33bee4325b59d8baa2dade4338603c28f56b21e9\",\"sub\":\"u-node\",\"kind\":\"app\",\"label\":\"NodeDevice\",\"sign_key\":\"ed25519:60e29c62f3fc51d48b9ed8ab33bee4325b59d8baa2dade4338603c28f56b21e9\"}],\"stations\":[{\"key\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"name\":\"Self\"},{\"key\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"name\":\"Peer\"}]},\"sig\":{\"alg\":\"Ed25519\",\"key\":\"ed25519:60e29c62f3fc51d48b9ed8ab33bee4325b59d8baa2dade4338603c28f56b21e9\",\"sig\":\"7bc670097c72c4b6972d6d6fdd0c0e0b73438123ad034c4cf3662462670e3af5da16c51ad487f4209718e6b3514b55f799ff99f7705fbd096334f88a97f07108\"}}"
+let LNS_GENESIS_HASH : String = "fba68f9057e85b77feb277891d3b3331f1916db84cc505ab50078d5152802ea8"
+let LNS_STATION : String = "{\"v\":1,\"ws\":\"ws-node-interop\",\"seq\":1,\"prev\":\"fba68f9057e85b77feb277891d3b3331f1916db84cc505ab50078d5152802ea8\",\"at\":1700000001,\"kind\":\"station\",\"body\":{\"key\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"name\":\"AddedByNode\"},\"sig\":{\"alg\":\"Ed25519\",\"key\":\"ed25519:60e29c62f3fc51d48b9ed8ab33bee4325b59d8baa2dade4338603c28f56b21e9\",\"sig\":\"d4298f7c98c5339e27b8ee5a04abee666b2b14ae35bd1c0542a1fcd0c263a2b91e9f2cce472bc02d2ca66d0a2a91357a26aea4d3bd2a3e8fc7a65162f4d19e0b\"}}"
+let LNS_STATION_HASH : String = "152c23771fd5e0bc041f8f214d6322527867dce2012e6c077ddb0eb8157590fc"
+
+fn lns_json(raw : String) -> form::Json { match form::parse_json(raw) { Ok(j) => j; Err(_) => panic("not JSON: " + raw) } }
+
+// `text` with the lowest bit of the hex digit at `at` changed.
+fn lns_flip(text : String, at : Int) -> String {
+  let digits = "0123456789abcdef"
+  let d = digits.index_of(text.slice(at, at + 1))
+  debug_assert(d >= 0, "a hex digit at " + at.to_string())
+  let f = if d % 2 == 0 { d + 1 } else { d - 1 }
+  text.slice(0, at) + digits.slice(f, f + 1) + text.slice(at + 1, text.length())
+}
+
+// The stations of the lock `entries` make, or why there is none.
+fn lns_stations(entries : Array[String]) -> String {
+  let js : Array[form::Json] = []
+  for e in entries { js.push(lns_json(e)) }
+  match lock::fold(js, None, mesh_lock_crypto()) {
+    Ok(s) => {
+      let out : Array[String] = []
+      for c in ["0", "1", "2"] { if s.stations.contains(hex64(c)) { out.push(c) } }
+      out.join(" ")
+    }
+    Err(e) => "refused: " + lock::error_msg(e)
+  }
+}
+
+test "lock-node-signed: a lock Node signed is taken as it stands, and one bit of a signature changed is refused" {
+  let c = mesh_lock_crypto()
+  let hash = fn(raw : String) -> String { match lock::entry_hash(lns_json(raw), c) { Ok(h) => h; Err(e) => lock::error_msg(e) } }
+  debug_assert(hash(LNS_GENESIS) == LNS_GENESIS_HASH, "the genesis hashes as Node hashed it")
+  debug_assert(hash(LNS_STATION) == LNS_STATION_HASH, "the station's entry too")
+  debug_assert(lns_stations([LNS_GENESIS]) == "0 1", lns_stations([LNS_GENESIS]))
+  debug_assert(lns_stations([LNS_GENESIS, LNS_STATION]) == "0 1 2", lns_stations([LNS_GENESIS, LNS_STATION]))
+  // (the signature is the last thing of each entry's text: its first digit, one in its middle, its last)
+  let end = "\"}}".length()
+  for back in [128, 60, 1] {
+    let genesis = lns_flip(LNS_GENESIS, LNS_GENESIS.length() - end - back)
+    debug_assert(lns_stations([genesis]).starts_with("refused: "), "a genesis with bit changed " + back.to_string() + " digits from its end")
+    let station = lns_flip(LNS_STATION, LNS_STATION.length() - end - back)
+    debug_assert(lns_stations([LNS_GENESIS, station]).starts_with("refused: "), "a station's entry with bit changed " + back.to_string() + " digits from its end")
+  }
+}
+
+test "lock-node-signed: Node's proof of an endpoint is taken for that endpoint alone" {
+  debug_assert(verify_endpoint_proof(LNS_WS, LNS_KEY, hex64("3"), LNS_ENDPOINT_PROOF), "as Node signed it")
+  debug_assert(!verify_endpoint_proof(LNS_WS, LNS_KEY, hex64("9"), LNS_ENDPOINT_PROOF), "another endpoint")
+  debug_assert(!verify_endpoint_proof("ws-other", LNS_KEY, hex64("3"), LNS_ENDPOINT_PROOF), "another workspace")
+  debug_assert(!verify_endpoint_proof(LNS_WS, LNS_KEY, hex64("3"), lns_flip(LNS_ENDPOINT_PROOF, 40)), "one bit changed")
+}
