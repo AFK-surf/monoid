@@ -486,23 +486,26 @@ pub fn page_shown(message : base_codec::Json, agents : Array[base_codec::Json], 
 }
 
 pub fn attachment_owner(agents : Array[base_codec::Json]) -> (Option[String], Option[String]) -> Option[String] {
-  let upload_owner = managed_upload_owner(fn() {
+  let agent_keys = fn() -> Array[String] {
     let keys : Array[String] = []
     for a in agents {
       if cj_text(cj_at(a, "session"), "key") is Some(k) { keys.push(k) }
     }
     keys
-  })
+  }
+  let upload_owner = managed_upload_owner(agent_keys)
+  let room_owner = session_room_owner(agent_keys)
   fn(path : Option[String], author : Option[String]) -> Option[String] {
     match path {
       Some(pth) => {
         if upload_owner(pth) is Some(k) { return Some(k) }
         for a in agents {
           let ws = cj_text(cj_at(a, "session"), "workspace").unwrap_or("\u{0}")
-          if pth.starts_with(ws + "/") {
+          if pth.starts_with(ws + "/") || pth.starts_with(ws + "\\") {
             return cj_text(cj_at(a, "session"), "key")
           }
         }
+        if room_owner(pth, author) is Some(k) { return Some(k) }
       }
       None => ()
     }

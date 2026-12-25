@@ -214,11 +214,13 @@ pub fn sent_elsewhere(agents : Array[ElsewhereAgent], cx : ElsewhereContext) -> 
       }
     }
   }
-  let known_owner = managed_upload_owner(fn() {
+  let agent_keys = fn() -> Array[String] {
     let keys : Array[String] = []
     for agent in agents { keys.push(agent.key) }
     keys
-  })
+  }
+  let known_owner = managed_upload_owner(agent_keys)
+  let room_owner = session_room_owner(agent_keys)
   let other_owner = managed_upload_owner(fn() {
     let keys : Array[String] = []
     for session in other_sessions() {
@@ -236,6 +238,7 @@ pub fn sent_elsewhere(agents : Array[ElsewhereAgent], cx : ElsewhereContext) -> 
         return hw_str(session, "key").unwrap_or(agent.key)
       }
     }
+    if room_owner(path, Some(agent.key)) is Some(key) { return key }
     agent.key
   }
   let msg_seqs : Array[Int64] = []
@@ -437,7 +440,7 @@ pub fn sent_elsewhere(agents : Array[ElsewhereAgent], cx : ElsewhereContext) -> 
 
 fn es_within(ws : Option[String], path : String) -> Bool {
   match ws {
-    Some(w) => w != "" && path.starts_with(w + "/")
+    Some(w) => w != "" && (path.starts_with(w + "/") || path.starts_with(w + "\\"))
     None => false
   }
 }
