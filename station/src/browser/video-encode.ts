@@ -18,6 +18,9 @@ export const DEFAULT_BROWSER_FPS = 30;
 const FFMPEG_BITRATE_CHANGE_RATIO = 0.35;
 const FFMPEG_RESTART_COOLDOWN_MS = 3_000;
 const MAX_FLV_PACKET = 16 * 1024 * 1024;
+const MAX_HELPER_FRAME = 16 * 1024 * 1024;
+const MAX_HELPER_DIMENSION = 16_384;
+const HELPER_READY_TIMEOUT_MS = 3_000;
 const MAX_TS_QUEUE = 64;
 export const MAX_QUEUED_FRAMES = 4;
 
@@ -160,6 +163,7 @@ export type BrowserVideoEncoderOptions = {
   bitrate?: number;
   fps?: number;
   now?: () => number;
+  readyTimeoutMs?: number;
   /** Optional factory override for deterministic tests. */
   factory?: BrowserVideoEncoderFactory;
 };
@@ -541,22 +545,30 @@ export class HelperVideoEncoder implements BrowserVideoEncoder {
     this.ready = new Promise((resolve, reject) => (this.#settle = { resolve, reject }));
     socket.on("data", (chunk: Buffer) => this.#onData(chunk));
     socket.on("error", (err: Error) => {
-      if (!this.#settled) {
-        this.#settled = true;
-        this.#settle.reject(err);
-      }
+      this.#failReady(err);
       this.close();
     });
     socket.on("close", () => {
-      if (!this.#settled) {
-        this.#settled = true;
-        this.#settle.reject(new Error("helper frames.encode closed before ready"));
-      }
+      this.#failReady(new Error("helper frames.encode closed before ready"));
       this.close();
     });
+    if (socket.destroyed) {
+      this.#failReady(new Error("helper frames.encode closed before ready"));
+      this.close();
+    }
   }
 
-  static async open(helper: HelperApp, opts: { width?: number; height?: number; bitrate?: number; fps?: number }): Promise<HelperVideoEncoder> {
+  #failReady(err: Error): void {
+    if (!this.#settled) {
+      this.#settled = true;
+      this.#settle.reject(err);
+    }
+  }
+
+  static async open(
+    helper: HelperApp,
+    opts: { width?: number; height?: number; bitrate?: number; fps?: number; readyTimeoutMs?: number },
+  ): Promise<HelperVideoEncoder> {
     const socket = await helper.connect({
       op: "frames.encode",
       codec: "h264",
@@ -566,29 +578,36 @@ export class HelperVideoEncoder implements BrowserVideoEncoder {
       fps: clampFps(opts.fps),
     });
     const enc = new HelperVideoEncoder(socket);
+    const stopTimer = wall.after(opts.readyTimeoutMs ?? HELPER_READY_TIMEOUT_MS, () => {
+      enc.#failReady(new Error("helper frames.encode ready timed out"));
+      enc.close();
+    }); // timer: cap helper frames.encode ready handshake
     try {
       await enc.ready;
       return enc;
     } catch (e) {
       enc.close();
       throw e;
+    } finally {
+      stopTimer();
     }
   }
 
   pushJpeg(data: Uint8Array, ts: number): void {
-    if (this.#closed || data.length === 0) return;
+    if (this.#closed || data.length === 0 || this.#socket.destroyed || this.#socket.writable === false) return;
     const head = Buffer.alloc(8);
-    head.writeBigUInt64BE(BigInt(Math.max(0, Math.floor(ts))), 0);
+    const safeTs = Number.isFinite(ts) ? Math.max(0, Math.floor(ts)) : 0;
+    head.writeBigUInt64BE(BigInt(safeTs), 0);
     this.#socket.write(encodeHelperMsg(1, Buffer.concat([head, data])));
   }
 
   setBitrate(bps: number): void {
-    if (this.#closed) return;
+    if (this.#closed || this.#socket.destroyed || this.#socket.writable === false) return;
     this.#socket.write(encodeHelperMsg(2, Buffer.from(JSON.stringify({ bitrate: clampBitrate(bps) }))));
   }
 
   requestKeyframe(): void {
-    if (this.#closed) return;
+    if (this.#closed || this.#socket.destroyed || this.#socket.writable === false) return;
     this.#socket.write(encodeHelperMsg(2, Buffer.from(JSON.stringify({ keyframe: true }))));
   }
 
@@ -601,6 +620,7 @@ export class HelperVideoEncoder implements BrowserVideoEncoder {
   }
 
   close(): void {
+    this.#failReady(new Error("helper frames.encode closed before ready"));
     if (this.#closed) return;
     this.#closed = true;
     this.#bodyParts.length = 0;
@@ -609,7 +629,9 @@ export class HelperVideoEncoder implements BrowserVideoEncoder {
     this.#bodyLeft = 0;
     try {
       if (!this.#socket.destroyed) {
-        this.#socket.write(encodeHelperMsg(2, Buffer.from(JSON.stringify({ close: true }))));
+        if (this.#socket.writable !== false) {
+          this.#socket.write(encodeHelperMsg(2, Buffer.from(JSON.stringify({ close: true }))));
+        }
         this.#socket.destroy();
       }
     } catch {}
@@ -625,6 +647,12 @@ export class HelperVideoEncoder implements BrowserVideoEncoder {
         at += got;
         if (this.#headerBytes < this.#header.length) return;
         this.#bodyLen = this.#header.readUInt32BE(1);
+        if (this.#bodyLen > MAX_HELPER_FRAME) {
+          log.warn("browser", "helper frames.encode sent an oversized frame", { bytes: this.#bodyLen });
+          this.#failReady(new Error("the desktop helper sent an oversized frame"));
+          this.close();
+          return;
+        }
         this.#bodyLeft = this.#bodyLen;
       }
       if (this.#bodyLeft === 0) {
@@ -664,9 +692,11 @@ export class HelperVideoEncoder implements BrowserVideoEncoder {
           this.#settled = true;
           if (typeof info?.error === "string") {
             this.#settle.reject(new Error(info.error));
+          } else if (info?.ok !== true) {
+            this.#settle.reject(new Error("helper frames.encode did not open an H.264 encoder"));
           } else {
-            if (typeof info?.encoder === "string" && info.encoder !== "") this.#encoderName = info.encoder;
-            if (typeof info?.hardware === "boolean") this.#hardware = info.hardware;
+            if (typeof info.encoder === "string" && info.encoder !== "") this.#encoderName = info.encoder;
+            if (typeof info.hardware === "boolean") this.#hardware = info.hardware;
             this.#settle.resolve();
           }
         }
@@ -677,7 +707,19 @@ export class HelperVideoEncoder implements BrowserVideoEncoder {
         try {
           cfg = JSON.parse(payload.toString("utf8"));
         } catch {}
-        if (cfg && typeof cfg.width === "number" && typeof cfg.height === "number" && typeof cfg.avcc === "string") {
+        if (
+          cfg &&
+          typeof cfg.width === "number" &&
+          typeof cfg.height === "number" &&
+          Number.isInteger(cfg.width) &&
+          Number.isInteger(cfg.height) &&
+          cfg.width >= 1 &&
+          cfg.height >= 1 &&
+          cfg.width <= MAX_HELPER_DIMENSION &&
+          cfg.height <= MAX_HELPER_DIMENSION &&
+          typeof cfg.avcc === "string" &&
+          cfg.avcc.length > 0
+        ) {
           this.#pendingConfig = {
             codec: "h264",
             width: cfg.width,
@@ -703,7 +745,9 @@ export class HelperVideoEncoder implements BrowserVideoEncoder {
         return;
       }
       case 4: {
-        log.warn("browser", "helper frames.encode error", { error: payload.toString("utf8") });
+        const detail = payload.toString("utf8").trim() || "helper frames.encode error";
+        log.warn("browser", "helper frames.encode error", { error: detail });
+        this.#failReady(new Error(detail));
         this.close();
         return;
       }
@@ -774,7 +818,8 @@ function ebmlVint(size: number): Uint8Array {
 }
 
 function ebmlUint(value: number): Uint8Array {
-  let v = BigInt(Math.max(0, Math.floor(value)));
+  if (!Number.isFinite(value) || value <= 0) return Uint8Array.from([0]);
+  let v = BigInt(Math.floor(value));
   if (v === 0n) return Uint8Array.from([0]);
   const bytes: number[] = [];
   while (v > 0n) {
@@ -951,7 +996,7 @@ export class FfmpegVideoEncoder implements BrowserVideoEncoder {
     this.#lastJpeg = data;
     const jpegSeq = ++this.#latestJpegSeq;
     this.#lastIdr = null;
-    this.#lastInTs = Math.max(this.#lastInTs + 1, Math.floor(ts));
+    this.#lastInTs = Number.isFinite(ts) ? Math.max(this.#lastInTs + 1, Math.floor(ts)) : this.#lastInTs + 1;
 
     const now = this.#now();
     const rateChanged = this.#rateChanged(now);
@@ -1037,7 +1082,14 @@ export class FfmpegVideoEncoder implements BrowserVideoEncoder {
     this.#activeBitrate = this.#bitrate;
     this.#lastRestart = this.#now();
 
-    const child = this.#spawnFn(FfmpegVideoEncoder.buildArgs(this.#activeBitrate, this.#fps));
+    let child: ChildProcess;
+    try {
+      child = this.#spawnFn(FfmpegVideoEncoder.buildArgs(this.#activeBitrate, this.#fps));
+    } catch (e) {
+      log.warn("browser", "ffmpeg spawn failed", { error: (e as Error).message });
+      this.#endFromChild();
+      return;
+    }
     this.#child = child;
     const parser = this.#parser;
 
@@ -1226,8 +1278,10 @@ export class H264ScreenViewWrapper implements ScreenView {
     if (!this.#closed) this.close();
   }
 
-  next(): Promise<Frame | null> {
-    return this.#encoder.next();
+  async next(): Promise<Frame | null> {
+    const frame = await this.#encoder.next();
+    if (frame === null && !this.#closed) this.close();
+    return frame;
   }
 
   keyframe(): void {
