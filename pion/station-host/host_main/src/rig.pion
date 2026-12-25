@@ -344,7 +344,7 @@ fn serve_rig(
     Ok(m) => m
     Err(e) => { for b in boxes { b.release(w) }; let _ = db.close(); return Err(e) }
   }
-  let plane = host_mesh::PlaneInbox::new()
+  let plane = host_mesh::PlaneInbox::new_unopened()
   let token = host_runtime::CancelToken::new()
   let shell_stop = host_runtime::CancelToken::new()
   let mesh_ready : Channel[Bool] = Channel::new(1)
