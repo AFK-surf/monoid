@@ -389,6 +389,7 @@ fn pt_quota_of(v : Option[codec::Json]) -> Option[core_bus::TypedQuota] {
     checked_at: ct_i64(v, "checkedAt"),
     seen_at: ct_opt_i64(v, "seenAt"),
     time: pt_opt_stamps(v, "time"),
+    last: quota_last_of(settings::field(v, "last")),
   })
 }
 
@@ -461,7 +462,7 @@ pub fn quota_shown_of(q : core_bus::TypedQuota) -> core_bus::TypedProfileQuota {
     resets: q.resets,
     machines: Option::None,
     time: Option::None,
-    last: Option::None,
+    last: q.last,
   }
 }
 
