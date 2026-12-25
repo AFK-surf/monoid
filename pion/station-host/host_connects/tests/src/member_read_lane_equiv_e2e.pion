@@ -366,7 +366,7 @@ fn eqv_gate_sqls() -> Array[String] {
 // route of these globs may run other reads there, no other may (`*` a part; `zz-none` the case's action no route has,
 // answered by the actor's `thread_named`).
 fn eqv_actor_reads() -> Array[String] {
-  ["/status", "/preset-projects", "/progress", "/inbox-state", "/scheduling/replay-samples", "/sessions/*/skills", "/workspace-settings", "/threads/*/zz-none"]
+  ["/status", "/preset-projects", "/progress", "/reply-suggest", "/inbox-state", "/scheduling/replay-samples", "/sessions/*/skills", "/workspace-settings", "/threads/*/zz-none"]
 }
 
 fn eqv_glob(glob : String, path : String) -> Bool {

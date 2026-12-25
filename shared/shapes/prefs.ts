@@ -357,6 +357,8 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["progressStrength", "String", { default: true, doc: "What they are told then: `require`, to post progress; `remind`, to post it where there is some." }],
     ["progressDuringTurn", "bool", { default: true, doc: "Whether agents are also reminded between tool calls when a single turn stays silent past the interval." }],
     ["progressSeq", "i64", { client: "I54", default: true, doc: "Monotonic publication sequence of progress settings in this core generation." }],
+    ["replySuggest", opt("bool"), { doc: "Whether reply suggestions are offered at the end of chats for this person (`replySuggest.set`); absent means on." }],
+    ["replySuggestSeq", "i64", { client: "I54", default: true, doc: "Monotonic publication sequence of reply suggestion settings in this core generation." }],
   ], { doc: "What the settings say of the workspace as a whole (the `settings` view), over its stations." }),
   WorkspaceMarksView: struct([
     ["workspaces", map("WorkspaceMark")],
