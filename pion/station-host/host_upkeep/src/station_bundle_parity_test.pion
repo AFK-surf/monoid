@@ -44,7 +44,7 @@ fn sb_rm_tree(dir : String) -> Unit {
   let _ = wqu_run_sync("/bin/rm", ["-rf", dir], "/tmp", Some(["PATH=/usr/bin:/bin"]))
 }
 
-test "parity(station-bundle): 5-platform release bundle verifies workers, pion-rules, pion-reader, station-pion, rescue, and companion binaries" (w : World) {
+test "parity(station-bundle): 5-platform release bundle verifies workers, no Node station, pion-reader, station-pion, rescue, and companion binaries" (w : World) {
   station_sys::set_world(w)
   if station_sys::os_name() == "windows" { return }
   let repo = sb_find_repo_root()
@@ -57,7 +57,7 @@ test "parity(station-bundle): 5-platform release bundle verifies workers, pion-r
   debug_assert(station_sys::write_file_atomic(root + "/scripts/station-bundle.sh", script_bytes), "copy station-bundle.sh")
   let fixtures = [
     "bin/stillfail", "bin/stillfail.cmd", "bin/stillfail.ps1", ".node-version",
-    "natives/stillfail-station", "natives/stillfail-station-w.exe", "natives/mesh.node",
+    "natives/stillfail-station", "natives/stillfail-station-w.exe",
     "natives/stillfail-runner", "natives/stillfail-rescue", "natives/stillfail-rescue.exe",
     "natives/stillfail-screen.exe", "natives/stillfail-screen-linux", "natives/agent-desktop.exe",
     "natives/ghostty-vt.dll", "natives/stillfail-pion", "natives/stillfail-pion.exe",
@@ -72,14 +72,14 @@ test "parity(station-bundle): 5-platform release bundle verifies workers, pion-r
   + "if [ \"$2\" = files ]; then script=$1; target=$3; shift 3; for part do \"$0\" \"$script\" file \"$part\" \"$target\"; done; exit 0; fi\n"
   + "case \"$1\" in\n"
   + "  */native.ts) [ \"$2\" != check-win ] || { printf '%s %s %s %s\\n' \"$3\" \"$4\" \"$5\" \"$6\" >> \"$BUNDLE_TEST_ROOT/check-win.log\"; exit 0; }; case \"$3\" in\n"
-  + "    launcher) name=stillfail-station ;; mesh) name=mesh.node ;; runner) name=stillfail-runner ;; rescue) name=stillfail-rescue; case \"$4\" in win32-*) name=stillfail-rescue.exe ;; esac ;;\n"
+  + "    launcher) name=stillfail-station ;; runner) name=stillfail-runner ;; rescue) name=stillfail-rescue; case \"$4\" in win32-*) name=stillfail-rescue.exe ;; esac ;;\n"
   + "    helper) name='still.fail Helper.app' ;; pion-reader) name=stillfail-pion; case \"$4\" in win32-*) name=stillfail-pion.exe ;; esac ;; station-pion) name=stillfail-station-pion; case \"$4\" in win32-*) name=stillfail-station-pion.exe ;; esac ;; cli) name=stillfail-cli; case \"$4\" in win32-*) name=stillfail-cli.exe ;; esac ;; updater) name=stillfail-updater; case \"$4\" in win32-*) name=stillfail-updater.exe ;; esac ;; mar) name=mar; case \"$4\" in win32-*) name=mar.exe ;; esac ;; screen) name=stillfail-screen.exe ;; screen-linux) name=stillfail-screen-linux ;; agent-desktop) name=agent-desktop.exe ;;\n"
   + "    *) exit 1 ;;\n"
   + "  esac; printf '%s/natives/%s\\n' \"$BUNDLE_TEST_ROOT\" \"$name\" ;;\n"
   + "  */installers.ts) : ;;\n"
   + "  *) exit 1 ;;\n"
   + "esac\n"
-  let mock_pnpm = "#!/bin/sh\nset -eu\nfor name in main.js pion-rules/rules.wasm future/another-worker.js skills/example.md dsh-bridge.mjs cursor-bridge.mjs copilot-bridge.mjs sandbox-bridge.mjs colab-sandbox.mjs scrcpy-server linux-portal.py linux-x11.py linux-gamepad.py airplay-worker.py; do\n  mkdir -p \"dist/$(dirname \"$name\")\"\n  printf '%s' \"$name\" > \"dist/$name\"\ndone\n"
+  let mock_pnpm = "#!/bin/sh\nset -eu\nfor name in future/another-worker.js skills/example.md dsh-bridge.mjs cursor-bridge.mjs copilot-bridge.mjs sandbox-bridge.mjs colab-sandbox.mjs browser-run.mjs scrcpy-server linux-portal.py linux-x11.py linux-gamepad.py airplay-worker.py; do\n  mkdir -p \"dist/$(dirname \"$name\")\"\n  printf '%s' \"$name\" > \"dist/$name\"\ndone\n"
   let mock_git = "#!/bin/sh\nprintf '123\\n'\n"
   sb_write(root, "mock-bin/node", mock_node)
   sb_write(root, "mock-bin/pnpm", mock_pnpm)
@@ -95,11 +95,14 @@ test "parity(station-bundle): 5-platform release bundle verifies workers, pion-r
     let (rc, out) = wqu_run_sync("/bin/sh", [root + "/scripts/station-bundle.sh", root + "/out", platform], root, env)
     debug_assert(rc == 0, platform + " bundle failed (rc=" + rc.to_string() + "): " + out)
     let st_dir = root + "/out/stillfail/station"
-    for worker in ["future/another-worker.js", "colab-sandbox.mjs", "airplay-worker.py"] {
+    for worker in ["future/another-worker.js", "colab-sandbox.mjs", "browser-run.mjs", "airplay-worker.py", "skills/example.md"] {
       debug_assert(sb_read(st_dir + "/" + worker) == worker, platform + ": " + worker)
     }
     debug_assert(!sb_exists(st_dir + "/stale/old-worker.js"), platform + ": stale worker cleaned")
-    debug_assert(sb_read(st_dir + "/pion-rules/rules.wasm") == "pion-rules/rules.wasm", platform + ": pion-rules/rules.wasm")
+    debug_assert(sb_exists(root + "/out/stillfail/NODE_VERSION"), platform + ": the Node its scripts run on")
+    for gone in ["main.js", "admin-cli.js", "pion-rules/rules.wasm", "mesh.node"] {
+      debug_assert(!sb_exists(st_dir + "/" + gone), platform + ": no Node station: " + gone)
+    }
     debug_assert(sb_exists(st_dir + "/linux-portal.py") == is_linux, platform + ": linux-portal.py")
     debug_assert(sb_exists(st_dir + "/linux-gamepad.py") == is_linux, platform + ": linux-gamepad.py")
     debug_assert(sb_exists(st_dir + "/stillfail-screen-linux") == is_linux, platform + ": stillfail-screen-linux")
@@ -135,18 +138,18 @@ test "parity(station-bundle): STILLFAIL_STATION_BUILT=1 reuses station/dist with
   let _ = station_sys::mkdir_p(root + "/scripts")
   debug_assert(station_sys::write_file_atomic(root + "/scripts/station-bundle.sh", script_bytes), "copy station-bundle.sh")
   let fixtures = [
-    "bin/stillfail", ".node-version", "natives/stillfail-station", "natives/mesh.node",
+    "bin/stillfail", ".node-version", "natives/stillfail-station",
     "natives/stillfail-runner", "natives/stillfail-rescue", "natives/stillfail-pion",
     "natives/stillfail-station-pion", "natives/stillfail-cli", "natives/stillfail-updater", "natives/mar", "natives/stillfail-screen-linux",
-    "station/dist/pion-rules/rules.wasm",
+    "station/dist/browser-run.mjs", "station/dist/skills/example.md",
   ]
   for p in fixtures { sb_write(root, p, "fixture") }
-  sb_write(root, "station/dist/main.js", "built before")
+  sb_write(root, "station/dist/colab-sandbox.mjs", "built before")
   let mock_node = "#!/bin/sh\nset -eu\n"
   + "if [ \"$2\" = files ]; then script=$1; target=$3; shift 3; for part do \"$0\" \"$script\" file \"$part\" \"$target\"; done; exit 0; fi\n"
   + "case \"$1\" in\n"
   + "  */native.ts) case \"$3\" in\n"
-  + "    launcher) name=stillfail-station ;; mesh) name=mesh.node ;; runner) name=stillfail-runner ;; rescue) name=stillfail-rescue ;; pion-reader) name=stillfail-pion ;; station-pion) name=stillfail-station-pion ;; cli) name=stillfail-cli ;; updater) name=stillfail-updater ;; mar) name=mar ;; screen-linux) name=stillfail-screen-linux ;; *) exit 1 ;;\n"
+  + "    launcher) name=stillfail-station ;; runner) name=stillfail-runner ;; rescue) name=stillfail-rescue ;; pion-reader) name=stillfail-pion ;; station-pion) name=stillfail-station-pion ;; cli) name=stillfail-cli ;; updater) name=stillfail-updater ;; mar) name=mar ;; screen-linux) name=stillfail-screen-linux ;; *) exit 1 ;;\n"
   + "  esac; printf '%s/natives/%s\\n' \"$BUNDLE_TEST_ROOT\" \"$name\" ;;\n"
   + "  */installers.ts) : ;;\n"
   + "  *) exit 1 ;;\n"
@@ -160,14 +163,36 @@ test "parity(station-bundle): STILLFAIL_STATION_BUILT=1 reuses station/dist with
     debug_assert(station_sys::chmod(root + "/mock-bin/" + exe, 493), "chmod +x " + exe)
   }
   let env = Some(["BUNDLE_TEST_ROOT=" + root, "STILLFAIL_STATION_BUILT=1", "PATH=" + root + "/mock-bin:/usr/local/bin:/usr/bin:/bin"])
-  let (rc, out) = wqu_run_sync("/bin/sh", [root + "/scripts/station-bundle.sh", root + "/out", "linux-x64"], root, env)
-  debug_assert(rc == 0, "STILLFAIL_STATION_BUILT=1 bundle failed: " + out)
-  debug_assert(sb_read(root + "/out/stillfail/station/main.js") == "built before", "main.js reused")
-  debug_assert(sb_read(root + "/out/stillfail/station/pion-rules/rules.wasm") == "fixture", "Wasm reused")
-  debug_assert(sb_read(root + "/station/dist/main.js") == "built before", "station/dist untouched")
-  let wasm = root + "/station/dist/pion-rules/rules.wasm"
-  debug_assert(upkeep_remove_file(wasm.as_cstr()) == 1, "remove the prebuilt Wasm")
-  let (failed, reason) = wqu_run_sync("/bin/sh", ["-c", "exec /bin/sh \"$@\" 2>&1", "sh", root + "/scripts/station-bundle.sh", root + "/out", "linux-x64"], root, env)
-  debug_assert(failed == 1 && reason.contains("Missing station/dist/pion-rules/rules.wasm"), reason)
+  let bundle = fn() -> (Int, String) {
+    wqu_run_sync("/bin/sh", ["-c", "exec /bin/sh \"$@\" 2>&1", "sh", root + "/scripts/station-bundle.sh", root + "/out", "linux-x64"], root, env)
+  }
+  let laid = bundle()
+  debug_assert(laid.0 == 0, "STILLFAIL_STATION_BUILT=1 bundle failed: " + laid.1)
+  debug_assert(sb_read(root + "/out/stillfail/station/colab-sandbox.mjs") == "built before", "colab-sandbox.mjs reused")
+  debug_assert(sb_read(root + "/station/dist/colab-sandbox.mjs") == "built before", "station/dist untouched")
+  // What a release must hold, taken away, and what it must not, left there: refused, naming it.
+  let refused = fn(said : String) -> Unit {
+    let r = bundle()
+    debug_assert(r.0 == 1 && r.1.contains(said), said + ": " + r.0.to_string() + " " + r.1)
+  }
+  let rm = fn(rel : String) -> Unit { debug_assert(upkeep_remove_file((root + "/" + rel).as_cstr()) == 1, "remove " + rel) }
+  for name in ["colab-sandbox.mjs", "browser-run.mjs"] {
+    rm("station/dist/" + name)
+    refused("Missing station/dist/" + name + ". Run pnpm --dir station run build before bundling.")
+    sb_write(root, "station/dist/" + name, "fixture")
+  }
+  rm("station/dist/skills/example.md")
+  refused("the release lacks station/skills")
+  sb_write(root, "station/dist/skills/example.md", "fixture")
+  sb_write(root, ".node-version", "")
+  refused("the release lacks NODE_VERSION")
+  sb_write(root, ".node-version", "fixture")
+  for name in ["main.js", "admin-cli.js", "mesh.node"] {
+    sb_write(root, "station/dist/" + name, "left by build:node")
+    refused("holds the retired Node station's station/" + name)
+    rm("station/dist/" + name)
+  }
+  let again = bundle()
+  debug_assert(again.0 == 0, "whole again: " + again.1)
   sb_rm_tree(root)
 }

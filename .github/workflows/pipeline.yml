@@ -1664,9 +1664,8 @@ jobs:
           expect 2 "$app/station/stillfail-runner.exe"
           grep -q 'usage: stillfail-runner' "$RUNNER_TEMP/said"
           expect 0 "$app/station/agent-desktop.exe" --version
-          node -e 'const m = require(process.argv[1]); console.log(`mesh.node: ${process.platform}-${process.arch}, ${Object.keys(m).length} exports`); if (process.arch !== "arm64" || Object.keys(m).length === 0) process.exit(1)' "$(cygpath -w "$app/station/mesh.node")"
-          # The release's station, on this machine's Node, as its command line: a station's id in a data directory of its own
-          expect 0 "$(command -v node)" "$(cygpath -w "$app/station/main.js")" id --data "$(cygpath -w "$RUNNER_TEMP/station-data")"
+          # The release's station as its command line: a station's id in a data directory of its own
+          expect 0 "$app/station/stillfail-station-pion.exe" id --data "$(cygpath -w "$RUNNER_TEMP/station-data")"
           grep -qE '[0-9a-f]{12}' "$RUNNER_TEMP/said"
           # The runner without the ghostty-vt.dll beside it does not start: the DLL is what it links
           alone="$RUNNER_TEMP/runner-alone"
@@ -2761,7 +2760,7 @@ jobs:
       - name: deploy.py --dry-run
         run: sh .github/deploy.sh --dry-run $([ '${{ needs.plan.outputs.api }}' = true ] && echo api) ${{ needs.plan.outputs.parts }}
 
-  # A branch: the TypeScript station's bundle main would release, built with the prebuilt native parts (unsigned,
+  # A branch: the station's bundle main would release, built with the prebuilt native parts (unsigned,
   # nothing sent). Runs on ubuntu-24.04 (testing linux-x64's builders + packing darwin-arm64's layout with both
   # linux-x64 and darwin-arm64 branch natives restored) unless this branch rebuilt pion-reader:darwin-arm64
   # (natives-mac-reader) or changed macOS-specific startup/packaging inputs (plan.outputs.mac_build_macos), in which
@@ -2806,7 +2805,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/mq-mac-station-pion.sh bundle
-      - name: The TypeScript station's bundle (darwin-arm64)
+      - name: The station's bundle (darwin-arm64)
         env:
           GH_TOKEN: ${{ github.token }} # read-only API fallback if the public release download fails
         run: |

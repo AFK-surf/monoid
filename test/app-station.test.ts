@@ -401,6 +401,17 @@ test("repackStationTar preserves PAX/GNU long names, hardlinks, exec bits, symli
   assert.equal(tarHas(keptOut, "stillfail/station/pion-rules/rules.wasm"), false);
   assert.equal(tarHas(keptOut, "stillfail/station/pion-rules/keep.txt"), true);
 
+  // A release with no Node station in it (station-bundle.sh's now): only NODE_VERSION goes
+  const pure = repackStationTar(makeTar([
+    tarEntry("stillfail/APP_DOOR", Buffer.from("1\n")),
+    tarEntry("stillfail/NODE_VERSION", Buffer.from("24.22.1\n")),
+    tarEntry("stillfail/mesh/target/release/stillfail-station", Buffer.from("st"), { mode: 0o755 }),
+    tarEntry("stillfail/station/stillfail-station-pion", Buffer.from("pion"), { mode: 0o755 }),
+    tarEntry("stillfail/station/colab-sandbox.mjs", Buffer.from("mjs")),
+  ]), "linux-x64");
+  assert.equal(tarHas(pure, "stillfail/station/colab-sandbox.mjs"), true);
+  for (const s of STRIPPED_NODE_FILES) assert.equal(tarHas(pure, s), false);
+
   // Fail closed: missing stillfail-station-pion
   assert.throws(
     () => repackStationTar(makeTar([
@@ -442,6 +453,17 @@ test("repackStationZip normalizes ./, keeps non-empty pion-rules/, and fails clo
   assert.equal(zipHas(out, "stillfail/station/pion-rules/keep.txt"), true);
   for (const s of STRIPPED_NODE_FILES) assert.equal(zipHas(out, s), false);
   for (const e of readZipMethods(out)) assert.equal(e.method, 0);
+
+  // A release with no Node station in it (station-bundle.sh's now): only NODE_VERSION goes
+  const pure = repackStationZip(makeZip([
+    { name: "stillfail/APP_DOOR", data: Buffer.from("1\n") },
+    { name: "stillfail/NODE_VERSION", data: Buffer.from("24.22.1\n") },
+    { name: "stillfail/mesh/target/release/stillfail-station.exe", data: Buffer.from("st") },
+    { name: "stillfail/station/stillfail-station-pion.exe", data: Buffer.from("pion") },
+    { name: "stillfail/station/colab-sandbox.mjs", data: Buffer.from("mjs") },
+  ]), "win32-x64");
+  assert.equal(zipHas(pure, "stillfail/station/colab-sandbox.mjs"), true);
+  for (const s of STRIPPED_NODE_FILES) assert.equal(zipHas(pure, s), false);
 
   // Fail closed: missing stillfail-station-pion.exe
   assert.throws(

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -17,7 +17,7 @@ test("a station release includes every worker built, including workers in new di
     mkdirSync(join(root, "scripts"), { recursive: true });
     cpSync(fileURLToPath(new URL("../../scripts/station-bundle.sh", import.meta.url)), join(root, "scripts/station-bundle.sh"));
     for (const path of ["bin/stillfail", "bin/stillfail.cmd", "bin/stillfail.ps1", ".node-version", "natives/stillfail-station",
-      "natives/stillfail-station-w.exe", "natives/mesh.node", "natives/stillfail-runner", "natives/stillfail-rescue", "natives/stillfail-rescue.exe",
+      "natives/stillfail-station-w.exe", "natives/stillfail-runner", "natives/stillfail-rescue", "natives/stillfail-rescue.exe",
       "natives/stillfail-screen.exe", "natives/stillfail-screen-linux", "natives/agent-desktop.exe", "natives/ghostty-vt.dll",
       "natives/stillfail-pion", "natives/stillfail-pion.exe", "natives/stillfail-station-pion", "natives/stillfail-station-pion.exe", "natives/stillfail-cli", "natives/stillfail-cli.exe",
       "natives/stillfail-updater", "natives/mar", "natives/stillfail-updater.exe", "natives/mar.exe", "natives/still.fail Helper.app/Contents/MacOS/helper", "natives/monoid Helper.app/Contents/MacOS/helper"]) file(path);
@@ -28,7 +28,7 @@ set -eu
 if [ "$2" = files ]; then script=$1; target=$3; shift 3; for part do "$0" "$script" file "$part" "$target"; done; exit 0; fi
 case "$1" in
   */native.ts) [ "$2" != check-win ] || { printf '%s %s %s %s\\n' "$3" "$4" "$5" "$6" >> "$BUNDLE_TEST_ROOT/check-win.log"; exit 0; }; case "$3" in
-    launcher) name=stillfail-station ;; mesh) name=mesh.node ;; runner) name=stillfail-runner ;; rescue) name=stillfail-rescue; case "$4" in win32-*) name=stillfail-rescue.exe ;; esac ;;
+    launcher) name=stillfail-station ;; runner) name=stillfail-runner ;; rescue) name=stillfail-rescue; case "$4" in win32-*) name=stillfail-rescue.exe ;; esac ;;
     helper) name='still.fail Helper.app' ;; pion-reader) name=stillfail-pion; case "$4" in win32-*) name=stillfail-pion.exe ;; esac ;; station-pion) name=stillfail-station-pion; case "$4" in win32-*) name=stillfail-station-pion.exe ;; esac ;; cli) name=stillfail-cli; case "$4" in win32-*) name=stillfail-cli.exe ;; esac ;; updater) name=stillfail-updater; case "$4" in win32-*) name=stillfail-updater.exe ;; esac ;; mar) name=mar; case "$4" in win32-*) name=mar.exe ;; esac ;; screen) name=stillfail-screen.exe ;; screen-linux) name=stillfail-screen-linux ;; agent-desktop) name=agent-desktop.exe ;;
     *) exit 1 ;;
   esac; printf '%s/natives/%s\\n' "$BUNDLE_TEST_ROOT" "$name" ;;
@@ -38,8 +38,8 @@ esac
 `);
     file("mock-bin/pnpm", `#!/bin/sh
 set -eu
-for name in main.js pion-rules/rules.wasm future/another-worker.js \\
-  skills/example.md dsh-bridge.mjs cursor-bridge.mjs copilot-bridge.mjs sandbox-bridge.mjs colab-sandbox.mjs scrcpy-server linux-portal.py linux-x11.py linux-gamepad.py airplay-worker.py; do
+for name in future/another-worker.js \\
+  skills/example.md dsh-bridge.mjs cursor-bridge.mjs copilot-bridge.mjs sandbox-bridge.mjs colab-sandbox.mjs browser-run.mjs scrcpy-server linux-portal.py linux-x11.py linux-gamepad.py airplay-worker.py; do
   mkdir -p "dist/$(dirname "$name")"
   printf '%s' "$name" > "dist/$name"
 done
@@ -53,10 +53,12 @@ done
       rmSync(join(root, "check-win.log"), { force: true });
       execFileSync("/bin/sh", [join(root, "scripts/station-bundle.sh"), join(root, "out"), platform], { env });
       const station = join(root, "out/stillfail/station");
-      for (const worker of ["future/another-worker.js", "colab-sandbox.mjs", "airplay-worker.py", "pion-rules/rules.wasm"]) {
+      for (const worker of ["future/another-worker.js", "colab-sandbox.mjs", "browser-run.mjs", "airplay-worker.py", "skills/example.md"]) {
         assert.equal(readFileSync(join(station, worker), "utf8"), worker, `${platform}: ${worker}`);
       }
       assert.equal(existsSync(join(station, "stale/old-worker.js")), false, `${platform}: nothing left from an earlier build`);
+      assert.ok(existsSync(join(root, "out/stillfail/NODE_VERSION")), `${platform}: the Node its scripts run on`);
+      for (const gone of ["main.js", "admin-cli.js", "pion-rules", "mesh.node"]) assert.equal(existsSync(join(station, gone)), false, `${platform}: no Node station (${gone})`);
       assert.equal(existsSync(join(station, "linux-portal.py")), platform.startsWith("linux-"));
       assert.equal(existsSync(join(station, "linux-gamepad.py")), platform.startsWith("linux-"));
       assert.equal(existsSync(join(station, "stillfail-screen-linux")), platform.startsWith("linux-"), `${platform}: native Linux screen helper`);
@@ -91,16 +93,16 @@ test("a bundle told the station is built reuses station/dist", { skip: process.p
   try {
     mkdirSync(join(root, "scripts"), { recursive: true });
     cpSync(fileURLToPath(new URL("../../scripts/station-bundle.sh", import.meta.url)), join(root, "scripts/station-bundle.sh"));
-    for (const path of ["bin/stillfail", ".node-version", "natives/stillfail-station", "natives/mesh.node", "natives/stillfail-runner",
+    for (const path of ["bin/stillfail", ".node-version", "natives/stillfail-station", "natives/stillfail-runner",
       "natives/stillfail-rescue", "natives/stillfail-pion", "natives/stillfail-station-pion", "natives/stillfail-cli", "natives/stillfail-updater", "natives/mar", "natives/stillfail-screen-linux",
-      "station/dist/pion-rules/rules.wasm"]) file(path);
-    file("station/dist/main.js", "built before");
+      "station/dist/browser-run.mjs", "station/dist/skills/example.md"]) file(path);
+    file("station/dist/colab-sandbox.mjs", "built before");
     file("mock-bin/node", `#!/bin/sh
 set -eu
 if [ "$2" = files ]; then script=$1; target=$3; shift 3; for part do "$0" "$script" file "$part" "$target"; done; exit 0; fi
 case "$1" in
   */native.ts) [ "$2" != check-win ] || { printf '%s %s %s %s\\n' "$3" "$4" "$5" "$6" >> "$BUNDLE_TEST_ROOT/check-win.log"; exit 0; }; case "$3" in
-    launcher) name=stillfail-station ;; mesh) name=mesh.node ;; runner) name=stillfail-runner ;; rescue) name=stillfail-rescue ;; pion-reader) name=stillfail-pion ;; station-pion) name=stillfail-station-pion ;; cli) name=stillfail-cli ;; updater) name=stillfail-updater ;; mar) name=mar ;;
+    launcher) name=stillfail-station ;; runner) name=stillfail-runner ;; rescue) name=stillfail-rescue ;; pion-reader) name=stillfail-pion ;; station-pion) name=stillfail-station-pion ;; cli) name=stillfail-cli ;; updater) name=stillfail-updater ;; mar) name=mar ;;
     screen-linux) name=stillfail-screen-linux ;; *) exit 1 ;;
   esac; printf '%s/natives/%s\\n' "$BUNDLE_TEST_ROOT" "$name" ;;
   */installers.ts) : ;;
@@ -112,20 +114,46 @@ esac
     for (const executable of ["node", "pnpm", "git"]) execFileSync("chmod", ["+x", join(root, "mock-bin", executable)]);
     const env: NodeJS.ProcessEnv = { ...process.env, BUNDLE_TEST_ROOT: root, STILLFAIL_STATION_BUILT: "1", PATH: `${join(root, "mock-bin")}:${process.env.PATH ?? ""}` };
     delete env.STILLFAIL_SIGN_STATION;
-    execFileSync("/bin/sh", [join(root, "scripts/station-bundle.sh"), join(root, "out"), "linux-x64"], { env });
-    assert.equal(readFileSync(join(root, "out/stillfail/station/main.js"), "utf8"), "built before");
-    assert.equal(readFileSync(join(root, "station/dist/main.js"), "utf8"), "built before", "station/dist left as it was");
-    assert.equal(readFileSync(join(root, "out/stillfail/station/pion-rules/rules.wasm"), "utf8"), "fixture");
+    const bundle = () => spawnSync("/bin/sh", [join(root, "scripts/station-bundle.sh"), join(root, "out"), "linux-x64"], { env, encoding: "utf8" });
+    const laid = bundle();
+    assert.equal(laid.status, 0, laid.stderr);
+    assert.equal(readFileSync(join(root, "out/stillfail/station/colab-sandbox.mjs"), "utf8"), "built before");
+    assert.equal(readFileSync(join(root, "station/dist/colab-sandbox.mjs"), "utf8"), "built before", "station/dist left as it was");
 
-    rmSync(join(root, "station/dist/pion-rules/rules.wasm"));
-    const missing = spawnSync("/bin/sh", [join(root, "scripts/station-bundle.sh"), join(root, "out"), "linux-x64"], { env, encoding: "utf8" });
-    assert.equal(missing.status, 1);
-    assert.match(missing.stderr, /Missing station\/dist\/pion-rules\/rules\.wasm/);
+    // What a release must hold, taken away, and what it must not, left there: refused, naming it.
+    const refused = (said: RegExp) => {
+      const r = bundle();
+      assert.equal(r.status, 1, `${said}: ${r.stdout}`);
+      assert.match(r.stderr, said);
+    };
+    for (const name of ["colab-sandbox.mjs", "browser-run.mjs", "skills"]) {
+      const at = join(root, "station/dist", name);
+      renameSync(at, join(root, "aside"));
+      refused(new RegExp(`Missing station/dist/${name.replace(".", "\\.")}\\. Run pnpm --dir station run build before`));
+      renameSync(join(root, "aside"), at);
+    }
+    rmSync(join(root, "station/dist/skills/example.md"));
+    refused(/the release lacks station\/skills/);
+    file("station/dist/skills/example.md");
+    file(".node-version", "");
+    refused(/the release lacks NODE_VERSION/);
+    file(".node-version");
+    file("natives/stillfail-station-pion", "");
+    refused(/the release lacks station\/stillfail-station-pion/);
+    file("natives/stillfail-station-pion");
+    for (const name of ["main.js", "admin-cli.js", "pion-rules/rules.wasm", "mesh.node"]) {
+      file(`station/dist/${name}`);
+      const top = name.split("/")[0]!;
+      refused(new RegExp(`holds the retired Node station's station/${top.replace(".", "\\.")}\\.`));
+      rmSync(join(root, "station/dist", top), { recursive: true });
+    }
+    const again = bundle();
+    assert.equal(again.status, 0, again.stderr);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("files a module finds beside itself are named as they lie beside main.js in a release, where every module is bundled", () => {
-  // The release copies them flat beside main.js (package.json build), so a path into another directory of src only
+test("files a module finds beside itself are named as they lie beside main.js, where every module is bundled", () => {
+  // package.json's build copies them flat beside the main.js of build:node, so a path into another directory of src only
   // works from the source (2026-11-04: the chat's own phone screen looked for ../screens/scrcpy-server and found none).
   const src = fileURLToPath(new URL("../src/", import.meta.url));
   const wrong: string[] = [];

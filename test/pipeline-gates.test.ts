@@ -1057,7 +1057,7 @@ test("beta-station: wait-natives gates station-mac when missing_mac_natives is n
   assert.ok(allowMatch, "plan filters missing_natives with a positive allowlist");
   const allow = new RegExp(allowMatch[1]!);
   for (const spec of [
-    "launcher:darwin-arm64", "mesh:linux-x64", "runner:linux-arm64", "rescue:win32-x64",
+    "launcher:darwin-arm64", "runner:linux-arm64", "rescue:win32-x64",
     "screen:win32-arm64", "screen-linux:linux-x64", "agent-desktop:win32-x64", "helper:darwin-arm64",
     "cli:darwin-arm64", "mar:linux-x64", "pion-reader:darwin-arm64", "station-pion:darwin-arm64",
     "shell-station:linux-x64", "shell-apple-station:darwin-arm64",
@@ -1066,7 +1066,7 @@ test("beta-station: wait-natives gates station-mac when missing_mac_natives is n
   }
   for (const spec of [
     "shell:android-arm64", "shell:ios-arm64", "shell:ios-sim-arm64", "ghostty-vt:ios-arm64",
-    "iroh-wasm:wasm32", "archive-rs:linux-x64", "shell-apple:darwin-arm64",
+    "iroh-wasm:wasm32", "archive-rs:linux-x64", "shell-apple:darwin-arm64", "mesh:linux-x64",
   ]) {
     assert.ok(!allow.test(spec), `station allowlist must exclude ${spec}`);
   }

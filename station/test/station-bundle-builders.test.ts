@@ -15,17 +15,19 @@ import { installLegacyAgent } from "../src/store/legacy-agent-build.ts";
 import { installPeopleSinceIndex } from "../src/store/legacy-people-since.ts";
 import { installWorkspaceUpJobs } from "../src/store/workspace-up-jobs.ts";
 
-// The release's main.js loads and answers: a module importing createRequire as the bundle's banner did declared it
-// twice, and every station updated to 0.1.7119 kept its old one (the new one exited with 1 before it was ready).
+// What scripts/station-bundle.sh laid out for real: the Pion station loads and answers from it, and it holds what its
+// agents' scripts need and no Node station.
 test("the station in a release starts", { skip: !process.env.STATION_BUNDLE }, () => {
   const data = mkdtempSync(join(tmpdir(), "station-bundle-main-"));
   try {
-    const run = spawnSync(process.execPath, [join(process.env.STATION_BUNDLE!, "main.js"), "status", "--data", data], { encoding: "utf8" });
+    const run = spawnSync(join(process.env.STATION_BUNDLE!, platform.exe("stillfail-station-pion")), ["status", "--data", data], { encoding: "utf8" });
     assert.equal(run.status, 0, run.stderr);
   } finally { rmSync(data, { recursive: true, force: true }); }
+  for (const name of ["../NODE_VERSION", "colab-sandbox.mjs", "browser-run.mjs", "skills"]) assert.ok(existsSync(join(process.env.STATION_BUNDLE!, name)), name);
+  for (const name of ["main.js", "admin-cli.js", "pion-rules", "mesh.node"]) assert.equal(existsSync(join(process.env.STATION_BUNDLE!, name)), false, name);
 });
 
-/// The release's reader (`stillfail-pion` symlink on Unix, or multi-call `stillfail-station-pion.exe` on Windows), beside its main.js.
+/// The release's reader (`stillfail-pion` symlink on Unix, or multi-call `stillfail-station-pion.exe` on Windows).
 const program = () => {
   const bundled = join(process.env.STATION_BUNDLE!, platform.exe("stillfail-pion"));
   return existsSync(bundled) ? bundled : join(process.env.STATION_BUNDLE!, platform.exe("stillfail-station-pion"));

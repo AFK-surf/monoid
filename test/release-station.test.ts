@@ -319,7 +319,7 @@ test("release.sh --station-other pipelines per-platform readiness and fails clos
     }
     const tool = (name: string, body: string) => writeFileSync(join(root, "bin", name), "#!/bin/sh\nset -eu\n" + body, { mode: 0o755 });
     tool("uname", 'case "$1" in -s) echo Linux ;; -m) echo x86_64 ;; esac');
-    tool("pnpm", 'if [ "$1" = run ] && [ "$2" = build:node ]; then echo built >> "$STORE/builds"; fi; exit 0');
+    tool("pnpm", 'if [ "$1" = run ] && [ "$2" = build ]; then echo built >> "$STORE/builds"; fi; exit 0');
     writeFileSync(join(root, "scripts/native.ts"), `
 import { appendFileSync } from "node:fs";
 const [cmd, ...args] = process.argv.slice(2);
@@ -357,16 +357,16 @@ echo "$2" > "$1/stillfail/platform"
     const r = spawnSync("sh", [".github/release.sh", "station", "--station-other"], {
       cwd: root,
       encoding: "utf8",
-      env: { ...baseEnv, STILLFAIL_MISSING_NATIVES: "station-pion:linux-x64 shell-station:linux-x64 mesh:win32-x64", UNLOCK_WIN32: "1" },
+      env: { ...baseEnv, STILLFAIL_MISSING_NATIVES: "station-pion:linux-x64 shell-station:linux-x64 runner:win32-x64", UNLOCK_WIN32: "1" },
     });
     assert.equal(r.status, 0, r.stderr + r.stdout);
     const fetches = readFileSync(join(root, "fetches"), "utf8").trim().split("\n");
     const pre = fetches.find(l => l.startsWith("pre:"))!.slice(4).split(",");
     assert.ok(!pre.includes("station-pion:linux-x64"), "prefetch must skip missing station-pion:linux-x64");
-    assert.ok(!pre.includes("mesh:win32-x64"), "prefetch must skip missing mesh:win32-x64");
-    assert.ok(pre.includes("mesh:linux-x64") && pre.includes("cli:win32-arm64"));
+    assert.ok(!pre.includes("runner:win32-x64"), "prefetch must skip missing runner:win32-x64");
+    assert.ok(pre.includes("runner:linux-x64") && pre.includes("cli:win32-arm64"));
     const post = fetches.filter(l => l.startsWith("post:")).map(l => l.slice(5)).sort();
-    assert.deepEqual(post, ["mesh:win32-x64", "station-pion:linux-x64"]);
+    assert.deepEqual(post, ["runner:win32-x64", "station-pion:linux-x64"]);
     const bundles = readFileSync(join(root, "bundles"), "utf8").trim().split("\n").sort();
     assert.deepEqual(bundles, ["linux-arm64", "linux-x64", "win32-arm64", "win32-x64"]);
   }
@@ -378,10 +378,10 @@ echo "$2" > "$1/stillfail/platform"
     const r = spawnSync("sh", [".github/release.sh", "station", "--station-other"], {
       cwd: root,
       encoding: "utf8",
-      env: { ...baseEnv, STILLFAIL_MISSING_NATIVES: "mesh:win32-x64", FAIL_FETCH: "mesh:win32-x64" },
+      env: { ...baseEnv, STILLFAIL_MISSING_NATIVES: "runner:win32-x64", FAIL_FETCH: "runner:win32-x64" },
     });
     assert.notEqual(r.status, 0);
-    assert.match(r.stderr, /failed to fetch missing native archives for win32-x64: mesh:win32-x64/);
+    assert.match(r.stderr, /failed to fetch missing native archives for win32-x64: runner:win32-x64/);
     const bundles = existsSync(join(root, "bundles")) ? readFileSync(join(root, "bundles"), "utf8").trim().split("\n") : [];
     assert.ok(!bundles.includes("win32-x64"), "must not fall back to station-bundle.sh after fetch-many failure");
   }
@@ -393,20 +393,20 @@ echo "$2" > "$1/stillfail/platform"
     const r = spawnSync("sh", [".github/release.sh", "station", "--station-other"], {
       cwd: root,
       encoding: "utf8",
-      env: { ...baseEnv, STILLFAIL_MISSING_NATIVES: "mesh:linux-x64" },
+      env: { ...baseEnv, STILLFAIL_MISSING_NATIVES: "runner:linux-x64" },
     });
     assert.notEqual(r.status, 0);
     assert.match(r.stderr, /native wait failed before bundling/);
     assert.ok(!existsSync(join(root, "bundles")), "must never bundle after .failed");
   }
 
-  // Case D: even if every prefetchable archive is missing, build:node still runs once before per-platform fetch/bundle.
+  // Case D: even if every prefetchable archive is missing, the station's build still runs once before per-platform fetch/bundle.
   {
     const { root, baseEnv } = setup();
     const allMissing: string[] = [];
     for (const p of ["linux-x64", "linux-arm64", "win32-x64", "win32-arm64"]) {
       writeFileSync(join(root, "ready", p + ".ready"), "");
-      const parts = ["launcher", "mesh", "runner", "rescue", "cli", "updater", "station-pion", "mar",
+      const parts = ["launcher", "runner", "rescue", "cli", "updater", "station-pion", "mar",
         ...(p.startsWith("linux-") ? ["screen-linux"] : ["screen", "agent-desktop"])];
       for (const part of parts) allMissing.push(`${part}:${p}`);
     }
@@ -427,26 +427,24 @@ test("beta station --station-mac-sign and --station-mac-pack split signing from 
   const root = mkdtempSync(join(tmpdir(), "station-mac-split-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const path = (name: string) => join(root, name);
-  for (const dir of [".github", "scripts", "shared", "station/dist/pion-rules", "bin", "cloud", "natives/helper"]) {
+  for (const dir of [".github", "scripts", "shared", "station/dist/skills", "bin", "cloud", "natives/helper"]) {
     mkdirSync(path(dir), { recursive: true });
   }
   for (const name of [".github/release.sh", ".node-version", "scripts/release.sh", "scripts/release-put.sh", "scripts/station-bundle.sh"]) {
     copyFileSync(new URL("../" + name, import.meta.url), path(name));
   }
   writeFileSync(path("bin/stillfail"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  writeFileSync(path("station/dist/main.js"), "console.log('station');\n");
+  for (const name of ["colab-sandbox.mjs", "browser-run.mjs", "skills/example.md"]) writeFileSync(path("station/dist/" + name), "// asset\n");
   writeFileSync(path("station/dist/linux-portal.py"), "# linux only\n");
-  writeFileSync(path("station/dist/pion-rules/rules.wasm"), "wasm-bytes");
   writeFileSync(path("scripts/installers.ts"), `
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 const [dir] = process.argv.slice(2);
 writeFileSync(join(dir, "install.en.sh"), "#!/bin/sh\\n");
 `);
-  // Mock the 9 darwin-arm64 native parts (including both Helper.app bundles with shared identical binary for #15929 hardlink dedup).
+  // Mock the 8 darwin-arm64 native parts (including both Helper.app bundles with shared identical binary for #15929 hardlink dedup).
   for (const [name, body] of [
     ["launcher", "launcher-bin"],
-    ["mesh.node", "mesh-bin"],
     ["stillfail-runner", "runner-bin"],
     ["stillfail-rescue", "rescue-bin"],
     ["stillfail-cli", "cli-bin"],
@@ -473,7 +471,6 @@ if (cmd === "fetch-many") {
   if (platform !== "darwin-arm64") throw new Error("unexpected platform " + platform);
   const map: Record<string, string> = {
     launcher: "natives/launcher",
-    mesh: "natives/mesh.node",
     runner: "natives/stillfail-runner",
     rescue: "natives/stillfail-rescue",
     cli: "natives/stillfail-cli",
@@ -511,10 +508,9 @@ case "$1" in
   run)
     echo "$1 $2" >> "$STORE/pnpm-calls"
     [ "$SYSTEM" != Darwin ] || { echo "pnpm must not run in --station-mac-sign" >&2; exit 1; }
-    mkdir -p dist/pion-rules
-    printf "console.log('station');\\n" > dist/main.js
+    mkdir -p dist/skills
+    for name in colab-sandbox.mjs browser-run.mjs skills/example.md; do printf '// asset\\n' > "dist/$name"; done
     printf "# linux only\\n" > dist/linux-portal.py
-    printf "wasm-bytes" > dist/pion-rules/rules.wasm
     exit 0 ;;
 esac
 file="$STORE/$6"
@@ -537,7 +533,7 @@ esac`);
   run("git", "init", "-q");
   run("git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", "test: mac split");
 
-  // 1. macOS sign-only job: zero pnpm, signs all 8 binaries + 2 Helper.apps, hands off via release-put.sh --hand.
+  // 1. macOS sign-only job: zero pnpm, signs all 7 binaries + 2 Helper.apps, hands off via release-put.sh --hand.
   run("sh", ".github/release.sh", "station", "--station-mac-sign");
   assert.ok(!existsSync(path("pnpm-calls")), "--station-mac-sign must not invoke pnpm");
   assert.ok(!existsSync(path("mac-signed/stillfail/bin")), "sign-only handoff must not contain bin/");
@@ -571,7 +567,8 @@ esac`);
   assert.match(listing, /link to stillfail\/station\/.*Helper\.app\/Contents\/MacOS\/agent-desktop/);
   assert.doesNotMatch(listing, /linux-portal\.py/);
   assert.match(listing, /stillfail\/VERSION/);
-  assert.match(listing, /stillfail\/station\/main\.js/);
+  assert.match(listing, /stillfail\/station\/colab-sandbox\.mjs/);
+  assert.doesNotMatch(listing, /stillfail\/station\/(main\.js|admin-cli\.js|pion-rules|mesh\.node)/);
 
   // 3. Fail-closed: missing Helper _CodeSignature/CodeResources or a required signed native binary aborts --station-mac-pack.
   rmSync(path("unhanded/stillfail/station/monoid Helper.app/Contents/_CodeSignature/CodeResources"));

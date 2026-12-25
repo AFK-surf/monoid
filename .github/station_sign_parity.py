@@ -43,7 +43,7 @@ OTHER = 'station/monoid Helper.app'
 DUO = f'{HELPER}/Contents/Resources/stillfail-duo-hid'
 PROGRAMS = ['Contents/MacOS/agent-desktop', 'Contents/MacOS/agent-desktop-macos-helper']
 ENTITLED = {at: Path(__file__).resolve().parents[1] / 'station/native/helper/entitlements.plist' for at in (HELPER, OTHER)}
-PARTS = ['mesh/target/release/stillfail-station', 'station/stillfail-runner', 'station/mesh.node',
+PARTS = ['mesh/target/release/stillfail-station', 'station/stillfail-runner',
          'rescue/stillfail-rescue', 'station/stillfail-station-pion', 'station/stillfail-cli',
          *(f'{HELPER}/{p}' for p in PROGRAMS), HELPER]
 FIELDS = ('Identifier', 'Format', 'Hash type', 'Hash choices', 'Authority', 'TeamIdentifier', 'Info.plist', 'Runtime',
