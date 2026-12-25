@@ -13,7 +13,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { PrivateFile } from "../ops/files.ts";
+import { writePrivateSoon } from "../ops/files.ts";
 import { log } from "../ops/log.ts";
 import type { Known } from "./remote.ts";
 
@@ -97,18 +97,25 @@ export function claimIn(v: Json): ConnectClaim | null {
 
 const keyOf = (workspace: string, k: Known) => `${workspace}\0${k.origin}\0${k.id}`;
 
+export type DirectoryWriter = (path: string, data: string) => Promise<void>;
+
 /// What a station keeps of its workspaces' directories, by `(workspace, origin, id)`: one claim each, the winner of all it
 /// heard; written whole, 0600, as it changes.
 export class ConnectDirectory {
-  readonly #file: PrivateFile;
+  readonly #path: string;
+  readonly #write: DirectoryWriter;
   readonly #claims = new Map<string, ConnectClaim>();
+  #writes: Promise<void> = Promise.resolve();
+  #pendingWrites = 0;
+  #mergeScheduled = false;
   /// One more at each change: what a station was last told is told again only once it changed since.
   version = 0;
 
-  constructor(data: string) {
-    this.#file = new PrivateFile(join(data, DIRECTORY_FILE));
+  constructor(data: string, write: DirectoryWriter = writePrivateSoon) {
+    this.#path = join(data, DIRECTORY_FILE);
+    this.#write = write;
     try {
-      const raw = JSON.parse(readFileSync(this.#file.path, "utf8")); // sync: read once, before the station serves
+      const raw = JSON.parse(readFileSync(this.#path, "utf8")); // sync: read once, before the station serves
       for (const v of Array.isArray(raw?.claims) ? raw.claims : []) {
         const c = claimIn(v);
         if (c !== null) this.#keep(c);
@@ -139,6 +146,19 @@ export class ConnectDirectory {
     return [...new Set([...this.#claims.values()].map((c) => c.workspace))];
   }
 
+  #enqueueWrite<T>(work: () => Promise<T>): Promise<T> {
+    this.#pendingWrites += 1;
+    const turn = this.#writes.then(async () => {
+      try {
+        return await work();
+      } finally {
+        this.#pendingWrites -= 1;
+      }
+    });
+    this.#writes = turn.then(() => undefined, () => undefined);
+    return turn;
+  }
+
   /// `c` merged: the claims that won and are kept now (none: it changed nothing).
   merge(cs: ConnectClaim[]): ConnectClaim[] {
     const won: ConnectClaim[] = [];
@@ -153,41 +173,59 @@ export class ConnectDirectory {
 
   #changed(): void {
     this.version++;
-    this.#file.write(this.#text()).catch((e) => log.warn("connects", "the connect directory was not written", { error: (e as Error).message }));
+    if (this.#mergeScheduled) return;
+    this.#mergeScheduled = true;
+    void this.#enqueueWrite(async () => {
+      this.#mergeScheduled = false;
+      try {
+        await this.#write(this.#path, this.#text());
+      } catch (e) {
+        log.warn("connects", "the connect directory was not written", { error: (e as Error).message });
+      }
+    });
   }
 
   /// `merge`, kept only once on disk: a write that fails puts back what it changed in memory, the version as it was, and
   /// throws, so the same claims merged again write it then (as feishu/threads.ts `importSnapshot` does).
-  async mergeDurable(cs: ConnectClaim[]): Promise<ConnectClaim[]> {
-    const before = new Map<string, ConnectClaim | undefined>();
-    const won: ConnectClaim[] = [];
-    for (const c of cs) {
-      const k = keyOf(c.workspace, c.known);
-      const had = this.#claims.get(k);
-      if (!this.#keep(c)) continue;
-      if (!before.has(k)) before.set(k, had);
-      won.push(c);
-    }
-    if (won.length === 0) return won;
-    try {
-      await this.#file.write(this.#text());
-    } catch (e) {
-      for (const [k, had] of before) {
-        if (had === undefined) this.#claims.delete(k);
-        else this.#claims.set(k, had);
+  mergeDurable(cs: ConnectClaim[]): Promise<ConnectClaim[]> {
+    return this.#enqueueWrite(async () => {
+      const before = new Map<string, ConnectClaim | undefined>();
+      const written = new Map<string, ConnectClaim>();
+      const won: ConnectClaim[] = [];
+      for (const c of cs) {
+        const k = keyOf(c.workspace, c.known);
+        const had = this.#claims.get(k);
+        if (!this.#keep(c)) continue;
+        if (!before.has(k)) before.set(k, had);
+        written.set(k, c);
+        won.push(c);
       }
-      throw e;
-    }
-    this.version++;
-    return won;
+      if (won.length === 0) return won;
+      try {
+        await this.#write(this.#path, this.#text());
+      } catch (e) {
+        for (const [k, had] of before) {
+          if (this.#claims.get(k) !== written.get(k)) continue;
+          if (had === undefined) this.#claims.delete(k);
+          else this.#claims.set(k, had);
+        }
+        throw e;
+      }
+      this.version++;
+      return won;
+    });
   }
 
   writing(): boolean {
-    return this.#file.writing();
+    return this.#pendingWrites > 0;
   }
 
-  written(): Promise<void> {
-    return this.#file.written();
+  async written(): Promise<void> {
+    while (true) {
+      const pending = this.#writes;
+      await pending;
+      if (this.#writes === pending && this.#pendingWrites === 0) break;
+    }
   }
 }
 
