@@ -539,6 +539,26 @@ test "feishu_handoff_deadlock: fb44_revoked pre_turn_exhausted sets subscription
     }
   })
 
+  // P2-1 (`duplicate` subquery): when a different station notice sits after the prior failed notice
+  // (so `latest` does not match, while `duplicate` excludes `failed_turn` itself and matches the prior failed turn),
+  // a third aborted turn still rebinds to the existing failed notice without posting a duplicate.
+  debug_assert(
+    db.exec(
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(302,2,'message','m-inter','station','station','intervening station notice',2005);" +
+      "INSERT INTO turns(id,session_key,kind,outcome,detail,started_at,ended_at,thread) VALUES('turn-wt-3','s-wt','resume','aborted','handoff: profile unavailable locally',3000,3001,302);",
+    ).is_ok(),
+    "seed intervening station notice and turn-wt-3",
+  )
+  owner.failover.handoff_in_flight.set("s-wt", 102L)
+  let wt_outcome3 = CrossStationHandoffOutcome::{ ..wt_outcome, token: 102L, turn: "turn-wt-3" }
+  scope(w, fn(s : Scope) -> Unit {
+    handle_cross_station_handoff_done(w, s, engine, db, owner, dir, None, wt_outcome3)
+  })
+  let wt_notices3 = match db.first("SELECT COUNT(*) AS c FROM entries WHERE thread=302 AND author_kind='station'", []) { Ok(Some(r)) => int_column(r, "c"); _ => 0L }
+  debug_assert(wt_notices3 == 2L, "duplicate subquery must not post a second identical failure notice, got " + wt_notices3.to_string())
+  let wt_turn3 = match db.first("SELECT outcome, detail, about_thread, about_n, about_ts FROM turns WHERE id='turn-wt-3'", []) { Ok(Some(r)) => r; _ => panic("turn-wt-3 missing") }
+  debug_assert(text_column(wt_turn3, "outcome") == "failed" && int_column(wt_turn3, "about_thread") == 302L && int_column(wt_turn3, "about_n") == 1L && text_column(wt_turn3, "about_ts") != "", "duplicate subquery must bind turn-wt-3 to existing failed notice n=1")
+
   // Phase 2 (`handle_native_chat_handoff_prepared`): native chat waiting_timers failure shares the
   // same `handle_pre_turn_exhausted_failed` path and makes the failed turn retryable via `retry_failed_checked`.
   debug_assert(
@@ -652,7 +672,7 @@ test "feishu_handoff_deadlock: P2-2 missing profile prefers subscription over bi
   let home_sub = dir + "/homes/cc-sub-full"
   debug_assert(station_sys::mkdir_p(home_api) && station_sys::mkdir_p(home_sub), "mkdir homes")
   let cfg_api_only = "{\"language\":\"en\",\"connects\":[{\"id\":\"feishu-1\",\"kind\":\"feishu\",\"workspace\":\"ws-1\",\"mode\":\"multi-session\",\"enabled\":true}],\"profiles\":[" +
-  "{\"id\":\"cc-api\",\"name\":\"API Key\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_api + "\",\"enabled\":true,\"access\":{\"kind\":\"apiKey\",\"provider\":\"anthropic\",\"apiKey\":\"sk-test\"}}" +
+  "{\"id\":\"cc-api\",\"name\":\"API Key\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_api + "\",\"enabled\":true,\"access\":{\"kind\":\"api-provider\",\"provider\":\"openrouter\",\"key\":\"sk-test\"}}" +
   "]}"
   let (engine, db) = fb217_open_engine(dir, cfg_api_only, "st-a", "ws-1")
   let now = 1800000000000L
@@ -717,7 +737,7 @@ test "feishu_handoff_deadlock: P2-2 missing profile prefers subscription over bi
   // 4. When local has a healthy subscription (even at full concurrency cap) alongside a free billed API key,
   //    `try_switch_missing_profile_locally` prefers the subscription and never touches the billed API key.
   let cfg_both = "{\"language\":\"en\",\"connects\":[{\"id\":\"feishu-1\",\"kind\":\"feishu\",\"workspace\":\"ws-1\",\"mode\":\"multi-session\",\"enabled\":true}],\"profiles\":[" +
-  "{\"id\":\"cc-api\",\"name\":\"API Key\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_api + "\",\"enabled\":true,\"access\":{\"kind\":\"apiKey\",\"provider\":\"anthropic\",\"apiKey\":\"sk-test\"}}," +
+  "{\"id\":\"cc-api\",\"name\":\"API Key\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_api + "\",\"enabled\":true,\"access\":{\"kind\":\"api-provider\",\"provider\":\"openrouter\",\"key\":\"sk-test\"}}," +
   "{\"id\":\"cc-sub-full\",\"name\":\"Full Sub\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_sub + "\",\"enabled\":true,\"maxConcurrentSessions\":1,\"access\":{\"kind\":\"subscription\"}}" +
   "]}"
   debug_assert(station_sys::write_file_mode(dir + "/config.json", cfg_both.to_bytes(), 384, false), "write cfg_both")
@@ -743,16 +763,18 @@ test "feishu_handoff_deadlock: P1-2 waiting_timers async pre_turn_exhausted fail
   let home_api = dir + "/homes/cc-api"
   debug_assert(station_sys::mkdir_p(home_api), "mkdir home_api")
   let cfg = "{\"language\":\"en\",\"connects\":[{\"id\":\"feishu-1\",\"kind\":\"feishu\",\"workspace\":\"ws-1\",\"mode\":\"multi-session\",\"enabled\":true}],\"profiles\":[" +
-  "{\"id\":\"cc-api\",\"name\":\"API Key\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_api + "\",\"enabled\":true,\"maxConcurrentSessions\":1,\"access\":{\"kind\":\"apiKey\",\"provider\":\"anthropic\",\"apiKey\":\"sk-test\"}}" +
+  "{\"id\":\"cc-api\",\"name\":\"API Key\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_api + "\",\"enabled\":true,\"maxConcurrentSessions\":1,\"access\":{\"kind\":\"api-provider\",\"provider\":\"openrouter\",\"key\":\"sk-test\"}}" +
   "]}"
   let (engine, db) = fb217_open_engine(dir, cfg, "st-a", "ws-1")
   let ok_chk = "{\"state\":\"ok\",\"checkedAt\":1800000000000}"
   let q0 = "{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":10,\"resetsAt\":1900000000000}],\"checkedAt\":1800000000000}"
   fo_set_status(db, "cc-api", ok_chk, q0)
 
+  let ws_ok = dir + "/sessions/s-wt-api"
+  debug_assert(station_sys::mkdir_p(ws_ok), "mkdir ws_ok")
   debug_assert(
     db.exec(
-      "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) VALUES('s-wt-api','feishu-1','thread','WT API','alice@example.com','claude','cc-gone',0,'claude-sonnet-4-6','" + dir + "','tok-wta',1000,1000,'ws-1');" +
+      "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) VALUES('s-wt-api','feishu-1','thread','WT API','alice@example.com','claude','cc-gone',0,'claude-sonnet-4-6','" + ws_ok + "','tok-wta',1000,1000,'ws-1');" +
       "INSERT INTO threads(id,surface,channel,thread_ts,title,created_by,created_at) VALUES(601,'feishu:feishu-1','oc_wta','om_wta','WT API','alice@example.com',1000);" +
       "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(601,'s-wt-api','feishu-1',1000,NULL);" +
       "INSERT INTO turns(id,session_key,kind,outcome,detail,started_at,ended_at,thread) VALUES('turn-wta','s-wt-api','resume','aborted','handoff: profile unavailable locally',1000,1001,601);",
@@ -760,7 +782,9 @@ test "feishu_handoff_deadlock: P1-2 waiting_timers async pre_turn_exhausted fail
     "seed s-wt-api",
   )
 
-  let owner = wt_test_owner(dir)
+  let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+  let launched : Channel[String] = Channel::new(8)
+  let owner = ctm_owner(dir, launches)
   let billed_events : Array[String] = []
   owner.failover.tell_live = Some(fn(ev : String, _payload : base_codec::Json, _to : base_codec::Json) -> Unit {
     if ev == "billed-fallback" { billed_events.push(ev) }
@@ -776,16 +800,56 @@ test "feishu_handoff_deadlock: P1-2 waiting_timers async pre_turn_exhausted fail
     pending_reply: None, choice: None, deferred: false, resolved_runtime: "", subscription_only: true,
   }
   scope(w, fn(s : Scope) -> Unit {
+    bpr_launcher(s, launches, launched)
     handle_cross_station_handoff_done(w, s, engine, db, owner, dir, None, outcome)
+    debug_assert(bpr_launched(launched).length() == 1, "P1-2: must actually launch resumed turn on cc-api via in-process runner hook; said=" + bpr_said(db, 601L).join("|"))
+    launches.close()
   })
   let prof_after = match db.first("SELECT profile FROM sessions WHERE key='s-wt-api'", []) { Ok(Some(r)) => text_column(r, "profile"); _ => "" }
   debug_assert(prof_after == "cc-api", "P1-2: waiting_timers failure must fall back to cc-api, got " + prof_after)
   debug_assert(billed_events.length() == 1, "P1-2: must emit 1 billed-fallback notification, got " + billed_events.length().to_string())
-  let no_prof_text = format_missing_profile_user_error(Some(w), dir, "s-wt-api", "claude", "cc-gone", "unknown session profile")
-  let fail_notices = match db.first("SELECT COUNT(*) AS c FROM entries WHERE thread=601 AND author_kind='station' AND text=?1", [base_codec::json_str(no_prof_text)]) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
-  debug_assert(fail_notices == 0L, "P1-2: must NOT post noProfile notice when local billed fallback succeeded, got " + fail_notices.to_string())
-  let wta_outcome = match db.first("SELECT outcome FROM turns WHERE id='turn-wta'", []) { Ok(Some(r)) => text_column(r, "outcome"); _ => "" }
-  debug_assert(wta_outcome == "aborted", "P1-2: turn-wta must not be marked failed when local billed fallback resumed, got " + wta_outcome)
+  let station_notices = match db.first("SELECT COUNT(*) AS c FROM entries WHERE thread=601 AND author_kind='station'", []) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
+  debug_assert(station_notices == 0L, "P1-2: must NOT post any failure notice when local billed fallback launched, got " + station_notices.to_string())
+
+  // Negative regression: when local billed fallback switches to `cc-api` but `resume_turn_checked` returns
+  // `Ok(ResumeTurnOutcome::TerminalNotice)` (e.g. missing workspace dir causing `plan` error), `failed_turn`
+  // is atomically bound as `outcome='failed'` with `other: ` detail and `about_*` so `retry_failed_checked` succeeds.
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) VALUES('s-wt-api-term','feishu-1','thread','WT API Term','alice@example.com','claude','cc-gone',0,'claude-sonnet-4-6','" + dir + "/no-such-ws','tok-wtat',1000,1000,'ws-1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_by,created_at) VALUES(602,'feishu:feishu-1','oc_wtat','om_wtat','WT API Term','alice@example.com',1000);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(602,'s-wt-api-term','feishu-1',1000,NULL);" +
+      "INSERT INTO turns(id,session_key,kind,outcome,detail,started_at,ended_at,thread) VALUES('turn-wtat','s-wt-api-term','resume','aborted','handoff: profile unavailable locally',1000,1001,602);",
+    ).is_ok(),
+    "seed s-wt-api-term",
+  )
+  let launches_t : Channel[ActorRunnerRequest] = Channel::new(8)
+  let owner_t = ctm_owner(dir, launches_t)
+  owner_t.failover.handoff_in_flight.set("s-wt-api-term", 202L)
+  let outcome_t = CrossStationHandoffOutcome::{
+    token: 202L, key: "s-wt-api-term", ws: "ws-1", reason: "pre_turn_exhausted", ok: false, retain_in_flight: false,
+    to: "", to_name: "", target_session: "", target_link: "", handoff_id: "",
+    error: "no eligible peer station available for handoff",
+    threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: 602L, surface: "feishu:feishu-1", channel: "oc_wtat", thread_ts: "om_wtat", title: "WT API Term", auto_title: "", connect: "feishu-1", captured_max_n: 0L }]),
+    triggers: ImmArray::from_array([]),
+    turn: "turn-wtat", error_msg: "unknown session profile", fail_kind: TurnFailKind::Other,
+    pending_reply: None, choice: None, deferred: false, resolved_runtime: "", subscription_only: true,
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    handle_cross_station_handoff_done(w, s, engine, db, owner_t, dir, None, outcome_t)
+  })
+  launches_t.close()
+  let prof_t = match db.first("SELECT profile FROM sessions WHERE key='s-wt-api-term'", []) { Ok(Some(r)) => text_column(r, "profile"); _ => "" }
+  debug_assert(prof_t == "cc-api", "TerminalNotice regression: must still switch to cc-api, got " + prof_t)
+  let turn_t = match db.first("SELECT outcome, detail, about_thread, about_n, about_ts FROM turns WHERE id='turn-wtat'", []) { Ok(Some(r)) => r; _ => panic("turn-wtat missing") }
+  let detail_t = text_column(turn_t, "detail")
+  debug_assert(text_column(turn_t, "outcome") == "failed" && detail_t.starts_with("other: ") && int_column(turn_t, "about_thread") == 602L && int_column(turn_t, "about_n") == 1L && text_column(turn_t, "about_ts") != "", "TerminalNotice regression: turn-wtat must be bound to failure notice, got outcome=" + text_column(turn_t, "outcome") + " detail=" + detail_t)
+  scope(w, fn(s : Scope) -> Unit {
+    match retry_failed_checked(w, s, engine, db, owner_t, "s-wt-api-term", "{\"thread\":602,\"seq\":1}") {
+      Ok(_) => ()
+      Err(e) => panic("TerminalNotice regression: retry_failed_checked must succeed (no 409), got: " + e.to_pair().1)
+    }
+  })
 
   engine.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
@@ -797,7 +861,7 @@ test "feishu_handoff_deadlock: P1-3 active jobs block rate_limit Exhausted and t
   let home_api = dir + "/homes/cc-api"
   debug_assert(station_sys::mkdir_p(home_api), "mkdir home_api")
   let cfg = "{\"language\":\"en\",\"connects\":[{\"id\":\"feishu-1\",\"kind\":\"feishu\",\"workspace\":\"ws-1\",\"mode\":\"multi-session\",\"enabled\":true}],\"profiles\":[" +
-  "{\"id\":\"cc-api\",\"name\":\"API Key\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_api + "\",\"enabled\":true,\"access\":{\"kind\":\"apiKey\",\"provider\":\"anthropic\",\"apiKey\":\"sk-test\"}}" +
+  "{\"id\":\"cc-api\",\"name\":\"API Key\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_api + "\",\"enabled\":true,\"access\":{\"kind\":\"api-provider\",\"provider\":\"openrouter\",\"key\":\"sk-test\"}}" +
   "]}"
   let (engine, db) = fb217_open_engine(dir, cfg, "st-a", "ws-1")
   let now = 1800000000000L

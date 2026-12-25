@@ -841,7 +841,7 @@ fn post_retry_failure_notice_in_tx(t : sql_db::Db, key : String, thread : Int64,
     }
     _ => ()
   }
-  let duplicate = t.first("SELECT e.n,e.ts FROM (SELECT outcome,about_thread,about_n FROM turns WHERE session_key=?1 AND ended_at IS NOT NULL ORDER BY started_at DESC,rowid DESC LIMIT 1) p JOIN entries e ON e.thread=p.about_thread AND e.n=p.about_n WHERE p.outcome='failed' AND e.thread=?2 AND e.author_kind='station' AND e.text=?3 AND NOT EXISTS (SELECT 1 FROM entries newer WHERE newer.thread=e.thread AND newer.n>e.n AND newer.author_kind!='station')",[base_codec::json_str(key),tid,base_codec::json_str(text)])?
+  let duplicate = t.first("SELECT e.n,e.ts FROM (SELECT outcome,about_thread,about_n FROM turns WHERE session_key=?1 AND (?4='' OR id!=?4) AND ended_at IS NOT NULL ORDER BY started_at DESC,rowid DESC LIMIT 1) p JOIN entries e ON e.thread=p.about_thread AND e.n=p.about_n WHERE p.outcome='failed' AND e.thread=?2 AND e.author_kind='station' AND e.text=?3 AND NOT EXISTS (SELECT 1 FROM entries newer WHERE newer.thread=e.thread AND newer.n>e.n AND newer.author_kind!='station')",[base_codec::json_str(key),tid,base_codec::json_str(text),base_codec::json_str(failed_turn)])?
   match duplicate {
     Some(r) => {
       bind_failed_turn(int_column(r, "n"), text_column(r, "ts"))?
@@ -1064,8 +1064,8 @@ fn retry_failed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
 
 // A `resume` turn of session `key` (its row `srow`) told `words`, in `thread` (actor.ts `startTurn("resume", ...)`): its
 // launch planned before the store is written, so one that cannot start leaves no turn and says why in the chat.
-fn resume_turn_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String, cmft_prepared : Option[CmftPrepared] = None, fail_on_plan_err~ : Bool = false, pending~ : Option[PendingInput] = None, park_item~ : Option[Parked] = None, settle_action~ : Option[(station_store::HubInboxScope, Int)] = None, restart_turn~ : String = "") -> Result[ResumeTurnOutcome, (Int, String)] {
-  let result = try_resume_turn(w, s, e, db, owner, srow, key, thread, words, cmft_prepared, fail_on_plan_err~, pending~, park_item~, settle_action~, restart_turn~)
+fn resume_turn_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String, cmft_prepared : Option[CmftPrepared] = None, fail_on_plan_err~ : Bool = false, pending~ : Option[PendingInput] = None, park_item~ : Option[Parked] = None, settle_action~ : Option[(station_store::HubInboxScope, Int)] = None, restart_turn~ : String = "", failed_turn~ : String = "") -> Result[ResumeTurnOutcome, (Int, String)] {
+  let result = try_resume_turn(w, s, e, db, owner, srow, key, thread, words, cmft_prepared, fail_on_plan_err~, pending~, park_item~, settle_action~, restart_turn~, failed_turn~)
   match result {
     Err(_) | Ok(ResumeTurnOutcome::TerminalNotice) => owner.release_slot(key)
     Ok(ResumeTurnOutcome::Started) => owner.unclaim(key)
@@ -1074,7 +1074,7 @@ fn resume_turn_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db,
   result
 }
 
-fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String, cmft_prepared : Option[CmftPrepared] = None, fail_on_plan_err~ : Bool = false, pending~ : Option[PendingInput] = None, park_item~ : Option[Parked] = None, settle_action~ : Option[(station_store::HubInboxScope, Int)] = None, restart_turn~ : String = "") -> Result[ResumeTurnOutcome, (Int, String)] {
+fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String, cmft_prepared : Option[CmftPrepared] = None, fail_on_plan_err~ : Bool = false, pending~ : Option[PendingInput] = None, park_item~ : Option[Parked] = None, settle_action~ : Option[(station_store::HubInboxScope, Int)] = None, restart_turn~ : String = "", failed_turn~ : String = "") -> Result[ResumeTurnOutcome, (Int, String)] {
   // (its process may still act on messages it holds, which begin the next turn once it is over: written_held.pion)
   if owner.failover.held_runners.contains(key) { return Err((409, "session is busy")) }
   if owner.leaving() { return Err((503, STATION_STOPPING)) }
@@ -1116,7 +1116,7 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     Err(err) => if fail_on_plan_err {
       return Err((500, err))
     } else {
-      return match post_retry_failure_notice_checked(w, db, key, thread, err, settle_action~, language=Some(host_upkeep::config_lang(w, owner.data))) {
+      return match post_retry_failure_notice_checked(w, db, key, thread, err, settle_action~, language=Some(host_upkeep::config_lang(w, owner.data)), failed_turn~) {
         Ok(()) => Ok(ResumeTurnOutcome::TerminalNotice)
         Err(db_err) => Err((500, "retry failure notice persist failed: " + db_err))
       }
@@ -1136,7 +1136,7 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     let said_in = host_upkeep::config_lang(w, owner.data)
     let signin = said_in.tr("station.profile.kimiSignInAgain", [])
     if fail_on_plan_err { return Err((500, signin)) }
-    return match post_retry_failure_notice_checked(w, db, key, thread, signin, settle_action~, language=Some(said_in)) {
+    return match post_retry_failure_notice_checked(w, db, key, thread, signin, settle_action~, language=Some(said_in), failed_turn~) {
       Ok(()) => Ok(ResumeTurnOutcome::TerminalNotice)
       Err(db_err) => Err((500, "retry failure notice persist failed: " + db_err))
     }
@@ -1146,7 +1146,7 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
   if launch_dir_waiting(owner, plan_row) && !fail_on_plan_err && park_for_login(owner, text_column(plan_row, "profile"), key, "", park_work) { return Ok(ResumeTurnOutcome::Waiting) }
   if let Err(why) = launch_dir_refusal(owner, plan_row) {
     if fail_on_plan_err { return Err((500, why)) }
-    return match post_retry_failure_notice_checked(w, db, key, thread, why, settle_action~, language=Some(host_upkeep::config_lang(w, owner.data))) {
+    return match post_retry_failure_notice_checked(w, db, key, thread, why, settle_action~, language=Some(host_upkeep::config_lang(w, owner.data)), failed_turn~) {
       Ok(()) => Ok(ResumeTurnOutcome::TerminalNotice)
       Err(db_err) => Err((500, "retry failure notice persist failed: " + db_err))
     }
@@ -1221,7 +1221,7 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       if fail_on_plan_err {
         return Err((500, user_err))
       } else {
-        return match post_retry_failure_notice_checked(w, db, key, thread, user_err, settle_action~, fail_kind=failure[0], language=Some(host_upkeep::config_lang(w, owner.data))) {
+        return match post_retry_failure_notice_checked(w, db, key, thread, user_err, settle_action~, fail_kind=failure[0], language=Some(host_upkeep::config_lang(w, owner.data)), failed_turn~) {
           Ok(()) => Ok(ResumeTurnOutcome::TerminalNotice)
           Err(db_err) => Err((500, "retry failure notice persist failed: " + db_err))
         }
@@ -1264,7 +1264,7 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
           let user_err = if is_missing_or_disabled_profile_error(err) {
             format_missing_profile_user_error(Some(w), owner.data, key, text_column(active_srow, "runtime"), text_column(active_srow, "profile"), err)
           } else { err }
-          post_retry_failure_notice_in_tx(t, key, thread, user_err, now, fail_kind=failure[0], language=Some(host_upkeep::config_lang(w, owner.data)))?
+          post_retry_failure_notice_in_tx(t, key, thread, user_err, now, fail_kind=failure[0], language=Some(host_upkeep::config_lang(w, owner.data)), failed_turn~)?
           if let Some((ak, seq_idx)) = settle_action {
             station_store::hub_inbox_mark_action_status_tx(t, ak, "done", now, seq_idx~)?
           }

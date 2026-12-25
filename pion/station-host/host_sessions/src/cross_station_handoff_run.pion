@@ -1128,13 +1128,23 @@ fn handle_pre_turn_exhausted_failed(
           _ => ()
         }
       }
+      if tid <= 0L {
+        match session_notice_thread(db, key) {
+          Ok(Some(id)) if id > 0L => tid = id
+          _ => ()
+        }
+      }
+      if tid <= 0L { return }
       if is_missing_or_disabled_profile_error(error_msg) {
         match try_switch_missing_profile_locally(Some(w), db, owner, full_srow, key, now_ms, allow_cross_station=false) {
           Some(updated) => {
-            if tid > 0L {
-              match resume_turn_checked(w, s, engine, db, owner, updated, key, tid, station_drivers::GO_ON_AFTER_FAILOVER, fail_on_plan_err=false) {
-                Ok(_) => ()
-                Err((_, e)) => io_eprintln(w, "sessions: waiting_timers local billed fallback resume failed (" + key + "): " + e)
+            match resume_turn_checked(w, s, engine, db, owner, updated, key, tid, station_drivers::GO_ON_AFTER_FAILOVER, fail_on_plan_err=false, failed_turn=turn) {
+              Ok(ResumeTurnOutcome::Started) | Ok(ResumeTurnOutcome::Waiting) => ()
+              Ok(ResumeTurnOutcome::TerminalNotice) => told_rows(owner, [comma_session_row(key)])
+              Err((_, e)) => {
+                if post_retry_failure_notice_checked(w, db, key, tid, e, fail_kind=TurnFailKind::Other, language=Some(host_upkeep::config_lang(w, data)), failed_turn=turn).is_ok() {
+                  told_rows(owner, [comma_session_row(key)])
+                }
               }
             }
             return
@@ -1142,17 +1152,15 @@ fn handle_pre_turn_exhausted_failed(
           None => ()
         }
       }
-      if tid > 0L {
-        let user_err = if is_missing_or_disabled_profile_error(error_msg) {
-          format_missing_profile_user_error(Some(w), data, key, text_column(full_srow, "runtime"), text_column(full_srow, "profile"), error_msg)
-        } else if error_msg != "" {
-          error_msg
-        } else {
-          fallback_error
-        }
-        if post_retry_failure_notice_checked(w, db, key, tid, user_err, fail_kind=fail_kind, language=Some(host_upkeep::config_lang(w, data)), failed_turn=turn).is_ok() {
-          told_rows(owner, [comma_session_row(key)])
-        }
+      let user_err = if is_missing_or_disabled_profile_error(error_msg) {
+        format_missing_profile_user_error(Some(w), data, key, text_column(full_srow, "runtime"), text_column(full_srow, "profile"), error_msg)
+      } else if error_msg != "" {
+        error_msg
+      } else {
+        fallback_error
+      }
+      if post_retry_failure_notice_checked(w, db, key, tid, user_err, fail_kind=fail_kind, language=Some(host_upkeep::config_lang(w, data)), failed_turn=turn).is_ok() {
+        told_rows(owner, [comma_session_row(key)])
       }
     }
     _ => ()

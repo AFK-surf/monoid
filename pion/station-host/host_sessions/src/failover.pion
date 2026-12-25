@@ -1190,7 +1190,7 @@ fn handle_turn_ended_failover_with(
             Ok(Some(r)) => r
             _ => return false
           }
-          if !handoff_auto_eligible(db, owner, row, key, false, now_ms) {
+          if !handoff_auto_eligible(db, owner, row, key, row_flag(row, "profile_pinned").unwrap_or(false), now_ms) {
             if handoff_session_has_active_jobs(db, key) {
               log_handoff_refusal(w_opt, key, "rate_limit", "active_jobs")
             }
