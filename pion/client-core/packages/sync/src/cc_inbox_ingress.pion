@@ -138,7 +138,7 @@ fn ClientCore::inbox_auto_keep_batch_checked(
     }
   }
   cur.kept_ctx.set(actor, counter)
-  self.inbox_take(ws, sub, cur, None, held=held, staged=true, pending_ops~) is Ok(_)
+  self.inbox_take(ws, sub, cur, None, held=held, pending_ops~) is Ok(_)
 }
 
 /// The notices just heard (`added`) of chats kept in the inbox at once (`inbox_auto_keep_batch`), a workspace's in one
@@ -296,7 +296,7 @@ fn ClientCore::inbox_auto_keep_created(
     }
   }
   let eff_pending_ops = if keep_chat && self.inbox_keeps_in(ws) { pending_ops } else { None }
-  self.inbox_take(ws, sub, cur, None, held=held, staged=true, pending_ops=eff_pending_ops) is Ok(_)
+  self.inbox_take(ws, sub, cur, None, held=held, pending_ops=eff_pending_ops) is Ok(_)
 }
 
 /// Core-level auto-keep invariant when `experimental.inbox` is ON: reading an unread chat (including one currently in
@@ -426,7 +426,7 @@ fn ClientCore::inbox_auto_keep_chat_id(
       None => None
     }
   }
-  let _ = self.inbox_keep_entry(ws, sub, key, eff_seq, false, at=Some(active_at), assigned=need_assigned, defer_marks_push=defer_marks_push, staged=true)
+  let _ = self.inbox_keep_entry(ws, sub, key, eff_seq, false, at=Some(active_at), assigned=need_assigned, defer_marks_push=defer_marks_push)
   known_id
 }
 

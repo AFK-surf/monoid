@@ -1,0 +1,166 @@
+import "base_codec"
+import "jscase"
+import "lock"
+import "sql_db"
+
+// Whose a request of an encrypted vault is that no vault says yet or alone: to keep a secret, to list or to use those
+// of other workspaces, to rename or delete an item. `owner` is the email its chat's person has there, for people to
+// read; the lock's roster keeps the email of the day each person joined, and a credential the one of now, so the three
+// may differ for one person, and be the same for two (an email given to another account later). `ownerSub` is the
+// account, and where it is said it alone decides (secrets.ts `#owns`, vault/request-accounts.ts).
+
+// The members a roster names with `email` (lower case): more than one where an email was given to another person.
+fn roster_accounts(st : lock::LockState, email : String) -> Array[String] {
+  let out : Array[String] = []
+  if email == "" { return out }
+  for sub in st.members.keys() {
+    match st.members.get(sub) { Some(m) if jscase::lower(m.email.trim()) == email => out.push(sub); _ => () }
+  }
+  out
+}
+
+// The account a chat's asks for `owner` (`listing_owner`) are for: its creator's, else the only one known with that
+// email, here or by the roster. "": none is known. Refused where more than one is.
+fn asked_account(db : sql_db::Db, ws : String, session : String, owner : String, st : Option[lock::LockState]) -> Result[String, GrantError] {
+  let email = jscase::lower(owner.trim())
+  if email == "" || is_platform_starter(email) { return Ok("") }
+  let creator = match chat_creator(db, session, email) { Ok(sub) => sub; Err(_) => return Err(Storage) }
+  if creator != "" { return Ok(creator) }
+  let by = match seen_accounts(data_of(db.path())) {
+    Ok(seen) => match whose(db, ws, email, seen) { Ok(w) => w; Err(e) => return Err(plain_storage(e)) }
+    Err(e) => return Err(plain_storage(e))
+  }
+  let known = match by {
+    Unsaid => []
+    One(s) => [s]
+    Several(subs) => subs
+    Lost(_) => return Err(Refused(403, "This station's record of who used " + email + " was damaged" + WHOSE_UNKNOWN_NEXT))
+  }
+  match st { Some(l) => { for s in roster_accounts(l, email) { if !known.contains(s) { known.push(s) } } }; None => () }
+  if known.length() > 1 { return Err(Refused(403, "More than one account has used " + email + " here" + WHOSE_UNKNOWN_NEXT)) }
+  Ok(if known.length() == 1 { known[0] } else { "" })
+}
+
+// As `asked_account`, as a member of the lock: "" where it has none of them.
+fn asked_member(db : sql_db::Db, ws : String, session : String, owner : String, st : lock::LockState) -> Result[String, GrantError] {
+  let sub = asked_account(db, ws, session, owner, Some(st))?
+  Ok(if st.members.contains(sub) { sub } else { "" })
+}
+
+// Whose the requests of `ws` are, for one step: the one answer to it, that every step takes. One that says its account
+// is that account's. One that does not (a station's from before, `owner` alone) is the one account's that ever had that
+// email, by every record here and the roster together; where there is none, another, or a record that is damaged or
+// cannot be read, it is nobody's. It only reads, and never asks `vault_plain_owners`: a name there goes to whoever
+// comes with the email next, and what stood under it in the plain library is moved out of their way first, which a
+// request of an encrypted vault is not.
+struct RequestOwners {
+  db : sql_db::Db
+  ws : String
+  roster : Option[lock::LockState]
+  // The record of the devices, read once, and only where a request says no account.
+  seen : Array[Result[Seen, sql_db::SqlError]]
+  known : Map[String, Option[Array[String]]]
+}
+
+fn request_owners(db : sql_db::Db, ws : String, roster : Option[lock::LockState]) -> RequestOwners {
+  RequestOwners::{ db, ws, roster, seen: [], known: Map::new() }
+}
+
+// Every account that had `email` (lower case); none: that cannot be said.
+fn RequestOwners::accounts(self : RequestOwners, email : String) -> Option[Array[String]] {
+  match self.known.get(email) { Some(k) => return k; None => () }
+  if self.seen.length() == 0 { self.seen.push(seen_accounts(data_of(self.db.path()))) }
+  let known = match self.seen[0] {
+    Ok(seen) if !seen.lost => match accounts_known(self.db, self.ws, email, seen) {
+      Ok(subs) => {
+        match self.roster { Some(st) => { for s in roster_accounts(st, email) { if !subs.contains(s) { subs.push(s) } } }; None => () }
+        Some(subs)
+      }
+      Err(_) => None
+    }
+    _ => None
+  }
+  self.known.set(email, known)
+  known
+}
+
+// The account request `r` is kept for; "" where it is nobody's.
+fn RequestOwners::account(self : RequestOwners, r : base_codec::Json) -> String {
+  let said = field(r, "ownerSub")
+  if said != "" { said } else { self.by_email(field(r, "owner")) }
+}
+
+fn RequestOwners::by_email(self : RequestOwners, owner : String) -> String {
+  let email = jscase::lower(owner.trim())
+  if email == "" { return "" }
+  match self.accounts(email) { Some(subs) if subs.length() == 1 => subs[0]; _ => "" }
+}
+
+// Whether request `r` is account `sub`'s to decide.
+fn RequestOwners::is_of(self : RequestOwners, r : base_codec::Json, sub : String) -> Bool { sub != "" && self.account(r) == sub }
+
+// The member of the lock request `r` is kept for; "" where none is.
+fn RequestOwners::member(self : RequestOwners, r : base_codec::Json) -> String {
+  let sub = self.account(r)
+  match self.roster { Some(st) if st.members.contains(sub) => sub; _ => "" }
+}
+
+// Whether `sub`, whose own lock is not heard here yet and whose credential says `email`, may turn down `r` (nothing is
+// read or given by it): theirs, or kept for that very email, which nothing here or in the roster says another had.
+fn RequestOwners::may_refuse(self : RequestOwners, r : base_codec::Json, sub : String, email : String) -> Bool {
+  if self.is_of(r, sub) { return true }
+  let owner = jscase::lower(field(r, "owner").trim())
+  if sub == "" || field(r, "ownerSub") != "" || owner == "" || owner != jscase::lower(email.trim()) { return false }
+  match self.accounts(owner) { Some(subs) => subs.length() == 0; None => false }
+}
+
+// What `pending` asks to find the requests kept for one account: the emails they are looked for under, and whether one
+// that says no account, only its owner's email, is theirs.
+struct KeptFor {
+  emails : Array[String]
+  by_email : (String) -> Bool
+}
+
+fn kept_for(db : sql_db::Db, ws : String, sub : String, email : String, library : String, st : Option[lock::LockState]) -> KeptFor {
+  let owners = request_owners(db, ws, st)
+  KeptFor::{ emails: account_emails(db, ws, sub, email, library, st), by_email: fn(owner : String) -> Bool { sub != "" && owners.by_email(owner) == sub } }
+}
+
+// The most emails of one account its requests are looked for under.
+let ACCOUNT_EMAILS_MOST : Int = 20
+
+// The emails requests of account `sub` may be found under: the one it comes with, its library's name, the roster's and
+// those it came with before. A name found says nothing of whose a request is (`RequestOwners`).
+fn account_emails(db : sql_db::Db, ws : String, sub : String, email : String, library : String, st : Option[lock::LockState]) -> Array[String] {
+  let out : Array[String] = []
+  let add = fn(e : String) -> Unit { let lc = jscase::lower(e.trim()); if lc != "" && !out.contains(lc) { out.push(lc) } }
+  add(email)
+  add(library)
+  match st { Some(l) => match l.members.get(sub) { Some(m) => add(m.email); None => () }; None => () }
+  if sub != "" {
+    for sql in [
+      "SELECT email FROM vault_plain_emails WHERE ws=?1 AND sub=?2 ORDER BY email LIMIT ?3",
+      "SELECT email FROM vault_request_emails WHERE ws=?1 AND sub=?2 ORDER BY email LIMIT ?3",
+    ] {
+      match rows_or_none(db, sql, [text(ws), text(sub), base_codec::json_int(ACCOUNT_EMAILS_MOST)]) {
+        Ok(rs) => { for r in rs { add(row_text(r, "email")) } }
+        Err(_) => ()
+      }
+    }
+  }
+  out
+}
+
+// The emails requests that say their account were kept under. They stand apart from `vault_plain_emails`: a row there
+// says the account came here with the email itself, which its plain library is settled by.
+let REQUEST_EMAILS_DDL : String = "CREATE TABLE IF NOT EXISTS vault_request_emails (ws TEXT NOT NULL,sub TEXT NOT NULL,email TEXT NOT NULL,PRIMARY KEY(ws,sub,email)) WITHOUT ROWID;"
+
+// Notes, in the transaction that keeps a request of account `sub`, the email it is kept under, so `account_emails`
+// finds it whatever email the account comes with later.
+fn note_request_email(tx : sql_db::Db, ws : String, sub : String, owner : String) -> Result[Unit, sql_db::SqlError] {
+  let email = jscase::lower(owner.trim())
+  if sub == "" || email == "" { return Ok(()) }
+  let _ = tx.exec(REQUEST_EMAILS_DDL)?
+  let _ = tx.run("INSERT OR IGNORE INTO vault_request_emails(ws,sub,email) VALUES(?1,?2,?3)", [text(ws), text(sub), text(email)])?
+  Ok(())
+}

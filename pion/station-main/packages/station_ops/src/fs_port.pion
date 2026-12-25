@@ -1,8 +1,6 @@
 // Shared filesystem port for `station_ops` over production `host_shim` (`fs.*`) calls.
 
-import "base_codec"
 import "station_common"
-import "host_shim"
 import "nodepath"
 import "station_sys"
 
@@ -21,7 +19,6 @@ pub enum FsErr {
   NotFound
   PermissionDenied(String)
   Busy(String)
-  CrossDevice(String)
   Other(String)
 }
 
@@ -30,7 +27,6 @@ pub fn fs_err_msg(e : FsErr) -> String {
     FsErr::NotFound => "ENOENT"
     FsErr::PermissionDenied(m) => m
     FsErr::Busy(m) => m
-    FsErr::CrossDevice(m) => m
     FsErr::Other(m) => m
   }
 }
@@ -39,7 +35,6 @@ pub fn fs_err_is_transient_rename(e : FsErr) -> Bool {
   match e {
     FsErr::PermissionDenied(_) => true
     FsErr::Busy(_) => true
-    FsErr::CrossDevice(_) => false
     FsErr::Other(m) => {
       let low = station_common::ascii_lower(m)
       low.contains("eperm") ||
@@ -164,96 +159,6 @@ pub fn ops_slice_str(s : String, start : Int, end : Int) -> String {
 // Production `OpsFs` backed by `host_shim` (`fs.*`)
 // ---------------------------------------------------------------------------
 
-pub fn classify_shell_err(msg : String) -> FsErr {
-  let low = station_common::ascii_lower(msg)
-  if low.contains("enoent") ||
-  low.contains("no such file") ||
-  low.contains("not found") ||
-  low.contains("os error 2") ||
-  low.contains("cannot find the file") ||
-  low.contains("cannot find the path") {
-    FsErr::NotFound
-  } else if low.contains("eperm") ||
-  low.contains("eacces") ||
-  low.contains("permission denied") ||
-  low.contains("os error 5") ||
-  low.contains("access is denied") {
-    FsErr::PermissionDenied(msg)
-  } else if low.contains("ebusy") ||
-  low.contains("device or resource busy") ||
-  low.contains("resource busy") ||
-  low.contains("os error 32") ||
-  low.contains("being used by another process") ||
-  low.contains("sharing violation") {
-    FsErr::Busy(msg)
-  } else if low.contains("exdev") ||
-  low.contains("cross-device") ||
-  low.contains("os error 18") ||
-  low.contains("different device") {
-    FsErr::CrossDevice(msg)
-  } else {
-    FsErr::Other(msg)
-  }
-}
-
-fn parse_shell_reply(raw : String) -> Result[base_codec::Json, FsErr] {
-  match base_codec::json_parse(raw) {
-    base_codec::JsonParseResult::Ok(v) => {
-      match base_codec::json_get(v, "error") {
-        Some(base_codec::Json::Str(e)) => return Err(classify_shell_err(e))
-        _ => ()
-      }
-      match base_codec::json_get(v, "value") {
-        Some(jv) => Ok(jv)
-        None => Ok(base_codec::json_null())
-      }
-    }
-    base_codec::JsonParseResult::Err(e) => Err(FsErr::Other(e))
-  }
-}
-
-fn json_i64_field(v : base_codec::Json, key : String) -> Int64 {
-  station_common::json_int64_field(v, key).unwrap_or(0L)
-}
-
-fn json_int_field(v : base_codec::Json, key : String) -> Int {
-  station_common::json_int_field(v, key).unwrap_or(0)
-}
-
-fn decode_hex_str(hex : String) -> Result[Bytes, FsErr] {
-  match base_codec::hex_decode(hex) {
-    Some(b) => Ok(b)
-    None => Err(FsErr::Other("invalid hex"))
-  }
-}
-
-fn json_num_exact_field(v : base_codec::Json, key : String) -> String {
-  match base_codec::json_get(v, key) {
-    Some(base_codec::Json::Num(d, repr)) => base_codec::json_num_repr(d, repr)
-    _ => "0"
-  }
-}
-
-fn shell_meta_of(v : base_codec::Json) -> Result[FileMeta, FsErr] {
-  match v {
-    base_codec::Json::Null => Err(FsErr::NotFound)
-    base_codec::Json::Obj(_) => {
-      let kind = station_common::json_str_field(v, "kind").unwrap_or("")
-      Ok(FileMeta::{
-        size: json_i64_field(v, "size"),
-        mtime_ms: json_i64_field(v, "mtimeMs"),
-        mtime_exact: json_num_exact_field(v, "mtimeMs"),
-        ino: json_i64_field(v, "ino"),
-        mode: json_int_field(v, "mode"),
-        is_dir: kind == "dir",
-        is_file: kind == "file",
-        is_link: kind == "link",
-      })
-    }
-    _ => Err(FsErr::NotFound)
-  }
-}
-
 /// `OpsFs::read_range` from the file itself: one descriptor, one `pread`.
 pub fn ops_read_range_native(path : String, at : Int64, len : Int64) -> Result[Bytes, FsErr] {
   let f = match station_sys::file_open_ro(path) {
@@ -288,175 +193,4 @@ pub fn ops_read_range_whole(read : (String) -> Result[Bytes, FsErr], path : Stri
 pub fn ops_append_whole(read : (String) -> Result[Bytes, FsErr], write : (String, Bytes, Int) -> Result[Unit, FsErr], path : String, data : Bytes, mode : Int) -> Result[Unit, FsErr] {
   let before = match read(path) { Ok(b) => b; Err(FsErr::NotFound) => Bytes::new(0); Err(e) => return Err(e) }
   write(path, station_common::bytes_concat_all([before, data]), mode)
-}
-
-/// Production `OpsFs` using `host_shim::shell_sync` (`fs.*`) for startup / CLI / atomic ops.
-pub fn shell_ops_fs() -> OpsFs {
-  OpsFs::{
-    read_bytes: fn(path : String) -> Result[Bytes, FsErr] {
-      let req = base_codec::json_stringify(base_codec::json_obj([
-        ("path", base_codec::json_str(path)),
-        ("from", base_codec::json_int(0)),
-      ]))
-      // sync: OpsFs synchronous read for CLI and startup/atomic paths
-      let raw = host_shim::shell_sync("fs.bytes", req)
-      match parse_shell_reply(raw) {
-        Ok(base_codec::Json::Str(hex)) => decode_hex_str(hex)
-        Ok(base_codec::Json::Null) => Err(FsErr::NotFound)
-        Ok(_) => Err(FsErr::NotFound)
-        Err(e) => Err(e)
-      }
-    },
-    write_bytes: fn(path : String, data : Bytes, mode : Int) -> Result[Unit, FsErr] {
-      let req = base_codec::json_stringify(base_codec::json_obj([
-        ("path", base_codec::json_str(path)),
-        ("text", base_codec::json_str(ops_bytes_to_str(data))),
-        ("mode", base_codec::json_int(mode)),
-      ]))
-      // sync: OpsFs atomic/startup write
-      let raw = host_shim::shell_sync("fs.write", req)
-      match parse_shell_reply(raw) {
-        Ok(_) => Ok(())
-        Err(e) => Err(e)
-      }
-    },
-    read_range: fn(path : String, at : Int64, len : Int64) -> Result[Bytes, FsErr] {
-      let req = base_codec::json_stringify(base_codec::json_obj([
-        ("path", base_codec::json_str(path)),
-        ("from", base_codec::json_int64(at)),
-        ("length", base_codec::json_int64(len)),
-      ]))
-      // sync: OpsFs synchronous ranged read for CLI paths
-      let raw = host_shim::shell_sync("fs.bytes", req)
-      match parse_shell_reply(raw) {
-        Ok(base_codec::Json::Str(hex)) => decode_hex_str(hex)
-        Ok(_) => Err(FsErr::NotFound)
-        Err(e) => Err(e)
-      }
-    },
-    append_bytes: fn(path : String, data : Bytes, mode : Int) -> Result[Unit, FsErr] { ops_append_native(path, data, mode) },
-    stat: fn(path : String) -> Result[FileMeta, FsErr] {
-      let req = base_codec::json_stringify(base_codec::json_obj([
-        ("path", base_codec::json_str(path)),
-        ("follow", base_codec::json_bool(true)),
-      ]))
-      // sync: OpsFs stat check
-      let raw = host_shim::shell_sync("fs.lstat", req)
-      match parse_shell_reply(raw) {
-        Ok(v) => shell_meta_of(v)
-        Err(e) => Err(e)
-      }
-    },
-    lstat: fn(path : String) -> Result[FileMeta, FsErr] {
-      let req = base_codec::json_stringify(base_codec::json_obj([
-        ("path", base_codec::json_str(path)),
-      ]))
-      // sync: OpsFs lstat check
-      let raw = host_shim::shell_sync("fs.lstat", req)
-      match parse_shell_reply(raw) {
-        Ok(v) => shell_meta_of(v)
-        Err(e) => Err(e)
-      }
-    },
-    readlink: fn(path : String) -> Result[String, FsErr] {
-      let req = base_codec::json_stringify(base_codec::json_obj([
-        ("path", base_codec::json_str(path)),
-      ]))
-      // sync: OpsFs readlink
-      let raw = host_shim::shell_sync("fs.readlink", req)
-      match parse_shell_reply(raw) {
-        Ok(base_codec::Json::Str(t)) => Ok(t)
-        Ok(_) => Err(FsErr::NotFound)
-        Err(e) => Err(e)
-      }
-    },
-    realpath: fn(path : String) -> Result[String, FsErr] {
-      let req = base_codec::json_stringify(base_codec::json_obj([
-        ("path", base_codec::json_str(path)),
-      ]))
-      // sync: OpsFs realpath
-      let raw = host_shim::shell_sync("fs.realpath", req)
-      match parse_shell_reply(raw) {
-        Ok(base_codec::Json::Str(t)) => Ok(t)
-        Ok(_) => Err(FsErr::NotFound)
-        Err(e) => Err(e)
-      }
-    },
-    mkdir_p: fn(path : String) -> Result[Unit, FsErr] {
-      let req = base_codec::json_stringify(base_codec::json_obj([
-        ("path", base_codec::json_str(path)),
-        ("recursive", base_codec::json_bool(true)),
-      ]))
-      // sync: OpsFs mkdir_p before serving or atomic write
-      let raw = host_shim::shell_sync("fs.mkdir", req)
-      match parse_shell_reply(raw) {
-        Ok(_) => Ok(())
-        Err(e) => Err(e)
-      }
-    },
-    rename: fn(from : String, to : String) -> Result[Unit, FsErr] {
-      let req = base_codec::json_stringify(base_codec::json_obj([
-        ("from", base_codec::json_str(from)),
-        ("to", base_codec::json_str(to)),
-      ]))
-      // sync: OpsFs atomic rename
-      let raw = host_shim::shell_sync("fs.rename", req)
-      match parse_shell_reply(raw) {
-        Ok(_) => Ok(())
-        Err(e) => Err(e)
-      }
-    },
-    remove: fn(path : String) -> Result[Unit, FsErr] {
-      let req = base_codec::json_stringify(base_codec::json_obj([
-        ("path", base_codec::json_str(path)),
-      ]))
-      // sync: OpsFs remove temp or claimed file
-      let raw = host_shim::shell_sync("fs.remove", req)
-      match parse_shell_reply(raw) {
-        Ok(_) => Ok(())
-        Err(e) => Err(e)
-      }
-    },
-    truncate: fn(_path : String, _size : Int64) -> Result[Unit, FsErr] {
-      Err(FsErr::Other("fs.truncate is not supported by client/shell"))
-    },
-    readdir: fn(path : String) -> Result[Array[String], FsErr] {
-      let req = base_codec::json_stringify(base_codec::json_obj([
-        ("path", base_codec::json_str(path)),
-      ]))
-      // sync: OpsFs readdir via real client/shell fs.readdir op
-      let raw = host_shim::shell_sync("fs.readdir", req)
-      match parse_shell_reply(raw) {
-        Ok(base_codec::Json::Arr(items)) => {
-          let out : Array[String] = []
-          for i in 0..<items.length() {
-            match items[i] {
-              base_codec::Json::Str(s) => out.push(s)
-              _ => ()
-            }
-          }
-          Ok(out)
-        }
-        Ok(base_codec::Json::Null) => {
-          // `client/shell` `fs.readdir` returns `null` when the directory cannot be read
-          // (missing OR unreadable due to EACCES/EPERM). Distinguish via `fs.lstat` (follow: true)
-          // so `places.pion` does not treat unreadable directories as readable.
-          let stat_req = base_codec::json_stringify(base_codec::json_obj([
-            ("path", base_codec::json_str(path)),
-            ("follow", base_codec::json_bool(true)),
-          ]))
-          // sync: disambiguate null fs.readdir between ENOENT and EACCES
-          let stat_raw = host_shim::shell_sync("fs.lstat", stat_req)
-          match parse_shell_reply(stat_raw) {
-            Ok(base_codec::Json::Null) => Err(FsErr::NotFound)
-            Ok(_) => Err(FsErr::PermissionDenied("EACCES: directory unreadable"))
-            Err(e) => Err(e)
-          }
-        }
-        Ok(_) => Err(FsErr::Other("unexpected fs.readdir reply"))
-        Err(e) => Err(e)
-      }
-    },
-    rotate_in_place_native: None,
-  }
 }

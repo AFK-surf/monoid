@@ -113,12 +113,6 @@ fn SlotBook::new() -> SlotBook {
   }
 }
 
-/// Single canonical account key across claim, renew, broadcast, and selection (`sessions/accounts.ts:260-266`):
-/// `account:<email>` when subscription email or `share.email` is known, else `profile:<id>`.
-pub fn resolve_account_key(data : String, p : base_codec::Json) -> String {
-  account_key_for_email(p, email_of_disk(data, p))
-}
-
 fn account_key_for_email(p : base_codec::Json, email : Option[String]) -> String {
   match email {
     Some(e) if e != "" => "account:" + e
@@ -291,20 +285,6 @@ pub fn ShareHandle::set_local_active(self : ShareHandle, counts : Map[String, In
     changed
   })
   if changed { self.local_active_latch.notify() }
-}
-
-/// Active sessions on other stations sharing `profile_id`'s account (`share/index.ts` `remoteActive`).
-pub fn ShareHandle::remote_active(self : ShareHandle, w : World, data : String, profile_id : String) -> Int {
-  let _ = w
-  match profile_by_id_disk(data, profile_id) { Some(p) => slot_active_of(self.slot_of(jstr(jget(p, "share"), "id"))); None => 0 }
-}
-
-/// Host-reported concurrency cap for a borrowed profile (`share/index.ts` `remoteCap`).
-pub fn ShareHandle::remote_cap(self : ShareHandle, w : World, data : String, profile_id : String) -> Option[Int] {
-  let _ = w
-  let p = match profile_by_id_disk(data, profile_id) { Some(p) => p; None => return None }
-  if !borrowed_profile(p) || !subscription(p) { return None }
-  slot_cap_of(self.slot_of(jstr(jget(p, "share"), "id")))
 }
 
 fn Sharing::broadcast_slots_for_account(self : Sharing, idx : SlotConfigIndex, account_key : String, skip_peer : String, now~ : Int64) -> Unit {
@@ -743,10 +723,6 @@ fn Sharing::adopt_borrowed_slots(self : Sharing, now : Int64, all : ImmArray[(St
     match self.hold_borrowed_slot(now, one.0, one.1, one.2, one.3) { Some(host) => hosts.set(host, true); None => () }
   }
   for host in hosts.keys() { self.renew_borrowed_slots_for_host(host, empty=true) }
-}
-
-fn Sharing::adopt_borrowed_slot(self : Sharing, now : Int64, profile_id : String, session : String, ws~ : String = "") -> Unit {
-  self.adopt_borrowed_slots(now, [(profile_id, session, ws, false)].to_imm())
 }
 
 // The host asked of a slot now held here; none where the profile or its host takes no slots.

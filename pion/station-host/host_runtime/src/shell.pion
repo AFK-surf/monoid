@@ -220,12 +220,6 @@ pub fn windows_saved_path_of(
 
 let POSIX_SHELL_CACHE : PosixShellCache = PosixShellCache::new()
 
-// `env`: the command's environment, looked in first (names as Windows takes them, case aside), then the station's.
-pub fn posix_shell(w : World, env : Map[String, String], windows : Bool) -> Result[String, String] {
-  posix_shell_with(env, windows, fn(name : String) -> Option[String] { env_get(w, name) },
-    fn(path : String) -> Bool { fs_exists(w, path) && !fs_is_dir(w, path) })
-}
-
 pub fn posix_shell_with(
   env : Map[String, String],
   windows : Bool,

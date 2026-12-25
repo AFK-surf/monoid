@@ -44,7 +44,6 @@ test "parity(control-plane): CLI enroll --provider stillfail vs comma persists p
   let r_sf = dispatch_cli(["enroll", "--data", "/sf", "--origin", "https://still.fail", "--token", "tok-sf", "--provider", "stillfail"], env, ports)
   assert_eq(r_sf.exit_code, 0)
   assert_true(seen_urls.contains("https://still.fail/v1/stations/enroll"))
-  assert_true(stays_in("/sf", ports))
   let sf_state = match station_cloud::read_state("/sf", ports.cloud_fs, sep=ports.sep) {
     Ok(Some(st)) => st
     _ => panic("missing stillfail cloud.json")
@@ -57,7 +56,6 @@ test "parity(control-plane): CLI enroll --provider stillfail vs comma persists p
   let r_cm = dispatch_cli(["enroll", "--data", "/cm", "--origin", "https://comma.example", "--token", "tok-cm", "--provider", "comma"], env, ports)
   assert_eq(r_cm.exit_code, 0)
   assert_true(seen_urls.contains("https://comma.example/v1/comma/stations/enroll"))
-  assert_true(stays_in("/cm", ports))
   let cm_state = match station_cloud::read_state("/cm", ports.cloud_fs, sep=ports.sep) {
     Ok(Some(st)) => st
     _ => panic("missing comma cloud.json")

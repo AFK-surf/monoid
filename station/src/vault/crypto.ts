@@ -109,8 +109,10 @@ export type Request = {
   status: "pending" | "granted" | "denied" | "expired" | "withdrawn";
   /// A request for an item of the plain library (`vault` is `plain`, no box): its owner's email, who decides it. A
   /// request to keep a secret (`save`), browse another workspace's personal secrets (`browse`), or use one (`cross`):
-  /// whose it is to be, who decides it.
+  /// whose it is to be, for people to read; who decides it is `ownerSub`.
   owner?: string;
+  /// Such a request's account (vault/request-accounts.ts); none on one of a station from before, or where not known.
+  ownerSub?: string;
   /// An agent asking to keep a secret in its owner's vault (secret_save agent 存入): the item as it is to
   /// be listed; `item` is the id it is written under, `vault` the one it is meant for (`plain` without security mode;
   /// empty while its owner has none). No box: nothing is granted to the station.

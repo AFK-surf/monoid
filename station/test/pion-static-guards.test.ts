@@ -862,7 +862,6 @@ function findSchemaTableReads(source: string): { line: number; fn: string; sql: 
 // falls: move a read to `Db::has_schema`/`sqlite_master_sql` and drop its entry; add none.
 const SCHEMA_READS_ALLOWED: Record<string, [fn: string, where: "actor" | "builder" | "open"][]> = {
   "pion/station/packages/builders_core/src/usage_retire.pion": [["usage_retire_drop_step", "builder"], ["usage_retire_drop_step", "builder"]],
-  "pion/station/packages/builders_usage/src/usage_cache_sql.pion": [["(top level)", "builder"]],
   "pion/station-main/packages/station_store/src/card_scan_guard.pion": [["triggers_valid", "open"]],
   "pion/station-main/packages/station_store/src/schema.pion": [["init_schema", "open"], ["ensure_restore_target_schema", "open"], ["ensure_restore_target_schema", "open"]],
   "pion/station-main/packages/station_store/src/usage_compact.pion": [["install_compact_usage", "open"], ["stop_usage_indexes", "open"], ["stop_usage_indexes", "open"]],

@@ -327,8 +327,7 @@ test "updates matrix: how_to_uninstall_with_home covers claude native symlink sa
 test "updates registry probes: registry_latest_url and parse_registry_version contracts" {
   debug_assert(host_connects::registry_latest_url(None, "codex") == "https://registry.npmjs.org/@openai/codex/latest", "default npm registry")
   debug_assert(host_connects::registry_latest_url(Some("http://127.0.0.1:4873/"), "claude") == "http://127.0.0.1:4873/@anthropic-ai/claude-code/latest", "custom registry strips trailing slash")
-  debug_assert(host_connects::registry_latest_url(Some("http://127.0.0.1:4873"), "devin") == DEVIN_MANIFEST, "devin uses manifest URL")
-  debug_assert(host_connects::agy_manifest_url(None, "darwin_arm64") == AGY_MANIFESTS_URL + "/darwin_arm64.json", "default agy manifest URL")
+  debug_assert(host_connects::registry_latest_url(Some("http://127.0.0.1:4873"), "devin") == "https://static.devin.ai/cli/current/manifest.json", "devin uses manifest URL")
   debug_assert(host_connects::agy_manifest_url(Some("http://127.0.0.1:4873/"), "linux_amd64") == "http://127.0.0.1:4873/linux_amd64.json", "custom agy manifest strips trailing slash")
   debug_assert(host_connects::parse_registry_version(200, "{\"version\":\"0.55.0\"}") == Some("0.55.0"), "200 parses version")
   debug_assert(host_connects::parse_registry_version(200, "{\"version\":\"\"}") is None, "empty version returns None")

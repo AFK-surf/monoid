@@ -1,0 +1,175 @@
+import "base_codec"
+import "host_connects"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "sql_db"
+import "station_sys"
+
+// Whole publications to people who may see different things, each stream held to what the overview made for its viewer
+// alone says (built without a batch, so nothing in it is another's) and to the whole comparison's patch of it
+// (`whole_compare`), byte for byte.
+
+struct OvpDevice {
+  viewer : host_mesh::Viewer
+  rows : Bool
+  // Its device has a stream of the other kind open too.
+  mixed : Bool
+  // Its app is from before some runtimes: what it is told leaves them out (runtime_compat.pion).
+  old : Bool
+}
+
+fn OvpDevice::headers(self : OvpDevice) -> String {
+  if self.old { "{}" } else { "{\"stillfail-runtimes\":\"" + KNOWN_RUNTIME_KINDS.to_array().join(",") + "\",\"stillfail-profile-services\":\"1\"}" }
+}
+
+// The frame `name` with `data`, numbered as `told` is, as the device's app reads it.
+fn OvpDevice::frame(self : OvpDevice, told : String, name : String, data : String) -> String {
+  let id = told.slice(0, told.index_of("\n") + 1)
+  project_sse_piece(runtime_compat_from_headers(self.headers()), id + "event: " + name + "\ndata: " + data + "\n\n")
+}
+
+fn ovp_devices() -> Array[OvpDevice] {
+  let out : Array[OvpDevice] = []
+  for ws in ["w1", "w2"] {
+    for role in ["owner", "admin", "member", "viewer"] {
+      let who = role + "-" + ws
+      let viewer = ob_viewer(who, who + "@example.com", "Person " + who, role, ws, ws == "w1", "rows")
+      out.push(OvpDevice::{ viewer, rows: true, mixed: false, old: false })
+      out.push(OvpDevice::{ viewer: host_mesh::Viewer::{ ..viewer, device: "table" }, rows: false, mixed: false, old: false })
+      for rows in [true, false] { out.push(OvpDevice::{ viewer: host_mesh::Viewer::{ ..viewer, device: "both" }, rows, mixed: true, old: false }) }
+    }
+  }
+  // Two people alike in all but who they are, and one person under a changed name.
+  let twin = ob_viewer("twin", "twin@example.com", "Twin", "admin", "w1", true, "rows")
+  out.push(OvpDevice::{ viewer: twin, rows: true, mixed: false, old: false })
+  out.push(OvpDevice::{ viewer: host_mesh::Viewer::{ ..twin, name: "Twin Renamed", device: "renamed" }, rows: true, mixed: false, old: false })
+  out.push(OvpDevice::{ viewer: host_mesh::Viewer::{ ..twin, managed_by_org: true, org_mode: "agent", device: "org" }, rows: true, mixed: false, old: false })
+  for rows in [true, false] { out.push(OvpDevice::{ viewer: host_mesh::Viewer::{ ..twin, device: "old" + rows.to_string() }, rows, mixed: false, old: true }) }
+  out
+}
+
+// What only `who` may see of their own, a list of `n` things each with `secret` of theirs in it.
+fn ovp_personal(data : String, people : Array[String], phase : Int) -> Unit {
+  let feishu : Array[String] = []
+  let weixin : Array[String] = []
+  let tokens : Array[String] = []
+  let apps : Array[String] = []
+  for who in people {
+    let by = "\"by\":\"" + who + "@example.com\",\"workspace\":\"" + who.slice(who.length() - 2, who.length()) + "\""
+    feishu.push("{\"id\":\"fs-" + who + "\"," + by + ",\"url\":\"https://feishu.example/" + who + "/" + phase.to_string() + "\",\"state\":\"waiting\",\"expiresAt\":4000000000000}")
+    weixin.push("{\"id\":\"wx-" + who + "\"," + by + ",\"state\":\"waiting\",\"expiresAt\":4000000000000}")
+    tokens.push("{\"refreshToken\":\"r\",\"teamId\":\"T-" + who + "\"," + by + ",\"owner\":{\"team\":\"Team " + who + "\"}}")
+    if phase % 2 == 0 { apps.push("{\"appId\":\"A-" + who + "\",\"teamId\":\"T-" + who + "\",\"name\":\"App\"," + by + "}") }
+    let id = "tg-" + who.slice(who.length() - 2, who.length())
+    debug_assert(host_connects::telegram_add_pairing(data, host_connects::TgPairing::{ connect: id, workspace: Some(who.slice(who.length() - 2, who.length())), code: "CODE" + phase.to_string() + who, by: who + "@example.com", by_name: who, expires_at: 4000000000000L }, 1L), "pairing")
+  }
+  ob_write(data + "/feishu-registrations.json", "[" + feishu.join(",") + "]")
+  ob_write(data + "/weixin-registrations.json", "[" + weixin.join(",") + "]")
+  let profiles : Array[String] = []
+  for i in 1..<5 {
+    profiles.push("{\"id\":\"p" + i.to_string() + "\",\"name\":\"" + (if i == 3 { "Third " + phase.to_string() } else { "Account" }) + "\",\"runtime\":\"claude\",\"access\":{\"kind\":\"anthropic-api\",\"key\":\"sk-test-12345678\"},\"models\":[\"claude-sonnet-4-5\",\"model-of-p" + i.to_string() + "\"]" + (if i == 4 { ",\"withheld\":[\"w1\"]" } else { "" }) + "}")
+  }
+  if phase == 5 { profiles.reverse() }
+  let connects : Array[String] = []
+  for ws in ["w1", "w2"] { connects.push("{\"id\":\"tg-" + ws + "\",\"kind\":\"telegram\",\"workspace\":\"" + ws + "\",\"name\":\"Bot " + ws + "\",\"enabled\":false,\"bind\":{\"runtime\":\"claude\"}}") }
+  ob_write(data + "/config.json", "{\"language\":\"en\",\"profiles\":[" + profiles.join(",") + "],\"connects\":[" + connects.join(",") + "],\"slackConfigTokens\":[" + tokens.join(",") + "],\"slackApps\":[" + apps.join(",") + "]}")
+}
+
+test "overview people: everyone is told their own overview alone, whatever is shared in making it" (w : World) {
+  station_sys::set_world(w)
+  let (data, db, owner, _) = ob_setup_fixture(w, "ov-people")
+  let people : Array[String] = []
+  for ws in ["w1", "w2"] { for role in ["owner", "admin", "member", "viewer"] { people.push(role + "-" + ws) } }
+  for who in people {
+    debug_assert(db.run("INSERT INTO identities(viewer, slack_user, at) VALUES(?1,?2,1)", [base_codec::json_str(who + "@example.com"), base_codec::json_str("U-" + who)]).is_ok(), "identity")
+  }
+  ovp_personal(data, people, 0)
+  let logins = open_profile_logins(data)
+  let sign_in = fn(id : String, ws : String, fresh : Bool) -> Unit {
+    let p = account_settle_login(data, id, data + "/homes/" + id, host_connects::LoginPageLife::new())
+    logins.pending.set(id, ProfileLogin::{ ..p, runtime: "claude", workspace: ws, fresh, state: "needs_code", url: Some("https://login.example/" + id + "/" + ws) })
+  }
+  let inbox = host_mesh::PlaneInbox::new()
+  let ev = open_member_events("", db, None)
+  ev.shared.told = Some(Map::new())
+  let devices = ovp_devices()
+  for i in 0..<devices.length() {
+    let d = devices[i]
+    ev.open(host_mesh::MemberAsk::new(d.viewer, "GET", "/events?noping=1" + (if d.rows { "&profilePatch=1" } else { "" }), d.headers(), "", i.to_int64(), inbox), fn(_ : host_mesh::Viewer) -> Option[String] { None })
+  }
+  while inbox.input.try_recv() is Ok(Some(_)) { }
+  let held : Array[String] = []
+  for _ in devices { held.push("") }
+  let mb_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+  let mb = match mb_res { Ok(b) => b; Err(e) => panic(e) }
+  let mut patched = 0
+  let mut by_row = 0
+  let ran = host_connects::with_connects(w, data, "", fn(connects : host_connects::ConnectsHandle) -> Unit {
+    for phase in 0..<8 {
+      if phase > 0 { ovp_personal(data, people, phase) }
+      match phase {
+        1 => owner.active.set("ovp-new", nac_fake_running("p1", "act-1", 0L))
+        // A sign-in under way of an account everyone is shown, told to its workspace alone; then a new account's.
+        2 => sign_in("p1", "w1", false)
+        3 => { let _ = logins.pending.remove("p1"); sign_in("fresh-w2", "w2", true) }
+        4 => { let _ = logins.pending.remove("fresh-w2") }
+        _ => ()
+      }
+      let now = Some(owner.wall_ms(w))
+      publish_overview(w, db, data, Some(connects), owner, mb, mb, member_events=Some(ev), profile_logins=Some(logins))
+      while mb.try_recv() is Ok(Some(_)) { }
+      if phase == 2 {
+        // While that one is under way, the accounts are written for each who may see it alone: what is shared holds none.
+        let batch = overview_batch(w, db, data, base_codec::json_obj(read_config_obj(w, data)), None, Map::new())
+        for d in devices {
+          debug_assert(build_overview_json(w, db, data, Some(d.viewer.workspace), Some(connects), owner, profile_logins=Some(logins), viewer=Some(d.viewer), batch=Some(batch)) is Ready(_), "ready")
+          debug_assert(batch.written.contains("profiles") == d.viewer.read_only(), "a sign-in under way is not shared: " + d.viewer.email)
+        }
+        for key in batch.texts.keys() { debug_assert(!batch.texts[key].contains("login.example"), "no sign-in in what is shared: " + key) }
+      }
+      let told : Map[Int64, String] = Map::new()
+      let mut more = true
+      while more {
+        match inbox.input.try_recv() {
+          Ok(Some(More(tok, frame, _))) => { debug_assert(!told.contains(tok), "told once a publication"); told.set(tok, frame) }
+          Ok(Some(_)) => ()
+          _ => more = false
+        }
+      }
+      for i in 0..<devices.length() {
+        let d = devices[i]
+        let v = d.viewer
+        let alone = match build_overview_json(w, db, data, Some(v.workspace), Some(connects), owner, profile_logins=Some(logins), viewer=Some(v)) { Ready(j) => base_codec::json_stringify(j); _ => panic("not ready") }
+        let why = "phase " + phase.to_string() + " " + v.email + " " + v.device + (if d.rows { " rows" } else { " table" })
+        let frame = told.get(i.to_int64()).unwrap_or("")
+        if phase == 0 {
+          // (the baseline kept holds the disk as it was then; the rest is the one made alone)
+          let first = ev.told_overviews[overview_key(v, ev.clients[i.to_int64()].lang)].text()
+          debug_assert(ob_normalize_disk_free(first) == ob_normalize_disk_free(alone), why + "\n" + first + "\n" + alone)
+          debug_assert(frame == d.frame(frame, "overview", first), why + "\n" + frame)
+          held[i] = first
+          continue
+        }
+        let (want, next) = whole_compare(held[i], alone, now).patch(d.rows, d.mixed).unwrap_or(("", held[i]))
+        debug_assert(frame == (if want == "" { "" } else { d.frame(frame, "overview-patch", want) }), why + "\n" + frame + "\n" + want)
+        held[i] = next
+        debug_assert(ev.told_overviews[overview_key(v, ev.clients[i.to_int64()].lang)].text() == next, why + ": kept as told")
+        if want != "" { patched += 1 }
+        if want.contains("profilesPatch") { by_row += 1 }
+        // Nobody else's own things, by what stands in them.
+        for who in people {
+          if v.email == who + "@example.com" { debug_assert(next.contains("fs-" + who) && next.contains("wx-" + who) && next.contains("U-" + who) && next.contains("T-" + who) && next.contains("CODE" + phase.to_string() + who), why + ": their own"); continue }
+          for mark in ["fs-", "wx-", "U-", "T-", "A-"] { debug_assert(!next.contains(mark + who), why + ": " + mark + who) }
+          debug_assert(!next.contains(who + "\",\"code"), why)
+        }
+        if phase == 2 { debug_assert(next.contains("login.example/p1/w1") == (v.workspace == "w1" && v.role != "viewer"), why + ": a sign-in to its workspace") }
+        if phase == 3 { debug_assert(next.contains("login.example/fresh-w2/w2") == (v.workspace == "w2" && v.role != "viewer"), why + ": a new account's too") }
+      }
+    }
+  })
+  debug_assert(ran.is_ok(), "with_connects")
+  debug_assert(patched >= 7 * devices.length() && by_row > devices.length(), "each kind told: " + patched.to_string() + " " + by_row.to_string())
+  db.close()
+  lw_rm(data)
+}

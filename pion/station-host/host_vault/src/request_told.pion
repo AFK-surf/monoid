@@ -18,8 +18,9 @@ let REQUEST_MARK_SEQ : AtomicInt = AtomicInt::new(0)
 
 // 1:1 with Node `secrets.ts` `tells(r)`:
 // - Non-plain, non-save, and without `browse`/`cross` fields: `{workspace, vault}` when vault != "", else None.
-// - Otherwise (plain, save, browse, or cross): `{workspace, email: owner}` when owner is present, else None; the plain
-//   library's go to its account (`{workspace, subs}`), read from `db`.
+// - Otherwise (save, browse, or cross) `{workspace, subs}` as the request says its account (`ownerSub`), None where it
+//   does not: whoever has the email it was asked under now may be another person. The plain library's go to its
+//   account, read from `db`.
 // Never falls back to broadcasting `{workspace}` to all workspace members.
 fn vault_request_target(ws : String, body : base_codec::Json, db : Option[sql_db::Db] = None) -> Option[base_codec::Json] {
   let vault_id = field(body, "vault")
@@ -29,9 +30,10 @@ fn vault_request_target(ws : String, body : base_codec::Json, db : Option[sql_db
     }
     return Some(base_codec::json_obj([("workspace", text(ws)), ("vault", text(vault_id))]))
   }
+  let account = field(body, "ownerSub")
+  if vault_id != "plain" { return if account == "" { None } else { Some(base_codec::json_obj([("workspace", text(ws)), ("subs", strings([account]))])) } }
   match base_codec::json_get(body, "owner") {
-    Some(Str(owner)) if owner != "" && vault_id == "plain" => Some(plain_told_to(db, ws, owner))
-    Some(Str(owner)) if owner != "" => Some(base_codec::json_obj([("workspace", text(ws)), ("email", text(owner))]))
+    Some(Str(owner)) if owner != "" => Some(plain_told_to(db, ws, owner))
     _ => None
   }
 }

@@ -1010,7 +1010,7 @@ fn Plane::member_completed(self : Plane, w : Option[World], d : host_shim::Shell
         }
       }
     }
-    AskStopped(token) => self.member_ask_stopped(token)
+    AskStopped(token) => self.member_ask_stopped(token, code=if d.error == "" { station_common::json_int64_field(decoded(d.json), "code") } else { None })
     AnswerWrite(sid) => self.member_issue(door.conn,AnswerEnd(sid),mesh_door::direct_istream_finish(sid))
     AnswerEnd(sid) => {
       match self.members.discarding.get(sid) {

@@ -752,11 +752,13 @@ fn handle_cross_station_handoff_recovered(
     }
     match remoting { Some(rm) => revoke_moved_session_grants(w, db, owner, rm, passwords, devices, sk); None => () }
     let _ = owner.failover.handoff_in_flight.remove(sk)
+    clear_handoff_stage(owner, sk)
   }
   let wake_keys : Array[String] = []
   for sk in aborted {
     if owner.failover.handoff_active_jobs.contains(sk) { continue }
     let _ = owner.failover.handoff_in_flight.remove(sk)
+    clear_handoff_stage(owner, sk)
     wake_keys.push(sk)
   }
   if wake_keys.length() > 0 {

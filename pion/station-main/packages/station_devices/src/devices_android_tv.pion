@@ -15,20 +15,8 @@ import "crypto"
 
 // ── Wire-format Protobuf primitives (`proto.ts`) ──
 
-pub let PB_WIRE_VARINT : Int = 0
-pub let PB_WIRE_LEN : Int = 2
-fn bytes_from_array(arr : Array[Byte]) -> Bytes {
-  let out = Bytes::new(arr.length())
-  for i in 0..<arr.length() {
-    out[i] = arr[i]
-  }
-  out
-}
-
 // ── Pairing Protocol v2 (:6467) ──
 
-pub let PAIRING_PROTOCOL_VERSION : Int64 = 2.to_int64()
-pub let PAIRING_STATUS_OK : Int64 = 200.to_int64()
 // ── Remote Protocol v2 (:6466) ──
 
 // ── mDNS Discovery (`discovery.ts`) ──
@@ -282,73 +270,6 @@ pub fn validate_android_tv_action(action : String) -> Result[String, AndroidTvEr
     return Err(AndroidTvError::{ code: "unknown_action", message: "unsupported action: " + trimmed, error_code: None })
   }
   Ok(trimmed)
-}
-
-pub struct AtvPairStep {
-  pub pair_id : String
-  pub done : Bool
-  pub step : Int
-  pub total : Int
-  pub protocol : Option[String]
-  pub paired_protocols : Array[String]
-  pub model : Option[String]
-}
-
-struct AtvPairSession {
-  pair_id : String
-  ws : String
-  identifier : String
-  address : Option[String]
-  name : Option[String]
-  protocols : Array[String]
-  pair_port : Option[Int]
-  adb_port : Option[Int]
-  adb_mode : Option[String]
-  mut index : Int
-  mut pair_token : Option[String]
-  mut device_provides_pin : Bool
-  mut paired_protocols : Array[String]
-  mut model : Option[String]
-  mut remote_cred_json : Option[String]
-  mut adb_cred_json : Option[String]
-  mut completed : Bool
-  mut expires_at_ms : Int64
-}
-
-pub struct CompletedAndroidTvPairing {
-  pub identifier : String
-  pub address : Option[String]
-  pub name : Option[String]
-  pub model : Option[String]
-  pub protocols : Array[String]
-  pub credentials_json : String
-  pub has_credentials : Bool
-}
-
-pub struct AndroidTvPairingManager {
-  ttl_ms : Int64
-  mut sessions : Array[AtvPairSession]
-  mut next_id : Int
-}
-
-pub fn AndroidTvPairingManager::new(ttl_ms : Int64) -> AndroidTvPairingManager {
-  AndroidTvPairingManager::{
-    ttl_ms: if ttl_ms > 0.to_int64() { ttl_ms } else { 300000.to_int64() },
-    sessions: [],
-    next_id: 1,
-  }
-}
-
-pub fn AndroidTvPairingManager::close_all(self : AndroidTvPairingManager) -> Array[String] {
-  let tokens : Array[String] = []
-  for i in 0..<self.sessions.length() {
-    match self.sessions[i].pair_token {
-      Some(tok) => tokens.push(tok)
-      None => ()
-    }
-  }
-  self.sessions = []
-  tokens
 }
 
 // ── mDNS Record Merger & Host Probe Candidate Builder (`discovery.ts`) ──

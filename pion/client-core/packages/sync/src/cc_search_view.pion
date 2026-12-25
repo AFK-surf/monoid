@@ -625,6 +625,10 @@ fn ClientCore::merge_search(
   }
   let shown = search_page(ranked, page.skip, chat_limit)
   for i in 0..<shown.length() {
+    // (a chat only its station has says when it was last active as one kept here does)
+    if present::cj_get(shown[i], "time").is_none() && search_n(shown[i], "lastActiveAt") > 0.0 {
+      shown[i] = present::present_times(shown[i], clock)
+    }
     shown[i] = search_title_excerpt(shown[i], said.get(search_chat_key(shown[i])).unwrap_or(""), words)
   }
   // (chats not ready to be found yet, or this device's messages still being looked through: never said empty meanwhile)

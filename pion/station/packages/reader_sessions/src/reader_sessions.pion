@@ -256,13 +256,6 @@ pub fn SessionsApp::new_with(
   }
 }
 
-pub fn SessionsApp::new(
-  host : sessions_core::SessionHost,
-  sep : String,
-) -> SessionsApp {
-  SessionsApp::new_with(host, sep, sessions_actors::default_sql_store_db, js_json::num_text)
-}
-
 pub fn SessionsApp::has_stubs(self : SessionsApp) -> Bool {
   self.dispatch.is_stub || self.actors.has_stubs()
 }

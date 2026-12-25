@@ -329,14 +329,6 @@ fn maybe_refresh_model_servers_bg(w : World, stop : host_runtime::CancelToken, n
   changed
 }
 
-fn model_server_offered(id : String) -> Bool {
-  let res = MODEL_SERVERS_CACHE.with_lock(fn(c) {
-    let res = c.offered.get(id).unwrap_or(false)
-    res
-  })
-  res
-}
-
 fn provider_group_of(id : String, served : Bool) -> String {
   if id == "openrouter" || id == "vercel-ai-gateway" || id == "opencode" || id == "opencode-go" ||
   id == "command-code" || id == "open-design" || id == "cloudflare-ai-gateway" {

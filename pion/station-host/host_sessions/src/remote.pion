@@ -294,7 +294,7 @@ fn Remoting::store_told(self : Remoting, rows : Array[base_codec::Json], admin :
 fn Remoting::start(self : Remoting, s : Scope) -> Unit {
   let hosts = match self.hosts { Some(h) => h; None => return }
   cleanup_stale_connect_uploads(self.data)
-  let _ = hosts.actors.call_raw("#remote","attached",[],None,fn(_ : Result[base_codec::Json,String]) -> Unit { () })
+  let _ = hosts.actors.call_raw("#remote","attached",[], fn(_ : Result[base_codec::Json,String]) -> Unit { () })
   self.revoke_from_rosters()
   let _ = hosts.jobs.memory_seen(self.host_pressure(),fn(_ : Result[base_codec::Json,String]) -> Unit { () })
   self.resume_jobs_queue()
@@ -327,7 +327,7 @@ fn Remoting::start(self : Remoting, s : Scope) -> Unit {
 // Prompts `#jobs` to admit waiting queued jobs (e.g. at startup or once an adopted job finishes).
 fn Remoting::resume_jobs_queue(self : Remoting) -> Unit {
   let hosts = match self.hosts { Some(h) => h; None => return }
-  let _ = hosts.actors.call_raw("#jobs","relaunch",[base_codec::json_obj([("processesAdopted",base_codec::json_bool(true))])],None,fn(result : Result[base_codec::Json,String]) -> Unit {
+  let _ = hosts.actors.call_raw("#jobs","relaunch",[base_codec::json_obj([("processesAdopted",base_codec::json_bool(true))])], fn(result : Result[base_codec::Json,String]) -> Unit {
     match result { Err(e) => match self.w { Some(ww) => io_eprintln(ww,"jobs: cannot resume queue: " + e); None => () }; _ => () }
   })
 }

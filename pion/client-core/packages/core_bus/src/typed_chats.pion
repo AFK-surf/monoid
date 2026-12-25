@@ -15,7 +15,7 @@
 import "base_codec"
 
 /// A view the core hands the app typed: the `chats` list, a `chat` (`typed_chat.pion`), a job's output
-/// (`typed_job_log.pion`), a vault's items (`typed_vault_items.pion`), a vault item's uses (`typed_vault_uses.pion`), a
+/// (`typed_job_log.pion`), a vault's items (`typed_vault_items.pion`), a vault item's uses (`typed_vault_uses.pion`), what is said of monoid.link chats (`typed_link_rooms.pion`), a
 /// drive folder, usage workload buckets, 远程's folders and bookmarks (`typed_ws_records.pion`), notices, a station's move, a chat's letters or things, or
 /// the archive by day, an agent's history, what a search finds (`typed_search.pion`), the changelog, a connect's
 /// candidates (`typed_changelog.pion`), the connects list and a connect page (`typed_connects.pion`,
@@ -25,6 +25,7 @@ pub enum TypedView {
   Chat(TypedChatView)
   JobLog(TypedJobLogView)
   VaultUses(TypedVaultUsesView)
+  LinkRooms(TypedLinkRoomsView)
   VaultItems(TypedVaultItemsView)
   Drive(TypedDriveView)
   UsageWorkload(TypedWorkloadView)
@@ -927,6 +928,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Chat(x), TypedView::Chat(y)) => typed_chat_same(x, y)
     (TypedView::JobLog(x), TypedView::JobLog(y)) => typed_job_log_same(x, y)
     (TypedView::VaultUses(x), TypedView::VaultUses(y)) => typed_vault_uses_same(x, y)
+    (TypedView::LinkRooms(x), TypedView::LinkRooms(y)) => typed_link_rooms_same(x, y)
     (TypedView::VaultItems(x), TypedView::VaultItems(y)) => typed_vault_items_same(x, y)
     (TypedView::Drive(x), TypedView::Drive(y)) => typed_drive_same(x, y)
     (TypedView::UsageWorkload(x), TypedView::UsageWorkload(y)) => x == y

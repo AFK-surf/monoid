@@ -755,19 +755,6 @@ fn put_new_connect(cfg : Array[(String,base_codec::Json)], asker : Asker, id : S
   Ok(())
 }
 
-// `put_new_connect` written to config.json, one writer at a time.
-fn add_connect(w : World, data : String, asker : Asker, id : String, input : base_codec::Json) -> Result[Unit,Refusal] {
-  let here = sched_here(data).0
-  let enforced = connect_policy_enforced(data,optional(asker.viewer.workspace).unwrap_or(asker.home))
-  let why : Array[Refusal] = []
-  match host_upkeep::update_config(w,data,fn(cfg : Array[(String,base_codec::Json)]) -> Result[Bool,String] {
-    match put_new_connect(cfg,asker,id,input,here~,enforced~) { Ok(_) => Ok(true); Err(r) => { why.push(r); Err(r.words) } }
-  }) {
-    Ok(_) => Ok(())
-    Err(e) => Err(if why.length() > 0 { why[0] } else { refusal(400,e) })
-  }
-}
-
 fn stations_of_entry(entry : base_codec::Json) -> (Bool, Array[String]) {
   if prop(entry,"autoStation") is Bool(true) { return (true,[]) }
   match station_list(prop(entry,"stations")) {

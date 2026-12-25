@@ -48,11 +48,14 @@ struct OverviewBatch {
   mut catalog_index : Option[Map[String, base_codec::Json]]
   // The copies as a workspace's managers, or its other members, read them.
   copies : Map[String, base_codec::Json]
-  // By `profiles_key`: what the accounts' models are said to be (`batch_model_facts`), and the accounts as written.
+  // By `profiles_key`: what the accounts' models are said to be (`batch_model_facts`), and with a field's name before it,
+  // what of an overview all of the key are shown alike, as written (`write_shared`).
   model_facts : Map[String, (base_codec::Json, base_codec::Json)]
-  tables : Map[String, String]
-  // The accounts of the view made last, as written; none where a sign-in under way is shown in them.
-  mut table : Option[String]
+  texts : Map[String, String]
+  // What `project_profile_models` says of each account, by its place in `cfg`: of the account and its check alone.
+  models : Map[Int, (Array[base_codec::Json], Array[base_codec::Json], String)]
+  // Those of the view made last by name, the accounts not among them where a sign-in under way is shown in them.
+  written : Map[String, String]
 }
 
 fn profile_share_state(w : World, data : String) -> base_codec::Json {
@@ -113,7 +116,8 @@ fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_
   // language per profile would parse both config.json and cloud.json each time.
   let lang = lang_code_of(station_ops::lang_of(Some(field(cfg, "language"))))
   let limits = team_limits_kept(db)
-  for p in ps {
+  for i = 0; i < ps.length(); i = i + 1 {
+    let p = ps[i]
     let id = field(p,"id")
     if id == "" || (joined.is_some() && joined != Some(host_mesh::LOCAL_WORKSPACE) && station_drivers::custom_acp(p)) { continue }
     if console_only && !is_pool_borrowed_profile(p) { continue }
@@ -124,7 +128,18 @@ fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_
     // (a Colab machine's chat told to a viewer of that chat's workspace alone: accounts/index.ts `quotaSeen`)
     let quota = colab_quota_for_viewer(data,p,kept_quota,sight)
     let host_reachable = fn(h : String) -> Bool { match share { Some(sh) => !sh.is_host_unreachable(h); None => true } }
-    let view = profile_view_with(data,p,check,quota,with_pool_settings(share_view(p,state,seen,shown_ws,host_reachable=host_reachable),p,viewer,home),connects,joined,home,read,exists,emails=emails,lang=lang,disabled_runtimes=off,all_ws=all_ws,manages=manages,viewer_ws=viewer_ws)
+    let models = match batch {
+      Some(b) => match b.models.get(i) {
+        None => {
+          let m = project_profile_models(host_upkeep::pool_run_profile(p),check)
+          b.models.set(i,m)
+          Some(m)
+        }
+        kept => kept
+      }
+      None => None
+    }
+    let view = profile_view_with(data,p,check,quota,with_pool_settings(share_view(p,state,seen,shown_ws,host_reachable=host_reachable),p,viewer,home),connects,joined,home,read,exists,emails=emails,lang=lang,disabled_runtimes=off,all_ws=all_ws,manages=manages,viewer_ws=viewer_ws,models=models)
     let view = with_team_limit(view,p,check,limits)
     out.push(if prop(p,"machine") is Bool(true) { with_machine_email(view,field(p,"runtime"),machine_logins) } else { view })
   }
@@ -253,6 +268,7 @@ fn profile_view_with(
   all_ws~ : Array[String] = [],
   manages~ : Bool = true,
   viewer_ws~ : Option[String] = None,
+  models~ : Option[(Array[base_codec::Json], Array[base_codec::Json], String)] = None,
 ) -> base_codec::Json {
   let p = host_upkeep::pool_run_profile(entry)
   let id = field(p,"id")
@@ -280,7 +296,7 @@ fn profile_view_with(
     base_codec::json_arr(on)
   }
   let dir = home_of_profile(data,p)
-  let (models, all_named, eff_model) = project_profile_models(p, check)
+  let (models, all_named, eff_model) = match models { Some(m) => m; None => project_profile_models(p, check) }
   let pool = is_pool_copy(entry)
   let named = if pool { pool_shown_models(entry, all_named) } else { all_named }
   let env : Array[base_codec::Json] = []

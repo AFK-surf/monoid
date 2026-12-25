@@ -418,8 +418,8 @@ test "parity(resources-watch): parse_nettop, per-PID network deltas, and Info.pl
   plists.set("/Applications/monoid beta.app/Contents/Info.plist", "<string>build.monoid.desktop.beta</string>")
   plists.set("/Applications/Other.app/Contents/Info.plist", "<string>build.monoid.other</string>")
   let is_app = fn(cmd : String) -> Bool {
-    bundles.check_deferred(cmd, fn(p : String, cb : (String) -> Unit) -> Unit {
-      if let Some(body) = plists.get(p) { cb(body) }
+    bundles.check_bundle(cmd, fn(p : String, bundle : String) -> Unit {
+      if let Some(body) = plists.get(p) { bundles.loaded(bundle, body) }
     })
   }
   // Prime non-blocking cache on first look (returns false without blocking), then second look sees true.
@@ -474,22 +474,22 @@ test "parity(resources-watch): parse_nettop, per-PID network deltas, and Info.pl
   // 3. AppBundles deferred non-blocking lookup + single read per bundle + monoid/still.fail/other (resources-watch.test.ts:354-382)
   let deferred = AppBundles::new()
   let asked : Array[String] = []
-  let pending : Array[(String) -> Unit] = []
+  let pending : Array[String] = []
   let app_cmd = "/Applications/still.fail.app/Contents/MacOS/still.fail"
-  let sched = fn(path : String, cb : (String) -> Unit) -> Unit { asked.push(path); pending.push(cb) }
-  debug_assert(!deferred.check_deferred(app_cmd, sched), "not known yet -> false without waiting")
-  debug_assert(!deferred.check_deferred(app_cmd + " --child", sched), "second call before resolve -> false")
+  let sched = fn(path : String, bundle : String) -> Unit { asked.push(path); pending.push(bundle) }
+  debug_assert(!deferred.check_bundle(app_cmd, sched), "not known yet -> false without waiting")
+  debug_assert(!deferred.check_bundle(app_cmd + " --child", sched), "second call before resolve -> false")
   debug_assert(asked.length() == 1 && asked[0] == "/Applications/still.fail.app/Contents/Info.plist", "each bundle read once")
-  (pending[0])("<string>fail.still.desktop.beta</string>")
-  debug_assert(deferred.check_deferred(app_cmd, sched), "true once resolved")
-  debug_assert(!deferred.check_deferred("/usr/bin/node", sched), "non-bundle is false")
+  deferred.loaded(pending[0], "<string>fail.still.desktop.beta</string>")
+  debug_assert(deferred.check_bundle(app_cmd, sched), "true once resolved")
+  debug_assert(!deferred.check_bundle("/usr/bin/node", sched), "non-bundle is false")
 
   let b2 = AppBundles::new()
   let chk = fn(cmd : String) -> Bool {
-    let _ = b2.check_deferred(cmd, fn(p : String, cb : (String) -> Unit) -> Unit {
-      if let Some(body) = plists.get(p) { cb(body) }
+    let _ = b2.check_bundle(cmd, fn(p : String, bundle : String) -> Unit {
+      if let Some(body) = plists.get(p) { b2.loaded(bundle, body) }
     })
-    b2.check_deferred(cmd, fn(_p : String, _cb : (String) -> Unit) -> Unit {})
+    b2.check_bundle(cmd, fn(_p : String, _bundle : String) -> Unit {})
   }
   debug_assert(chk("/Applications/monoid.app/Contents/MacOS/x"), "build.monoid.desktop -> true")
   debug_assert(chk("/Applications/monoid beta.app/Contents/MacOS/x"), "build.monoid.desktop.beta -> true")

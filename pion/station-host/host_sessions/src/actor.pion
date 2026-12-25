@@ -1606,6 +1606,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               Some(ConnectRouteChosen(route_key, cid, ch, tts, station, attempt)) => connect_route_chosen_in_actor(w, db, connect_pool, waits, route_key, cid, ch, tts, station, attempt, clock_now_ms(w))
               Some(CrossStationHandoffDone(outcome)) => handle_cross_station_handoff_done(w, s, engine, db, owner, data, slack_live, outcome, remoting=Some(remoting), passwords=passwords, devices=devices)
+              Some(NativeChatHandoffStage(token, key, st)) => handle_native_chat_handoff_stage(owner, key, token, st)
               Some(NativeChatHandoffPrepared(outcome)) => handle_native_chat_handoff_prepared(w, s, engine, db, owner, data, slack_live, outcome)
               Some(HandoffChatActivateDone(sk, ws, hws, to, ta, tb, link, ok, pend, tok)) => handle_native_chat_activate_done(w, db, owner, remoting, data, sk, ws, hws, to, ta, tb, link, ok, pend, tok, passwords=passwords, devices=devices)
               Some(CancelHandoff(key)) => cancel_in_flight_handoff(owner, key)
@@ -1661,7 +1662,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 Some(cb) => cb(res)
                 None => match res { Ok(fh) => { let _ = fh.unlock() }; Err(_) => () }
               }
-              Some(PostProgress(key, turn_id, is_prog)) => apply_post_progress(owner, key, turn_id, is_prog)
               Some(StateWriteDone(key, turn_id, kind, wait_secs, is_watch, set_progress, posted, decl_seq, progress_seq, held_id, done_opt)) => {
                 comma_bridge.nudge_rows([comma_session_row(key)])
                 garden_mark_session(garden_chat, key)
@@ -1740,7 +1740,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(RemoteJobsEndsDone(req_id, res)) => remoting.finish_jobs_ends(req_id, res)
               Some(PlaceDrain) => remoting.drain_place_checks()
               Some(PostFiled(pf)) => finish_post_filed(w, db, owner, pf)
-              Some(ThreadCommandAsked(key, cmd, thread, n)) => run_thread_command(key, cmd, thread, n)
               Some(RunnerReady(key, turn, bin)) => if let Some(err_opt) = handle_runner_ready(w, s, owner, key, turn, bin) { settle_ended(key, turn, err_opt, TurnFailKind::Other) }
               Some(RigDowngrade(due_csv, home_ws, rig_only, persons_json, reply_ch)) => {
                 let due_ws : Array[String] = []
@@ -1937,8 +1936,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   }
                   CloseCard(id,body) => close_card(w,db,id,body,"local",owner=Some(owner),hooks=Some(engine.hooks),read=Some(remoting.events))
                   SetTitle(id,body) => set_thread_title(db,remoting,id,body)
-                  Settings(key,body) => match base_codec::json_parse(body) {
-                    Ok(args) => match settings_submit(w,s,engine,db,owner,key,args,"local",LocalSettings(done)) { Some(r) => r; None => continue }
+                  Settings(key,body,lang) => match base_codec::json_parse(body) {
+                    Ok(args) => match settings_submit(w,s,engine,db,owner,key,args,"local",LocalSettings(done),words=Some(host_upkeep::config_lang(w,data).in_lang(lang))) { Some(r) => r; None => continue }
                     _ => said(400,"invalid settings")
                   }
                   Message(id,body) => match command_message_async(w,s,engine,db,owner,waits,remoting,id,body,done) { Some(r) => r; None => continue }

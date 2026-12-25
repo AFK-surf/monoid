@@ -221,7 +221,7 @@ fn MachineLogins::later_login(self : MachineLogins, w : World, runtime : String,
       let dir = machine_login_dir(w,runtime)?
       // (never started where it has no data: it makes its database as it starts)
       if !fs_exists(w,dir + "/data.sqlite3") { return None }
-      match command(w,t,["env","-u","KIRO_HOME","-u","KIRO_DATA_DIR","-u","KIRO_API_KEY","KIRO_NO_AUTO_UPDATE=1","KIRO_DISABLE_TELEMETRY=1","PATH=" + path,"kiro-cli","whoami","--format","json"],CLI_MS) {
+      match account_command(w,t,self.data,["env","-u","KIRO_HOME","-u","KIRO_DATA_DIR","-u","KIRO_API_KEY","KIRO_NO_AUTO_UPDATE=1","KIRO_DISABLE_TELEMETRY=1","PATH=" + path,"kiro-cli","whoami","--format","json"],CLI_MS) {
         Ok(text) => { let (yes,email) = kiro_whoami_in(text); if yes { Some(some_email(email)) } else { None } }
         Err(_) => None
       }
@@ -230,7 +230,7 @@ fn MachineLogins::later_login(self : MachineLogins, w : World, runtime : String,
       Found(text) => match base_codec::json_parse(text) { Ok(j) => Some(some_email(jstr(j,"id_token_email"))); Err(_) => None }
       _ => None
     }
-    "cursor" => match command(w,t,["env","-u","CURSOR_API_KEY","-u","CURSOR_AUTH_TOKEN","PATH=" + path,"cursor-agent","status"],CLI_MS) {
+    "cursor" => match account_command(w,t,self.data,["env","-u","CURSOR_API_KEY","-u","CURSOR_AUTH_TOKEN","PATH=" + path,"cursor-agent","status"],CLI_MS) {
       Ok(text) => { let (yes,email) = cursor_status_in(text); if yes { Some(email) } else { None } }
       Err(_) => None
     }

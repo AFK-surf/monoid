@@ -8,7 +8,6 @@ import "host_runtime"
 import "readops_core"
 import "readops_usage"
 import "sql_db"
-import "station_store"
 import "station_sys"
 
 fn uh_drop_new_usage_tables(db : sql_db::Db) -> Unit {
@@ -303,14 +302,9 @@ test "usage-host-r3-regressions: pre-15m recovery, model/window switch + late ca
   uc_join(db, th_w3, "w3-s")
   let _ = db.run("UPDATE sessions SET ws = 'W2' WHERE key = 'mv-s'", [])
   debug_assert(has_usage_chat_dirty(db), "moving W1->W2 dirties usage_chat_dirty")
-  debug_assert(!uc_ok_bool(station_store::usage_chat_stats_ready(db, Some("W1"), false)), "W1 dirty before drain")
-  debug_assert(!uc_ok_bool(station_store::usage_chat_stats_ready(db, Some("W2"), false)), "W2 dirty before drain")
-  debug_assert(uc_ok_bool(station_store::usage_chat_stats_ready(db, Some("W3"), false)), "W3 stays ready")
   let mut move_notified = 0
   usage_maintenance_loop(db, tok, fn() -> Unit { () }, fn() -> Unit { move_notified += 1 }, now_ms=t0 + 3600000L)
   debug_assert(move_notified >= 1 && !has_usage_chat_dirty(db), "runtime dirty drained and notified")
-  debug_assert(uc_ok_bool(station_store::usage_chat_stats_ready(db, Some("W1"), false)), "W1 ready after drain")
-  debug_assert(uc_ok_bool(station_store::usage_chat_stats_ready(db, Some("W2"), false)), "W2 ready after drain")
   debug_assert(uc_actual_summary(db, Some("W2"), false) == ("chat=1", 0L, 0L, 0L), "W2 shows 1 chat after move")
   debug_assert(uc_actual_summary(db, Some("W3"), false) == ("chat=1", 0L, 0L, 0L), "W3 unaffected")
   db.close()

@@ -474,22 +474,18 @@ fn agy_usage_run(w : World, stop : host_runtime::CancelToken, home : String, dea
   env_set.set("SSH_CLIENT", "127.0.0.1 0 0")
   // (Google's endpoint a stand-in is given for, the CLI's too: agy-quota.ts `CLOUD_CODE_URL`)
   match env_get(w, "STILLFAIL_AGY_QUOTA_URL") { Some(u) if u.trim() != "" => env_set.set("CLOUD_CODE_URL", u); _ => () }
-  if data != "" && profile_id != "" {
-    let raw_profile = profile_entry_json(w, data, profile_id)
-    let share_id = field(prop(raw_profile, "share"), "id")
-    let pool_borrowed = match raw_profile {
-      Obj(_) => Some(host_upkeep::is_pool_borrowed_profile(raw_profile))
-      _ => None
-    }
-    match apply_pool_egress_to_env_map(w, data, profile_id, share_id, env_set, pool_borrowed=pool_borrowed) {
-      Ok(_) => ()
-      Err(_) => return None
-    }
+  let unset = station_drivers::agy_scrubbed()
+  unset.push("SSH_CONNECTION")
+  // (the account's own variables over the station's, as quota.ts gives `agyQuota` them)
+  match prop(if data != "" && profile_id != "" { profile_entry_json(w, data, profile_id) } else { base_codec::json_null() }, "env") {
+    Obj(own) => { for kv in own { match kv.1 { Str(v) if host_upkeep::env_name_ok(kv.0) && !host_upkeep::is_proxy_name(kv.0) && !unset.contains(kv.0) && !env_set.contains(kv.0) => env_set.set(kv.0, v); _ => () } } }
+    _ => ()
   }
+  if account_child_env(w, data, profile_id, env_set, unset).is_err() { return None }
   let devnull = if station_sys::os_name() == "win32" { "NUL" } else { "/dev/null" }
   let argv = [cmd, "--log-file", devnull, "-p", prompt, "--output-format", "json"]
   if model != "" { argv.push("--model"); argv.push(model) }
-  run_status_cmd(w, stop, argv, env_set, ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "AGY_ADC_AUTH", "AGY_ACCOUNT", "SSH_CONNECTION"], home, stop_when=Some(agy_usage_stop_when), deadline_ms=deadline_ms)
+  run_status_cmd(w, stop, argv, env_set, unset, home, stop_when=Some(agy_usage_stop_when), deadline_ms=deadline_ms)
 }
 
 fn agy_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, home : String, direct : Bool, words : host_upkeep::Words, now : Int64, cmd~ : String = "agy", deadline_ms~ : Int64 = 20000L, profile_id~ : String = "") -> base_codec::Json {

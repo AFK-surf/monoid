@@ -1,0 +1,250 @@
+// Unit & concurrency tests for `LinkRuntimeCoordinator`, `run_serial_worker_loop`, and `AuthCallbackBook`:
+// 1. Default-off state performs zero starts, zero account forwards, and zero wake forwards.
+// 2. Rapid enable -> disable -> enable -> disable leaves at most 1 live runtime and shuts down stale starters.
+// 3. Real multi-threaded exit-barrier test: while an older runtime's teardown is blocked, a newer
+//    runtime MUST NOT start; intermediate generations are skipped; only the latest generation starts
+//    once the older scope exits (`max_concurrent == 1`, `worker_running == false` on idle exit).
+// 4. Account `sub` switches / sign-out forward and drop pending auth callbacks only when `sub` changes;
+//    nickname/email updates keep pending auth callbacks alive; stale `sub` responses are discarded.
+
+fn mlc_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("sflink_native coordinator test failed: " + msg)
+  }
+}
+
+struct SerialTestState {
+  mut coord : LinkRuntimeCoordinator
+  mut worker_running : Bool
+  mut pending : Option[Int]
+  mut running_now : Int
+  mut max_running : Int
+  started : Array[Int]
+  stopped : Array[Int]
+}
+
+test "monoid.link coordinator: default off has zero starts, account forwards, or wake forwards" {
+  let c0 = LinkRuntimeCoordinator::new()
+  mlc_must(!c0.enabled && c0.active_count == 0 && c0.starts_requested == 0, "default disabled")
+  let (c1, spawn1) = c0.begin_mount()
+  mlc_must(spawn1 is None && c1.starts_requested == 0, "mount while disabled spawns nothing")
+  let (c2, fwd_acc) = c1.note_account_changed("sub-1", "Lin", "Lin")
+  mlc_must(!fwd_acc && c2.account_forwards == 0, "account change while disabled is no-op")
+  let (c3, fwd_wake) = c2.note_system_wake()
+  mlc_must(!fwd_wake && c3.wake_forwards == 0, "wake while disabled is no-op")
+  let (c4, take) = c3.disable_and_take_active()
+  mlc_must(take is None && c4.shutdown_calls == 0, "disable while idle is no-op")
+}
+
+test "monoid.link coordinator: rapid on-off-on-off never leaves two runtimes" {
+  let c0 = LinkRuntimeCoordinator::new().enable()
+  let (c1, g1_opt) = c0.begin_mount()
+  let g1 = match g1_opt { Some(g) => g; None => panic("expected g1") }
+  // Duplicate mount in same epoch reuses starting worker.
+  let (c1b, dup) = c1.begin_mount()
+  mlc_must(dup is None, "duplicate mount must not spawn second worker")
+  // Rapid disable before g1 finishes starting.
+  let (c2, take1) = c1b.disable_and_take_active()
+  mlc_must(take1 is None, "g1 not committed yet")
+  // Rapid re-enable + mount starts g2 while g1 is still in flight.
+  let (c3, g2_opt) = c2.enable().begin_mount()
+  let g2 = match g2_opt { Some(g) => g; None => panic("expected g2") }
+  mlc_must(g2 > g1, "monotonic gen")
+  mlc_must(!c3.can_start(g1) && c3.can_start(g2), "can_start skips stale g1 and allows g2")
+  // Stale g1 finishes late -> MUST be rejected and shut down!
+  let (c4, ok1) = c3.commit_started(g1)
+  mlc_must(!ok1 && c4.active_count == 0 && c4.shutdown_calls == 1, "stale g1 rejected and shut down")
+  // Current g2 finishes -> accepted as sole runtime.
+  let (c5, ok2) = c4.commit_started(g2)
+  mlc_must(ok2 && c5.active_count == 1 && c5.max_active_seen == 1, "g2 accepted as sole runtime")
+  // Re-mount while g2 is active reuses it.
+  let (c5b, reuse) = c5.begin_mount()
+  mlc_must(reuse is None && c5b.active_count == 1, "reuse existing runtime across workspace switch")
+  // Even an unexpected second commit while g2 is active is rejected.
+  let (c6, ok_dup) = c5b.commit_started(g2)
+  mlc_must(!ok_dup && c6.active_count == 1 && c6.max_active_seen == 1, "never exceed 1 active runtime")
+  // Rapid off shuts down g2.
+  let (c7, take2) = c6.disable_and_take_active()
+  mlc_must(take2 == Some(g2) && c7.active_count == 0 && !c7.enabled, "g2 taken for shutdown")
+  // Late mark_stopped is harmless.
+  let c8 = c7.mark_stopped(g2)
+  mlc_must(c8.active_count == 0, "clean stop count")
+}
+
+test "monoid.link coordinator: account switch, nickname update, sign-out, and auth callback isolation" {
+  let c0 = LinkRuntimeCoordinator::new().enable()
+  let (c1, g1_opt) = c0.begin_mount()
+  let g1 = match g1_opt { Some(g) => g; None => panic("expected g1") }
+  let (c2, ok) = c1.commit_started(g1)
+  mlc_must(ok, "started")
+  let (c3, fwd1) = c2.note_account_changed("sub-lin", "Lin", "Lin")
+  mlc_must(fwd1 && c3.account_forwards == 1 && c3.last_account == ("sub-lin", "Lin", "Lin"), "switch forwarded")
+  // Same sub, changed display label/name -> updates label without forwarding or interrupting auth.
+  let (c3b, fwd_nick) = c3.note_account_changed("sub-lin", "Lin Renamed", "Lin Renamed")
+  mlc_must(!fwd_nick && c3b.account_forwards == 1 && c3b.last_account == ("sub-lin", "Lin Renamed", "Lin Renamed"), "nickname change must not forward")
+  let (c4, fwd2) = c3b.note_account_changed("", "", "")
+  mlc_must(fwd2 && c4.account_forwards == 2 && c4.last_account == ("", "", ""), "logout forwarded")
+  let (c5, wake) = c4.note_system_wake()
+  mlc_must(wake && c5.wake_forwards == 1, "wake forwarded")
+  let (c6, taken) = c5.disable_and_take_active()
+  mlc_must(taken == Some(g1) && c6.active_count == 0, "shutdown returns g1")
+  let (c7, fwd3) = c6.note_account_changed("sub-2", "Ming", "Ming")
+  mlc_must(!fwd3 && c7.account_forwards == 2, "no forward after shutdown")
+
+  // AuthCallbackBook: nickname change keeps callback valid; switched/mismatched sub drops it.
+  let book : AuthCallbackBook[Int] = AuthCallbackBook::new()
+  let req1 = book.register("sub-lin", 101)
+  mlc_must(book.has_matching(req1, "sub-lin"), "req1 matches sub-lin")
+  mlc_must(!book.has_matching(req1, "sub-other"), "req1 does not match sub-other")
+  // Stale response after account switched to sub-other is discarded even if clear was skipped.
+  let stale = book.take_if_matching(req1, true, "sub-other", "sub-lin")
+  mlc_must(stale is None, "stale sub response must be discarded")
+  // Fresh request for sub-lin succeeds when only nickname changed (sub stays sub-lin).
+  let req2 = book.register("sub-lin", 202)
+  let kept = book.take_if_matching(req2, true, "sub-lin", "sub-lin")
+  mlc_must(kept == Some(202), "same sub keeps callback alive across nickname change")
+  // Disabled plugin drops callback.
+  let req3 = book.register("sub-lin", 303)
+  let off_res = book.take_if_matching(req3, false, "sub-lin", "sub-lin")
+  mlc_must(off_res is None, "disabled plugin discards callback")
+}
+
+test "monoid.link serial worker: waits for old scope exit, skips stale gen, starts only latest gen" (w : World) {
+  let state_mu : Mutex[SerialTestState] = Mutex::new(SerialTestState::{
+    coord: LinkRuntimeCoordinator::new(),
+    worker_running: false,
+    pending: None,
+    running_now: 0,
+    max_running: 0,
+    started: [],
+    stopped: [],
+  })
+  let g1_started_ch : Channel[Int] = Channel::new(1)
+  let g1_release_ch : Channel[Int] = Channel::new(1)
+  let g_latest_started_ch : Channel[Int] = Channel::new(1)
+  let g_latest_release_ch : Channel[Int] = Channel::new(1)
+
+  let mut g1 = 0
+  state_mu.with_lock(fn(st : SerialTestState) -> Unit {
+    st.coord = st.coord.enable()
+    let (c, req) = st.coord.begin_mount()
+    st.coord = c
+    g1 = match req { Some(g) => g; None => panic("expected g1") }
+    st.pending = Some(g1)
+    st.worker_running = true
+  })
+  let first_gen = g1
+  let mut g_mid = 0
+  let mut g_latest = 0
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      run_serial_worker_loop(
+        state_mu,
+        fn(st : SerialTestState) -> SerialPop[Int] {
+          match st.pending {
+            Some(g) => {
+              st.pending = None
+              if st.coord.can_start(g) {
+                SerialPop::Run(g, g)
+              } else {
+                st.coord = st.coord.mark_stopped(g)
+                SerialPop::Skip
+              }
+            }
+            None => {
+              st.worker_running = false
+              SerialPop::Exit
+            }
+          }
+        },
+        fn(gen : Int, _p : Int) -> Unit {
+          let mut accepted = false
+          state_mu.with_lock(fn(st : SerialTestState) -> Unit {
+            let (c, ok) = st.coord.commit_started(gen)
+            st.coord = c
+            accepted = ok
+            if ok {
+              st.running_now = st.running_now + 1
+              if st.running_now > st.max_running {
+                st.max_running = st.running_now
+              }
+              st.started.push(gen)
+            }
+          })
+          if !accepted {
+            return ()
+          }
+          if gen == first_gen {
+            let _ = g1_started_ch.send(gen)
+            let _ = g1_release_ch.recv()
+          } else {
+            let _ = g_latest_started_ch.send(gen)
+            let _ = g_latest_release_ch.recv()
+          }
+          state_mu.with_lock(fn(st : SerialTestState) -> Unit {
+            st.running_now = st.running_now - 1
+            st.stopped.push(gen)
+          })
+        },
+        fn(st : SerialTestState, gen : Int) -> Unit {
+          st.coord = st.coord.mark_stopped(gen)
+        },
+      )
+    })
+
+    // 1. Wait until g1 is actively running and blocked inside teardown.
+    let first_started = g1_started_ch.recv()
+    mlc_must(first_started == Some(g1), "g1 started")
+
+    // 2. Rapidly toggle off -> on (g_mid) -> off -> on (g_latest) while g1 is STILL exiting.
+    let mut spawned_second = false
+    state_mu.with_lock(fn(st : SerialTestState) -> Unit {
+      let (c_off1, take1) = st.coord.disable_and_take_active()
+      mlc_must(take1 == Some(g1), "g1 taken on first off")
+      let (c_on1, req_mid) = c_off1.enable().begin_mount()
+      g_mid = match req_mid { Some(g) => g; None => panic("expected g_mid") }
+      st.coord = c_on1
+      st.pending = Some(g_mid)
+      if !st.worker_running {
+        spawned_second = true
+      }
+
+      let (c_off2, take2) = st.coord.disable_and_take_active()
+      mlc_must(take2 is None, "g_mid has not started yet")
+      let (c_on2, req_latest) = c_off2.enable().begin_mount()
+      g_latest = match req_latest { Some(g) => g; None => panic("expected g_latest") }
+      st.coord = c_on2
+      st.pending = Some(g_latest)
+      if !st.worker_running {
+        spawned_second = true
+      }
+    })
+    mlc_must(!spawned_second, "must reuse single worker thread while g1 is still exiting")
+    mlc_must(g_latest > g_mid && g_mid > g1, "strictly increasing generations")
+
+    // 3. Verify g_mid and g_latest have NOT started while g1 is blocked.
+    let mut started_len_while_blocked = 0
+    let mut running_while_blocked = 0
+    state_mu.with_lock(fn(st : SerialTestState) -> Unit {
+      started_len_while_blocked = st.started.length()
+      running_while_blocked = st.running_now
+    })
+    mlc_must(started_len_while_blocked == 1 && running_while_blocked == 1, "new runtime must wait for old scope exit")
+
+    // 4. Release g1 teardown -> worker must skip g_mid and start ONLY g_latest.
+    let _ = g1_release_ch.send(1)
+    let latest_started = g_latest_started_ch.recv()
+    mlc_must(latest_started == Some(g_latest), "only latest gen starts after g1 exits")
+
+    // 5. Release g_latest and verify clean serial exit.
+    let _ = g_latest_release_ch.send(1)
+  })
+
+  state_mu.with_lock(fn(st : SerialTestState) -> Unit {
+    mlc_must(!st.worker_running, "worker exits cleanly when idle")
+    mlc_must(st.max_running == 1, "max concurrent runtimes must be 1")
+    mlc_must(st.started.length() == 2 && st.started[0] == g1 && st.started[1] == g_latest, "intermediate g_mid must be skipped")
+    mlc_must(st.stopped.length() == 2 && st.stopped[0] == g1 && st.stopped[1] == g_latest, "both runtimes exited in strict order")
+  })
+}

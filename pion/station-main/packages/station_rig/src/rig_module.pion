@@ -7,45 +7,6 @@ import "form"
 ///| Maximum lines of command log returned to a station at once.
 pub let rig_log_max : Int = 200
 
-///| Explicit method allowlist for rig workspaces (prevents mixed-mode stations from exposing full-station RPCs).
-pub fn is_rig_allowed(method : String) -> Bool {
-  if method == "describe"
-  || method == "session.close"
-  || method == "session.size"
-  || method == "vault.run"
-  || method == "vault.capture"
-  || method == "vault.capabilities"
-  || method == "vault.revoke" {
-    return true
-  }
-  method.starts_with("rig.")
-  || method.starts_with("task.")
-  || method.starts_with("file.")
-  || method.starts_with("sync.")
-}
-
-///| Methods a station may call on a rig without a grant (strictly reading back, stopping, or cleaning up
-///| work a chat already started; never add new methods for convenience).
-pub fn is_ungated(method : String) -> Bool {
-  method == "describe"
-  || method == "task.get"
-  || method == "task.gets"
-  || method == "task.log"
-  || method == "task.list"
-  || method == "task.stop"
-  || method == "task.files"
-  || method == "task.collected"
-  || method == "task.mirrors"
-  || method == "task.clean"
-  || method == "file.get"
-  || method == "sync.abort"
-  || method == "sync.changes"
-  || method == "session.close"
-  || method == "session.size"
-  || method == "vault.capabilities"
-  || method == "vault.revoke"
-}
-
 pub struct RigOwnerMeta {
   pub owner_email : String
   pub owner_name : String
@@ -191,23 +152,6 @@ pub fn Rig::is_frozen(
   false
 }
 
-///| Why a station in `workspace` may not reach this rig's services now, or `None`.
-///| Set `use_grant=false` for read-only re-checks so idle `used_at_ms` is not mutated.
-pub fn Rig::station_refusal(
-  self : Rig,
-  peer : String,
-  workspace : String,
-  use_grant : Bool = true,
-) -> Option[String] {
-  if self.grants.held() {
-    return Some("the rig is starting")
-  }
-  if self.is_frozen(workspace, Some(peer), None, None) {
-    return Some("access is frozen on this rig")
-  }
-  self.grants.station_refusal(workspace, peer, use_grant=use_grant)
-}
-
 ///| Whether a `rig.*` RPC is permission-tightening or harmless read-only and therefore MUST remain
 ///| allowed even when the workspace/peer/session is frozen (so revocations and lock-downs never drop).
 fn is_freeze_exempt_rig_rpc(method : String, entries : Array[(String, form::Json)]) -> Bool {
@@ -240,105 +184,6 @@ fn is_freeze_exempt_rig_rpc(method : String, entries : Array[(String, form::Json
     }
   }
   false
-}
-
-///| Enforce allowlist, handover hold, freeze state, `UNGATED` exemption, grant check, and command logging.
-pub fn Rig::guard_request(
-  self : Rig,
-  workspace : String,
-  peer : String,
-  request : form::Json,
-) -> Result[Unit, Refusal] {
-  // Full workspace: bypass rig guard in mixed-mode; fail closed in pure-rig mode.
-  if !(self.deps.is_rig_workspace)(workspace) {
-    if self.pure_rig {
-      return Err(refusal_err(RefusalCode::WrongWorkspace, "this rig is of another workspace"))
-    }
-    return Ok(())
-  }
-  if self.grants.held() || self.closed {
-    return Err(refusal_err(RefusalCode::Held, "this rig is stopping: ask again once it is back"))
-  }
-  let entries = match request {
-    form::Json::Obj(m) => m
-    _ => []
-  }
-  let method = match form::json_obj_get(entries, "method") {
-    Some(form::Json::Str(s)) => s
-    _ => ""
-  }
-  if !is_rig_allowed(method) {
-    return Err(refusal_err(RefusalCode::MethodNotAllowed, "a rig does not answer " + method))
-  }
-  let session = match form::json_obj_get(entries, "session") {
-    Some(form::Json::Str(s)) => s
-    _ => ""
-  }
-  let sess_opt = if session == "" { None } else { Some(session) }
-  if self.is_frozen(workspace, Some(peer), sess_opt, None) && !is_freeze_exempt_rig_rpc(method, entries) {
-    return Err(refusal_err(RefusalCode::Frozen, "access is frozen on this rig"))
-  }
-  if is_ungated(method) || method.starts_with("rig.") {
-    return Ok(())
-  }
-  if session == "" {
-    return Err(refusal_err(RefusalCode::NoGrant, "a rig runs only what a chat asks of it (no session named)"))
-  }
-  match self.grants.refusal_detail(workspace, peer, session) {
-    Some(r) => return Err(r)
-    None => ()
-  }
-  if method == "task.prepare" {
-    match form::json_obj_get(entries, "spec") {
-      Some(form::Json::Obj(spec)) => {
-        match form::json_obj_get(spec, "command") {
-          Some(form::Json::Str(cmd)) => {
-            let key = match form::json_obj_get(entries, "key") {
-              Some(form::Json::Str(k)) => k
-              _ => ""
-            }
-            let name = match form::json_obj_get(spec, "name") {
-              Some(form::Json::Str(n)) => n
-              _ => ""
-            }
-            self.commands.add(Command::{
-              at: (self.deps.now_ms)(),
-              workspace: Some(workspace),
-              station: peer,
-              session: session,
-              key: key,
-              name: name,
-              command: cmd,
-              kind: CommandKind::Task,
-            })
-          }
-          _ => ()
-        }
-      }
-      _ => ()
-    }
-  } else if method == "vault.run" || method == "vault.capture" {
-    match form::json_obj_get(entries, "command") {
-      Some(form::Json::Str(cmd)) => {
-        let key = match form::json_obj_get(entries, "id") {
-          Some(form::Json::Str(k)) => k
-          _ => ""
-        }
-        self.commands.add(Command::{
-          at: (self.deps.now_ms)(),
-          workspace: Some(workspace),
-          station: peer,
-          session: session,
-          key: key,
-          name: "",
-          command: cmd,
-          kind: CommandKind::Secret,
-        })
-      }
-      _ => ()
-    }
-  }
-  Ok(())
 }
 
 pub fn view_to_json(v : RigView, meta : Option[RigOwnerMeta], has_proof : Bool) -> form::Json {

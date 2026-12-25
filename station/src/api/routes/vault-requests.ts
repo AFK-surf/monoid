@@ -93,16 +93,15 @@ export const routes = ({ secrets, plain, lock, events }: VaultRequestsDeps): Rou
   const ofPlain = (r: Request, f: (library: string) => Answer): Promise<Answer> => saidWhy(() => f(libraryOf(r)));
   const readPlain = (r: Request, f: (library: string) => Answer | Promise<Answer>): Promise<Answer> =>
     saidWhy(() => plain.accounts.read(r.viewer.workspace, r.viewer.sub, () => libraryOf(r), f));
-  /// The viewer, for what is not the plain library's alone: where theirs cannot be said now, with none of it in.
-  const viewing = (r: Request, f: (viewer: { sub: string; email: string; library: string }) => Answer | Promise<Answer>): Promise<Answer> => {
-    const library = () => {
-      try { return libraryOf(r); } catch (e) {
-        if (!(e instanceof LibraryRefused) && (e as { errcode?: number }).errcode !== 5) throw e;
-        return "";
-      }
-    };
-    return saidWhy(() => plain.accounts.read(r.viewer.workspace, r.viewer.sub, library, (name) => f({ sub: r.viewer.sub, email: r.viewer.email, library: name })));
+  const libraryIfSaid = (r: Request): string => {
+    try { return libraryOf(r); } catch (e) {
+      if (!(e instanceof LibraryRefused) && (e as { errcode?: number }).errcode !== 5) throw e;
+      return "";
+    }
   };
+  /// The viewer, for what is not the plain library's alone: where theirs cannot be said now, with none of it in.
+  const viewing = (r: Request, f: (viewer: { sub: string; email: string; library: string }) => Answer | Promise<Answer>): Promise<Answer> =>
+    saidWhy(() => plain.accounts.read(r.viewer.workspace, r.viewer.sub, () => libraryIfSaid(r), (name) => f({ sub: r.viewer.sub, email: r.viewer.email, library: name })));
   /// An item kept, told to its account's devices.
   const written = (i: PlainItem) => events?.tell("vault-plain", shown(i), `vault-plain\0${i.id}`, plain.accounts.to(i.ws, i.owner));
   /// No such item of the viewer's: one saved under an email this account and another used, said why and what to do.
@@ -239,7 +238,7 @@ export const routes = ({ secrets, plain, lock, events }: VaultRequestsDeps): Rou
     {
       method: "GET",
       pattern: /^\/vault\/cross-uses$/,
-      handle: async (r) => json(200, JSON.stringify({ uses: await secrets.crossUses(r.viewer.workspace, r.viewer) })),
+      handle: (r) => viewing(r, async (viewer) => json(200, JSON.stringify({ uses: await secrets.crossUses(r.viewer.workspace, viewer) }))),
     },
     {
       method: "GET",

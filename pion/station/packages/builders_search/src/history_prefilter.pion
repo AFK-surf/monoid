@@ -342,18 +342,6 @@ struct BloomCache {
   mut evictions : Int64
 }
 
-fn empty_hist_stamp() -> HistFileStamp {
-  HistFileStamp::{
-    is_zst: false,
-    size: 0L,
-    ino: 0L,
-    mtime_ms: 0L,
-    mtime_nsec: 0,
-    ctime_ms: 0L,
-    ctime_nsec: 0,
-  }
-}
-
 fn BloomCache::new(max_bytes : Int, max_entries : Int) -> BloomCache {
   BloomCache::{
     max_bytes,

@@ -42,6 +42,7 @@ import {
   vaultResetOk,
 } from "../src/vault/crypto.ts";
 import { Keeper } from "../src/vault/keeper.ts";
+import { PLAIN_ACCOUNTS_SCHEMA } from "../src/vault/plain-accounts.ts";
 import { PlainStore } from "../src/vault/plain.ts";
 import { handlePutVaultReset, applyResetEntriesForMove, type ResetHeld } from "../src/vault/reset.ts";
 import { vaultResetOwnersOf } from "../src/move/live.ts";
@@ -147,6 +148,7 @@ function makeHeld(vaults: VaultStore): ResetHeld {
 }
 
 function seedSecretsTables(db: DatabaseSync): void {
+  db.exec(PLAIN_ACCOUNTS_SCHEMA);
   db.exec(`
     CREATE TABLE IF NOT EXISTS vault_requests (ws TEXT NOT NULL, id TEXT NOT NULL, session TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws, id));
     CREATE TABLE IF NOT EXISTS vault_renewals (ws TEXT NOT NULL, item TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws, item));
@@ -370,7 +372,7 @@ test("FB-241 R2 Node P0-4 + P1-1/P1-2: move.vault.put validates ownerSub/resetCh
     const vaults = new VaultStore(db, false);
     seedSecretsTables(db);
     db.prepare("INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?, 'req_mv', 's1', 'pending', ?)").run(
-      ws, JSON.stringify({ id: "req_mv", owner: email, vault: "v_old", status: "pending" }),
+      ws, JSON.stringify({ id: "req_mv", owner: email, ownerSub: sub, vault: "v_old", save: { kind: "token" }, status: "pending" }),
     );
     const cloud = new Cloud(dir, false);
     const held = makeHeld(vaults);
@@ -393,8 +395,8 @@ test("FB-241 R2 Node P0-4 + P1-1/P1-2: move.vault.put validates ownerSub/resetCh
         resets: (w, s) => vaults.resets(w, s),
         ownerSub: () => sub,
         chainsFor: () => ({ [oldP.root]: oldP.chain, [newP.root]: newP.chain }),
-        applyResets: (w, oSub, oEmail, resets, resetChains) =>
-          applyResetEntriesForMove(deps, w, oSub, oEmail, resets as VaultReset[], new Map(Object.entries(resetChains)), held),
+        applyResets: (w, oSub, resets, resetChains) =>
+          applyResetEntriesForMove(deps, w, oSub, resets as VaultReset[], new Map(Object.entries(resetChains)), held),
       },
       ask: async () => ({ ok: true }),
     });
@@ -706,14 +708,14 @@ test("FB-241 R3 Node P0-A/P0-B/P1-1/P1-2/P1-3/P1-8: explicit mode, losing-branch
     );
     assert.equal(plOff?.persons.get(sub), d2G.root);
 
-    // P1-2 & P1-3: Safe mode ON allows `move.vault.put` (skips cleanup), and `owner = sub` with `vault: ""` pending save resolves `ownerEmail`!
+    // P1-2 & P1-3: Safe mode ON allows `move.vault.put` (skips cleanup), and `owner = sub` withdraws the account's `vault: ""` pending save!
     const mvSafeDir = makeCloudDir(ws, stId, sub, email, { [aG.root]: aChain }, { pendingLock: true });
     const mvDb = new DatabaseSync(":memory:");
     try {
       const mvVaults = new VaultStore(mvDb, false);
       seedSecretsTables(mvDb);
       mvDb.prepare("INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?, 'req_ev', 's1', 'pending', ?)").run(
-        ws, JSON.stringify({ id: "req_ev", owner: email, ownerSub: sub, vault: "", status: "pending" }),
+        ws, JSON.stringify({ id: "req_ev", owner: email, ownerSub: sub, vault: "", save: { kind: "token" }, status: "pending" }),
       );
       const mvCloudSafe = new Cloud(mvSafeDir, false);
       const mvPlain = new PlainStore(mvDb);
@@ -726,10 +728,9 @@ test("FB-241 R3 Node P0-A/P0-B/P1-1/P1-2/P1-3/P1-8: explicit mode, losing-branch
           putVault: (v) => mvVaults.putVault(v), putItem: (i) => mvVaults.putItem(i), forgetItem: (w, v, id) => mvVaults.forgetItem(w, v, id), forgetVault: (w, id) => mvVaults.forgetVault(w, id),
           resets: (w, s) => mvVaults.resets(w, s),
           ownerSub: () => sub,
-          ownerEmail: (_w, oSub) => (oSub === sub ? email : ""),
           chainsFor: () => ({ [aG.root]: aChain, [bG.root]: bChain }),
-          applyResets: (w, oSub, oEmail, resets, resetChains) =>
-            applyResetEntriesForMove({ db: mvDb, vaults: mvVaults, cloud: mvCloudSafe, now: () => 3_000_000 }, w, oSub, oEmail, resets as VaultReset[], new Map(Object.entries(resetChains)), makeHeld(mvVaults)),
+          applyResets: (w, oSub, resets, resetChains) =>
+            applyResetEntriesForMove({ db: mvDb, vaults: mvVaults, cloud: mvCloudSafe, now: () => 3_000_000 }, w, oSub, resets as VaultReset[], new Map(Object.entries(resetChains)), makeHeld(mvVaults)),
         },
         ask: async () => ({ ok: true }),
       });
@@ -737,7 +738,7 @@ test("FB-241 R3 Node P0-A/P0-B/P1-1/P1-2/P1-3/P1-8: explicit mode, losing-branch
       assert.equal(safeAns.resetsAccepted, 1);
       assert.equal((mvDb.prepare("SELECT status FROM vault_requests WHERE ws=? AND id='req_ev'").get(ws) as { status: string }).status, "pending");
 
-      // Safe mode OFF + `owner = sub` resolves `ownerEmail` and withdraws `vault: ""` pending save!
+      // Safe mode OFF + `owner = sub` withdraws the account's `vault: ""` pending save!
       rmSync(join(mvSafeDir, "mesh", "lock-pending.json"));
       const mvCloudOff = new Cloud(mvSafeDir, false);
       const rB2 = signReset(ws, sub, 2, rB.hash, bG.root, aG.root, aG.dev, 3100, aG.signK);
@@ -750,10 +751,9 @@ test("FB-241 R3 Node P0-A/P0-B/P1-1/P1-2/P1-3/P1-8: explicit mode, losing-branch
           putVault: (v) => mvVaults.putVault(v), putItem: (i) => mvVaults.putItem(i), forgetItem: (w, v, id) => mvVaults.forgetItem(w, v, id), forgetVault: (w, id) => mvVaults.forgetVault(w, id),
           resets: (w, s) => mvVaults.resets(w, s),
           ownerSub: () => sub,
-          ownerEmail: (_w, oSub) => (oSub === sub ? email : ""),
           chainsFor: () => ({ [aG.root]: aChain, [bG.root]: bChain }),
-          applyResets: (w, oSub, oEmail, resets, resetChains) =>
-            applyResetEntriesForMove({ db: mvDb, vaults: mvVaults, cloud: mvCloudOff, now: () => 3_100_000 }, w, oSub, oEmail, resets as VaultReset[], new Map(Object.entries(resetChains)), makeHeld(mvVaults)),
+          applyResets: (w, oSub, resets, resetChains) =>
+            applyResetEntriesForMove({ db: mvDb, vaults: mvVaults, cloud: mvCloudOff, now: () => 3_100_000 }, w, oSub, resets as VaultReset[], new Map(Object.entries(resetChains)), makeHeld(mvVaults)),
         },
         ask: async () => ({ ok: true }),
       });
@@ -773,7 +773,7 @@ test("FB-241 R3 Node P0-A/P0-B/P1-1/P1-2/P1-3/P1-8: explicit mode, losing-branch
   }
 });
 
-test("FB-241 R4 Node P1-2/P1-5/P2-1/P2-3 + Astra P2-1: sync retired-to descendant caller, ancestor-only safeRoot escape, interactive prev mismatch 409, ownerEmail empty, and 501-user cursor pagination", async () => {
+test("FB-241 R4 Node P1-2/P1-5/P2-1/P2-3 + Astra P2-1: sync retired-to descendant caller, ancestor-only safeRoot escape, interactive prev mismatch 409, and 501-user cursor pagination", async () => {
   const ws = "ws_fb241_r4_node";
   const sub = "u_alice";
   const email = "alice@example.com";
@@ -858,28 +858,6 @@ test("FB-241 R4 Node P1-2/P1-5/P2-1/P2-3 + Astra P2-1: sync retired-to descendan
       rmSync(escDir, { recursive: true, force: true });
     }
 
-    // P2-3: `move/vault.ts` passes `""` (not `sub`) when no `@` email resolves.
-    const seenOwnerEmails: string[] = [];
-    const plain = new PlainStore(db);
-    const modNoEmail = new VaultModule({
-      data: dir,
-      owners: () => [sub],
-      plain: { items: (w, o) => plain.items(w, o), item: (w, id) => plain.item(w, id), put: (i) => plain.put(i), forget: (w, id) => plain.forget(w, id) },
-      vaults: {
-        vaults: (w) => vaults.vaults(w), vault: (w, id) => vaults.vault(w, id), items: (w, v) => vaults.items(w, v), item: (w, v, id) => vaults.item(w, v, id),
-        putVault: (v) => vaults.putVault(v), putItem: (i) => vaults.putItem(i), forgetItem: (w, v, id) => vaults.forgetItem(w, v, id), forgetVault: (w, id) => vaults.forgetVault(w, id),
-        resets: (w, s) => vaults.resets(w, s),
-        ownerSub: () => sub,
-        ownerEmail: () => "",
-        chainsFor: () => ({ [safeG.root]: safeG.chain, [bG.root]: bG.chain }),
-        applyResets: (_w, _oSub, oEmail) => { seenOwnerEmails.push(oEmail); return { ok: true, accepted: 0 }; },
-      },
-      ask: async () => ({ ok: true }),
-    });
-    const rNoEm = signReset(ws, sub, 1, "", safeG.root, bG.root, bG.dev, 2000, bG.signK);
-    await modNoEmail.answer({ method: "move.vault.put", ws, owner: sub, ownerSub: sub, resets: [rNoEm.rec], resetChains: { [bG.root]: bG.chain } });
-    assert.deepEqual(seenOwnerEmails, [""], "P2-3: missing email must pass empty string, never sub");
-
     // Astra P2-1: 501 distinct `sub` rows in `vault_resets` are ALL returned by cursor-paginated `vaultResetOwnersOf`.
     const pgDb = new DatabaseSync(":memory:");
     try {
@@ -914,7 +892,7 @@ test("FB-241 R4 Node P1-2/P1-5/P2-1/P2-3 + Astra P2-1: sync retired-to descendan
       const noOffG1 = signReset(ws, sub, 1, "", cG.root, bG.root, bG.dev, 2100, bG.signK);
       const syncAns = applyResetEntriesForMove(
         { db: noOffDb, vaults: noOffVaults, cloud: noOffCloud, now: () => 2_200_000 },
-        ws, sub, email, [noOffG1.rec], new Map([[bG.root, bG.chain]]), noOffHeld,
+        ws, sub, [noOffG1.rec], new Map([[bG.root, bG.chain]]), noOffHeld,
       );
       assert.equal(syncAns.ok, true, `R5 Item 2: move without .off file must converge cleanly: ${JSON.stringify(syncAns)}`);
       assert.equal(noOffVaults.resets(ws, sub).length, 1);
@@ -1055,7 +1033,7 @@ test("#15600: PUT /vault/reset atomically closes cards, queues card_outbox withd
       now: () => 2_000_000,
       beginReset: (w: string, s: string, g: number) => secrets.beginReset(w, s, g),
       endReset: (w: string, s: string, g: number) => secrets.endReset(w, s, g),
-      applyResetCleanup: (w: string, s: string, e: string, c: any[]) => secrets.applyResetCleanup(w, s, e, c),
+      applyResetCleanup: (w: string, s: string, c: any[]) => secrets.applyResetCleanup(w, s, c),
     };
 
     // Atomic rollback when card_outbox insert fails.

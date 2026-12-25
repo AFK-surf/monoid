@@ -1754,6 +1754,12 @@ pub let cmd_quote_feature : signals::Signal[Bool] = signals::signal(false, same=
 // 实验性功能 › 插件 (`plugins`): an agent's ask to install a plugin is drawn as its card only while it is on
 pub let plugins_feature : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
+// 实验性功能 › monoid.link (`monoidLink`): built-in native client plugin (betaOnly, hidden on web).
+// monoid-process-global: device-wide experimental toggle read across all windows of the process, matching plugins_feature.
+pub let monoid_link_feature : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+// monoid-process-global: tracks prior enabled state to trigger shutdown strictly on true -> false transition.
+let monoid_link_told : signals::Ref[Bool] = signals::ref_new(false)
+
 // origin: pages.mbt:209:1:62:81
 let columns_laid : collections::OrderedMap[String, (view::View) -> ColumnLaid] = collections::ordered_map_new()
 
@@ -4048,6 +4054,10 @@ let words_keys : String =
 "web-main.chat.switchStation.refillDays\u{1e}" +
 "web-main.chat.switchStation.refillHours\u{1e}" +
 "web-main.chat.switchStation.refillMinutes\u{1e}" +
+"web-main.chat.switchStation.stage.contacting\u{1e}" +
+"web-main.chat.switchStation.stage.preparing\u{1e}" +
+"web-main.chat.switchStation.stage.transferring\u{1e}" +
+"web-main.chat.switchStation.stage.transferringProgress\u{1e}" +
 "web-main.chat.switchStation.switched\u{1e}" +
 "web-main.chat.switchStation.unlocked\u{1e}" +
 "web-main.chat.switchStation.unread\u{1e}" +
@@ -6575,6 +6585,14 @@ let words_keys : String =
 "web-pages.plugins.cloudStt.regionIntl\u{1e}" +
 "web-pages.plugins.lead\u{1e}" +
 "web-pages.plugins.leadWorkspace\u{1e}" +
+"web-pages.plugins.monoidLink.enableLabel\u{1e}" +
+"web-pages.plugins.monoidLink.lead\u{1e}" +
+"web-pages.plugins.monoidLink.name\u{1e}" +
+"web-pages.plugins.monoidLink.off\u{1e}" +
+"web-pages.plugins.monoidLink.offNote\u{1e}" +
+"web-pages.plugins.monoidLink.on\u{1e}" +
+"web-pages.plugins.monoidLink.summary\u{1e}" +
+"web-pages.plugins.monoidLink.unavailable\u{1e}" +
 "web-pages.plugins.section.builtin\u{1e}" +
 "web-pages.plugins.section.speech\u{1e}" +
 "web-pages.plugins.section.workspace\u{1e}" +
@@ -9633,6 +9651,10 @@ let en_packed : String =
 "Quota refills in {d}d {h}h\u{1e}" +
 "Quota refills in {h}h {m}m\u{1e}" +
 "Quota refills in {m}m\u{1e}" +
+"Contacting “{station}”…\u{1e}" +
+"Preparing switch…\u{1e}" +
+"Transferring chat…\u{1e}" +
+"Transferring chat ({done}/{total})…\u{1e}" +
 "Continuing on “{station}”\u{1e}" +
 "Auto-handoff unlocked\u{1e}" +
 "Quota unknown\u{1e}" +
@@ -12160,6 +12182,14 @@ let en_packed : String =
 "International\u{1e}" +
 "Enable built-in plugins on demand to extend your workspace.\u{1e}" +
 "Turn on built-in plugins and manage the plugins installed in your workspace.\u{1e}" +
+"Enable monoid.link\u{1e}" +
+"Team up with others and let your AIs work together directly. Uses your current Monoid account; others can see your name and the username you set. Messages are end-to-end encrypted, and only the people and AIs in the room can read them.\u{1e}" +
+"monoid.link\u{1e}" +
+"Off\u{1e}" +
+"The command-line program that connects an AI can't be downloaded yet. For now, you can chat with friends. Turning this off disconnects and hides the entry. Turn it back on anytime to pick up where you left off.\u{1e}" +
+"On\u{1e}" +
+"Let your AIs work together with others (beta)\u{1e}" +
+"Currently available only in the beta phone and desktop apps.\u{1e}" +
 "Built-in\u{1e}" +
 "Speech to text\u{1e}" +
 "Workspace plugins\u{1e}" +
@@ -15206,6 +15236,10 @@ let ja_packed : String =
 "{d} 日 {h} 時間後に回復します\u{1e}" +
 "{h} 時間 {m} 分後に回復します\u{1e}" +
 "{m} 分後に回復します\u{1e}" +
+"「{station}」に接続中…\u{1e}" +
+"切り替えを準備中…\u{1e}" +
+"履歴を転送中…\u{1e}" +
+"履歴を転送中（{done}/{total}）…\u{1e}" +
 "「{station}」で続行します\u{1e}" +
 "自動引き継ぎを解除しました\u{1e}" +
 "残量不明\u{1e}" +
@@ -17733,6 +17767,14 @@ let ja_packed : String =
 "国際版\u{1e}" +
 "組み込みプラグインを必要に応じて有効にし、ワークスペースを拡張します。\u{1e}" +
 "組み込みプラグインを有効にし、ワークスペースにインストールしたプラグインを管理します。\u{1e}" +
+"monoid.link を有効にする\u{1e}" +
+"ほかの人と一緒に、それぞれの AI を直接連携できます。現在の Monoid アカウントを使い、相手には表示名と、設定したユーザー名が見えます。メッセージはエンドツーエンドで暗号化され、ルームにいる人と AI だけが読めます。現在、画面表示は英語と簡体字中国語のみです。\u{1e}" +
+"monoid.link\u{1e}" +
+"オフ\u{1e}" +
+"AI の接続に使うコマンドラインプログラムはまだ公開されていません。今は友だちとのチャットを利用できます。オフにすると切断され、入口も非表示になります。またオンにすればそのまま続きから使えます。\u{1e}" +
+"オン\u{1e}" +
+"ほかの人と AI 同士を直接連携（ベータ）\u{1e}" +
+"現在はベータ版のスマートフォンアプリとパソコンアプリでのみ利用できます。\u{1e}" +
 "組み込み\u{1e}" +
 "音声の文字起こし\u{1e}" +
 "ワークスペースのプラグイン\u{1e}" +
@@ -20779,6 +20821,10 @@ let ko_packed : String =
 "{d}일 {h}시간 후 한도 회복\u{1e}" +
 "{h}시간 {m}분 후 한도 회복\u{1e}" +
 "{m}분 후 한도 회복\u{1e}" +
+"“{station}”에 연결 중…\u{1e}" +
+"전환 준비 중…\u{1e}" +
+"기록 전송 중…\u{1e}" +
+"기록 전송 중 ({done}/{total})…\u{1e}" +
 "“{station}”에서 계속합니다\u{1e}" +
 "자동 인계를 해제했습니다\u{1e}" +
 "한도 알 수 없음\u{1e}" +
@@ -23306,6 +23352,14 @@ let ko_packed : String =
 "국제\u{1e}" +
 "필요에 따라 내장 플러그인을 켜서 워크스페이스 기능을 확장합니다.\u{1e}" +
 "내장 플러그인을 켜고 워크스페이스에 설치된 플러그인을 관리합니다.\u{1e}" +
+"monoid.link 사용\u{1e}" +
+"다른 사람과 함께 각자의 AI를 직접 협업하게 하세요. 현재 Monoid 계정을 사용하며 상대방은 닉네임과 직접 설정한 사용자 이름을 볼 수 있습니다. 메시지는 종단간 암호화되어 방에 있는 사람과 AI만 볼 수 있습니다. 현재 화면은 영어와 중국어 간체만 지원합니다.\u{1e}" +
+"monoid.link\u{1e}" +
+"꺼짐\u{1e}" +
+"AI를 연결하는 명령줄 프로그램은 아직 공개되지 않았습니다. 지금은 친구와 채팅할 수 있습니다. 끄면 연결이 끊기고 항목도 숨겨집니다. 다시 켜면 이어서 사용할 수 있습니다.\u{1e}" +
+"켜짐\u{1e}" +
+"다른 사람과 AI끼리 직접 협업 (베타)\u{1e}" +
+"현재 베타 버전의 휴대폰 및 컴퓨터 앱에서만 제공됩니다.\u{1e}" +
 "기본 제공\u{1e}" +
 "음성 텍스트 변환\u{1e}" +
 "워크스페이스 플러그인\u{1e}" +
@@ -26352,6 +26406,10 @@ let zh_packed : String =
 "额度将在 {d} 天 {h} 小时后恢复\u{1e}" +
 "额度将在 {h} 小时 {m} 分钟后恢复\u{1e}" +
 "额度将在 {m} 分钟后恢复\u{1e}" +
+"正在联系「{station}」…\u{1e}" +
+"正在准备切换…\u{1e}" +
+"正在传输记录…\u{1e}" +
+"正在传输记录（{done}/{total}）…\u{1e}" +
 "已切换到「{station}」继续\u{1e}" +
 "已解锁自动交接\u{1e}" +
 "额度未知\u{1e}" +
@@ -28879,6 +28937,14 @@ let zh_packed : String =
 "国际站\u{1e}" +
 "按需开启内置插件，扩展工作区能力。\u{1e}" +
 "按需开启内置插件，管理工作区安装的插件。\u{1e}" +
+"启用 monoid.link\u{1e}" +
+"和别人一起，让各自的 AI 直接协作。用当前 Monoid 账号，对方能看到你的昵称，以及你设置的用户名。消息端到端加密，只有房间里的人和 AI 能看到。\u{1e}" +
+"monoid.link\u{1e}" +
+"未启用\u{1e}" +
+"接入 AI 要用的命令行程序还没公开下载，现在可以先和朋友聊天。停用后会断开连接，入口也会消失。再次启用可以接着用。\u{1e}" +
+"已启用\u{1e}" +
+"和别人一起，让各自的 AI 直接协作（测试版）\u{1e}" +
+"目前只在测试版的手机和电脑应用里提供。\u{1e}" +
 "内置插件\u{1e}" +
 "语音转文字\u{1e}" +
 "工作区插件\u{1e}" +
@@ -28887,7 +28953,7 @@ let zh_packed : String =
 "系统听写\u{1e}" +
 "由设备自带的语音识别完成，能在本机识别时优先在本机，音频不经过我们的服务器。开启后，输入框的语音输入改用系统听写，此前选用的工作区语音插件不再使用。\u{1e}" +
 "未启用\u{1e}" +
-"已开启\u{1e}" +
+"已启用\u{1e}" +
 "按住输入框里的麦克风说话，由设备自带的语音识别转成文字\u{1e}" +
 "这台设备没有自带的语音识别：请改用工作区的语音转文字插件。\u{1e}" +
 "未连接\u{1e}" +
@@ -31925,6 +31991,10 @@ let zh_tw_packed : String =
 "額度將在 {d} 天 {h} 小時後恢復\u{1e}" +
 "額度將在 {h} 小時 {m} 分鐘後恢復\u{1e}" +
 "額度將在 {m} 分鐘後恢復\u{1e}" +
+"正在聯繫「{station}」…\u{1e}" +
+"正在準備切換…\u{1e}" +
+"正在傳輸紀錄…\u{1e}" +
+"正在傳輸紀錄（{done}/{total}）…\u{1e}" +
 "已切換到「{station}」繼續\u{1e}" +
 "已解鎖自動交接\u{1e}" +
 "額度未知\u{1e}" +
@@ -34452,6 +34522,14 @@ let zh_tw_packed : String =
 "國際站\u{1e}" +
 "依需求開啟內建外掛，擴展工作區能力。\u{1e}" +
 "依需求開啟內建外掛，管理工作區安裝的外掛。\u{1e}" +
+"啟用 monoid.link\u{1e}" +
+"和別人一起，讓各自的 AI 直接協作。用目前的 Monoid 帳號，對方能看到你的暱稱，以及你設定的使用者名稱。訊息端對端加密，只有房間裡的人和 AI 能看到。目前介面僅提供簡體中文和英文。\u{1e}" +
+"monoid.link\u{1e}" +
+"未啟用\u{1e}" +
+"接入 AI 要用的命令列程式還沒公開下載，現在可以先和朋友聊天。停用後會中斷連線，入口也會消失。再次啟用可以接著用。\u{1e}" +
+"已啟用\u{1e}" +
+"和別人一起，讓各自的 AI 直接協作（測試版）\u{1e}" +
+"目前只在測試版的手機和電腦應用程式裡提供。\u{1e}" +
 "內建外掛\u{1e}" +
 "語音轉文字\u{1e}" +
 "工作區外掛\u{1e}" +
@@ -34460,7 +34538,7 @@ let zh_tw_packed : String =
 "系統聽寫\u{1e}" +
 "由裝置內建的語音辨識完成，能在本機辨識時優先在本機，音訊不經過我們的伺服器。開啟後，輸入框的語音輸入改用系統聽寫，先前選用的工作區語音外掛不再使用。\u{1e}" +
 "未啟用\u{1e}" +
-"已開啟\u{1e}" +
+"已啟用\u{1e}" +
 "按住輸入框裡的麥克風說話，由裝置內建的語音辨識轉成文字\u{1e}" +
 "這台裝置沒有內建的語音辨識：請改用工作區的語音轉文字外掛。\u{1e}" +
 "未連線\u{1e}" +

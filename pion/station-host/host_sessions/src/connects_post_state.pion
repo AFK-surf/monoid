@@ -7,13 +7,6 @@ import "readops_core"
 import "sql_db"
 import "station_store"
 
-fn apply_post_progress(owner : TurnOwner, key : String, turn_id : String, is_prog : Bool) -> Unit {
-  match owner.active.get(key) {
-    Some(run) if run.turn == turn_id => run.progress_post = is_prog
-    _ => ()
-  }
-}
-
 fn sq_eval_result(v : base_codec::Json) -> Result[(base_codec::Json, base_codec::Json, base_codec::Json), String] {
   match field(v, "kind") {
     "missing" => Err("about must be the ts of a message in your conversation")

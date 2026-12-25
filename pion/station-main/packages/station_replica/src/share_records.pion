@@ -3,48 +3,12 @@ import "station_common"
 // Device-carried sync rules for Presets, Starred Models, Preset Projects, Board Drafts, and Progress Prefs.
 // 1:1 aligned with `client/core-ts/src/{preset-records,board-drafts,progress-prefs}.ts`.
 
-pub let gone_kept_limit : Int = 500
-pub let presets_live_most : Int = 2000
 pub let stars_most : Int = 2000
 pub let gone_stars_most : Int = 500
-pub let preset_projects_most : Int = 2000
-pub let gone_preset_projects_most : Int = 500
 pub let drafts_most : Int = 2000
 pub let gone_drafts_most : Int = 500
-pub let progress_minutes_least : Int = 5
-pub let progress_minutes_most : Int = 24 * 60
 
 // ── 1. Presets (`rev`, `gone`, `goneKept`, ownerless deletion claiming, anti-loop carry) ──
-
-pub struct PresetRecord {
-  pub id : String
-  pub owner : String // "" for ownerless legacy records
-  pub rev : Int
-  pub gone : Bool
-  pub updated_at : Int64
-  pub name : String
-  pub created_by : String
-  pub home : String
-  pub canonical_text : String
-}
-
-pub struct PresetAsker {
-  pub sub : String
-  pub email : String
-}
-
-pub struct PresetCarryRefusal {
-  pub at : Int
-  pub id : String
-  pub error : String
-}
-
-pub struct CarryPresetsResult {
-  pub kept : Map[String, PresetRecord]
-  pub records : Array[PresetRecord]
-  pub refused : Array[PresetCarryRefusal]
-  pub changed : Bool
-}
 
 // ── 2. Starred models (`STARS_MOST = 2000`, `GONE_STARS_MOST = 500`) ──
 
@@ -268,19 +232,6 @@ pub struct ProgressPrefs {
   pub at : Int64
 }
 
-pub fn validate_progress(p : ProgressPrefs) -> Result[ProgressPrefs, String] {
-  if p.minutes < progress_minutes_least || p.minutes > progress_minutes_most {
-    return Err("progress: minutes is 5 to 1440")
-  }
-  if p.strength != "require" && p.strength != "remind" {
-    return Err("progress: strength is require or remind")
-  }
-  if p.rev < 1L || p.at < 0.to_int64() {
-    return Err("progress: rev and at are whole numbers")
-  }
-  Ok(p)
-}
-
 fn progress_canonical(p : ProgressPrefs) -> String {
   let dt = if p.during_turn { ",\"duringTurn\":true" } else { "" }
   "{\"at\":" +
@@ -314,15 +265,6 @@ pub struct WorkspaceSettings {
   pub agy_file_input : Bool
   pub rev : Int64
   pub at : Int64
-}
-
-let ws_max_safe_int : Int64 = 9007199254740991L
-
-pub fn validate_workspace_settings(s : WorkspaceSettings) -> Result[WorkspaceSettings, String] {
-  if s.rev < 1.to_int64() || s.rev > ws_max_safe_int || s.at < 0.to_int64() || s.at > ws_max_safe_int {
-    return Err("workspaceSettings: rev and at are whole numbers")
-  }
-  Ok(s)
 }
 
 fn workspace_settings_canonical(s : WorkspaceSettings) -> String {

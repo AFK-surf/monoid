@@ -199,11 +199,11 @@ test "the share actor says whether it is a pool, hands each config's login on, a
   debug_assert(sharing.pool_role() == "pool" && q.drain().length() == 1, "not taken: still a pool")
   // The sign-in the sessions actor told: said, then forgotten once it ended longer than its ten minutes ago.
   let now = host_shim::wall_ms()
-  q.say_pool_login("{\"id\":\"plg_1\",\"state\":\"needs_code\"}", -1L)
+  q.say_pool_logins([("{\"id\":\"plg_1\",\"state\":\"needs_code\"}", -1L)])
   debug_assert(field_of(sharing.pool_state(None), "login") == "plg_1", "under way: said")
-  q.say_pool_login("{\"id\":\"plg_1\",\"state\":\"done\"}", now - POOL_LOGIN_KEPT_MS + 60000L)
+  q.say_pool_logins([("{\"id\":\"plg_1\",\"state\":\"done\"}", now - POOL_LOGIN_KEPT_MS + 60000L)])
   debug_assert(field_of(sharing.pool_state(None), "login") == "plg_1", "ended a while ago: said")
-  q.say_pool_login("{\"id\":\"plg_1\",\"state\":\"done\"}", now - POOL_LOGIN_KEPT_MS - 1L)
+  q.say_pool_logins([("{\"id\":\"plg_1\",\"state\":\"done\"}", now - POOL_LOGIN_KEPT_MS - 1L)])
   debug_assert(jget(sharing.pool_state(None), "login") is Null, "ended longer ago: forgotten")
   // A config not taken is answered at once (without waiting on the sessions actor).
   sharing.pool_asked(None, Some("{\"revision\":99,\"role\":\"pool\",\"leases\":[{\"profile_id\":\"p1\",\"share_id\":\"sh-dup00000001\",\"targets\":[]},{\"profile_id\":\"p2\",\"share_id\":\"sh-dup00000001\",\"targets\":[]}]}"), host_http::Pending::waiting(ch))

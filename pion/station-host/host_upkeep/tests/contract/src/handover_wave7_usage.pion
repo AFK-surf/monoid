@@ -124,9 +124,9 @@ fn w7u_run_handover(
       }
       Ok(ans)
     },
-    fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
       ins.answer_from(w, from_id, "w1", base_codec::json_stringify(req), None, spool=spooled(to_dir, f), flushing=Some(contract_noop_flush))
-    },
+    }),
   )
   ins.release_all_update_holds()
   r
@@ -335,9 +335,9 @@ fn w7_handover_usage_reg_pair3(w : World, root : String) -> Result[Unit, String]
       }
       Ok(ans)
     },
-    fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
       ins_p1.answer_from(w, "A", "w1", base_codec::json_stringify(req), None, spool=spooled(b3, f), flushing=Some(contract_noop_flush))
-    },
+    }),
   )
   ins_p1.release_all_update_holds()
   debug_assert(r_p1.is_err(), "hand_over must fail at show(done) when reply is dropped")
@@ -482,9 +482,9 @@ fn w7_handover_usage_reg_pair5(w : World, root : String) -> Result[Unit, String]
       }
       ins_rb.answer_from(w, "A", "w1", base_codec::json_stringify(req), bytes, flushing=Some(contract_noop_flush))
     },
-    fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
       ins_rb.answer_from(w, "A", "w1", base_codec::json_stringify(req), None, spool=spooled(b5, f), flushing=Some(contract_noop_flush))
-    },
+    }),
   )
   ins_rb.release_all_update_holds()
   debug_assert(r_rb.is_err(), "counts-stage failure must fail handover")

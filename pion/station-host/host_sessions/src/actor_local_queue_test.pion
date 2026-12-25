@@ -25,7 +25,7 @@ test "actor_local_queues: publish_overview coalesces, thread_commands stay FIFO,
   debug_assert(!owner.rooms.has_pending_publish_overview(), "cleared after take")
   debug_assert(!owner.rooms.take_pending_publish_overview(), "second take returns false")
 
-  // 2. ThreadCommandAsked preserves FIFO order.
+  // 2. Thread commands preserve FIFO order.
   debug_assert(!owner.rooms.has_pending_thread_commands(), "starts empty")
   owner.rooms.schedule_thread_command("k1", ThreadCommand::Compact, 10L, 1L)
   owner.rooms.schedule_thread_command("k2", ThreadCommand::Stop, 11L, 2L)

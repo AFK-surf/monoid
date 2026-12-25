@@ -276,13 +276,14 @@ test "parity(card-outbox): card_edit_page & card_message_page 64-bit cursors and
     "fill 1100",
   )
   let mut pages = 1
-  let mut cur : Option[String] = None
+  let mut before = base_codec::json_null()
   let mut found_n = ""
   while true {
-    match co_ok(station_store::card_message_page(dbm, 1L, "7", cur), "msg page") {
-      station_store::CardPageResult::Found(n) => { found_n = n; break }
-      station_store::CardPageResult::Next(b) => { cur = Some(b); pages = pages + 1 }
-      station_store::CardPageResult::End => panic("should have found 7")
+    let page = co_ok(readops_core::card_message_page(dbm, base_codec::json_obj([("thread", base_codec::json_int(1)), ("target", base_codec::json_str("7")), ("before", before)])), "msg page")
+    match field(page, "kind") {
+      "found" => { found_n = field(page, "n"); break }
+      "next" => { before = prop(page, "before"); pages = pages + 1 }
+      _ => panic("should have found 7")
     }
   }
   debug_assert(pages == 3 && found_n == base_m.to_string(), "3 pages found 64-bit n")

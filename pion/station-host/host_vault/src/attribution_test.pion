@@ -2,7 +2,6 @@ import "builders_vault"
 import "base_codec"
 import "form"
 import "sql_db"
-import "station_vault"
 
 test "startup cause and cold audit do not depend on the number of carried grants" {
   let w = vm_world("boot")
@@ -162,12 +161,11 @@ test "fixed timeout and one-use reasons outlive removal in memory" {
   let g = vm_grant(u,once,u.alice_seed,lasts="once",timeout="",mine=form::Json::Null)
   debug_assert(vm_approve(u,g).is_ok(),"once")
   debug_assert(vm_claim(u,"s1",once).is_ok(),"use")
-  let _ = u.actor.release_locked(vm_caller("s1"),VM_WS,once)
   debug_assert(vm_claim_refused(u,"s1",once,"one use and is used"),"spent")
   vm_close(u)
   let v = vm_world("revoke-missing")
   let r = vm_approved(v)
-  debug_assert(v.actor.revoke_locked(VM_WS,"alice",station_vault::lock_view_of(v.lock_st),r) is Ok(true),"take back")
+  debug_assert(v.actor.revoke_grant(v.db,VM_WS,"st1",gm_viewer(v,"alice"),gm_revoke(v,r,"grant",v.alice_seed),v.now).is_ok(),"take back")
   debug_assert(vm_claim_refused(v,"s1",r,"was revoked"),"taken back")
   vm_close(v)
 }

@@ -15,6 +15,8 @@ export const PLAIN_ACCOUNTS_SCHEMA = `
 CREATE TABLE IF NOT EXISTS vault_plain_owners (ws TEXT NOT NULL,owner TEXT NOT NULL,sub TEXT NOT NULL,email TEXT NOT NULL,why TEXT NOT NULL DEFAULT '',PRIMARY KEY(ws,owner));
 CREATE UNIQUE INDEX IF NOT EXISTS vault_plain_owners_by_sub ON vault_plain_owners (ws,sub) WHERE sub<>'';
 CREATE TABLE IF NOT EXISTS vault_plain_emails (ws TEXT NOT NULL,email TEXT NOT NULL,sub TEXT NOT NULL,PRIMARY KEY(ws,email,sub));
+CREATE INDEX IF NOT EXISTS vault_plain_emails_by_sub ON vault_plain_emails (ws,sub,email);
+CREATE TABLE IF NOT EXISTS vault_request_emails (ws TEXT NOT NULL,sub TEXT NOT NULL,email TEXT NOT NULL,PRIMARY KEY(ws,sub,email)) WITHOUT ROWID;
 `;
 
 /// An account the station once saw with an email (mesh/seen-devices.ts `accounts`), `at` unix seconds.
@@ -23,7 +25,7 @@ export type SeenAccount = { ws: string; sub: string; email: string; at: number }
 /// so one missing from `rows` may still have come.
 export type SeenAccounts = () => { rows: SeenAccount[]; lost: boolean } | null;
 /// Whose what stands under an email no account has is, by what the station knows; `subs`: those known, none: nobody.
-type Whose = { is: "one" | "several" | "lost" | "unsaid"; subs: string[] };
+export type Whose = { is: "one" | "several" | "lost" | "unsaid"; subs: string[] };
 const WHY_LOST = "seen_lost";
 
 const NOBODY_HAS = "@account.invalid";
@@ -43,6 +45,11 @@ const SEEN_UNREAD = "this station could not read which accounts came to it: open
 
 export const LIBRARY_CHANGED = "whose library this is changed meanwhile: try again";
 
+/// What to do where a chat does not say which of an email's accounts it is of.
+export const WHOSE_UNKNOWN_NEXT = ", and this chat does not say which of them started it: start a new chat from the app and ask there.";
+/// The most emails of one account its requests are looked for under.
+const ACCOUNT_EMAILS_MOST = 20;
+
 /// Why a library is not given now, and what to do.
 export class LibraryRefused extends Error {
   readonly status: 403 | 409 | 503;
@@ -50,6 +57,12 @@ export class LibraryRefused extends Error {
     super(message);
     this.status = status;
   }
+}
+
+/// The account the name `owner` belongs to in the store `db` ("": kept for nobody); null: no account's yet.
+export function nameAccount(db: DatabaseSync, ws: string, owner: string): string | null {
+  const row = db.prepare("SELECT sub FROM vault_plain_owners WHERE ws=? AND owner=?").get(ws, owner.toLowerCase()) as { sub: string } | undefined;
+  return row?.sub ?? null;
 }
 
 export class PlainAccounts {
@@ -111,9 +124,9 @@ export class PlainAccounts {
     return out;
   }
 
-  /// The account the name `owner` belongs to ("": kept for nobody); null: no account's yet.
+  /// As `nameAccount`.
   account(ws: string, owner: string): string | null {
-    return this.#get<{ sub: string }>("SELECT sub FROM vault_plain_owners WHERE ws=? AND owner=?", ws, owner.toLowerCase())?.sub ?? null;
+    return nameAccount(this.#db, ws, owner);
   }
 
   /// The name account `sub`'s library is kept under; null: it has none yet.
@@ -154,7 +167,15 @@ export class PlainAccounts {
     return [...new Set([...this.#chatAccounts(ws, email), ...seen.filter((s) => s.ws === ws && s.email === email).map((s) => s.sub), ...this.#emailAccounts(ws, email)])];
   }
 
-  #whose(ws: string, email: string): Whose {
+  /// The accounts known with an email in `ws`, asked by email (lower case); null: that cannot be said, what is kept of the
+  /// devices damaged or not to be read now. Nothing is written, and no name of a library asked.
+  seenBy(ws: string): ((email: string) => string[]) | null {
+    const seen = this.seen();
+    return seen === null || seen.lost ? null : (email) => this.#known(ws, email, seen.rows);
+  }
+
+  /// Whose what stands under `email` (lower case), which no account has, is by all this station knows.
+  whose(ws: string, email: string): Whose {
     const { rows, lost } = this.#seenNow();
     const subs = this.#known(ws, email, rows);
     // (the chats are the store's own record: one account by them, and none other by anything, is still an answer)
@@ -226,7 +247,7 @@ export class PlainAccounts {
       const rows = this.#seenNow().rows;
       this.#tx(() => {
         for (const { ws, owner: name } of this.#unsettled()) {
-          const by = this.#whose(ws, name);
+          const by = this.whose(ws, name);
           if (by.is === "one") {
             const latest = rows.filter((s) => s.ws === ws && s.sub === by.subs[0]).reduce<SeenAccount | null>((a, s) => (a === null || s.at > a.at ? s : a), null);
             this.#give(ws, name, by.subs[0]!, latest?.email ?? "");
@@ -265,7 +286,7 @@ export class PlainAccounts {
       if (has !== null) return has;
       if (this.account(ws, name) === null && this.#kept(ws, name)) {
         // (this very device was noted with the email as it came in: it says nothing of who saved these)
-        const by = this.#whose(ws, name);
+        const by = this.whose(ws, name);
         if (by.is === "one") { if (by.subs[0] !== sub) this.#give(ws, name, by.subs[0]!, name); }
         else if (by.is !== "unsaid") this.#hold(ws, name, by);
       }
@@ -277,21 +298,40 @@ export class PlainAccounts {
     });
   }
 
+  /// The account that started `session` as `name`, a lower-case email; "" where the station does not say which.
+  creator(session: string, name: string): string {
+    if (!this.#has("session_creators")) return "";
+    const sub = this.#get<{ sub: string }>("SELECT sub FROM session_creators WHERE session_key=? AND email_lower=?", session, name)?.sub.trim() ?? "";
+    return sub.includes("@") ? "" : sub;
+  }
+
+  /// The emails account `sub` came with here, and those its requests were kept under (`noteRequest`).
+  emailsOf(ws: string, sub: string): string[] {
+    return ["vault_plain_emails", "vault_request_emails"].flatMap((table) =>
+      this.#all<{ email: string }>(`SELECT email FROM ${table} WHERE ws=? AND sub=? ORDER BY email LIMIT ?`, ws, sub, ACCOUNT_EMAILS_MOST).map((r) => r.email));
+  }
+
+  /// A request that says its account `sub` is kept under `email`, so it is found whatever email the account comes with
+  /// later. Not in `vault_plain_emails`: a row there says the account came here with the email itself, which its plain
+  /// library is settled by.
+  noteRequest(ws: string, sub: string, email: string): void {
+    const name = email.trim().toLowerCase();
+    if (name !== "") this.#run("INSERT OR IGNORE INTO vault_request_emails (ws, sub, email) VALUES (?, ?, ?)", ws, sub, name);
+  }
+
   /// The name of the plain library a chat's asks for `email` go to. The account that started the chat is its creator's;
   /// anyone else is known by their email alone, which must have been one account's only.
   asked(ws: string, session: string, email: string): string {
     const name = email.toLowerCase();
     if (!name.includes("@") || name.includes(":")) return name;
-    const creator = this.#has("session_creators") ? (this.#get<{ sub: string }>("SELECT sub FROM session_creators WHERE session_key=? AND email_lower=?", session, name)?.sub.trim() ?? "") : "";
-    const from = creator.includes("@") ? "" : creator;
+    const from = this.creator(session, name);
     const own = from === "" ? null : this.#library(ws, from);
     if (own !== null) return own;
-    const next = ", and this chat does not say which of them started it: start a new chat from the app and ask there.";
-    const several = () => new LibraryRefused(`More than one account has used ${name} here${next}`);
+    const several = () => new LibraryRefused(`More than one account has used ${name} here${WHOSE_UNKNOWN_NEXT}`);
     const free = this.account(ws, name) === null;
     // (what stands under an email no account has is settled by all the station knows, as for a member)
-    const by = free && this.#kept(ws, name) ? this.#whose(ws, name) : null;
-    if (from === "" && by?.is === "lost") throw new LibraryRefused(`This station's record of who used ${name} was damaged${next}`);
+    const by = free && this.#kept(ws, name) ? this.whose(ws, name) : null;
+    if (from === "" && by?.is === "lost") throw new LibraryRefused(`This station's record of who used ${name} was damaged${WHOSE_UNKNOWN_NEXT}`);
     const known = from !== "" ? [from] : (by?.subs ?? this.#known(ws, name, []));
     if (known.length > 1) throw several();
     if (known.length === 0) {
@@ -395,7 +435,7 @@ export class PlainAccounts {
         this.#give(ws, to, sub, to);
         return to;
       }
-      const by = this.#whose(ws, name);
+      const by = this.whose(ws, name);
       if (by.is === "one") {
         const has = this.#library(ws, by.subs[0]!);
         if (has !== null) return has;

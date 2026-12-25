@@ -90,40 +90,29 @@ test "a failing clone is kept failing across restarts, told as an error on its t
   let gc_ok = [false]
   let warns : Array[String] = []
   let errors : Array[String] = []
-  let hooks = UpkeepHooks::{
-    ..empty_upkeep_hooks(),
-    repo_git: Some(rgf_git_log(calls, gc_ok, false)),
-    on_warn: Some(fn(m : String) -> Unit { warns.push(m) }),
-    on_error: Some(fn(m : String) -> Unit { errors.push(m) }),
-  }
-  let drive_round = fn(u : Upkeep, at : Int64) -> Unit {
-    let cur = u.begin_round(at, hooks)
-    for _ in 0..<200 {
-      match u.step_upkeep(cur, 128) {
-        UpkeepStep::Done(_) => break
-        UpkeepStep::Yielded(_) => ()
-      }
-    }
+  let git = rgf_git_log(calls, gc_ok, false)
+  // A round as host_upkeep `run_repo_packs_upkeep` runs one: the failures read from and kept in the state's text.
+  let state = [base_codec::json_stringify(repo_gc_failures_to_json(Map::new()))]
+  let drive_round = fn(at : Int64, daily : Bool) -> Unit {
+    let kept = repo_gc_failures_from_json(match base_codec::json_parse(state[0]) { Ok(j) => Some(j); Err(_) => None })
+    keep_all_shared_clone_packs(fs, "/data", daily, at, kept, fn() -> Bool { false }, git, on_warn=Some(fn(m : String) -> Unit { warns.push(m) }), on_error=Some(fn(m : String) -> Unit { errors.push(m) }))
+    state[0] = base_codec::json_stringify(repo_gc_failures_to_json(kept))
   }
   let gcs = fn() -> Int {
     let mut n = 0
     for c in calls { if rgf_verb(c) == "gc" { n = n + 1 } }
     n
   }
-  let first = Upkeep::new("/data", 42, fs)
-  drive_round(first, now)
+  drive_round(now, true)
   expect(gcs() == 1 && warns.length() == 1, "the first round fails")
-  let kept = match read_upkeep_state(fs, "/data").repo_gc_failures { base_codec::Json::Obj(fields) => fields.length(); _ => 0 }
-  expect(kept == 1, "kept in upkeep-state.json")
+  expect(state[0].contains("/data/repos/r1"), "kept with the state")
   // (the station restarts)
-  let second = Upkeep::new("/data", 43, fs)
-  drive_round(second, now + HOUR_MS)
+  drive_round(now + HOUR_MS, false)
   expect(gcs() == 1, "a restart does not run again what failed")
-  drive_round(second, now + DAY_MS)
+  drive_round(now + DAY_MS, true)
   expect(gcs() == 2 && warns.length() == 2 && errors.length() == 0, "the next day's round tries it again")
   // Four tries within one day (daily rounds asked of it): the third told as an error, the fourth not.
-  let failures = repo_gc_failures_from_json(Some(read_upkeep_state(fs, "/data").repo_gc_failures))
-  let git = rgf_git_log(calls, gc_ok, false)
+  let failures = repo_gc_failures_from_json(match base_codec::json_parse(state[0]) { Ok(j) => Some(j); Err(_) => None })
   let at = now + 3L * DAY_MS
   keep_all_shared_clone_packs(fs, "/data", true, at, failures, fn() -> Bool { false }, git, on_warn=Some(fn(m : String) -> Unit { warns.push(m) }), on_error=Some(fn(m : String) -> Unit { errors.push(m) }))
   keep_all_shared_clone_packs(fs, "/data", true, at + HOUR_MS, failures, fn() -> Bool { false }, git, on_warn=Some(fn(m : String) -> Unit { warns.push(m) }), on_error=Some(fn(m : String) -> Unit { errors.push(m) }))
@@ -138,9 +127,10 @@ test "a failing clone is kept failing across restarts, told as an error on its t
 }
 
 test "repoGcFailures reads as the Node station writes it, and drops what is not a failure" {
-  let text = "{\"idleMeasuredVersion\":3,\"idleMeasured\":{},\"lastRepoBranchesAt\":1,\"lastOrphanRoomsAt\":null,\"lastFullRelieveAt\":null,\"lastArchiveUpkeepAt\":null,\"lastExternalCachesAt\":null,\"repoGcFailures\":{\"/d/repos/a\":{\"count\":2,\"firstAt\":5,\"error\":\"fatal: x\",\"errorAt\":null},\"/d/repos/b\":{\"count\":0,\"firstAt\":5}}}"
-  let state = parse_upkeep_state(text)
-  expect(serialize_upkeep_state(state) == "{\"idleMeasuredVersion\":3,\"idleMeasured\":{},\"lastRepoBranchesAt\":1,\"lastOrphanRoomsAt\":null,\"lastFullRelieveAt\":null,\"lastArchiveUpkeepAt\":null,\"lastExternalCachesAt\":null,\"repoGcFailures\":{\"/d/repos/a\":{\"count\":2,\"firstAt\":5,\"error\":\"fatal: x\",\"errorAt\":null}}}", serialize_upkeep_state(state))
+  let text = "{\"/d/repos/a\":{\"count\":2,\"firstAt\":5,\"error\":\"fatal: x\",\"errorAt\":null},\"/d/repos/b\":{\"count\":0,\"firstAt\":5}}"
+  let kept = repo_gc_failures_from_json(match base_codec::json_parse(text) { Ok(j) => Some(j); Err(_) => None })
+  let said = base_codec::json_stringify(repo_gc_failures_to_json(kept))
+  expect(said == "{\"/d/repos/a\":{\"count\":2,\"firstAt\":5,\"error\":\"fatal: x\",\"errorAt\":null}}", said)
 }
 
 test "P1: partial clone detection recognizes partialclonefilter-only and fails closed on config errors" {
