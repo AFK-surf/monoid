@@ -167,19 +167,14 @@ fn env_either(env : Array[(String, String)], upper : String, lower : String) -> 
 
 // The proxy agentEnv names for a station's own request on a profile's behalf (`ops/agent-env.ts` `profileFetch`):
 // uppercase `HTTPS_PROXY`/`ALL_PROXY`/`NO_PROXY` before lowercase, read from config.json at each request.
-pub fn agent_env_egress(cfg : base_codec::Json) -> host_upkeep::EgressProxy {
-  let env = agent_env_of(cfg)
-  let p = env_either(env, "HTTPS_PROXY", "https_proxy")
-  host_upkeep::EgressProxy::{
-    proxy: if p != "" { p } else { env_either(env, "ALL_PROXY", "all_proxy") },
-    no_proxy: env_either(env, "NO_PROXY", "no_proxy"),
-  }
-}
+pub fn agent_env_egress(cfg : base_codec::Json) -> host_upkeep::EgressProxy { host_upkeep::env_egress(agent_env_of(cfg)) }
 
-fn profile_proxy_mode_for_url(w : World, data : String, url : String) -> host_connects::HttpProxyMode {
+// `entry`: the profile asked for, whose own variables' proxy goes over agentEnv's as it does for the programs started
+// for it (host_upkeep `account_env_over`, the one place either is layered).
+fn profile_proxy_mode_for_url(w : World, data : String, url : String, entry~ : base_codec::Json = base_codec::json_null()) -> host_connects::HttpProxyMode {
   if data == "" { return host_connects::HttpProxyMode::UseProcessDefault }
   let cfg = disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null())
-  match host_upkeep::egress_via(agent_env_egress(cfg), url) {
+  match host_upkeep::egress_via(host_upkeep::account_egress(cfg, entry), url) {
     (1, proxy) => host_connects::HttpProxyMode::Proxy(proxy)
     (2, _) => host_connects::HttpProxyMode::ExplicitDirect
     _ => host_connects::HttpProxyMode::UseProcessDefault
@@ -757,6 +752,7 @@ pub fn profile_http_request(
   timeout_ms : Int,
   profile_id~ : String = "",
   proxy_url~ : Option[String] = None,
+  most~ : Int = 16 * 1024 * 1024,
 ) -> Result[(Int, String, String), String] {
   if let Some(u) = proxy_url {
     if !host_upkeep::pool_is_proxy_url(u) {
@@ -771,10 +767,11 @@ pub fn profile_http_request(
       body,
       timeout_ms,
       host_connects::HttpProxyMode::Proxy(u),
+      most~,
     )
   }
+  let raw_profile = if data != "" && profile_id != "" { profile_entry_json(w, data, profile_id) } else { base_codec::json_null() }
   if data != "" && profile_id != "" {
-    let raw_profile = profile_entry_json(w, data, profile_id)
     let share_id = field(prop(raw_profile, "share"), "id")
     let pool_borrowed = match raw_profile {
       Obj(_) => Some(host_upkeep::is_pool_borrowed_profile(raw_profile))
@@ -792,6 +789,7 @@ pub fn profile_http_request(
             body,
             timeout_ms,
             host_connects::HttpProxyMode::Proxy(upstream_url),
+            most~,
           )
         }
       }
@@ -807,6 +805,7 @@ pub fn profile_http_request(
             timeout_ms,
             source_ip,
             dns_opt.unwrap_or(""),
+            most~,
           )
         }
       }
@@ -822,6 +821,23 @@ pub fn profile_http_request(
     headers,
     body,
     timeout_ms,
-    profile_proxy_mode_for_url(w, data, url),
+    profile_proxy_mode_for_url(w, data, url, entry=raw_profile),
+    most~,
   )
+}
+
+/// `profile_http_request` as the account logic takes its transport: (method, url, headers, body) -> (status, body).
+fn account_http(
+  w : World,
+  stop : host_runtime::CancelToken,
+  data : String,
+  profile_id : String,
+  timeout_ms : Int,
+  proxy_url~ : Option[String] = None,
+  most~ : Int = 16 * 1024 * 1024,
+) -> (String, String, Array[(String, String)], String) -> Result[(Int, String), String] {
+  fn(method : String, url : String, hdrs : Array[(String, String)], body : String) -> Result[(Int, String), String] {
+    let (st, text, _) = profile_http_request(w, stop, data, method, url, hdrs, body, timeout_ms, profile_id=profile_id, proxy_url=proxy_url, most~)?
+    Ok((st, text))
+  }
 }
