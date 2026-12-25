@@ -387,6 +387,17 @@ test("Mac station reuse: only the queue bundle that needs the host waits for it"
   assert.match(producer, /continue-on-error: \$\{\{ needs.plan.outputs.mac_bundle_from_host != 'true' \}\}/);
   assert.match(jobBlock(pipeline, bundle), /steps: \*mac-bundle-steps/);
   assert.match(jobBlock(pipeline, "mac-build"), /run: bash scripts\/mq-mac-station-pion\.sh bundle/);
+  for (const job of ["mac-build", bundle]) {
+    const block = jobBlock(pipeline, job);
+    assert.match(block, /runs-on: \$\{\{ needs\.plan\.outputs\.mac_build_macos == 'true' && 'macos-15' \|\| 'ubuntu-24\.04' \}\}/, job);
+    assert.doesNotMatch(block, /needs\.natives-mac-reader\.result == 'success'/, job);
+  }
+  const checkMac = jobBlock(pipeline, "check-mac");
+  assert.deepEqual(needsOf(checkMac), ["plan", "natives-mac"]);
+  assert.doesNotMatch(checkMac, /natives-mac-reader/);
+  for (const reader of ["failure", "cancelled"] as const) {
+    assert.equal(evalJob("check-mac", { "natives-mac-reader": reader }, { ...queue, outputs: { check_mac: "true" } }), true);
+  }
 });
 
 test("main's half-hourly runs skip checks but a failed or cancelled dispatch check holds deployed/beta", () => {
