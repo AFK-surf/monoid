@@ -172,9 +172,42 @@ test "cloud archive: a check longer than a round has lets go what it checked, le
   let _ = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
   ca_round_must(checks == seen, "not checked again at once")
   holder.clear()
-  rig.now_ref[0] = at + CLOUD_EVICT_EVERY_MS
-  let last = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
-  ca_round_must(last.evicted == 1 && ca_round_thread_gone(rig, 1L), "s1 let go later")
+  let round = fn(now : Int64) -> Int {
+    rig.now_ref[0] = now
+    match cloud.upkeep(rig.db, now) { Ok(v) => v.evicted; Err(e) => panic(e) }
+  }
+  // A round cut by its time leaves more to check: the next that may let any go comes sooner.
+  ca_round_must(round(at + CLOUD_EVICT_CUT_EVERY_MS - 1L) == 0, "s1 not yet")
+  let next = at + CLOUD_EVICT_CUT_EVERY_MS
+  ca_round_must(round(next) == 1 && ca_round_thread_gone(rig, 1L), "s1 let go half an hour on")
+  // That one was not cut: the whole time again.
+  let _ = rig.add_archived("s5", 5L, 1000L, "rt-5")
+  ca_round_must(round(next + CLOUD_EVICT_CUT_EVERY_MS) == 0 && round(next + CLOUD_EVICT_EVERY_MS - 1L) == 0, "s5 waits")
+  ca_round_must(round(next + CLOUD_EVICT_EVERY_MS) == 1 && ca_round_thread_gone(rig, 5L), "s5 let go two hours on")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "cloud archive: a station started again after a round cut by its time lets the rest go as soon as that one would" (w : World) {
+  station_sys::set_world(w)
+  let (rig, _) = ca_round_sealed(3)
+  cb_run(rig.db, "UPDATE cloud_archives SET bytes_transcripts = 900000000 WHERE conversation_key = 's1'")
+  let holder : Array[CloudArchive] = []
+  let cloud = rig.cloud(yield_asks=fn() -> Unit {
+    if holder.length() > 0 && holder[0].active_anchor == "s1" && holder[0].check_until.is_some() { rig.now_ref[0] = rig.now_ref[0] + CLOUD_EVICT_CHECK_MS }
+  })
+  holder.push(cloud)
+  let at = rig.now_ref[0]
+  let r = match cloud.upkeep(rig.db, at) { Ok(v) => v; Err(e) => panic(e) }
+  ca_round_must(r.evicted == 2 && !ca_round_thread_gone(rig, 1L), "s1 not checked in time")
+  let again = rig.cloud()
+  rig.now_ref[0] = at + CLOUD_EVICT_CUT_EVERY_MS - 1L
+  let early = match again.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  ca_round_must(early.evicted == 0, "not yet")
+  rig.now_ref[0] = at + CLOUD_EVICT_CUT_EVERY_MS
+  let due = match again.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  ca_round_must(due.evicted == 1 && ca_round_thread_gone(rig, 1L), "s1 let go half an hour on")
+  ca_round_must(ca_round_last_evict(rig) == Some(rig.now_ref[0]), "that round not cut: its own time kept")
   rig.db.close()
   ca_cleanup(rig.root)
 }
