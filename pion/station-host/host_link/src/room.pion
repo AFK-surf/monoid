@@ -466,13 +466,14 @@ fn Live::try_send(self : Live, draft : link_agent::Draft) -> Result[link_agent::
   }
 }
 
-/// The message `status` came with is in the room: it takes that into account too, unless something else was unread.
+/// A message of its own, written before `status` or with it, is in the room: the status takes it into account too, unless
+/// something else was unread.
 fn Live::status_out(self : Live, kept : Kept, page : link_agent::Page) -> Unit {
   let s = match self.saved.status { Some(s) => s; None => return }
   if kept.unread() || page.unreadable > 0 { return }
   for m in page.messages {
     if !m.mine { return }
-    if m.sent_at_ms == s.at && m.seq > s.up_to { self.saved.status = Some(RoomStatus::{ ..s, up_to: m.seq }); self.tell_status(); return }
+    if m.sent_at_ms <= s.at && m.seq > s.up_to { self.saved.status = Some(RoomStatus::{ ..s, up_to: m.seq }); self.tell_status(); return }
   }
 }
 
@@ -481,11 +482,13 @@ fn Live::tell_status(self : Live) -> Unit {
   match self.saved.status { Some(s) => { let _ = (self.say)(RoomWord::Status(s)) }; None => () }
 }
 
-/// `said` is told to the agent's person with the message of `at`. What it takes into account is what the agent read.
+/// `said` is told to the agent's person at `at`, its message's time where it came with one. What it takes into account is
+/// what the agent read.
 fn Live::set_status(self : Live, said : String, at : Int64) -> Unit {
   if said == "" { return }
   let up_to = match self.kept {
     Some(k) if !k.unread() => k.tail.seq
+    Some(k) if k.shown_to() is Some(n) => n
     _ => match self.saved.read { Some(c) => c.seq; None => 0L }
   }
   self.saved.status = Some(RoomStatus::{ said, at, up_to })
@@ -497,8 +500,21 @@ fn Live::settle_status(self : Live, how : Settled, before : Option[RoomStatus]) 
   self.tell_status()
 }
 
+/// `said` alone, with nothing for the room: the server is asked nothing and nobody is woken, so however the room stands
+/// it is told, but once the agent is out.
+fn Live::status_tool(self : Live, said : String) -> (String, Bool) {
+  if is_out(self) { return (self.over_words(), true) }
+  let earlier = self.saved.status
+  self.set_status(said, clock_now_ms(self.w))
+  if !self.keep() { self.saved.status = earlier; return (self.words(Answer::StatusNotKept), true) }
+  match self.saved.status { Some(s) => { let _ = (self.say)(RoomWord::Status(s)) }; None => () }
+  let unread = match self.kept { Some(k) => k.unread() && self.stopped.is_none(); None => false }
+  (self.words(if unread { Answer::StatusNew } else { Answer::Status }), false)
+}
+
 /// `status`: `status_said` of what it tells its own person, "" for none.
 fn Live::send_tool(self : Live, text : String, status : String) -> (String, Bool) {
+  if text == "" { return self.status_tool(status) }
   self.take()
   match self.barred() { Some(why) => return (why, true); None => () }
   if self.kept.is_none() {
@@ -531,7 +547,9 @@ fn Live::send_tool(self : Live, text : String, status : String) -> (String, Bool
   let id = match random(16) { Ok(b) => uuid_of(b); Err(_) => "" }
   if id == "" { return (self.words(Answer::NotKept), true) }
   self.saved.sender_seq += 1L
-  let now = clock_now_ms(self.w)
+  let clock = clock_now_ms(self.w)
+  // (never the time of a status told before it: `status_out` would count it to that one)
+  let now = match self.saved.status { Some(s) if s.at == clock => clock + 1L; _ => clock }
   self.saved.draft = Some(link_agent::Draft::{
     client_msg_id: id, sender_seq: self.saved.sender_seq, text, label: self.saved.label, created_at_ms: now,
   })
