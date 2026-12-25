@@ -656,3 +656,20 @@ test "the whole screen on 小屏 and 大屏: its bar over the page at the window
     if !(collections::arr_iter(titles).any(fn(n) { n.2 >= 0.0 && n.2 + n.4 <= page_top + 1.0 })) { panic("assertion failed at viz_wbtest.mbt:671: \{name}: its name over the page at \{dmath::format_double_shortest(page_top)}: \{repr_array(collections::arr_map(collections::arr_map(titles, fn(n) { (n.1, n.2) }), fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1)]) }))}") }
   }
 }
+
+///|
+test "a page placed in a chat plays nothing before a tap in it; an HTML file opened in the viewer plays as it asks" {
+  let needs_tap = fn(t : ui::Tester) -> Array[Bool] {
+    collections::arr_map(opened_views(t, 2), fn(id) { t.views().contains("page \{id} settings {\"media_needs_tap\":true}") })
+  }
+  new_run()
+  let src = sffixture::fixture("chat-viz")
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/viz_wbtest.pion:1@stillfail")
+  t.run_for(ui::move_most_ms)
+  let placed = needs_tap(t)
+  if placed.is_empty() || placed.contains(false) { panic("in the chat: " + t.views().join("\n")) }
+  let file = preview_tester("html")
+  let opened = needs_tap(file)
+  if opened.is_empty() || opened.contains(true) { panic("in the viewer: " + file.views().join("\n")) }
+}

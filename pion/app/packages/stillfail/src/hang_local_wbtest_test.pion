@@ -454,6 +454,7 @@ fn present_sample_of(jank : Int, gpu_over_8 : Int, gpu_worst : Double, miss : Do
     timed_true_gpu_ms: -1.0,
     timed_true_gpu_frames: -1,
     surface_part: hostapi::SurfacePart::unknown(),
+    jank_causes: hostapi::JankCauses::unsaid(),
     rate_diag: hostapi::RateDiag::unknown(),
   }
 }
@@ -1548,6 +1549,64 @@ test "surface diagnostics keep the two area counts together and omit empty bucke
     attr_is(empty, "sp_hits", 0.0)
     if empty.length() != 1 {
       panic("no area split or mask")
+    }
+  }
+}
+
+///|
+test "hang_summary_surface_part_params says the redraws over an offscreen layer where the host does, a zero too" {
+  let said : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_surface_part_params(said, { ..hostapi::SurfacePart::unknown(), hits: 5, miss_layer_written: 0, hits_with_layer: 4 })
+  attr_is(said, "sp_miss_layer_written", 0.0)
+  attr_is(said, "sp_hits_with_layer", 4.0)
+  let older : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_surface_part_params(older, { ..hostapi::SurfacePart::unknown(), hits: 5 })
+  for k in ["sp_miss_layer_written", "sp_hits_with_layer"] {
+    if collections::ordered_map_get_mapkey(older, k) is Some(_) {
+      panic(k + " from a host that does not say it")
+    }
+  }
+}
+
+///|
+test "a summary says each cause of its jank by its own name, summed over its samples, and none where the host does not" {
+  let keys = [
+    "aj_never_shown", "aj_rate_change", "aj_cpu_late", "aj_gpu_late", "aj_skipped_beat", "aj_system_late",
+    "aj_unknown", "aj_host_drawn", "aj_draw_blocked",
+  ]
+  let causes = hostapi::JankCauses::{
+    never_shown: 1,
+    rate_change: 2,
+    cpu_late: 3,
+    gpu_late: 4,
+    skipped_beat: 5,
+    system_late: 6,
+    unknown: 7,
+    host_drawn: 8,
+    draw_blocked: 9,
+  }
+  let sample = present_sample_of(3, 2, 12.0, 16.7)
+  // (each cause a count of its own, so one sent under another's name shows)
+  let twice = attrs_of(
+    hang_summary_metric_params(sealed_summary(0, 0.0, [{ ..sample, jank_causes: causes }, { ..sample, jank_causes: causes }]), 10.0),
+  )
+  for i in 0..<keys.length() {
+    attr_is(twice, keys[i], 2.0 * (i + 1).to_double())
+  }
+  // (a cause no frame had is left out, the others said)
+  let one = attrs_of(
+    hang_summary_metric_params(sealed_summary(0, 0.0, [{ ..sample, jank_causes: { ..causes, cpu_late: 0, unknown: 0 } }]), 10.0),
+  )
+  attr_is(one, "aj_draw_blocked", 9.0)
+  for k in ["aj_cpu_late", "aj_unknown"] {
+    if collections::ordered_map_get_mapkey(one, k) is Some(_) {
+      panic(k + " at none: left out")
+    }
+  }
+  let unsaid = attrs_of(hang_summary_metric_params(sealed_summary(0, 0.0, [sample]), 10.0))
+  for k in keys {
+    if collections::ordered_map_get_mapkey(unsaid, k) is Some(_) {
+      panic(k + " with no cause said: left out")
     }
   }
 }
