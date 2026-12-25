@@ -55,7 +55,7 @@ export function pending(storage: KeptIn | null, now: number): Pending | null {
   }
   const p = kept as Partial<Pending> | null;
   const code = normalizeReferral(p?.code);
-  if (code === null || typeof p?.at !== "number" || !(now - p.at < KEPT_MS)) {
+  if (code === null || typeof p?.at !== "number" || !Number.isFinite(p.at) || !(Math.abs(now - p.at) < KEPT_MS)) {
     if (raw !== null) forget(storage);
     return null;
   }
@@ -100,7 +100,11 @@ export function taken(
 ): { replaceUrl: string | null; code: string | null } {
   const params = new URLSearchParams(where.search);
   if (!params.has("ref")) return { replaceUrl: null, code: null };
-  const code = normalizeReferral(params.get("ref"));
+  let code: string | null = null;
+  for (const raw of params.getAll("ref")) {
+    const parsed = normalizeReferral(raw);
+    if (parsed !== null) code = parsed;
+  }
   params.delete("ref");
   const search = params.toString();
   // (the same code again, a link followed twice or carried on from the official site, keeps its first day: its while
@@ -111,8 +115,10 @@ export function taken(
 
 /** The account to claim the code kept as: the newest just handed to the core, else the one it was last tried as. */
 export function claimer(p: Pending, handed: readonly { sub: string }[]): string | null {
-  const last = handed.length > 0 ? handed[handed.length - 1]!.sub : "";
-  if (last !== "") return last;
+  for (let i = handed.length - 1; i >= 0; i--) {
+    const sub = handed[i]!.sub.trim();
+    if (sub !== "") return sub;
+  }
   return p.account ?? null;
 }
 
@@ -164,6 +170,7 @@ export class ReferralClaimer {
   reset(): void {
     this.#auth = new ClientAuthTracker();
     this.#sent = null;
+    this.#again = STALE_AGAIN;
   }
 
   /**
@@ -185,10 +192,13 @@ export class ReferralClaimer {
     if (d.error?.code === "auth_stale" && this.#again > 0) {
       const storage = this.#storage();
       const sent = this.#sent;
-      if (storage && sent && this.#now() - sent.at < KEPT_MS && isKept(storage, sent)) {
+      if (storage && sent && this.#auth.ready && Number.isFinite(sent.at) && Math.abs(this.#now() - sent.at) < KEPT_MS && isKept(storage, sent)) {
         this.#again--;
         // Retry the original claim. Another tab may save a new entry at any time.
-        this.#postClaim(claimRequest(sent.code, sent.account));
+        if (!this.#postClaim(claimRequest(sent.code, sent.account))) {
+          this.#again++;
+          this.#sent = null;
+        }
       }
       return true;
     }
@@ -205,11 +215,16 @@ export class ReferralClaimer {
     if (account === null) return;
     const call = claimCall(storage, p, account);
     this.#sent = { code: p.code, at: p.at, account };
-    this.#postClaim(call);
+    if (!this.#postClaim(call)) this.#sent = null;
   }
 
-  #postClaim(call: ReturnType<typeof claimRequest>): void {
-    this.#post({ ...call, auth: this.#auth.callAuth(call.call, call.params) });
+  #postClaim(call: ReturnType<typeof claimRequest>): boolean {
+    try {
+      this.#post({ ...call, auth: this.#auth.callAuth(call.call, call.params) });
+      return true;
+    } catch {
+      return false;
+    }
   }
 }
 
