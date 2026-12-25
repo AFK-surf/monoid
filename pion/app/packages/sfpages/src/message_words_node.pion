@@ -243,6 +243,9 @@ fn comma_tail_outlines_for(pixel_scale : Double) -> Array[(Array[Double], Bool)]
 /// Comma's outgoing chat bubble tail (`comma_ui::bubble_tail_node`, `chat_message_tail`): sits 8 pt in from the
 /// bubble's right edge and hangs 7 pt under its bottom corner, painted in the bubble's live fill colour.
 fn comma_bubble_tail_node(bubble : view::View, shown : () -> Bool, ground : () -> Int64, curve? : () -> (Double, Double), scale? : () -> Double) -> Unit {
+  if bubble.in_bones() {
+    return
+  }
   bubble.box(fn(t) {
     match (curve, scale) {
       (Some(c), Some(sc)) =>
@@ -568,6 +571,10 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
     }
   }
   v.box(fn(b) {
+    if b.in_bones() {
+      // Draw loading bubbles as one clean block so nested text lines never double-composite at mid-breath alpha.
+      b.bone_whole(.Is(true), loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
+    }
     let bubble_max_w = fn() { Some(mine_most_of((here.width)())) }
     let comma_bubble = sf::comma_look_now()
     // (read only where comma_bubble: the tree is made again as the look changes. Comma's primary button blue in both
@@ -1276,7 +1283,7 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       // (said under it, off the flow, where it is not said beside one thing of it: a phone's column, a narrow pane's,
       // what ends in more than one picture or file side by side; nothing while what follows it goes close under it.
       // Never both: comma_side's place or this one's)
-      let comma_under_overlay = fn() { has_comma_side_time && comma_allows_under_overlay && !comma_side_time() && !is_followed() && comma_transient_under() }
+      let comma_under_overlay = fn() { !r.in_bones() && has_comma_side_time && comma_allows_under_overlay && !comma_side_time() && !is_followed() && comma_transient_under() }
       // (its words, or what leads it, on their way here from the composer: nothing said of it beside or under them
       // till they land)
       let flying_now = fn() {
@@ -1309,6 +1316,9 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       // it says changing never takes room from what it is beside. Made only where it is said beside that one: nowhere
       // else at once, never a copy unseen measured and turning at every frame)
       let comma_side_node = fn(host : view::View, slot : CommaSideSlot, last : () -> Bool, overlay : Bool) {
+        if host.in_bones() {
+          return
+        }
         host.box(fn(anchor) {
           if overlay {
             anchor.over(.Is(true), edges=(Some(0.0), Option::None, Option::None, Some(0.0)), loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
@@ -1412,6 +1422,9 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       // leaves: what it showed fading where it is, what it shows now seen once its place holds it whole, its place
       // making its way between, no words of either cut by it (msg_part_leave_ms))
       let lone = fn() {
+        if r.in_bones() {
+          return false
+        }
         // (Comma's look: its time, its agents yet to take it, 正在发送 with nothing more to say, said off the flow,
         // beside its bubble or under it (comma_under_overlay); what more there is to say of it in the column under it)
         if comma_out_of_flow() {
