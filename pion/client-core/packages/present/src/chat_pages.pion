@@ -501,11 +501,11 @@ pub fn attachment_owner(agents : Array[base_codec::Json]) -> (Option[String], Op
         if upload_owner(pth) is Some(k) { return Some(k) }
         for a in agents {
           let ws = cj_text(cj_at(a, "session"), "workspace").unwrap_or("\u{0}")
-          if pth.starts_with(ws + "/") {
+          if pth.starts_with(ws + "/") || pth.starts_with(ws + "\\") {
             return cj_text(cj_at(a, "session"), "key")
           }
         }
-        if room_owner(pth) is Some(k) { return Some(k) }
+        if room_owner(pth, author) is Some(k) { return Some(k) }
       }
       None => ()
     }
