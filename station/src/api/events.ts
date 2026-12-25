@@ -1899,11 +1899,16 @@ export class Events {
       if (keys.length > 0) {
         const waits = new Map(keys.map((key) => [key, [] as unknown[]]));
         client.heldWaits = waits;
-        void this.deps.heldNow(keys).catch(() => ({}) as Record<string, unknown[]>).then((now) => {
-          if (client.heldWaits !== waits) return;
-          client.heldWaits = undefined;
-          for (const key of keys) for (const message of [...(now[key] ?? []), ...waits.get(key)!]) client.send("live", { ...(message as object), key });
-        });
+        void Promise.resolve()
+          .then(() => this.deps.heldNow!(keys))
+          .catch(() => ({}) as Record<string, unknown[]>)
+          .then((now) => {
+            if (closed || client.heldWaits !== waits) return;
+            client.heldWaits = undefined;
+            const snapshot = now && typeof now === "object" ? now : {};
+            for (const key of keys) for (const message of [...(snapshot[key] ?? []), ...waits.get(key)!]) client.send("live", { ...(message as object), key });
+          })
+          .catch(() => {});
       }
     }
     // Those sessions as they run, on this same stream: each message a `live` event with its key.
@@ -1930,7 +1935,14 @@ export class Events {
       }, viewer);
       if (stop) client.stops.push(stop);
     }
-    if (host) void this.deps.host().then((info) => client.send("host", info), () => {});
+    if (host) {
+      void Promise.resolve()
+        .then(() => this.deps.host())
+        .then((info) => {
+          if (!closed) client.send("host", info);
+        })
+        .catch(() => {});
+    }
     // Read afresh: where the log is as it joins, an id alone (no event), so the next stream goes on from here even when
     // nothing is told meanwhile. On a quiet station a stream without it had no id to go on from, and each that a weak
     // link cut read the whole station again (a dozen reads). Clients from before skip a block without data.
@@ -1969,6 +1981,7 @@ export class Events {
     const remove = () => {
       if (closed) return;
       closed = true;
+      client.heldWaits = undefined;
       wakeReader?.();
       carried?.ended();
       client.hub = undefined;
@@ -2027,6 +2040,7 @@ export class Events {
     let reading = false;
     let again = false;
     const tell = () => {
+      if (stopped) return;
       if (reading) {
         again = true;
         return;
@@ -2035,28 +2049,35 @@ export class Events {
       void (async () => {
         do {
           again = false;
-          const got = await this.deps.logNow(id, lines).catch(() => null);
+          let got: { text: string; outputAt: number | null } | null = null;
+          try {
+            got = await this.deps.logNow(id, lines);
+          } catch {
+            got = null;
+          }
           if (stopped) return;
           const now = got === null ? "none" : JSON.stringify(got);
           if (now === seen) continue;
           seen = now;
           client.send("job-log", { id, lines, text: got?.text ?? "", outputAt: got?.outputAt ?? null });
-        } while (again);
-      })().finally(() => (reading = false));
+        } while (again && !stopped);
+      })()
+        .catch(() => {})
+        .finally(() => { reading = false; });
     };
     tell();
     let watcher: FSWatcher | null = null;
     let pending: (() => void) | null = null;
     const soon = () => {
       // A burst of writes is one event.
-      if (pending) return;
+      if (stopped || pending) return;
       pending = this.time.after(200, () => {
         pending = null;
-        tell();
+        if (!stopped) tell();
       });
     };
     const follow = () => {
-      if (watcher) return;
+      if (stopped || watcher) return;
       try {
         watcher = watch(path, { persistent: false }, soon);
         watcher.on("error", () => {
@@ -2069,15 +2090,19 @@ export class Events {
     };
     follow();
     // A log that was not there yet, or was written anew (its watch then ends), is found again here.
-    const check = this.time.every(5_000, () => {
+    const check = this.time.every(5_000, () => { // timer: re-attach fs.watch on newly created or rotated job log files
+      if (stopped) return;
       follow();
       tell();
     });
     return () => {
+      if (stopped) return;
       stopped = true;
       watcher?.close();
+      watcher = null;
       check();
       pending?.();
+      pending = null;
     };
   }
 
@@ -2092,22 +2117,33 @@ export class Events {
     }
   }
 
+  private hostGen = 0;
+
   private startTimers() {
+    const gen = ++this.hostGen;
+    let hostReading = false;
     this.timers.push(
-      this.time.every(HOST_MS, () => {
-        if (this.hostClients.size === 0) return;
-        void this.deps.host().then((info: any) => {
-          const { checkedAt: _a, uptimeSec: _b, ...shown } = info ?? {};
-          const key = JSON.stringify(shown);
-          if (key === this.lastHost) return;
-          this.lastHost = key;
-          this.deliver([...this.hostClients], `event: host\ndata: ${JSON.stringify(info)}\n\n`);
-        }, () => {});
+      this.time.every(HOST_MS, () => { // timer: local machine sampling for host event streams
+        if (this.hostClients.size === 0 || hostReading) return;
+        hostReading = true;
+        void Promise.resolve()
+          .then(() => this.deps.host())
+          .then((info: any) => {
+            if (gen !== this.hostGen || this.hostClients.size === 0) return;
+            const { checkedAt: _a, uptimeSec: _b, ...shown } = info ?? {};
+            const key = JSON.stringify(shown);
+            if (key === this.lastHost) return;
+            this.lastHost = key;
+            this.deliver([...this.hostClients], `event: host\ndata: ${JSON.stringify(info)}\n\n`);
+          })
+          .catch(() => {})
+          .finally(() => { hostReading = false; });
       }),
     );
   }
 
   private stopTimers() {
+    this.hostGen++;
     this.stopPing?.();
     this.stopPing = null;
     for (const stop of this.timers) stop();
@@ -2451,7 +2487,12 @@ export class Events {
       case "job":
         // A job as a list carries it (`listed`: a schedule's prompt and what woke each run are its own read's alone,
         // `GET /jobs/:id`), so a client holding it puts it in place without reading anything again.
-        this.whenRead(this.deps.readers.read("job", { id: change.id, listed: true }, "zh", TOLD).then((text) => this.emit("job", JSON.parse(text), { sees: { job: change.id } }, `job\0${change.id}`), () => {}));
+        this.whenRead(
+          Promise.resolve()
+            .then(() => this.deps.readers.read("job", { id: change.id, listed: true }, "zh", TOLD))
+            .then((text) => this.emit("job", JSON.parse(text), { sees: { job: change.id } }, `job\0${change.id}`))
+            .catch(() => {}),
+        );
         break;
       case "jobRemoved":
         this.emit("job-removed", { id: change.id, session: change.session }, { sees: { session: change.session } }, `job\0${change.id}`);
