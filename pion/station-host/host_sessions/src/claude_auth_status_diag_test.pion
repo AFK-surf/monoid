@@ -1,0 +1,181 @@
+import "proc"
+
+fn cas_utf8_len(s : String) -> Int {
+  let mut count = 0
+  let mut i = 0
+  while i < s.length() {
+    if (s.code_unit_at(i) & 0xC0) != 0x80 { count += 1 }
+    i += 1
+  }
+  count
+}
+
+test "claude_auth_status_sanitize redacts credentials, emails, URLs, and control chars" {
+  let normal = "launch-socket: /run/monoid/foo.sock: invalid argument"
+  debug_assert(claude_auth_status_sanitize(normal, 240) == normal, "normal error preserved")
+
+  let short_dash = "task-foo disk-check sk-123"
+  debug_assert(claude_auth_status_sanitize(short_dash, 240) == short_dash, "short hyphenated words preserved")
+
+  let url_err = "proxy https://alice:supersecret@proxy.example.com:8080 refused"
+  let url_clean = claude_auth_status_sanitize(url_err, 240)
+  debug_assert(!url_clean.contains("alice") && !url_clean.contains("supersecret"), "URL userinfo redacted")
+  debug_assert(url_clean.contains("proxy.example.com:8080"), "URL host preserved")
+
+  let ctrl = "line1\r\n\t\x1b[31mline2\x7f\u{0085}line3"
+  let ctrl_clean = claude_auth_status_sanitize(ctrl, 240)
+  debug_assert(!ctrl_clean.contains("\n") && !ctrl_clean.contains("\r") && !ctrl_clean.contains("\t"), "control chars flattened")
+  debug_assert(ctrl_clean.contains("line1") && ctrl_clean.contains("line2") && ctrl_clean.contains("line3"), "text preserved")
+
+  let kv = "Authorization: Bearer eyJabc.def.ghi, {\"access_token\":\"tok\\\"123\",\"refresh_token\":\"rt456\",\"empty\":\"\"} CLAUDE_CODE_OAUTH_TOKEN=raw999 ANTHROPIC_API_KEY=k888 Set-Cookie: s=123; Path=/; HttpOnly https://h.example?access_token=qtok&ok=1"
+  let kv_clean = claude_auth_status_sanitize(kv, 400)
+  debug_assert(!kv_clean.contains("eyJabc.def.ghi"), "Bearer value redacted")
+  debug_assert(kv_clean.contains("Authorization: Bearer [REDACTED]"), "Authorization scheme preserved")
+  debug_assert(!kv_clean.contains("tok\\\"123") && !kv_clean.contains("rt456"), "JSON tokens redacted")
+  debug_assert(kv_clean.contains("\"empty\":\"\""), "empty secret stays empty")
+  debug_assert(!kv_clean.contains("raw999") && !kv_clean.contains("k888"), "env tokens redacted")
+  debug_assert(!kv_clean.contains("s=123"), "Set-Cookie value redacted")
+  debug_assert(kv_clean.contains("; Path=/; HttpOnly"), "Set-Cookie attributes preserved")
+  debug_assert(!kv_clean.contains("qtok") && kv_clean.contains("&ok=1"), "query token redacted without eating next param")
+
+  let prefixes = "sk-ant-oat01-secret sk-1234567890ab xoxb-1234-abc ghp_secret123 github_pat_xyz123 AIzaFakeKey123 ya29.fakeToken123"
+  let pref_clean = claude_auth_status_sanitize(prefixes, 240)
+  debug_assert(!pref_clean.contains("oat01") && !pref_clean.contains("1234567890ab"), "sk tokens redacted")
+  debug_assert(!pref_clean.contains("xoxb-") && !pref_clean.contains("ghp_") && !pref_clean.contains("github_pat_"), "vendor prefixes redacted")
+  debug_assert(!pref_clean.contains("AIza") && !pref_clean.contains("ya29."), "google prefixes redacted")
+
+  let extra = "{\"accessToken\":\"cam1\",\"refreshToken\":\"cam2\",\"apiKey\":\"cam3\",\"clientSecret\":\"cam4\",\"access_token\" : \"sp5\"} Cookie: a=111; b=222, next"
+  let extra_clean = claude_auth_status_sanitize(extra, 400)
+  debug_assert(!extra_clean.contains("cam1") && !extra_clean.contains("cam2") && !extra_clean.contains("cam3") && !extra_clean.contains("cam4"), "camelCase JSON secrets redacted")
+  debug_assert(!extra_clean.contains("sp5"), "spaced colon secret redacted")
+  debug_assert(!extra_clean.contains("a=111") && !extra_clean.contains("b=222") && extra_clean.contains(", next"), "all Cookie header pairs redacted")
+
+  let email_raw = "failed for lin@example.com. and \"email\":\"alice+tag@example.org\""
+  let email_clean = claude_auth_status_sanitize(email_raw, 240)
+  debug_assert(!email_clean.contains("lin@example.com") && !email_clean.contains("alice+tag@example.org"), "emails redacted")
+  debug_assert(email_clean.contains("[EMAIL]."), "trailing period preserved after email")
+}
+
+test "claude_auth_status_sanitize and cut_bytes keep UTF-8 boundaries" {
+  let zh = "测试输出超长内容"
+  let trunc = claude_auth_status_sanitize(zh, 5)
+  debug_assert(trunc == "测试输出…", "expected exact UTF-8 truncation, got: " + trunc)
+  debug_assert(cas_utf8_len(trunc) == 5, "truncated char count must be 5")
+
+  // Each CJK char is 3 bytes: 7 bytes must cut to 2 chars (6 bytes).
+  let cut = claude_auth_status_cut_bytes(zh, 7)
+  debug_assert(cut == "测试", "cut_bytes must not split multi-byte char, got: " + cut)
+}
+
+test "claude_auth_status_spawn_error and log_line" {
+  let (short_err, log_detail) = claude_auth_status_spawn_error("No such file or directory: claude\n")
+  debug_assert(short_err == "spawn failed: No such file or directory: claude", "spawn short_err")
+  debug_assert(log_detail == "error=spawn detail=No such file or directory: claude", "spawn log_detail")
+  let line_empty = claude_auth_status_log_line("", log_detail)
+  debug_assert(line_empty.starts_with("accounts: claude auth status failed profile=- "), "empty profile formats as -")
+  let line_pid = claude_auth_status_log_line("prof\r\n1", log_detail)
+  debug_assert(line_pid.starts_with("accounts: claude auth status failed profile=prof 1 "), "profile sanitized")
+}
+
+test "claude_auth_status_classify handles success, cancel, timeout, exit codes, and invalid JSON" {
+  // Cancelled returns Ok(None) with no error.
+  match claude_auth_status_classify(true, true, Ok(proc::ExitStatus::Signaled(9)), "", false, "boom", false) {
+    Ok(None) => ()
+    _ => panic("cancelled must return Ok(None)")
+  }
+
+  // Exit 0 valid JSON signed in.
+  match claude_auth_status_classify(
+    false,
+    false,
+    Ok(proc::ExitStatus::Exited(0)),
+    "{\"loggedIn\":true,\"email\":\"lin@example.com\",\"subscriptionType\":\"max\",\"rateLimitTier\":\"default_claude_max_5x\"}",
+    false,
+    "",
+    false,
+  ) {
+    Ok(Some((signed, email, sub_type, tier))) => {
+      debug_assert(signed && email == "lin@example.com" && sub_type == "max" && tier == "default_claude_max_5x", "exit 0 parsed")
+    }
+    _ => panic("exit 0 valid JSON must succeed")
+  }
+
+  // Exit 1 valid JSON object is signed out (Node parity).
+  match claude_auth_status_classify(false, false, Ok(proc::ExitStatus::Exited(1)), "  {\"loggedIn\":false}\n", false, "", false) {
+    Ok(Some((signed, _, _, _))) => debug_assert(!signed, "exit 1 JSON loggedIn false")
+    _ => panic("exit 1 JSON object must parse as signed out")
+  }
+
+  // Exit 126 with secret in stderr.
+  match claude_auth_status_classify(
+    false,
+    false,
+    Ok(proc::ExitStatus::Exited(126)),
+    "",
+    false,
+    "launch-socket: bad arg\nANTHROPIC_API_KEY=sk-ant-secret999",
+    true,
+  ) {
+    Err((short_err, log_detail)) => {
+      debug_assert(short_err.contains("exit 126") && short_err.contains("launch-socket: bad arg"), "exit 126 short_err")
+      debug_assert(!short_err.contains("secret999") && !log_detail.contains("secret999"), "secret redacted in exit 126")
+      debug_assert(log_detail.contains("exit=126") && log_detail.contains("stderr_truncated=true"), "log includes exit and truncation flag")
+    }
+    _ => panic("exit 126 must return Err")
+  }
+
+  // Timeout keeps truncation flags and redacts stderr/stdout.
+  match claude_auth_status_classify(false, true, Ok(proc::ExitStatus::Signaled(9)), "Bearer tok-out", true, "err Bearer tok-err", false) {
+    Err((short_err, log_detail)) => {
+      debug_assert(short_err.contains("timed out after 30s") && !short_err.contains("tok-err"), "timeout short_err")
+      debug_assert(log_detail.contains("error=timeout") && log_detail.contains("stdout_truncated=true") && !log_detail.contains("tok-out"), "timeout log_detail")
+    }
+    _ => panic("timeout must return Err")
+  }
+
+  // Signaled and wait error.
+  match claude_auth_status_classify(false, false, Ok(proc::ExitStatus::Signaled(15)), "", false, "stopped", false) {
+    Err((short_err, log_detail)) => {
+      debug_assert(short_err.contains("terminated by signal 15"), "signal short_err")
+      debug_assert(log_detail.contains("error=signaled signal=15"), "signal log_detail")
+    }
+    _ => panic("signaled must return Err")
+  }
+  match claude_auth_status_classify(false, false, Err("ECHILD"), "", false, "", false) {
+    Err((short_err, log_detail)) => {
+      debug_assert(short_err.contains("wait failed: ECHILD"), "wait short_err")
+      debug_assert(log_detail.contains("error=wait detail=ECHILD"), "wait log_detail")
+    }
+    _ => panic("wait error must return Err")
+  }
+
+  // Exit 1 non-JSON stdout and exit 0 invalid JSON (with email redacted).
+  match claude_auth_status_classify(false, false, Ok(proc::ExitStatus::Exited(1)), "not signed in", false, "", false) {
+    Err((short_err, log_detail)) => {
+      debug_assert(short_err.contains("exit 1") && short_err.contains("not signed in"), "exit 1 non-json short_err")
+      debug_assert(log_detail.contains("exit=1") && log_detail.contains("stdout=not signed in"), "exit 1 non-json log_detail")
+    }
+    _ => panic("exit 1 non-JSON must return Err")
+  }
+  match claude_auth_status_classify(false, false, Ok(proc::ExitStatus::Exited(0)), "{\"email\":\"lin@example.com\",", false, "", false) {
+    Err((short_err, log_detail)) => {
+      debug_assert(short_err.contains("invalid json exit 0"), "invalid json short_err")
+      debug_assert(!short_err.contains("lin@example.com") && !log_detail.contains("lin@example.com"), "email redacted on invalid json")
+      debug_assert(log_detail.contains("error=invalid_json exit=0") && log_detail.contains("[EMAIL]"), "invalid json log_detail")
+    }
+    _ => panic("exit 0 invalid JSON must return Err")
+  }
+  match claude_auth_status_classify(false, false, Ok(proc::ExitStatus::Exited(0)), "", false, "", false) {
+    Err((_, log_detail)) => debug_assert(log_detail.contains("error=invalid_json exit=0"), "empty stdout logged"),
+    _ => panic("exit 0 empty stdout must return Err")
+  }
+
+  // Bounded short error length.
+  let long_sb = StringBuilder::new()
+  for _ in 0..<400 { long_sb.write_string("e") }
+  let long_err = long_sb.to_string()
+  match claude_auth_status_classify(false, false, Ok(proc::ExitStatus::Exited(2)), "", false, long_err, false) {
+    Err((short_err, _)) => debug_assert(cas_utf8_len(short_err) <= 240 && short_err.contains("…"), "short_err bounded to 240 chars")
+    _ => panic("long stderr exit 2 must return Err")
+  }
+}
