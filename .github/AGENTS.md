@@ -24,7 +24,7 @@
   the branch that changes it (`stable.yml`: on the release branch); all other jobs fetch it or fail saying so. Two merged
   changes of one part's sources need it run again after a rebase. The pipeline builds only missing Pion, zig and Swift
   parts: `natives-build-linux` (`linux-x64`) and `natives-build` (Linux ARM64 and Windows). `check-linux` needs their
-  Linux x64 builds and readers. `workflows/native-cargo-cache.yml` warms the Cargo target of `launcher-windows`' tests.
+  Linux x64 builds and readers. `workflows/native-cargo-cache.yml` warms `launcher-windows` and `shell-apple*` Cargo targets.
   Main jobs bypass the `natives` join used by other workflows and `gate`; queue runs scope `win32-*` to `station`/`station_windows_test`
   and skip `android-arm64`. On main, `workflows/main-natives-linux.yml` publishes
   missing `--linux`/`--mac` archives between `pipeline.yml`'s runs (push + 15m schedule, <=2 fails/SHA; skips active

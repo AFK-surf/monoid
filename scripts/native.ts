@@ -658,6 +658,16 @@ function withGhosttyVt(part: Part): Part {
 }
 
 const SHELL_SOURCES = ["client/shell", "libs/mesh-transport/src", "libs/mesh-transport/Cargo.toml", "client/Cargo.toml", "client/Cargo.lock", "vendor/libadb", "vendor/iroh-mainline-address-lookup", ...VENDORED];
+const SHELL_APPLE_DEP_INPUTS = [
+  "client/Cargo.toml",
+  "client/Cargo.lock",
+  "client/shell/Cargo.toml",
+  "libs/mesh-transport/Cargo.toml",
+  "libs/mesh-transport/src",
+  "vendor/libadb",
+  "vendor/iroh-mainline-address-lookup",
+  ...VENDORED,
+];
 const SHELL_INPUTS = [
   ...SHELL_SOURCES,
   ":(exclude,glob)client/shell/src/**/*tests.rs",
@@ -1181,6 +1191,81 @@ const appleCOldest = (t: Target): Record<string, string> =>
   t === "darwin-arm64"
     ? { CFLAGS_aarch64_apple_darwin: `-mmacosx-version-min=${APPLE_MIN[t]}` }
     : { IPHONEOS_DEPLOYMENT_TARGET: APPLE_MIN[t]! };
+const APPLE_SDKS: Partial<Record<Target, string>> = { "darwin-arm64": "macosx", "ios-arm64": "iphoneos", "ios-sim-arm64": "iphonesimulator" };
+export type AppleCacheSpec = { part: "shell-apple" | "shell-apple-station"; target: Target; slot: string; triple: string; sdk: string };
+export function appleCacheSpec(specArg: string): AppleCacheSpec {
+  const [part, target] = specArg.split(":");
+  if ((part !== "shell-apple" && part !== "shell-apple-station") || !target) {
+    throw new Error(`apple-cache: expected shell-apple:<target> or shell-apple-station:darwin-arm64, got ${specArg}`);
+  }
+  const t = target as Target;
+  if (!P(part).targets.includes(t)) throw new Error(`apple-cache: ${part} has no target ${target}`);
+  const triple = APPLE_TRIPLES[t] ?? fail(`apple-cache: no Apple triple for ${t}`);
+  const sdk = APPLE_SDKS[t] ?? fail(`apple-cache: no Apple SDK for ${t}`);
+  const slot = part === "shell-apple-station" ? "shell-apple-station" : `shell-apple-${t}`;
+  return { part, target: t, slot, triple, sdk };
+}
+export function appleCargoRegKey(): string {
+  const regHash = createHash("sha256").update(readClientLock()).digest("hex").slice(0, 32);
+  return `prebuild-cargo-reg-v1-${regHash}`;
+}
+function appleCacheKey(specArg: string): { slot: string; reg_key: string; prefix: string; key: string } {
+  const spec = appleCacheSpec(specArg);
+  rustTarget(spec.triple);
+  const env = rustEnv();
+  const rustcV = execFileSync("rustc", ["-vV"], { env, encoding: "utf8" }).trim();
+  const sdkVer = execFileSync("xcrun", ["--sdk", spec.sdk, "--show-sdk-version"], { encoding: "utf8" }).trim();
+  const sdkBuild = execFileSync("xcrun", ["--sdk", spec.sdk, "--show-sdk-build-version"], { encoding: "utf8" }).trim();
+  const clangVer = execFileSync("xcrun", ["--sdk", spec.sdk, "clang", "--version"], { encoding: "utf8" }).trim();
+  const recipe = P(spec.part).recipe(spec.target);
+  const tcHash = createHash("sha256")
+    .update(JSON.stringify({ rustcV, sdk: spec.sdk, sdkVer, sdkBuild, clangVer, recipe, mtimes: 1 }))
+    .digest("hex")
+    .slice(0, 16);
+  const depsHash = createHash("sha256")
+    .update(JSON.stringify(inputsByGit(SHELL_APPLE_DEP_INPUTS)))
+    .digest("hex")
+    .slice(0, 32);
+  const prefix = `prebuild-shell-apple-v1-${spec.slot}-${tcHash}`;
+  return { slot: spec.slot, reg_key: appleCargoRegKey(), prefix, key: `${prefix}-${depsHash}` };
+}
+function pruneAppleTargetJunk(dir: string) {
+  if (!existsSync(dir)) return;
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const p = join(dir, e.name);
+    if (e.name === "incremental" || e.name.endsWith(".dSYM")) {
+      rmSync(p, { recursive: true, force: true });
+    } else if (e.isDirectory()) {
+      pruneAppleTargetJunk(p);
+    }
+  }
+}
+/// Warm only the dependency .rlib/.rmeta cache for a shell-apple* slot using the exact build args/env of prebuild,
+/// then strip stillfail-shell itself plus incremental/dSYM so no release artifact is cached or published.
+function warmApple(specArg: string, reportFile: string) {
+  const spec = appleCacheSpec(specArg);
+  const target = targetDir(join(ROOT, "client/target"), spec.slot);
+  rustTarget(spec.triple);
+  const env = rustEnv({ CARGO_TARGET_DIR: target, ...appleCOldest(spec.target) });
+  const baseArgs = spec.part === "shell-apple-station" ? shellAppleStation(spec.target) : shellApple(spec.target);
+  const dashDash = baseArgs.indexOf("--");
+  const cargoArgs = dashDash >= 0
+    ? [...baseArgs.slice(0, dashDash), "--message-format=json-render-diagnostics", ...baseArgs.slice(dashDash)]
+    : [...baseArgs, "--message-format=json-render-diagnostics"];
+  run("cargo", ["clean", "--profile", CLIENT_PROFILE, "-p", "stillfail-shell", "--target", spec.triple], { cwd: join(ROOT, "client"), env });
+  const done = spawnSync("cargo", cargoArgs, {
+    cwd: join(ROOT, "client"),
+    env,
+    encoding: "utf8",
+    maxBuffer: 256 << 20,
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  if (done.error) throw done.error;
+  if (done.status !== 0) throw new Error(`cargo ${cargoArgs.join(" ")}: exit ${done.status ?? done.signal}`);
+  writeFileSync(reportFile, done.stdout ?? "");
+  run("cargo", ["clean", "--profile", CLIENT_PROFILE, "-p", "stillfail-shell", "--target", spec.triple], { cwd: join(ROOT, "client"), env });
+  pruneAppleTargetJunk(target);
+}
 /// The shell's static library for Apple, as scripts/core.sh shell makes it (the crate untouched: a staticlib by rustc),
 /// rebuilt so that rustc says what it links (--print native-static-libs, said only when it builds)
 const shellApple = (t: Target) => [
@@ -2831,6 +2916,24 @@ async function main(argv: string[]) {
         }
         if (any) run("sh", [join(ROOT, "scripts/release-put.sh"), "--files", work], { stdio: "inherit" });
       } finally { rmSync(work, { recursive: true, force: true }); }
+      return;
+    }
+    case "apple-cache-key": {
+      if (args[0] === "--reg-only") {
+        console.log(`reg_key=${appleCargoRegKey()}`);
+        return;
+      }
+      if (!args[0]) throw new Error("apple-cache-key: missing <part>:<target> or --reg-only");
+      const out = appleCacheKey(args[0]);
+      console.log(`slot=${out.slot}`);
+      console.log(`reg_key=${out.reg_key}`);
+      console.log(`prefix=${out.prefix}`);
+      console.log(`key=${out.key}`);
+      return;
+    }
+    case "warm-apple": {
+      if (!args[0] || !args[1]) throw new Error("warm-apple: usage: warm-apple <part>:<target> <report-jsonl>");
+      warmApple(args[0], args[1]);
       return;
     }
     case "prune": {
