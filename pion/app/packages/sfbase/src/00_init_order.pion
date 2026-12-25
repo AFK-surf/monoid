@@ -2718,6 +2718,10 @@ let sent_delay_fresh : collections::OrderedSet[String] = collections::ordered_se
 // origin: sent.mbt:557:1:82:120
 let sent_parts_at : collections::OrderedMap[String, collections::OrderedMap[String, (Double, Double, Double, Double)]] = collections::ordered_map_new()
 
+// (how each part of what was sent looked in the composer, by the send's key: sent_looks_take)
+// monoid-process-global: by the key of one send, taken once by its row, as sent_parts_at is
+let sent_looks_at : collections::OrderedMap[String, Array[(String, SentLook)]] = collections::ordered_map_new()
+
 // origin: sent.mbt:585:1:54:73
 let sent_quote_ids_at : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
 

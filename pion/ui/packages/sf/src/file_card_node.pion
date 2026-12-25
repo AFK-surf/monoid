@@ -20,9 +20,10 @@ import "view"
 /// `pending`: still going up (not `failed`; none said: a card that never goes up, its mark alone, nothing more made for
 /// it), its mark a ring in its place: how far it has come where `progress` says
 /// (0 … 1, the accent's arc), turning where it does not or every byte is gone (确认中). `open`: whether it opens at
-/// all: not, no hover ground and nothing pressed (a file not sent yet has nothing to open). The node.
+/// all: not, no hover ground and nothing pressed (a file not sent yet has nothing to open). `part_made`: told each part
+/// of a pill (`pill`) as it is made: what of it the pill itself holds, and what of that is drawn as the part. The node.
 
-pub fn file_card_node(parent : view::View, tips : TipLayer, name : () -> String, meta : () -> String, failed : () -> Bool, retry : () -> Bool, remove : () -> Bool, retry_label : () -> String, remove_label : () -> String, on_press : (FileCardPress) -> Unit, menu? : (Double, Double) -> Unit, pending? : () -> Bool, progress? : () -> Option[Double], open? : () -> Bool, embedded? : Bool, pill? : Bool, loc~ : String = "") -> view::View {
+pub fn file_card_node(parent : view::View, tips : TipLayer, name : () -> String, meta : () -> String, failed : () -> Bool, retry : () -> Bool, remove : () -> Bool, retry_label : () -> String, remove_label : () -> String, on_press : (FileCardPress) -> Unit, menu? : (Double, Double) -> Unit, pending? : () -> Bool, progress? : () -> Option[Double], open? : () -> Bool, embedded? : Bool, pill? : Bool, part_made? : (FileCardPart, view::View, view::View) -> Unit, loc~ : String = "") -> view::View {
   let progress = match progress { Some(v) => v, None => fn() { Option::None } }
   let open = match open { Some(v) => v, None => fn() { true } }
   let embedded = match embedded { Some(v) => v, None => false }
@@ -78,6 +79,16 @@ pub fn file_card_node(parent : view::View, tips : TipLayer, name : () -> String,
         }
         // (going up: the ring in its mark's place, in the same 20 square, so the pill is as tall and as wide going up
         // as once it is up, nothing of it moving as it lands)
+        // (a box of its own within its place where it is told: drawn apart from its place's ground)
+        let place = m
+        let m = match part_made {
+          Some(told) => {
+            let own = m.box(fn(_) { }, loc="src/controls/file_card_node.pion@ui")
+            told(FileCardPart::Mark, place, own)
+            own
+          }
+          Option::None => m
+        }
         match pending {
           Option::None => pill_mark(m)
           Some(going_up) =>
@@ -90,16 +101,16 @@ pub fn file_card_node(parent : view::View, tips : TipLayer, name : () -> String,
           }, loc="src/controls/file_card_node.pion@ui")
         }
       }, fn(card) {
-        words_node(card, name, fn() {
+        let named = words_node(card, name, fn() {
           ui::text_style(size=.Caption, color=.Fg, leading=.L4, wrap=false, w=.Cut)
         }, loc="src/controls/file_card_node.pion@ui")
         .shrink(.Is(1.0), loc="src/controls/file_card_node.pion@ui")
         .cut_middle(.Is(true))
-        |> ignore
+        if part_made is Some(told) { told(FileCardPart::Name, named, named) }
         card.show(at_once=true, fn() { meta() != "" }, fn(sm) {
           sm.shrink(.Is(0.0), loc="src/controls/file_card_node.pion@ui") |> ignore
-          words_node(sm, meta, fn() { if failed() { card_failed } else { card_meta } }, loc="src/controls/file_card_node.pion@ui")
-          |> ignore
+          let said = words_node(sm, meta, fn() { if failed() { card_failed } else { card_meta } }, loc="src/controls/file_card_node.pion@ui")
+          if part_made is Some(told) { told(FileCardPart::Meta, sm, said) }
         }, loc="src/controls/file_card_node.pion@ui")
         buttons(card)
     })

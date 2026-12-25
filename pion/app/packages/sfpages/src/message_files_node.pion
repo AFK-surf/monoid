@@ -240,7 +240,7 @@ fn media_size(a : sfbase::Attachment, least : Double, side : Double, room : Doub
 /// Any other file of a message as its card (card_item's): pressed, the preview; while the core downloads it, or brings
 /// it after everything else once opened and let go, how far in its size's place, ✕ to call it off; failed, why, ↻ to
 /// ask it again. Held or right clicked, its menu (引用, 在侧边打开, 下载) where.
-fn message_file_card_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, place : MessageFilesAt, a : () -> sfbase::Attachment, by : () -> Option[(String, String, String)], at : () -> String, embedded? : Bool, pill? : Bool, uploading? : () -> Option[(Int, Int, Bool, String)]) -> view::View {
+fn message_file_card_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, place : MessageFilesAt, a : () -> sfbase::Attachment, by : () -> Option[(String, String, String)], at : () -> String, embedded? : Bool, pill? : Bool, uploading? : () -> Option[(Int, Int, Bool, String)], part_made? : (sf::FileCardPart, view::View, view::View) -> Unit) -> view::View {
   let embedded = match embedded { Some(v) => v, None => false }
   let pill = match pill { Some(v) => v, None => false }
   // (still going up, where it is asked (Comma's pills: comma_file_pills_node): its size, how much of it is up, whether
@@ -321,7 +321,7 @@ fn message_file_card_node(parent : view::View, src : sfbase::Source, tips : sf::
       }
     })
     None => Option::None
-  }, open?=match uploading { Some(_) => Some(fn() { !going_up() }), None => Option::None }, embedded=embedded, pill=pill, loc="src/sfpages/message_files_node.pion@stillfail")
+  }, open?=match uploading { Some(_) => Some(fn() { !going_up() }), None => Option::None }, embedded=embedded, pill=pill, part_made?=part_made, loc="src/sfpages/message_files_node.pion@stillfail")
 }
 
 ///|
@@ -416,8 +416,9 @@ fn comma_file_pills_node(parent : view::View, src : sfbase::Source, tips : sf::T
                 // (a box goes the flight, the pill within it drawn as the tuned motion says: sent_file_fly)
                 Some(r) =>
                 item.box(fn(flyer) {
-                  let card = message_file_card_node(flyer, src, tips, place, a, by, at, pill=true, uploading=uploading)
-                  sent_file_fly(fly, flyer, card, part, r, morph=true, ghost=true)
+                  let inside : Array[(sf::FileCardPart, view::View, view::View)] = []
+                  let card = message_file_card_node(flyer, src, tips, place, a, by, at, pill=true, uploading=uploading, part_made=fn(p, place, made) { inside.push((p, place, made)) })
+                  sent_file_fly(fly, flyer, card, part, r, morph=true, ghost=true, inside=inside)
                 }, loc="src/sfpages/message_files_node.pion@stillfail")
                 |> ignore
                 Option::None => message_file_card_node(item, src, tips, place, a, by, at, pill=true, uploading=uploading) |> ignore

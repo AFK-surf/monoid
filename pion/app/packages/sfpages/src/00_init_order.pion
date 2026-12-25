@@ -1621,6 +1621,10 @@ let composer_sent_holds : ui::WindowSlot[collections::OrderedMap[String, () -> U
 // origin: composer_node.mbt:3584:1:53:72
 let composer_sent_parts : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
 
+// (how each tile and card of composer_sent_parts looks now, asked as it is sent: by the same key, let go with its node)
+// monoid-process-global: kept only while its file's row is made, by its composer's key as composer_sent_parts is
+let composer_sent_looks : collections::OrderedMap[String, () -> sfbase::SentLook] = collections::ordered_map_new()
+
 // origin: composer_node.mbt:4128:1:96:115
 let composer_nodes : ui::WindowSlot[collections::OrderedMap[String, (view::View, view::View, motion::NodeWay, motion::NodeWay)]] = ui::WindowSlot::new(fn() { collections::ordered_map_new() })
 
@@ -5699,7 +5703,7 @@ let sent_words_part : String = "words"
 let sent_part_flight : view::Flight = sent_flight(0.0)
 
 // origin: message_words_node.mbt:1048:1:32:32
-let sent_fly_alone : SentFly = SentFly::{ flight: sent_part_flight, delay: 0.0, lead: "", led: fn(_) { }, dy_told: fn(_) { }, stack: Option::None }
+let sent_fly_alone : SentFly = SentFly::{ flight: sent_part_flight, delay: 0.0, lead: "", led: fn(_) { }, dy_told: fn(_) { }, stack: Option::None, looks: [] }
 
 // origin: message_words_node.mbt:1173:1:64:83
 let sent_in_field : collections::OrderedMap[String, Array[(Double, view::View)]] = collections::ordered_map_new()
