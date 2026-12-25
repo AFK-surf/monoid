@@ -169,6 +169,8 @@ export class Notifier {
   private requests = new PushedRecently();
   /// A batch is being gathered (its wait is running).
   private gathering = false;
+  /// Set by `close()` so late reader answers, timers, and post-close calls stop cleanly.
+  private closed = false;
   /// Per-workspace FIFO delivery queues (bounded to `MAX_WS_QUEUE`, dropping oldest on overflow) and active drain set.
   /// An item is one post: one retry unit, one record of what was told, and bound to the enrollment it was made under.
   private wsQueues = new Map<string, QueuedPost[]>();
@@ -212,13 +214,20 @@ export class Notifier {
   }
 
   close() {
+    if (this.closed) return;
+    this.closed = true;
+    this.waiting.length = 0;
+    this.waitingDismiss.length = 0;
+    this.gathering = false;
     this.wsQueues.clear();
+    this.wsDraining.clear();
     this.stop();
     Effect.runFork(Scope.close(this.scope, Exit.void));
   }
 
   /// A turn that ended since the last look: its chats hear how. Looked at here first, so most changes ask nothing.
   private sessionChanged(key: string) {
+    if (this.closed) return;
     const turn = this.store.lastTurn(key);
     if (turn && turn.endedAt === null && this.requests.size && this.cloud.provider() === "stillfail") {
       const ws = this.store.sessionWs(key) ?? this.cloud.home();
@@ -241,6 +250,7 @@ export class Notifier {
 
   /// People's messages and the station's ⚠️ in its own chats.
   private said(thread: number, entries: { n: number; kind: string; authorKind: string; text: string | null; at: number }[]) {
+    if (this.closed) return;
     const worth = entries.some((e) => e.kind === "message" && e.at >= this.since && (e.authorKind === "person" || (e.authorKind === STATION_AUTHOR && (e.text ?? "").startsWith("⚠️")) || (e.authorKind === "agent" && (e.text ?? "").includes("[@"))));
     if (worth) this.ask("saidNotices", { thread, entries, since: this.since, lang: stationLang() });
   }
@@ -248,7 +258,7 @@ export class Notifier {
   /// A person saw a chat's thread on one device (read, archived): each of its sessions pushed to them lately is
   /// dismissed on their others. Nothing pushed, nothing asked of the cloud.
   threadSeen(thread: number, email: string) {
-    if (this.pushedRecently.size === 0 || !email) return;
+    if (this.closed || this.pushedRecently.size === 0 || !email) return;
     let sessions: string[];
     try {
       sessions = this.store.threadSessions(thread).map((m) => m.session);
@@ -261,7 +271,7 @@ export class Notifier {
   /// A person saw a session's chat on one device (read, archived, dismissed or snoozed in 待处理): taken off their
   /// other devices where it was pushed to them lately (PushedRecently), else nothing.
   seen(session: string, email: string) {
-    if (this.pushedRecently.size === 0 || !email) return;
+    if (this.closed || this.pushedRecently.size === 0 || !email) return;
     const ws = this.store.sessionWs(session) ?? this.cloud.home();
     if (ws === null || ws === undefined) return;
     const at = this.now();
@@ -271,13 +281,19 @@ export class Notifier {
   }
 
   private ask(op: string, args: unknown) {
-    void this.readers.read(op, args, stationLang(), { told: true }).then(
-      (text) => {
-        const answer = JSON.parse(text);
-        this.queue((Array.isArray(answer) ? answer : answer.notices).map((n: Notice) => this.timed(n)));
-      },
-      (error) => log.warn("notify", "a notice could not be made", { error: (error as Error).message }),
-    );
+    if (this.closed) return;
+    void this.readers.read(op, args, stationLang(), { told: true })
+      .then((text) => {
+        if (this.closed) return;
+        const answer: unknown = JSON.parse(text);
+        const raw = Array.isArray(answer) ? answer : (answer as { notices?: unknown } | null)?.notices;
+        if (!Array.isArray(raw)) throw new Error("unexpected notice payload");
+        this.queue((raw as Notice[]).map((n) => this.timed(n)));
+      })
+      .catch((error) => {
+        if (this.closed) return;
+        log.warn("notify", "a notice could not be made", { error: error instanceof Error ? error.message : String(error) });
+      });
   }
 
   /// What a chat asks of its person by a login's card, said with how long is left to log in (需要你登录 gh（14 分钟内）):
@@ -310,6 +326,7 @@ export class Notifier {
   /// Enqueues a manager-only push notice when sessions automatically fall back to a pay-as-you-go profile.
   /// Returns true when the notice is accepted (not suppressed by membership or the 4-hour cooldown).
   notifyBilledFallback(info: { workspace: string | null; runtime: string; runtimeTitle: string; profile: string; at: number }, options: { cooled?: boolean } = {}): boolean {
+    if (this.closed) return false;
     const ws = info.workspace ?? this.cloud.home();
     if (ws === null || this.cloud.membership(ws) === null) return false;
     if (!options.cooled && !this.billedCooldown.take(ws, info.runtime, info.at)) return false;
@@ -333,6 +350,7 @@ export class Notifier {
   /// Enqueues a manager-only push notice that a profile's login is over, to be signed in again: one a workspace it serves
   /// (those the station is in), each not told of it within PROFILE_LOGIN_COOLDOWN_MS (`cooldown`). How many were.
   notifyProfileLogin(info: ProfileLoginNotice, cooldown: ProfileLoginCooldown): number {
+    if (this.closed) return 0;
     const notices: Notice[] = [];
     const said = { profile: info.profile, runtime: info.runtimeTitle, station: info.stationName };
     const noticeCode = forPush(code(info.restricted ? "station.notice.profileRestricted" : "station.notice.profileLogin", said));
@@ -358,7 +376,7 @@ export class Notifier {
   }
 
   private queue(notices: Notice[]) {
-    if (notices.length === 0) return;
+    if (this.closed || notices.length === 0) return;
     for (const n of notices) {
       if ((n.kind !== "block" && n.kind !== "failed") || n.audience || !n.to.length || this.cloud.provider() !== "stillfail") continue;
       const ws = n.ws ?? this.store.sessionWs(n.session) ?? this.cloud.home();
@@ -369,12 +387,13 @@ export class Notifier {
   }
 
   private arm() {
-    if (this.gathering) return;
+    if (this.closed || this.gathering) return;
     this.gathering = true;
     void this.run(Effect.sleep(GATHER_MS).pipe(Effect.andThen(Effect.sync(() => this.gathered())))).catch(() => {});
   }
 
   private gathered() {
+    if (this.closed) return;
     this.gathering = false;
     const batch = this.waiting.splice(0, MAX_BATCH);
     const dismissing = this.waitingDismiss.splice(0, MAX_BATCH);
@@ -436,6 +455,10 @@ export class Notifier {
     const self = this;
     return Effect.gen(function* () {
       while (true) {
+        if (self.closed) {
+          self.wsQueues.delete(wsKey);
+          return;
+        }
         const q = self.wsQueues.get(wsKey);
         let next = q?.shift();
         if (!next) {
@@ -483,6 +506,7 @@ export class Notifier {
     const self = this;
     return Effect.gen(function* () {
       for (let attempt = 0; ; attempt++) {
+        if (self.closed) return;
         if (!self.stillEnrolled(enrollment)) {
           log.warn("notify", "notices dropped", { n: notices.length, error: "enrollment changed during notify" });
           return;
@@ -506,6 +530,7 @@ export class Notifier {
           return;
         }
         const error = outcome.failure;
+        if (self.closed) return;
         if (attempt >= NOTIFY_RETRY_BACKOFF_MS.length || !isRetryableNotifyError(error)) {
           log.warn("notify", "notices dropped", { n: notices.length, error: error instanceof Error ? error.message : String(error) });
           return;
