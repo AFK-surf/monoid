@@ -3,93 +3,82 @@ import "host_shim"
 import "mesh_door"
 import "station_common"
 
-/// Live connection-layer peer RTT samples (`peer_id -> rtt_ms`), matching Node `station/src/mesh/peer.ts:661` `rtts()`.
-/// Populated solely from asynchronous `conn.paths` (front `conn.seen`) selected-path `rttMs` on active peer connections,
-/// and cleared when a peer's last active connection closes (`end_exchange`) or fails (`end_unreached`).
+/// An open connection to a peer: the path chosen for it and its round trip there, once said.
+struct ConnRtt {
+  peer : String
+  said : Option[(String, Double)]
+}
+
+/// Live connection-layer round trips, matching Node `station/src/mesh/peer.ts` `rtts()`. Said by `conn.paths` (front
+/// `conn.seen`) alone: asked as a connection opens, and again while someone goes by them (`live_peer_rtts`). Each open
+/// connection keeps its own, path and time together: two to one peer can run on two paths.
 pub struct PeerRttBook {
-  rtts : Mutex[Map[String, Double]]
-  active : Mutex[Map[Int64, String]]
-  probes : Mutex[Map[Int64, (Int64, String)]]
+  active : Mutex[Map[Int64, ConnRtt]]
+  // What was asked and is not answered, by the call's serial: the connection, its peer, and when.
+  probes : Mutex[Map[Int64, (Int64, String, Int64)]]
   // `conn.paths` asked for an ask's meter (ask_meter.pion `meter_path`), by the call's serial.
   meters : Mutex[Map[Int64, AskMeter]]
+  // Asked for by `live_peer_rtts` since the last round of `rtt_tick`, and when that round began (0: none yet).
+  wanted : AtomicInt
+  round_at : Mutex[Int64]
 }
 
 pub fn PeerRttBook::new() -> PeerRttBook {
-  PeerRttBook::{ rtts: Mutex::new(Map::new()), active: Mutex::new(Map::new()), probes: Mutex::new(Map::new()), meters: Mutex::new(Map::new()) }
+  PeerRttBook::{ active: Mutex::new(Map::new()), probes: Mutex::new(Map::new()), meters: Mutex::new(Map::new()), wanted: AtomicInt::new(0), round_at: Mutex::new(0L) }
 }
 
-pub fn PeerRttBook::record(self : PeerRttBook, peer : String, rtt_ms : Double) -> Unit {
-  if peer == "" || !(rtt_ms > 0.0) { return }
-  self.rtts.with_lock(fn(m) {
-    m.set(peer, rtt_ms)
-  })
-}
-
-pub fn PeerRttBook::forget(self : PeerRttBook, peer : String) -> Unit {
-  if peer == "" { return }
-  self.rtts.with_lock(fn(m) {
-    let _ = m.remove(peer)
-  })
-}
-
+/// The round trip last said of each peer, by its newest connection that has one.
 pub fn PeerRttBook::snapshot(self : PeerRttBook) -> Array[(String, Double)] {
-  let out : Array[(String, Double)] = []
-  self.rtts.with_lock(fn(m) {
-    for k in m.keys() {
-      out.push((k, m[k]))
+  let newest : Map[String, (Int64, Double)] = Map::new()
+  self.active.with_lock(fn(a) {
+    for id in a.keys() {
+      let c = a[id]
+      match c.said {
+        Some((_, ms)) if newest.get(c.peer).unwrap_or((-1L, 0.0)).0 < id => newest.set(c.peer, (id, ms))
+        _ => ()
+      }
     }
   })
+  let out : Array[(String, Double)] = []
+  for peer in newest.keys() { out.push((peer, newest[peer].1)) }
   out
 }
 
 pub fn PeerRttBook::on_conn_open(self : PeerRttBook, conn_id : Int64, peer : String) -> Unit {
   if conn_id < 0L || peer == "" { return }
   self.active.with_lock(fn(a) {
-    a.set(conn_id, peer)
+    if !a.contains(conn_id) { a.set(conn_id, ConnRtt::{ peer: peer, said: None }) }
   })
 }
 
-pub fn PeerRttBook::track_probe(self : PeerRttBook, serial : Int64, conn_id : Int64, peer : String) -> Unit {
+/// The path chosen for an open connection and its round trip there; one closed since is not kept.
+pub fn PeerRttBook::said(self : PeerRttBook, conn_id : Int64, peer : String, path : String, rtt_ms : Double) -> Unit {
+  if !(rtt_ms > 0.0) { return }
+  self.active.with_lock(fn(a) {
+    match a.get(conn_id) {
+      Some(c) if c.peer == peer => a.set(conn_id, ConnRtt::{ peer: peer, said: Some((path, rtt_ms)) })
+      _ => ()
+    }
+  })
+}
+
+pub fn PeerRttBook::track_probe(self : PeerRttBook, serial : Int64, conn_id : Int64, peer : String, now : Int64) -> Unit {
   if serial == 0L || conn_id < 0L || peer == "" { return }
   self.probes.with_lock(fn(p) {
-    p.set(serial, (conn_id, peer))
+    p.set(serial, (conn_id, peer, now))
   })
 }
 
-pub fn PeerRttBook::on_conn_close(self : PeerRttBook, conn_id : Int64, peer : String) -> Unit {
+pub fn PeerRttBook::on_conn_close(self : PeerRttBook, conn_id : Int64) -> Unit {
   if conn_id < 0L { return }
-  let still_open = self.active.with_lock(fn(a) {
+  self.active.with_lock(fn(a) {
     let _ = a.remove(conn_id)
-    let mut still_open = false
-    for id in a.keys() {
-      if a[id] == peer { still_open = true; break }
-    }
-    still_open
   })
-  if !still_open && peer != "" {
-    self.forget(peer)
-  }
 }
 
-/// Clears a peer's RTT after a pre-connect dial failure (`connection < 0`) only when
-/// no other active connection to that peer remains open.
-pub fn PeerRttBook::on_dial_failed(self : PeerRttBook, peer : String) -> Unit {
-  if peer == "" { return }
-  let still_open = self.active.with_lock(fn(a) {
-    let mut still_open = false
-    for id in a.keys() {
-      if a[id] == peer { still_open = true; break }
-    }
-    still_open
-  })
-  if !still_open {
-    self.forget(peer)
-  }
-}
-
-/// Extracts `paths.find(p => p.selected)?.rttMs` from front `conn.seen` (`{"paths":[...]}`),
-/// shell `conn.paths` (`{"value":[...]}`), or a raw JSON array `[...]`.
-pub fn selected_path_rtt_ms(raw : base_codec::Json) -> Option[Double] {
+/// The selected path of `conn.paths` (`paths.find(p => p.selected)`), by its relay or address ("": neither said), and its
+/// `rttMs`: of front `conn.seen` (`{"paths":[...]}`), shell `conn.paths` (`{"value":[...]}`), or a raw JSON array.
+pub fn selected_path_rtt(raw : base_codec::Json) -> Option[(String, Double)] {
   let paths = match raw {
     Arr(xs) => xs
     Obj(_) => match base_codec::json_get(raw, "paths") {
@@ -102,23 +91,37 @@ pub fn selected_path_rtt_ms(raw : base_codec::Json) -> Option[Double] {
     _ => return None
   }
   for p in paths {
-    let selected = station_common::json_bool_field(p, "selected").unwrap_or(false)
-    if selected {
-      match base_codec::json_get(p, "rttMs") {
-        Some(Num(ms, _)) if ms > 0.0 => return Some(ms)
-        _ => ()
-      }
+    if !station_common::json_bool_field(p, "selected").unwrap_or(false) { continue }
+    let mut name = ""
+    for key in ["ip", "relay"] {
+      match base_codec::json_get(p, key) { Some(Str(s)) if s != "" => name = s; _ => () }
+    }
+    match base_codec::json_get(p, "rttMs") {
+      Some(Num(ms, _)) if ms > 0.0 => return Some((name, ms))
+      _ => ()
     }
   }
   None
 }
 
-fn Plane::probe_peer_rtt(self : Plane, conn_id : Int64, peer : String) -> Unit {
+/// A connection open to `peer`: its round trip asked for the first time.
+fn Plane::probe_peer_rtt(self : Plane, conn_id : Int64, peer : String, now : Int64) -> Unit {
   if conn_id < 0L || peer == "" { return }
   self.inbox.peer_rtts.on_conn_open(conn_id, peer)
+  self.ask_rtt(conn_id, peer, now)
+}
+
+// Asked of the front as any other call; the shell answers `conn.paths` only as a call of its own (`conn_paths_now`).
+fn Plane::ask_rtt(self : Plane, conn_id : Int64, peer : String, now : Int64) -> Unit {
+  let book = self.inbox.peer_rtts
+  if self.front.is_none() {
+    let (json, error) = conn_paths_now(conn_id)
+    if error == "" { book.paths_said(conn_id, peer, json) }
+    return
+  }
   let args = base_codec::json_obj([("id", base_codec::json_int64(conn_id))])
   let serial = self.issue(mesh_door::ShellEnvelope::{ op: "conn.paths", args: args, bytes: None })
-  self.inbox.peer_rtts.track_probe(serial, conn_id, peer)
+  book.track_probe(serial, conn_id, peer, now)
 }
 
 /// Handles completion of an asynchronous `conn.paths` (front `conn.seen`) RTT probe; returns false if unrelated.
@@ -128,28 +131,61 @@ fn Plane::peer_rtt_completed(self : Plane, d : host_shim::ShellDone) -> Bool {
     if entry.is_some() { let _ = probes.remove(d.id) }
     entry
   })
-  let (conn_id, peer) = match entry { Some(v) => v; None => return false }
-  if d.error != "" { return true }
-  let is_open = self.inbox.peer_rtts.active.with_lock(fn(a) {
-    let is_open = a.get(conn_id) == Some(peer)
-    is_open
-  })
-  if !is_open { return true }
-  match selected_path_rtt_ms(decoded(d.json)) {
-    Some(ms) => self.inbox.record_peer_rtt(peer, ms)
-    None => ()
-  }
+  let (conn_id, peer, _) = match entry { Some(v) => v; None => return false }
+  if d.error == "" { self.inbox.peer_rtts.paths_said(conn_id, peer, d.json) }
   true
 }
 
-pub fn PlaneInbox::record_peer_rtt(self : PlaneInbox, peer : String, rtt_ms : Double) -> Unit {
-  self.peer_rtts.record(peer, rtt_ms)
+fn PeerRttBook::paths_said(self : PeerRttBook, conn_id : Int64, peer : String, json : String) -> Unit {
+  match selected_path_rtt(decoded(json)) {
+    Some((path, ms)) => self.said(conn_id, peer, path, ms)
+    None => ()
+  }
 }
 
-pub fn PlaneInbox::forget_peer_rtt(self : PlaneInbox, peer : String) -> Unit {
-  self.peer_rtts.forget(peer)
+// How often the open connections' round trips are asked again while a backup goes by them, and how long an answer is
+// waited for.
+let RTT_EVERY_MS : Int64 = 1000L
+let RTT_ANSWER_MS : Int64 = 10000L
+
+/// Asks every open connection's round trip again, once `live_peer_rtts` was read since the last round: one taken only as
+/// a connection opened would stand for its whole life, and a raised one hold the backup at its floor meanwhile.
+fn Plane::rtt_tick(self : Plane, now : Int64) -> Unit {
+  let book = self.inbox.peer_rtts
+  if book.wanted.load() == 0 { return }
+  let at = book.round_at.with_lock(fn(at) { at })
+  if at != 0L && now - at < RTT_EVERY_MS { return }
+  book.round_at.set(now)
+  book.wanted.store(0)
+  // (one slow to say holds back itself alone)
+  let asked : Map[Int64, Bool] = Map::new()
+  book.probes.with_lock(fn(p) {
+    for serial in p.keys() {
+      let (conn_id, _, since) = p[serial]
+      if now - since >= RTT_ANSWER_MS { let _ = p.remove(serial) } else { asked.set(conn_id, true) }
+    }
+  })
+  let open : Array[(Int64, String)] = []
+  book.active.with_lock(fn(a) {
+    for id in a.keys() { if !asked.contains(id) { open.push((id, a[id].peer)) } }
+  })
+  for c in open { self.ask_rtt(c.0, c.1, now) }
 }
 
+/// The round trip of each peer with an open connection.
 pub fn PlaneInbox::sample_peer_rtts(self : PlaneInbox) -> Array[(String, Double)] {
   self.peer_rtts.snapshot()
+}
+
+/// Every open connection's round trip now, keyed by its peer and the path it was measured on (another path's least is no
+/// base for it), and asked again for the next read (`Plane::rtt_tick`).
+pub fn PlaneInbox::live_peer_rtts(self : PlaneInbox) -> Array[(String, Double)] {
+  self.peer_rtts.wanted.store(1)
+  let out : Array[(String, Double)] = []
+  self.peer_rtts.active.with_lock(fn(a) {
+    for id in a.keys() {
+      match a[id].said { Some((path, ms)) => out.push((a[id].peer + " " + path, ms)); None => () }
+    }
+  })
+  out
 }
