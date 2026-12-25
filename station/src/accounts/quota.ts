@@ -292,11 +292,13 @@ const claudeWindow = (known: ClaudeWindow, usedPercent: number, resetsAt: number
 /// The allowance `claude -p` told as a turn ran, or as a probe of it did (claude-probe.ts: its `rate_limit_event`'s
 /// `rate_limit_info`), over `before`: the standard windows it names replaced, all other windows (including model-scoped
 /// ones) kept. When `preserveOAuthFields` is true (normal OAuth subscription passive update), also preserves
-/// `/api/oauth/usage`-only fields (`resets`, `resetCount`, `resetExpiries`, `plan`) from `before`. Its `utilization` is
-/// a fraction (0.08: 8%, where /api/oauth/usage says 8) and its `resetsAt` epoch seconds. A window it says `rejected` is
-/// used up. Null where it names no window it can be read for.
-export function claudeRateLimitQuota(info: Json, before: ProfileQuota | null, preserveOAuthFields = false): ProfileQuota | null {
+/// `/api/oauth/usage`-only fields (`scoped`, `resets`, `resetCount`, `resetExpiries`, `plan`) from `before` and
+/// preserving unexpired `resetsAt` when omitted by the event. Its `utilization` is a fraction (0.08: 8%, where
+/// /api/oauth/usage says 8) and its `resetsAt` epoch seconds. A window it says `rejected` is used up. Null where it
+/// names no window it can be read for.
+export function claudeRateLimitQuota(info: Json, before: ProfileQuota | null, preserveOAuthFields = false, now?: number): ProfileQuota | null {
   if (!isObject(info)) return null;
+  const seen = before?.state === "ok" ? before : null;
   const told = new Map<string, QuotaWindow>();
   const windowOf = (kind: string, w: Json): void => {
     const known = CLAUDE_WINDOWS.get(kind);
@@ -304,7 +306,11 @@ export function claudeRateLimitQuota(info: Json, before: ProfileQuota | null, pr
     const rejected = w.status === "rejected";
     const fraction = typeof w.utilization === "number" && Number.isFinite(w.utilization) ? w.utilization : null;
     if (fraction === null && !rejected) return;
-    const resetsAt = typeof w.resetsAt === "number" && Number.isFinite(w.resetsAt) ? at(w.resetsAt) : null;
+    let resetsAt = typeof w.resetsAt === "number" && Number.isFinite(w.resetsAt) ? at(w.resetsAt) : null;
+    if (resetsAt === null && preserveOAuthFields && seen !== null && now !== undefined) {
+      const prev = seen.windows.find((pw) => pw.label === known.label);
+      if (prev && typeof prev.resetsAt === "number" && prev.resetsAt > now) resetsAt = prev.resetsAt;
+    }
     told.set(known.label, claudeWindow(known, rejected ? 100 : percent((fraction ?? 0) * 100), resetsAt));
   };
   if (isObject(info.unifiedWindows)) for (const [kind, w] of Object.entries(info.unifiedWindows)) windowOf(kind, w);
@@ -317,7 +323,6 @@ export function claudeRateLimitQuota(info: Json, before: ProfileQuota | null, pr
     if (w !== undefined) told.set(named.label, { ...w, usedPercent: 100 });
   }
   if (told.size === 0) return null;
-  const seen = before?.state === "ok" ? before : null;
   const kept = seen !== null ? seen.windows.filter((w) => !told.has(w.label)) : [];
   const order = [...CLAUDE_WINDOWS.values()].map((w) => w.label);
   const rank = (label: string) => {
@@ -334,6 +339,7 @@ export function claudeRateLimitQuota(info: Json, before: ProfileQuota | null, pr
       : seen?.extraUsage;
   if (overage !== undefined) q.extraUsage = overage;
   if (preserveOAuthFields && seen !== null) {
+    if (seen.scoped !== undefined) q.scoped = seen.scoped;
     if (seen.resets !== undefined) q.resets = seen.resets;
     if (seen.resetCount !== undefined) q.resetCount = seen.resetCount;
     if (seen.resetExpiries !== undefined) q.resetExpiries = seen.resetExpiries;

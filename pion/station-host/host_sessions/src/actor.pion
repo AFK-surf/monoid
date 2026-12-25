@@ -1991,9 +1991,17 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 }
               }
               Some(Usage(key,turn,generation,info)) => {
+                let prev_q = usage_prev_quota(db, owner, profiles, key, turn)
                 match keep_usage_actor(w,db,owner,profiles,key,turn,generation,info,owner.mono_ms()) {
                   Err(err) => io_eprintln(w,err.message)
-                  Ok(Some((id,moved,changed,urgent))) => { if moved { profiles.status_moved(id) }; if changed { remoting.events.overviews.accounts_changed_or_bg(overview_now(), urgent) } }
+                  Ok(Some((id,moved,changed,urgent))) => {
+                    if moved { profiles.status_moved(id) }
+                    if changed {
+                      on_quota_updated(w, db, owner, id)
+                      profiles.wake_for_reading(w, db, owner, id, prev_q)
+                      remoting.events.overviews.accounts_changed_or_bg(overview_now(), urgent)
+                    }
+                  }
                   Ok(None) => ()
                 }
               }

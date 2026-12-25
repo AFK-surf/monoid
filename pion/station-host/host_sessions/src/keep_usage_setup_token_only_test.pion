@@ -158,25 +158,37 @@ test "keep_usage losslessly updates local OAuth subscriptions, skips borrowed/ma
   kust_write_creds(dir, "cc-login", tok_login, Some("sk-ant-ort01-test-l"), ["user:inference", "user:profile"], exp)
   kust_write_creds(dir, "cc-revoked", tok_revoked, Some("sk-ant-ort01-test-rv"), ["user:inference", "user:profile"], exp)
   kust_write_creds(dir, "cc-setup", tok_setup, None, ["user:inference"], exp)
+  let tok_setup_expired = "sk-ant-oat01-setup-expired"
+  kust_write_creds(dir, "cc-setup-expired", tok_setup_expired, None, ["user:inference"], now - 60000L)
+  let tok_unavail = "sk-ant-oat01-unavail"
+  kust_write_creds(dir, "cc-unavail", tok_unavail, Some("sk-ant-ort01-unavail"), ["user:inference", "user:profile"], exp)
 
   let cfg = base_codec::json_obj([
     ("profiles", base_codec::json_arr([
       kust_profile_entry("cc-oauth", false),
       kust_profile_entry("cc-profile-scope", false),
+      kust_profile_entry("cc-unavail", false),
       kust_profile_entry("cc-borrowed", true),
       kust_profile_entry("cc-machine", false, machine=true),
       kust_profile_entry("cc-restricted", false),
       kust_profile_entry("cc-login", false),
       kust_profile_entry("cc-revoked", false),
       kust_profile_entry("cc-setup", false),
+      kust_profile_entry("cc-setup-expired", false),
     ])),
   ])
   debug_assert(station_sys::write_file_mode(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384, false), "write config.json")
 
   let existing_quota = kust_rich_oauth_quota(now - 120000L)
-  for id in ["cc-oauth", "cc-profile-scope", "cc-borrowed", "cc-machine", "cc-login", "cc-revoked", "cc-setup"] {
+  for id in ["cc-oauth", "cc-profile-scope", "cc-borrowed", "cc-machine", "cc-login", "cc-revoked", "cc-setup", "cc-setup-expired"] {
     keep_quota_at(db, id, existing_quota, now - 120000L)
   }
+  keep_quota_at(db, "cc-unavail", base_codec::json_obj([
+    ("state", base_codec::json_str("unavailable")),
+    ("windows", base_codec::json_arr([])),
+    ("detail", base_codec::json_str("net")),
+    ("checkedAt", sql_db::int64_to_json(now - 120000L)),
+  ]), now - 120000L)
   keep_quota_at(db, "cc-restricted", base_codec::json_obj([
     ("state", base_codec::json_str("blocked")),
     ("restricted", base_codec::json_bool(true)),
@@ -193,12 +205,14 @@ test "keep_usage losslessly updates local OAuth subscriptions, skips borrowed/ma
   for pair in [
     ("chat:oauth", "t-oauth", "cc-oauth"),
     ("chat:profile-scope", "t-profile-scope", "cc-profile-scope"),
+    ("chat:unavail", "t-unavail", "cc-unavail"),
     ("chat:borrowed", "t-borrowed", "cc-borrowed"),
     ("chat:machine", "t-machine", "cc-machine"),
     ("chat:restricted", "t-restricted", "cc-restricted"),
     ("chat:login", "t-login", "cc-login"),
     ("chat:revoked", "t-revoked", "cc-revoked"),
     ("chat:setup", "t-setup", "cc-setup"),
+    ("chat:setup-expired", "t-setup-expired", "cc-setup-expired"),
   ] {
     kust_seed_session(db, owner, pair.0, pair.1, pair.2)
   }
@@ -217,6 +231,22 @@ test "keep_usage losslessly updates local OAuth subscriptions, skips borrowed/ma
   debug_assert(!q_oauth.contains("\"seenAt\""), "normal oauth must NOT write seenAt: " + q_oauth)
   debug_assert(owner.quota_generation.get("cc-oauth").is_none(), "normal oauth must NOT set owner.quota_generation")
   debug_assert(kust_quota_hours_count(db, "cc-oauth") == 1L, "normal oauth writes 1 quota hour")
+  let hours_row = match db.first("SELECT windows_json FROM profile_quota_hours WHERE profile='cc-oauth'", []) {
+    Ok(Some(r)) => text_column(r, "windows_json")
+    _ => ""
+  }
+  debug_assert(hours_row.contains("\"scope\":\"Fable\""), "profile_quota_hours preserves Fable scoped window: " + hours_row)
+
+  // 1b) Non-ok (unavailable) -> ok establishes fresh reading without seenAt.
+  let res_u = keep_usage(w, db, owner, tokens, "chat:unavail", "t-unavail", crypto::sha256_hex(tok_unavail.to_bytes()), raw)
+  debug_assert(match res_u { Ok(Some(("cc-unavail", _))) => true; _ => false }, "unavailable -> ok updates usage")
+  let q_u = kust_stored_quota(db, "cc-unavail")
+  debug_assert(q_u.contains("\"state\":\"ok\"") && q_u.contains("\"usedPercent\":42") && !q_u.contains("\"seenAt\""), "unavailable -> ok has no seenAt: " + q_u)
+
+  // 1c) Expired setup-token MUST NOT fall through to OAuth.
+  debug_assert(usage_token_kind(w, owner, "cc-setup-expired").is_none(), "expired setup-token returns None, never falls through to OAuth")
+  let res_se = keep_usage(w, db, owner, tokens, "chat:setup-expired", "t-setup-expired", crypto::sha256_hex(tok_setup_expired.to_bytes()), raw)
+  debug_assert(match res_se { Ok(None) => true; _ => false }, "expired setup-token ignored")
 
   // 2) Login without refreshToken but carrying user:profile scope: treated as OAuth (not setup-token), losslessly merged, no seenAt.
   let res_ps = keep_usage(w, db, owner, tokens, "chat:profile-scope", "t-profile-scope", crypto::sha256_hex(tok_profile_scope.to_bytes()), raw)
@@ -275,9 +305,15 @@ test "keep_usage_actor_classified OAuth 60s write throttle, 5h..7h fallback defe
 
   let token_fn = fn(id : String) -> Option[String] { if id == "cc" { Some(tok) } else { None } }
   let is_setup_fn = fn(_ : String) -> Bool { false }
-  let raw_30 = "{\"unifiedWindows\":{\"five_hour\":{\"utilization\":0.30,\"status\":\"allowed\"},\"seven_day\":{\"utilization\":0.20,\"status\":\"allowed\"}}}"
-  let raw_35 = "{\"unifiedWindows\":{\"five_hour\":{\"utilization\":0.35,\"status\":\"allowed\"},\"seven_day\":{\"utilization\":0.20,\"status\":\"allowed\"}}}"
-  let raw_100 = "{\"unifiedWindows\":{\"five_hour\":{\"utilization\":1.0,\"status\":\"rejected\"},\"seven_day\":{\"utilization\":0.20,\"status\":\"allowed\"}}}"
+  let reset_sec = (base + 10800000L) / 1000L
+  let raw_30 = "{\"unifiedWindows\":{\"five_hour\":{\"utilization\":0.30,\"status\":\"allowed\",\"resetsAt\":" + reset_sec.to_string() + "},\"seven_day\":{\"utilization\":0.20,\"status\":\"allowed\"}}}"
+  let raw_30_jitter = "{\"unifiedWindows\":{\"five_hour\":{\"utilization\":0.30,\"status\":\"allowed\",\"resetsAt\":" + reset_sec.to_string() + ".504},\"seven_day\":{\"utilization\":0.20,\"status\":\"allowed\"}}}"
+  let raw_30_no_reset = "{\"unifiedWindows\":{\"five_hour\":{\"utilization\":0.30,\"status\":\"allowed\"},\"seven_day\":{\"utilization\":0.20,\"status\":\"allowed\"}}}"
+  let raw_35 = "{\"unifiedWindows\":{\"five_hour\":{\"utilization\":0.35,\"status\":\"allowed\",\"resetsAt\":" + reset_sec.to_string() + "},\"seven_day\":{\"utilization\":0.20,\"status\":\"allowed\"}}}"
+  let raw_100 = "{\"unifiedWindows\":{\"five_hour\":{\"utilization\":1.0,\"status\":\"rejected\",\"resetsAt\":" + reset_sec.to_string() + "},\"seven_day\":{\"utilization\":0.20,\"status\":\"allowed\"}}}"
+
+  // 0) usage_prev_quota returns the active turn's previous quota for actor.pion Request::Usage wake_for_reading.
+  debug_assert(usage_prev_quota(db, owner, door, "s1", "t1").is_some(), "usage_prev_quota finds stored quota before update")
 
   // 1) Value change writes immediately and defers claude_due to base + 6h (random=0.5).
   let r1 = keep_usage_actor_classified(db, owner, door, "s1", "t1", gen, raw_30, base, base, token_fn, is_setup_token=is_setup_fn, random=fn() { 0.5 })
@@ -285,17 +321,20 @@ test "keep_usage_actor_classified OAuth 60s write throttle, 5h..7h fallback defe
   debug_assert(kust_stored_quota_at(db, "cc") == base, "DB updated at base")
   debug_assert(door.tokens.claude_due.get("cc") == Some(base + 21600000L), "claude_due deferred to +6h")
 
-  // 2) Identical value within 60s (+30s): throttled (changed=false, no DB write, no PendingStatusWrites), claude_due NOT re-rolled.
-  let r2 = keep_usage_actor_classified(db, owner, door, "s1", "t1", gen, raw_30, base + 30000L, base + 30000L, token_fn, is_setup_token=is_setup_fn, random=fn() { 1.0 })
-  debug_assert(r2 is Ok(Some(("cc", false, false, false))), "identical within 60s throttled")
+  // 2) Identical value (including sub-minute resetsAt jitter .504 vs .000 and omitted resetsAt preserving unexpired value) within 60s (+30s): throttled.
+  let r2 = keep_usage_actor_classified(db, owner, door, "s1", "t1", gen, raw_30_jitter, base + 30000L, base + 30000L, token_fn, is_setup_token=is_setup_fn, random=fn() { 1.0 })
+  debug_assert(r2 is Ok(Some(("cc", false, false, false))), "sub-minute resetsAt jitter within 60s throttled")
+  let r2b = keep_usage_actor_classified(db, owner, door, "s1", "t1", gen, raw_30_no_reset, base + 35000L, base + 35000L, token_fn, is_setup_token=is_setup_fn, random=fn() { 1.0 })
+  debug_assert(r2b is Ok(Some(("cc", false, false, false))), "omitted resetsAt preserves unexpired value and stays throttled")
   debug_assert(kust_stored_quota_at(db, "cc") == base, "DB timestamp unchanged when throttled")
   debug_assert(!door.tokens.status_writes.rows.contains("cc"), "no pending status write queued when throttled")
   debug_assert(door.tokens.claude_due.get("cc") == Some(base + 21600000L), "claude_due not re-rolled while >= now+5h")
 
-  // 3) Identical value at >=60s (+60s): writes through.
-  let r3 = keep_usage_actor_classified(db, owner, door, "s1", "t1", gen, raw_30, base + 60000L, base + 60000L, token_fn, is_setup_token=is_setup_fn, random=fn() { 0.0 })
+  // 3) Identical value at >=60s (+60s) with omitted resetsAt: writes through and preserves unexpired resetsAt.
+  let r3 = keep_usage_actor_classified(db, owner, door, "s1", "t1", gen, raw_30_no_reset, base + 60000L, base + 60000L, token_fn, is_setup_token=is_setup_fn, random=fn() { 0.0 })
   debug_assert(r3 is Ok(Some(("cc", false, true, false))), "identical at >=60s writes")
   debug_assert(kust_stored_quota_at(db, "cc") == base + 60000L, "DB updated at +60s")
+  debug_assert(kust_stored_quota(db, "cc").contains((base + 10800000L).to_string()), "unexpired resetsAt preserved when omitted by event")
 
   // 4) Backwards wall-clock jump (at < last_at): writes immediately instead of getting stuck.
   let r_back = keep_usage_actor_classified(db, owner, door, "s1", "t1", gen, raw_30, base + 61000L, base + 50000L, token_fn, is_setup_token=is_setup_fn, random=fn() { 0.0 })
@@ -305,9 +344,11 @@ test "keep_usage_actor_classified OAuth 60s write throttle, 5h..7h fallback defe
   let r4 = keep_usage_actor_classified(db, owner, door, "s1", "t1", gen, raw_35, base + 62000L, base + 55000L, token_fn, is_setup_token=is_setup_fn, random=fn() { 0.0 })
   debug_assert(r4 is Ok(Some(("cc", false, true, false))), "value change bypasses 60s throttle")
 
-  // 6) Urgent 100%/rejected and recovery bypass 60s throttle immediately.
+  // 6) Transition to 100%/rejected writes urgently; steady-state 100% -> 100% within 60s is THROTTLED; recovery writes urgently.
   let r5 = keep_usage_actor_classified(db, owner, door, "s1", "t1", gen, raw_100, base + 63000L, base + 56000L, token_fn, is_setup_token=is_setup_fn, random=fn() { 0.0 })
-  debug_assert(r5 is Ok(Some(("cc", true, true, true))), "100%/rejected bypasses throttle urgently")
+  debug_assert(r5 is Ok(Some(("cc", true, true, true))), "100%/rejected transition bypasses throttle urgently")
+  let r5_steady = keep_usage_actor_classified(db, owner, door, "s1", "t1", gen, raw_100, base + 63500L, base + 56500L, token_fn, is_setup_token=is_setup_fn, random=fn() { 0.0 })
+  debug_assert(r5_steady is Ok(Some(("cc", false, false, false))), "steady-state 100% -> 100% within 60s must be throttled")
   let r6 = keep_usage_actor_classified(db, owner, door, "s1", "t1", gen, raw_35, base + 64000L, base + 57000L, token_fn, is_setup_token=is_setup_fn, random=fn() { 0.0 })
   debug_assert(r6 is Ok(Some(("cc", true, true, true))), "recovery from 100% bypasses throttle urgently")
 
