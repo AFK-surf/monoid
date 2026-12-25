@@ -391,6 +391,7 @@ pub fn codex_reset_launch(w : World, data : String, raw : base_codec::Json, stat
   let os = station_sys::os_name()
   let sep = path_sep(os)
   let set = codex_reset_env(profile, station_env, agent_env, sep, fn(p : String) -> Bool { fs_exists(w, p) })
+  own_nodes_in_set(data, station_env, set)
   let pool_borrowed = match raw {
     Obj(_) => Some(host_upkeep::is_pool_borrowed_profile(raw))
     _ => None

@@ -11,7 +11,7 @@ import "station_sys"
 /// Completes `env_set` and `env_unset` (a child's `proc::SpawnOptions`) for profile `profile_id`: what `env_set` holds
 /// already is the caller's and stays, what `env_unset` or `scrubbed` names comes from nowhere. Err where the account's
 /// way out is refused: the program is not started then. `share_id` and `pool_borrowed` are read of its entry where the
-/// caller does not say them.
+/// caller does not say them. The station's own Node directories are put behind its PATH (`own_nodes_in_set`).
 pub fn account_child_env(
   w : World,
   data : String,
@@ -26,6 +26,7 @@ pub fn account_child_env(
   let cfg = if data == "" { base_codec::json_null() } else { disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()) }
   let entry = if data == "" || profile_id == "" { base_codec::json_null() } else { profile_entry_json(w, data, profile_id) }
   host_upkeep::account_env_over(station_env, agent_env_of(cfg), host_upkeep::profile_proxy_vars(entry), env_set, env_unset, scrubbed=scrubbed)
+  own_nodes_in_set(data, station_env, env_set)
   let share = if share_id != "" { share_id } else { field(prop(entry, "share"), "id") }
   let borrowed = match (pool_borrowed, entry) {
     (Some(b), _) => Some(b)
@@ -41,8 +42,20 @@ pub fn account_child_env(
   Ok(())
 }
 
+// Puts the station's own Node directories behind the PATH a program is given by `set` over `station_env`, as a chat's
+// launch has them (launch.pion `apply_own_node_path_to_launch`): a runtime installed from the updates page is there
+// alone. With none of them `set` stays as it is.
+fn own_nodes_in_set(data : String, station_env : Array[(String, String)], set : Map[String, String]) -> Unit {
+  let os = station_sys::os_name()
+  let env : Array[(String, String)] = []
+  for name in set.keys() { env.push((name, set[name])) }
+  let base = if os == "win32" { station_drivers::env_get_ci(station_env, "PATH") } else { station_drivers::env_get(station_env, "PATH") }
+  host_upkeep::apply_own_nodes_to_env(env, base.unwrap_or(""), data, os, station_sys::arch_name())
+  for kv in env { set.set(kv.0, kv.1) }
+}
+
 /// The whole environment a sign-in starts from (accounts/login.ts, logins/index.ts `startEnv(SCRUBBED)`): the
-/// station's variables, its `agentEnv` and `own_proxy` over them, less what `scrubbed` says. `proxied`: false where the
+/// station's variables, its `agentEnv` and `own_proxy` over them, less what `scrubbed` says, its own Node directories behind its PATH. `proxied`: false where the
 /// sign-in goes out through a proxy of its own, which its caller sets: none of these names one then.
 fn sign_in_env(data : String, scrubbed : (String) -> Bool, own_proxy~ : Array[(String, String)] = [], proxied~ : Bool = true, station_env~ : Array[(String, String)] = station_environment()) -> Array[(String, String)] {
   let cfg = base_codec::json_obj(read_config_fields_local(data))
@@ -55,6 +68,7 @@ fn sign_in_env(data : String, scrubbed : (String) -> Bool, own_proxy~ : Array[(S
   let set : Map[String, String] = Map::new()
   let unset : Array[String] = []
   host_upkeep::account_env_over(station, keep(agent_env_of(cfg)), keep(own_proxy), set, unset)
+  own_nodes_in_set(data, station, set)
   host_upkeep::env_completed(station, set, unset)
 }
 

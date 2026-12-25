@@ -196,3 +196,29 @@ test "account env: a sign-in goes by agentEnv, its callback on this machine past
   }
   ace_gone(root)
 }
+
+// A runtime installed from the updates page is in the station's own Node directories alone, on no PATH of the station's.
+test "account env: a runtime in the station's own Node directories is found by a sign-in, a check and Codex's app-server" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let root = ace_root("{\"profiles\":[{\"id\":\"cx\",\"runtime\":\"codex\",\"home\":\"homes/cx\",\"access\":{\"kind\":\"subscription\"}}]}")
+  let own = root + "/node/global/bin"
+  let _ = station_sys::mkdir_p(own)
+  let _ = station_sys::mkdir_p(root + "/homes/cx")
+  debug_assert(station_sys::write_file_mode(own + "/codex", ("#!/bin/sh\necho ran > '" + root + "/ran'\necho 'Logged in using ChatGPT'\n").to_bytes(), 493, false), "codex")
+  let station = [("PATH", "/bin")]
+  let want = Some("/bin:" + own)
+  debug_assert(station_drivers::env_get(sign_in_env(root, is_scrubbed_login_var, station_env=station), "PATH") == want, "a sign-in")
+  let set : Map[String, String] = Map::new()
+  debug_assert(account_child_env(w, root, "cx", set, [], station_env=station) is Ok(_) && set.get("PATH") == want, "a check")
+  match codex_reset_launch(w, root, profile_entry_json(w, root, "cx"), station) {
+    Ok((_, env, _)) => debug_assert(env.get("PATH") == want, "Codex's app-server")
+    Err(e) => panic(e)
+  }
+  // (a `codex` on this machine's PATH would be started before it)
+  if !program_on_path(w, "codex") {
+    let said = base_codec::json_stringify(check_profile_full(w, host_runtime::CancelToken::new(), root, profile_entry_json(w, root, "cx"), false))
+    debug_assert(station_sys::read_file_strict(root + "/ran").is_ok(), "the check never started it: " + said)
+  }
+  ace_gone(root)
+}
