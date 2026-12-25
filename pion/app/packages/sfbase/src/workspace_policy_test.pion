@@ -103,6 +103,8 @@ test "a page of a hidden feature: the stack goes back to the page under it, Home
   wp_must(route_feature(settings::Route::Archive) == "archive", "settings' archive")
   wp_must(route_feature(settings::Route::Hub) == "stations" && route_feature(settings::Route::Scheduling) == "stations", "hub, scheduling")
   wp_must(page_feature(Page::Place("plugin:x")) == "plugins", "a plugin's applet")
+  wp_must(page_feature(Page::Place("monoid-link")) == "" && route_feature(settings::Route::Plugin("monoid-link")) == "", "built-in monoid.link unaffected by workspace hidden plugins")
+  wp_must(workspace_place_allowed("corp", "monoid-link"), "built-in monoid.link place always allowed")
   wp_must(page_feature(Page::Screen(ScreenAt::{ station: "corp/st", screen: "s", title: "", until_gone: false })) == "remote", "a screen")
   wp_must(page_feature(Page::Terminal(TerminalAt::{ station: "corp/st", terminal: "t", watch: false, cwd: "" })) == "remote", "a terminal")
   wp_must(pages_hidden_from("corp", [Page::Home, Page::Settings, Page::Setting(settings::Route::General)]) is None, "none hidden")

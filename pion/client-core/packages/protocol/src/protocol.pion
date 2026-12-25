@@ -149,6 +149,7 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
   name == "passwords" ||
   name == "driveTransfers" ||
   name == "filesTabs" ||
+  name == "linkRooms" ||
   name == "hubNet" {
     return Some([("workspace", req_s.0, req_s.1)])
   }
@@ -735,6 +736,7 @@ pub fn is_sensitive_topic(t : Topic) -> Bool {
   n == "lockPrompts" ||
   n == "vaults" ||
   n == "passwords" ||
+  n == "linkRooms" ||
   n == "plugins" ||
   n == "plugin" ||
   n == "sttSession" ||

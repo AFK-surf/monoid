@@ -189,6 +189,8 @@ export const TOPICS = {
   lockPrompts: {},
   vaults: { workspace: S },
   passwords: { workspace: S },
+  /// Where this person's AI says each monoid.link chat it is in stands, of all the workspace's stations (cc_link_rooms.pion).
+  linkRooms: { workspace: S },
   /// A workspace's plugins installed on one of its stations (its id), a page of rows at a time (views/plugins.ts).
   plugins: { workspace: S, station: S, page: ["u32", "skip"] },
   /// One plugin installed on a station, whole (views/plugins.ts).

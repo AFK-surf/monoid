@@ -9,6 +9,7 @@ host = { workspace = true }
 hostapi = { workspace = true }
 sf_assets_native = { workspace = true }
 sfapp_assets_native = { path = "../sfapp_assets_native" }
+sflink_native = { path = "../sflink_native" }
 sfnoel = { path = "../sfnoel" }
 sfnoel_threep = { path = "../sfnoel_threep" }
 sfskydive_native = { path = "../sfskydive_native" }
@@ -37,6 +38,7 @@ cc_flags = [
   "-O2",
   "-fobjc-arc",
   "-DPION_CORE_IN_PION_APP",
+  "-DSTILLFAIL_WITH_SFLINK",
   "-I../../../client-core/packages/core_abi/native",
   "-I../../native",
   "-I../core/native",
@@ -73,6 +75,7 @@ cc_flags = [
   "-O2",
   "-fobjc-arc",
   "-DPION_CORE_IN_PION_APP",
+  "-DSTILLFAIL_WITH_SFLINK",
   "-I../../../client-core/packages/core_abi/native",
   "-I../../native",
   "-I../core/native",
@@ -104,6 +107,7 @@ c_sources = [
 cc_flags = [
   "-O2",
   "-DPION_CORE_IN_PION_APP",
+  "-DSTILLFAIL_WITH_SFLINK",
   "-I../../../client-core/packages/core_abi/native",
   "-I../../native",
   "-I../core/native",
@@ -140,6 +144,7 @@ c_sources = [
 cc_flags = [
   "-O2",
   "-DPION_CORE_IN_PION_APP",
+  "-DSTILLFAIL_WITH_SFLINK",
   # (the MSVC CRT calls getenv, _wgetenv and _snwprintf unsafe; the station and glue use them as their POSIX twins)
   "-D_CRT_SECURE_NO_WARNINGS",
   "-I../../../client-core/packages/core_abi/native",
@@ -164,6 +169,7 @@ cc_flags = [
   "-O2",
   "-fPIC",
   "-DPION_CORE_IN_PION_APP",
+  "-DSTILLFAIL_WITH_SFLINK",
   "-I../../../client-core/packages/core_abi/native",
   "-I../../native",
   "-I../core/native",
