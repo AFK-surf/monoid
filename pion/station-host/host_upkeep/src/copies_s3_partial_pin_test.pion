@@ -36,7 +36,7 @@ fn s3_partial_pin_case(order : String) -> Unit {
   let send_a = rig.bucket.send(a.bucket)
   let send_b = rig.bucket.send(b.bucket)
   let warnings : Array[String] = []
-  let archive = CloudArchive::new(CloudArchiveConfig::{ ..template.cfg, backup:fn() { backup },
+  let archive = ca_archive(CloudArchiveConfig::{ ..template.cfg, backup:fn() { backup },
     send:fn(method,url,headers,body) {
       let path = url.split("?")[0]
       let path_a = "http://127.0.0.1:9000/"+a.bucket

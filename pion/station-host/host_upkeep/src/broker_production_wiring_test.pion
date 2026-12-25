@@ -1098,7 +1098,7 @@ fn bpw_cloud(
   send : (String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String],
   days : Int = 7,
 ) -> CloudArchive {
-  CloudArchive::new(CloudArchiveConfig::{
+  ca_archive(CloudArchiveConfig::{
     joined: fn() { None }, disk: fn() { None }, changed: fn() { }, home_again_most: 16,
     data: rig.root,
     origin: CA_ORIGIN,
