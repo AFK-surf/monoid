@@ -417,10 +417,29 @@ fn CloudArchive::with_catalogs_still(self : CloudArchive, scopes : Array[(statio
 
 fn CloudArchive::evict_round(self : CloudArchive, db : sql_db::Db, candidates : Array[String],
   before : Map[String, Option[station_store::CloudCursor]], now : Int64, days : Int, evict_most : Int) -> Int {
+  // (every one waiting out its backoff: nothing to check, no catalog waited for)
+  let live : Array[String] = []
+  for anchor in candidates { if !self.evict_backed_off(anchor, now) { live.push(anchor) } }
+  if live.length() == 0 { return 0 }
   let wait = if self.cfg.seal_wait_ms < CLOUD_EVICT_WAIT_MS { self.cfg.seal_wait_ms } else { CLOUD_EVICT_WAIT_MS }
-  self.with_catalogs_still(self.evict_scopes(db, candidates), 0, clock_monotonic_us() + wait * 1000L, fn() {
+  self.with_catalogs_still(self.evict_scopes(db, live), 0, clock_monotonic_us() + wait * 1000L, fn() {
     self.evict_checked(db, candidates, before, now, days, evict_most)
   })
+}
+
+/// Whether `anchor`'s check ran out of a round's time lately and waits out its backoff (`evict_backoff`); one set further
+/// ahead than the longest backoff (a clock set back) holds back nothing.
+fn CloudArchive::evict_backed_off(self : CloudArchive, anchor : String, now : Int64) -> Bool {
+  match self.evict_backoff.get(anchor) {
+    Some((_, until)) => now < until && until - now <= CLOUD_EVICT_BACKOFF_MS[CLOUD_EVICT_BACKOFF_MS.length() - 1]
+    None => false
+  }
+}
+
+fn CloudArchive::back_off_evict(self : CloudArchive, anchor : String, now : Int64) -> Unit {
+  let times = match self.evict_backoff.get(anchor) { Some((n, _)) => n; None => 0 }
+  let last = CLOUD_EVICT_BACKOFF_MS.length() - 1
+  self.evict_backoff.set(anchor, (times + 1, now + CLOUD_EVICT_BACKOFF_MS[if times < last { times } else { last }]))
 }
 
 fn CloudArchive::evict_checked(self : CloudArchive, db : sql_db::Db, candidates : Array[String],
@@ -429,7 +448,8 @@ fn CloudArchive::evict_checked(self : CloudArchive, db : sql_db::Db, candidates 
   // verified, each local file hashed), then all still as they were checked let go in one run (`evict_prepared`), the
   // copies told once: they fold their generation once for the round, not once as the first goes and again for the rest.
   // The check has an end (`CLOUD_EVICT_CHECK_MS`), and the small go first: one too large for it holds back none of the
-  // others, nor what is to be sealed after.
+  // others, nor what is to be sealed after. The one whose check the end cut waits out a backoff of its own
+  // (`back_off_evict`); those checked in time before it, and the rest, go on as ever.
   let prepared : Array[PreparedEvict] = []
   let looked : Map[String, Bool] = Map::new()
   let mut over = false
@@ -439,7 +459,16 @@ fn CloudArchive::evict_checked(self : CloudArchive, db : sql_db::Db, candidates 
     if self.check_over() { over = true; break }
     if prepared.length()>=evict_most { break }
     looked.set(anchor, true)
-    match self.prepare_evict_if_due(db,anchor,now,days) {
+    if self.evict_backed_off(anchor, now) { continue }
+    let result = self.prepare_evict_if_due(db,anchor,now,days)
+    match result {
+      Ok(Some(_)) => { let _ = self.evict_backoff.remove(anchor) }
+      _ if self.is_stopping() => ()
+      _ if self.check_over() => self.back_off_evict(anchor, now)
+      Ok(None) => { let _ = self.evict_backoff.remove(anchor) }
+      Err(_) => ()
+    }
+    match result {
       Ok(Some(p)) => prepared.push(p)
       Ok(None) => ()
       Err(e) => {
@@ -455,14 +484,11 @@ fn CloudArchive::evict_checked(self : CloudArchive, db : sql_db::Db, candidates 
   self.check_until = None
   // (a stop while archives were checked: none let go, no round's time kept)
   if self.is_stopping() { return 0 }
-  if over {
-    // (this process checks no more until a round may again let go, so sealing has the time between)
-    self.last_evict_at = Some(now)
-  } else {
-    // (the rest go next round, from the first not looked at for it: never passed over until the cursor comes round)
-    for anchor in candidates {
-      if !looked.contains(anchor) { self.cursor = before.get(anchor).unwrap_or(None); break }
-    }
+  // (this round's check spent: what it seals waits for a later round's)
+  if over { self.evict_ran_out = true }
+  // (the rest go next round, from the first not looked at for it: never passed over until the cursor comes round)
+  for anchor in candidates {
+    if !looked.contains(anchor) { self.evict_cursor = before.get(anchor).unwrap_or(None); break }
   }
   if prepared.length() == 0 { return 0 }
   self.evict_prepared(db, prepared, now, days)

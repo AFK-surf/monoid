@@ -35,6 +35,9 @@ let CLOUD_DISK_LOW_EVICT_EVERY_MS : Int64 = 300000L
 /// How long a round checks archives before it lets go what it has checked and goes on to seal. A station is often
 /// replaced within minutes: a check without an end was begun again by each process, and nothing was let go or sealed.
 let CLOUD_EVICT_CHECK_MS : Int64 = 120000L
+/// How long a conversation whose check ran out of a round's time is passed over, by how many times in a row it did (the
+/// last for every time after): the others go on being let go, and one too large for a round is not begun again each.
+let CLOUD_EVICT_BACKOFF_MS : Array[Int64] = [600000L, 1800000L, 7200000L]
 /// How long a round of letting go waits for the catalog's writer. The live copy lets it go every `LIVE_STEP_MS`; behind
 /// one that does not, the round goes on without it, since nothing is committed meanwhile.
 let CLOUD_EVICT_WAIT_MS : Int64 = 120000L
@@ -193,7 +196,11 @@ struct CloudArchive {
   mut display : Option[ArchiveDisplay]
   clients : Map[String,station_replica::S3Client]
   legacy_cursor : Map[String,String]
-  mut cursor : Option[station_store::CloudCursor]
+  /// Where the last round that may let conversations go stopped its look (`round_cursor`).
+  mut evict_cursor : Option[station_store::CloudCursor]
+  /// Where the last round held back from letting any go (`evict_every_ms`) stopped its look: it seals from here, so the
+  /// evictions it passes over wait at `evict_cursor`.
+  mut seal_cursor : Option[station_store::CloudCursor]
   /// Where the last round of `derived_only` stopped.
   mut derived_cursor : Option[station_store::CloudCursor]
   /// Those `home_again` does not try again before a time: ones that failed, or that the disk has no room for.
@@ -209,9 +216,15 @@ struct CloudArchive {
   /// first round that holds rounds apart (`last_evict_loaded`), so a station started again keeps the time between them.
   mut last_evict_at : Option[Int64]
   mut last_evict_loaded : Bool
-  /// Whether the last round was held back from letting any go (passing over what was due), so the first round that
-  /// may again starts its look from the first archive.
-  mut last_evict_held : Bool
+  /// Conversations whose check ran out of a round's time (`CLOUD_EVICT_CHECK_MS`): how many times in a row, and until
+  /// when each is passed over (`CLOUD_EVICT_BACKOFF_MS`); the others go on being let go.
+  evict_backoff : Map[String, (Int, Int64)]
+  /// Whether this round's check of archives ran out of its time: what it seals is not checked too.
+  mut evict_ran_out : Bool
+  /// Whether a seal wrote receipts since the deletion workers were last woken: one may have queued the archive it replaced.
+  mut deletes_queued : Bool
+  /// Wakes the deletion workers (`wake_cloud_deletes`), once no catalog is held.
+  mut wake_deletes : () -> Unit
   /// When this round's check of archives ends (`CLOUD_EVICT_CHECK_MS`); none outside a round.
   mut check_until : Option[Int64]
   /// What ends its statements as the station stops (`cloud_stop.pion`), and the thread it runs on, by the names a stop
@@ -224,7 +237,8 @@ struct CloudArchive {
 fn CloudArchive::new(cfg : CloudArchiveConfig, recover_most : Int = CLOUD_RECOVER_MOST) -> CloudArchive {
   CloudArchive::{
     cfg: cfg,
-    display:None, clients:Map::new(), legacy_cursor:Map::new(), cursor: None, derived_cursor: None, not_before: Map::new(),
+    display:None, clients:Map::new(), legacy_cursor:Map::new(), evict_cursor: None, seal_cursor: None, derived_cursor: None,
+    not_before: Map::new(),
     searched: Map::new(),
     recovery: Map::new(),
     verified_recovery_scopes: Map::new(),
@@ -234,7 +248,10 @@ fn CloudArchive::new(cfg : CloudArchiveConfig, recover_most : Int = CLOUD_RECOVE
     recovering: false,
     last_evict_at: None,
     last_evict_loaded: false,
-    last_evict_held: false,
+    evict_backoff: Map::new(),
+    evict_ran_out: false,
+    deletes_queued: false,
+    wake_deletes: fn() { wake_cloud_deletes() },
     check_until: None,
     store_stop: None,
     threads: None,
@@ -983,6 +1000,11 @@ fn CloudArchive::seal_batch_taking(self : CloudArchive,db : sql_db::Db,t : stati
     if result.is_err() { let _ = cat.discard_unpublished() }
     result
   },try_only=match wait_ms { Some(ms) => ms <= 0L; None => false },on_wait=self.cfg.yield_asks,op="seal_batch_taking")
+  // (the catalog let go first: a deletion worker woken takes it next)
+  if self.deletes_queued {
+    self.deletes_queued = false
+    (self.wake_deletes)()
+  }
   match result {
     Err(e) if e == catalog_wait_cancelled && !self.is_stopping() => Err(catalog_busy)
     r => r
@@ -1023,7 +1045,10 @@ fn CloudArchive::stage_seal_batch(self : CloudArchive,cat : Catalog,db : sql_db:
   }
   check()?
   let binding = delete_target_scope(t)
+  // A receipt written over another of the same target queues the archive it replaced (`put_cloud_receipt_if`), and one
+  // the conversation changed under queues its own: either way the deletion workers are woken once the catalog is free.
   let receipted = fn() -> Result[Unit,String] {
+    self.deletes_queued = true
     for pair in staged {
       let r = pair.1
       if !cloud_is_deleting(r.conversation_key) && catalog_sql(station_store::put_cloud_receipt_if(db,r,fn(cur) {

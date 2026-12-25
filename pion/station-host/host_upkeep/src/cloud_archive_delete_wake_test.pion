@@ -1,0 +1,159 @@
+import "base_codec"
+import "host_runtime"
+import "station_replica"
+import "station_store"
+import "station_sys"
+// The deletion workers are woken by whatever queues a deletion (a seal over an older archive, Live's CAS candidates, a
+// receipt recovered over an older one) and are the queue's alone: an upkeep round neither drains it nor waits on it.
+// A conversation whose check ran out of a round's time backs off alone (`evict_backoff`).
+
+/// Wakes `cloud` gives the deletion workers, each with how many catalog writers were held as it came.
+fn dw_wakes(cloud : CloudArchive) -> Array[Int] {
+  let wakes : Array[Int] = []
+  cloud.wake_deletes = fn() { wakes.push(catalog_write_locks_held()) }
+  wakes
+}
+
+test "a seal over an older archive wakes the deletion workers once the catalog is let go" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let _ = rig.add_archived("s1", 1L, 1000L, "rt-1")
+  let cloud = rig.cloud(seal_wait_ms=0L)
+  let wakes = dw_wakes(cloud)
+  rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+  let first = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  ca_round_must(first.sealed == 1 && cs_queue(rig).length() == 0, "sealed, nothing replaced")
+  let old = match station_store::cloud_receipts(rig.db, "s1") { Ok(rs) => rs[0].archive_id; Err(e) => panic(e.message) }
+  wakes.clear()
+  // (the conversation went on: its archive sealed again, the older queued for deletion)
+  cb_run(rig.db, "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (1, 3, 'message', 'm3', 'person', 'lin@example.com', 'later', 3)")
+  rig.now_ref[0] = rig.now_ref[0] + 600000L
+  let again = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  let queued = cs_queue(rig)
+  ca_round_must(again.sealed == 1 && queued.length() == 1 && queued[0].archive_id == old && queued[0].attempts == 0, "the older archive queued")
+  ca_round_must(wakes == [0], "woken once, the catalog let go")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "Live's CAS candidates queued wake the deletion workers, none queued wakes none" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let cloud = rig.cloud()
+  let t = cloud.targets(true)[0]
+  let key = base_codec::hex_decode(t.encryption_key).unwrap_or(Bytes::new(0))
+  let level = S3Level::{client:cloud.client_of(t),key:key,base:station_replica::s3_known_base(t.prefix,key,"ws",CA_ORIGIN),stop:host_runtime::CancelToken::new(),sink:None}
+  let head = station_replica::Head::{
+    light_files: None, v: 1, origin: CA_ORIGIN, workspace: "ws", gen: "g1", name: "n", data_dir: rig.root, made: 1000L,
+    to: 1000L, batches: [], files: Map::new(), transcript_files: None, transcript_manifest: None, partial: false, chats: 0,
+    messages: 0, bytes: 0L, runs: [],
+  }
+  let mut wakes = 0
+  let wake = fn() { wakes = wakes + 1 }
+  ca_round_must(queue_cas_keys(level, rig.root, head, [], 1000L, wake=wake).is_ok() && wakes == 0, "none queued, none woken")
+  ca_round_must(queue_cas_keys(level, rig.root, head, ["k1", "k2"], 1000L, wake=wake).is_ok(), "queued")
+  ca_round_must(wakes == 1 && cs_queue(rig).length() == 1, "one page queued, woken once")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "receipts recovered wake the deletion workers once, a pass finding none wakes none" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let cat = old_catalog(rig)
+  for i in 0..<9 {
+    let name = "cold-"+i.to_string()
+    missing_receipt(rig,name)
+    let r = old_fixture(rig,cat,name,[])
+    if i<4 {
+      let text = live_ok(cat.legacy_text(r.archive_id,LegacyBudget::{tries:1,bytes:CLOUD_MANIFEST_MOST}))
+      live_ok(cat.set("a:"+r.archive_id,Some(text)))
+      live_ok(cat.set("x:"+r.archive_id,Some(r.manifest_sha256)))
+    }
+  }
+  live_ok(cat.commit([],100L))
+  let (meter,_) = old_meter(rig)
+  let cloud = CloudArchive::new(meter.cfg,recover_most=3)
+  let wakes = dw_wakes(cloud)
+  ca_round_must(live_ok(cloud.recover_receipts(rig.db))==0 && live_ok(cloud.recover_receipts(rig.db))==0 && wakes.length()==0, "pages read, none recovered")
+  ca_round_must(live_ok(cloud.recover_receipts(rig.db))==9 && cloud.verified_recovery_scopes.length()==1 && wakes==[0], "recovered: woken once")
+  ca_round_must(live_ok(cloud.recover_receipts(rig.db))==0 && wakes.length()==1, "the scope verified already: none")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "an upkeep round with the catalog free leaves queued deletions to the deletion workers" (w : World) {
+  station_sys::set_world(w)
+  let (rig, _) = ca_round_sealed(1)
+  clb_queue_deletions(rig, ["one", "two"])
+  let queued = cs_queue(rig).length()
+  ca_round_must(queued > 0, "deletions queued")
+  let cloud = rig.cloud(seal_wait_ms=0L)
+  let r = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  ca_round_must(r.evicted == 1 && ca_round_thread_gone(rig, 1L), "the round lets go what is due")
+  let left = cs_queue(rig)
+  ca_round_must(left.length() == queued, "still queued")
+  for item in left { ca_round_must(item.attempts == 0 && item.last_error == "", "not tried") }
+  ca_round_must(live_ok(cloud.drain_delete_queue(rig.db)) == queued && cs_queue(rig).length() == 0, "the workers' drain takes them")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "a check that runs out of a round's time backs off that conversation alone and lets the others go" (w : World) {
+  station_sys::set_world(w)
+  let (rig, _) = ca_round_sealed(3)
+  let holder : Array[CloudArchive] = []
+  let mut checks = 0
+  let cloud = rig.cloud(check_most=1, evict_most=1, yield_asks=fn() -> Unit {
+    if holder.length() == 0 || holder[0].active_anchor != "s1" || holder[0].check_until.is_none() { return }
+    checks = checks + 1
+    rig.now_ref[0] = rig.now_ref[0] + CLOUD_EVICT_CHECK_MS
+  })
+  holder.push(cloud)
+  let t = rig.now_ref[0]
+  let r1 = ca_ev_upkeep(cloud, rig, t)
+  ca_round_must(checks > 0 && r1.evicted == 0 && !ca_round_thread_gone(rig, 1L), "s1's check cut")
+  ca_round_must(cloud.evict_backoff.get("s1") == Some((1, t + CLOUD_EVICT_BACKOFF_MS[0])), "s1 backs off ten minutes")
+  ca_round_must(ca_round_last_evict(rig).is_none() && cloud.last_evict_at.is_none(), "no round's time kept")
+  // (the next round, minutes later, is held back for none: s2 goes, s1 is not checked again)
+  let seen = checks
+  let r2 = ca_ev_upkeep(cloud, rig, t + 300000L)
+  ca_round_must(r2.evicted == 1 && ca_round_thread_gone(rig, 2L) && checks == seen, "s2 let go, s1 left alone")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+/// Two rounds at `now`: with one archive, every other round's look ends at the end of the list (its cursor wraps).
+fn dw_two(cloud : CloudArchive, rig : CaRig, now : Int64) -> Int {
+  ca_ev_upkeep(cloud, rig, now).evicted + ca_ev_upkeep(cloud, rig, now).evicted
+}
+
+test "rounds whose every candidate backs off check nothing, and a conversation backs off longer each time" (w : World) {
+  station_sys::set_world(w)
+  let (rig, _) = ca_round_sealed(1)
+  let holder : Array[CloudArchive] = []
+  let mut checks = 0
+  let cloud = rig.cloud(check_most=1, evict_most=1, evict_every_ms=0L, yield_asks=fn() -> Unit {
+    if holder.length() == 0 || holder[0].active_anchor != "s1" || holder[0].check_until.is_none() { return }
+    checks = checks + 1
+    rig.now_ref[0] = rig.now_ref[0] + CLOUD_EVICT_CHECK_MS
+  })
+  holder.push(cloud)
+  let t = rig.now_ref[0]
+  let r1 = ca_ev_upkeep(cloud, rig, t)
+  ca_round_must(checks > 0 && r1.evicted == 0, "s1's check cut")
+  // (s1 the only one due and backing off: the rounds check nothing and wait for no catalog, their clock untouched)
+  let seen = checks
+  let at = t + 300000L
+  ca_round_must(dw_two(cloud, rig, at) == 0 && checks == seen && rig.now_ref[0] == at, "all backing off: nothing checked")
+  // (checked again once its backoff ends, cut again: backs off longer)
+  let next = t + CLOUD_EVICT_BACKOFF_MS[0]
+  ca_round_must(dw_two(cloud, rig, next) == 0 && checks > seen, "checked again")
+  ca_round_must(cloud.evict_backoff.get("s1") == Some((2, next + CLOUD_EVICT_BACKOFF_MS[1])), "thirty minutes the second time")
+  // (its check ends in time once the backoff ends: let go, its backoff forgotten)
+  holder.clear()
+  ca_round_must(dw_two(cloud, rig, next + CLOUD_EVICT_BACKOFF_MS[1]) == 1 && ca_round_thread_gone(rig, 1L), "let go")
+  ca_round_must(cloud.evict_backoff.get("s1").is_none(), "its backoff forgotten")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}

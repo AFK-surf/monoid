@@ -123,7 +123,7 @@ fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[s
     if defer_shared && self.has_unverified_recovery(db,t,allow_partial=true)? { return Err("Archive recovery is incomplete") }
     let origin = if first.origin=="" { self.cfg.origin } else { first.origin }
     let stopping = fn() { self.is_stopping() }
-    let cat = with_catalog_write_lock(t,first.ws,origin,stopping,fn() -> Result[Catalog,String] {
+    with_catalog_write_lock(t,first.ws,origin,stopping,fn() -> Result[Unit,String] {
       let cat = self.catalog(db,t,first.ws,origin)?
       self.display=None
       let texts : Map[String,String] = Map::new()
@@ -139,22 +139,11 @@ fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[s
       }
       if ready.length()==0 { return Err(failed.get(first.id).unwrap_or(catalog_bad)) }
       self.mark_archives(db,cat,ready,texts=texts,defer_shared=defer_shared)?
-      Ok(cat)
-    },try_only=try_only,on_wait=self.cfg.yield_asks,op="delete_batch")?
-    let now = (self.cfg.now)()
-    if !cat.compaction_due(now,false)? { return Ok(()) }
-    let compacted = with_catalog_write_lock(t,first.ws,origin,stopping,fn() -> Result[Unit,String] {
-      let next = self.catalog(db,t,first.ws,origin)?
-      next.compact_bundles(now,false)?
-      if next.changed() { next.commit([],now)? }
       Ok(())
-    },try_only=try_only,on_wait=self.cfg.yield_asks,op="delete_batch_compact")
-    // (the deletions are committed already: a held catalog only puts compaction off to the next round's)
-    match compacted {
-      Err(e) if try_only && e == catalog_busy => (self.cfg.log_warn)("Archive compaction deferred: "+e)
-      Err(e) => return Err(e)
-      Ok(_) => ()
-    }
+    },try_only=try_only,on_wait=self.cfg.yield_asks,op="delete_batch")?
+    // The deletion holds once its tombstones are committed. What it leaves dead in bundles shared with archives that
+    // stay is marked pending (`Catalog::pending_work`, `compact_needed_locally`) and compacted once due by the archive
+    // thread's next round (`compact_due`): never under a second hold of the catalog from here.
     return Ok(())
   }
   Err("Archive target unavailable")

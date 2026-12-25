@@ -109,7 +109,7 @@ test "archive batch T2 settled pages skip guards" (w : World) {
     db.set_query_observer(None)
     debug_assert(guards == 0,"settled guards " + guards.to_string())
     debug_assert(pages == 5 && batches == 16 && total <= 40,"pages/batches/total " + pages.to_string() + "/" + batches.to_string() + "/" + total.to_string())
-    debug_assert(cloud.cursor.is_none() && done.sealed == 0 && done.evicted == 0,"fully settled")
+    debug_assert(cloud.evict_cursor.is_none() && done.sealed == 0 && done.evicted == 0,"fully settled")
   }
   db.close()
   ca_cleanup(rig.root)
@@ -227,7 +227,7 @@ test "archive batch T5 overflow falls back to individual reads" (w : World) {
   }))
   let done = live_ok(cloud.upkeep(db, now))
   db.set_query_observer(None)
-  debug_assert(singles == 1 && cloud.cursor.is_none() && done.sealed == 0 && done.evicted == 0,"one fallback")
+  debug_assert(singles == 1 && cloud.evict_cursor.is_none() && done.sealed == 0 && done.evicted == 0,"one fallback")
   db.close()
   ca_cleanup(rig.root)
 }
@@ -245,7 +245,7 @@ test "archive batch T6 seal budget stops guards" (w : World) {
   }))
   let done = live_ok(cloud.upkeep(db, rig.now_ref[0]))
   db.set_query_observer(None)
-  debug_assert(guards == 1 && cloud.cursor.is_none() && done.sealed == 0,"only first guard")
+  debug_assert(guards == 1 && cloud.evict_cursor.is_none() && done.sealed == 0,"only first guard")
   db.close()
   ca_cleanup(rig.root)
 }
