@@ -312,6 +312,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.sidebar_lanes.clear()
   self.folder_scopes.clear()
   self.folder_lanes.clear()
+  self.board_lanes.clear()
   self.board_drafts_held.clear()
   self.ws_records_pending.clear()
   self.ws_records_gen = self.ws_records_gen + 1

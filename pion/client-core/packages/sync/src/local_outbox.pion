@@ -149,6 +149,8 @@ pub struct LocalOutbox {
   mut first_sends : FirstSends
   first_stations_read : Map[String, Bool]
   mut may_dispatch_first : (String) -> Bool
+  /// A request of its own answered, what it made of the answer done (`sending`).
+  mut on_sent : () -> Unit
   queued_overlays : OutboxOrder[ChangingOverlay]
   overlays_at : OutboxOrder[ChangingOverlay]
   overlay_threads : OutboxOrder[ChangingOverlay]
@@ -275,6 +277,7 @@ pub fn LocalOutbox::new(
     made_here: Map::new(),
     first_sends: FirstSends::new(),
     first_stations_read: Map::new(),
+    on_sent: fn() -> Unit { () },
     may_dispatch_first: fn(_station : String) -> Bool { true },
     queued_overlays: OutboxOrder::new(),
     overlays_at: OutboxOrder::new(),
@@ -1181,7 +1184,7 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
     self.in_flight_threads.remove(fk)
     return
   }
-  let req_fn = transport.request_k
+  let req_fn = self.sending(transport.request_k)
   let send = self.send_trace_id(msg.station, Some(msg.thread), None, msg.client_key)
   let send_epoch = self.station_epoch(msg.station)
   let body = build_send_http_body(msg)

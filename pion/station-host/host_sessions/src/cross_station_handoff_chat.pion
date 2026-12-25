@@ -14,6 +14,9 @@ import "station_sys"
 let HANDOFF_DELIVERY_PAGE : String = "SELECT thread, n, session, delivered_at FROM deliveries INDEXED BY deliveries_pending WHERE session=?1 AND thread=?2 AND delivered_at IS NULL AND n>?3 ORDER BY n ASC LIMIT ?4"
 let HANDOFF_LETTER_PAGE : String = "SELECT thread, n, session, delivered_at FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session=?1 AND thread=?2 AND delivered_at IS NULL AND n>?3 ORDER BY n ASC LIMIT ?4"
 
+/// What a chat not this station's to hand over, and a policy not read, are refused in (what follows names which).
+let NOT_LIVE_HERE : String = "session is not live in workspace ("
+let POLICY_UNREAD : String = "scheduling policy unavailable: "
 let HANDOFF_CHAT_PREPARE : String = "session.handoff.chat.prepare"
 let HANDOFF_CHAT_ROWS : String = "session.handoff.chat.rows"
 let HANDOFF_CHAT_ACTIVATE : String = "session.handoff.chat.activate"
@@ -221,7 +224,7 @@ fn handoff_check_native_chat_eligibility(
   }
   let ws_raw = text_column(row, "ws")
   if handoff_ws_is_inactive(ws_raw) {
-    return Err("session is not live in workspace (" + ws_raw + ")")
+    return Err(NOT_LIVE_HERE + ws_raw + ")")
   }
   let ws = if ws_raw != "" { ws_raw } else { home_ws }
   if ws == "" { return Err("session has no workspace") }
@@ -351,7 +354,7 @@ fn try_submit_native_chat_handoff(
   }
   let policy_json = match sched_policy_standing(db, elig.ws) {
     Ok(p) => match p.enforced() { Some(ep) => base_codec::json_stringify(ep); None => "" }
-    Err(e) => return Err("scheduling policy unavailable: " + e)
+    Err(e) => return Err(POLICY_UNREAD + e)
   }
   if reason == "model_change" && policy_json == "" { return Err("scheduling policy changed during model selection") }
   owner.failover.handoff_next_token = owner.failover.handoff_next_token + 1L

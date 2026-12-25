@@ -490,7 +490,7 @@ fn ClientCore::call_answered_now(self : ClientCore, id : Int64, answer : Option[
   match answer {
     Some(ev) =>
     match ev {
-      protocol::CoreEvent::Ok(_, _, _) | protocol::CoreEvent::Err(_, _) => self.finish_call(ev)
+      protocol::CoreEvent::Ok(_, _, _) | protocol::CoreEvent::Err(_, _) | protocol::CoreEvent::CodedErr(_, _, _, _) => self.finish_call(ev)
       _ => self.call_doing_said(id)
     }
     None => self.call_doing_said(id)

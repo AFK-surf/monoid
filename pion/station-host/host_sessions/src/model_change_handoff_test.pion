@@ -382,3 +382,24 @@ test "model change: repeated prepares refresh the remote route and keep capabili
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+test "what a hand-over ends in with no answer, or is refused for, is said in the station's words" (w : World) {
+  let lang = host_upkeep::Words::{ ..host_upkeep::config_lang(w, "/nonexistent") }
+  for row in [
+    ("move stopped", "station.refused.station.stopping"),
+    ("station is stopping", "station.refused.station.stopping"),
+    ("station stopping", "station.refused.station.stopping"),
+    ("the station is busy or stopping; try again shortly", "station.refused.busy"),
+    ("station is stopping while handoff outcome is still unknown", "station.refused.station.stoppingUnsure"),
+    ("move stopped while handoff outcome is still unknown", "station.refused.station.stoppingUnsure"),
+    ("timed out waiting for zero-file handoff; outcome is still unknown", "station.refused.chat.moveUnsure"),
+    ("scheduling policy changed during model selection", "station.refused.conflict"),
+    (POLICY_UNREAD + "disk I/O error", "station.refused.failed"),
+    (NOT_LIVE_HERE + "handed:ws1)", "station.refused.chat.gone"),
+  ] {
+    let (error, key) = row
+    if unmoved_code(error) != Some(key) { panic(error + ": " + unmoved_code(error).unwrap_or("none")) }
+    let words = unmoved_words(lang, error)
+    if words.contains(error) || words.contains("{") || words == "" { panic("not in words: " + words) }
+  }
+}

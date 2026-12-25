@@ -311,7 +311,7 @@ fn LocalOutbox::dispatch_first_sends(self : LocalOutbox, rt : effect::Runtime, f
       done(effect::Exit::Succeeded(()))
       return
     }
-    (transport.request_k)(req.method, req.path, [("content-type", "application/json")], body, fn(ex : effect::Exit[HttpReply]) -> Unit {
+    (self.sending(transport.request_k))(req.method, req.path, [("content-type", "application/json")], body, fn(ex : effect::Exit[HttpReply]) -> Unit {
       if self.station_epoch(st) == epoch && self.in_flight_pending.get(key) == Some(flight) {
         self.in_flight_pending.remove(key)
         match (self.first_sends.get(key), station_http_outcome(ex)) {

@@ -139,7 +139,7 @@ fn ClientCore::station_moved_k(self : ClientCore, ws : String, station : String,
     return
   }
   if name.length() == 0 {
-    name = if station.length() > 8 { station.slice(0, 8) } else { station }
+    name = present::unlisted_station_told(station, self.lang)
   }
   let named = match self.moved_force(ws) {
     Some((f, _)) => f.state.stations.get(station).is_some()
