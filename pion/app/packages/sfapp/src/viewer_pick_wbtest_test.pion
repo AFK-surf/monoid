@@ -120,12 +120,12 @@ test "touch wide, a tall window: a link held (its menu up), then a picture in th
   t.run_for(long_press_ms)
   t.release(x + w / 2.0, y + h / 2.0)
   t.run_for(sf::presented_rest() - t.time())
-  if !(t.find("打开链接") is Some(_)) { panic("assertion failed at viewer_pick_wbtest.mbt:111: its menu") }
+  if !(t.find("在系统浏览器中打开") is Some(_)) { panic("assertion failed at viewer_pick_wbtest.mbt:111: its menu") }
   // (the picture tapped where it was)
   t.tap(px, py)
   t.run_for(sf::presented_rest() - t.time())
   t.run_for(ui::move_most_ms)
-  let menu = t.find("打开链接") is Some(_)
+  let menu = t.find("在系统浏览器中打开") is Some(_)
   let opened = picture_open(t) || sfbase::viewer.get() is Some(_)
   ui::log(("a link's menu up, the picture tapped: the menu \{if menu { "up" } else { "gone" }}, the picture \{if opened { "open" } else { "not opened" }}").to_string())
   // (the tap the menu's: gone, nothing else opened; never both at once)
