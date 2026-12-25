@@ -1,0 +1,60 @@
+// What a browser's page is sent of a station's move (`core_bus::view_text`) is the shape the contract declares of it
+// (`shared/shapes/station.ts`, `present::as_shaped`): no field it asks for left out, none it does not name.
+
+import "base_codec"
+import "core_bus"
+import "present"
+
+/// A station's move as the page is told it: of `chats` with `done` of its two gone (one on its way where `moving`).
+fn sms_view(done : Int, moving : Bool) -> core_bus::TypedStationMoveView {
+  let item = if moving {
+    "{\"id\":\"a\",\"label\":\"A\",\"state\":\"moving\",\"paused\":true,\"progress\":{\"done\":1,\"total\":4,\"unit\":\"bytes\"}}"
+  } else {
+    "{\"id\":\"a\",\"label\":\"A\",\"state\":\"there\"}"
+  }
+  let now = if moving { "{\"module\":\"chats\",\"id\":\"a\",\"label\":\"A\",\"paused\":true,\"held\":true,\"stopping\":true}" } else { "null" }
+  let raw = match base_codec::json_parse(
+    "{\"modules\":[{\"id\":\"chats\",\"needs\":[\"accounts\"],\"done\":" + done.to_string() + ",\"total\":2,\"items\":[" + item + "],\"more\":\"b\"}]," +
+    "\"moving\":" + now + ",\"stopped\":[],\"last\":null}",
+  ) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => panic("made-up move")
+  }
+  let targets = [core_bus::TypedMoveTarget::{ station: "st2", name: "Elm", free: "2 GB", why: "w", light: "l" }]
+  let size = if moving { Some(core_bus::TypedMoveSize::{ light: "1 MB", full: "2 MB", measuring: true }) } else { None }
+  present::move_shown(raw, present::MoveAsked::{ to: "st2", to_name: "Elm", module: "chats", targets, can_move: true, size }, "zh")
+}
+
+/// `v` without what it says none of (`null`), which a field left out says as well.
+fn sms_said(v : base_codec::Json) -> base_codec::Json {
+  match v {
+    base_codec::Json::Obj(fields) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for f in fields { if !(f.1 is base_codec::Json::Null) { out.push((f.0, sms_said(f.1))) } }
+      base_codec::json_obj(out)
+    }
+    base_codec::Json::Arr(items) => {
+      let out : Array[base_codec::Json] = []
+      for x in items { out.push(sms_said(x)) }
+      base_codec::json_arr(out)
+    }
+    _ => v
+  }
+}
+
+test "a station's move as a browser is sent it is the shape the contract declares, field for field" {
+  for given in [(1, true), (1, false), (2, false)] {
+    let (done, moving) = given
+    let v = sms_view(done, moving)
+    if v.modules.items.length() != 1 || v.nothing != "" { panic("nothing to move said of a station with a module: " + v.nothing) }
+    if v.all_there != (done == 2) { panic("all there: " + done.to_string()) }
+    if v.moving.is_some() != moving || v.all_move.is_some() != (done == 1 && !moving) || v.all_back.is_some() == moving { panic("what is offered") }
+    let sent = match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::StationMove(v)).1) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(_) => panic("not JSON")
+    }
+    let shaped = present::as_shaped("MoveView", sent)
+    if shaped is base_codec::Json::Null { panic("not the shape declared: " + base_codec::json_stringify(sent)) }
+    if !base_codec::json_eq(sms_said(shaped), sms_said(sent)) { panic("a field the contract does not name: " + base_codec::json_stringify(sent)) }
+  }
+}

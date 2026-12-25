@@ -184,6 +184,7 @@ enum Job {
   SchedPlace(SchedPlaceJob)
   // Where the scheduler puts a station_task with no station named (scheduling_task.pion).
   SchedTask(SchedTaskJob)
+  SchedCompare(SchedCompareJob)
   MemberScreens(MemberScreens)
   ScreenSnapshot(ScreenSnapshot)
   ChangeScreenService(host_connects::ScreenService, host_mesh::MemberAsk, String)
@@ -219,6 +220,8 @@ enum Job {
   BoardCarried(BoardCarry)
   // A title or a selection's intent asked of a model (member_infer.pion).
   Infer(InferJob)
+  // What a member may say next, asked of the workspace's Garden (member_suggest.pion).
+  Suggest(SuggestJob)
   // The one-step tidy's folder plan asked of a model (projects_organize_job.pion).
   Organize(OrganizeJob)
   McpList(McpListJob)
@@ -639,6 +642,7 @@ fn WaitPool::run_worker(
       Some(BoardAsked(job)) => job.run()
       Some(BoardCarried(job)) => job.run()
       Some(Infer(job)) => job.run(w)
+      Some(Suggest(job)) => job.run(w, stop_tok, reads)
       Some(Organize(job)) => job.run(w)
       Some(McpList(job)) => job.run(w)
       Some(McpCall(job)) => job.run(w, stop_tok)
@@ -665,6 +669,7 @@ fn WaitPool::run_worker(
       Some(SchedEvaluate(job)) => job.run(w,sched_cache)
       Some(SchedPlace(job)) => job.run(w,sched_cache)
       Some(SchedTask(job)) => job.run(w,sched_cache)
+      Some(SchedCompare(job)) => job.run(w,sched_cache)
       Some(ConnectsAsked(job)) => job.run(w)
       Some(ProjectRenameAsked(job)) => job.run(w)
       Some(PeerRename(job)) => job.run(w)
@@ -904,6 +909,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     BoardAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     BoardCarried(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     Infer(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    Suggest(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     Organize(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     McpList(j) => answer(j.rid, Err("station stopping"), j.done)
     McpCall(j) => answer(j.rid, Err("station stopping"), j.done)
@@ -925,6 +931,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     SchedEvaluate(j) => j.ask.answer(503,"application/json","{\"error\":\"station is stopping\"}")
     SchedPlace(j) => j.ask.answer(503,"application/json","{\"error\":\"station is stopping\"}")
     SchedTask(j) => answer(j.rid,Err("station stopping"),j.done)
+    SchedCompare(j) => answer(j.rid,Err("station stopping"),j.done)
     ConnectsAsked(j) => j.told(503,base_codec::json_obj([("error",base_codec::json_str("station is stopping"))]),"",false,"")
     ProjectRenameAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     PeerRename(j) => j.ask.answer(Err("station stopping"))

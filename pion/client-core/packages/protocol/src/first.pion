@@ -169,3 +169,20 @@ pub fn first_event(
     None => None
   }
 }
+
+/// Extract a valid non-negative integer `id` from a raw JSON object (`core.ts receiveRaw`).
+pub fn wire_error_id(raw : base_codec::Json) -> Option[Int64] {
+  match raw {
+    base_codec::Json::Obj(_) =>
+    match base_codec::json_get(raw, "id") {
+      Some(base_codec::Json::Num(n, _)) =>
+      if n >= 0.0 && n == n.floor() && n <= 9007199254740991.0 {
+        Some(n.to_int64())
+      } else {
+        None
+      }
+      _ => None
+    }
+    _ => None
+  }
+}

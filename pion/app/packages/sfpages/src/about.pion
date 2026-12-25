@@ -307,7 +307,7 @@ fn beta_download_open(core : settings::Core) -> Unit {
   let url = sfbase::beta_download_target(ui::platform(), ui::env("STILLFAIL_UPDATE_FEED"))
   if ui::platform() == 1 {
     if !ui::open_url(url) {
-      (core.open_link)(sfbase::monoid_hint_target(1, true, "").2)
+      (core.open_link)(sfbase::monoid_get_url(1, true, ""))
     }
   } else {
     (core.open_link)(url)

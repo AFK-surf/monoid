@@ -532,16 +532,21 @@ test "wide: 待处理's panel lists a chat that waits on the viewer; 忽略 on i
   let (bx, by, bw, bh) = collections::opt_unwrap(t.query(.Button, label="待处理")).rect
   t.tap(bx + bw / 2.0, by + bh / 2.0)
   t.frame()
+  // (the chat open beside it has a card with a 忽略 of its own: the row's alone, on the line of its words)
+  let row_dismiss = fn(at : (Double, Double)) {
+    collections::arr_filter(t.words(), fn(w) { w.0 == "忽略" && w.2 < at.1 + 30.0 && w.2 + w.4 > at.1 - 30.0 })
+  }
   // one gone wrong is not let go from here
   let (ax, ay) = collections::opt_unwrap(t.find("磁盘满了"))
   t.move_to(ax, ay)
   t.frame()
-  if !(t.find("忽略") is Option::None) { panic("assertion failed at wide_rail_wbtest.mbt:586: expected true") }
+  if row_dismiss((ax, ay)).length() != 0 { panic("assertion failed at wide_rail_wbtest.mbt:586: expected true") }
   let (x, y) = collections::opt_unwrap(t.find("选一个发布日期"))
   t.move_to(x, y)
   t.frame()
-  let (dx, dy) = collections::opt_unwrap(t.find("忽略"))
-  t.tap(dx, dy)
+  let its = row_dismiss((x, y))
+  if its.length() != 1 { panic("the row's 忽略: \{its.length()}") }
+  t.tap(its[0].1 + its[0].3 / 2.0, its[0].2 + its[0].4 / 2.0)
   // (its row closing its room as it goes, gone once that is over)
   t.run_for(ui::move_most_ms)
   let d = named(calls, "decision.dismiss")

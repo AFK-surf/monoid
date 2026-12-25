@@ -16,6 +16,8 @@ pub struct DeviceEvent {
   pub key : String
 }
 
+// A queue hands its events to another thread, so it keeps strings of its own (`DeviceEvent::own`): one event goes to
+// several queues, each let go of on its reader's thread.
 pub struct DeviceEventsQueue {
   items : Mutex[Array[DeviceEvent]]
   // What the station tells a session's agent (hub.ts `notify`): (session, words), for its inbox, never its chat.
@@ -25,6 +27,12 @@ pub struct DeviceEventsQueue {
   wake : Channel[Bool]
   wake_pending : AtomicInt
   card_outbox_pending : AtomicInt
+  // The devices actor's own, first of its queues: keeps no event, only that one said the list of phones changed.
+  marks : Option[AtomicInt]
+}
+
+fn DeviceEvent::own(self : DeviceEvent) -> DeviceEvent {
+  DeviceEvent::{ name: own_str(self.name), data_json: own_str(self.data_json), workspace: own_str(self.workspace), email: own_str(self.email), key: own_str(self.key) }
 }
 
 pub fn DeviceEventsQueue::new(notices~ : Bool = true) -> DeviceEventsQueue {
@@ -36,10 +44,16 @@ pub fn DeviceEventsQueue::new(notices~ : Bool = true) -> DeviceEventsQueue {
     wake: Channel::new(1),
     wake_pending: AtomicInt::new(0),
     card_outbox_pending: AtomicInt::new(0),
+    marks: None,
   }
 }
 
+fn DeviceEventsQueue::marking() -> DeviceEventsQueue {
+  DeviceEventsQueue::{ ..DeviceEventsQueue::new(notices=false), marks: Some(AtomicInt::new(0)) }
+}
+
 pub fn DeviceEventsQueue::wake_card_outbox(self : DeviceEventsQueue) -> Unit {
+  if self.marks.is_some() { return }
   let send = self.items.with_lock(fn(_held) {
     if self.closed.load() != 0 {
       false
@@ -62,7 +76,12 @@ pub fn DeviceEventsQueue::take_card_outbox_wake(self : DeviceEventsQueue) -> Boo
 }
 
 pub fn DeviceEventsQueue::push(self : DeviceEventsQueue, ev : DeviceEvent) -> Unit {
+  if let Some(mark) = self.marks {
+    if !ev.name.starts_with("rig.") { mark.store(1) }
+    return
+  }
   if self.closed.load() != 0 { return }
+  let ev = ev.own()
   let need_wake = self.items.with_lock(fn(arr) {
     if self.closed.load() != 0 {
       false
@@ -78,12 +97,10 @@ pub fn DeviceEventsQueue::push(self : DeviceEventsQueue, ev : DeviceEvent) -> Un
       }
       if !replaced {
         if arr.length() >= 256 {
-          let kept : Array[DeviceEvent] = []
-          for i in 1..<arr.length() {
-            kept.push(arr[i])
-          }
-          arr.clear()
-          for x in kept { arr.push(x) }
+          // (never a list of phones, one a workspace: it is told once, as it changes)
+          let mut oldest = 0
+          while oldest < arr.length() - 1 && arr[oldest].name == "phones" { oldest += 1 }
+          let _ = arr.remove(oldest)
         }
         arr.push(ev)
       }
@@ -106,7 +123,7 @@ pub fn DeviceEventsQueue::push_notice(self : DeviceEventsQueue, session : String
       false
     } else {
       self.notices.with_lock(fn(ns) {
-        ns.push((session, text))
+        ns.push((own_str(session), own_str(text)))
       })
       let need_wake = self.wake_pending.load() == 0
       if need_wake { self.wake_pending.store(1) }
@@ -568,8 +585,8 @@ fn grant_invalidation_reason(
     _ => return Some(("ended", None))
   }
   let target_sess = if session_key != "" { session_key } else { rec.session }
-  match store.get_session_info(target_sess) {
-    Ok(Some(si)) if si.archived_at == None => ()
+  match store.session_is_live_here(target_sess) {
+    Ok(true) => ()
     _ => return Some(("archived", Some(rec)))
   }
   if !is_phone_grant_live(rec, now_ms) {

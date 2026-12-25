@@ -109,13 +109,18 @@ test "R13 P1-1/P1-2/P2-1: disk runners truth, hold_for_move/Moved detach, cancel
 
   // (5) R12/R13 P2-1: Cold-start `left_runners_sys` + `take_up_left_from` includes corrupt metadata fail-closed and blocks rig downgrade!
   let corrupt_cold = runners + "/claude-cold-corrupt.json"
-  let _ = station_sys::write_file_atomic(corrupt_cold, "{corrupt-cold".to_bytes())
+  let _ = station_sys::write_file_atomic(corrupt_cold, "{\"runner\":0}".to_bytes())
   let _ = take_up_left_from(db, owner, 60000L, 1000L)
   debug_assert(owner.left.contains("claude-cold-corrupt"), "R12 P2-1: cold-start corrupt metadata retained in owner.left")
   debug_assert(apply_rig_downgrade_in_actor(db, jobs, owner, dir, ["ws-a"], "ws-a", true, "{\"ws-a\":\"p1\"}", warm_wait_ms=20L).is_err(), "R12 P2-1: corrupt cold-start metadata blocks whole-station downgrade")
   debug_assert(station_sys::read_file_strict(corrupt_cold).is_ok(), "R12 P2-1: corrupt cold-start metadata preserved on disk")
   let _ = unlink(corrupt_cold.as_cstr())
   let _ = owner.left.remove("claude-cold-corrupt")
+  // One cut short names nobody: it is left to the next start of its id, or the sweep, and is none this station keeps.
+  let cut_cold = runners + "/claude-cold-cut.json"
+  let _ = station_sys::write_file_atomic(cut_cold, "{\"id\":\"claude-co".to_bytes())
+  let _ = take_up_left_from(db, owner, 60000L, 1000L)
+  debug_assert(!owner.left.contains("claude-cold-cut") && host_upkeep::runner_start_clear(runners, "claude-cold-cut").is_ok() && station_sys::lstat_raw(cut_cold).is_none(), "cold-start metadata cut short is cleaned")
 
   // (6) R14 P1-2: Mixed-mode dual-workspace (ws-a / ws-b) with EMPTY `owner.left` (simulating cold-start dir failure recovered):
   // downgrading ONLY ws-a unconditionally checks/cleans ws-a's disk runner while leaving ws-b's live runner untouched!
@@ -328,7 +333,7 @@ test "P0-4: open_local persists speed/fast/context/tui/session_creators and writ
   debug_assert(int_column(row2, "fast") == 1L && int_column(row2, "tui") == 1L, "claude fast and tui persisted")
   let saved_preset2 = match station_sys::read_file_strict(text_column(row2, "workspace") + "/.stillfail-preset.json") { Ok(b) => b.to_string(); Err(_) => "" }
   debug_assert(saved_preset2.contains("Architect") && saved_preset2.contains("design carefully"), "named preset written to .stillfail-preset.json")
-  debug_assert(saved_preset2.contains("\"elsewhere\":\"Tokyo Box\""), "foreign-station dir mapped to elsewhere: " + saved_preset2)
+  debug_assert(saved_preset2.contains("\"elsewhere\": \"Tokyo Box\""), "foreign-station dir mapped to elsewhere: " + saved_preset2)
   debug_assert(!saved_preset2.contains("\"owner\"") && !saved_preset2.contains("\"rev\"") && !saved_preset2.contains("\"home\""), "internal preset fields stripped: " + saved_preset2)
 
   // 3. Coded refusals: invalid speed, speed on non-FAST runtime, ultrafast on claude, bad context, context on unsupported runtime, presetRefusal (model & station), unknown preset.

@@ -54,6 +54,7 @@ pub struct SearchQueryObs {
   pub other_ms : Int64
   pub extra_cpu_ns : Int64
   pub hist_stats : Option[builders_search::HistStats]
+  pub file_stats : Option[FileSearchStats]
   pub jobs_sidecar_telem : (String, Int, Int, Bool, Bool)
 }
 
@@ -69,6 +70,7 @@ pub fn SearchQueryObs::empty() -> SearchQueryObs {
     other_ms: 0L,
     extra_cpu_ns: 0L,
     hist_stats: None,
+    file_stats: None,
     jobs_sidecar_telem: ("disabled", 0, 0, false, false),
   }
 }
@@ -169,6 +171,7 @@ fn search_query_with_meta(
   let mut obs = SearchQueryObs::empty()
   let mut file_ms = 0L
   let mut file_deadline_truncated = false
+  let mut file_stats : Option[FileSearchStats] = None
   let mut extra_cpu_ns = 0L
   let mut ran_files_parallel = false
   let mut file_group_json : Option[base_codec::Json] = None
@@ -270,12 +273,17 @@ fn search_query_with_meta(
                         0L
                       }
                       let fin_t0 = clock_monotonic_us()
-                      let (fg, rank_deadline_hit) = file_search_finish_preflight(pre, helper_paths, helper_left, t, deadline, now_ms, state=eff_pre_state)
+                      let (fg, rank_deadline_hit, fstats) = file_search_finish_preflight(pre, helper_paths, helper_left, t, deadline, now_ms, state=eff_pre_state)
                       let fin_raw_ms = (clock_monotonic_us() - fin_t0) / 1000L
                       let fin_ms = if fin_raw_ms < 0L { 0L } else { fin_raw_ms }
                       file_ms = pre.spot_ms + (extra_us / 1000L) + fin_ms
                       if file_ms < 0L { file_ms = 0L }
-                      file_deadline_truncated = pre.spot_deadline_hit || helper_left || rank_deadline_hit || (helper_end_us > 0L && now_ms() >= deadline)
+                      file_deadline_truncated = if pre.cached_hit {
+                        pre.cached_incomplete
+                      } else {
+                        pre.cut || pre.spot_deadline_hit || helper_left || rank_deadline_hit || (helper_end_us > 0L && now_ms() >= deadline)
+                      }
+                      file_stats = Some(fstats)
                       file_group_json = fg
                     }
                     None => ()
@@ -291,7 +299,8 @@ fn search_query_with_meta(
               }
             }
             _ => {
-              let file_ch : Channel[(Result[Option[String], String], Int64, Bool, Int64)] = Channel::new(1)
+              let eff_pre_state = match preflight_state { Some(st) => st; None => GLOBAL_FILE_SEARCH }
+              let file_ch : Channel[(Result[Option[String], String], Int64, Bool, Int64, Option[FileSearchStats])] = Channel::new(1)
               scope(w, fn(s : Scope) -> Unit {
                 spawn(s, fn() -> Unit {
                   let w_cpu0 = sql_db::thread_cpu_ns()
@@ -300,11 +309,16 @@ fn search_query_with_meta(
                     SearchFilesTask::Native(_, _, _, _, _) => true
                     SearchFilesTask::Mock(_) => false
                   }
+                  let mut fstats_opt : Option[FileSearchStats] = None
                   let fres : Result[Option[String], String] = match ftask {
                     SearchFilesTask::Native(fw, fdata, fv, ftypist, fagain) => {
-                      match search_files_group(fw, fdata, fv, words_imm.to_array(), limit, file_stop, deadline, typist=ftypist, again=fagain) {
-                        Ok(Some(g)) => Ok(Some(base_codec::json_stringify(g)))
-                        Ok(None) => Ok(None)
+                      match search_files_group_stats(
+                        fw, fdata, fv, words_imm.to_array(), limit, file_stop, deadline,
+                        state=eff_pre_state, clock=preflight_clock, home_override=preflight_home,
+                        typist=ftypist, again=fagain, spot_runner_override=preflight_spot,
+                      ) {
+                        Ok((Some(g), fs)) => { fstats_opt = Some(fs); Ok(Some(base_codec::json_stringify(g))) }
+                        Ok((None, fs)) => { fstats_opt = Some(fs); Ok(None) }
                         Err(e) => Err(e)
                       }
                     }
@@ -316,10 +330,17 @@ fn search_query_with_meta(
                   }
                   let raw_ms = (clock_monotonic_us() - ft0) / 1000L
                   let fm = if raw_ms < 0L { 0L } else { raw_ms }
-                  let ftrunc = if is_native { host_shim::now_ms() >= deadline } else { now + fm >= deadline }
+                  let ftrunc = match fstats_opt {
+                    Some(fs) if fs.from_cache => fs.cached_incomplete
+                    Some(fs) => {
+                      let end_now = match preflight_clock { Some(c) => c.get(); None => host_shim::now_ms() }
+                      !fs.complete || end_now >= deadline
+                    }
+                    None => if is_native { host_shim::now_ms() >= deadline } else { now + fm >= deadline }
+                  }
                   let raw_cpu = sql_db::thread_cpu_ns() - w_cpu0
                   let w_cpu_ns = if raw_cpu < 0L { 0L } else { raw_cpu }
-                  let _ = file_ch.send((fres, fm, ftrunc, w_cpu_ns))
+                  let _ = file_ch.send((fres, fm, ftrunc, w_cpu_ns, fstats_opt))
                 })
                 if upkeep_search_open((data + "/shell").as_cstr()) != 1 {
                   host_runtime::cancel(local_file_cancel)
@@ -343,9 +364,10 @@ fn search_query_with_meta(
               obs = t_obs
               for group in scanned_groups { groups.push(group) }
               match file_ch.recv() {
-                Some((fres, fm, ftrunc, w_cpu_ns)) => {
+                Some((fres, fm, ftrunc, w_cpu_ns, fstats_opt)) => {
                   file_ms = fm
                   file_deadline_truncated = ftrunc
+                  file_stats = fstats_opt
                   extra_cpu_ns = w_cpu_ns
                   match fres {
                     Ok(Some(raw_g)) => match base_codec::json_parse(raw_g) {
@@ -393,19 +415,52 @@ fn search_query_with_meta(
   } else if wants_files {
     if now_ms() < deadline {
       let ft0 = clock_monotonic_us()
-      match source.files {
-        Some(read) => match read(v,words,limit,t) {
-          Ok(Some(g)) => {
-            file_more_hits = file_group_has_more(g)
-            groups.push(g)
+      match files_task {
+        Some(SearchFilesTask::Native(fw, fdata, fv, ftypist, fagain)) => {
+          let eff_pre_state = match preflight_state { Some(st) => st; None => GLOBAL_FILE_SEARCH }
+          match search_files_group_stats(
+            fw, fdata, fv, words, limit, t, deadline,
+            state=eff_pre_state, clock=preflight_clock, home_override=preflight_home,
+            typist=ftypist, again=fagain, file_helper=helper_after_db, spot_runner_override=preflight_spot,
+          ) {
+            Ok((fg_opt, fs)) => {
+              file_stats = Some(fs)
+              match fg_opt {
+                Some(g) => {
+                  file_more_hits = file_group_has_more(g)
+                  groups.push(g)
+                }
+                None => ()
+              }
+              file_deadline_truncated = if fs.from_cache {
+                fs.cached_incomplete
+              } else {
+                !fs.complete || now_ms() >= deadline
+              }
+            }
+            Err(_) => {
+              if now_ms() >= deadline { file_deadline_truncated = true }
+            }
           }
-          _ => ()
+          file_ms = (clock_monotonic_us() - ft0) / 1000L
+          if file_ms < 0L { file_ms = 0L }
         }
-        None => ()
+        _ => {
+          match source.files {
+            Some(read) => match read(v,words,limit,t) {
+              Ok(Some(g)) => {
+                file_more_hits = file_group_has_more(g)
+                groups.push(g)
+              }
+              _ => ()
+            }
+            None => ()
+          }
+          file_ms = (clock_monotonic_us() - ft0) / 1000L
+          if file_ms < 0L { file_ms = 0L }
+          if now_ms() >= deadline { file_deadline_truncated = true }
+        }
       }
-      file_ms = (clock_monotonic_us() - ft0) / 1000L
-      if file_ms < 0L { file_ms = 0L }
-      if now_ms() >= deadline { file_deadline_truncated = true }
     } else {
       file_deadline_truncated = true
     }
@@ -421,6 +476,7 @@ fn search_query_with_meta(
     other_ms: obs.other_ms,
     extra_cpu_ns: extra_cpu_ns,
     hist_stats: obs.hist_stats,
+    file_stats: file_stats,
     jobs_sidecar_telem: obs.jobs_sidecar_telem,
   }
   if host_runtime::cancelled(t) { return Err("search cancelled") }
@@ -501,6 +557,7 @@ fn scan_index_val(
     other_ms: other_ms,
     extra_cpu_ns: 0L,
     hist_stats: hist_stats,
+    file_stats: None,
     jobs_sidecar_telem: jobs_telem,
   }
   query.cleanup(client)

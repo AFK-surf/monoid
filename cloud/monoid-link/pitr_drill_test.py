@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
+import uuid
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
@@ -46,6 +47,42 @@ def make_bundle(root: Path) -> Path:
     }
     (bundle / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return bundle
+
+
+def read_cbor(data):
+    """A map of counts, bytes, texts and maps, as RFC 8949 says."""
+
+    def read(at):
+        major, n = data[at] >> 5, data[at] & 31
+        at += 1
+        if n >= 24:
+            size = 1 << n - 24
+            n, at = int.from_bytes(data[at:at + size], "big"), at + size
+        if major == 0:
+            return n, at
+        if major in (2, 3):
+            part = data[at:at + n]
+            return (part if major == 2 else part.decode("utf-8")), at + n
+        assert major == 5, major
+        found = {}
+        for _ in range(n):
+            key, at = read(at)
+            found[key], at = read(at)
+        return found, at
+
+    value, end = read(0)
+    assert end == len(data)
+    return value
+
+
+def signature_holds(public_b64u, message, sig):
+    script = (
+        "const c=require('node:crypto');const r=JSON.parse(require('node:fs').readFileSync(0,'utf8'));"
+        "const k=c.createPublicKey({key:{kty:'OKP',crv:'Ed25519',x:r.pk},format:'jwk'});"
+        "process.exit(c.verify(null,Buffer.from(r.m,'hex'),k,Buffer.from(r.s,'hex'))?0:1)"
+    )
+    said = json.dumps({"pk": public_b64u, "m": message.hex(), "s": sig.hex()})
+    return subprocess.run(["node", "-e", script], input=said, text=True).returncode == 0
 
 
 class MonoidLinkPitrDrillTests(unittest.TestCase):
@@ -378,20 +415,29 @@ class MonoidLinkPitrDrillTests(unittest.TestCase):
                     )
             self.assertFalse(any("dns_records" in d for d in deletes_seen), deletes_seen)
 
+    def test_cbor_is_the_deterministic_one(self):
+        # (RFC 8949, appendix A)
+        for value, said in ((23, "17"), (24, "1818"), (1000, "1903e8"), (1000000, "1a000f4240"), (1000000000000, "1b000000e8d4a51000"),
+                            (b"\1\2\3\4", "4401020304"), ("\u6c34", "63e6b0b4"), ({"b": 1, "aa": 2, "a": 3}, "a3616103616201626161" + "02")):
+            self.assertEqual(drill.cbor(value).hex(), said)
+
     def test_run_pitr_drill_happy_path_gate_and_fail_closed_cases(self):
         gate_tok = "g" * 64
+        signed = []
 
         def make_fake_http(*, restore_status=200, post_seqs=(1,), owner_locked_status=409, agent_status=410):
             calls = []
             seq_counter = {"list": 0, "post": 0}
-            cid = "11111111-1111-4111-8111-111111111111"
+            cid = ""  # (the drill makes it)
             lid = "22222222-2222-4222-8222-222222222222"
             uid = "33333333-3333-4333-8333-333333333333"
             unlocked = {"v": False}
             bm_counter = {"n": 0}
             restored_with = []
+            signed.clear()
 
             def fake_http(url, *, method="GET", headers=None, body=None, timeout=30):
+                nonlocal cid
                 _ = timeout
                 hdrs = {k.lower(): v for k, v in (headers or {}).items()}
                 calls.append((method, url, hdrs.get("x-pitr-drill-gate")))
@@ -404,10 +450,13 @@ class MonoidLinkPitrDrillTests(unittest.TestCase):
                 if url.endswith("/api/v1/auth/register"):
                     return 201, "application/json", json.dumps({"user_id": uid, "session_token": "mlk_s1.test"}).encode(), ""
                 if url.endswith("/api/v1/me/keychain/entries"):
+                    signed.append(json.loads(body))
                     return 201, "application/json", b"{}", ""
                 if url.endswith("/api/v1/channels") and method == "POST":
+                    cid = json.loads(body)["channel_id"]
+                    signed.append(json.loads(body)["roster_entry"])
                     return 201, "application/json", json.dumps({
-                        "channel_id": cid, "roster_head": "h0", "roster_seq": 0, "current_epoch": 1,
+                        "channel_id": cid, "roster_head": signed[-1]["entry_hash"], "roster_seq": 0, "current_epoch": 1,
                     }).encode(), ""
                 if url.endswith(f"/internal/pitr/channels/{cid}/bookmark"):
                     bm_counter["n"] += 1
@@ -417,6 +466,7 @@ class MonoidLinkPitrDrillTests(unittest.TestCase):
                 if url.endswith(f"/api/v1/links/{lid}/redeem"):
                     return 200, "application/json", b"{}", ""
                 if url.endswith(f"/api/v1/channels/{cid}/links/{lid}/admit"):
+                    signed.append(json.loads(body)["roster_entry"])
                     return 200, "application/json", b"{}", ""
                 if f"/api/v1/channels/{cid}/envelopes?" in url and method == "GET":
                     if hdrs.get("x-monoid-actor-kind") == "agent":
@@ -474,6 +524,23 @@ class MonoidLinkPitrDrillTests(unittest.TestCase):
         self.assertLess(admit_idx, bm_idxs[0])
         self.assertLess(bm_idxs[-1], restore_idx)
         self.assertEqual(restored_with, ["bm-3"])
+
+        # Each entry says in its signed bytes what the request says beside them, and is signed by the drill's device.
+        genesis, create, admit = signed
+        self.assertEqual([e["kind"] for e in signed], ["genesis", "channel.create", "agent.admit"])
+        for entry in signed:
+            raw = drill._b64u_decode(entry["entry_b64"])
+            self.assertEqual(entry["entry_hash"], drill._sha256_b64u(raw))
+            fields = read_cbor(raw)
+            self.assertEqual(drill.cbor(fields), raw)
+            sig = fields.pop("sig")
+            domain = b"monoid.link/person-entry/v1\0" if entry is genesis else b"monoid.link/roster-entry/v1\0"
+            self.assertTrue(signature_holds(genesis["pk_device_sign"], domain + drill.cbor(fields), sig))
+            self.assertEqual((fields["kind"], drill._b64u(fields["prev_hash"])), (entry["kind"], entry["prev_hash"]))
+            self.assertEqual(fields["seq" if entry is genesis else "roster_seq"], entry["seq" if entry is genesis else "roster_seq"])
+            if entry is not genesis:
+                self.assertEqual(str(uuid.UUID(bytes=fields["channel_id"])), calls[bm_idxs[0]][1].split("/")[-2])
+                self.assertEqual(drill._b64u(fields["actor_root_id"]), genesis["root_id"])
 
         # 504 outcome_unknown must fail immediately without retrying /restore.
         calls_504, fake_504, _ = make_fake_http(restore_status=504)

@@ -431,6 +431,7 @@ fn ClientCore::station_op_fence_err(self : ClientCore, st : String, ws : String,
 /// its fallback on `404`), never through the outbox. Refused while the workspace's permissions are being
 /// confirmed again (`PendingAuthConfirm`), and an answer that comes after the workspace's access changed
 /// is dropped for the gate's error. An answer is shaped as the clients show it (`shape_station_answer`).
+/// `follow`: the call's params, asked once more where its chat is when `st` says it handed that chat on.
 fn ClientCore::call_station_read(
   self : ClientCore,
   id : Int64,
@@ -438,6 +439,7 @@ fn ClientCore::call_station_read(
   req : OpRequest,
   st : String,
   signin_id~ : Option[String] = None,
+  follow~ : Option[base_codec::Json] = None,
 ) -> Option[protocol::CoreEvent] {
   let is_write = req.method != "GET"
   if is_write {
@@ -493,6 +495,14 @@ fn ClientCore::call_station_read(
       self.reply_later(protocol::CoreEvent::Err(id, fence_err()))
       fk(effect::Exit::Succeeded(()))
       return
+    }
+    match (follow, ex) {
+      (Some(params), effect::Exit::Succeeded(reply)) if reply.status == 409 =>
+      if self.follow_moved_call(id, call_name, canon, reply, params) {
+        fk(effect::Exit::Succeeded(()))
+        return
+      }
+      _ => ()
     }
     let ev = match station_http_outcome(ex) {
       effect::Exit::Interrupted => protocol::CoreEvent::Err(id, host_failure(lang, "interrupted"))
@@ -662,6 +672,30 @@ fn ClientCore::call_station_read(
     }, still_readable, cap=caps[0])
   })
   None
+}
+
+/// Ask a call `st` refused for a chat it handed on again where that chat is, as if asked there, never a third time.
+/// False: nothing was asked, the refusal stands.
+fn ClientCore::follow_moved_call(self : ClientCore, id : Int64, call_name : String, st : String, reply : HttpReply, params : base_codec::Json) -> Bool {
+  let aimed = match self.aim_refused_call(st, reply, params) {
+    Some(p) => p
+    None => return false
+  }
+  match self.moving_gate(id, call_name, aimed) {
+    Some(ev) => {
+      self.reply_later(ev)
+      return true
+    }
+    None => ()
+  }
+  match self.call_station_op(id, call_name, aimed, follow=false) {
+    Some(Some(ev)) => {
+      self.reply_later(ev)
+      true
+    }
+    Some(None) => true
+    None => false
+  }
 }
 
 /// Execute an optimistic chat/decision overlay operation (`chat.rename`, `chat.pin`, `chat.archive`,

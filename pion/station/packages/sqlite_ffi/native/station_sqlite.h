@@ -102,6 +102,10 @@ int64_t stq_db_memory_highwater(int32_t reset);
 // Frees what the connection's page caches keep but need not (`sqlite3_db_release_memory`: clean, unpinned pages), on
 // the thread holding it as every call on it; 0 once done, STQ_SQLITE_MISUSE for a handle closed or never opened.
 int32_t stq_db_release_memory(int64_t db);
+// As `stq_db_release_memory`, and its parsed schema too (`PRAGMA writable_schema=RESET`), for a connection going idle:
+// each keeps its own, megabytes on a store of many triggers. It stays open with every setting it has; its next
+// statement reads the schema again. In a transaction only the pages go.
+int32_t stq_db_rest(int64_t db);
 // The meter, a table a connection (station_sqlite.c says how it is kept): a fingerprint's entry, a statement counted
 // to it, the process's sums (JSON, `take` zeroes them), and one connection's last statements by fingerprint.
 int32_t stq_meter_entry(int64_t db, int64_t hash, const uint8_t *text, int32_t len);

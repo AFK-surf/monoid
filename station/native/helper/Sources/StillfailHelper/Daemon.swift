@@ -234,24 +234,32 @@ final class Daemon {
     }
   }
 
+  // macOS defaults AF_UNIX SO_SNDBUF to 8 KiB, and Unix stream capacity is governed by the sender.
+  static func tuneSocketSendBuffer(_ fd: Int32, bytes: Int32 = 1 << 20) {
+    var size = bytes
+    let len = socklen_t(MemoryLayout<Int32>.size)
+    _ = setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &size, len)
+  }
+
   func serve(_ fd: Int32) {
     lock.lock()
     connections += 1
     lastSeen = Date()
     lock.unlock()
+    let channel = Channel(fd: fd)
     defer {
       lock.lock()
       connections -= 1
       lastSeen = Date()
       lock.unlock()
-      close(fd)
+      channel.close()
     }
     // Only a process of this same user is served, whatever the socket's mode lets connect (the defer above closes
     // the connection, once).
     var euid: uid_t = 0
     var egid: gid_t = 0
     guard getpeereid(fd, &euid, &egid) == 0, euid == geteuid() else { return }
-    let channel = Channel(fd: fd)
+    Self.tuneSocketSendBuffer(fd)
     guard let line = channel.readLine(), let request = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { return }
     guard let given = request["token"] as? String, same(given, token) else {
       channel.line(["error": "not the station's token"])

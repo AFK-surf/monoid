@@ -1114,14 +1114,9 @@ fn drain_slot_frame(
       }
     }
   }
-  // a station's cloud moved: the lock's `monoidHint` (`cc_lock_brands.pion`)
-  let lock_brands_any = sess.core.take_lock_brands_touched()
-  if lock_brands_any {
-    refresh_later(sess, "lock")
-  }
   let full_any = sess.db.take_full_changed()
   if full_any { refresh_later(sess, "status") }
-  let lock_any = lock_draft_any || pair_prompts || pair_lock || lock_brands_any
+  let lock_any = lock_draft_any || pair_prompts || pair_lock
   let told_any = choose_told.length() + recaused.length() + changelog_told.length() + host_told.length() + touched_told.length() + (if grouped_or_windows { 1 } else { 0 }) + (if adb_any { 1 } else { 0 })
   let mut clean_send = false
   if call is Some(c) {
@@ -1176,8 +1171,15 @@ fn drain_slot_frame(
   if clean_archive_out is Some(out) && out.length() > 0 {
     out[0] = clean_archive
   }
-  if !defer_refreshes || !(clean_send || clean_archive) || sess.refreshes.left() > FRAME_REFRESHES_MOST {
+  let run_now = !defer_refreshes || !(clean_send || clean_archive) || sess.refreshes.left() > FRAME_REFRESHES_MOST
+  if run_now {
     let _ = run_frame_refreshes(sess, whole=whole, wake_from=wake_from, yield_first=yield_first)
+  }
+  // (after the frame's own refreshes: a page they made said its count already. Left to the turn that comes at once after
+  // this one, so what they gave way to goes first; made here only down to what may wait)
+  if sess.core.take_letter_counts_moved() is Some(threads) {
+    refresh_later(sess, "chat", touched_threads=Some(threads))
+    if sess.refreshes.left() > FRAME_REFRESHES_MOST { let _ = run_frame_refreshes(sess, whole=whole, wake_from=wake_from, yield_first=yield_first) }
   }
   if targets.length() > 0 { sess.core.end_focus_bindings() }
   true

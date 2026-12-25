@@ -287,7 +287,7 @@ fn mcp_str_in_list(list : Array[String], needle : String) -> Bool {
 /// A refusal of a tool called through `station_tool`, with the tool's parameters as its schema says them, descriptions
 /// left out (Node `mcp.ts` `withParameters`): its parameters were never declared, so the next try is not a guess.
 pub fn with_parameters(reply : ToolReply, tool : ToolDecl) -> ToolReply {
-  let said = parameters_said(tool)
+  let said = parameters_said(tool.name, tool.input_schema)
   let content : Array[ContentItem] = []
   let mut added = false
   for i in 0..<reply.content.length() {
@@ -324,7 +324,7 @@ pub fn with_parameters_in_rpc(body : String, tool : ToolDecl) -> String {
     Some(base_codec::Json::Arr(a)) => a
     _ => []
   }
-  let said = parameters_said(tool)
+  let said = parameters_said(tool.name, tool.input_schema)
   let content : Array[base_codec::Json] = []
   let mut added = false
   for i in 0..<items.length() {
@@ -359,8 +359,8 @@ pub fn with_parameters_in_rpc(body : String, tool : ToolDecl) -> String {
 }
 
 /// What a refusal through `station_tool` ends with: the tool's parameters, without their descriptions.
-fn parameters_said(tool : ToolDecl) -> String {
-  "\n\n" + tool.name + " takes: " + base_codec::json_stringify(undescribed(tool.input_schema))
+pub fn parameters_said(name : String, input_schema : base_codec::Json) -> String {
+  "\n\n" + name + " takes: " + base_codec::json_stringify(undescribed(input_schema))
 }
 
 /// A schema without its descriptions' texts (a parameter named `description` stays).

@@ -249,6 +249,9 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
   if ask.method == "POST" && parts.length() == 4 && parts[1] == "threads" && (parts[3] == "regenerate-title" || parts[3] == "selection-intent") {
     return member_infer(w,db,owner,pool,ask,parts[2],parts[3] == "regenerate-title")
   }
+  if ask.method == "POST" && parts.length() == 4 && parts[1] == "threads" && parts[3] == "suggest" {
+    return member_suggest(owner.data,remoting.suggests,ask,parts[2])
+  }
   if ask.method == "POST" && (path == "/projects/rename" || path == "/projects/merge") {
     match presets_at(w,owner.data,Some(ask.viewer.workspace)) {
       Ok(at) => {
@@ -346,10 +349,10 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
       return clear_ended_jobs_async(db, jobs, remoting.events, key, pool, ClearAnswer::Member(ask))
     }
   }
-  Some(member_route(w,s,engine,db,jobs,owner,connects,remoting.events,ask,path,query,passwords=passwords,plane=remoting.plane,etag_out=etag_out,lengths=lengths))
+  Some(member_route(w,s,engine,db,jobs,owner,connects,remoting.events,ask,path,query,passwords=passwords,plane=remoting.plane,etag_out=etag_out,lengths=lengths,sched_set=fn(ws : String, p : SchedPolicy) -> Unit { remoting.sched_stands(ws,p,by_person=true); remoting.sched_sync(Some(ws)) }))
 }
 
-fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, connects : Option[host_connects::ConnectsHandle], events : MemberEvents, ask : host_mesh::MemberAsk, path : String, query : String, passwords : Option[host_passwords::PasswordsService] = None, plane : Option[host_mesh::PlaneInbox] = None, etag_out : Option[Array[String]] = None, lengths : Option[TranscriptLengthsGatherer] = None) -> host_http::Reply {
+fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, connects : Option[host_connects::ConnectsHandle], events : MemberEvents, ask : host_mesh::MemberAsk, path : String, query : String, passwords : Option[host_passwords::PasswordsService] = None, plane : Option[host_mesh::PlaneInbox] = None, etag_out : Option[Array[String]] = None, lengths : Option[TranscriptLengthsGatherer] = None, sched_set~ : (String, SchedPolicy) -> Unit = fn(_ : String, _ : SchedPolicy) -> Unit { ()}) -> host_http::Reply {
   let viewer = ask.viewer
   let parts = path.split("/")
   let n = parts.length()
@@ -445,7 +448,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
       record_owner_active(owner,author,clock_now_ms(w),ws=viewer.workspace)
       post_member_message_with_cc(w, db, owner, events, ask, thread, author)
     }
-    ("PUT",4) if thread != "" && parts[3] == "closed-card" => close_card(w,db,thread,ask.body,author,owner=Some(owner),role=viewer.role,ws=Some(viewer.workspace),hooks=Some(engine.hooks),lang=ask_lang(ask),read=Some(events))
+    ("PUT",4) if thread != "" && parts[3] == "closed-card" => close_card(w,db,thread,ask.body,author,owner=Some(owner),role=viewer.role,ws=Some(viewer.workspace),hooks=Some(engine.hooks),lang=ask_lang(ask),read=Some(events),press=Some(SchedPress::{viewer:viewer,set:sched_set}))
     ("GET",2) if parts[1] == "status" => member_status(w,db,owner.data,viewer,owner,connects,!engine.app.host.exited && !engine.app.host.flags.failed)
     // (read by the reader's own readops on the members' read lane: a timeline's end told back for its lengths)
     _ if ask.method == "GET" || (ask.method == "POST" && path.starts_with("/changed/")) => {

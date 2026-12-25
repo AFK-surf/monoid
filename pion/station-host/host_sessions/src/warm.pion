@@ -62,7 +62,7 @@ fn trim_left_runners(owner : TurnOwner, now : Int64) -> Int64 {
   for id in owner.left.keys() {
     let due = owner.left[id].due
     if due <= now {
-      if end_left_runner_hard(station_drivers::runners_dir(owner.data,"/"),id).is_ok() {
+      if end_left_on_actor(station_drivers::runners_dir(owner.data,"/"),id).kept().is_none() {
         owner.left_drop(id)
       } else {
         owner.keep_left(id, now + 1000L)
@@ -538,6 +538,8 @@ fn handle_warm_closed(owner : TurnOwner, key : String, stamp : String, retry_lef
     Some(r) if r.stamp == stamp => {
       owner.warm_drop(key)
       sync_owner_read_procs(owner)
+      // (one that ended before it opened, with no turn to say so)
+      owner.failover.spans.open_failed(key, "rpc")
       // (its process gone for good, not left for a turn to take up: no reopen owed it)
       if !retry_left { let _ = owner.cmft.reopen_on_end.remove(key) }
       finish_warm_closed(owner, r.id, key, retry_left)
@@ -555,7 +557,7 @@ fn end_left_of(owner : TurnOwner, key : String) -> Unit {
   let now = owner.mono_ms()
   let mut all_ended = true
   for id in ids {
-    if end_left_runner_hard(runners,id).is_ok() { owner.left_drop(id) } else { owner.keep_left(id,now); all_ended = false }
+    if end_left_on_actor(runners,id).kept().is_none() { owner.left_drop(id) } else { owner.keep_left(id,now); all_ended = false }
   }
   // (no process of it left: no reopen owed)
   if all_ended && !owner.warm.contains(key) { let _ = owner.cmft.reopen_on_end.remove(key) }
@@ -599,9 +601,10 @@ fn finalize_spawned_exit(outcome : SpawnedOutcome, child_waited : Bool, runners 
     LeftLink => false
     // Handshaking parent exited naturally before emitting `ready`: confirm child waited and no residual `.json`.
     NaturalEof => child_waited && end_left_runner_hard(runners, id).is_ok()
-    // Forced-killed a stuck non-ready parent: fail closed (`false`) so `owner.left` + disk scan catch any delayed `.json`.
+    // One that did not get ready was ended with its agent (`runner_spawn_attach`), or is not over yet: `false` either way,
+    // so `owner.left` and the disk scan look again. One of its id there now is an earlier start's, let be (Windows: its own).
     ForcedKill => {
-      let _ = end_left_runner_hard(runners, id)
+      if station_sys::os_name() == "win32" { let _ = end_left_runner_hard(runners, id) }
       false
     }
   }
@@ -685,7 +688,7 @@ fn end_foreign_runners(runners : String) -> Array[String] {
     let id = name.slice(0,name.length()-5)
     // (a person's terminal's is never an agent's: station_devices terminals, hub.ts `isTerminalRunner`)
     if id.starts_with("term-") || runner_kind_of_id(id).is_some() { continue }
-    if end_left_runner_hard(runners,id).is_err() { kept.push(id) }
+    if end_left_on_actor(runners,id).kept().is_some() { kept.push(id) }
   }
   kept
 }
@@ -842,7 +845,7 @@ fn take_up_left_from(db : sql_db::Db, owner : TurnOwner, keep : Int64, now : Int
       match codex {
         Some(wanted) => match wanted.get(id) {
           Some(said) => owner.left_put(id,LeftRunner::{ due: until, key: "", agent: base_codec::json_stringify(said) })
-          None => if end_left_runner_hard(runners,id).is_err() { owner.keep_left(id, now) }
+          None => if end_left_on_actor(runners,id).kept().is_some() { owner.keep_left(id, now) }
         }
         // (not read: none ended, each kept for its time, whose unknown)
         None => owner.left_put(id,LeftRunner::{ due: until, key: "", agent: "" })
@@ -853,7 +856,7 @@ fn take_up_left_from(db : sql_db::Db, owner : TurnOwner, keep : Int64, now : Int
       let said = agents.get(held[id]).unwrap_or("")
       owner.left_put(id,LeftRunner::{ due: until, key: held[id], agent: said })
       match warm_kind_of_id(id) { Some(k) => background_left(owner,held[id],left_background(owner.data,held[id],station_drivers::runtime_kind_to_str(k),said,now)); None => () }
-    } else if end_left_runner_hard(runners,id).is_err() {
+    } else if end_left_on_actor(runners,id).kept().is_some() {
       // Stop failed at startup: keep tracked in owner.left so trim_warm and rig_downgrade retry it.
       owner.keep_left(id, now)
     }
@@ -873,8 +876,10 @@ fn end_left(_w : World, runners : String, id : String) -> Result[Unit,String] {
 }
 
 // Reads metadata of a runner left by the process before (`unheld`).
-// Fails closed (retaining files and `owner.left`) on unreadable/corrupt JSON, invalid PID, or missing socket.
-// Returns `Ok(None)` ONLY on `ENOENT` or after `end_left_runner_hard` confirms the runner is dead/PID-reused.
+// Fails closed (retaining files and `owner.left`) on unreadable JSON, invalid PID, or missing socket.
+// Returns `Ok(None)` ONLY on `ENOENT` or a `.json` cut short (what one it does not name left is ended as one of its id is
+// started: `runner_spawn_attach`) or once `end_left_on_actor` does not keep it.
+// On the sessions actor: nothing here looks through the machine's processes.
 fn read_left_runner(runners : String, id : String, unheld : Bool) -> Result[Option[(String,Int)],String] {
   if !unheld { return Ok(None) }
   let path = runners + "/" + id + ".json"
@@ -887,6 +892,8 @@ fn read_left_runner(runners : String, id : String, unheld : Bool) -> Result[Opti
   }
   let doc = match base_codec::json_parse(raw) {
     Ok(Obj(fs)) => base_codec::json_obj(fs)
+    // (cut short by a power cut: it names nobody, as none does)
+    _ if station_sys::os_name() != "win32" => return Ok(None)
     Ok(_) => return Err("corrupt runner metadata " + id + ": root is not an object")
     Err(e) => return Err("corrupt runner metadata " + id + ": " + e)
   }
@@ -899,8 +906,8 @@ fn read_left_runner(runners : String, id : String, unheld : Bool) -> Result[Opti
     return Err("corrupt runner metadata " + id + ": missing socket")
   }
   if station_sys::proc_kill(pid,station_sys::SIG_PROBE,false) == 0 { return Ok(Some((socket,pid))) }
-  end_left_runner_hard(runners,id)?
-  Ok(None)
+  // (one out of reach is ended as the new one starts)
+  match end_left_on_actor(runners,id).kept() { Some(why) => Err(why); None => Ok(None) }
 }
 
 enum LeftAdopt[T] {
@@ -928,24 +935,24 @@ fn resolve_left_runner_from[T](owner : TurnOwner, runners : String, id : String,
             owner.left_drop(id)
             Ok(LeftAdopt::Adopted(link))
           }
-          Err(link_err) => match end_left_runner_hard(runners,id) {
-            Ok(()) => {
+          Err(link_err) => match end_left_on_actor(runners,id).kept() {
+            None => {
               owner.left_drop(id)
               Ok(LeftAdopt::SpawnFresh)
             }
-            Err(hard_err) => {
+            Some(hard_err) => {
               owner.keep_left(id, now)
               Err(link_err + ": " + hard_err)
             }
           }
         }
       } else {
-        match end_left_runner_hard(runners,id) {
-          Ok(()) => {
+        match end_left_on_actor(runners,id).kept() {
+          None => {
             owner.left_drop(id)
             Ok(LeftAdopt::SpawnFresh)
           }
-          Err(hard_err) => {
+          Some(hard_err) => {
             owner.keep_left(id, now)
             Err(hard_err)
           }
@@ -985,7 +992,7 @@ let CLAUDE_SIGNED_TUNED : ImmArray[Int] = [2, 5]
 // CLI's model and thinking level are set in its running process (agy.ts `retune`): not its own.
 // The station's variables for its agents (config.json `agentEnv`, `agent_env`) are part of it: a process started with
 // others is not taken up here or after a hand-over (hub.ts `everyChanged`).
-fn warm_signature(kind : station_drivers::RuntimeKind, row : Map[String,base_codec::Json], claude_artifacts~ : Bool = true, agent_env~ : Array[(String,String)] = [], git~ : String = "", no_local~ : Bool = false, cmft_mounts~ : Array[String] = [], mcp_mounts~ : Array[String] = []) -> String {
+fn warm_signature(kind : station_drivers::RuntimeKind, row : Map[String,base_codec::Json], claude_artifacts~ : Bool = true, agent_env~ : Array[(String,String)] = [], git~ : String = "", no_local~ : Bool = false, cmft_mounts~ : Array[String] = [], mcp_mounts~ : Array[String] = [], agy_cap~ : Option[String] = None) -> String {
   let fields : Array[base_codec::Json] = []
   let own = if kind is Mar { ["profile","runtime","cwd"] } else if kind is Agy || kind is Devin || kind is Grok || kind is Vibe { ["profile","runtime","speed","fast","cwd","token"] } else { ["profile","runtime","model","effort","speed","fast","cwd","token"] }
   for k in own { fields.push(sql_db::row_val(row,k)) }
@@ -1012,6 +1019,10 @@ fn warm_signature(kind : station_drivers::RuntimeKind, row : Map[String,base_cod
   if norm_mounts.length() > 0 {
     fields.push(base_codec::json_obj([("mcpMounts", station_common::json_str_arr(norm_mounts))]))
   }
+  // (the context cap Antigravity CLI started with, its chat's own or its account's default, where it has one: changed
+  // while a turn ran, the next turn starts a new process, lifecycle.ts `configure`, hub.ts `profilesChanged`. Claude
+  // Code's is `claude_tuned`'s; Codex takes its cap thread by thread, the Monoid Agent Runtime as it is retuned)
+  match agy_cap { Some(n) => fields.push(base_codec::json_obj([("context",base_codec::json_str(n))])); None => () }
   base_codec::json_stringify(base_codec::json_arr(fields))
 }
 
@@ -1027,7 +1038,7 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
     None => ""
   }
   let profile_id = text_column(row,"profile")
-  let base_signature = warm_signature(spec.runtime,row,claude_artifacts=claude_artifacts,agent_env=agent_env_of(disk_json(w,owner.data + "/config.json").unwrap_or(base_codec::json_null())),git=git,no_local=spec.no_local_tools,cmft_mounts=owner.cmft.shadowed_servers(key),mcp_mounts=mcp_mounts)
+  let base_signature = warm_signature(spec.runtime,row,claude_artifacts=claude_artifacts,agent_env=agent_env_of(disk_json(w,owner.data + "/config.json").unwrap_or(base_codec::json_null())),git=git,no_local=spec.no_local_tools,cmft_mounts=owner.cmft.shadowed_servers(key),mcp_mounts=mcp_mounts,agy_cap=if spec.runtime is Agy { spec.env_var("AGY_CLI_AUTO_COMPACT_OVERRIDE") } else { None })
   let signature = if spec.runtime is Acp { base_signature + generic_acp_digest(spec,profile_id) } else { base_signature }
   let tuned = claude_tuned(spec)
   let signed = signed_as(signature,tuned)
@@ -1106,6 +1117,7 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
   // turn above owes it still)
   let _ = owner.cmft.reopen_on_end.remove(key)
   owner.failover.tools.note_warm_process_opened(key, text_column(row, "runtime"), adopted is Adopted(_))
+  owner.failover.spans.opening(key, first.input.turn, text_column(row, "runtime"), text_column(row, "model"), if is_adopted { "recover" } else if first.warm_only { "warm" } else { "kick" })
   let data = owner.data
   let vibe_share = owner.borrow.share
   let vibe_ws = text_column(row, "workspace")
@@ -1163,7 +1175,7 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
         Err(e) => (Err(warm_attach_cancel_error(e, host_runtime::cancelled(leave))), false, first)
         Ok(link) => {
           let env = match left_agent_env(runners,id) { Some((_,e)) => e; None => [] }
-          match warm_agent(w,spec,id,link,first,stop,leave,true,said,env,!(spec.runtime is Claude) || env_value(env,CLAUDE_TOKEN_VAR) == spec.env_var(CLAUDE_TOKEN_VAR).unwrap_or(""),profile_id=profile_id,vibe_share=vibe_share,vibe_ws=vibe_ws,expires~) {
+          match agent_opened(first, warm_agent(w,spec,id,link,first,stop,leave,true,said,env,!(spec.runtime is Claude) || env_value(env,CLAUDE_TOKEN_VAR) == spec.env_var(CLAUDE_TOKEN_VAR).unwrap_or(""),profile_id=profile_id,vibe_share=vibe_share,vibe_ws=vibe_ws,expires~)) {
             Ok(agent) => {
               let (ws, _left, ex) = warm_session(w,stamp,link,stop,leave,box,first,agent,told)
               match ws {
@@ -1219,7 +1231,7 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
                 let (argv, options) = warm_spawn_params(prepare_runner_binary(w, binary), runners, id, attempt_spec)
                 let (ws, ex) = spawned(w,stamp,data,runners,id,move argv,move options,stop,leave,box,queued,told,fn(link : RunnerSocket) -> Result[WarmAgent,String] {
                   match write_who(runners,id,link.pid,attempt_spec,signature,profile_id=profile_id) { Err(e) => io_eprintln(w,e); Ok(_) => () }
-                  warm_agent(w,attempt_spec,id,link,queued,stop,leave,false,"",[],true,retry_open=can_retry,profile_id=profile_id,vibe_share=vibe_share,vibe_ws=vibe_ws,resume_lost=claude_resume_lost,expires~)
+                  agent_opened(queued, warm_agent(w,attempt_spec,id,link,queued,stop,leave,false,"",[],true,retry_open=can_retry,profile_id=profile_id,vibe_share=vibe_share,vibe_ws=vibe_ws,resume_lost=claude_resume_lost,expires~))
                 },retry_open=can_retry)
                 match ws {
                   Done(Err(e)) => {
@@ -1239,7 +1251,7 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
           let (argv, options) = warm_spawn_params(prepare_runner_binary(w, binary), runners, id, attempt_spec)
           spawned(w,stamp,data,runners,id,move argv,move options,stop,leave,box,turn,told,fn(link : RunnerSocket) -> Result[WarmAgent,String] {
             match write_who(runners,id,link.pid,attempt_spec,signature,profile_id=profile_id) { Err(e) => io_eprintln(w,e); Ok(_) => () }
-            warm_agent(w,attempt_spec,id,link,turn,stop,leave,false,"",[],true,retry_open=can_retry,profile_id=profile_id,vibe_share=vibe_share,vibe_ws=vibe_ws,resume_lost=claude_resume_lost,expires~)
+            agent_opened(turn, warm_agent(w,attempt_spec,id,link,turn,stop,leave,false,"",[],true,retry_open=can_retry,profile_id=profile_id,vibe_share=vibe_share,vibe_ws=vibe_ws,resume_lost=claude_resume_lost,expires~))
           },retry_open=can_retry)
         },
         fn() -> Option[String] {

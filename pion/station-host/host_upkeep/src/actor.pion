@@ -146,6 +146,7 @@ pub fn UpkeepWorker::run(worker : UpkeepWorker, routes : Option[UpkeepRoutes]) -
       Err(_) => {
         read_conn.close()
         last_search_ms = 0L
+        db.rest()
         pion_rt_trim_thread()
         continue
       }
@@ -292,6 +293,8 @@ pub fn PatrolWorker::run(self : PatrolWorker, p : Patrol, machine : (World, Stri
     if left > 0L {
       // timer: local disk sampling or the storage.ts round deadline
       let step = if left > 30000L { 30000 } else { left.to_int() }
+      // (a disk running low is looked at every 30 s: its connection keeps the schema)
+      if left >= host_runtime::IDLE_TRIM_WAIT_MS { db.rest() }
       match poll.wait(w, step) { Err(e) => { (p.error)(e); break }; Ok(_) => () }
       pion_rt_trim_thread()
       continue
@@ -344,6 +347,7 @@ pub fn UpkeepHandle::run_forewarn_patrol(
   stop : Option[host_runtime::CancelToken] = None,
   wal_cap : Int64 = station_jobs::WAL_CAP,
   end_live_orphan : Option[(String, String, Int64, Int64) -> Bool] = None,
+  is_live_orphan : Option[(String, Int64, Int64) -> Bool] = None,
   is_owned : Option[(String) -> Bool] = None,
 ) -> Unit {
   let token = match stop { Some(t) => t; None => self.token }
@@ -363,7 +367,7 @@ pub fn UpkeepHandle::run_forewarn_patrol(
     let now = clock_now_ms(w)
     let _ = wal_checkpoint_patrol_step(database, data, wal_cap, on_warn)
     let _ = forewarn_patrol_tick(forewarn, data, relay_conflict, now, on_warn)
-    let _ = patrol_runner_sweep(data, now, token, end_live_orphan=end_live_orphan, is_owned=is_owned)
+    let _ = patrol_runner_sweep(data, now, token, end_live_orphan=end_live_orphan, is_live_orphan=is_live_orphan, is_owned=is_owned)
     pion_rt_trim_thread()
   }
   poll.close(w)

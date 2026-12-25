@@ -419,7 +419,7 @@ fn open_chat_switch_station_pick(src : sfbase::Source, item : sfbase::ChatItem, 
       sf::Beside::Node(v) if !v.alive() => return
       _ => ()
     }
-    chat_switch_station_pick(src, item, sfbase::move_targets_of(read.value), from)
+    chat_switch_station_pick(src, item, move_targets_of(sfbase::station_move_of(read.value)), from)
   }, let_go=fn() { sfbase::let_go(src, scope_) })
   |> ignore
 }

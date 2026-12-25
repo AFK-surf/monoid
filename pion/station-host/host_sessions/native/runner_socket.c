@@ -147,7 +147,10 @@ static void win_runner_unlink(win_runner_conn_t *target) {
     if (removed) win_runner_release(target);
 }
 
-static int win_pipe_write_all(HANDLE pipe, const char *buf, size_t len, DWORD timeout_ms) {
+/* `*sent`: how much the runner may have read. A write cancelled on time may have been read in part, so all of it counts. */
+static int win_pipe_write_all(HANDLE pipe, const char *buf, size_t len, DWORD timeout_ms, size_t *sent, int *late) {
+    *sent = 0;
+    *late = 0;
     HANDLE ev = CreateEventW(NULL, TRUE, FALSE, NULL);
     if (!ev) return -1;
     int rc = 0;
@@ -169,14 +172,17 @@ static int win_pipe_write_all(HANDLE pipe, const char *buf, size_t len, DWORD ti
             if (wr != WAIT_OBJECT_0) {
                 CancelIoEx(pipe, &ov);
                 (void)GetOverlappedResult(pipe, &ov, &written, TRUE);
+                off += chunk;
+                *late = 1;
                 rc = -1;
                 break;
             }
-            if (!GetOverlappedResult(pipe, &ov, &written, FALSE)) { rc = -1; break; }
+            if (!GetOverlappedResult(pipe, &ov, &written, FALSE)) { off += chunk; rc = -1; break; }
         }
         if (written == 0) { rc = -1; break; }
         off += written;
     }
+    *sent = off;
     CloseHandle(ev);
     return rc;
 }
@@ -344,16 +350,26 @@ int host_runner_connect(const char *path, int runner) {
     return (int)sp[0];
 }
 
-int host_runner_write(int fd, const char *line, long length) {
+/* 0: all of it went. 1: the runner did not take it in time. -1: the connection is gone. `*sent`: how much may have gone. */
+int host_runner_send(int fd, const char *line, int64_t length, int64_t *sent) {
+    *sent = 0;
     if (fd < 0 || length < 0 || (length > 0 && !line)) return -1;
     if (length == 0) return 0;
     win_runner_conn_t *c = win_runner_find_ref(fd);
     if (!c) return -1;
+    size_t went = 0;
+    int late = 0;
     AcquireSRWLockExclusive(&c->write_lock);
-    int rc = win_pipe_write_all(c->pipe, line, (size_t)length, 2000);
+    int rc = win_pipe_write_all(c->pipe, line, (size_t)length, 2000, &went, &late);
     ReleaseSRWLockExclusive(&c->write_lock);
     win_runner_release(c);
-    return rc;
+    *sent = (int64_t)went;
+    return rc == 0 ? 0 : late ? 1 : -1;
+}
+
+int host_runner_write(int fd, const char *line, long length) {
+    int64_t sent;
+    return host_runner_send(fd, line, length, &sent) == 0 ? 0 : -1;
 }
 
 long host_runner_read_timeout(int fd, char *buf, long cap, long timeout_ms) {
@@ -863,19 +879,26 @@ int host_runner_connect(const char *path, int runner) {
     return fd;
 }
 
-int host_runner_write(int fd, const char *line, long length) {
-    while (length > 0) {
+/* 0: all of it went. 1: the runner did not take it in time. -1: the connection is gone. `*sent`: how much went. */
+int host_runner_send(int fd, const char *line, int64_t length, int64_t *sent) {
+    *sent = 0;
+    while (*sent < length) {
 #ifdef MSG_NOSIGNAL
-        ssize_t n = send(fd, line, length, MSG_NOSIGNAL);
+        ssize_t n = send(fd, line + *sent, (size_t)(length - *sent), MSG_NOSIGNAL);
 #else
-        ssize_t n = send(fd, line, length, 0);
+        ssize_t n = send(fd, line + *sent, (size_t)(length - *sent), 0);
 #endif
         if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 1;
         if (n <= 0) return -1;
-        line += n;
-        length -= n;
+        *sent += n;
     }
     return 0;
+}
+
+int host_runner_write(int fd, const char *line, long length) {
+    int64_t sent;
+    return host_runner_send(fd, line, length, &sent) == 0 ? 0 : -1;
 }
 
 long host_runner_read_timeout(int fd, char *buf, long cap, long timeout_ms) {
@@ -1371,23 +1394,14 @@ int host_self_exe_path(char *out, int cap) {
 
 #endif
 
-// A child's exit taken without waiting (rig_downgrade.pion) and a file linked under a second name (agent_transcripts.pion).
+// A child's exit taken without waiting (rig_downgrade.pion).
 #ifdef _WIN32
 // Windows keeps no zombie to take: a process's object goes with its last handle.
 int host_reap_nohang(int pid) { (void)pid; return 0; }
-
-int host_hard_link(const char *from, const char *to) {
-    wchar_t *wfrom = win_utf8_to_wide(from), *wto = win_utf8_to_wide(to);
-    int rc = wfrom && wto && CreateHardLinkW(wto, wfrom, NULL) ? 0 : -1;
-    free(wfrom);
-    free(wto);
-    return rc;
-}
 #else
 #include <sys/wait.h>
 #include <unistd.h>
 int host_reap_nohang(int pid) { return waitpid(pid, NULL, WNOHANG); }
-int host_hard_link(const char *from, const char *to) { return link(from, to); }
 #endif
 
 

@@ -1,0 +1,55 @@
+// The topics whose value is made as a struct (`core_bus::is_view_topic`): what a subscription is told of one, and that as
+// JSON text for an app that shares no object with this core.
+
+import "base_codec"
+import "core_bus"
+
+/// `now` told to `sub`: whole, nothing where it shows what `sub` was told last under these generations.
+fn Slice1Router::next_view(self : Slice1Router, sub : ActiveSub, now : core_bus::TypedView) -> Option[CoreEvent] {
+  let (ag, vg) = self.gens(sub.topic)
+  let asked = sub.asked
+  sub.asked = None
+  if sub.auth_gen != ag || sub.vault_gen != vg {
+    self.kept.forget(sub.topic)
+    return Some(self.first_view(sub, now, None))
+  }
+  match asked {
+    Some((have, _)) => Some(self.first_view(sub, now, have))
+    None => if core_bus::same_view(sub.last_view, Some(now)) { None } else { Some(self.first_view(sub, now, None)) }
+  }
+}
+
+/// `now` as the first `sub` is told: `same` where it is what was kept under `have`.
+fn Slice1Router::first_view(self : Slice1Router, sub : ActiveSub, now : core_bus::TypedView, have : Option[String]) -> CoreEvent {
+  self.note_sent(sub, None)
+  sub.last_view = Some(now)
+  if core_bus::same_view(self.kept.take_view(sub.topic, have, sub.auth_gen, sub.vault_gen), Some(now)) {
+    CoreEvent::Same(sub.id)
+  } else {
+    CoreEvent::View(sub.id, now)
+  }
+}
+
+/// What `sub`, let go of, was told last, kept to be asked with again: its token, none where it was told nothing.
+fn Slice1Router::keep_sent(self : Slice1Router, sub : ActiveSub, ag : Int64, vg : Int64) -> Option[String] {
+  match (sub.last_view, sub.last_value) {
+    (Some(v), _) => Some(self.kept.remember_view(sub.topic, v, ag, vg))
+    (None, Some(v)) => Some(self.kept.remember(sub.topic, v, ag, vg, sub.kept_token))
+    (None, None) => None
+  }
+}
+
+/// Whether `sub` was told a value it holds still.
+fn ActiveSub::holds(self : ActiveSub) -> Bool {
+  self.last_value.is_some() || self.last_view.is_some()
+}
+
+/// `view` as the text of subscription `id`'s frame: `{id, value, view, …}`, its topic (`view`) after it, so the app finds
+/// the value's text without reading it.
+fn encode_view(id : Int64, view : core_bus::TypedView, gen : Option[WireOutGen]) -> String {
+  let (name, text) = core_bus::view_text(view)
+  let tail = [("view", base_codec::json_str(name))]
+  if gen is Some(g) { append_wire_out_gen(tail, g) }
+  let end = base_codec::json_stringify(base_codec::json_obj(tail))
+  "{\"id\":" + id.to_string() + ",\"value\":" + text + "," + end.slice(1, end.length())
+}

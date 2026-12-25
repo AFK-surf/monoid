@@ -105,7 +105,7 @@ fn ClientCore::wire_station_hooks(
     if !events.revisions.running.contains(th) { events.revisions.moved(th) }
     self.revision_due(events, th, false)
   }
-  events.on_entry_written = fn(th : Int, n : Int) -> Unit { invalidate_chat_entry(pages, station, th, n) }
+  events.on_entry_written = fn(th : Int, n : Int, edits : Option[Int]) -> Unit { invalidate_chat_entry(pages, station, th, n, edits) }
   events.log_indices = Some(self.log_indices)
   events.shared_lang = self.lang
   events.shared_origin = self.cloud_origin
@@ -606,9 +606,6 @@ fn ClientCore::wire_station_hooks(
     // (runs shown begun told what their station said meanwhile, before what it says lets any go: cc_puts_begun.pion)
     self.begun_observe(st, batch_updates)
     self.puts_known(st)
-    if changed.contains("origin") {
-      self.station_origin_noted(st)
-    }
     if batch_updates.length() > 0 {
       self.software_batch_updates(st, batch_updates)
     }

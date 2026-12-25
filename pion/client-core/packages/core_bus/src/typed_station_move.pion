@@ -1,88 +1,85 @@
-import "base_codec"
+import "json"
+
+// What of a station moves to another (`stationMove`), whole, as `shared/shapes/station.ts` names its fields.
 
 /// A station the things may go to. Its `why` says what stands in the way, its `light` what does of a light move alone.
-#derive(Eq)
-pub struct TypedMoveTarget { pub station : String, pub name : String, pub free : String, pub why : String, pub light : String }
+#derive(Eq, Json)
+pub struct TypedMoveTarget {
+  pub station : String
+  pub name : String
+  pub free : String
+  pub why : String
+  #json(default = "")
+  pub light : String
+}
 
-/// A module's item. Progress fields are empty or zero where `progress` is not an object.
-#derive(Eq)
+#derive(Eq, Json)
+pub struct TypedMoveItemProgress {
+  pub done : Double
+  pub total : Double
+  pub text : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedMoveItem {
-  pub id : String, pub label : String, pub state : String, pub state_text : String, pub note : String, pub action : String
-  pub progress_text : String, pub progress_done : Double, pub progress_total : Double
+  pub id : String
+  pub label : String
+  pub state : String
+  pub state_text : String
+  pub note : String
+  pub progress : Option[TypedMoveItemProgress]
+  pub action : String
 }
 
-/// `needs` keeps every string, even an empty one. `opens` and `more` are true only for JSON `true`.
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedMoveModule {
-  pub id : String, pub needs : ImmArray[String], pub count : String, pub opens : Bool, pub action : String, pub more : Bool
-  pub items : ImmArray[TypedMoveItem]
+  pub id : String
+  pub needs : Rows[String]
+  pub count : String
+  pub opens : Bool
+  pub action : String
+  pub items : Rows[TypedMoveItem]
+  pub more : Bool
 }
 
-#derive(Eq)
-pub struct TypedStationMoveView { pub targets : ImmArray[TypedMoveTarget], pub modules : ImmArray[TypedMoveModule], pub head : BusJson }
-
-fn bfields(j : base_codec::Json) -> Array[(String, base_codec::Json)] {
-  match j { base_codec::Json::Obj(fs) => fs; _ => [] }
+/// What moves now.
+#derive(Eq, Json)
+pub struct TypedMoveNow {
+  pub module : String
+  pub line : String
+  #json(default = false)
+  pub paused : Bool
+  #json(default = false)
+  pub held : Bool
+  pub stopping : Bool
 }
 
-fn move_item(j : base_codec::Json) -> TypedMoveItem {
-  let mut id = ""; let mut label = ""; let mut state = ""; let mut state_text = ""
-  let mut note = ""; let mut action = ""; let mut p : Option[base_codec::Json] = None
-  // Check only keys of the same length. Later fields replace earlier ones even on a type mismatch.
-  for f in bfields(j) {
-    let (k, v) = (f.0, Some(f.1))
-    match k.length() {
-      2 => if k == "id" { id = jtext(v) }
-      4 => if k == "note" { note = jtext(v) }
-      5 => if k == "label" { label = jtext(v) } else if k == "state" { state = jtext(v) }
-      6 => if k == "action" { action = jtext(v) }
-      8 => if k == "progress" { p = v }
-      9 => if k == "stateText" { state_text = jtext(v) }
-      _ => ()
-    }
-  }
-  TypedMoveItem::{ id, label, state, state_text, note, action, progress_text: btext(p, "text"), progress_done: bnumber(p, "done"), progress_total: bnumber(p, "total") }
+/// What moving the chat asked takes.
+#derive(Eq, Json)
+pub struct TypedMoveSize {
+  pub light : String
+  pub full : String
+  pub measuring : Bool
 }
 
-fn move_module(j : base_codec::Json) -> TypedMoveModule {
-  let mut id = ""; let mut count = ""; let mut action = ""; let mut opens = false
-  let mut more = false; let mut needs : Array[base_codec::Json] = []; let mut items : Array[base_codec::Json] = []
-  for f in bfields(j) {
-    let (k, v) = (f.0, Some(f.1))
-    match k.length() {
-      2 => if k == "id" { id = jtext(v) }
-      4 => if k == "more" { more = jflag(v) }
-      5 => if k == "needs" { needs = jitems(v) } else if k == "count" { count = jtext(v) } else if k == "opens" { opens = jflag(v) } else if k == "items" { items = jitems(v) }
-      6 => if k == "action" { action = jtext(v) }
-      _ => ()
-    }
-  }
-  let names : Array[String] = []; let rows : Array[TypedMoveItem] = Array::with_capacity(items.length())
-  for x in needs { if x is base_codec::Json::Str(s) { names.push(s) } }
-  for x in items { rows.push(move_item(x)) }
-  TypedMoveModule::{ id, needs: names.take_imm(), count, opens, action, more, items: rows.take_imm() }
+/// `all_move` and `all_back` are what their confirmations say, none where they are not offered.
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedStationMoveView {
+  pub to : String
+  pub to_name : String
+  pub targets : Rows[TypedMoveTarget]
+  pub can_move : Bool
+  pub moving : Option[TypedMoveNow]
+  pub active : Bool
+  pub title : String
+  pub count : String
+  pub note : String
+  pub all_there : Bool
+  pub all_move : Option[String]
+  pub all_back : Option[String]
+  pub modules : Rows[TypedMoveModule]
+  pub nothing : String
+  pub size : Option[TypedMoveSize]
 }
-
-pub fn typed_station_move_from_base(j : base_codec::Json) -> TypedStationMoveView {
-  let targets : Array[TypedMoveTarget] = []
-  for t in bitems(Some(j), "targets") {
-    let mut station = ""; let mut name = ""; let mut free = ""; let mut why = ""; let mut light = ""
-    for f in bfields(t) {
-      let (k, v) = (f.0, Some(f.1))
-      match k.length() {
-        3 => if k == "why" { why = jtext(v) }
-        4 => if k == "name" { name = jtext(v) } else if k == "free" { free = jtext(v) }
-        5 => if k == "light" { light = jtext(v) }
-        7 => if k == "station" { station = jtext(v) }
-        _ => ()
-      }
-    }
-    targets.push(TypedMoveTarget::{ station, name, free, why, light })
-  }
-  let modules : Array[TypedMoveModule] = []
-  for m in bitems(Some(j), "modules") { modules.push(move_module(m)) }
-  TypedStationMoveView::{ targets: targets.take_imm(), modules: modules.take_imm(), head: head_of_value(j, ["targets", "modules"]) }
-}
-
-/// Fields the page does not read (`done`, `total`, `mark`, `markText`, `paused`) send no frame when they change.
-pub fn typed_station_move_same(a : TypedStationMoveView, b : TypedStationMoveView) -> Bool { a == b }

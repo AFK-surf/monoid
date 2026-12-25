@@ -176,6 +176,63 @@ test "tool-waits-stop: a send to a chat of another workspace waits for the share
   debug_assert(plane.input.try_recv().is_err(), "nothing asked of the station after the stop")
 }
 
+enum TwsMet {
+  MetTaken
+  MetRefused
+  MetStopped
+}
+
+// Whether a message to a chat of another workspace keeps its grant, by what `met` it at the station asked.
+fn tws_grant(w : World, met : TwsMet) -> Bool {
+  let x = XshareHandle::{
+    input: Channel::new(4), peers: host_mesh::PeerQueue::new(), answers: host_mesh::ReplyQueue::new(1), roster_latch: host_mesh::RosterLatch::new(),
+    roster_pending: AtomicInt::new(0), listed: Mutex::new(Map::new()),
+  }
+  let plane = host_mesh::PlaneInbox::new()
+  let stop = host_runtime::CancelToken::new()
+  let settled = AtomicInt::new(0)
+  let kept = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while true {
+        match x.input.recv() {
+          Some(XSending(_, _, written)) => {
+            debug_assert(plane.input.try_recv().is_err(), "nothing goes before its grant is on disk")
+            let _ = written.send(true)
+          }
+          Some(XAddress(_, _, done)) => {
+            let _ = done.send(("{\"method\":\"session.message\",\"session\":\"s1\",\"toWorkspace\":\"ws2\"}", "ws2"))
+          }
+          Some(XSent(_, _, took, done)) => { let _ = settled.fetch_add(1); if took { kept.store(1) }; let _ = done.send(true) }
+          Some(_) => ()
+          None => break
+        }
+      }
+    })
+    spawn(s, fn() -> Unit {
+      match plane.input.recv() {
+        Some(m) => match (tws_asked(m), met) {
+          (Some((_, to)), TwsMet::MetTaken) => to.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), None)))
+          (Some((_, to)), TwsMet::MetRefused) => to.tell_refused("not shared")
+          (Some(_), TwsMet::MetStopped) => host_runtime::cancel(stop)
+          (None, _) => panic("another ask")
+        }
+        None => ()
+      }
+    })
+    let _ = x.send_to(plane, stop, "ws1", "st-b", base_codec::json_obj([("method", base_codec::json_str("session.message"))]))
+    x.input.close()
+  })
+  debug_assert(settled.load() == 1, "the grant settled once: " + settled.load().to_string())
+  kept.load() == 1
+}
+
+test "tool-waits-stop: a message to another workspace cut short keeps the grant for its answer, one refused does not" (w : World) {
+  debug_assert(tws_grant(w, TwsMet::MetTaken), "taken")
+  debug_assert(tws_grant(w, TwsMet::MetStopped), "it may have been taken")
+  debug_assert(!tws_grant(w, TwsMet::MetRefused), "refused")
+}
+
 // Every statement of a job's own connection counted by `ran`, `stop` said as the `cut`-th ends (0: never).
 fn tws_conn(stop : IndexStop, ran : Array[String], cut : Int) -> host_upkeep::SearchReadConn {
   host_upkeep::SearchReadConn::new(opened=fn(db : sql_db::Db) -> Bool {

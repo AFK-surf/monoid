@@ -393,16 +393,18 @@ fn items_shown(items : Array[Option[MenuItem]]) -> Array[Option[(String, String,
 /// The items of the menu presented as `serial` (`items`, where it keeps them), read: what reads them built again as
 /// they are given anew showing otherwise (presented_changed).
 fn presented_items_of(serial : Int, items : Array[Option[MenuItem]]) -> Array[Option[MenuItem]] {
-  let s = match collections::ordered_map_get_mapkey(presented_items_said, serial) {
-    Some(s) => s
-    Option::None => {
-      let s = signals::signal(items_shown(items), same=fn(a, b) { a == b })
-      presented_items_said.set(serial, s)
-      s
+  presented_read(menu_clean_items(items), fn() {
+    let s = match collections::ordered_map_get_mapkey(presented_items_said, serial) {
+      Some(s) => s
+      Option::None => {
+        let s = signals::signal(items_shown(items), same=fn(a, b) { a == b })
+        presented_items_said.set(serial, s)
+        s
+      }
     }
-  }
-  s.get() |> ignore
-  menu_clean_items(items)
+    s.get() |> ignore
+    menu_clean_items(items)
+  })
 }
 
 ///|
@@ -1260,16 +1262,17 @@ pub fn drop_presented_of_any_window(serial : Int) -> Unit {
 ///|
 /// Whether anything presented is still drawn (open, or going).
 pub fn presented_drawn() -> Bool {
-  !presented_now.v.is_empty()
+  presented_read(false, fn() { !presented_now.v.is_empty() })
 }
 
 ///|
 /// `read` of what is presented (each window's own: presented_windows.pion), read in the window whose binding asks it: one
 /// read again as a signal told in another window moved finds its own there, never the other's, where it would take what
-/// it is in as closed and follow nothing more.
-fn presented_read(read : () -> Bool) -> Bool {
+/// it is in as closed and follow nothing more. `gone`: what is read where that window is closed already, so a binding
+/// left of it reads nothing of another's.
+fn presented_read[T](gone : T, read : () -> T) -> T {
   if ui::reactive_window_id() == ui::current_window_id() { return read() }
-  let out = signals::ref_new(false)
+  let out = signals::ref_new(gone)
   ui::in_reactive_window(fn() { out.v = read() })
   out.v
 }
@@ -1277,14 +1280,14 @@ fn presented_read(read : () -> Bool) -> Bool {
 ///|
 /// Whether the one presented as `serial` is open (not going, nor gone).
 pub fn presented_open_of(serial : Int) -> Bool {
-  presented_read(fn() { collections::arr_iter(presented_now.v).any(fn(p) { p.serial == serial && p.open }) })
+  presented_read(false, fn() { collections::arr_iter(presented_now.v).any(fn(p) { p.serial == serial && p.open }) })
 }
 
 ///|
 /// Whether the one presented as `serial` — or any sheet that took its place (`took_place`) — is still open
 /// (not closing, nor gone), read reactively (`presented_said`).
 pub fn presented_open_chain_of(serial : Int) -> Bool {
-  presented_read(fn() { presented_open_chain_here(serial) })
+  presented_read(false, fn() { presented_open_chain_here(serial) })
 }
 
 ///|
@@ -1306,7 +1309,7 @@ fn presented_open_chain_here(serial : Int) -> Bool {
 ///|
 /// Whether the one presented as `serial` is still drawn (open, or going).
 pub fn presented_drawn_of(serial : Int) -> Bool {
-  presented_read(fn() { presented_drawn_here(serial) })
+  presented_read(false, fn() { presented_drawn_here(serial) })
 }
 
 ///|
@@ -1382,8 +1385,10 @@ pub fn ask_here(title : String, action : String, run : (String) -> Unit, here : 
 /// Whether anything is presented now (the shell's own back waits while it is).
 pub fn presenting() -> Bool {
   // (read: what asks is built again as one is presented or let go)
-  presented_said.v.get() |> ignore
-  collections::arr_iter(presented_now.v).any(fn(p) { p.open })
+  presented_read(false, fn() {
+    presented_said.v.get() |> ignore
+    collections::arr_iter(presented_now.v).any(fn(p) { p.open })
+  })
 }
 
 ///|
@@ -1420,8 +1425,10 @@ pub fn presenting_over_of(v : view::View) -> () -> Bool {
 ///|
 /// Whether a presenter still occupies the screen, including its declared exit transition.
 pub fn presenter_visible() -> Bool {
-  presented_said.v.get() |> ignore
-  !presented_now.v.is_empty()
+  presented_read(false, fn() {
+    presented_said.v.get() |> ignore
+    !presented_now.v.is_empty()
+  })
 }
 
 ///|

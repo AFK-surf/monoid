@@ -170,10 +170,10 @@ fn ClientCore::move_size_read(self : ClientCore, topic : protocol::Topic) -> Uni
   })
 }
 
-/// The size as it is shown: measuring till its station said one, null where it says none.
-fn ClientCore::move_size_value(self : ClientCore, topic : protocol::Topic) -> base_codec::Json {
+/// The size as it is shown: measuring till its station said one, none where it says none.
+fn ClientCore::move_size_value(self : ClientCore, topic : protocol::Topic) -> Option[core_bus::TypedMoveSize] {
   if topic_text(topic, "item") == "" || move_no_size(topic) {
-    return base_codec::Json::Null
+    return None
   }
   let st = topic_text(topic, "station")
   let key = protocol::topic_key(topic)
@@ -355,12 +355,12 @@ fn ClientCore::move_chat_why(self : ClientCore, st : String, to : String, agent 
 }
 
 /// `#moveShown`: what was read as the page draws it, with the workspace's other stations as it has them now.
-fn ClientCore::move_value(self : ClientCore, topic : protocol::Topic, raw : base_codec::Json) -> base_codec::Json {
+fn ClientCore::move_value(self : ClientCore, topic : protocol::Topic, raw : base_codec::Json) -> core_bus::TypedView {
   let st = topic_text(topic, "station")
   let ws = present::choose_scope_of(st)
   let to = topic_text(topic, "to")
-  let first : Array[base_codec::Json] = []
-  let rest : Array[base_codec::Json] = []
+  let first : Array[core_bus::TypedMoveTarget] = []
+  let rest : Array[core_bus::TypedMoveTarget] = []
   let names : Array[(String, String)] = []
   let stations = self.station_infos(ws, with_last_seen=false).unwrap_or([])
   let docs = self.move_overviews(ws, st, stations)
@@ -377,14 +377,7 @@ fn ClientCore::move_value(self : ClientCore, topic : protocol::Topic, raw : base
     let (chat_why, light) = if s.online && item != "" { self.move_chat_why(st, s.address, agent) } else { ("", "") }
     let there_why = present::move_why(s.online, overview, self.lang)
     let why = if there_why != "" { there_why } else { chat_why }
-    let fields = [
-      ("station", base_codec::json_str(s.id)),
-      ("name", base_codec::json_str(s.name)),
-      ("free", base_codec::json_str(if s.online { present::move_free_text(overview, self.lang) } else { "" })),
-      ("why", base_codec::json_str(why)),
-    ]
-    if light != "" { fields.push(("light", base_codec::json_str(light))) }
-    let row = base_codec::json_obj(fields)
+    let row = core_bus::TypedMoveTarget::{ station: s.id, name: s.name, free: if s.online { present::move_free_text(overview, self.lang) } else { "" }, why, light }
     names.push((s.id, s.name))
     if why == "" { first.push(row) } else { rest.push(row) }
   }
@@ -406,8 +399,8 @@ fn ClientCore::move_value(self : ClientCore, topic : protocol::Topic, raw : base
     if !found { to_name = self.station_display_name(ws + "/" + to_id) }
   }
   let role = self.choose_role(ws)
-  let asked = present::MoveAsked::{ to, to_name, module: topic_text(topic, "module"), targets: first, can_move: role == "owner" || role == "admin" }
-  present::as_shaped("MoveView", present::cj_with(present::move_shown(raw, asked, self.lang), "size", self.move_size_value(topic)))
+  let asked = present::MoveAsked::{ to, to_name, module: topic_text(topic, "module"), targets: first, can_move: role == "owner" || role == "admin", size: self.move_size_value(topic) }
+  core_bus::TypedView::StationMove(present::move_shown(raw, asked, self.lang))
 }
 
 /// The `stationMove` topic: as the station said it last in this authorization, shown as its page draws it; else a
@@ -427,11 +420,11 @@ fn ClientCore::evaluate_station_move_topic(self : ClientCore, id : Int64, topic 
         message: i18n::tr(self.lang, "core-views.station.offline", [("name", self.station_name_of(st, self.own_topic_host()))]),
       }))
     }
-    return Some(protocol::CoreEvent::Value(id, self.move_value(topic, base_codec::json_obj([])), None))
+    return Some(protocol::CoreEvent::View(id, self.move_value(topic, base_codec::json_obj([]))))
   }
   let key = protocol::topic_key(topic)
   match self.card_now(st, "stationMove\n" + key) {
-    Some(v) => return Some(protocol::CoreEvent::Value(id, self.move_value(topic, v), None))
+    Some(v) => return Some(protocol::CoreEvent::View(id, self.move_value(topic, v)))
     None => ()
   }
   match self.drive_offline(st) {

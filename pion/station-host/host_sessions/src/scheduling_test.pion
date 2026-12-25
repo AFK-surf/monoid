@@ -121,7 +121,7 @@ test "the policy API: members read, owners and admins write the next epoch, a st
   let member = viewer_of("w1", true, "member")
   let admin = viewer_of("w1", true, "admin")
   let none = sched_of(sched_policy_get(db, sched_ask(member, "GET", ""), SchedShadow::new()))
-  sched_must(base_codec::json_stringify(none) == "{\"ok\":true,\"epoch\":0,\"policyHash\":\"\",\"policy\":null,\"shadowStats\":{\"evaluated\":0,\"diverged\":0,\"lastDivergences\":[]}}", "none yet: " + base_codec::json_stringify(none))
+  sched_must(base_codec::json_stringify(none) == "{\"ok\":true,\"epoch\":0,\"policyHash\":\"\",\"policy\":null,\"canEdit\":false,\"shadowStats\":{\"evaluated\":0,\"diverged\":0,\"lastDivergences\":[]}}", "none yet: " + base_codec::json_stringify(none))
   sched_must(sched_policy_get(db, sched_ask(host_mesh::Viewer::{ ..member, sub: "" }, "GET", ""), SchedShadow::new()).status == 403, "no person, none")
   sched_must(sched_policy_get(db, sched_ask(host_mesh::Viewer::{ ..member, workspace: "" }, "GET", ""), SchedShadow::new()).status == 403, "no workspace, none")
   let (m, mc) = sched_policy_put(db, ev, sched_ask(member, "PUT", sched_put_body(SCHED_T_POLICY, "")))
@@ -585,15 +585,15 @@ test "with no policy kept, GET /scheduling/policy says the one the stations comp
   sched_must(base_codec::json_stringify(sched_default_policy_of(rows, cfg, [sched_j("{\"id\":\"manual\"}")])) == base_codec::json_stringify(default_policy()), "a manual connect with no station")
   // GET's answer: the default beside what is kept (none), never in its place; none once one is kept.
   let stats = sched_j("{\"evaluated\":0,\"diverged\":0,\"lastDivergences\":[]}")
-  let none = base_codec::json_obj(sched_policy_fields(SchedPolicy::none(), stats, Some(p)))
+  let none = base_codec::json_obj(sched_policy_fields(SchedPolicy::none(), stats, Some(p), true))
   sched_must(field(none, "policyHash") == "" && sched_epoch(none) == 0L && prop(none, "policy") is Null && base_codec::json_stringify(prop(none, "defaultPolicy")) == base_codec::json_stringify(p), "none kept: " + base_codec::json_stringify(none))
   let keys : Array[String] = []
   match none { Obj(fs) => { for kv in fs { keys.push(kv.0) } }; _ => () }
-  sched_must(keys.join(",") == "ok,epoch,policyHash,policy,defaultPolicy,shadowStats", "in order: " + keys.join(","))
-  let kept = base_codec::json_obj(sched_policy_fields(sched_kept(SCHED_T_SHADOW), stats, Some(p)))
+  sched_must(keys.join(",") == "ok,epoch,policyHash,policy,defaultPolicy,canEdit,shadowStats", "in order: " + keys.join(","))
+  let kept = base_codec::json_obj(sched_policy_fields(sched_kept(SCHED_T_SHADOW), stats, Some(p), false))
   sched_must(base_codec::json_get(kept, "defaultPolicy").is_none() && sched_epoch(kept) == 1L, "one kept: no default")
   let turned_off = sched_kept(SCHED_T_OFF)
-  let off = base_codec::json_obj(sched_policy_fields(turned_off, stats, Some(p)))
+  let off = base_codec::json_obj(sched_policy_fields(turned_off, stats, Some(p), false))
   sched_must(sched_epoch(off) == 1L && field(off, "policyHash") == turned_off.hash && field(prop(off, "policy"), "mode") == "off" && values(prop(prop(off, "policy"), "rules")).length() > 0, "off: what is kept said as it is: " + base_codec::json_stringify(off))
   sched_must(base_codec::json_stringify(prop(off, "defaultPolicy")) == base_codec::json_stringify(p), "off: the default beside it")
   // (the directory unread: this station alone, by its own config.json)

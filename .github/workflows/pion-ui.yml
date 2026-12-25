@@ -136,6 +136,9 @@ jobs:
       # (only a planned push to main says these; anything but 'true' runs the tests)
       ui_smoke_build_only: ${{ steps.plan.outputs.ui_smoke_build_only }}
       ui_suites_build_only: ${{ steps.plan.outputs.ui_suites_build_only }}
+      # (the commit whose queue run passed client_core_test on these inputs, where main refreshes only its caches)
+      client_core_test_queue_sha: ${{ steps.plan.outputs.client_core_test_queue_sha }}
+      main_planned: ${{ steps.plan.outputs.main_planned }}
       cold_ui_pin: ${{ steps.cold-pin.outputs.cold_ui_pin }}
       py_java: ${{ steps.py-java.outputs.py_java }}
       py_plan: ${{ steps.py-plan.outputs.py_plan }}
@@ -199,8 +202,8 @@ jobs:
           validate_plan() {
             local out="$1"
             local n10 n9 n8 uniq total
-            # (main's planner may add these two, each once: a repeated one stays and fails the count below)
-            out="$(printf '%s\n' "$out" | awk '/^ui_(smoke|suites)_build_only=(true|false)$/ { split($0, kv, "="); if (!seen[kv[1]]++) next } { print }')"
+            # (main's planner may add these three, each once: a repeated one stays and fails the count below)
+            out="$(printf '%s\n' "$out" | awk '/^ui_(smoke|suites)_build_only=(true|false)$/ || (/^client_core_test_queue_sha=[0-9a-f]+$/ && length($0) == 67) { split($0, kv, "="); if (!seen[kv[1]]++) next } { print }')"
             n10="$(printf '%s\n' "$out" | grep -cxE '(ui_check|ui_smoke|ui_suites|host|host_win|client_core_test|rules_sched|client_core_contract|fullstack|web_build)=(true|false)' || true)"
             n9="$(printf '%s\n' "$out" | grep -cxE '(ui_check|ui_smoke|ui_suites|host|host_win|client_core_test|rules_sched|client_core_contract|fullstack)=(true|false)' || true)"
             n8="$(printf '%s\n' "$out" | grep -cxE '(ui_check|ui_smoke|ui_suites|host|host_win|client_core_test|client_core_contract|fullstack)=(true|false)' || true)"
@@ -275,6 +278,9 @@ jobs:
             # (exactly the ten outputs — or nine or eight from a legacy planner — each true or false, or all run)
             if ! validate_plan "$plan_out"; then
               plan_out="$(emit_all)"
+            elif [ -z "$shadow" ]; then
+              # (without it, "all" is every test too: pion-client-core-test takes no snapshot)
+              echo "main_planned=true" >> "$GITHUB_OUTPUT"
             fi
             printf '%s\n' "$plan_out" | tee -a "$GITHUB_OUTPUT"
             echo "Plan mode: main${shadow:+ (shadow)}: $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
@@ -432,7 +438,7 @@ jobs:
             echo "py_sharded=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Classify whether test_ci_mq_artifact, test_ci_core_reach and test_ci_mac_reuse need to run
+      - name: Classify whether test_ci_mq_artifact, test_ci_core_reach, test_ci_core_tests and test_ci_mac_reuse need to run
         id: py-git-mq
         run: |
           if [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ] && [ "${GITHUB_EVENT_NAME:-}" != "merge_group" ]; then
@@ -452,6 +458,8 @@ jobs:
               "pion/app/scripts/test_ci_mq_artifact.py",
               "pion/app/scripts/ci_core_reach.py",
               "pion/app/scripts/test_ci_core_reach.py",
+              "pion/app/scripts/ci_core_tests.py",
+              "pion/app/scripts/test_ci_core_tests.py",
               "pion/app/scripts/ci_mac_reuse.py",
               "pion/app/scripts/test_ci_mac_reuse.py",
               "pion/app/scripts/ci_plan_pion_ui.py",
@@ -1194,7 +1202,7 @@ jobs:
                 (
                   set -euo pipefail
                   t="$(date +%s)"
-                  nice -n 10 python3 -B -m unittest -v pion/app/scripts/test_ci_mq_artifact.py pion/app/scripts/test_ci_core_reach.py pion/app/scripts/test_ci_mac_reuse.py > "$rtmp/py_git_mq.log" 2>&1
+                  nice -n 10 python3 -B -m unittest -v pion/app/scripts/test_ci_mq_artifact.py pion/app/scripts/test_ci_core_reach.py pion/app/scripts/test_ci_core_tests.py pion/app/scripts/test_ci_mac_reuse.py > "$rtmp/py_git_mq.log" 2>&1
                   echo "py_git_mq: $(( $(date +%s) - t ))s" > "$rtmp/t_py_git_mq.txt"
                 ) &
                 PID_PY=$!
@@ -6848,10 +6856,12 @@ jobs:
       - uses: ./.github/actions/node
         with: { allow-preinstalled: 'true' }
 
-      # The merge queue tested this very commit. With its snapshot, main builds what it must save and tests nothing twice.
+      # The queue's snapshot of the nearest commit behind this one: what differs from it is all there is to test. Main's
+      # own cached one is minutes behind and lacks what landed since. On main, where it is of the commit that the plan
+      # names (this one, or an earlier one since which no input changed), main builds what it must save and tests nothing.
       # In the background, beside the caches' restores: the tests never wait for it, and take it only if it is there whole.
-      - name: Start taking the merge queue's client-core reach snapshot (main push)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Start taking the merge queue's client-core reach snapshot (PR / merge_group / main push)
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -7120,6 +7130,10 @@ jobs:
 
       - name: Check and test pion/client-core
         id: test
+        env:
+          # (main without a plan, or run again, runs every test. A plan that names no commit leaves main to run what differs)
+          MAIN_PLANNED: ${{ github.run_attempt == 1 && needs.plan.outputs.main_planned }}
+          QUEUE_SHA: ${{ needs.plan.outputs.client_core_test_queue_sha }}
         run: |
           set -euo pipefail
           # (a run that fails saves its CAS only when it wrote entries newer than this mark)
@@ -7233,6 +7247,17 @@ jobs:
             TIMEFORMAT="client-core release tests: %3R s"
             reach_in="$HOME/.cache/pion-reach/client-core-linux-x64/reach.json"
             reach_out="$RUNNER_TEMP/client-core-reach.json"
+            # (queue-reach.commits: this commit and those behind it, down to the one queue-reach.json is of. Main's own
+            # snapshot is taken only where it is of a nearer one. Whether the queue's is there is asked once: it may come
+            # at any time, its commits before it)
+            queue_in="$RUNNER_TEMP/queue-reach.json"
+            queue_at=""
+            main_at="$(cat "${reach_in%/*}/commit" 2>/dev/null || true)"
+            if [ -s "$queue_in" ]; then
+              queue_at="$(tail -n 1 "$RUNNER_TEMP/queue-reach.commits" 2>/dev/null || true)"
+              { [ -s "$reach_in" ] && sed '$d' "$RUNNER_TEMP/queue-reach.commits" | grep -xF -- "${main_at:-none}" > /dev/null; } || reach_in="$queue_in"
+            fi
+            cat "$RUNNER_TEMP/queue-reach.log" 2>/dev/null || true
             test_args=(--release --jobs "$(nproc)")
             if [ "${GITHUB_EVENT_NAME:-}" = pull_request ] || [ "${GITHUB_EVENT_NAME:-}" = merge_group ]; then
               if [ -s "$reach_in" ]; then
@@ -7246,13 +7271,15 @@ jobs:
                 test_args+=(--write-reach "$reach_out")
               fi
             elif [ "${GITHUB_REF:-}" = refs/heads/main ] && [ "${GITHUB_EVENT_NAME:-}" = push ]; then
-              cat "$RUNNER_TEMP/queue-reach.log" 2>/dev/null || true
               rm -f "$reach_out"
-              if [ -s "$RUNNER_TEMP/queue-reach.json" ]; then
+              if [ "$MAIN_PLANNED" != true ]; then
+                echo "No plan for this main push, or it is run again: running full suite"
+                test_args+=(--write-reach "$reach_out")
+              elif [ -n "$queue_at" ] && [ "$queue_at" = "$QUEUE_SHA" ]; then
                 # (`--no-run`, not `--affected-from`: that compiles and links nothing of a package with no test to run,
                 # and the CAS saved here would lack what the next commits build on)
-                echo "The merge queue passed this commit's tests: building them for the CAS, running none"
-                cp "$RUNNER_TEMP/queue-reach.json" "$reach_out"
+                echo "The merge queue passed these tests: building them for the CAS, running none"
+                cp "$queue_in" "$reach_out"
                 test_args+=(--no-run)
                 : > "$RUNNER_TEMP/cas-affected-used"
               else
@@ -7276,7 +7303,7 @@ jobs:
             # Keep glibc from repeatedly shrinking and growing the heap between tests. Each cycle
             # calls brk and incurs minor page faults when the next test writes to the pages again.
             time GLIBC_TUNABLES=glibc.malloc.top_pad=2097152:glibc.malloc.trim_threshold=8388608:glibc.malloc.mmap_threshold=8388608 \
-              "$PIONC" test "${test_args[@]}" pion/client-core
+              python3 -B "$GITHUB_WORKSPACE/pion/app/scripts/ci_core_tests.py" "${test_args[@]}" pion/client-core
           ) &
           PID_CORE=$!
           RC=0
@@ -7297,8 +7324,12 @@ jobs:
           [ "$RC_NATIVE" -eq 0 ] || echo "::error::structure gate, generators' checks or secure natives failed ($RC_NATIVE)"
           [ "$RC_FMT" -eq 0 ] || echo "::error::pion/client-core fmt check failed ($RC_FMT)"
           [ "$RC" -eq 0 ] || echo "::error::pion/client-core release tests failed ($RC)"
-          # (main can do without the queue's snapshot: no upload begins with the job's time nearly gone)
-          [ $((JOB_END - T2)) -lt 8 ] || echo "keep_reach=true" >> "$GITHUB_OUTPUT"
+          # (later runs can do without this snapshot: no upload begins with the job's time nearly gone, nor of one that
+          # holds as passed a test that passed only when run again by itself)
+          if [ "$GITHUB_EVENT_NAME" = merge_group ] && [ "$RC" -eq 0 ] && [ $((JOB_END - T2)) -ge 8 ] &&
+            [ -s "$RUNNER_TEMP/client-core-reach.json" ]; then
+            echo "keep_reach=true" >> "$GITHUB_OUTPUT"
+          fi
           [ "$RC" -eq 0 ] && [ "$RC_FMT" -eq 0 ] && [ "$RC_NATIVE" -eq 0 ]
 
       - name: Stop background native and fmt checks if skipped or failed
@@ -7373,20 +7404,20 @@ jobs:
           path: ~/.cache/pion/cas
           key: ${{ steps.save-budget.outputs.key }}
 
-      - name: Keep the client-core reach snapshot for main (merge_group)
-        if: github.event_name == 'merge_group' && steps.test.outcome == 'success' && steps.test.outputs.keep_reach == 'true'
+      - name: Keep the client-core reach snapshot for later runs (merge_group)
+        if: github.event_name == 'merge_group' && steps.test.outcome == 'success' && steps.test.outputs.keep_reach == 'true' && github.run_attempt == 1
         uses: actions/upload-artifact@v7
         timeout-minutes: 1
         continue-on-error: true
         with:
-          name: client-core-reach-${{ github.sha }}
+          name: client-core-reach-${{ steps.pin.outputs.pion_sha }}
           path: ${{ runner.temp }}/client-core-reach.json
           retention-days: 1
           overwrite: true
 
       - name: Check client-core reach save budget (main / workflow_dispatch / schedule)
         id: reach-budget
-        if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.test.outcome == 'success'
+        if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.test.outcome == 'success' && github.run_attempt == 1
         run: |
           left=$(( JOB_END - $(date +%s) ))
           if [ "$left" -lt 4 ]; then
@@ -7400,10 +7431,12 @@ jobs:
             echo "ok=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          # (made only where no test passed by its rerun alone, here as in the queue: ci_core_tests.py)
           python3 -B pion/app/scripts/ci_core_reach.py check "$reach_out" || { echo "::warning title=client-core reach snapshot invalid::skipping reach cache save"; echo "ok=false" >> "$GITHUB_OUTPUT"; exit 0; }
           reach_dir="$HOME/.cache/pion-reach/client-core-linux-x64"
           rm -rf "$reach_dir" && mkdir -p "$reach_dir"
           mv "$reach_out" "$reach_dir/reach.json"
+          printf '%s\n' "$GITHUB_SHA" > "$reach_dir/commit"
           echo "Reach snapshot: $(du -h "$reach_dir/reach.json" | cut -f1) to save as ${{ steps.cas-key.outputs.reach_prefix }}-${{ github.run_id }}-${{ github.run_attempt }} (${left}s left)"
           echo "ok=true" >> "$GITHUB_OUTPUT"
 

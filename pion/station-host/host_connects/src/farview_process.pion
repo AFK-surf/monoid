@@ -149,6 +149,7 @@ fn FarviewTabProc::wait_ended(self : FarviewTabProc) -> Result[Unit,String] {
 // agent_scope.pion) and waited for; one in a scope that ended before it published host.json, its scope's shell never
 // having run, spawned again as before, once, unless cancelled or past its start's deadline `stop_at` (monotonic us).
 fn farview_scoped(w : World, data : String, tab_dir : String, plain : station_sys::SpawnOptions, tok : host_runtime::CancelToken, stopping : host_runtime::CancelToken, stop_at : Int64, retain : Option[AtomicInt], actual_pid : AtomicInt, marker_box : Mutex[Array[String]], published : AtomicInt) -> Unit {
+  let plain = station_sys::niced_options(plain)
   let scoped = if data == "" { None } else { host_upkeep::agent_scoped_sys(w,data,tab_dir,"farview",plain) }
   let (first,marker) = match scoped { Some(sc) => sc; None => (plain,"") }
   marker_box.with_lock(fn(m : Array[String]) -> Unit { m[0] = marker })

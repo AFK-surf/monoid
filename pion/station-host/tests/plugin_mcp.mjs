@@ -68,6 +68,15 @@ try {
   assert.ok(direct.result.isError && text(direct).includes("bad_args"), text(direct));
   const indirect = await rpc(token, "tools/call", { name: "station_tool", arguments: { name: p + "linear_get_issue", arguments: { id: "nope" } } });
   assert.ok(indirect.result.isError && text(indirect).includes("bad_args"), text(indirect));
+  // (refused through `station_tool`, a tool says what it takes: the plugin's here, the station's own next, at once or
+  // later; called by its name it does not)
+  assert.ok(!text(direct).includes(" takes: ") && text(indirect).includes("\n\n" + p + "linear_get_issue takes: {"), text(indirect));
+  for (const [name, args] of [["chat_post", { text: "x" }], ["station_task", { action: "run", station: "nowhere" }]]) {
+    const [own, via] = [await rpc(token, "tools/call", { name, arguments: args }), await rpc(token, "tools/call", { name: "station_tool", arguments: { name, arguments: args } })];
+    assert.ok(own.result.isError && !text(own).includes(" takes: "), text(own));
+    assert.ok(via.result.isError && text(via).startsWith(text(own) + "\n\n" + name + ' takes: {"type":"object"'), text(via));
+    assert.ok(!text(via).includes('"description":"'), text(via));
+  }
   const schema = await rpc(token, "tools/call", { name: "station_tool", arguments: { name: p + "linear_comment" } });
   assert.ok(!schema.result.isError && text(schema).includes("inputSchema") && text(schema).includes("body"), text(schema));
   const unknown = await rpc(token, "tools/call", { name: p + "nope", arguments: {} });

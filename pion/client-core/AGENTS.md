@@ -5,7 +5,7 @@ Pure-Pion client core workspace on `pion/base` and `AFK-surf/pion-packages` tags
 1. Strongly typed, immutable domain structures, zero-write cold chat open, and zero-serialization `FrameOutbox[T]` for the Invar render thread.
 2. A removable thin JSON protocol adapter (`packages/protocol`) and C ABI bridge (`packages/core_abi/native/core_pion.c`) implementing `packages/core_abi/native/core_api.h`, every app's one core header.
 
-See the root `AGENTS.md` for references to client/core-ts. Follow the local rules in `packages/store` (reads, kept derivations, cold opens), `sync`, `views` (locks, presets), `vault` and `core_runtime`.
+See the root `AGENTS.md` for references to client/core-ts. Follow the local rules in `packages/store`, `sync`, `views`, `vault` and `core_runtime`.
 
 ## Packages
 
@@ -15,7 +15,7 @@ See the root `AGENTS.md` for references to client/core-ts. Follow the local rule
 - `store`: the account's SQLite (schema, chat list, transcripts, `MdStore`, prefs).
 - `protocol`: `CoreRequest` / `CoreEvent` / `Topic`, the JSON wire codec (`shared/topics.ts`, `shared/shapes/`), keyed deltas, topic policy and the local router.
 - `views`: pure view projections, the safe-mode lock state machine and the rows each page reads.
-- `present`: what `sync` shows from its inputs alone. It has no state, database, station or clock. It imports only `base_codec`, `crypto`, `i18n`, `mermaid`, `protocol`, `qrcode`, `regex`, `session_state`, `usage_summary`, `views` and `words`. Code that needs `ClientCore`, the database or a station stays in `sync`.
+- `present`: what `sync` shows from its inputs alone. It has no state, database, station or clock. It imports only `base_codec`, `core_bus`, `crypto`, `i18n`, `mermaid`, `protocol`, `qrcode`, `regex`, `session_state`, `usage_summary`, `views` and `words`.
 - `sync`: `ClientCore`, the sync engine, the optimistic outbox, station transports and every call and topic (`cc_*.pion`); the accounts kept apart and the writes shown at once: `packages/sync/AGENTS.md`.
 - `core_runtime` (standalone, outside the workspace's tests): the real `core_api.h` engine, its natives and the device's storage.
 - Standalone native C hosts build `core_runtime_direct` so they link `sql_native`. Keep `core_runtime` independent of that driver for the WebAssembly worker and tests with `sqlite_shell`.
@@ -40,7 +40,7 @@ See the root `AGENTS.md` for references to client/core-ts. Follow the local rule
 
 ### What a topic sends is bounded
 
-- The app parses every core message on its frame thread: a whole topic value is at most 32 KB and a change delta 4 KB (`core_gate pc-scale`); a chat frame may carry up to 16,384 UTF-8 bytes of placed preview originals beside its JSON, counted in every combined-byte check.
+- The app parses every core message on its frame thread: a whole value is at most 32 KB, a change 4 KB (`core_gate pc-scale`), but `usage`, `usageRecap`, `usageWorkload`, `stationMove`, `connectCandidates`, `wsRecords` go whole: open pages ask, few changes. A chat frame may carry up to 16,384 UTF-8 bytes of placed preview originals beside its JSON, counted in every combined-byte check.
 - List items carry only what their rows show; detail pages subscribe to per-item topics. Press-only data is read on press from SQLite and its panel opened whole once answered. A topic dropped (`keep`) and asked again (`have`) is answered `same` or a delta against what was kept, held to the delta bar.
 - Values conform to their declared shapes (`shapes_gen.pion`), stripping fields only the core reads; topics with different fields get separate shapes. Picture bytes never go in a topic value: a token, the bytes fetched beside a call. A new station notice is coded and rendered by its code.
 - Read work follows sent work: answering a query or applying a sync cause reads at most 2x what it sends or writes (or 8 KB) and stays constant as the workspace grows 3x (`test/pion-scale-gate.test.mjs`, `core_gate view-work`, `core_gate pc-scale`, `core_gate budgets`, whose known lists only fall).

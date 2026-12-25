@@ -26,9 +26,6 @@ struct GuideProgress: Equatable {
     /// Some apps were chosen where the step is to take every app: what came up after the choice says so, until the list is
     /// back (with none chosen, macOS asks by itself to take the app out of it, with a password).
     private(set) var isAstray = false
-    /// The last dialog known was the list of the apps it may control: a grant had then may be for those alone, which macOS's
-    /// plain answer does not tell from one for every app. Such a grant is never shown as the steps done.
-    private var choseApps = false
 
     private let pane: PermissionFlowPane
     /// The step what was up last stood for: only another one moves the guide.
@@ -75,8 +72,7 @@ struct GuideProgress: Equatable {
         defer { finish(at: now) }
         guard isFollowed, let front else { return }
         if pane == .accessibility, let first = front.first, first.layer == 0, !Self.isAlert(first) {
-            choseApps = Self.isChosenApps(first)
-            isAstray = seen == 1 && choseApps
+            isAstray = seen == 1 && Self.isChosenApps(first)
         }
         guard front.isEmpty else {
             isPicked = false
@@ -120,10 +116,9 @@ struct GuideProgress: Equatable {
         if !granted { doneSince = nil }
     }
 
-    /// Whether the guide should still be shown for the grant just had: its steps are not shown done for a beat yet. Never
-    /// for a grant they are not shown done for.
+    /// Whether the guide should still be shown for the grant just had: its steps are not shown done for a beat yet.
     func isFinishing(at now: TimeInterval) -> Bool {
-        guard granted, !choseApps else { return false }
+        guard granted else { return false }
         return doneSince.map { now - $0 < Self.doneBeat } ?? true
     }
 
@@ -136,7 +131,7 @@ struct GuideProgress: Equatable {
     }
 
     private mutating func finish(at now: TimeInterval) {
-        guard granted, !choseApps, let quietSince, now - quietSince >= Self.hold else {
+        guard granted, let quietSince, now - quietSince >= Self.hold else {
             doneSince = nil
             return
         }

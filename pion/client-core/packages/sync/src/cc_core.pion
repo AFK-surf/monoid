@@ -194,10 +194,6 @@ pub struct ClientCore {
   reader_books : ReaderBooks
   /// The charts made lately and the refusals (`mermaid.chart`, `cc_calls_mermaid.pion`): the core's, of no account.
   mermaid_kept : MermaidKept
-  /// Each station's cloud as its overview said it last, and whether one moved since the `lock` topic was told
-  /// (`cc_lock_brands.pion`: its `monoidHint` reads them).
-  station_origins : Map[String, String]
-  mut lock_brands_touched : Bool
   /// How many rows of each chat list go out (`chats.window`), by the list, and its turns of being let go of
   /// (`cc_chats_window.pion`): the account's.
   chats_windows : ChatsWindows
@@ -369,6 +365,7 @@ pub struct ClientCore {
   mut inbox_carry_seq : Int64
   inbox_carry_wanted : Map[String, Int64]
   inbox_carry_settled : Map[String, Int64]
+  inbox_carries : InboxCarries
   sidebar_lanes : Map[String, SidebarLane]
   folder_scopes : Map[String,Bool]
   folder_lanes : Map[String, SidebarLane]
@@ -786,8 +783,6 @@ pub fn ClientCore::new(
     client_reports: reports,
     reader_books: ReaderBooks::new(),
     mermaid_kept: MermaidKept::new(),
-    station_origins: Map::new(),
-    lock_brands_touched: false,
     chats_windows: ChatsWindows::new(),
     chat_cc: [],
     profile_models: ProfileModels::new(),
@@ -901,6 +896,7 @@ pub fn ClientCore::new(
     inbox_carry_seq: 0L,
     inbox_carry_wanted: Map::new(),
     inbox_carry_settled: Map::new(),
+    inbox_carries: InboxCarries::new(),
     sidebar_lanes: Map::new(),
     folder_scopes: Map::new(),
     folder_lanes: Map::new(),

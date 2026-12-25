@@ -139,8 +139,11 @@ pub fn browse_answer(db : sql_db::Db, l : lock::LockState, sub : String, a : bas
   if !by_owner || email != field(r, "owner") { return Some("only the owner's device in the lock may answer a browse request") }
   if !station_vault::record_signed_ok(form_a, TAG_BROWSE) { return Some("the browse answer's signature is invalid") }
   let session = field(r, "session")
-  // (`#expireIfEnded`: its chat gone or archived)
-  let ended = match (row.get("live"), row.get("archived")) { (Some(Str(_)), Some(Null)) | (Some(Str(_)), None) => false; _ => true }
+  // (`#expireIfEnded`: its chat gone, archived, or moved away)
+  let ended = match station_store::session_is_live_here(db, session) {
+    Ok(live) => !live
+    Err(_) => true
+  }
   if ended {
     // (`#settle(r, "expired")`: its status, its card closed and its outcome queued in one write; told only where
     // this write let it go)

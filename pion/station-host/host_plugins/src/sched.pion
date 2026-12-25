@@ -23,6 +23,7 @@
 import "form"
 import "plugin_proto" as proto
 import "plugin_registry" as reg
+import "sched_core"
 import "sched_plugin"
 import "station_sys"
 
@@ -260,7 +261,15 @@ pub fn SchedPlugins::ids(self : SchedPlugins) -> Array[String] {
 /// One decision with the plugins (`decide_json`'s bytes with none, else with `pluginFaults`); what each plugin called
 /// came to noted where its decisions keep it (`keep_faults`), kept as they are done.
 pub fn SchedPlugins::decide(self : SchedPlugins, input : form::Json) -> form::Json {
-  let out = sched_plugin::decide_json_with_plugins(input, self.rt)
+  self.noted(sched_plugin::decide_json_with_plugins(input, self.rt))
+}
+
+/// `decide` over a policy and a world read already, for many requests of the same ones.
+pub fn SchedPlugins::decide_read(self : SchedPlugins, under : sched_core::ReadPolicy, over : sched_core::ReadWorld, request : form::Json, now_ms : Double) -> form::Json {
+  self.noted(sched_plugin::decide_read_with_plugins(under, over, request, now_ms, self.rt))
+}
+
+fn SchedPlugins::noted(self : SchedPlugins, out : form::Json) -> form::Json {
   if self.keep {
     for o in self.rt.outcomes() {
       let (id, asked, fault) = o

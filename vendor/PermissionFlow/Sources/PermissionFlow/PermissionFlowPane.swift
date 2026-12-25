@@ -80,9 +80,10 @@ public enum PermissionFlowPane: String, CaseIterable, Codable, Sendable {
 
         let key: String
         let fallback: String
-        /// stillfail: what the steps are for, and what to do after the wrong button of the second; none on a pane the host
-        /// never asks.
+        /// stillfail: what the steps are for; what the first is where the app is in the list for chosen apps alone; and what
+        /// to do after the wrong button of the second. None on a pane the host never asks.
         var title: Words?
+        var chosen: Words?
         var astray: Words?
 
         /// stillfail: the text's lines, each a step a person does; they are numbered where there are several.
@@ -138,6 +139,9 @@ public enum PermissionFlowPane: String, CaseIterable, Codable, Sendable {
                     Click OK on each warning, then **Allow…**
                     """,
                 title: .init(key: "permission_flow.picker.accessibility.title", fallback: "Allow control of this Mac"),
+                chosen: .init(
+                    key: "permission_flow.picker.accessibility.chosen", fallback: "Select %@, click **−**"
+                ),
                 astray: .init(
                     key: "permission_flow.picker.accessibility.astray", fallback: "Undo that: **Done**, then remove it"
                 )

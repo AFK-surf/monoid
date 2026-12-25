@@ -134,6 +134,14 @@ fn restore_plain_row(
         }
       }
     }
+    if archived {
+      let req_for_owner = base_codec::json_get(stored, "request").unwrap_or(base_codec::json_null())
+      let sess_for_owner = field(req_for_owner, "session")
+      let owner_for_backfill = field(req_for_owner, "owner")
+      if sess_for_owner != "" && owner_for_backfill != "" {
+        station_store::backfill_handed_over_vault_owner(tx, sess_for_owner, owner_for_backfill)?
+      }
+    }
     let removed = if !checked {
       tx.run("DELETE FROM vault_grants WHERE ws=? AND id=? AND body=?", [text(ws), text(id), text(cur_body)])?
     } else {
@@ -157,14 +165,16 @@ fn restore_plain_row(
     }
     if removed != 0 { return Ok(()) }
     match tx.first(
-      "SELECT g.body, s.key AS live_key, s.archived_at FROM vault_grants g LEFT JOIN sessions s ON s.key=g.session WHERE g.ws=? AND g.id=?",
+      "SELECT g.body, g.session, s.key AS live_key, s.archived_at, s.ws FROM vault_grants g LEFT JOIN sessions s ON s.key=g.session WHERE g.ws=? AND g.id=?",
       [text(ws), text(id)],
     )? {
       None => return Ok(())
       Some(next_row) => {
         cur_body = row_text(next_row, "body")
         live = row_text(next_row, "live_key") != ""
-        archived = match next_row.get("archived_at") { Some(Num(_, _)) => true; _ => false }
+        let raw_arch = match next_row.get("archived_at") { Some(Num(_, _)) => true; _ => false }
+        let raw_ws = match next_row.get("ws") { Some(Str(w)) => Some(w); _ => None }
+        archived = !station_store::session_row_live_here(raw_arch, raw_ws) || (live && station_store::session_is_live_here(tx, row_text(next_row, "session")).unwrap_or(false) == false)
       }
     }
   }
@@ -176,12 +186,14 @@ fn restore_plain_row(
 // so a handover renewal wins in order.
 fn restore_plain_batch(db : sql_db::Db, now : Int64, after : Int64) -> Result[Int64, sql_db::SqlError] {
   let run_batch = fn(tx : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
-    let rows = tx.all("SELECT g.rowid AS seq,g.ws,g.id,g.body,s.key AS live_key,s.archived_at FROM vault_grants g LEFT JOIN sessions s ON s.key=g.session WHERE g.rowid>? ORDER BY g.rowid LIMIT 32", [base_codec::json_int64(after)])?
+    let rows = tx.all("SELECT g.rowid AS seq,g.ws,g.id,g.session,g.body,s.key AS live_key,s.archived_at,s.ws AS sess_ws FROM vault_grants g LEFT JOIN sessions s ON s.key=g.session WHERE g.rowid>? ORDER BY g.rowid LIMIT 32", [base_codec::json_int64(after)])?
     let mut next = after
     for row in rows {
       match row.get("seq") { Some(Num(n, _)) => next = n.to_int64(); _ => () }
       let live = row_text(row, "live_key") != ""
-      let archived = match row.get("archived_at") { Some(Num(_, _)) => true; _ => false }
+      let raw_arch = match row.get("archived_at") { Some(Num(_, _)) => true; _ => false }
+      let raw_ws = match row.get("sess_ws") { Some(Str(w)) => Some(w); _ => None }
+      let archived = !station_store::session_row_live_here(raw_arch, raw_ws) || (live && station_store::session_is_live_here(tx, row_text(row, "session")).unwrap_or(false) == false)
       restore_plain_row(tx, now, row_text(row, "ws"), row_text(row, "id"), row_text(row, "body"), live, archived)?
     }
     Ok(next)

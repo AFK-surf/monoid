@@ -33,10 +33,10 @@ test "file links: an escaped link to the visualization opens it over the whole s
 test "file links: an escaped link to a picture opens it in the preview" {
   let t = chat_tester("chat-file-links")
   t.frame()
-  if !(t.find("界面草图.png") is Option::None) { panic("assertion failed at file_links_wbtest.mbt:31: expected true") }
+  if !(sfbase::viewer.get() is Option::None) { panic("assertion failed at file_links_wbtest.mbt:31: expected true") }
   t.tap_run("界面草图")
   t.run_for(ui::move_most_ms)
-  if !(t.find("界面草图.png") is Some(_)) { panic("assertion failed at file_links_wbtest.mbt:34: expected true") }
+  if !(sfbase::viewer.get() is Some(v) && v.file.name == "界面草图.png") { panic("assertion failed at file_links_wbtest.mbt:34: expected true") }
 }
 
 ///|

@@ -99,6 +99,7 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
         match follow_left_turn(w, s, db, owner, runners, id, key, turn, stop_requested=stop_this) {
           Ok(_) => ()
           Err(why) => {
+            written_steers_ended(db, key, turn, fn(msg : String) -> Unit { io_eprintln(w, msg) })
             if stop_this {
               let _ = finish_stopped_with(Some(w), e, db, owner.data, key, turn, owner.wall_ms(w), say=true)
             } else {
@@ -124,6 +125,8 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   adopt_owed_reopens(owner, runners, reopen)
   // (each Codex app-server left with turns under way on it: taken up as its profile's, those turns followed)
   follow_codex_turns(w, s, e, db, owner, handed, recover_cut_off~, stop_requested=stop_requested, has_snapshot=has_snapshot, switching=quiet, interrupt_pending~)
+  // (before any of the rest ends its turn)
+  written_steers_left(db, owner, fn(msg : String) -> Unit { io_eprintln(w, msg) })
   for key in owner.active.keys() { cmft_mount(key) }
   for key in cmft_idle { cmft_mount(key) }
   resume_handed_switching(owner, switching, stop_requested~)
@@ -167,15 +170,17 @@ fn adopt_owed_reopens(owner : TurnOwner, runners : String, reopen : Map[String, 
   }
 }
 
-// A failed attach does not prove the runner stopped. Keep an unconfirmed runner for the reaper.
+// A failed attach does not prove the runner stopped. Keep an unconfirmed runner for the reaper. One no station can reach
+// may still run the turn, and the turn given again may run under another id, whose start does not end this one: not
+// given again, and let go of, so that the sweep ends it.
 fn retire_for_recovery(w : World, owner : TurnOwner, runners : String, id : String) -> Bool {
-  match end_left_runner_hard(runners, id) {
-    Ok(()) => { owner.left_drop(id); true }
-    Err(why) => {
-      io_eprintln(w, "handover: cannot confirm runner exit before recovery (" + why + ")")
-      false
-    }
+  let why = match end_left_on_actor(runners, id) {
+    Ended => { owner.left_drop(id); return true }
+    OutOfReach => { owner.left_drop(id); "runner " + id + " cannot be reached and may still run" }
+    Kept(why) => why
   }
+  io_eprintln(w, "handover: cannot confirm runner exit before recovery (" + why + ")")
+  false
 }
 
 // A turn left under way whose runner was found but could not be followed (`follow_left_turn`, codex_runner.pion
@@ -230,7 +235,8 @@ fn adopt_cut_off_turns_with(
     Err(err) => log_err("handover: the sessions marked running not read: " + err.message)
   }
   for key in rest.keys() {
-    if owner.active.contains(key) { continue }
+    // (nor one that is over, its end yet to be written: owed_ends.pion)
+    if owner.active.contains(key) || e.owed.by.contains(key) { continue }
     match turn_left_under_way(db, key, handed.get(key)) {
       // (after a crash, once: one cut off as it went on from one cut off is a crash it may bring on itself, left for a
       // person so a crash loop never runs on by itself)
@@ -270,7 +276,7 @@ fn adopt_cut_off_turns_with(
 }
 
 fn auto_resume_prompt_for(db : sql_db::Db, owner : TurnOwner, key : String) -> (String, Option[PendingInput]) {
-  let mut words = station_drivers::RESUME_AFTER_RESTART
+  let mut words = cut_off_words(db, key)
   let mut pending_input : Option[PendingInput] = None
   match pending_batches(db, owner.notices, bots=owner.connect_bots, data=owner.data, people=owner.people) {
     Ok(batches) => {
@@ -338,7 +344,8 @@ fn auto_resume_turn_with(
   at : Int64,
   park~ : Option[(String, Parked) -> Bool] = None,
 ) -> Unit {
-  if owner.active.contains(key) || owner.rooms.held(key) { return }
+  // (a turn begun since, and kept until its account is there, is what goes on)
+  if owner.active.contains(key) || has_suspended_turn(owner, key) || owner.rooms.held(key) { return }
   let srow = match db.first(
     "SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%' AND ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=sessions.key)",
     [base_codec::json_str(key)],
@@ -423,22 +430,32 @@ fn end_cut_off_in_db(db : sql_db::Db, key : String, turn : String, at : Int64, b
 fn end_cut_off(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Unit {
   let at = clock_now_ms(w)
   match end_cut_off_in_db(db, key, turn, at, words=Some(host_upkeep::config_lang(w, owner.data))) {
-    Ok(true) => {
-      let _ = e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(false)])
-      // (offered to be taken up again, or let be, by a person: session_actions.pion `resume_interrupted`)
-      owner.interrupted.set(key, true)
-      let turn_tid = match db.first("SELECT thread FROM turns WHERE id=?1", [base_codec::json_str(turn)]) {
-        Ok(Some(r)) => match sql_db::row_val(r, "thread") { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
-        _ => 0L
-      }
-      group_notify_live(owner.group_bridge, db, home_workspace(w, owner.data).unwrap_or(""), key, turn_tid, "", data=owner.data, remote_live=owner.remote_live)
-      match owner.opener {
-        Some(tell) => tell(turn,key,"failed",cut_off_notice(host_upkeep::config_lang(w, owner.data)).0)
-        None => ()
-      }
-    }
+    Ok(true) => end_cut_off_told(w, e, db, owner, key, turn)
     Ok(false) => ()
-    Err(err) => io_eprintln(w, "handover: a turn cut off not ended: " + err.message)
+    Err(err) => {
+      // (its card, where it is still read, outlives the cut as it does in the write; a wait does not)
+      let (declared, wait) = match db.first("SELECT declared,wait_seconds FROM turns WHERE id=?1 AND ifnull(declared,'')<>'waiting'", [base_codec::json_str(turn)]) {
+        Ok(Some(r)) => (sql_db::row_val(r, "declared"), sql_db::row_val(r, "wait_seconds"))
+        _ => (base_codec::json_null(), base_codec::json_null())
+      }
+      e.owed.owe_quiet(key, turn, "aborted", base_codec::json_str("other: cut off by restart"), at, declared~, wait_seconds=wait, notice=Some(OwedNotice::CutOff))
+      owed_end_log(Some(w), key, turn, err.message)
+    }
+  }
+}
+
+fn end_cut_off_told(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Unit {
+  let _ = e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(false)])
+  // (offered to be taken up again, or let be, by a person: session_actions.pion `resume_interrupted`)
+  owner.interrupted.set(key, true)
+  let turn_tid = match db.first("SELECT thread FROM turns WHERE id=?1", [base_codec::json_str(turn)]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "thread") { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
+    _ => 0L
+  }
+  group_notify_live(owner.group_bridge, db, home_workspace(w, owner.data).unwrap_or(""), key, turn_tid, "", data=owner.data, remote_live=owner.remote_live)
+  match owner.opener {
+    Some(tell) => tell(turn,key,"failed",cut_off_notice(host_upkeep::config_lang(w, owner.data)).0)
+    None => ()
   }
 }
 
@@ -491,9 +508,10 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   }
   let expires = match (kind, lease) { (station_drivers::RuntimeKind::Claude, Some(l)) => l.expires_at_ms; _ => None }
   let slot = WarmRunner::{ id: id, stamp: turn, signature: "", box: slot_box, stop: host_runtime::CancelToken::child(owner.runners_stop), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: -1L, holding_background: false, no_local_tools: false, lease: lease }
+  owner.failover.spans.opening(key, turn, text_column(on, "runtime"), text_column(on, "model"), "recover")
   let link = match runner_linked(w, socket, pid, slot.stop) {
     Ok(l) => l
-    Err(why) => { slot.box.release(w); return Err(why) }
+    Err(why) => { owner.failover.spans.open_failed(key, "rpc"); slot.box.release(w); return Err(why) }
   }
   let made : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
   let steer = match made {
@@ -519,6 +537,8 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   owner.warm_put(key, slot)
   // (Claude Code and ACP runtimes cancel a turn via their dedicated turn token, keeping the warm process alive)
   owner.failover.tools.note_warm_process_opened(key, text_column(on, "runtime"), true)
+  owner.failover.spans.opened(key)
+  if !compact { turn_span_started(db, owner, key, turn, text_column(on, "runtime"), text_column(on, "model")) }
   let adopted_steerable = is_steerable_runtime(kind, text_column(on, "runtime"), compact) && !(kind is Claude && claude_tui_runner(runners, id)) && (!(kind is Vibe) || is_bridged_vibe_runner(runners, id))
   let (adopted_pending, adopted_direct_ack, adopted_unread, adopted_unread_marks) = if kind is Vibe {
     restore_vibe_handover_refs(said_json, turn)
@@ -532,6 +552,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
     _ => ()
   }
   if kind is Vibe { restore_vibe_queue(adopted_run, said_json) }
+  match written_steers_taken_up(db, key, adopted_run, steer) { Ok(_) => (); Err(err) => io_eprintln(w, "handover: messages not read not taken up: " + err.message) }
   owner.active_put(key, adopted_run)
   sync_owner_read_procs(owner)
   if !compact { cmft_adopt_running_turn(w, db, owner, key, row, turn_id=turn) }

@@ -396,7 +396,7 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "", leaving~
         Ok(j) => string_items(j)
         Err(_) => []
       }
-      let http_fn = interactive_http_fn(w, self.stop)
+      let http_fn = kimi_renewal_http_fn(w, self.stop)
       let env_base = env_get(w, "STILLFAIL_KIMI_AUTH_API").unwrap_or("")
       let results = run_scan_renew_kimis_with(self.data, if env_base != "" { kimi_strip_slash(env_base) } else { "" }, now_ms, skip_ids, http_fn)
       let arr : Array[base_codec::Json] = []

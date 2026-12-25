@@ -105,6 +105,15 @@ fn ProfileDoor::login_profile(self : ProfileDoor, id : String, words : host_upke
   reply(200,base_codec::json_stringify(base_codec::json_obj([("job",job)])))
 }
 
+// Whether `visible_profile_logins` may show `viewer` a sign-in under way.
+fn shows_profile_login(logins : Option[ProfileLogins], viewer : Option[host_mesh::Viewer]) -> Bool {
+  if viewer is Some(v) && v.read_only() { return false }
+  match logins {
+    Some(desk) => { for id in desk.pending.keys() { if !desk.pending[id].fresh { return true } }; false }
+    None => false
+  }
+}
+
 fn visible_profile_logins(profiles : Array[base_codec::Json], logins : Option[ProfileLogins], viewer : Option[host_mesh::Viewer]) -> Array[base_codec::Json] {
   if viewer is Some(v) && v.read_only() { return profiles }
   let desk = match logins { Some(value) => value; None => return profiles }

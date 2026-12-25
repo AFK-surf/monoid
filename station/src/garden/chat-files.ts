@@ -1,37 +1,49 @@
-// Chats' files in Monoid Garden: which Drive object holds an attachment, and the bytes this station still has of it.
-// 1:1 parity with `pion/station-host/host_upkeep/src/garden_chat_files.pion`: both engines name one file's object alike,
-// so a chat handed from one to the other goes on with the same objects.
+// Chats' files in Monoid Garden: which files a row says, and the bytes this station still has of each. A file goes to
+// the Garden chat its row is in, under the `uri` its record says it by, so whoever reads the chat opens it.
+// 1:1 parity with `pion/station-host/host_upkeep/src/garden_chat_files.pion`.
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
-import type { CloudGarden } from "../cloud/state.ts";
+import { dirname } from "node:path";
 import { anyBaseName, clean, inside, segments } from "../ops/paths.ts";
-import { sha256Hex } from "./chat-records.ts";
+import { withLock, workspaceFile } from "../sessions/archive.ts";
+import { roomOfSoon } from "../sessions/footprint.ts";
 
-/** Where a chat's files go in a bucket granted whole: the one directory whose readers are chosen by the bucket's roles. */
-const CHAT_FILES_PREFIX = "chats/";
-/** An S3 key holds at most 1024 bytes; a file's name keeps its end, which has its extension. */
-const NAME_BYTES = 200;
-/** What Comma is given of a chat's files too: a larger one would hold every chat's words back while it goes. */
+/** What Garden keeps of one chat file at most. */
 const FILE_MAX_BYTES = 50 * 1024 * 1024;
 
-export interface ChatFileObject {
-  bucket_id: string;
-  key: string;
+export interface SaidFile {
+  name: string;
+  path: string;
+  size: number;
 }
 
-/** The Drive object of the attachment at `path`, told apart in its chat by its path alone, so an edit that says it again names the same one. */
-export type PlaceChatFile = (path: string, name: string) => ChatFileObject | null;
+/** A file's bytes; else why there are none for good, or `unread` where they may be had later. */
+export type ChatFileRead = { bytes: Uint8Array<ArrayBuffer> } | "gone" | "too_large" | "unread";
 
-function objectName(name: string): string {
-  const flat = Buffer.from(name.replace(/[\x00-\x1f\x7f/\\]/g, "_"), "utf8");
-  let from = Math.max(0, flat.length - NAME_BYTES);
-  while (from < flat.length && (flat[from]! & 0xc0) === 0x80) from += 1;
-  return flat.toString("utf8", from) || "file";
-}
+/** What a record calls the file at `path`, and what Garden keeps its bytes under. */
+export const chatFileUri = (path: string): string => `file://${path}`;
 
-export function chatFileObject(bucket: NonNullable<CloudGarden["bucket"]>, address: string, path: string, name: string): ChatFileObject {
-  const chat = sha256Hex(address).slice(0, 32);
-  return { bucket_id: bucket.id, key: `${bucket.prefix ?? CHAT_FILES_PREFIX}${chat}/${sha256Hex(path).slice(0, 12)}-${objectName(name)}` };
+/** The files a row's `attachments` says, but those with no path. */
+export function saidFiles(raw: unknown): SaidFile[] {
+  if (typeof raw !== "string" || raw === "") return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  const files: SaidFile[] = [];
+  for (const item of parsed as unknown[]) {
+    const o = item !== null && typeof item === "object" ? (item as Record<string, unknown>) : {};
+    if (typeof o.path !== "string" || o.path === "") continue;
+    files.push({
+      name: typeof o.name === "string" ? o.name : "",
+      path: o.path,
+      size: typeof o.size === "number" && Number.isFinite(o.size) ? o.size : 0,
+    });
+  }
+  return files;
 }
 
 /** Only what the station itself put among a session's uploads is a chat's file: a path a record names elsewhere is never read. */
@@ -42,20 +54,42 @@ export function isChatUpload(data: string, path: string): boolean {
   return parts.at(-2) === "uploads" || parts.at(-3) === "session-uploads";
 }
 
-/** An attachment's bytes, or null where this station has none of it (cleaned up, packed away with its workspace, a link) or it is too large. */
-export async function readChatFile(data: string, path: string): Promise<Uint8Array<ArrayBuffer> | null> {
-  if (!isChatUpload(data, path) || anyBaseName(path) === "") return null;
+const bounded = (bytes: Uint8Array): ChatFileRead =>
+  bytes.byteLength > FILE_MAX_BYTES ? "too_large" : { bytes: new Uint8Array(bytes) };
+
+/** What the archive of an archived chat's workspace holds of an upload. */
+async function readPacked(data: string, path: string): Promise<ChatFileRead> {
+  const room = await roomOfSoon(data, dirname(dirname(path)));
+  if (room === null) return "gone";
+  const bytes = await withLock(room, () => workspaceFile(room, `uploads/${anyBaseName(path)}`));
+  return bytes === null ? "gone" : bounded(bytes);
+}
+
+/** A file's bytes, from where it was put or the archive its workspace was packed into. */
+export async function readChatFile(data: string, file: SaidFile): Promise<ChatFileRead> {
+  const path = clean(file.path);
+  if (!isChatUpload(data, path) || anyBaseName(path) === "") return "gone";
+  // (an archive's file is read whole before its size is known)
+  if (file.size > FILE_MAX_BYTES) return "too_large";
   try {
-    const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
     try {
-      const stat = await file.stat();
-      if (!stat.isFile() || stat.size > FILE_MAX_BYTES) return null;
-      return new Uint8Array(await file.readFile());
+      const stat = await handle.stat();
+      if (!stat.isFile()) return "gone";
+      if (stat.size > FILE_MAX_BYTES) return "too_large";
+      return bounded(await handle.readFile());
     } finally {
-      await file.close();
+      await handle.close();
     }
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ELOOP") return "gone";
+    if (code !== "ENOENT" && code !== "ENOTDIR") return "unread";
+  }
+  try {
+    return await readPacked(data, path);
   } catch {
-    return null;
+    return "unread";
   }
 }
 

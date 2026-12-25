@@ -201,7 +201,7 @@ test("handover updates only changed shared rows from an older row version", asyn
   const handed = JSON.parse(readFileSync(file, "utf8"));
   const corrected = { id: "1", ws: "w", lastActiveAt: 10 };
   before.rows["a@x"] = [stable, corrected];
-  for (const rowVersion of [undefined, 2, 3, 4]) {
+  for (const rowVersion of [undefined, 2, 3, 4, 5]) {
     handed.shared.rowVersion = rowVersion;
     writeFileSync(file, JSON.stringify(handed));
     const after = setup(time.clock, { file, previous: previous() }, before);
@@ -209,7 +209,7 @@ test("handover updates only changed shared rows from an older row version", asyn
     await Promise.resolve();
     await after.events.handOver();
     assert.deepEqual(after.reads.filter((op) => op === "sharedOf"), ["sharedOf"]);
-    assert.equal(JSON.parse(readFileSync(file, "utf8")).shared.rowVersion, 5);
+    assert.equal(JSON.parse(readFileSync(file, "utf8")).shared.rowVersion, 6);
     const next = setup(time.clock, { file, previous: previous() }, after);
     const back = await opened(next.events, heard);
     await settle();

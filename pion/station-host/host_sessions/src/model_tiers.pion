@@ -308,8 +308,7 @@ fn local_bind_pick(
       Some(c) if c.state == "login" => continue
       _ => ()
     }
-    let runtimes = string_items(prop(raw, "runtimes"))
-    if runtimes.length() == 0 && field(raw, "runtime") != "" { runtimes.push(field(raw, "runtime")) }
+    let runtimes = resolved_profile_runtimes(raw)
     if !runtimes.contains(runtime) { continue }
     fits.push(CmftAccount::{ id, runtimes })
   }

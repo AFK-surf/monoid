@@ -199,3 +199,60 @@ test "tool-asks: what a station does not answer in time is left out, and its lat
   asks.held.with_lock(fn(h) { debug_assert(!h.gathers[0].take(r(1L)), "a late answer is nobody's") })
   let _ = w
 }
+
+test "tool-asks: a message to another workspace's chat keeps the grant for its answer unless it was refused or never went" (w : World) {
+  station_sys::set_world(w)
+  let dir = tws_dir()
+  let pool = WaitPool::new(1, 8)
+  let plane = host_mesh::PlaneInbox::new()
+  let x = XshareHandle::{
+    input: Channel::new(4), peers: host_mesh::PeerQueue::new(), answers: host_mesh::ReplyQueue::new(1), roster_latch: host_mesh::RosterLatch::new(),
+    roster_pending: AtomicInt::new(0), listed: Mutex::new(Map::new()),
+  }
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  let call = StationTool::{
+    name: "session_send", stop: host_runtime::CancelToken::new(), data: dir, assets: "", session: "s1", workspace: Some("ws1"), plane: Some(plane), upkeep: None, xshare: Some(x),
+    id: "1", args: "{}", done: host_http::Pending::waiting(ch), box: None,
+  }
+  let send = fn() -> Unit {
+    let answer = AnswerSent("b", "ses:b", XshareSending::{ session: "s1", grant: "ws2/st-b", unheard: false })
+    pool.tool_asks.take(call, ToolAsked(ToolAsk::{ call, plane, ws: Some("ws2"), station: "st-b", request: "{\"method\":\"session.message\"}", answer }))
+  }
+  let went = fn() -> host_mesh::Reply {
+    match plane.input.recv() {
+      Some(m) => match tws_asked(m) { Some(("session.message", to)) => to; _ => panic("another ask") }
+      None => panic("not asked")
+    }
+  }
+  let kept = fn() -> Bool {
+    let took = match x.input.recv() { Some(XSent("s1", "ws2/st-b", took, done)) => { let _ = done.send(true); took }; _ => panic("its grant settled") }
+    debug_assert(ch.recv() is Some(_), "its caller answered")
+    took
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    pool.start(w, s, None, with_tool_asks=true)
+    send()
+    went().tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), None)))
+    debug_assert(kept(), "taken")
+    send()
+    went().tell_refused("not shared")
+    debug_assert(!kept(), "refused")
+    send()
+    went().tell_unreached("not connected")
+    debug_assert(!kept(), "not reached")
+    send()
+    went().tell(Err("peer membership changed"))
+    debug_assert(kept(), "ended here with nothing heard of it")
+    send()
+    went().tell_unreached("gone", stopped=true)
+    debug_assert(kept(), "its answer lost: it may have been taken")
+    send()
+    let _ = went()
+    pool.stop()
+    debug_assert(kept(), "out as the station stops: it may have been taken")
+    send()
+    debug_assert(!kept() && plane.input.try_recv().is_err(), "never went")
+  })
+  debug_assert(pool.tool_asks.waiting() == 0, "nothing kept")
+  uc_rm_rf(dir)
+}

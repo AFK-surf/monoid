@@ -183,6 +183,15 @@ fn timed_out_said(e : effect::EffectError) -> effect::EffectError {
   }
 }
 
+/// Whether `e` is an opening's that nothing answered in time, as `link_k` says it (`timed_out_said`): the one failure
+/// another dial may put right by itself, since a refusal, a cut or a close is an answer.
+pub fn unanswered(e : effect::EffectError) -> Bool {
+  match mesh_error_of(e) {
+    Some(me) => me.code == "mesh" && ["timeout_frozen", "timeout_onto", "timeout_hello", "timeout_dial"].contains(me.cause)
+    None => false
+  }
+}
+
 /// The keys a failed opening is said in (`failed(key)`), told apart on a span by its bounded `cause`.
 let CONNECT_FAILED_KEYS : ImmArray[String] = ["all_off", "no_answer", "closed", "unreached", "cut"]
 

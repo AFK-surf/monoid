@@ -200,10 +200,12 @@ enum Answer {
   Let(String)
   Renew
   RateLimits(Channel[Result[String, String]], Int64)
-  // (codex_patience.pion: a followed turn's thread asked after, and answers nobody waits on any more, by thread)
-  StillThere(ThreadTurn)
+  // (codex_patience.pion: a followed turn's thread asked after, with when it was last heard then, and answers nobody
+  // waits on any more, by thread)
+  StillThere(ThreadTurn, Int64)
   LateOpen(String)
   LateStart(String)
+  Probe
 }
 
 struct CodexState {
@@ -222,7 +224,10 @@ fn codex_send(write : (String) -> Result[Unit,String], state : CodexState, metho
   let id = state.next_id
   state.next_id = id+1
   state.pending.set(id,answer)
-  write(CodexRequest::{id:Some(id),method:method,params:params}.to_json()+"\n")
+  let sent = write(CodexRequest::{id:Some(id),method:method,params:params}.to_json()+"\n")
+  // (words that never arrived are not out: codex_patience.pion `codex_words_out`; those that may have are waited on still)
+  if sent is Err(why) && why != RUNNER_MAY_HAVE_IT && (answer is Started(_) || answer is Steer(_, _, _, _)) { let _ = state.pending.remove(id) }
+  sent
 }
 
 fn codex_station_tools_failed(frame : base_codec::Json) -> Bool {
@@ -289,16 +294,23 @@ fn codex_renewing(state : CodexState) -> Bool {
   false
 }
 
+// Every end of a turn comes here, so what `state.refused` counts is refusals in a row: any other end begins the count
+// anew (sessions_actors `codex_reloaded`), or a chat refused once and again days later would lose its conversation.
 fn codex_finish(state : CodexState, turn : ThreadTurn, why : Option[String], fail_kind : TurnFailKind = TurnFailKind::Other) -> Unit {
   let input = turn.request.input
   for id in state.pending.keys() {
     match state.pending[id] {
-      Open(t) | OpenRetried(t) | CheckTools(t, _, _) | CheckAgain(t, _, _) | ReleaseForTools(t) | Release(t) | Started(t) | Steer(t, _, _, _) | Accepted(t, _, _) | StillThere(t) =>
+      Open(t) | OpenRetried(t) | CheckTools(t, _, _) | CheckAgain(t, _, _) | ReleaseForTools(t) | Release(t) | Started(t) | Steer(t, _, _, _) | Accepted(t, _, _) | StillThere(t, _) =>
       if t.request.input.turn == input.turn {
         match codex_late_answer(state.pending[id]) { Some(late) => state.pending.set(id,late); None => { let _ = state.pending.remove(id) } }
       }
-      Let(_) | Renew | RateLimits(_, _) | LateOpen(_) | LateStart(_) => ()
+      Let(_) | Renew | RateLimits(_, _) | LateOpen(_) | LateStart(_) | Probe => ()
     }
+  }
+  match why {
+    // (refused again after a reload: the next turn begins anew; refused in the new conversation: counted afresh)
+    Some(e) if sessions_actors::bare_bad_request(e) => state.refused.set(input.key,if turn.restarting && !turn.fresh { 2 } else { 1 })
+    _ => { let _ = state.refused.remove(input.key) }
   }
   let _ = state.turns.remove(input.key)
   input.inbox.stop()
@@ -318,7 +330,6 @@ fn codex_turn_completed(state : CodexState, params : base_codec::Json, on_log~ :
       if codex_diag_should_log_end(turn, "completed", now) {
         on_log(codex_diag_format_ended(state.profile, turn, "completed", now))
       }
-      let _ = state.refused.remove(key)
       codex_finish(state,turn,None)
     } else if host_runtime::cancelled(turn.request.stop) {
       if codex_diag_should_log_end(turn, "aborted", now) {
@@ -335,8 +346,6 @@ fn codex_turn_completed(state : CodexState, params : base_codec::Json, on_log~ :
         on_log(codex_diag_format_ended(state.profile, turn, "failed", now))
       }
       let error = prop(final_turn,"error")
-      // (refused again after a reload: the next turn begins anew; refused in the new conversation: counted afresh)
-      if sessions_actors::bare_bad_request(field(error,"message")) { state.refused.set(key,if turn.restarting && !turn.fresh { 2 } else { 1 }) }
       let (why, kind) = codex_failure(error,"Codex turn failed")
       codex_finish(state,turn,Some(why),fail_kind=kind)
     }
@@ -534,7 +543,7 @@ fn codex_dispatch_single_frame_for_turn(
 }
 
 fn codex_opened(write : (String) -> Result[Unit,String], state : CodexState, turn : ThreadTurn, tid : String, rollout_path : String, now_ms~ : () -> Int64 = codex_diag_now_ms) -> Result[Unit,String] {
-  if host_runtime::cancelled(turn.request.stop) { codex_finish(state,turn,Some("agent stopped")); return Ok(()) }
+  if host_runtime::cancelled(turn.request.stop) { codex_stopped_open(state,turn,tid); return Ok(()) }
   let input = turn.request.input
   if rollout_path != "" && input.profile_home != "" {
     let _ = host_upkeep::remember_codex_rollout(input.profile_home,tid,rollout_path)
@@ -577,9 +586,9 @@ fn codex_oversized(write : (String) -> Result[Unit,String], state : CodexState, 
     return codex_check_tools(write,state,turn,turn.thread_id,"",again=true)
     CheckTools(turn, tid, rollout_path) | CheckAgain(turn, tid, rollout_path) =>
     return codex_opened(write,state,turn,tid,rollout_path,now_ms~)
-    StillThere(turn) => codex_still_there(state,turn,frame)
+    StillThere(turn, heard) => codex_still_there(state,turn,heard,frame)
     LateOpen(tid) => if tid != "" { return codex_write_untracked(write,state,"thread/unsubscribe",base_codec::json_obj([("threadId",base_codec::json_str(tid))])) }
-    LateStart(_) => ()
+    LateStart(_) | Probe => ()
     Open(turn) | OpenRetried(turn) | Release(turn) | ReleaseForTools(turn) | Started(turn) => codex_finish(state,turn,Some("other: oversized Codex reply"))
   }
   Ok(())
@@ -674,9 +683,10 @@ fn codex_frame(write : (String) -> Result[Unit,String], state : CodexState, fram
       }
       Ok(())
     }
-    StillThere(turn) => { codex_still_there(state,turn,frame); Ok(()) }
+    StillThere(turn, heard) => { codex_still_there(state,turn,heard,frame); Ok(()) }
     LateOpen(_) => codex_late_open(write,state,frame)
     LateStart(tid) => { codex_late_start(state,tid,frame); Ok(()) }
+    Probe => Ok(())
   }
 }
 
@@ -702,7 +712,7 @@ fn codex_now_us() -> Int64 {
 
 // Its app-server's lines read and answered while it is the profile's: a new one asked `initialize` first, one the process
 // before left (`run.taken`) ready already, the turns it left under way followed (codex_runner.pion).
-fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState, first : Option[CodexTurn], run : CodexRun, on_log~ : (String) -> Unit = codex_diag_noop, now_ms~ : () -> Int64 = codex_diag_now_ms, now_us~ : () -> Int64 = codex_now_us) -> Result[Unit,String] {
+fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState, first : Option[CodexTurn], run : CodexRun, on_log~ : (String) -> Unit = codex_diag_noop, now_ms~ : () -> Int64 = codex_diag_now_ms, now_us~ : () -> Int64 = codex_now_us, renewals~ : RenewalStop = STATION_RENEWALS) -> Result[Unit,String] {
   if run.taken {
     state.ready = true
     for pair in run.followed { codex_follow(state, run, pair.0, pair.1, now_ms~) }
@@ -710,7 +720,7 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
     let init = base_codec::json_obj([("clientInfo",base_codec::json_obj([("name",base_codec::json_str("stillfail")),("version",base_codec::json_str("1"))])),("capabilities",base_codec::json_obj([("experimentalApi",base_codec::json_bool(true))]))])
     (io.write)(CodexRequest::{id:Some(1),method:"initialize",params:init}.to_json()+"\n")?
   }
-  let scanner = BoundedLineScanner::new(CODEX_FRAME_MAX_BYTES,drop_prefixes=CODEX_DROP_PREFIXES)
+  let scanner = run.scanner
   let mut first_turn = first
   let held : Map[String,CodexHeldTurn] = Map::new()
   let clock = state.waits.clock
@@ -722,6 +732,7 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
       on_log(codex_waited_out(state.profile, "initialize", "", clock.at - began))
       return Err(CODEX_LET_GO)
     }
+    if codex_hung(state, on_log) { return Err(CODEX_LET_GO) }
     // (one taken up as being replaced, or drained after profile settings changed: ended once its active turns are done)
     // (a turn given it before it was drained is still run here)
     let leaving = run.stale || account.draining.load() != 0
@@ -737,7 +748,9 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
         // answered with it, its `Renewed` telling whoever waits)
         Ok(Some(_)) => {
           account.renew_asked.store(0)
-          if !codex_renewing(state) { codex_send(io.write,state,"account/read",base_codec::json_obj([("refreshToken",base_codec::json_bool(true))]),Answer::Renew)? }
+          // (none begins once the station's stop began: renewal_stop.pion)
+          if host_runtime::cancelled(renewals.began) { if state.sessions.send(Request::Renewed(state.profile,"the station is stopping")) { wake() } }
+          else if !codex_renewing(state) { codex_send(io.write,state,"account/read",base_codec::json_obj([("refreshToken",base_codec::json_bool(true))]),Answer::Renew)? }
         }
         _ => ()
       }
@@ -798,9 +811,11 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
     codex_interrupt_strays(io.write,state)?
     for key in state.turns.keys() {
       let turn = state.turns[key]
+      if codex_end_missed(io.write,state,turn,on_log)? { continue }
       if codex_wait_over(io.write,state,turn,on_log)? {
         // (nobody else is on it: another app-server answers better than one this quiet)
         if state.turns.length() == 0 { return Err(CODEX_LET_GO) }
+        codex_probe(io.write,state)?
         continue
       }
       // Only an inherited switch waits for turn/started before cancelling. A person's stop
@@ -835,10 +850,12 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
         on_log(codex_diag_format_ended(state.profile, turn, if stopping { "aborted" } else { "failed" }, now_turn))
         codex_leave(state, turn, if stopping { None } else { gave_up })
         if state.turns.length() == 0 { return Err("Codex did not acknowledge cancellation") }
+        codex_probe(io.write,state)?
       }
     }
     match (io.read)() {
       Ok(Out(bytes)) => {
+        state.waits.probe_at = -1L
         let at = (run.at)()
         let (lines, taken) = scanner.push(bytes)
         for line in lines {
@@ -877,14 +894,13 @@ fn codex_actor_cleanup(account : AccountRunner, state : CodexState, handed~ : Ar
   let _ = account.handed.send(said.join("\n"))
   account.box.stop()
   account.holds.gone()
-  // (a renewal asked and never answered: said so, so that a lend waiting on it goes on; none asked after this)
+  // (a renewal asked and never answered: said so, so that a lend waiting on it goes on; none asked after this. Said once
+  // for one under way and any still to be taken, as an answer to it would be)
+  let mut renewal = codex_renewing(state)
   account.renew.close()
   account.rate_limits.close()
   for id in state.pending.keys() {
     match state.pending[id] {
-      Renew => {
-        if state.sessions.send(Request::Renewed(state.profile, "Codex app-server stopped")) { wake() }
-      }
       RateLimits(reply, _) => {
         let _ = reply.send(Err("Codex app-server stopped"))
       }
@@ -893,12 +909,11 @@ fn codex_actor_cleanup(account : AccountRunner, state : CodexState, handed~ : Ar
   }
   while true {
     match account.renew.try_recv() {
-      Ok(Some(_)) => {
-        if state.sessions.send(Request::Renewed(state.profile, "Codex app-server stopped")) { wake() }
-      }
+      Ok(Some(_)) => renewal = true
       _ => break
     }
   }
+  if renewal && state.sessions.send(Request::Renewed(state.profile, "Codex app-server stopped")) { wake() }
   while true {
     match account.rate_limits.try_recv() {
       Ok(Some(ask)) => {
@@ -913,6 +928,7 @@ fn codex_actor_cleanup(account : AccountRunner, state : CodexState, handed~ : Ar
     match result {
       // (what waited there was never given its prompt: it starts again on another, codex_patience.pion)
       Err(reason) if reason == CODEX_LET_GO => (CODEX_START_SLOW, TurnFailKind::OpenTimeout)
+      Err(reason) if reason == CODEX_LINK_LOST => (reason, TurnFailKind::Network)
       Err(reason) if state.ready && reason != "" => {
         let fk = if reason.starts_with("exited:") { TurnFailKind::Exited } else { TurnFailKind::Other }
         (reason, fk)
@@ -922,10 +938,12 @@ fn codex_actor_cleanup(account : AccountRunner, state : CodexState, handed~ : Ar
   }
   for key in state.turns.keys() {
     match state.turns.get(key) {
-      Some(t) => if host_runtime::cancelled(t.request.stop) {
-        codex_finish(state, t, Some("agent stopped"))
-      } else {
-        codex_finish(state, t, Some(why), fail_kind=exit_kind)
+      Some(t) => {
+        codex_words_out(state, t)
+        if host_runtime::cancelled(t.request.stop) { codex_finish(state, t, Some("agent stopped")) }
+        // (at work as it was let go of: ended with it, as one that exited)
+        else if exit_kind is TurnFailKind::OpenTimeout && t.wait.asked >= 0L { codex_finish(state, t, Some("exited: " + CODEX_LET_GO), fail_kind=TurnFailKind::Exited) }
+        else { codex_finish(state, t, Some(why), fail_kind=exit_kind) }
       }
       None => ()
     }
@@ -946,11 +964,14 @@ fn codex_actor_with_spawn(
   state : CodexState,
   first : CodexTurn,
   on_log~ : (String) -> Unit = codex_diag_noop,
+  run~ : CodexRun = CodexRun::none(),
+  told~ : () -> Bool = fn() -> Bool { false },
 ) -> Result[Unit, String] {
   let result = spawn_fn(fn(io : AgentIo) -> Result[Unit, String] {
-    codex_actor_loop(io, account, state, first, on_log~)
+    codex_actor_loop(io, account, state, first, run~, on_log~)
   })
-  codex_actor_cleanup(account, state, result=result)
+  // (`told`: said already, before its login's renewal was waited for)
+  if !told() { codex_actor_cleanup(account, state, result=result) }
   result
 }
 
@@ -965,17 +986,25 @@ fn codex_actor(w : World, account : AccountRunner, spec : station_drivers::Drive
     let (k, v) = pair
     env.set(k, v)
   }
-  codex_actor_with_spawn(
+  let kept = CodexRun::none()
+  let mut told = false
+  let ended = codex_actor_with_spawn(
     fn(run : (AgentIo) -> Result[Unit, String]) -> Result[Unit, String] {
       host_runtime::with_child(w, argv, proc::SpawnOptions::{ ..proc::spawn_options(), cwd: spec.cwd, env_set: env, clear_env: true }, fn(child : proc::Child) -> Result[Unit, String] {
-        run(child_io(w, child, 50, account.stop))
+        let result = run(child_io(w, child, 50, account.stop))
+        told = codex_renewal_kept(w, account, state, kept, result, fn(w : World, t : host_runtime::CancelToken) -> Option[AgentIo] { Some(child_io(w, child, 50, t)) })
+        result
       })
     },
     account,
     state,
     first,
     on_log=fn(msg : String) -> Unit { io_eprintln(w, msg) },
+    run=kept,
+    told=fn() -> Bool { told },
   )
+  codex_strays_over(state)
+  ended
 }
 
 // Record the actual runner at launch, before the next turn's settings
@@ -1031,6 +1060,7 @@ fn start_codex(w : World, s : Scope, owner : TurnOwner, profile : String, spec :
   codex_rate_limits_register(data,profile,slot,account.rate_limits,account.draining)
   codex_renew_register(data,profile,slot,account.renew,account.renew_asked,account.draining)
   let sessions = request.input.sessions
+  let station_stop = owner.runners_stop
   spawn(s,fn() -> Unit { host_upkeep::sessions_thread("codex_app_server", fn() -> Unit {
     let state = CodexState::{profile:profile,sessions:sessions,pending:Map::new(),turns:Map::new(),loaded:Map::new(),refused:Map::new(),next_id:2,ready:false,waits:CodexWaits::new()}
     let result = if codex_incomplete(w,data,account.stop,spec) {
@@ -1055,6 +1085,7 @@ fn start_codex(w : World, s : Scope, owner : TurnOwner, profile : String, spec :
     codex_rate_limits_unregister(data,profile,slot)
     codex_serving_told(data,profile,false)
     if sessions.send(Request::AccountClosed(profile, slot)) { wake() }
+    codex_strays_wait(w,state,station_stop)
   }) })
   Ok(())
 }

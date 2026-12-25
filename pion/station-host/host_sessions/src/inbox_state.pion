@@ -573,6 +573,20 @@ fn merge_inbox_state(a : InboxState, b : InboxState, now_ms : Int64) -> InboxSta
   trim_inbox_state(InboxState::{dismissed:d_list,snoozed:s_list,kept:k_list,kept_ctx:inbox_ctx_list(ctx)},now_ms)
 }
 
+// The most bytes a change takes to be said with its `inboxState` event: past it, whoever hears reads the state.
+let INBOX_STATE_PATCH_TOLD_MOST : Int = 2048
+
+// A state by its content: what a core says it holds and what a write is made over (`inbox_said_digest`,
+// cc_inbox_carry.pion, says the same of the same state).
+fn inbox_state_digest(j : base_codec::Json) -> String {
+  crypto::sha256_hex(canonical_json(j).to_bytes()).slice(0,32)
+}
+
+// GET `{state}`. A core naming what it holds (`stillfail-inbox-have`: digests, comma apart) hears `{digest}` alone where
+// this is one of them, else `{state,digest}`; one from before hears what it always did.
+// PUT `{state}` merges a whole state and answers the whole. PUT `{base,patch,want}` says what moved alone (a merge patch
+// over the state `base`, making `want`): `{digest}`, with the state too where it is not `want`; over another state than
+// `base` nothing is written, and 409 says the one held.
 fn inbox_state_route(db : sql_db::Db, events : MemberEvents, ask : SettingsAsk, now_ms : Int64, aside~ : (String) -> Unit = fn(_ : String) { () }, self_station~ : () -> String = fn() { "" }) -> host_http::Reply {
   let v = ask.viewer
   if v.sub == "" { return said(403,"inbox state is a person's own") }
@@ -582,25 +596,65 @@ fn inbox_state_route(db : sql_db::Db, events : MemberEvents, ask : SettingsAsk, 
     Ok(None) => None
     Err(_) => return said(500,"cannot read inbox state")
   }
+  let kept_json = match kept { Some(s) => inbox_state_json(s); None => base_codec::json_null() }
+  let kept_digest = fn() -> String { if kept is None { "" } else { inbox_state_digest(kept_json) } }
   if ask.method == "GET" {
-    return reply(200,base_codec::json_stringify(base_codec::json_obj([("state",match kept { Some(s) => inbox_state_json(s); None => base_codec::json_null() })])))
+    let have = match base_codec::json_parse(ask.headers) { Ok(h) => header_ci_opt(h,"stillfail-inbox-have"); Err(_) => None }
+    let fields : Array[(String,base_codec::Json)] = []
+    match have {
+      Some(text) => {
+        let digest = kept_digest()
+        let mut held = false
+        for h in text.split(",") { if digest != "" && h == digest { held = true } }
+        if !held { fields.push(("state",kept_json)) }
+        fields.push(("digest",base_codec::json_str(digest)))
+      }
+      None => fields.push(("state",kept_json))
+    }
+    return reply(200,base_codec::json_stringify(base_codec::json_obj(fields)))
   }
   if ask.body.to_bytes().length() > INBOX_STATE_BODY_MOST { return generic(413,"request too large") }
   let body = match body_of(ask,true) { Some(b) => b; None => return generic(400,"invalid JSON") }
-  let given = match inbox_state_of(prop(body,"state")) { Ok(s) => s; Err(e) => return said(400,e) }
+  let patch = prop(body,"patch")
+  let mut want : Option[String] = None
+  let given_json = if patch is Obj(_) {
+    let digest = kept_digest()
+    let wanted = match prop(body,"want") { Str(s) if s != "" => s; _ => return said(400,"want names no state") }
+    if wanted == digest { return reply(200,base_codec::json_stringify(base_codec::json_obj([("digest",base_codec::json_str(digest))]))) }
+    if digest == "" || !(prop(body,"base") is Str(b) && b == digest) {
+      return reply(409,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str("inbox state moved")),("state",kept_json),("digest",base_codec::json_str(digest))])))
+    }
+    want = Some(wanted)
+    base_codec::json_merge_patch(kept_json,patch)
+  } else { prop(body,"state") }
+  let given = match inbox_state_of(given_json) { Ok(s) => s; Err(e) => return said(400,e) }
   let merged = match kept { Some(was) => merge_inbox_state(was,given,now_ms); None => merge_inbox_state(given,given,now_ms) }
   let merged_json = inbox_state_json(merged)
-  let merged_canon = canonical_json(merged_json)
-  let same = match kept { Some(was) => canonical_json(inbox_state_json(was)) == merged_canon; None => false }
-  if !same {
+  let digest = inbox_state_digest(merged_json)
+  let was_digest = kept_digest()
+  if digest != was_digest {
     let text = base_codec::json_stringify(merged_json)
     if db.run("INSERT INTO inbox_state (ws, sub, json) VALUES (?1, ?2, ?3) ON CONFLICT (ws, sub) DO UPDATE SET json = excluded.json",[keys[0],keys[1],base_codec::json_str(text)]).is_err() {
       return said(500,"cannot save inbox state")
     }
-    events.tell("inboxState",base_codec::json_obj([("workspace",keys[0])]),base_codec::json_obj([("workspace",keys[0]),("subs",base_codec::json_arr([keys[1]]))]),
+    let told = [("workspace",keys[0]),("digest",base_codec::json_str(digest))]
+    if kept is Some(_) {
+      match base_codec::json_merge_diff(kept_json,merged_json) {
+        Some(moved) => if base_codec::json_stringify(moved).to_bytes().length() <= INBOX_STATE_PATCH_TOLD_MOST {
+          told.push(("base",base_codec::json_str(was_digest)))
+          told.push(("patch",moved))
+        }
+        None => ()
+      }
+    }
+    events.tell("inboxState",base_codec::json_obj(told),base_codec::json_obj([("workspace",keys[0]),("subs",base_codec::json_arr([keys[1]]))]),
       Some("inboxState\u{0}" + v.workspace + "\u{0}" + v.sub))
     // (a chat put aside here: its notifications go from the person's other devices, inbox-state.ts `aside`)
     for session in inbox_newly_aside(v.workspace, self_station(), kept, merged, now_ms) { aside(session) }
   }
-  reply(200,base_codec::json_stringify(base_codec::json_obj([("state",merged_json)])))
+  reply(200,base_codec::json_stringify(base_codec::json_obj(match want {
+    None => [("state",merged_json)]
+    Some(d) if d == digest => [("digest",base_codec::json_str(digest))]
+    Some(_) => [("state",merged_json),("digest",base_codec::json_str(digest))]
+  })))
 }

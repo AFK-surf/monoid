@@ -1,9 +1,9 @@
 // The station's log on stderr, written by one thread. stderr is a file (`stillfail.log`), and a write to it waits as
 // long as the disk does: a filesystem's commit held one for 138 s, and with it the sessions actor, the thread that
 // pings the launcher and the watch that ends a station standing still. So a line is handed over and never waited for:
-// one there is no room for is dropped and counted, and the count is said once the log can be written again.
+// one there is no room for is dropped and counted, and the count is told once the log can be written again.
 //
-// Until `start_log_writer` (a CLI command, a station still starting) a line is written where it is said. What the
+// Until `run_log_writer` (a CLI command, a station still starting) a line is written where it is said. What the
 // runtime itself says of a panic goes straight to stderr: a line still queued then is lost, never the panic's.
 
 // The lines and the bytes kept for a log that cannot be written.
@@ -159,10 +159,13 @@ fn LogOut::take(self : LogOut) -> Result[String, Int] {
   })
 }
 
-// The writing thread's work, until the log ends and every line taken in is written.
-fn LogOut::run(self : LogOut, write : (String) -> Unit) -> Unit {
+// The writing thread's work, until the log ends and every line taken in is written. Once it caught up after lines were
+// dropped, `told` hears how many and for how many ms (of `now_us`) the log was behind, and answers with the line that
+// says so. This thread writes that line itself: it is never queued, so it can be neither dropped nor counted as dropped.
+fn LogOut::run(self : LogOut, write : (String) -> Unit, told : (Int, Int64) -> String, now_us : () -> Int64) -> Unit {
   while true {
     let open = self.wake.recv().is_some()
+    let since = now_us()
     while true {
       match self.take() {
         Ok(line) => {
@@ -170,7 +173,7 @@ fn LogOut::run(self : LogOut, write : (String) -> Unit) -> Unit {
           self.queue.with_lock(fn(q) { q.written = q.written + 1L })
         }
         Err(dropped) => {
-          if dropped > 0 { write("the log could not be written in time: " + dropped.to_string() + " lines dropped here\n") }
+          if dropped > 0 { write(told(dropped, (now_us() - since) / 1000L)) }
           break
         }
       }
@@ -222,14 +225,14 @@ pub fn log_out(text : String) -> Unit {
   if !g_log_out.offer(text) { write_stderr_now(text) }
 }
 
-/// The log written by a thread of its own from now on, in `s`, a scope that outlasts all that says a line. Called once
-/// the process has set its signals: the thread takes their mask.
-pub fn start_log_writer(s : Scope) -> Unit {
-  if !g_log_out.begin() { return }
-  spawn(s, fn() -> Unit {
-    name_thread("log-writer")
-    g_log_out.run(write_stderr_now)
-  })
+/// Lines wait for a writer from now on: the caller starts a thread for `run_log_writer`. False where there is one.
+pub fn begin_log_writer() -> Bool { g_log_out.begin() }
+
+/// The work of the log's writing thread, until `end_log_writer`. `told` turns lines dropped, and the ms the log was
+/// behind, into the line that says so. It runs on this thread, so it waits for neither the disk nor the network.
+pub fn run_log_writer(told : (Int, Int64) -> String) -> Unit {
+  name_thread("log-writer")
+  g_log_out.run(write_stderr_now, told, fn() -> Int64 { clock_monotonic_us() })
 }
 
 /// Whether every line said before this is on stderr within `most_ms`: for a process about to end.

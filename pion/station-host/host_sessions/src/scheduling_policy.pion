@@ -93,6 +93,28 @@ fn sched_policy_ensure(db : sql_db::Db) -> Result[Unit,String] {
   }
 }
 
+// The policy each workspace's kept one took the place of (epoch 0 and no text: none was kept), so it can be proposed
+// again (scheduling_tool.pion `revert`). This station's own memory: never synced. Made with the first policy kept: a
+// station that keeps none has no such table.
+let SCHED_BEFORE_DDL : String = "CREATE TABLE IF NOT EXISTS sched_policies_before (ws TEXT PRIMARY KEY, epoch INTEGER NOT NULL, policy_hash TEXT NOT NULL, json TEXT NOT NULL)"
+
+// What `ws`'s kept policy took the place of here; None where this station saw no change of it.
+fn sched_policy_before(db : sql_db::Db, ws : String) -> Result[Option[SchedPolicy],String] {
+  match db.has_schema("table","sched_policies_before") {
+    Ok(true) => ()
+    Ok(false) => return Ok(None)
+    Err(e) => return Err("cannot read the scheduling policy before: " + e.message)
+  }
+  match db.first("SELECT epoch, policy_hash, json FROM sched_policies_before WHERE ws=?1",[base_codec::json_str(ws)]) {
+    Ok(Some(r)) => {
+      let epoch = match sql_db::row_val(r,"epoch") { Num(n,_) => n.to_int64(); _ => 0L }
+      Ok(Some(SchedPolicy::{epoch:epoch,hash:text_column(r,"policy_hash"),text:text_column(r,"json")}))
+    }
+    Ok(None) => Ok(None)
+    Err(e) => Err("cannot read the scheduling policy before: " + e.message)
+  }
+}
+
 // `ws`'s row (`None`: it has none): kept of this connection where it still stands (scheduling_policy_kept.pion), else
 // read and kept as the table is. A read that fails is never kept: the next asks the store again.
 fn sched_policy_row(db : sql_db::Db, ws : String) -> Result[Option[SchedPolicy],String] {
@@ -146,10 +168,28 @@ fn sched_policy_kept(ws : String, p : SchedPolicy) -> Unit {
   sched_route_forget(ws)
 }
 
+// The one write of a kept policy (a member's, a confirmed proposal's, another station's), within its caller's
+// transaction: the one it takes the place of is kept beside it.
 fn sched_policy_keep(db : sql_db::Db, ws : String, p : SchedPolicy) -> Result[Unit,sql_db::SqlError] {
+  if !db.has_schema("table","sched_policies_before")? { db.exec(SCHED_BEFORE_DDL)? }
+  let _ = db.run("INSERT OR REPLACE INTO sched_policies_before (ws, epoch, policy_hash, json) SELECT ?1, COALESCE(k.epoch,0), COALESCE(k.policy_hash,''), COALESCE(k.json,'') FROM (SELECT 1) LEFT JOIN scheduling_policy k ON k.ws=?1 WHERE k.policy_hash IS NULL OR k.policy_hash<>?2",
+    [base_codec::json_str(ws),base_codec::json_str(p.hash)])?
   let _ = db.run("INSERT INTO scheduling_policy (ws, epoch, policy_hash, json) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (ws) DO UPDATE SET epoch = excluded.epoch, policy_hash = excluded.policy_hash, json = excluded.json",
     [base_codec::json_str(ws),base_codec::json_int64(p.epoch),base_codec::json_str(p.hash),base_codec::json_str(p.text)])?
   Ok(())
+}
+
+let SCHED_EPOCH_END : String = "the scheduling policy's epoch is at its end: no write can follow it"
+
+// `text` (canonical, `hash` its own) kept for `ws` at the next epoch, within the caller's transaction, unless `stale`
+// says another stands than the one it was written for: what stood, and what stands now (the same where nothing was
+// written: a stale one, or the same policy again, which keeps its epoch).
+fn sched_policy_write_in_tx(t : sql_db::Db, ws : String, hash : String, text : String, stale : (SchedPolicy) -> Bool) -> Result[(SchedPolicy,SchedPolicy),String] {
+  let was = sched_policy_read(t,ws)?
+  if stale(was) || was.hash == hash { return Ok((was,was)) }
+  if was.epoch >= 9007199254740991L { return Err(SCHED_EPOCH_END) }
+  let now = SchedPolicy::{epoch:was.epoch + 1L,hash:hash,text:text}
+  match sched_policy_keep(t,ws,now) { Ok(_) => Ok((was,now)); Err(e) => Err("cannot save the scheduling policy: " + e.message) }
 }
 
 // Another station's policy taken in where it stands over the one kept (one transaction): what stands now, and whether
