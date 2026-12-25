@@ -483,6 +483,7 @@ test "runtime station mesh: the DHT is off while a workspace turned it off for e
   answer_me(h, [])
   pr_answer_store_and_binds(h)
   rsm_must(station_dht_on(sess), "a workspace left says nothing here")
+  rsm_must(rsm_station_binds(h).length() == 5 && !last().contains("\"dht\""), "bound with it again: " + last())
 }
 
 test "runtime station mesh: initial bind and prefs.set relook apply dht and meshDscp preferences" {

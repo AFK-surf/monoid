@@ -1209,6 +1209,8 @@ fn wire_core_session_hooks(sess : RuntimeSession) -> Unit {
     }
     forget_dropped_stations(sess, stations)
     reconcile_hub_routes(sess)
+    // (what it said of the DHT holds here no longer)
+    if !sess.stopped { settle_station_net(sess) }
   })
   core.set_on_workspace_features(fn() -> Unit { if !sess.stopped { settle_station_net(sess) } })
   core.set_on_credential_refresh(fn(ws : String) -> Unit {
