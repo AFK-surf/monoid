@@ -273,10 +273,31 @@ test("P2-3: is_launcher recognizes executable under path containing spaces and d
   const answerPath = join(dataDir, "run", "channel-answer");
   const child = spawn(fakeLauncher, [
     "-e",
-    `const fs=require("fs");process.on("SIGHUP",()=>{fs.writeFileSync(${JSON.stringify(hupMarker)},"1");fs.writeFileSync(${JSON.stringify(answerPath)},"ok\\n");});setInterval(()=>{},1000);`,
-  ], { stdio: "ignore" });
+    `const fs=require("fs");process.on("SIGHUP",()=>{fs.writeFileSync(${JSON.stringify(hupMarker)},"1");fs.writeFileSync(${JSON.stringify(answerPath)},"ok\\n");});process.stdout.write("ready\\n");setInterval(()=>{},1000);`,
+  ], { stdio: ["ignore", "pipe", "pipe"] });
   try {
-    await delay(150);
+    await new Promise((resolve, reject) => {
+      let out = "";
+      let err = "";
+      const done = (fn) => {
+        child.stdout.off("data", onOut);
+        child.stderr.off("data", onErr);
+        child.off("close", onClose);
+        child.off("error", onError);
+        fn();
+      };
+      const onOut = (chunk) => {
+        out += chunk;
+        if (out.includes("ready\n")) done(resolve);
+      };
+      const onErr = (chunk) => { err += chunk; };
+      const onClose = (code, signal) => done(() => reject(new Error(`fake launcher exited before ready (code=${code}, signal=${signal}): ${err}`)));
+      const onError = (e) => done(() => reject(e));
+      child.stdout.on("data", onOut);
+      child.stderr.on("data", onErr);
+      child.once("close", onClose);
+      child.once("error", onError);
+    });
     writeFileSync(join(dataDir, "run", "station.json"), JSON.stringify({ pid: child.pid, channel: 1 }));
     const res = spawnSync(binary, ["channel", "beta", "--data", dataDir], { encoding: "utf8" });
     assert.equal(res.status, 0, `channel beta failed: ${res.stderr}\n${res.stdout}`);
