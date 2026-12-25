@@ -6,6 +6,7 @@ import "codec"
 import "collections"
 import "core_bus"
 import "fs"
+import "hostapi"
 import "link_runtime"
 import "link_ui"
 import "sf"
@@ -28,14 +29,15 @@ let spp_list : String = "拉进来"
 
 /// The app with the plugin's page open over the chats, under a status bar 59 high and over a home indicator 34 high.
 /// `answers`: the plugin's worker answers what it is asked at once, offline (a new recovery code).
-/// `fails`: a chat begun there gets no AI, for this. `wide`: a computer's window.
-fn spp_open(platform : Int, answers? : Bool, fails? : link_ui::AiTrouble, wide : Bool = false, over? : (sfbase::Source) -> sfbase::Source) -> (ui::Tester, sfbase::Source) {
+/// `fails`: a chat begun there gets no AI, for this. `makes`: a chat begun there is made, its AI in it, its link given when
+/// asked for. `wide`: a computer's window.
+fn spp_open(platform : Int, answers? : Bool, fails? : link_ui::AiTrouble, makes~ : Bool = false, wide : Bool = false, over? : (sfbase::Source) -> sfbase::Source) -> (ui::Tester, sfbase::Source) {
   sf_assets_native::install_native_assets()
   sfapp_assets_native::register_all()
   sfapp::new_run()
   install_fixture(fn(_) { link_ui::demo_mobile_snapshot() })
-  if answers is Some(true) || fails is Some(_) {
-    spp_answering(fails)
+  if answers is Some(true) || fails is Some(_) || makes {
+    spp_answering(fails, makes)
   }
   let src = match over {
     Some(f) => f(sffixture::fixture("home"))
@@ -55,14 +57,16 @@ fn spp_open(platform : Int, answers? : Bool, fails? : link_ui::AiTrouble, wide :
 }
 
 /// The plugin's page as install_fixture's, over a worker that gives a new recovery code as it is asked for one, and says why no AI
-/// came (`fails`) as a chat is begun.
-fn spp_answering(fails : Option[link_ui::AiTrouble]) -> Unit {
+/// came (`fails`) as a chat is begun, or makes it (`makes`).
+fn spp_answering(fails : Option[link_ui::AiTrouble], makes : Bool) -> Unit {
   sfbase::monoid_link_set_hooks(sfbase::MonoidLinkHostHooks::{
     mount: fn(parent, src, frame) {
       let worker = ui::Worker::inline(fn(cmd : link_ui::Cmd, emit : (link_ui::Ev) -> Unit) -> Unit {
         match cmd {
           link_ui::Cmd::RegenerateRecoveryCode => emit(link_ui::Ev::OneTimeRecoveryCode(spp_code))
           link_ui::Cmd::StartChat(_, _) if fails is Some(why) => emit(link_ui::Ev::AiStepChanged(link_ui::AiStep::Failed(why, false)))
+          link_ui::Cmd::StartChat(task, _) if makes => spp_made(task, emit)
+          link_ui::Cmd::LinkAgain(id) if makes => emit(link_ui::Ev::LinkReady(id, spp_link))
           _ => link_ui::handle_cmd_pure(cmd, emit)
         }
       })
@@ -74,7 +78,7 @@ fn spp_answering(fails : Option[link_ui::AiTrouble]) -> Unit {
         monoid_user_name: fn() { "" },
         relay_origin: link_ui::DEFAULT_SERVER_URL,
         on_request_monoid_login: fn() { () },
-        on_copy_text: fn(_t) { () },
+        on_copy_text: make_embedded_host(None).on_copy_text,
         on_open_url: fn(_u) { () },
         on_exit_plugin: None,
         back_hook: None,
@@ -98,6 +102,19 @@ fn spp_answering(fails : Option[link_ui::AiTrouble]) -> Unit {
     link_waits: fn() { () },
     reports_allowed: fn(_) { () },
   })
+}
+
+let spp_link : String = "https://app.monoid.build/join#made-up"
+
+/// What the runtime tells of a chat it made: the chat, nobody but the person in it, their AI in it, then its link.
+fn spp_made(task : String, emit : (link_ui::Ev) -> Unit) -> Unit {
+  let id = "ch-made"
+  let like = link_ui::demo_mobile_snapshot()
+  emit(link_ui::Ev::HydrateChannel(link_ui::ChannelRecoverability::{ ..like.onboarding.channels[0], channel_id: id, channel_name: "", peer_user_id: "", peer_handle: "", peer_display_name: "", peer_is_friend: false, made_by_me: true, people: ImmArray::new(), over: link_ui::ChatEnd::GoesOn }))
+  emit(link_ui::Ev::HydrateLink(link_ui::ActiveLink::{ ..like.links[0], link_id: "lnk-made", channel_id: id, channel_name: "", state: link_ui::AgentState::Connected, owner_is_me: true, owner: link_ui::Who::myself() }))
+  emit(link_ui::Ev::RoomTask(id, task))
+  emit(link_ui::Ev::LinkReady(id, spp_link))
+  emit(link_ui::Ev::AiStepChanged(link_ui::AiStep::Idle))
 }
 
 let spp_code : String = "MRK1-AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH-JJJJ"
@@ -261,6 +278,32 @@ test "monoid.link phone page: an unsaved recovery code stays open through a swip
   spp_swipe(t, spp_list) |> ignore
   spp_must(sfbase::app.nav.top() == .Home, "the page can be left again")
   spp_done()
+}
+
+test "monoid.link phone page: a new chat's link goes once to the system's share sheet as it is asked for, or is copied where there is none" {
+  for platform in [1, 2] {
+    for shares in [true, false] {
+      let on = "platform \{platform}, share sheet \{shares}"
+      let (t, _src) = spp_open(platform, makes=true)
+      let shared : Array[String] = []
+      hostapi::host().share = fn(text : String, _ : String, _ : String, _ : Bytes) -> Bool {
+        if shares { shared.push(text) }
+        shares
+      }
+      let copies = t.clipboard_writes()
+      t.click(.Button, label=spp_list)
+      t.run_for(ui::move_most_ms)
+      spp_must(shared.length() == 0 && t.clipboard_writes() == copies, "made, nothing is given yet, \{on}")
+      for n in 1..=2 {
+        t.click(.Button, label="发链接给 TA")
+        t.run_for(ui::move_most_ms)
+        spp_must(shared.length() == (if shares { n } else { 0 }) && t.clipboard_writes() - copies == (if shares { 0 } else { n }), "press \{n}: shared \{shared.length()}, copied \{t.clipboard_writes() - copies}, \{on}")
+        spp_must((if shares { shared[n - 1] } else { t.clipboard() }) == sfbase::monoid_link_given(spp_link), "the chat's own link, \{on}")
+      }
+      spp_must((t.find("链接已复制，去发给 TA") is Some(_)) != shares, "copied, the card says so, \{on}")
+      spp_done()
+    }
+  }
 }
 
 /// The core's `linkRooms` of the workspace in view: the open room's, waiting on `on`, with its AI's `session` or without.
