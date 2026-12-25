@@ -344,8 +344,8 @@ fn index_notice(w : World, p : host_mesh::PlaneInbox, notice : IndexNotice, curr
     fn(ws : String) -> Option[Array[String]] {
       let queue = host_mesh::ReplyQueue::new(1)
       let _ = p.roster_to(Some(ws), host_mesh::Reply::{ queue: queue, token: 0L, wake: 0L })
-      match queue.recv_timeout(5000L) {
-        Ok(Some(r)) => match r.result {
+      match queue.recv_until(stop, 5000L) {
+        Got(r) => match r.result {
           Ok(a) => { let ids : Array[String] = []; match prop(a.json(), "stations") { Arr(sts) => { for st in sts { let id = field(st, "id"); if id != "" && id != here { ids.push(id) } } }; _ => () }; Some(ids) }
           Err(_) => None
         }

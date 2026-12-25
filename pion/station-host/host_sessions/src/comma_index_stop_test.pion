@@ -1,5 +1,7 @@
 import "base_codec"
 import "host_connects"
+import "host_mesh"
+import "host_runtime"
 import "sql_db"
 import "station_sys"
 
@@ -196,5 +198,64 @@ test "comma-index-stop: the keeper told of the stop answers as stopping, begins 
   })
   debug_assert(station_sys::stat_raw(comma_index_path(dir, "w2")).is_none(), "no index begun")
   debug_assert(cis_dump(dir) == before, "the index as it was")
+  cis_done(x)
+}
+
+test "comma-index-stop: the roster is waited for no longer than the station runs" (w : World) {
+  // (a plane stopped before the builder is waited for: it takes the ask and answers nothing)
+  let plane = host_mesh::PlaneInbox::new()
+  let stop = IndexStop::new()
+  let got : Channel[String] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { let _ = got.send(match index_roster(plane, "w1", stop.token) { Ok(_) => "a roster"; Err(e) => e }) })
+    stop.say()
+  })
+  debug_assert(got.recv() == Some(READ_STOPPED), "given up as stopping, not at its deadline")
+}
+
+test "comma-index-stop: a station answering after the stop is made nothing of" (w : World) {
+  let asks : Channel[(String, Channel[Option[(Option[String], String)]])] = Channel::new(2)
+  let stop = IndexStop::new()
+  let kept = AtomicInt::new(0)
+  let got : Channel[String] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let (rows, unread) = comma_fetch_with_pool(w, ["st-a", "st-b", "st-c"], CommaPeerFetcher::Chan(asks), fn(r : StationRows) -> StationRows { let _ = kept.fetch_add(1); r }, stop=stop.token)
+      let _ = got.send(rows.length().to_string() + " read, not " + unread.join(" "))
+    })
+    let asked : Array[Channel[Option[(Option[String], String)]]] = []
+    for _ in 0..<COMMA_PEER_PARALLEL { match asks.recv() { Some((_, rep)) => asked.push(rep); None => panic("no ask") } }
+    stop.say()
+    for rep in asked { let _ = rep.send(Some((None, "[]"))) }
+    // (another asked after the stop would be answered too, and counted below)
+    debug_assert(got.recv() == Some("0 read, not st-a st-b st-c"), "all unread, for the next process")
+  })
+  debug_assert(kept.load() == 0, "answers decoded after the stop: " + kept.load().to_string())
+}
+
+test "comma-index-stop: the stop lets go of the builder's reads of other stations" (w : World) {
+  scope(w, fn(s : Scope) -> Unit {
+    let spawner = host_runtime::LazySpawner::new(4)
+    let pools = CommaLazyPools::new(s, Some(host_mesh::PlaneInbox::new()), spawner, 0, 1, 2)
+    pools.say_stop()
+    let done : Channel[(Int, Option[(Option[String], String, Option[String])])] = Channel::new(1)
+    let asks : Channel[(String, Channel[Option[(Option[String], String)]])] = Channel::new(1)
+    let sent = pools.readers[0].submit(IndexPeerRead::{ fetcher: CommaPeerFetcher::Chan(asks), id: "st-a", idx: 0, chats: true, raw_keys: None, spent: false, usage_from: None, done })
+    debug_assert(sent is Closed, "no read of another station begins after the stop")
+  })
+}
+
+test "comma-index-stop: closed as the station stops, the index's journal stays and the next process reads it whole" (w : World) {
+  let x = cis_new(w, "cis-close")
+  debug_assert(x.build(w), "every row written")
+  let wal = comma_index_path(x.dir, "w1") + "-wal"
+  x.stop.say()
+  x.conns.close()
+  debug_assert(match station_sys::stat_raw(wal) { Some(_) => true; None => false }, "not folded in as it closes: the next to open it does that")
+  let db = bp_db(comma_index_path(x.dir, "w1"))
+  let n = uc_i64(db, "SELECT count(*) AS n FROM stats_index WHERE removed = 0 AND json LIKE '%@x%'")
+  db.close()
+  debug_assert(n >= CIS_ROWS.to_int64(), "every row is there: " + n.to_string())
+  cis_next_builds(w, x)
   cis_done(x)
 }

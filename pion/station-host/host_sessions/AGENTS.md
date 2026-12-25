@@ -102,9 +102,9 @@
   after a write was asked ends the wait alone, and says it may have been done.
 - Every connection of the Comma indexes' keeper and builder is opened stopped on their one word (`IndexStop`,
   `comma_index_stop.pion`), said as the actor begins to stop, before its turns are settled: nothing opens one without
-  it. A build it cuts short is no failed build (not said, retried or counted), and what either thread read since is
-  answered as the station stopping, never as read. Why: one index write is one transaction of up to thousands of
-  statements, and a stop waiting for it ran out its 20 s, was killed and lost it all again.
+  it. What the builder awaits of the mesh takes its `token`, and a close then leaves the journal to the next process.
+  A build cut short is no failed build (not said, retried or counted), and what either thread read since is answered
+  as the station stopping, never as read. Why: stops waited out one long write and were killed.
 - A pass of the usage counter records calls in one transaction and says them in `session_usage` in the next, a session
   each: nothing but `usage_totals` tells of one recorded and not said, and no later pass names it. So a stop begins no
   other session's, and the first pass of a process, or the one after a failed pass or save, says those left

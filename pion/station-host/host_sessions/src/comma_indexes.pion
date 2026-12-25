@@ -650,25 +650,27 @@ fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], 
   let initial_home = field(cloud, "workspace")
   let initial_ver = host_native::home_workspace_gen(data)
   let is_home = initial_home == ws
+  let stop = index_stop_token(conns)
   let still_valid = fn() -> Bool { comma_build_scope_still_valid_ver(data, initial_home, initial_ver, stopping) }
   let of = base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("home", base_codec::json_bool(is_home))])
   let from = comma_build_from(now, BUILD_SPAN_MS)
   let usage_from = if usage { from } else { comma_spent_usage_from(now, from, spent, usage_full) }
   let mine = comma_with_store(conns, data, fn(rdb : sql_db::Db) -> Result[StationRows, String] {
     comma_station_rows(fn(op : String, args : base_codec::Json) -> Result[String, String] {
+      if host_runtime::cancelled(stop) { return Err(READ_STOPPED) }
       let fs = match args { Obj(f) => f; _ => [] }
       fs.push(("ws", of))
       comma_read_here_kept(w, data, rdb, op, base_codec::json_obj(fs), read_cache)
     }, None, from, now, usage || spent_has(spent, ""), usage_from=Some(usage_from))
   })?
+  // (what follows of it, over every chat and day of the station, is the next process's to make)
+  if host_runtime::cancelled(stop) { return Err(READ_STOPPED) }
   let from_day = comma_day_of(usage_from)
   let stations = [mine.index_rows(from_day)]
   let unread : Array[String] = []
   match plane {
     Some(p) => {
-      let queue = host_mesh::ReplyQueue::new(1)
-      let _ = p.roster_to(Some(ws), host_mesh::Reply::{ queue: queue, token: 0L, wake: 0L })
-      let roster = match queue.recv_timeout(5000L) { Ok(Some(r)) => match r.result { Ok(a) => a.json(); Err(e) => return Err(e) }; _ => return Err("the roster is not known now") }
+      let roster = index_roster(p, ws, stop)?
       if !(prop(roster, "current") is Bool(true)) { return Err("the roster is not current") }
       let peer_ids : Array[String] = []
       match prop(roster, "stations") {
@@ -681,7 +683,7 @@ fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], 
         _ => ()
       }
       if peer_ids.length() > 0 {
-        let (peer_rows, peer_unread) = comma_fetch_with_pool(w, peer_ids, CommaPeerFetcher::Plane(p, ws, from, now, usage, spent), fn(r : StationRows) -> StationIndexRows { r.index_rows(from_day) }, pool=pool, usage_from=Some(usage_from))
+        let (peer_rows, peer_unread) = comma_fetch_with_pool(w, peer_ids, CommaPeerFetcher::Plane(p, ws, from, now, usage, spent), fn(r : StationRows) -> StationIndexRows { r.index_rows(from_day) }, pool=pool, usage_from=Some(usage_from), stop=stop)
         for r in peer_rows { stations.push(r) }
         for u in peer_unread { unread.push(u); unread_ids.push(u) }
       }
@@ -727,6 +729,7 @@ fn comma_build_moved(w : World, data : String, plane : Option[host_mesh::PlaneIn
   let here = field(cloud, "station")
   let initial_home = field(cloud, "workspace")
   let initial_ver = host_native::home_workspace_gen(data)
+  let stop = index_stop_token(conns)
   let still_valid = fn() -> Bool { comma_build_scope_still_valid_ver(data, initial_home, initial_ver, stopping) }
   let of = base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("home", base_codec::json_bool(initial_home == ws))])
   let from = comma_build_from(now, BUILD_SPAN_MS)
@@ -742,11 +745,13 @@ fn comma_build_moved(w : World, data : String, plane : Option[host_mesh::PlaneIn
       let m = changes.get(at)
       let (rows, g) = comma_with_store(conns, data, fn(rdb : sql_db::Db) -> Result[(StationRows, Option[Array[base_codec::Json]]), String] {
         comma_station_rows_keyed(fn(op : String, args : base_codec::Json) -> Result[String, String] {
+          if host_runtime::cancelled(stop) { return Err(READ_STOPPED) }
           let fs = match args { Obj(f) => f; _ => [] }
           fs.push(("ws", of))
           comma_read_here_kept(w, data, rdb, op, base_codec::json_obj(fs), read_cache)
         }, None, from, now, spent_has(spent, ""), match m { Some(j) => keys_of(j); None => None }, chats=m is Some(_), usage_from=Some(usage_from))
       })?
+      if host_runtime::cancelled(stop) { return Err(READ_STOPPED) }
       stations.push(rows.index_rows(from_day))
       gone.push(("", g))
     } else if at != here {
@@ -756,15 +761,13 @@ fn comma_build_moved(w : World, data : String, plane : Option[host_mesh::PlaneIn
   if peers.length() > 0 {
     match plane {
       Some(p) => {
-        let queue = host_mesh::ReplyQueue::new(1)
-        let _ = p.roster_to(Some(ws), host_mesh::Reply::{ queue: queue, token: 0L, wake: 0L })
-        let roster = match queue.recv_timeout(5000L) { Ok(Some(r)) => match r.result { Ok(a) => a.json(); Err(e) => return Err(e) }; _ => return Err("the roster is not known now") }
+        let roster = index_roster(p, ws, stop)?
         if !(prop(roster, "current") is Bool(true)) { return Err("the roster is not current") }
         let ids : Map[String, Bool] = Map::new()
         if prop(roster, "stations") is Arr(sts) { for st in sts { ids.set(field(st, "id"), true) } }
         let wanted : Array[String] = []
         for id in peers { if ids.contains(id) { wanted.push(id) } }
-        let (rows, missing) = comma_fetch_with_pool(w, wanted, CommaPeerFetcher::Plane(p, ws, from, now, false, spent), fn(r : StationRows) -> StationIndexRows { r.index_rows(from_day) }, moved=Some(changes), gone=gone, pool=pool, usage_from=Some(usage_from))
+        let (rows, missing) = comma_fetch_with_pool(w, wanted, CommaPeerFetcher::Plane(p, ws, from, now, false, spent), fn(r : StationRows) -> StationIndexRows { r.index_rows(from_day) }, moved=Some(changes), gone=gone, pool=pool, usage_from=Some(usage_from), stop=stop)
         for r in rows { stations.push(r) }
         for id in missing { unread.push(id); unread_ids.push(id) }
       }
@@ -1190,8 +1193,12 @@ fn CommaLazyPools::spawn_build(
 }
 
 // The builder and the keeper told the station stops (`IndexStop`), as soon as it begins to: the keeper, which a long
-// read may hold, hears its asks close only once what they queued was taken.
-fn CommaLazyPools::say_stop(self : CommaLazyPools) -> Unit { self.stop.say() }
+// read may hold, hears its asks close only once what they queued was taken. The builder's reads of other stations go
+// with it.
+fn CommaLazyPools::say_stop(self : CommaLazyPools) -> Unit {
+  self.stop.say()
+  for pool in self.readers.to_array() { pool.cancel_all() }
+}
 
 fn CommaLazyPools::spawn_notice(
   self : CommaLazyPools,
@@ -1287,8 +1294,8 @@ pub fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_conn
   match notices { Some(pool) => pool.cancel_all(); None => () }
   // Release this owner's hold on the shared spawner only after all index pools are closed.
   match spawner_opt { Some(sp) => sp.release(); None => () }
-  for ws in k.all.keys() { k.all[ws].db.close() }
-  match k.reads { Some(db) => db.close(); None => () }
+  for ws in k.all.keys() { index_stop_close(Some(k.stop), k.all[ws].db) }
+  match k.reads { Some(db) => index_stop_close(Some(k.stop), db); None => () }
   // (what they told `stillfail heap` taken back)
   k.read_cache.clear()
 }
