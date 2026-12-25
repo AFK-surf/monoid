@@ -420,7 +420,7 @@ fn add_ways_node(s : view::View, core : Core, here : Here, flow : Adding, close 
     if other { manual(m) } else { pair_steps_node(m, core, here, flow, close, foot) }
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
   if foot { return }
-  s.show(fn() { flow.made.get() is Option::None && !pair_met(core, here) }, fn(r) {
+  s.show(fn() { flow.made.get() is Option::None && !pair_met(core, here) && (flow.manual.get() || pair_stage(core, here) != "waiting") }, at_once=true, fn(r) {
     sf::style_node(r, fn() { own_step_line() }, loc="src/sfapp/settings/station_add.pion@stillfail")
     sf::button_node(r, fn() { tr(if flow.manual.get() { "android-settings.station.waysBack" } else { "android-settings.station.otherWays" }) }, fn() {
       let was_manual = flow.manual.untracked()
@@ -560,16 +560,26 @@ pub fn manages(core : Core, here : Here) -> Option[Bool] {
 
 ///|
 /// Offer the local installer on desktop and an existing station on mobile when available.
-/// Keep the command visible until the station joins, even if the other options change.
-pub fn first_station_steps_node(v : view::View, core : Core, here : Here, has_cloud? : Bool) -> Unit {
-  let has_cloud = has_cloud.unwrap_or(false)
+/// When `cloud` is provided, place the default onboarding option above the peer L4ES card and keep only secondary
+/// fallbacks under "Other ways". Keep the command visible until the station joins, even if the other options change.
+pub fn first_station_steps_node(
+  v : view::View,
+  core : Core,
+  here : Here,
+  cloud? : (view::View, () -> Bool) -> Unit,
+  cloud_bound? : () -> Bool,
+  cloud_pending? : () -> Bool,
+) -> Unit {
+  let cloud_bound = cloud_bound.unwrap_or(fn() { false })
+  let cloud_pending = cloud_pending.unwrap_or(fn() { false })
+  let has_cloud = cloud is Some(_)
   let flow = adding_new([], tasks=false, workspace=here.workspace)
   v.owns(fn() { flow.serial.set(flow.serial.untracked() + 1) }) |> ignore
   let here_addable = signals::untracked(fn() { local_station_addable_in(here.workspace, []) && station_byod_here(core, here) })
   let relay = station_relay()
   let now = adding_now(flow, core, here)
   v.box(fn(col) {
-    sf::style_node(col, fn() { if has_cloud { steps_column() } else { first_steps_column() } }, loc="src/sfapp/settings/station_add.pion@stillfail")
+    sf::style_node(col, fn() { if has_cloud { first_relay_column() } else { first_steps_column() } }, loc="src/sfapp/settings/station_add.pion@stillfail")
     let choosing = fn() { flow.made.get() is Option::None && !pair_met(core, here) }
     // (across a phone's page, on the edges of the card under them)
     let reuse = fn(p : view::View, primary : Bool, across : Bool) {
@@ -578,79 +588,127 @@ pub fn first_station_steps_node(v : view::View, core : Core, here : Here, has_cl
       }, tone=if primary { .Primary } else { .Plain }, across=across, icon=if primary { "plus" } else { "" }, wrap=true, loc="src/sfapp/settings/station_add.pion@stillfail")
       |> ignore
     }
-    if has_cloud {
-      let pc = local_machine_pc()
-      let local_state = fn() { local_here_join_state(core, here) }
-      let local_joining = fn() {
-        match local_state().0 {
-          Some(st) => is_doing(core, ["station.join"], [("station", st), ("workspace", here.workspace)])
-          Option::None => false
-        }
-      }
-      let here_error = signals::signal("", same=fn(a, b) { a == b })
-      let alive = signals::ref_new(true)
-      col.owns(fn() { alive.v = false }) |> ignore
-      col.show(choosing, fn(h) {
-        h.width_share(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
-        sf::section_heading_node(h, fn() { tr("android-settings.station.otherWaysHeading") }, loc="src/sfapp/settings/station_add.pion@stillfail")
+    match cloud {
+      Some(render_cloud) => {
         if here_addable {
-          h.show(fn() { local_state().1 }, fn(w) {
-            w.width_share(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail").padding(.Is((0.0, 0.0, 0.0, ui::Space::px(.S3))), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
-            join_lock_hint_node(w, core, here, fn() { local_blocked_rows(core, here) }, fn() { }, bare=true, centered=false)
+          let pc = local_machine_pc()
+          let local_state = fn() { local_here_join_state(core, here) }
+          let local_joining = fn() {
+            match local_state().0 {
+              Some(st) => is_doing(core, ["station.join"], [("station", st), ("workspace", here.workspace)])
+              Option::None => false
+            }
+          }
+          let here_error = signals::signal("", same=fn(a, b) { a == b })
+          let alive = signals::ref_new(true)
+          col.owns(fn() { alive.v = false }) |> ignore
+          // 1. Peer card 1 (top): This Mac / This PC
+          col.show(choosing, fn(local_slot) {
+            local_slot.width_share(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+            local_slot.pick(fn() { local_state().1 }, at_once=true, fn(box, locked) {
+              box.width_share(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+              if locked {
+                join_lock_hint_node(box, core, here, fn() { local_blocked_rows(core, here) }, fn() { }, bare=true, centered=false)
+              } else {
+                peer_action_card_node(
+                  box,
+                  fn() { tr(if pc { "web-pages.localStation.thisPc" } else { "web-pages.localStation.thisMac" }) },
+                  fn() { tr("android-settings.station.thisMachineLead") },
+                  fn() { tr(if pc { "web-pages.settings.thisPc.add" } else { "web-pages.settings.thisMac.add" }) },
+                  fn() {
+                    let join_addr = signals::untracked(fn() { local_state().0 })
+                    press_add_here(core, here, join_addr, true, fn() { }, on_error=fn(msg) { if alive.v { here_error.set(msg) } })
+                  },
+                  fn() { !cloud_bound() },
+                  busy=local_joining,
+                  disabled=local_joining,
+                  error=fn() { here_error.get() },
+                )
+              }
+            }, loc="src/sfapp/settings/station_add.pion@stillfail")
           }, loc="src/sfapp/settings/station_add.pion@stillfail")
-          sf::group_node(h, fn(g) {
-            g.show(fn() { !local_state().1 }, fn(r) {
-              sf::link_row_node(r, fn() { tr(if pc { "web-pages.settings.thisPc.add" } else { "web-pages.settings.thisMac.add" }) }, fn() {
-                let join_addr = signals::untracked(fn() { local_state().0 })
-                press_add_here(core, here, join_addr, true, fn() { }, on_error=fn(msg) { if alive.v { here_error.set(msg) } })
-              }, lead=.LeadIcon("laptop"), chevron=false, busy=local_joining, trouble=fn() { here_error.get() }, said_role=view::Role::Button, loc="src/sfapp/settings/station_add.pion@stillfail")
+          // 2. Peer card 2 (below, S3 gap): L4ES serverless
+          col.show(fn() { choosing() || cloud_pending() }, fn(cloud_slot) {
+            cloud_slot.width_share(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+            render_cloud(cloud_slot, fn() { local_state().1 })
+          }, loc="src/sfapp/settings/station_add.pion@stillfail")
+          // 3. Secondary section (S5 Gestalt gap = S3 + S2): Other ways
+          col.show(choosing, fn(h) {
+            h.width_share(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail").padding(.Is((0.0, ui::Space::px(.S2), 0.0, 0.0)), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+            sf::section_heading_node(h, fn() { tr("android-settings.station.otherWaysHeading") }, loc="src/sfapp/settings/station_add.pion@stillfail")
+            sf::group_node(h, fn(g) {
+              sf::link_row_node(g, fn() { tr("android-settings.station.addOther") }, fn() {
+                flow.others.set(!flow.others.untracked())
+              }, lead=.LeadIcon("terminal"), folds=fn() { flow.others.get() }, said_role=view::Role::Button, loc="src/sfapp/settings/station_add.pion@stillfail")
+              g.show(now.offered, fn(r) {
+                sf::link_row_node(r, fn() { tr("web-pages.settings.stations.firstExisting") }, fn() {
+                  open_add_station(core, here, [], existing=true)
+                }, lead=.LeadIcon("server"), chevron=true, said_role=view::Role::Button, loc="src/sfapp/settings/station_add.pion@stillfail")
+              }, loc="src/sfapp/settings/station_add.pion@stillfail")
             }, loc="src/sfapp/settings/station_add.pion@stillfail")
-            sf::link_row_node(g, fn() { tr("android-settings.station.addOther") }, fn() {
-              flow.others.set(!flow.others.untracked())
-            }, lead=.LeadIcon("terminal"), folds=fn() { flow.others.get() }, said_role=view::Role::Button, loc="src/sfapp/settings/station_add.pion@stillfail")
-            g.show(now.offered, fn(r) {
-              sf::link_row_node(r, fn() { tr("web-pages.settings.stations.firstExisting") }, fn() {
-                open_add_station(core, here, [], existing=true)
-              }, lead=.LeadIcon("server"), chevron=true, said_role=view::Role::Button, loc="src/sfapp/settings/station_add.pion@stillfail")
-            }, loc="src/sfapp/settings/station_add.pion@stillfail")
+          }, loc="src/sfapp/settings/station_add.pion@stillfail")
+          sf::fold_part_node(col, fn() { flow.others.get() || flow.made.get() is Some(_) || pair_met(core, here) }, fn(s) {
+            sf::style_node(s, fn() { steps_column() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+            first_command_steps_node(s, core, here, flow)
           }, loc="src/sfapp/settings/station_add.pion@stillfail")
         } else if relay == 1 {
-          sf::group_node(h, fn(g) {
-            sf::link_row_node(g, fn() { tr("android-settings.station.byCommand") }, fn() {
-              flow.others.set(!flow.others.untracked())
-            }, lead=.LeadIcon("terminal"), folds=fn() { flow.others.get() }, said_role=view::Role::Button, loc="src/sfapp/settings/station_add.pion@stillfail")
-            g.show(now.offered, fn(r) {
-              sf::link_row_node(r, fn() { tr("web-pages.settings.stations.firstExisting") }, fn() {
-                open_add_station(core, here, [], existing=true)
-              }, lead=.LeadIcon("server"), chevron=true, said_role=view::Role::Button, loc="src/sfapp/settings/station_add.pion@stillfail")
+          // 1. Peer group 1 (top, no extra heading): existing workspace, terminal command, desktop app link
+          col.show(choosing, fn(h) {
+            h.width_share(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+            sf::group_node(h, fn(g) {
+              g.show(now.offered, fn(r) {
+                sf::link_row_node(r, fn() { tr("web-pages.settings.stations.firstExisting") }, fn() {
+                  open_add_station(core, here, [], existing=true)
+                }, lead=.LeadIcon("server"), chevron=true, said_role=view::Role::Button, loc="src/sfapp/settings/station_add.pion@stillfail")
+              }, loc="src/sfapp/settings/station_add.pion@stillfail")
+              sf::link_row_node(g, fn() { tr("android-settings.station.byCommand") }, fn() {
+                flow.others.set(!flow.others.untracked())
+              }, lead=.LeadIcon("terminal"), folds=fn() { flow.others.get() }, said_role=view::Role::Button, loc="src/sfapp/settings/station_add.pion@stillfail")
+              sf::link_row_node(g, fn() { tr("android-settings.station.phoneDesktopRow") }, fn() {
+                ui::clipboard_set_then(app_download_url(), fn(ok : Bool) { (core.say)(sf::t(if ok { "common.link.copied" } else { "common.copyFailed" })) })
+              }, lead=.LeadIcon("laptop"), note=fn() { op_host_of(app_download_url()) }, chevron=false, title_cut=false, tail=fn(t) {
+                sf::icon_node(t, "copy", 15.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+              }, said_role=view::Role::Button, loc="src/sfapp/settings/station_add.pion@stillfail")
             }, loc="src/sfapp/settings/station_add.pion@stillfail")
-            sf::link_row_node(g, fn() { tr("android-settings.station.phoneDesktopRow") }, fn() {
-              ui::clipboard_set_then(app_download_url(), fn(ok : Bool) { (core.say)(sf::t(if ok { "common.link.copied" } else { "common.copyFailed" })) })
-            }, lead=.LeadIcon("laptop"), note=fn() { op_host_of(app_download_url()) }, chevron=false, title_cut=false, tail=fn(t) {
-              sf::icon_node(t, "copy", 15.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
-            }, said_role=view::Role::Button, loc="src/sfapp/settings/station_add.pion@stillfail")
+          }, loc="src/sfapp/settings/station_add.pion@stillfail")
+          sf::fold_part_node(col, fn() { flow.others.get() || flow.made.get() is Some(_) || pair_met(core, here) }, fn(s) {
+            sf::style_node(s, fn() { steps_column() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+            first_command_steps_node(s, core, here, flow)
+          }, loc="src/sfapp/settings/station_add.pion@stillfail")
+          // 2. Peer card 2 (below, S3 gap): L4ES serverless
+          col.show(fn() { choosing() || cloud_pending() }, fn(cloud_slot) {
+            cloud_slot.width_share(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+            render_cloud(cloud_slot, fn() { false })
           }, loc="src/sfapp/settings/station_add.pion@stillfail")
         } else {
-          sf::group_node(h, fn(g) {
-            sf::link_row_node(g, fn() { tr("android-settings.station.addOwn") }, fn() {
-              flow.others.set(!flow.others.untracked())
-            }, lead=.LeadIcon("terminal"), folds=fn() { flow.others.get() }, said_role=view::Role::Button, loc="src/sfapp/settings/station_add.pion@stillfail")
-            g.show(now.offered, fn(r) {
-              sf::link_row_node(r, fn() { tr("web-pages.settings.stations.firstExisting") }, fn() {
+          // Web desktop (relay == 0 or relay == 2): default way expanded above, peer L4ES card below
+          if relay == 2 {
+            col.show(choosing, fn(r) {
+              r.width_share(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+              relay_card_node(r, here, primary=fn() { !cloud_bound() })
+            }, loc="src/sfapp/settings/station_add.pion@stillfail")
+          }
+          col.box(fn(cmd) {
+            first_command_steps_node(cmd, core, here, flow)
+          }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+          // 2. Peer card 2 (S4 gap = S3 + S1): L4ES serverless
+          col.show(fn() { choosing() || cloud_pending() }, fn(cloud_slot) {
+            cloud_slot.width_share(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail").padding(.Is((0.0, ui::Space::px(.S1), 0.0, 0.0)), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+            render_cloud(cloud_slot, fn() { false })
+          }, loc="src/sfapp/settings/station_add.pion@stillfail")
+          // 3. Secondary section (only when another workspace offers a station, S5 Gestalt gap = S3 + S2)
+          col.show(fn() { choosing() && now.offered() }, fn(h) {
+            h.width_share(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail").padding(.Is((0.0, ui::Space::px(.S2), 0.0, 0.0)), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+            sf::section_heading_node(h, fn() { tr("android-settings.station.otherWaysHeading") }, loc="src/sfapp/settings/station_add.pion@stillfail")
+            sf::group_node(h, fn(g) {
+              sf::link_row_node(g, fn() { tr("web-pages.settings.stations.firstExisting") }, fn() {
                 open_add_station(core, here, [], existing=true)
               }, lead=.LeadIcon("server"), chevron=true, said_role=view::Role::Button, loc="src/sfapp/settings/station_add.pion@stillfail")
             }, loc="src/sfapp/settings/station_add.pion@stillfail")
           }, loc="src/sfapp/settings/station_add.pion@stillfail")
         }
-      }, loc="src/sfapp/settings/station_add.pion@stillfail")
-      sf::fold_part_node(col, fn() { flow.others.get() || flow.made.get() is Some(_) || pair_met(core, here) }, fn(s) {
-        sf::style_node(s, fn() { steps_column() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-        if !here_addable && relay == 2 {
-          relay_card_node(s, here, primary=false)
-        }
-        first_command_steps_node(s, core, here, flow)
-      }, loc="src/sfapp/settings/station_add.pion@stillfail")
-    } else if here_addable || relay == 1 {
+      }
+      Option::None if here_addable || relay == 1 => {
       let command = fn(p : view::View, primary : Bool) {
         sf::button_node(p, fn() { tr(if here_addable { "android-settings.station.addOther" } else { "android-settings.station.byCommand" }) }, fn() {
           flow.others.set(!flow.others.untracked())
@@ -699,15 +757,19 @@ pub fn first_station_steps_node(v : view::View, core : Core, here : Here, has_cl
       if !here_addable {
         col.show(choosing, fn(card) { phone_desktop_tip_node(card, core) }, loc="src/sfapp/settings/station_add.pion@stillfail")
       }
-    } else {
+      }
+      Option::None => {
       if relay == 2 {
         relay_card_node(col, here)
       }
-      first_command_steps_node(col, core, here, flow)
+      col.box(fn(cmd) {
+        first_command_steps_node(cmd, core, here, flow)
+      }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
       col.show(fn() { choosing() && now.offered() }, fn(r) {
         sf::style_node(r, fn() { centered_line() }, loc="src/sfapp/settings/station_add.pion@stillfail")
         reuse(r, false, false)
       }, loc="src/sfapp/settings/station_add.pion@stillfail")
+      }
     }
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
   |> ignore
@@ -748,29 +810,82 @@ fn phone_desktop_tip_node(card : view::View, core : Core) -> Unit {
 }
 
 ///|
+/// Shared peer onboarding card matching the L4ES card geometry: 16px `laptop` icon optically aligned to the first
+/// line of the title, title + 1-line lead on the left, and a single action button on the right (or full-width below
+/// on narrow screens).
+fn peer_action_card_node(
+  v : view::View,
+  title : () -> String,
+  note : () -> String,
+  button_label : () -> String,
+  on_press : () -> Unit,
+  primary : () -> Bool,
+  button_icon? : String,
+  busy? : () -> Bool,
+  disabled? : () -> Bool,
+  error? : () -> String,
+) -> Unit {
+  let button_icon = button_icon.unwrap_or("")
+  let busy = busy.unwrap_or(fn() { false })
+  let disabled = disabled.unwrap_or(fn() { false })
+  v.box(fn(c) {
+    let narrow = sf::look_node(c) is .Narrow
+    sf::style_node(c, fn() { peer_card_shell() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+    c.clips(.Is(true), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+    c.box(fn(inner) {
+      sf::style_node(inner, fn() { if narrow { peer_card_narrow() } else { peer_card_wide() } }, loc="src/sfapp/settings/station_add.pion@stillfail")
+      if !narrow {
+        inner.wraps(.Is(Some(12.0)), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+      }
+      inner.box(fn(lead) {
+        sf::style_node(lead, fn() { peer_lead_row() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+        lead.grow(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+        sf::first_line_node(lead, .Ui, fn(ic) {
+          ic.width(.Is(Some(16.0)), loc="src/sfapp/settings/station_add.pion@stillfail").row(.Is(true), loc="src/sfapp/settings/station_add.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfapp/settings/station_add.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+          sf::icon_node(ic, "laptop", 16.0, .By(fn() { sf::theme().p.text }), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+        }, loc="src/sfapp/settings/station_add.pion@stillfail")
+        lead.box(fn(words) {
+          words.grow(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/settings/station_add.pion@stillfail").gap(.Is(ui::Space::px(.S0_5)), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+          sf::words_node(words, title, fn() { peer_card_title }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+          sf::words_node(words, note, fn() { peer_card_note }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+        }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+      }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+      inner.pick(primary, at_once=true, fn(slot, ink) {
+        if narrow {
+          slot.width_share(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+        } else {
+          slot.shrink(.Is(0.0), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+        }
+        sf::button_node(slot, button_label, on_press, tone=if ink { .Ink } else { .Plain }, busy=busy, disabled=disabled, across=narrow, icon=button_icon, wrap=true, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+      }, loc="src/sfapp/settings/station_add.pion@stillfail")
+    }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+    if error is Some(err) {
+      c.show(fn() { err() != "" }, fn(e) {
+        let err_in = ui::Space::px(.S4) + 16.0 + ui::Space::px(.S2_5)
+        e.width_share(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail").padding(.Is((err_in, 0.0, ui::Space::px(.S4), ui::Space::px(.S4))), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+        sf::words_node(e, err, fn() { add_error_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+      }, loc="src/sfapp/settings/station_add.pion@stillfail")
+    }
+  }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+}
+
+///|
 /// In a browser on a Mac or a PC (station_relay 2), the desktop app offered over the command on a card of its own, in
 /// node `v`: what to do there (the app, signed in as the viewer, 添加这台 Mac or 添加这台电脑) and 下载, opened.
-fn relay_card_node(v : view::View, here : Here, primary? : Bool) -> Unit {
-  let primary = primary.unwrap_or(true)
-  v.box(fn(c) {
-    sf::style_node(c, fn() { relay_card() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-    sf::words_node(c, fn() {
-      tr(if ui::keys_system() == 3 { "android-settings.station.webAppTitlePc" } else { "android-settings.station.webAppTitle" })
-    }, fn() { step_label_words }, loc="src/sfapp/settings/station_add.pion@stillfail")
-    |> ignore
-    sf::words_node(c, fn() {
+fn relay_card_node(v : view::View, here : Here, primary? : () -> Bool) -> Unit {
+  let primary = primary.unwrap_or(fn() { true })
+  peer_action_card_node(
+    v,
+    fn() { tr(if ui::keys_system() == 3 { "android-settings.station.webAppTitlePc" } else { "android-settings.station.webAppTitle" }) },
+    fn() {
       // (the account it is signed in as named where it is known, else said to be this one)
       fill(if here.email == "" { "android-settings.station.webAppNoteSame" } else { "android-settings.station.webAppNote" }, [("app", sf::product()), ("email", here.email)])
-    }, fn() { step_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail")
-    |> ignore
-    c.box(fn(r) {
-      sf::style_node(r, fn() { relay_acts() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-      sf::button_node(r, fn() { fill("android-settings.station.download", [("app", sf::product())]) }, fn() { ui::open_url(app_download_url()) |> ignore }, tone=if primary { .Primary } else { .Plain }, icon="download", loc="src/sfapp/settings/station_add.pion@stillfail")
-      |> ignore
-    }, loc="src/sfapp/settings/station_add.pion@stillfail")
-    |> ignore
-  }, loc="src/sfapp/settings/station_add.pion@stillfail")
-  |> ignore
+    },
+    fn() { fill("android-settings.station.download", [("app", sf::product())]) },
+    fn() { ui::open_url(app_download_url()) |> ignore },
+    primary,
+    button_icon="download",
+  )
 }
 
 ///|

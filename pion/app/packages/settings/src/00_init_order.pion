@@ -1070,14 +1070,30 @@ fn first_make_line() -> ui::Style {
   css_kept("row w=Full justify=JEnd")
 }
 
-// station_add.pion relay_card_node: the desktop app offered on a card of its own, over what else adds the first one
-fn relay_card() -> ui::Style {
-  style_kept("relay_card", fn() { sf::comma_card_style(css_kept("w=Full px=S4 py=S3_5 gap=S2 radius=Xl bg=Card")) })
+// station_add.pion: peer onboarding cards (This Mac/PC and Web desktop-app relay) matching L4ES card geometry
+fn peer_card_shell() -> ui::Style {
+  style_kept("peer_card_shell", fn() { sf::comma_card_style(css_kept("w=Full radius=Xl bg=Card")) })
 }
 
-// station_add.pion relay_card_node: its buttons along a line, under its words
-fn relay_acts() -> ui::Style {
-  css_kept("row w=Full pt=S1 gap=S2 align=ACenter")
+fn peer_card_wide() -> ui::Style {
+  css_kept("row w=Full px=S4 py=S4 justify=JBetween align=ACenter gap=S4")
+}
+
+fn peer_card_narrow() -> ui::Style {
+  css_kept("w=Full p=S4 gap=S3")
+}
+
+fn peer_lead_row() -> ui::Style {
+  css_kept("row align=AStart gap=S2_5")
+}
+
+let peer_card_title : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold, color=.Fg, w=.Full, leading=.L5)
+
+let peer_card_note : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, w=.Full, leading=.L5)
+
+// station_add.pion phone_desktop_tip_node: quiet card container for the mobile download tip
+fn relay_card() -> ui::Style {
+  style_kept("relay_card", fn() { sf::comma_card_style(css_kept("w=Full px=S4 py=S3_5 gap=S2 radius=Xl bg=Card")) })
 }
 
 // station_add.pion: what stands alone in the middle of its line (the first station's one button, its links)
