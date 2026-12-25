@@ -214,8 +214,21 @@ fn web_handoff_due() -> Unit {
 /// address opened in the entry's place (`led`: a link of the app's as from outside, any other its Home).
 fn web_history_went(by : Int, link : String) -> Unit {
   if by != 0 && link_src.v is Some(src) && history_can_step(by) {
+    // A browser back can remove the page under its picture without going through the modal's own Back.
+    let picture = if by < 0 && display_in.v == 0 && viewer.untracked() is Some(v) &&
+    v.kind == Some(KImage) && v.drive_stay is Some(stay) && app.nav.has_active_serial(stay.0) {
+      Some((v, stay.0))
+    } else {
+      Option::None
+    }
     web_place_at.v += by
     history_step_by(src, by) |> ignore
+    // The step may have brought another window forward, or the viewer may have changed during it.
+    if picture is Some((opened, serial)) && display_in.v == 0 && !app.nav.has_active_serial(serial) &&
+    viewer.untracked() is Some(now) && physical_equal(now, opened) && !now.closing &&
+    !marking.on && pv_info_open.untracked() == 0 && pv_under.untracked() is None && pv_leaving.untracked() is None {
+      close_now()
+    }
     return
   }
   // The tab crossed an entry the app did not keep. The remaining steps are relative to the old entry.
