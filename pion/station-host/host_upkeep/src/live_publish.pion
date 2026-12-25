@@ -412,6 +412,11 @@ fn live_claimed(old : LiveHead, head : station_replica::Head, tf : Map[String,In
   (station_replica::Head::{..old.head,files:files,light_files:light,transcript_files:named},meta)
 }
 
+enum LegacyOutcome {
+  Step(Option[LivePass])
+  Gone
+}
+
 let LIVE_MAX_COMMIT_RETRIES : Int = 8
 
 fn live_publish(
@@ -466,7 +471,7 @@ fn live_publish(
       LegacyFallback => {
         // Rare v1 legacy migration path: re-acquire lock with fresh `cat` and `heads`.
         let leg = s3_step("fence",fn() { with_catalog_write_lock(level.client.target,ws,head.origin,fn() { host_runtime::cancelled(level.stop) },
-          fn() -> Result[Option[LivePass],String] { s3_step("publish",fn() {
+          fn() -> Result[LegacyOutcome,String] { s3_step("publish",fn() {
             let cat = s3_step("catalog",open_catalog)?
             let view = LiveView::new(level.client,ws,head.origin,cat)?
             let verified = if !retire && pass == 0 { s3_step("heads",fn() { view.previous_head(head,prior,stamp) })? } else { None }
@@ -490,12 +495,12 @@ fn live_publish(
             }
             let held = station_replica::Held::{gens:gens,files:[],has_unverified_head:false,unverified_gens:[]}
             if behind(head,held) || cat.get("h:"+gen)? == Some("-") { return Err("S3 already holds a newer generation") }
-            if legacy.length() == 0 { return Ok(None) }
-            live_publish_legacy_locked(level,data,head,originals,light,tf,sources,retire,cat,view,base,heads,legacy,single,proven,pass,settled,step_ms,step_staged)
+            if legacy.length() == 0 { return Ok(LegacyOutcome::Gone) }
+            Ok(LegacyOutcome::Step(live_publish_legacy_locked(level,data,head,originals,light,tf,sources,retire,cat,view,base,heads,legacy,single,proven,pass,settled,step_ms,step_staged)?))
           }) },op="live_publish_legacy") })?
         match leg {
-          Some(d) => { retries = 0; Some(d) }
-          None => {
+          LegacyOutcome::Step(d) => { retries = 0; d }
+          LegacyOutcome::Gone => {
             retries += 1
             if retries > LIVE_MAX_COMMIT_RETRIES { return Err("S3 catalog changed repeatedly during upload") }
             pass -= 1
