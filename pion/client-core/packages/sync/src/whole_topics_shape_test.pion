@@ -121,4 +121,19 @@ test "a chat's things as sent are ChatThingsView: none, one of each kind, number
   let file = base_codec::json_obj([("name", base_codec::json_str("a.png")), ("size", inf), ("width", base_codec::Json::Num(0.0 / 0.0, "")), ("height", inf), ("duration", inf), ("frames", inf)])
   let odd = sent([base_codec::json_obj([("seq", base_codec::json_int(1)), ("attachments", base_codec::json_arr([file]))])], "{}", "", "numbers no JSON says")
   guard odd.media_days.items[0].groups.items[0].items.items[0].file is Some(f) && f.size == 0.0 && f.width == 0.0 && f.duration == 0.0 && f.frames == 0 else { panic("not finite") }
+  let odd_file = cst_parse("{\"name\":\"b.mp4\",\"size\":-5.5,\"width\":-1.0,\"height\":9.75,\"duration\":7.5,\"frames\":4294967296}")
+  let big_file = cst_parse("{\"name\":\"c.pdf\",\"size\":1e20,\"width\":4294967296,\"height\":-2.5,\"duration\":-1,\"frames\":-3.5}")
+  let big_pr = cst_parse("{\"seq\":3,\"authorKind\":\"person\",\"text\":\"https://github.com/acme/app/pull/2147483648 https://github.com/acme/app/pull/4294967296\"}")
+  let bad_seq = base_codec::json_obj([("seq", inf), ("attachments", base_codec::json_arr([file]))])
+  let clamped = sent([
+    bad_seq,
+    base_codec::json_obj([("seq", base_codec::json_int(2)), ("attachments", base_codec::json_arr([odd_file, big_file]))]),
+    big_pr,
+  ], "{\"kind\":\"github_pull_request\",\"checks\":{\"failed\":-2.5}}", "", "negative, fractional and huge numbers")
+  guard clamped.media_days.items.length() == 1 && clamped.media_days.items[0].groups.items[0].items.items[0].file is Some(cf) &&
+    cf.size == 0.0 && cf.width == 0.0 && cf.height == 9.0 && cf.duration == 7.0 && cf.frames == 2147483647 else { panic("clamped media file") }
+  guard clamped.files.items.length() == 1 && clamped.files.items[0].file is Some(bf) &&
+    bf.size == 9007199254740991.0 && bf.width == 4294967295.0 && bf.height == 0.0 && bf.duration == 0.0 && bf.frames == 0 else { panic("clamped file") }
+  guard clamped.pulls.items.length() == 2 && clamped.pulls.items[0].number == 2147483647 && clamped.pulls.items[1].number == 2147483647 &&
+    clamped.pulls.items[0].checks_failed == 0 else { panic("clamped pull") }
 }

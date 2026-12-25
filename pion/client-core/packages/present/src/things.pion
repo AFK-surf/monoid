@@ -284,6 +284,12 @@ fn tg_num(v : base_codec::Json, k : String) -> Double {
   match cj_num(v, k) { Some(n) if n.is_finite() => n; _ => 0.0 }
 }
 
+/// Non-negative whole number `k` of `v` within `0..most` (0 where missing, not finite or negative).
+fn tg_whole(v : base_codec::Json, k : String, most : Double) -> Double {
+  let n = tg_num(v, k).floor()
+  if n <= 0.0 { 0.0 } else if n > most { most } else { n }
+}
+
 fn tg_text(v : base_codec::Json, k : String) -> String { cj_text(v, k).unwrap_or("") }
 
 /// Thing `key` as message `m` (its number `seq`) says it: by whom and when.
@@ -298,9 +304,11 @@ fn tg_said(m : base_codec::Json, seq : Double, key : String, words : String) -> 
 /// Attachment `f` as a thing's file.
 fn tg_file(f : base_codec::Json) -> core_bus::TypedThingFile {
   core_bus::TypedThingFile::{
-    name: tg_text(f, "name"), path: tg_text(f, "path"), size: tg_num(f, "size"), width: tg_num(f, "width"), height: tg_num(f, "height"),
-    thumbhash: tg_text(f, "thumbhash"), owner: tg_text(f, "owner"), upload: tg_text(f, "upload"), duration: tg_num(f, "duration"),
-    frames: tg_num(f, "frames").to_int(), held: cj_true(f, "held"),
+    name: tg_text(f, "name"), path: tg_text(f, "path"), size: tg_whole(f, "size", 9007199254740991.0),
+    width: tg_whole(f, "width", 4294967295.0), height: tg_whole(f, "height", 4294967295.0),
+    thumbhash: tg_text(f, "thumbhash"), owner: tg_text(f, "owner"), upload: tg_text(f, "upload"),
+    duration: tg_whole(f, "duration", 4294967295.0), frames: tg_whole(f, "frames", 2147483647.0).to_int(),
+    held: cj_true(f, "held"),
   }
 }
 
@@ -311,7 +319,7 @@ pub fn SaidThing::url(self : SaidThing) -> String { self.row.url }
 pub fn SaidThing::with_card(self : SaidThing, card : base_codec::Json) -> SaidThing {
   if cj_text(card, "kind") != Some("github_pull_request") { return self }
   let row = core_bus::TypedChatThing::{
-    ..self.row, title: tg_text(card, "title"), state: tg_text(card, "state"), checks_failed: tg_num(cj_at(card, "checks"), "failed").to_int(),
+    ..self.row, title: tg_text(card, "title"), state: tg_text(card, "state"), checks_failed: tg_whole(cj_at(card, "checks"), "failed", 2147483647.0).to_int(),
   }
   SaidThing::{ ..self, row, updated: tg_num(card, "updatedAt") }
 }
@@ -398,7 +406,7 @@ pub fn Things::new() -> Things {
 /// Its things of `messages` (after those it has, the oldest first, as its page draws them) put with the others (`thingsOf`).
 pub fn Things::append(self : Things, messages : Array[base_codec::Json]) -> Unit {
   for m in messages {
-    let seq = match cj_num(m, "seq") { Some(n) => n; None => continue }
+    let seq = match cj_num(m, "seq") { Some(n) if n.is_finite() => n; _ => continue }
     let atts = cj_arr(m, "attachments")
     let words = if atts.length() > 0 { thing_words_of(m) } else { "" }
     for f in atts {
@@ -417,7 +425,8 @@ pub fn Things::append(self : Things, messages : Array[base_codec::Json]) -> Unit
       let said = tg_said(m, seq, key, "")
       let row = match pull {
         Some((repo, number)) => core_bus::TypedChatThing::{
-          ..said.row, url: "https://github.com/" + repo + "/pull/" + number.to_string(), repository: repo, number: number.to_int(), count,
+          ..said.row, url: "https://github.com/" + repo + "/pull/" + number.to_string(), repository: repo,
+          number: if number < 0L { 0 } else if number > 2147483647L { 2147483647 } else { number.to_int() }, count,
         }
         None => {
           let title = if lwords.length() > 0 && link_key(lwords) != key && lwords != url { lwords } else { match was { Some(w) => w.title; None => "" } }
