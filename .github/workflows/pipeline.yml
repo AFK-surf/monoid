@@ -1,5 +1,7 @@
 # Ready PRs run Linux checks. The merge queue checks the combined change on all platforms.
-# Pushes to main publish the beta parts that changed since deployed/beta. A dispatch can also run checks.
+# Every half hour main's head is published: the beta parts that changed since deployed/beta, none when it is there
+# already. A run that failed or was cut leaves deployed/beta where it was, so the next one releases what it did not.
+# A dispatch can also run checks.
 # The native parts (scripts/native.ts: the station's mesh addon, launcher and runner, the web's iroh, Android's shell,
 # the media service's ffmpeg) are prebuilt: the natives job builds those whose key the release
 # native-artifacts lacks, on macos-ci, and on main publishes them there; every other job gets them from the release (a
@@ -9,8 +11,8 @@
 # Stable: the manual Publish stable workflow. Relay remains manual (deploying it drops every connection).
 name: pipeline
 on:
-  push:
-    branches: [main]
+  schedule:
+    - cron: '*/30 * * * *'
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
@@ -48,7 +50,7 @@ env:
 jobs:
   plan:
     # Forks use contributions.yml. Only main can deploy.
-    if: github.repository_owner == 'AFK-surf' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft))
+    if: github.repository_owner == 'AFK-surf' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -83,6 +85,7 @@ jobs:
       missing_mac_reader_list: ${{ steps.natives.outputs.missing_mac_reader_list }}
       missing_mac_station_pion_list: ${{ steps.natives.outputs.missing_mac_station_pion_list }}
       branch_manifests: ${{ steps.natives.outputs.branch_manifests }}
+      idle: ${{ steps.plan.outputs.idle }}
       windows_natives: ${{ steps.plan.outputs.windows_natives }}
       launcher_windows: ${{ steps.plan.outputs.launcher_windows }}
       station_tests: ${{ steps.plan.outputs.station_tests }}
@@ -155,6 +158,11 @@ jobs:
             if [ -n "$base" ] && ! git cat-file -e "$base^{commit}" 2>/dev/null; then
               git fetch --no-tags --depth=1 origin "$base"
             fi
+            # The half hour's run, with all of its commit out already (or a newer one by hand): it releases nothing.
+            if [ "$GITHUB_EVENT_NAME" = schedule ] && [ -n "$base" ] && git merge-base --is-ancestor "$GITHUB_SHA" "$base"; then
+              base=$GITHUB_SHA
+              echo "idle=true" >> "$GITHUB_OUTPUT"
+            fi
           elif [ "$GITHUB_EVENT_NAME" = merge_group ]; then
             base="${{ github.event.merge_group.base_sha }}"
             git cat-file -e "$base^{commit}" 2>/dev/null || git fetch -q --no-tags --depth=1 origin "$base" || true
@@ -183,6 +191,7 @@ jobs:
           STILLFAIL_CHECK_BASE_RUNS: ${{ steps.plan.outputs.check_base }}
           PLAN_CHECK_BASE: ${{ steps.plan.outputs.check_base }}
           PLAN_CHECK_LINUX: ${{ steps.plan.outputs.check_linux }}
+          PLAN_IDLE: ${{ steps.plan.outputs.idle }}
           PLAN_RANGE: ${{ steps.plan.outputs.range }}
           MINI1: ${{ vars.MINI1 }}
         run: bash scripts/plan-job.sh
@@ -311,7 +320,7 @@ jobs:
         with: { allow-preinstalled: 'true' }
       - name: Try the merge_group station archive
         id: mq-station-pion
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (matrix.target == 'linux-x64' || matrix.target == 'linux-arm64' || matrix.target == 'win32-x64' || matrix.target == 'win32-arm64') && (contains(matrix.parts, format('station-pion:{0}', matrix.target)) || contains(matrix.parts, format('pion-reader:{0}', matrix.target)) || contains(matrix.parts, format('updater:{0}', matrix.target)))
+        if: github.event_name == 'schedule' && github.ref == 'refs/heads/main' && (matrix.target == 'linux-x64' || matrix.target == 'linux-arm64' || matrix.target == 'win32-x64' || matrix.target == 'win32-arm64') && (contains(matrix.parts, format('station-pion:{0}', matrix.target)) || contains(matrix.parts, format('pion-reader:{0}', matrix.target)) || contains(matrix.parts, format('updater:{0}', matrix.target)))
         continue-on-error: true
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -904,7 +913,7 @@ jobs:
   publish-mac-station-pion-mq:
     name: publish (mac · station-pion · mq reuse)
     needs: [plan]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.plan.outputs.natives_mac_station_pion == 'needed' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && github.event_name == 'schedule' && github.ref == 'refs/heads/main' && needs.plan.outputs.natives_mac_station_pion == 'needed' }}
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 3
@@ -2857,7 +2866,7 @@ jobs:
 
   # Linux x64 host_sessions unit test shard (1,150+ tests), wired directly into gate.needs so failure,
   # cancellation, or unexpected skip blocks branch merges while keeping Linux station-host under 3m.
-  # push: main also runs when planned to publish main's exact CAS and reach snapshot; done does not wait on it.
+  # schedule: main also runs when planned to publish main's exact CAS and reach snapshot; done does not wait on it.
   station-host-sessions:
     needs: [plan, natives-build-linux]
     if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && needs.plan.outputs.station_host_sessions == 'true' }}
@@ -3204,7 +3213,7 @@ jobs:
             else
               echo "No host_sessions reach baseline restored; running full suite"
             fi
-          elif [ "${GITHUB_REF:-}" = refs/heads/main ] && { [ "${GITHUB_EVENT_NAME:-}" = push ] || [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ]; }; then
+          elif [ "${GITHUB_REF:-}" = refs/heads/main ] && { [ "${GITHUB_EVENT_NAME:-}" = schedule ] || [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ]; }; then
             rm -f "$reach_out" "$ext_out"
             printf '%s\n' "$ext_now" > "$ext_out"
             reach_args+=(--write-reach "$reach_out")
@@ -3264,7 +3273,7 @@ jobs:
         with: { mode: save, slot: pipeline-station-host-sessions, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
       - name: Check host_sessions reach save budget (main / workflow_dispatch)
         id: reach-budget
-        if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.test.outcome == 'success'
+        if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.test.outcome == 'success'
         run: |
           left=$(( JOB_END - $(date +%s) ))
           if [ "$left" -lt 4 ]; then
@@ -3298,7 +3307,7 @@ jobs:
           echo "Reach snapshot: $(du -sh "$reach_dir" | cut -f1) to save as ${{ steps.reach-key.outputs.prefix }}-${{ github.run_id }}-${{ github.run_attempt }} (${left}s left)"
           echo "ok=true" >> "$GITHUB_OUTPUT"
       - name: Save host_sessions reach cache (main / workflow_dispatch)
-        if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.reach-budget.outputs.ok == 'true'
+        if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.reach-budget.outputs.ok == 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
@@ -3307,7 +3316,7 @@ jobs:
           key: ${{ steps.reach-key.outputs.prefix }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compute Git object-pack seed bucket key (main)
         id: pack-seed-key
-        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'schedule' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -3317,7 +3326,7 @@ jobs:
           echo "key=pion-git-pack-seed-v1-${day}-${even_hour}" >> "$GITHUB_OUTPUT"
       - name: Check Git object-pack seed bucket (main)
         id: pack-seed-check
-        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'schedule' }}
         uses: actions/cache/restore@v6
         continue-on-error: true
         with:
@@ -3327,7 +3336,7 @@ jobs:
           lookup-only: true
       - name: Build union Git object-pack seed (main)
         id: pack-seed-build
-        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'push' && steps.pack-seed-check.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'schedule' && steps.pack-seed-check.outputs.cache-hit != 'true' }}
         shell: bash
         timeout-minutes: 1
         continue-on-error: true
@@ -3336,7 +3345,7 @@ jobs:
           PACK_SEED_KEY: ${{ steps.pack-seed-key.outputs.key }}
         run: bash scripts/build-git-pack-seed.sh
       - name: Save union Git object-pack seed (main)
-        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'push' && steps.pack-seed-check.outputs.cache-hit != 'true' && steps.pack-seed-build.outputs.ok == 'true' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'schedule' && steps.pack-seed-check.outputs.cache-hit != 'true' && steps.pack-seed-build.outputs.ok == 'true' }}
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
@@ -6734,7 +6743,7 @@ jobs:
     if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-win.result) && github.ref == 'refs/heads/main' && needs.plan.outputs.win_beta == 'true' }}
     runs-on: windows-2025
     environment: production
-    timeout-minutes: ${{ github.event_name == 'push' && 5 || 10 }}
+    timeout-minutes: ${{ github.event_name == 'schedule' && 5 || 10 }}
     defaults:
       run:
         shell: bash
@@ -6755,7 +6764,7 @@ jobs:
           git config --global http.lowSpeedTime 20
           echo "JOB_BEGAN=$(date +%s)" >> "$GITHUB_ENV"
           # (less the 3-5 s of "Set up job" before this step: preview's windows, 43998071944)
-          echo "JOB_END=$(( $(date +%s) + ${{ github.event_name == 'push' && 5 || 10 }} * 60 - 5 ))" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( $(date +%s) + ${{ github.event_name == 'schedule' && 5 || 10 }} * 60 - 5 ))" >> "$GITHUB_ENV"
       # Defender's real-time scan disabled (or kept off what the job writes, caches, compiles and links — including
       # ~/.cache for pionc/git/CAS, Visual Studio and Windows Kits); also exports VS_LLVM_DIR so clang setup avoids a
       # second vswhere.exe call.
@@ -7188,7 +7197,7 @@ jobs:
     if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-win.result) && github.ref == 'refs/heads/main' && needs.plan.outputs.win_beta == 'true' }}
     runs-on: windows-2025
     environment: production
-    timeout-minutes: ${{ github.event_name == 'push' && 5 || 10 }}
+    timeout-minutes: ${{ github.event_name == 'schedule' && 5 || 10 }}
     defaults:
       run:
         shell: bash
@@ -7203,7 +7212,7 @@ jobs:
           git config --global http.lowSpeedLimit 1024
           git config --global http.lowSpeedTime 20
           echo "JOB_BEGAN=$(date +%s)" >> "$GITHUB_ENV"
-          echo "JOB_END=$(( $(date +%s) + ${{ github.event_name == 'push' && 5 || 10 }} * 60 - 5 ))" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( $(date +%s) + ${{ github.event_name == 'schedule' && 5 || 10 }} * 60 - 5 ))" >> "$GITHUB_ENV"
       - shell: pwsh
         run: |
           $t = Get-Date
@@ -7710,7 +7719,7 @@ jobs:
 
   changelog-build:
     needs: [plan]
-    if: ${{ !cancelled() && !failure() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' }}
+    if: ${{ !cancelled() && !failure() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.plan.outputs.idle != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:

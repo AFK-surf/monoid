@@ -1,15 +1,12 @@
 # Publishes content-addressed native archives (all `--linux` and `--mac` parts
-# from `scripts/native.ts`) on `main` whenever `pipeline.yml` is queued behind
-# an earlier beta deploy (or superseded by a newer `main` push). Its push
+# from `scripts/native.ts`) on `main` as they are merged, since `pipeline.yml`
+# publishes them only on its half-hourly beta run, and may queue behind an earlier one. Its push
 # `paths` are exactly those parts' inputs and the static shells' they link
 # (test/native-missing-plan.test.ts),
 # the Pion ones included, so `beta-station.yml` never waits for the 15-minute
-# `schedule` sweep when `pipeline.yml` is busy with client deploys.
+# `schedule` sweep.
 #
-# `pipeline.yml` must serialize `main` runs (`pipeline-refs/heads/main`) so beta
-# deploys and `deployed/beta` never race, which can queue or supersede `main`
-# native publishing for 10-80+ minutes during busy merge waves. Without an
-# unblocked publisher for every platform, a single native merge forces
+# Without a publisher on each merge for every platform, a single native merge forces
 # every concurrent PR branch to rebuild 15+ cross-platform and Apple native VMs
 # from scratch (and fails 3-minute `pion-station*` runs on `main`). When
 # `pipeline.yml` is already unblocked (`plan` in_progress/succeeded on an active
@@ -212,48 +209,21 @@ jobs:
             fi
           fi
           if [ "$GITHUB_EVENT_NAME" = push ] || [ "$GITHUB_EVENT_NAME" = schedule ]; then
-            # Check whether the same-SHA pipeline.yml run already acquired the
-            # pipeline-refs/heads/main concurrency lock; skip duplicating its work if so.
-            # On push, retry briefly for the webhook-created run to appear; on schedule, check once.
-            max_attempts=4
-            [ "$GITHUB_EVENT_NAME" = schedule ] && max_attempts=1
-            attempt=1
-            while [ "$attempt" -le "$max_attempts" ]; do
-              runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pipeline.yml/runs?branch=main&event=push&per_page=5" 2>/dev/null || true)"
-              read -r other_active run_id run_status run_conclusion <<< "$(jq -r --arg sha "$GITHUB_SHA" '
-                [.workflow_runs[]? | select(.head_sha != $sha and (.status == "in_progress" or .status == "waiting"))] as $active |
-                [.workflow_runs[]? | select(.head_sha == $sha)][0] |
-                "\($active | length) \(.id // "") \(.status // "") \(.conclusion // "")"
-              ' <<< "$runs" 2>/dev/null || true)"
-              if [ -z "$run_id" ]; then
-                run_info="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pipeline.yml/runs?head_sha=$GITHUB_SHA&event=push&per_page=1" \
-                  --jq '.workflow_runs[0] | "\(.id // "") \(.status // "") \(.conclusion // "")"' 2>/dev/null || true)"
-                read -r run_id run_status run_conclusion <<< "$run_info"
-              fi
-              if [ "$run_status" = completed ]; then
-                echo "same-SHA pipeline run $run_id already completed (${run_conclusion:-unknown}); publishing directly"
-                break
-              fi
-              if [ -n "$run_id" ] && [ "$run_status" != queued ]; then
-                plan_state="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=20" \
-                  --jq '[.jobs[]? | select(.name == "plan") | "\(.status) \(.conclusion // "")"][0] // empty' 2>/dev/null || true)"
-                case "$plan_state" in
-                  "in_progress "*|"completed success")
-                    echo "same-SHA pipeline run $run_id is already active (plan: $plan_state); skipping duplicate publish"
-                    emit_empty
-                    exit 0 ;;
-                esac
-                echo "attempt $attempt: same-SHA pipeline run $run_id still blocked (run=${run_status:-none}, plan=${plan_state:-none})"
-              else
-                echo "attempt $attempt: same-SHA pipeline run ${run_id:-not visible} (${run_status:-none})"
-              fi
-              if [ "${other_active:-0}" -gt 0 ]; then
-                echo "another main pipeline holds the lock; publishing directly on attempt $attempt"
-                break
-              fi
-              [ "$attempt" -lt "$max_attempts" ] && sleep 2
-              attempt=$((attempt + 1))
-            done
+            # Leave them to the same-SHA pipeline.yml run (every half hour) when it is planning or building already.
+            run_info="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pipeline.yml/runs?head_sha=$GITHUB_SHA&event=schedule&per_page=1" \
+              --jq '.workflow_runs[0] | "\(.id // "") \(.status // "")"' 2>/dev/null || true)"
+            read -r run_id run_status <<< "$run_info" || true
+            if [ -n "$run_id" ] && [ "$run_status" != queued ] && [ "$run_status" != completed ]; then
+              plan_state="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=20" \
+                --jq '[.jobs[]? | select(.name == "plan") | "\(.status) \(.conclusion // "")"][0] // empty' 2>/dev/null || true)"
+              case "$plan_state" in
+                "in_progress "*|"completed success")
+                  echo "same-SHA pipeline run $run_id is already active (plan: $plan_state); skipping duplicate publish"
+                  emit_empty
+                  exit 0 ;;
+              esac
+            fi
+            echo "same-SHA pipeline run: ${run_id:-none} (${run_status:-none}); publishing directly"
           fi
 
           all_linux="$(printf '%s\n' "$missing" | grep -vE ':(darwin|ios)-' | grep . || true)"

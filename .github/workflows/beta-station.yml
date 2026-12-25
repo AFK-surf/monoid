@@ -1,7 +1,8 @@
 # Publishes main's beta station release (darwin-arm64, linux-x64, linux-arm64, win32-x64, win32-arm64) independently
 # of pipeline.yml's client beta deploys. Runs serialize on `beta-station-refs/heads/main` and advance
 # `deployed/beta-station` (bootstrapping from `deployed/beta` before `deployed/beta-station` exists), so station-only
-# and client-only merges never block each other's release queue.
+# and client-only merges never block each other's release queue. Every half hour, not on every merge: a round with no
+# station change since `deployed/beta-station` releases nothing, and one that failed is made up by the next.
 #
 # A feed never goes backward between rounds: scripts/release-put.sh refuses a station feed whose build is below the
 # bucket's before it puts anything, so a superseded main run made again fails at put-station and done-station records
@@ -11,8 +12,8 @@
 name: beta-station
 
 on:
-  push:
-    branches: [main]
+  schedule:
+    - cron: '*/30 * * * *'
   workflow_dispatch:
 
 # Serialize main station deployments so station feeds and deployed/beta-station never race.
@@ -74,6 +75,8 @@ jobs:
           if [ -n "$base" ] && ! git cat-file -e "$base^{commit}" 2>/dev/null; then
             git fetch --no-tags --depth=1 origin "$base"
           fi
+          # The half hour's run, with all of its commit out already (or a newer one by hand): it releases nothing.
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ -n "$base" ] && git merge-base --is-ancestor "$GITHUB_SHA" "$base"; then base=$GITHUB_SHA; fi
           if [ -n "$base" ]; then range="$base..$GITHUB_SHA"; changed=$(git diff --name-only "$base" "$GITHUB_SHA"); else range=all; changed=$(git ls-files); fi
           printf '%s\n' "$changed" | range=$range bash scripts/plan.sh > "$RUNNER_TEMP/plan"
           cat "$RUNNER_TEMP/plan" >> "$GITHUB_OUTPUT"

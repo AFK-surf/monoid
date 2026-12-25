@@ -348,8 +348,8 @@ done`;
 }
 
 // Each file on its own: what plan.sh decides when it is the only one changed.
-// (as main's push plans it, whatever runs this: a pull request's plan holds back what only main deploys, the bundle)
-const deploying = { ...process.env, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main" };
+// (as main's half-hourly run plans it, whatever runs this: a pull request's plan holds back what only main deploys, the bundle)
+const deploying = { ...process.env, GITHUB_EVENT_NAME: "schedule", GITHUB_REF: "refs/heads/main" };
 const keys = [...files.keys()];
 // The agents' rules are built into none of them, and deploy nothing wherever they lie (plan.sh `decide`).
 const rules = execFileSync("git", ["ls-files", "AGENTS.md", "CLAUDE.md", "*/AGENTS.md", "*/CLAUDE.md"], { cwd: root, encoding: "utf8" }).trim().split("\n");
