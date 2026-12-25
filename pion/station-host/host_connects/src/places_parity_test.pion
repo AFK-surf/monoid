@@ -328,3 +328,186 @@ test "parity(places): grant refusal wording/window dedup and file staging via He
 
   helper_rm_tree(h)
 }
+
+fn places_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("places probe test failed: " + msg) }
+}
+
+fn places_probe_exec_text(cmd : String, arg1 : String, arg2 : String, timeout_ms : Int64) -> Result[String, String] {
+  places_probe_dir_isolated("", timeout_ms, Some([cmd, arg1, arg2]), Mutex::new([]))
+}
+
+fn places_count_child_fds() -> Int {
+  let script = "d=/proc/self/fd; [ -d \"$d\" ] || d=/dev/fd; set -- \"$d\"/*; printf '%d' \"$#\""
+  match places_probe_exec_text("/bin/sh", "-c", script, 5000L) {
+    Ok(s) => match base_codec::parse_int64_str(s.trim()) {
+      Some(n) => n.to_int()
+      None => panic("non-numeric fd count: " + s)
+    }
+    Err(e) => panic("places_count_child_fds failed: " + e)
+  }
+}
+
+test "places probe: pipe descriptors stay FD_CLOEXEC and are not inherited by concurrent exec children" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let h = places_test_dir("places-cloexec")
+  let base_fds = places_count_child_fds()
+  places_must(base_fds >= 3, "baseline fd count >= 3, got " + base_fds.to_string())
+
+  let ready_paths : Array[String] = []
+  let go_paths : Array[String] = []
+  let mkfifo_parts : Array[String] = ["mkfifo"]
+  for i in 0..<3 {
+    let r = h + "/ready-" + i.to_string()
+    let g = h + "/go-" + i.to_string()
+    ready_paths.push(r)
+    go_paths.push(g)
+    mkfifo_parts.push("'" + r + "'")
+    mkfifo_parts.push("'" + g + "'")
+  }
+  match places_probe_exec_text("/bin/sh", "-c", mkfifo_parts.join(" "), 5000L) {
+    Ok(_) => ()
+    Err(e) => panic("mkfifo failed: " + e)
+  }
+
+  let done_ch : Channel[Result[String, String]] = Channel::new(3)
+  let mut during_fds = -1
+  let results : Array[Result[String, String]] = []
+  scope(w, fn(s : Scope) -> Unit {
+    for i in 0..<3 {
+      let r = ready_paths[i]
+      let g = go_paths[i]
+      spawn(s, fn() -> Unit {
+        let script = "printf ready > '" + r + "'; IFS= read -r _ < '" + g + "'; printf ok"
+        let res = places_probe_exec_text("/bin/sh", "-c", script, 5000L)
+        let _ = done_ch.try_send(res)
+      })
+    }
+    // Wait deterministically for all 3 probe children to run so all 3 parent read fds are open.
+    for i in 0..<3 {
+      let r = ready_paths[i]
+      match places_probe_exec_text("/bin/sh", "-c", "cat '" + r + "'", 5000L) {
+        Ok(got) => places_must(got == "ready", "ready handshake " + i.to_string() + ": " + got)
+        Err(e) => panic("ready handshake " + i.to_string() + " failed: " + e)
+      }
+    }
+    during_fds = places_count_child_fds()
+    // Always release all 3 probes before asserting so failure never stalls cleanup.
+    for i in 0..<3 {
+      let g = go_paths[i]
+      let _ = places_probe_exec_text("/bin/sh", "-c", "printf 'go\\n' > '" + g + "'", 5000L)
+    }
+    for _ in 0..<3 {
+      match done_ch.recv() {
+        Some(res) => results.push(res)
+        None => results.push(Err("closed"))
+      }
+    }
+  })
+
+  helper_rm_tree(h)
+  places_must(
+    during_fds == base_fds,
+    "concurrent exec child inherited probe pipe fds: during=" + during_fds.to_string() + " base=" + base_fds.to_string(),
+  )
+  places_must(results.length() == 3, "expected 3 probe results")
+  for i in 0..<3 {
+    match results[i] {
+      Ok(txt) => places_must(txt == "ok", "probe " + i.to_string() + " output: " + txt)
+      Err(e) => panic("probe " + i.to_string() + " failed: " + e)
+    }
+  }
+}
+
+test "places probe: hc_places_probe_dir and hc_places_probe_copy resolve symlinks, errors, and run under heap contention" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let h = places_test_dir("places-probe-cases")
+  let real_dir = h + "/RealDir"
+  let file_path = h + "/sample.txt"
+  let payload = "hello-probe-copy-payload"
+  places_must(station_sys::mkdir_p(real_dir), "mkdir RealDir")
+  places_must(station_sys::write_file_mode(file_path, payload.to_bytes(), mode=420), "write sample.txt")
+  places_must(test_symlink(real_dir, h + "/sym_abs") == 0, "symlink sym_abs")
+  places_must(test_symlink("RealDir", h + "/sym_rel") == 0, "symlink sym_rel")
+  places_must(test_symlink(h + "/missing_target", h + "/sym_dangling") == 0, "symlink sym_dangling")
+  places_must(test_symlink(file_path, h + "/sym_file") == 0, "symlink sym_file")
+
+  let probe_dir = fn(p : String) -> String {
+    match places_probe_dir_isolated(p, 5000L, None, Mutex::new([])) {
+      Ok(s) => s
+      Err(e) => panic("probe_dir(" + p + ") error: " + e)
+    }
+  }
+  places_must(probe_dir(real_dir) == "ok\n" + real_dir, "real_dir: " + probe_dir(real_dir))
+  places_must(probe_dir(real_dir + "/") == "ok\n" + real_dir, "trailing slash: " + probe_dir(real_dir + "/"))
+  places_must(probe_dir(h + "/sym_abs") == "ok\n" + real_dir, "sym_abs: " + probe_dir(h + "/sym_abs"))
+  places_must(probe_dir(h + "/sym_rel") == "ok\n" + real_dir, "sym_rel: " + probe_dir(h + "/sym_rel"))
+  places_must(probe_dir(h + "/does-not-exist") == "gone", "missing")
+  places_must(probe_dir(h + "/sym_dangling") == "gone", "dangling symlink")
+  places_must(probe_dir(file_path) == "not_a_directory", "regular file")
+  places_must(probe_dir(h + "/sym_file") == "not_a_directory", "symlink to file")
+
+  let locked = h + "/locked"
+  places_must(station_sys::mkdir_p(locked), "mkdir locked")
+  let _ = station_sys::chmod(locked, 0)
+  let denied_locally = read_dir_names(locked).is_none()
+  let locked_got = probe_dir(locked)
+  let _ = station_sys::chmod(locked, 493)
+  // Root bypasses chmod 000; non-root must observe denied.
+  if denied_locally {
+    places_must(locked_got == "denied", "locked dir: " + locked_got)
+  }
+
+  // hc_places_probe_copy cases.
+  let probe_copy = fn(from : String, to : String, most : Int64) -> String {
+    match places_probe_copy_isolated(from, to, most, 5000L, Mutex::new([])) {
+      Ok(s) => s
+      Err(e) => panic("probe_copy(" + from + ") error: " + e)
+    }
+  }
+  let copied_to = h + "/copied.txt"
+  places_must(probe_copy(file_path, copied_to, 1024L) == "ok", "copy ok")
+  places_must(read_file_bytes(copied_to).unwrap_or(Bytes::new(0)).to_string() == payload, "copy bytes")
+  let too_big_to = h + "/too-big.txt"
+  places_must(probe_copy(file_path, too_big_to, 4L) == "too_large", "copy too_large")
+  places_must(stat_nofollow(too_big_to).is_err(), "too_large does not leave dest file")
+  places_must(probe_copy(real_dir, h + "/dir-copy", 1024L) == "not_a_file", "copy dir -> not_a_file")
+  places_must(probe_copy(h + "/missing", h + "/miss-copy", 1024L) == "gone", "copy missing -> gone")
+
+  // Concurrent heap allocation stress while probing directories via fork().
+  let stop_alloc = AtomicInt::new(0)
+  let failures = AtomicInt::new(0)
+  let sym_rel = h + "/sym_rel"
+  let want = "ok\n" + real_dir
+  scope(w, fn(s : Scope) -> Unit {
+    for _ in 0..<2 {
+      spawn(s, fn() -> Unit {
+        let mut iter = 0
+        while stop_alloc.load() == 0 && iter < 200000 {
+          let junk = "alloc-" + iter.to_string() + "-" + (iter * 7).to_string()
+          if junk.length() == 0 { let _ = failures.fetch_add(1) }
+          iter += 1
+        }
+      })
+    }
+    let done_probes : Channel[Unit] = Channel::new(2)
+    for _ in 0..<2 {
+      spawn(s, fn() -> Unit {
+        for _ in 0..<10 {
+          match places_probe_dir_isolated(sym_rel, 5000L, None, Mutex::new([])) {
+            Ok(got) if got == want => ()
+            _ => { let _ = failures.fetch_add(1) }
+          }
+        }
+        let _ = done_probes.try_send(())
+      })
+    }
+    let _ = done_probes.recv()
+    let _ = done_probes.recv()
+    stop_alloc.store(1)
+  })
+  helper_rm_tree(h)
+  places_must(failures.load() == 0, "concurrent probe_dir under heap contention failed: " + failures.load().to_string())
+}
