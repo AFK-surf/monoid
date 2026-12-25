@@ -107,6 +107,8 @@ test "a long completion message can be read in the history" {
 test "a short status stays on one line beside a chat title" {
   for pair in [("zh", "已拒绝"), ("en", "Denied")] { let (lang, status) = pair;
     let t = screen_in("settings-vault-item", corner_windows[0], lang, loc="src/sfapp/long_ellipsis_wbtest.mbt:104:13-104:70@stillfail")
+    // (the grants block sits above uses: scroll to the audit rows at the end of the page)
+    t.scroll_all_to_end() |> ignore
     if !(t.lines_of(status) == [status]) { panic("assert_eq failed at long_ellipsis_wbtest.mbt:105: " + lang) }
   }
 }
