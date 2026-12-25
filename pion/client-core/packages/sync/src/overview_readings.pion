@@ -46,10 +46,12 @@ pub struct OverviewReadings {
   /// The tag each station's overview was last read under, and which had it whole this run (`overview_tag.pion`).
   tags : Map[String, OverviewTagHeld]
   whole_heard : Map[String, String]
+  /// Each station's accounts as the lists last said them (`overview_profile_readings.pion`).
+  listed : Map[String, ListedOverlay]
 }
 
 pub fn OverviewReadings::new() -> OverviewReadings {
-  OverviewReadings::{ db_id: -1, by: Map::new(), profile_slots: Map::new(), reachable_dirty: Map::new(), profiles_rev: 0L, profiles_epoch: 0L, station_profiles_rev: Map::new(), writes: Map::new(), build_writes: Map::new(), profile_diffs: Map::new(), tags: Map::new(), whole_heard: Map::new() }
+  OverviewReadings::{ db_id: -1, by: Map::new(), profile_slots: Map::new(), reachable_dirty: Map::new(), profiles_rev: 0L, profiles_epoch: 0L, station_profiles_rev: Map::new(), writes: Map::new(), build_writes: Map::new(), profile_diffs: Map::new(), tags: Map::new(), whole_heard: Map::new(), listed: Map::new() }
 }
 
 /// A station's events' part of it: its readings held (the core's once hooked), whether a batch moved them (`told`: 0
@@ -1015,13 +1017,16 @@ fn StationEvents::readings_batch_begun(self : StationEvents) -> Unit {
 }
 
 /// Its readings let go of: by a write of the overview whole (`flushed`: said by that write), else by an overview told
-/// as it is kept (said apart).
-fn StationEvents::readings_let_go(self : StationEvents, flushed : Bool = false) -> Unit {
-  if self.rd.held.of(self.db.id, self.station).length() == 0 {
+/// as it is kept (said apart). `but`: the profiles held over the row written (`row_profiles_split`), said apart where
+/// they moved, as that write says nothing of them.
+fn StationEvents::readings_let_go(self : StationEvents, flushed : Bool = false, but : Option[base_codec::Json] = None) -> Unit {
+  let held = self.rd.held.of(self.db.id, self.station)
+  if held.length() == 0 && but.is_none() {
     return
   }
-  self.rd.held.put(self.db.id, self.station, [])
-  self.rd.told = if flushed { 1 } else { 2 }
+  let apart = match but { Some(ps) => !opt_json_equal(readings_key(held, "profiles"), Some(ps)); None => false }
+  self.rd.held.put(self.db.id, self.station, match but { Some(ps) => [("profiles", ps)]; None => [] })
+  self.rd.told = if flushed && !apart { 1 } else { 2 }
 }
 
 /// That transaction ends: rolled back (`committed` false), its readings as they were before it, whatever it moved of

@@ -32,6 +32,86 @@ fn pr_left_zero(used : Double) -> Bool {
   if rest <= 0.0 { true } else { (rest + 0.5).floor().to_int64() <= 0L }
 }
 
+/// How far a spent window's `resetsAt` may be from the row's and still be the same reset: providers say it some hundred
+/// milliseconds apart at each check (`station/src/accounts/index.ts` `QUOTA_RESET_BUCKET_MS`), and each check of a spent
+/// account wrote its slot for it.
+let QUOTA_RESET_JITTER_MS : Double = 5000.0
+
+/// `windows` (or `scoped`) told with each spent window's `resetsAt` as the row's says it where they are the same reset:
+/// none where that changes nothing.
+fn pr_spent_windows(was : Option[base_codec::Json], told : Option[base_codec::Json]) -> Option[base_codec::Json] {
+  let (ws, ns) = match (was, told) {
+    (Some(base_codec::Json::Arr(ws)), Some(base_codec::Json::Arr(ns))) if ws.length() == ns.length() => (ws, ns)
+    _ => return None
+  }
+  let mut out : Option[Array[base_codec::Json]] = None
+  for i in 0..<ns.length() {
+    match (base_codec::json_get(ns[i], "usedPercent"), base_codec::json_get(ws[i], "resetsAt"), base_codec::json_get(ns[i], "resetsAt")) {
+      (Some(base_codec::Json::Num(u, _)), Some(base_codec::Json::Num(x, at)), Some(base_codec::Json::Num(y, _))) if (u >= 100.0 || pr_left_zero(u)) &&
+      x != y &&
+      x - y <= QUOTA_RESET_JITTER_MS &&
+      y - x <= QUOTA_RESET_JITTER_MS => {
+        let xs = match out { Some(xs) => xs; None => ns.copy() }
+        xs[i] = present::cj_with(ns[i], "resetsAt", base_codec::Json::Num(x, at))
+        out = Some(xs)
+      }
+      _ => ()
+    }
+  }
+  match out { Some(xs) => Some(base_codec::Json::Arr(xs)); None => None }
+}
+
+/// The profiles told with each spent window's reset as the row (`was`) says it (`pr_spent_windows`), so what is kept, held,
+/// lent and shown all say one reset; read against the row's own, so it never drifts further than that. None: as told.
+fn profiles_resets_settled(was : Option[base_codec::Json], told : Option[base_codec::Json]) -> Option[base_codec::Json] {
+  let (ws, ns) = match (was, told) {
+    (Some(base_codec::Json::Arr(ws)), Some(base_codec::Json::Arr(ns))) => (ws, ns)
+    _ => return None
+  }
+  let mut out : Option[Array[base_codec::Json]] = None
+  for i in 0..<ns.length() {
+    if i >= ws.length() || physical_equal(ws[i], ns[i]) || profile_id(ws[i]).is_none() || profile_id(ws[i]) != profile_id(ns[i]) { continue }
+    let (wq, nq) = match (base_codec::json_get(ws[i], "quota"), base_codec::json_get(ns[i], "quota")) {
+      (Some(wq), Some(nq)) => (wq, nq)
+      _ => continue
+    }
+    let mut quota = nq
+    let mut moved = false
+    for k in ["windows", "scoped"] {
+      match pr_spent_windows(base_codec::json_get(wq, k), base_codec::json_get(nq, k)) {
+        Some(xs) => {
+          quota = present::cj_with(quota, k, xs)
+          moved = true
+        }
+        None => ()
+      }
+    }
+    if !moved { continue }
+    let xs = match out { Some(xs) => xs; None => ns.copy() }
+    xs[i] = present::cj_with(ns[i], "quota", quota)
+    out = Some(xs)
+  }
+  match out { Some(xs) => Some(base_codec::Json::Arr(xs)); None => None }
+}
+
+/// An overview told whole with its accounts' resets as this station's row says them (`profiles_resets_settled`); none
+/// where it is as told, or the row is not known.
+fn StationEvents::overview_resets_settled(self : StationEvents, b : sql::Burst, value : base_codec::Json) -> Option[base_codec::Json] {
+  if !store::row_cache_trusted(b.db) { return None }
+  let (fs, was) = match (value, self.overview_kept_fields(b)) {
+    (base_codec::Json::Obj(fs), sql::SqlResult::Ok(Some(kept))) => (fs, base_codec::json_obj_get(kept, "profiles"))
+    _ => return None
+  }
+  match profiles_resets_settled(was, base_codec::json_obj_get(fs, "profiles")) {
+    Some(ps) => {
+      let out : Array[(String, base_codec::Json)] = Array::with_capacity(fs.length())
+      for f in fs { out.push(if f.0 == "profiles" { ("profiles", ps) } else { f }) }
+      Some(base_codec::Json::Obj(out))
+    }
+    None => None
+  }
+}
+
 /// Build a key map for an object, returning `None` if any duplicate key is present.
 fn pr_obj_map(fs : Array[(String, base_codec::Json)]) -> Option[Map[String, base_codec::Json]] {
   let m : Map[String, base_codec::Json] = Map::new()
@@ -237,60 +317,128 @@ fn profiles_quota_only(was : Option[base_codec::Json], next : base_codec::Json) 
   true
 }
 
-/// Split `next` against `was` slot by slot so structural changes persist while volatile quota / `check.checkedAt`
-/// slots stay held in `OverviewReadings`. Returns `(disk_profiles, durable_count, volatile_count)`, or `None` to
-/// fail open and persist the whole array (length/type mismatch or duplicate non-empty IDs in `was` or `disk_arr`).
+/// Split `next` against `was`, each profile against the one kept of its `id` (one added, gone or moved leaves the others
+/// theirs), so structural changes persist while volatile quota / `check.checkedAt` slots stay held in
+/// `OverviewReadings`. Returns `(disk_profiles, durable_count, volatile_count)`, or `None` to fail open and persist the
+/// whole array (type mismatch or duplicate non-empty IDs in `was` or `disk_arr`).
 fn split_profiles_volatile(
   was : Option[base_codec::Json],
   next : base_codec::Json,
 ) -> Option[(base_codec::Json, Int, Int)] {
   let (ws, ns) = match (was, next) {
-    (Some(base_codec::Json::Arr(ws)), base_codec::Json::Arr(ns)) if ws.length() == ns.length() => (ws, ns)
+    (Some(base_codec::Json::Arr(ws)), base_codec::Json::Arr(ns)) => (ws, ns)
     _ => return None
   }
   let disk_arr : Array[base_codec::Json] = Array::with_capacity(ns.length())
   let mut durable_count = 0
   let mut volatile_count = 0
+  // (made as one is first not at its place)
+  let places : Array[Map[String, Int]] = []
   for i in 0..<ns.length() {
-    if physical_equal(ws[i], ns[i]) || protocol::json_equal(ws[i], ns[i]) {
+    if i < ws.length() && (physical_equal(ws[i], ns[i]) || protocol::json_equal(ws[i], ns[i])) {
       disk_arr.push(ws[i])
       continue
     }
-    let same_id = match (profile_id(ws[i]), profile_id(ns[i])) {
-      (Some(a), Some(b)) if a == b => true
-      _ => false
-    }
-    if same_id && profile_slot_quota_only(ws[i], ns[i]) {
-      disk_arr.push(ws[i])
-      volatile_count += 1
-    } else {
-      disk_arr.push(ns[i])
-      durable_count += 1
-    }
-  }
-  if volatile_count > 0 {
-    let seen_ws : Map[String, Bool] = Map::new()
-    for p in ws {
-      match profile_id(p) {
-        Some(id) => {
-          if seen_ws.contains(id) { return None }
-          seen_ws.set(id, true)
+    let kept = match profile_id(ns[i]) {
+      Some(id) if i < ws.length() && profile_id(ws[i]) == Some(id) => Some(ws[i])
+      Some(id) => {
+        if places.length() == 0 {
+          let m : Map[String, Int] = Map::new()
+          for j in 0..<ws.length() {
+            match profile_id(ws[j]) { Some(k) => m.set(k, j); None => () }
+          }
+          places.push(m)
         }
-        None => ()
+        match places[0].get(id) { Some(j) => Some(ws[j]); None => None }
       }
+      None => None
     }
-    let seen_disk : Map[String, Bool] = Map::new()
-    for p in disk_arr {
-      match profile_id(p) {
-        Some(id) => {
-          if seen_disk.contains(id) { return None }
-          seen_disk.set(id, true)
-        }
-        None => ()
+    match kept {
+      Some(w) if physical_equal(w, ns[i]) || protocol::json_equal(w, ns[i]) => {
+        // (moved alone: its place is written, nothing of it held)
+        disk_arr.push(w)
+        durable_count += 1
+      }
+      Some(w) if profile_slot_quota_only(w, ns[i]) => {
+        disk_arr.push(w)
+        volatile_count += 1
+      }
+      _ => {
+        disk_arr.push(ns[i])
+        durable_count += 1
       }
     }
   }
+  if ns.length() != ws.length() || places.length() > 0 { durable_count = if durable_count > 0 { durable_count } else { 1 } }
+  if volatile_count > 0 && !(profile_ids_once(ws) && profile_ids_once(disk_arr)) { return None }
   Some((base_codec::Json::Arr(disk_arr), durable_count, volatile_count))
+}
+
+/// Whether no two of `ps` say one `id`.
+fn profile_ids_once(ps : Array[base_codec::Json]) -> Bool {
+  let seen : Map[String, Bool] = Map::new()
+  for p in ps {
+    match profile_id(p) {
+      Some(id) => {
+        if seen.contains(id) { return false }
+        seen.set(id, true)
+      }
+      None => ()
+    }
+  }
+  true
+}
+
+/// An overview to be written whole beside accounts whose readings alone moved (`row_profiles_split`): `value` with those
+/// accounts as `kept` (the row's fields) says them, the `profiles` told, held over it, and whether the row's stand.
+struct RowProfilesSplit {
+  value : base_codec::Json
+  kept : Array[(String, base_codec::Json)]
+  told : base_codec::Json
+  disk : base_codec::Json
+  stand : Bool
+}
+
+/// What an overview written whole keeps out of the row: a station that restarts, or moves any other field, tells each
+/// account's quota anew, and wrote every account's slot for it. None: nothing to hold, or the row is not known, is not
+/// the split writer's, or names an account twice.
+fn StationEvents::row_profiles_split(self : StationEvents, b : sql::Burst, value : base_codec::Json) -> Option[RowProfilesSplit] {
+  let fs = match value {
+    base_codec::Json::Obj(fs) if store::row_cache_trusted(b.db) && overview_split_count(b.db, value) > 0 => fs
+    _ => return None
+  }
+  let kept = match self.overview_kept_fields(b) {
+    sql::SqlResult::Ok(Some(kept)) => kept
+    _ => return None
+  }
+  let (was, told) = match (base_codec::json_obj_get(kept, "profiles"), base_codec::json_obj_get(fs, "profiles")) {
+    (Some(was), Some(told)) => (was, told)
+    _ => return None
+  }
+  match split_profiles_volatile(Some(was), told) {
+    Some((moved, durable, volatile)) if volatile > 0 => {
+      let stand = durable == 0
+      let disk = if stand { was } else { moved }
+      let out : Array[(String, base_codec::Json)] = Array::with_capacity(fs.length())
+      for f in fs { out.push(if f.0 == "profiles" { ("profiles", disk) } else { f }) }
+      Some(RowProfilesSplit::{ value: base_codec::Json::Obj(out), kept, told, disk, stand })
+    }
+    _ => None
+  }
+}
+
+/// What a write moved of the row (`edits`), its profiles as the row says them now.
+fn RowProfilesSplit::edits_of(self : RowProfilesSplit, edits : Option[Map[String, Option[base_codec::Json]]]) -> Option[Map[String, Option[base_codec::Json]]] {
+  match edits {
+    Some(ed) => {
+      let out : Map[String, Option[base_codec::Json]] = Map::new()
+      for k in ed.keys() {
+        if k != "profiles" { out.set(k, ed.get(k).unwrap_or(None)) } else if !self.stand { out.set(k, Some(self.disk)) }
+      }
+      Some(out)
+    }
+    None => None
+  }
 }
 
 /// Clear all in-memory readings and per-station revisions, bumping `profiles_rev` and `profiles_epoch` if any profile
@@ -303,6 +451,7 @@ pub fn OverviewReadings::clear_all(self : OverviewReadings) -> Unit {
   self.reachable_dirty.clear()
   self.tags.clear()
   self.whole_heard.clear()
+  self.listed.clear()
   if self.profile_slots.length() > 0 || self.station_profiles_rev.length() > 0 {
     self.profile_slots.clear()
     self.station_profiles_rev.clear()
@@ -351,13 +500,15 @@ fn OverviewReadings::update_profile_slots(
             let mut can_patch = true
             let updates : Array[(String, base_codec::Json)] = []
             for i in 0..<ps.length() {
-              if physical_equal(old_ps[i], ps[i]) { continue }
+              // (told anew as held: the one held stays, so what is made of it does)
+              if physical_equal(old_ps[i], ps[i]) || protocol::json_equal(old_ps[i], ps[i]) { continue }
               match (profile_id(old_ps[i]), profile_id(ps[i])) {
                 (Some(oid), Some(nid)) if oid == nid && existing.contains(nid) => updates.push((nid, ps[i]))
                 _ => { can_patch = false; break }
               }
             }
             if can_patch {
+              if updates.length() == 0 { return }
               for u in updates {
                 existing.set(u.0, u.1)
               }
@@ -380,6 +531,7 @@ fn OverviewReadings::update_profile_slots(
       _ => {
         if self.profile_slots.contains(station) {
           self.profile_slots.remove(station)
+          self.listed.remove(station)
           self.bump_station_profiles_rev(station)
         }
       }
@@ -387,6 +539,7 @@ fn OverviewReadings::update_profile_slots(
     None => {
       if self.profile_slots.contains(station) {
         self.profile_slots.remove(station)
+        self.listed.remove(station)
         self.bump_station_profiles_rev(station)
       }
     }
@@ -402,6 +555,7 @@ fn OverviewReadings::drop_profile_slots(self : OverviewReadings, owns : (String)
   for st in self.profile_slots.keys() {
     if owns(st) {
       self.profile_slots.remove(st)
+      self.listed.remove(st)
       self.bump_station_profiles_rev(st)
     }
   }
@@ -688,8 +842,26 @@ fn ClientCore::profile_reading_shown(self : ClientCore, station : String, p : ba
   }
 }
 
+/// A station's accounts as the lists say them with their readings held, as last made: each of the row kept (`item`) and
+/// the profile held over it, both by reference, and the station's whole (`all`), so one whose accounts stand is the very
+/// one said before and an account that moved is made alone.
+struct ListedOverlay {
+  lang : String
+  of : Array[Option[(base_codec::Json, base_codec::Json, base_codec::Json)]]
+  all : Array[base_codec::Json]
+}
+
+/// The one made last of `item` with `held` over it, where both are the very ones it was made of.
+fn ListedOverlay::made_of(self : ListedOverlay, i : Int, item : base_codec::Json, held : base_codec::Json) -> Option[base_codec::Json] {
+  if i >= self.of.length() { return None }
+  match self.of[i] {
+    Some((a, b, made)) if physical_equal(a, item) && physical_equal(b, held) => Some(made)
+    _ => None
+  }
+}
+
 /// Overlay held volatile profile readings onto `views::profile_station_parts` results without mutating
-/// `ProfilePartsMemo` or writing SQLite rows. Unchanged stations and items keep their original references.
+/// `ProfilePartsMemo` or writing SQLite rows. Unchanged stations and items keep their references (`ListedOverlay`).
 fn ClientCore::overlay_profile_station_parts(
   self : ClientCore,
   ps : Array[(String, base_codec::Json, Array[base_codec::Json])],
@@ -748,8 +920,12 @@ fn ClientCore::overlay_profile_station_parts(
       }
     }
     let mut out_items : Option[Array[base_codec::Json]] = None
+    // (made of the row and the reading alone where nothing is being saved: `profile_shown`)
+    let was = match self.overview_readings.listed.get(st) { Some(w) if edits_empty && w.lang == self.lang => Some(w); _ => None }
+    let of : Array[Option[(base_codec::Json, base_codec::Json, base_codec::Json)]] = []
     for ii in 0..<items.length() {
       let item = items[ii]
+      of.push(None)
       let pid = match present::cj_string(present::cj_at(item, "listed"), "id") {
         Some(id) if id.length() > 0 => id
         _ => {
@@ -777,16 +953,24 @@ fn ClientCore::overlay_profile_station_parts(
           a
         }
       }
-      let shown_p = self.profile_shown(st, held_p)
-      if shown_p is base_codec::Json::Null { continue }
-      let wrapped = present::profile_listed_kept(shown_p, self.lang)
-      match base_codec::json_get(wrapped, "listed") {
-        Some(new_listed) => arr.push(present::cj_with(item, "listed", new_listed))
-        None => arr.push(item)
+      let made = match (match was { Some(w) => w.made_of(ii, item, held_p); None => None }) {
+        Some(made) => made
+        None => {
+          let shown_p = self.profile_shown(st, held_p)
+          if shown_p is base_codec::Json::Null { continue }
+          match base_codec::json_get(present::profile_listed_kept(shown_p, self.lang), "listed") {
+            Some(new_listed) => present::cj_with(item, "listed", new_listed)
+            None => item
+          }
+        }
       }
+      of[ii] = Some((item, held_p, made))
+      arr.push(made)
     }
     match out_items {
-      Some(next_items) => {
+      Some(made_items) => {
+        let next_items = match was { Some(w) if same_items(w.all, made_items) => w.all; _ => made_items }
+        if edits_empty { self.overview_readings.listed.set(st, ListedOverlay::{ lang: self.lang, of, all: next_items }) }
         let arr = match out_ps {
           Some(a) => a
           None => {
@@ -802,6 +986,12 @@ fn ClientCore::overlay_profile_station_parts(
     }
   }
   out_ps.unwrap_or(ps)
+}
+
+fn same_items(a : Array[base_codec::Json], b : Array[base_codec::Json]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() { if !physical_equal(a[i], b[i]) { return false } }
+  true
 }
 
 /// A station's volatile profile readings moved in memory: invalidate only `full`, `agent`, and `pc.whole[ws]`,
