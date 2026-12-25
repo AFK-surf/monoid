@@ -413,7 +413,7 @@ fn SealStagedPass::put_blob(
   if size > CLOUD_BLOB_MOST { return Err("Cloud attachment exceeds 1 GiB") }
   let probe = if size >= 16384L && size <= 16777216L { station_sys::read_range(file, 0L, 32L) } else { None }
   let (meta, packed) = if probe is Some(b) && cas_candidate(b, size) {
-    cas_pack(ca_piece(file, 0L, size)?)
+    cas_pack(ca_piece(file, 0L, size)?, recode=arch.recode)
   } else {
     (station_replica::FileMeta::{ orig_sha256: sha, orig_size: size, stored_sha256: sha, stored_size: size, codec: "raw" }, Bytes::new(0))
   }
