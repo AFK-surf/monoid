@@ -389,7 +389,7 @@ fn add_airplay_scan(core : Core, here : Here, station : String, from : sf::Ancho
           } else {
             sf::t("web-pages.devices.airplay.installPyatv")
           }
-        }, fn() { do_install() }, tone=.Primary, busy=fn() { installing.get() }, disabled=fn() { installing.get() }, loc="src/sfapp/settings/devices.pion@stillfail")
+        }, fn() { do_install() }, tone=.Primary, busy=fn() { installing.get() }, busy_words=true, disabled=fn() { installing.get() }, loc="src/sfapp/settings/devices.pion@stillfail")
         |> ignore
       }, loc="src/sfapp/settings/devices.pion@stillfail")
       |> ignore

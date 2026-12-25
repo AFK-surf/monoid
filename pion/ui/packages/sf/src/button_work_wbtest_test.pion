@@ -1,0 +1,429 @@
+import "collections"
+import "dmath"
+import "signals"
+import "ui"
+import "view"
+
+// A button at work and one that cannot be pressed (button_node, way_in_button_node, a heading's action_node), and words
+// pressed in a line (text_action_node, words_at_work_node): what each shows, and that nothing moves for it.
+
+///|
+/// `n` as a failure says it.
+fn bw_n(n : Double) -> String {
+  dmath::format_double_shortest(n)
+}
+
+///|
+/// A place as a failure says it.
+fn bw_at(r : (Double, Double, Double, Double)) -> String {
+  "\{bw_n(r.0)},\{bw_n(r.1)} \{bw_n(r.2)}x\{bw_n(r.3)}"
+}
+
+///|
+/// What `body` makes in a column `w` wide in a window of `platform`'s, in Comma's look or not, `dark` or not, the
+/// system's size of words `fs`. The Tester, drawn.
+fn bw_case(comma : Bool, platform : Int, fs : Double, w : Double, dark? : Bool, body : (view::View) -> Unit) -> ui::Tester {
+  let dark = match dark { Some(v) => v, None => false }
+  let t = ui::Tester::new(fn(_c) { }, w=360.0, h=480.0, dark=dark, platform=platform, loc="src/controls/button_work_wbtest_test.pion:31@ui")
+  if fs != 1.0 {
+    t.set_font_scale(fs)
+  }
+  ui::set_view_app(fn(root) {
+    // (the look set as the tree is made: a Tester puts it back as it starts)
+    set_comma_look(comma)
+    set_dark(Some(dark))
+    root.ground(.By(fn() { theme().p.canvas }), loc="src/controls/button_work_wbtest_test.pion@ui") |> ignore
+    root.box(fn(col) {
+      col.width(.Is(Some(w)), loc="src/controls/button_work_wbtest_test.pion@ui").lines_up(.Is(Some(view::Along::Start)), loc="src/controls/button_work_wbtest_test.pion@ui") |> ignore
+      body(col)
+    }, loc="src/controls/button_work_wbtest_test.pion@ui")
+    |> ignore
+  }, theme=ui_theme_now)
+  t.draw()
+  t
+}
+
+///|
+/// Each frame of the display's for `ms` from now, looked at by `seen`.
+fn bw_frames(t : ui::Tester, ms : Double, seen : () -> Unit) -> Unit {
+  let end = t.time() + ms
+  while t.time() < end {
+    t.frame()
+    seen()
+  }
+}
+
+///|
+/// What shows in `r`: whether any words do, and its spinner's middle and how wide it is.
+fn bw_shown(t : ui::Tester, r : (Double, Double, Double, Double)) -> (Bool, Option[(Double, Double, Double)]) {
+  let holds = fn(x : Double, y : Double) { x >= r.0 && x <= r.0 + r.2 && y >= r.1 && y <= r.1 + r.3 }
+  let words = collections::arr_any(t.glyphs_shown(), fn(g) { holds((g.0 + g.2) / 2.0, (g.1 + g.3) / 2.0) })
+  // (its ring's and its arc's: one circle)
+  let arcs = collections::arr_filter(t.drawn_arcs(), fn(a) { (a.6 & 0xFFL) > 0L && holds(a.0, a.1) })
+  (words, if arcs.is_empty() { Option::None } else { Some((arcs[0].0, arcs[0].1, arcs[0].2 * 2.0 + arcs[0].5)) })
+}
+
+///|
+/// Said where the spinner in `r` is not in the middle of `words` (a place) and as big as words of `size`, or words show
+/// with it.
+fn bw_in_place(t : ui::Tester, r : (Double, Double, Double, Double), words : (Double, Double, Double, Double), size : Double, tag : String) -> Unit {
+  match bw_shown(t, r) {
+    (false, Some((x, y, wide))) => {
+      if (x - (words.0 + words.2 / 2.0)).abs() > 0.5 || (y - (words.1 + words.3 / 2.0)).abs() > 0.5 { panic("\{tag}: the spinner's middle at \{bw_n(x)},\{bw_n(y)}, its words at \{bw_at(words)}") }
+      if (wide - size).abs() > 0.5 { panic("\{tag}: the spinner \{bw_n(wide)} wide, words of \{bw_n(size)}") }
+    }
+    (true, _) => panic("\{tag}: at work, its words still show")
+    (_, None) => panic("\{tag}: at work, no spinner")
+  }
+}
+
+///|
+/// Said where the button named `label`, at work, does not show its words and its spinner before them: in the middle of
+/// their first line (`line` high), as big as words of `size` but never bigger than an icon, `least` clear of them.
+fn bw_before(t : ui::Tester, label : String, size : Double, line : Double, least : Double, tag : String) -> Unit {
+  let words = collections::opt_unwrap(t.rect_of(label))
+  guard bw_shown(t, t.get(.Button, label=label).rect) is (true, Some((x, y, wide))) else { panic("\{tag}: its words or its spinner missing") }
+  if (y - (words.1 + line / 2.0)).abs() > 0.5 { panic("\{tag}: the spinner's middle at \{bw_n(y)}, its words' first line's at \{bw_n(words.1 + line / 2.0)}") }
+  if (wide - dmin(size, button_icon)).abs() > 0.5 { panic("\{tag}: the spinner \{bw_n(wide)} wide, words of \{bw_n(size)}") }
+  if words.0 - (x + wide / 2.0) < least { panic("\{tag}: the spinner to \{bw_n(x + wide / 2.0)}, its words from \{bw_n(words.0)}") }
+}
+
+///|
+/// A button's `busy` set and let go again in `t`: on every frame the buttons named `labels` where they were, its words and its
+/// spinner never both shown; at work the spinner where its words (`label`) were; back as it was at rest.
+fn bw_works(t : ui::Tester, busy : signals::Signal[Bool], label : String, labels : Array[String], size : Double, tag : String) -> Unit {
+  let rects = fn() { collections::arr_map(labels, fn(l) { t.get(.Button, label=l).rect }) }
+  let at = rects()
+  let button = t.get(.Button, label=label).rect
+  let words = collections::opt_unwrap(t.rect_of(label))
+  let rest = t.drawn_glyphs()
+  let steady = fn() {
+    let now = rects()
+    if now != at { panic("\{tag}: \{collections::arr_map(now, bw_at).join("; ")}, at rest \{collections::arr_map(at, bw_at).join("; ")}") }
+    if bw_shown(t, button) is (true, Some(_)) { panic("\{tag}: its words and its spinner one over the other") }
+  }
+  if bw_shown(t, button).1 is Some(_) || t.wanted_after() != dmath::inf() { panic("\{tag}: something turning at rest") }
+  busy.set(true)
+  bw_frames(t, 300.0, steady)
+  bw_in_place(t, button, words, size, tag)
+  busy.set(false)
+  bw_frames(t, 300.0, steady)
+  t.run_for(past_button_ms)
+  if t.drawn_glyphs() != rest || bw_shown(t, button).1 is Some(_) || t.wanted_after() != dmath::inf() { panic("\{tag}: not as it was once let go") }
+}
+
+///|
+test "a button at work: a spinner where its words were, as big as they are; it and the one beside it stay where they are on every frame, there and back" {
+  for c in [(false, 0, 1.0), (true, 0, 1.0), (false, 2, 1.3), (true, 2, 1.3), (false, 2, 2.0), (true, 1, 2.25)] {
+    let (comma, platform, fs) = c
+    for wrap in [false, true] {
+      let busy = signals::signal(false, same=fn(a, b) { a == b })
+      let t = bw_case(comma, platform, fs, 300.0, fn(col) {
+        col.box(fn(row) {
+          row.row(.Is(true), loc="src/controls/button_work_wbtest_test.pion@ui").width_share(.Is(1.0), loc="src/controls/button_work_wbtest_test.pion@ui").lies_along(.Is(.End), loc="src/controls/button_work_wbtest_test.pion@ui").gap(.Is(8.0), loc="src/controls/button_work_wbtest_test.pion@ui") |> ignore
+          button_node(row, fn() { "Change" }, fn() { }, busy=fn() { busy.get() }, compact=true, wrap=wrap, loc="src/controls/button_work_wbtest_test.pion@ui") |> ignore
+          button_node(row, fn() { "Retry" }, fn() { }, tone=Tone::Primary, disabled=fn() { busy.get() }, compact=true, wrap=wrap, loc="src/controls/button_work_wbtest_test.pion@ui") |> ignore
+        }, loc="src/controls/button_work_wbtest_test.pion@ui")
+        |> ignore
+      })
+      bw_works(t, busy, "Change", ["Change", "Retry"], ui::sp_at(fs, signals::untracked(theme).t.ui), "comma=\{comma} platform=\{platform} words at \{bw_n(fs)} wrap=\{wrap}")
+    }
+  }
+  set_comma_look(false)
+  set_dark(Option::None)
+}
+
+///|
+test "a button at work whose words take two lines: its spinner in the middle of both, the button as high as it was" {
+  for comma in [false, true] {
+    let busy = signals::signal(false, same=fn(a, b) { a == b })
+    let label = "Change the account of this chat"
+    let t = bw_case(comma, 0, 1.0, 160.0, fn(col) {
+      button_node(col, fn() { label }, fn() { }, tone=Tone::Primary, busy=fn() { busy.get() }, wrap=true, loc="src/controls/button_work_wbtest_test.pion@ui") |> ignore
+    })
+    let line = signals::untracked(theme).t.ui_line
+    if collections::opt_unwrap(t.rect_of(label)).3 < line * 1.5 { panic("comma=\{comma}: its words on one line") }
+    bw_works(t, busy, label, [label], signals::untracked(theme).t.ui, "comma=\{comma}")
+  }
+  set_comma_look(false)
+  set_dark(Option::None)
+}
+
+///|
+test "a button whose words say how its work goes keeps them, its spinner before them, or in its icon's place, on the middle of their first line and clear of them at any size of words" {
+  for at in [(false, 0, 1.0), (true, 0, 1.0), (true, 1, 2.25), (false, 2, 1.3), (true, 2, 2.0)] {
+    let (comma, platform, fs) = at
+    for c in [("Installing", "", false, 300.0), ("Installing", "refresh", false, 300.0), ("Installing", "", true, 300.0), ("Installing the runtime this station needs", "", true, 180.0)] {
+      let (label, icon, wrap, w) = c
+      let t = bw_case(comma, platform, fs, w, fn(col) {
+        button_node(col, fn() { label }, fn() { }, icon=icon, busy=fn() { true }, busy_words=true, disabled=fn() { true }, compact=true, wrap=wrap, loc="src/controls/button_work_wbtest_test.pion@ui") |> ignore
+      })
+      t.run_for(past_button_ms)
+      let now = signals::untracked(theme)
+      // (an icon's square goes past its strokes into the gap after it)
+      let least = if icon != "" { 4.0 } else if now.touch { 8.0 } else { 6.0 }
+      bw_before(t, label, ui::sp_at(fs, now.t.ui), ui::sp_at(fs, now.t.ui_line), least, "comma=\{comma} platform=\{platform} words at \{bw_n(fs)} icon=\{icon} wrap=\{wrap} in \{bw_n(w)}")
+    }
+  }
+  set_comma_look(false)
+  set_dark(Option::None)
+}
+
+///|
+test "a button with a tick to come keeps its words at work: its spinner before them, then the tick where it turned, the button as wide all the while" {
+  for comma in [false, true] {
+    let busy = signals::signal(false, same=fn(a, b) { a == b })
+    let done = signals::signal(false, same=fn(a, b) { a == b })
+    let t = bw_case(comma, 0, 1.0, 300.0, fn(col) {
+      button_node(col, fn() { "Publish" }, fn() { }, busy=fn() { busy.get() }, done=fn() { done.get() }, loc="src/controls/button_work_wbtest_test.pion@ui") |> ignore
+    })
+    let tag = "comma=\{comma}"
+    let now = signals::untracked(theme)
+    let button = fn() { t.get(.Button, label="Publish").rect }
+    busy.set(true)
+    t.draw()
+    t.run_for(past_button_ms)
+    bw_before(t, "Publish", now.t.ui, now.t.ui_line, 6.0, tag)
+    let working = button()
+    guard bw_shown(t, working).1 is Some((x, y, _)) else { panic("\{tag}: no spinner") }
+    busy.set(false)
+    done.set(true)
+    bw_frames(t, past_button_ms, fn() { if button() != working { panic("\{tag}: \{bw_at(button())} as its tick comes, \{bw_at(working)} at work") } })
+    let strokes = collections::arr_filter(t.drawn_lines(), fn(l) { (l.5 & 0xFFL) > 0L })
+    if strokes.is_empty() || bw_shown(t, working).1 is Some(_) { panic("\{tag}: done, no tick or its spinner still there") }
+    let mut left = strokes[0].0
+    let mut right = strokes[0].0
+    let mut top = strokes[0].1
+    let mut foot = strokes[0].1
+    for l in strokes {
+      left = dmin(left, dmin(l.0, l.2))
+      right = dmax(right, dmax(l.0, l.2))
+      top = dmin(top, dmin(l.1, l.3))
+      foot = dmax(foot, dmax(l.1, l.3))
+    }
+    if ((left + right) / 2.0 - x).abs() > 0.5 || ((top + foot) / 2.0 - y).abs() > 0.5 { panic("\{tag}: the tick about \{bw_n((left + right) / 2.0)},\{bw_n((top + foot) / 2.0)}, the spinner's middle was \{bw_n(x)},\{bw_n(y)}") }
+  }
+  set_comma_look(false)
+  set_dark(Option::None)
+}
+
+///|
+test "a button at work that is said not to be pressed too is drawn as one at work: what it does is on its way, not unavailable" {
+  for comma in [false, true] {
+    for tone in [Tone::Plain, Tone::Primary] {
+      let drawn = collections::arr_map([false, true], fn(held) {
+        let t = bw_case(comma, 0, 1.0, 300.0, fn(col) {
+          button_node(col, fn() { "Send" }, fn() { }, tone=tone, busy=fn() { true }, disabled=fn() { held }, loc="src/controls/button_work_wbtest_test.pion@ui") |> ignore
+        })
+        t.run_for(past_button_ms)
+        t.drawn_instances()
+      })
+      if drawn[0] != drawn[1] { panic("comma=\{comma}: held too, drawn otherwise") }
+    }
+  }
+  set_comma_look(false)
+  set_dark(Option::None)
+}
+
+///|
+/// The ground, the edge and the words' ink of the button named `label` as they show over the page, in `t`.
+fn bw_inks(t : ui::Tester, label : String) -> (Int64, Int64, Int64) {
+  let r = t.get(.Button, label=label).rect
+  let page = theme().p.canvas
+  let box = collections::opt_unwrap(collections::arr_iter(t.boxes_held()).find_first(fn(b) { (b.x, b.y, b.w, b.h) == r }))
+  let ground = over(page, alpha(box.bg, box.opacity))
+  let edge = if box.border_w > 0.0 { over(ground, alpha(box.border_c, box.opacity)) } else { ground }
+  (ground, edge, over(ground, t.drawn_glyphs()[0].2))
+}
+
+///|
+test "a button that cannot be pressed: its words read still on the ground it has then, a solid one's the flat neutral, a quiet one's its own" {
+  for c in [(false, false), (false, true), (true, false), (true, true)] {
+    let (comma, dark) = c
+    for tone in [Tone::Plain, Tone::Primary, Tone::Ink, Tone::Danger, Tone::DangerSolid, Tone::Ghost, Tone::GhostDanger] {
+      let solid = tone == Tone::Primary || tone == Tone::Ink || tone == Tone::DangerSolid
+      let off = signals::signal(false, same=fn(a, b) { a == b })
+      let t = bw_case(comma, 0, 1.0, 300.0, dark=dark, fn(col) {
+        button_node(col, fn() { "Retry" }, fn() { }, tone=tone, disabled=fn() { off.get() }, loc="src/controls/button_work_wbtest_test.pion@ui") |> ignore
+      })
+      let tag = "comma=\{comma} dark=\{dark} solid=\{solid}"
+      let (ground, _, ink) = bw_inks(t, "Retry")
+      off.set(true)
+      // (its edge never left standing round a ground gone paler: a solid one's is its ground's colour at rest)
+      bw_frames(t, 300.0, fn() {
+        let (g, e, _) = bw_inks(t, "Retry")
+        if solid && cc_contrast(g, e) > 1.8 { panic("\{tag}: on its way, an edge \{cc_contrast(g, e)} against its ground") }
+      })
+      let (ground_off, _, ink_off) = bw_inks(t, "Retry")
+      let flat = if solid { over(theme().p.canvas, theme().p.neutral_bg) } else { ground }
+      if ground_off != flat { panic("\{tag}: its ground not the \{if solid { "neutral" } else { "one it has" }}") }
+      if cc_contrast(ink_off, ground_off) < 2.5 { panic("\{tag}: its words \{bw_n(cc_contrast(ink_off, ground_off))} against its ground") }
+      if cc_contrast(ink_off, ground_off) >= cc_contrast(ink, ground) { panic("\{tag}: its words no quieter than while it can be pressed") }
+    }
+  }
+  set_comma_look(false)
+  set_dark(Option::None)
+}
+
+///|
+test "a way-in button at work: a spinner where its words were, the pill as it was; one whose words say how it goes keeps them, its spinner before them" {
+  let size = fn(fs : Double) { ui::sp_at(fs, signals::untracked(fn() { way_in_words(ui::TextSize::Title, 600, Some(.Font), true) }).size) }
+  for c in [(false, 2, 1.0), (true, 0, 1.0), (false, 2, 1.3), (true, 2, 2.0)] {
+    let (comma, platform, fs) = c
+    let t = bw_case(comma, platform, fs, 300.0, fn(col) {
+      way_in_button_node(col, fn() { "Signing in" }, fn() { }, busy=fn() { true }, busy_words=true, loc="src/controls/button_work_wbtest_test.pion@ui") |> ignore
+    })
+    t.run_for(past_button_ms)
+    bw_before(t, "Signing in", size(fs), collections::opt_unwrap(t.rect_of("Signing in")).3, sign_in_spin_gap, "comma=\{comma} platform=\{platform} words at \{bw_n(fs)}")
+  }
+  set_comma_look(false)
+  set_dark(Option::None)
+  for solid in [true, false] {
+    let busy = signals::signal(false, same=fn(a, b) { a == b })
+    let t = bw_case(false, 2, 1.0, 300.0, fn(col) {
+      way_in_button_node(col, fn() { "Sign in" }, fn() { }, solid=solid, busy=fn() { busy.get() }, loc="src/controls/button_work_wbtest_test.pion@ui") |> ignore
+    })
+    bw_works(t, busy, "Sign in", ["Sign in"], size(1.0), "solid=\{solid}")
+  }
+}
+
+///|
+test "words pressed in a line, at work (an action's, a link's, a small panel's button): a spinner as big as they are where they were, the line and what is after them where they were; no press taken till they are back" {
+  for fs in [1.0, 1.3, 2.0] {
+    for kind in ["action", "link", "panel"] {
+      let busy = signals::signal(false, same=fn(a, b) { a == b })
+      let pressed = signals::ref_new(0)
+      let line : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+      let look = fn() { ui::text_style(size=.Meta, color=.Muted) }
+      let t = bw_case(false, 0, fs, 300.0, fn(col) {
+        line.v = Some(col.box(fn(row) {
+          row.row(.Is(true), loc="src/controls/button_work_wbtest_test.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/button_work_wbtest_test.pion@ui").gap(.Is(8.0), loc="src/controls/button_work_wbtest_test.pion@ui") |> ignore
+          let words = fn() { "Change" }
+          let press = fn() { pressed.v += 1 }
+          let at_work = fn() { busy.get() }
+          match kind {
+            "action" => text_action_node(row, words, press, style=look, busy=at_work, loc="src/controls/button_work_wbtest_test.pion@ui") |> ignore
+            "link" => tap_text_node(row, words, press, busy=at_work, loc="src/controls/button_work_wbtest_test.pion@ui")
+            _ => panel_button_node(row, words, press, busy=at_work, loc="src/controls/button_work_wbtest_test.pion@ui") |> ignore
+          }
+          words_node(row, fn() { "Stop" }, look, loc="src/controls/button_work_wbtest_test.pion@ui") |> ignore
+        }, loc="src/controls/button_work_wbtest_test.pion@ui"))
+      })
+      let tag = "\{kind}, words at \{bw_n(fs)}"
+      let size = match kind {
+        "action" => theme().t.meta
+        "link" => 15.0
+        _ => signals::untracked(fn() { ui::style_words(panel_button_words).size })
+      }
+      let role = if kind == "link" { view::Role::Link } else { view::Role::Button }
+      let words = collections::opt_unwrap(t.rect_of("Change"))
+      let places = fn() { (collections::opt_unwrap(line.v).rect(), t.get(role, label="Change").rect, t.rect_of("Stop")) }
+      let at = places()
+      let steady = fn() { if places() != at { panic("\{tag}: the line, what is pressed or what is after it moved") } }
+      busy.set(true)
+      bw_frames(t, 300.0, steady)
+      bw_in_place(t, words, words, ui::sp_at(fs, size), tag)
+      if !t.get(role, label="Change").disabled { panic("\{tag}: at work, said to be pressed") }
+      t.click(role, label="Change")
+      busy.set(false)
+      bw_frames(t, 300.0, steady)
+      if !(bw_shown(t, words) is (true, None)) { panic("\{tag}: its words not back") }
+      t.click(role, label="Change")
+      t.draw()
+      if pressed.v != 1 { panic("\{tag}: pressed \{pressed.v} times, once at rest") }
+    }
+  }
+}
+
+///|
+/// A finger down in the middle of `r` for a while, then let go there: whether it showed.
+fn bw_finger_shows(t : ui::Tester, r : (Double, Double, Double, Double)) -> Bool {
+  let (x, y) = (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+  t.run_for(past_button_ms)
+  let still = t.drawn_instances().length()
+  t.press_at(x, y)
+  t.run_for(100.0)
+  let shows = t.drawn_instances().length() != still
+  t.release(x, y)
+  t.run_for(past_button_ms)
+  shows
+}
+
+///|
+test "a link at work: a finger on it shows nothing and is no press, nor is one gone down before it was and let go after" {
+  let busy = signals::signal(false, same=fn(a, b) { a == b })
+  let pressed = signals::ref_new(0)
+  let t = bw_case(false, 2, 1.0, 300.0, fn(col) {
+    tap_text_node(col, fn() { "Change" }, fn() { pressed.v += 1 }, busy=fn() { busy.get() }, loc="src/controls/button_work_wbtest_test.pion@ui")
+  })
+  let words = collections::opt_unwrap(t.rect_of("Change"))
+  if !bw_finger_shows(t, words) || pressed.v != 1 { panic("at rest: a finger on it shows nothing, or \{pressed.v} presses of one") }
+  busy.set(true)
+  t.draw()
+  if bw_finger_shows(t, words) || pressed.v != 1 { panic("at work: a finger on it shows, or is a press") }
+  busy.set(false)
+  t.run_for(past_button_ms)
+  t.press_at(words.0 + words.2 / 2.0, words.1 + words.3 / 2.0)
+  busy.set(true)
+  t.draw()
+  t.release(words.0 + words.2 / 2.0, words.1 + words.3 / 2.0)
+  t.run_for(past_button_ms)
+  if pressed.v != 1 { panic("gone down before, let go at work: a press") }
+}
+
+///|
+test "what a part does at its heading's end on a narrow page: at work a spinner where its words were, the one beside it still; not to be pressed, its words quiet; answering a press only while it can be" {
+  for c in [(false, 1.0), (true, 1.0), (false, 1.3), (true, 1.3)] {
+    let (comma, fs) = c
+    let busy = signals::signal(false, same=fn(a, b) { a == b })
+    let off = signals::signal(false, same=fn(a, b) { a == b })
+    let pressed = signals::ref_new(0)
+    let t = bw_case(comma, 2, fs, 300.0, fn(col) {
+      col.box(fn(row) {
+        row.row(.Is(true), loc="src/controls/button_work_wbtest_test.pion@ui").width_share(.Is(1.0), loc="src/controls/button_work_wbtest_test.pion@ui").lies_along(.Is(.End), loc="src/controls/button_work_wbtest_test.pion@ui") |> ignore
+        action_node(row, fn() { "Refresh" }, fn() { pressed.v += 1 }, busy=fn() { busy.get() }, disabled=fn() { off.get() }, loc="src/controls/button_work_wbtest_test.pion@ui")
+        action_node(row, fn() { "Add" }, fn() { }, loc="src/controls/button_work_wbtest_test.pion@ui")
+      }, loc="src/controls/button_work_wbtest_test.pion@ui")
+      |> ignore
+    })
+    let tag = "comma=\{comma} words at \{bw_n(fs)}"
+    bw_works(t, busy, "Refresh", ["Refresh", "Add"], signals::untracked(fn() { ui::sp_at(fs, ui::style_words(pg_action_words).size) }), tag)
+    // (a finger on it: whether it shows, and how many presses it took by then)
+    let held = fn(shows : Bool, taken : Int, how : String) {
+      if bw_finger_shows(t, t.get(.Button, label="Refresh").rect) != shows { panic("\{tag}, \{how}: a finger on it \{if shows { "shows nothing" } else { "shows" }}") }
+      if pressed.v != taken { panic("\{tag}, \{how}: \{pressed.v} presses taken, not \{taken}") }
+    }
+    let ink = fn() { t.drawn_glyphs()[0].2 }
+    let live = ink()
+    held(true, 1, "at rest")
+    busy.set(true)
+    t.draw()
+    held(false, 1, "at work")
+    busy.set(false)
+    off.set(true)
+    t.draw()
+    held(false, 1, "not to be pressed")
+    if ink() != off_ink() { panic("\{tag}: not to be pressed, its words not quiet") }
+    off.set(false)
+    t.draw()
+    held(true, 2, "at rest again")
+    if ink() != live { panic("\{tag}: its words not as they were") }
+  }
+  set_comma_look(false)
+  set_dark(Option::None)
+}
+
+///|
+test "a button never at work and never done has nothing made for either; one that may be, an empty place for each at rest" {
+  let no = fn() { false }
+  for icon in ["", "refresh"] {
+    let nodes = collections::arr_map([(false, false), (true, false), (false, true), (true, true)], fn(c) {
+      let t = bw_case(false, 0, 1.0, 300.0, fn(col) {
+        button_node(col, fn() { "Send" }, fn() { }, icon=icon, busy?=if c.0 { Some(no) } else { None }, done?=if c.1 { Some(no) } else { None }, loc="src/controls/button_work_wbtest_test.pion@ui") |> ignore
+      })
+      t.run_for(past_button_ms)
+      collections::opt_unwrap(ui::view_tree()).alive()
+    })
+    if nodes[1] > nodes[0] + 1 || nodes[2] > nodes[0] + 1 || nodes[3] > nodes[0] + 2 { panic("icon=\{icon}: \{nodes[0]} nodes, \{nodes[1]} where it may be at work, \{nodes[2]} where it may be done, \{nodes[3]} where both") }
+  }
+}

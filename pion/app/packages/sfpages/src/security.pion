@@ -817,13 +817,7 @@ fn sec_said_line_node(parent : view::View, title : () -> String, icon : () -> St
 /// What a sentence does as words in the link's ink (the library's tap_text_node: its words where the sentence's start,
 /// its room to be pressed round them), a spinner in their place while it is at work (更新, 知道了).
 fn sec_tap_do_node(parent : view::View, label : () -> String, press : () -> Unit, busy : () -> Bool) -> Unit {
-  parent.pick(busy, fn(p, at_work) {
-    if at_work {
-      sf::spinner_node(p, size=sec_spin, loc="src/sfpages/security.pion@stillfail") |> ignore
-    } else {
-      sf::tap_text_node(p, label, press, loc="src/sfpages/security.pion@stillfail")
-    }
-  }, loc="src/sfpages/security.pion@stillfail")
+  sf::tap_text_node(parent, label, press, busy=busy, loc="src/sfpages/security.pion@stillfail")
 }
 
 ///|

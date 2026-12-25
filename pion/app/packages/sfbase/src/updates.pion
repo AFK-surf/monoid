@@ -1129,8 +1129,8 @@ fn update_bar(parent : view::View, part : () -> Option[Double]) -> Unit {
 ///|
 /// What the dialog's foot offers, in node `v` (its foot's), bound to how the update stands: 取消 while still.fail cloud
 /// is asked; 确定 where none is newer; 重试 where it could not ask; for a newer build 稍后 (关闭 once it comes by itself)
-/// and what is the person's to do: 下载 (offered), 重启更新 (turning while it comes or is put in place), the leave to
-/// install apps, 重试 (failed), 去下载 (left out).
+/// and what is the person's to do: 下载 (offered; turning while it comes), 重启更新 (ready; turning while it is put in
+/// place), the leave to install apps, 重试 (failed), 去下载 (left out).
 fn update_dialog_foot(v : view::View, src : Source, close : () -> Unit) -> Unit {
   let now = fn() { update_dialog_now() }
   let going = fn() { (match now() { UpdateNow::Coming(_, _) | .Installing(_) => true, _ => false }) }
@@ -1150,7 +1150,7 @@ fn update_dialog_foot(v : view::View, src : Source, close : () -> Unit) -> Unit 
       match now() {
         .Latest => sf::t("common.confirm")
         UpdateNow::CouldNot(_) | UpdateNow::Failed(_, _) => sf::t("common.retry")
-        .Offered(_, _) => sf::t("desktop.update.download")
+        .Offered(_, _) | UpdateNow::Coming(_, _) => sf::t("desktop.update.download")
         .Allow(_) => sf::t("android-misc.updates.allow")
         .LeftOut(_) => sf::t("android-misc.updates.leftOutGet")
         _ => sf::t("desktop.update.restart")
