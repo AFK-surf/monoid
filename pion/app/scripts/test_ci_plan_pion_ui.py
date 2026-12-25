@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import tomllib
 import unittest
 import unittest.mock
 
@@ -4909,8 +4910,11 @@ class MainPushTest(unittest.TestCase):
         fresh_ts = "2027-01-14T00:00:00Z"  # ~2 days before now_epoch (within 5d)
         stale_ts = "2027-01-01T00:00:00Z"  # > 10 days before now_epoch (> 5d)
 
-        def run_sched(runs, jobs_by_id=None, sha=None, fail=None):
-            jobs_by_id = {} if jobs_by_id is None else jobs_by_id
+        # (a round 23h ago that ran every test and passed)
+        whole = self.base(head, id=180, run_number=80, event="schedule", created_at="2027-01-14T09:00:00Z")
+
+        def run_sched(runs, jobs_by_id=None, sha=None, fail=None, full=(whole,)):
+            jobs_by_id = {180: _history_jobs(), **(jobs_by_id or {})}
 
             def gh(api, path, token, deadline):
                 if fail:
@@ -4919,7 +4923,13 @@ class MainPushTest(unittest.TestCase):
                     rid = int(path.split("/")[-2])
                     rows = jobs_by_id[rid]
                     return {"total_count": len(rows), "jobs": rows}
-                return {"workflow_runs": runs}
+                event = re.search(r"[?&]event=(\w+)", path)
+                if event is None:
+                    # (a page lists no run of the day before on main: the full rounds are asked for by event)
+                    return {"workflow_runs": [r for r in runs if r["id"] not in (180, 181)]}
+                if full is None:
+                    raise TimeoutError("api down")
+                return {"workflow_runs": [r for r in [*runs, *full] if r["event"] == event[1]]}
 
             env = {"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t", "GITHUB_RUN_ID": "200", "GITHUB_SHA": sha or head}
             old_env, old_gh, old_cwd = dict(os.environ), m._gh, os.getcwd()
@@ -4991,6 +5001,33 @@ class MainPushTest(unittest.TestCase):
             {150: _history_jobs()},
         )
         self.assertEqual(got, set(m.SCHEDULE_WARM_GROUPS), logs)
+
+        # A day without a round that ran every test of the client core and passed -> its tests run, whatever its cache.
+        def full(**change):
+            return [{**whole, **change}]
+
+        fresh = [self.base(head, id=150, run_number=150, updated_at=fresh_ts)]
+        tests = _history_jobs()
+        for n, (rounds, jobs, want) in enumerate([
+            (full(), tests, False), (full(event="workflow_dispatch"), tests, False),
+            (full(created_at="2027-01-14T08:00:00Z"), tests, False), ([], tests, True),
+            # (over a day ago, however lately it ended)
+            (full(created_at="2027-01-14T07:59:59Z", updated_at="2027-01-15T07:00:00Z"), tests, True),
+            # (a push may run no test, and pass)
+            (full(event="push"), tests, True), (full(run_attempt=2), tests, True), (full(head_branch="fix/a"), tests, True),
+            (full(status="in_progress"), tests, True), (full(created_at=None), tests, True),
+            (full(), _history_jobs("client_core_test"), True),
+            (full(), [dict(j, conclusion="failure") if j["name"] == "pion-client-core-test" else j for j in tests], True),
+            # (another of its jobs failing takes nothing from it)
+            (full(conclusion="failure"), [dict(j, conclusion="failure") if j["name"] == "pion-ui-check" else j for j in tests], False),
+            # (a failed round hides no earlier one that passed)
+            ([{**whole, "id": 181, "run_number": 81}, *full()], tests, False),
+            (None, tests, True),
+        ]):
+            with self.subTest(n):
+                bad = [dict(j, conclusion="failure") for j in tests]
+                got, logs = run_sched(fresh, {150: _history_jobs(), 180: jobs, 181: bad}, full=rounds)
+                self.assertEqual(got, {"client_core_test"} if want else set(), logs)
 
         # 6. API error or HEAD mismatch -> fail-open warm all cache-writing groups.
         got, logs = run_sched([], fail=TimeoutError("api down"))
@@ -5691,6 +5728,20 @@ class PlanLaneGatesTest(unittest.TestCase):
         self.assertIn("pion/client-core", read)
         self.assertEqual(set(ci_core_reach.SOURCES), read)
 
+        # What core_runtime alone depends on is pinned for the tests as its own lock pins it, each entry of the two once.
+        merge = re.search(r"^          (awk 'BEGIN \{ RS = .*?/pion\.lock\")$", job, re.DOTALL | re.MULTILINE).group(1)
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "pion", "client-core"))
+            subprocess.run(["bash", "-euc", merge], cwd=REPO_ROOT, env={**os.environ, "test_root": tmp}, check=True)
+            locks = []
+            for path in (os.path.join(tmp, "pion/client-core/pion.lock"), os.path.join(REPO_ROOT, "pion/client-core/pion.lock"),
+                         os.path.join(REPO_ROOT, "pion/client-core/packages/core_runtime/pion.lock")):
+                with open(path, "rb") as lf:
+                    locks.append(tomllib.load(lf)["package"])
+        merged, *each = [sorted(tuple(sorted(p.items())) for p in lock) for lock in locks]
+        self.assertEqual(merged, sorted({*each[0], *each[1]}))
+        self.assertGreater(len(merged), len(each[0]))
+
         # A pull request leaves its snapshot with its inputs, only where its tests passed the first time and it is no
         # fork's; the job of the queue alone asks for one.
         def step(name):
@@ -5704,11 +5755,13 @@ class PlanLaneGatesTest(unittest.TestCase):
         for want in ("uses: actions/upload-artifact@v7", "continue-on-error: true", "name: client-core-pr-reach\n", "/pr-record/\n"):
             self.assertIn(want, keep)
         kept = re.search(r"^          (if \{ \[ \"\$GITHUB_EVENT_NAME\" = merge_group \].*?^          fi)$", job, re.DOTALL | re.MULTILINE).group(1)
+        self.assertEqual(re.search(r"^        if: (.*)$", step("Tell what the client core's tests depend on"), re.MULTILINE).group(1),
+                         "github.event_name == 'pull_request' || github.event_name == 'merge_group'")
         tell = re.search(r"^        run: \|\n(.*)", step("Tell what the client core's tests depend on"), re.DOTALL | re.MULTILINE).group(1)
         tell = re.sub(r"^      #.*\n", "", tell, flags=re.MULTILINE)
         with tempfile.TemporaryDirectory() as tmp:
             for n, (ev, rc, left, files, want) in enumerate([
-                ("pull_request", 0, 60, "reach inputs", {"keep_reach", "keep_record"}), ("pull_request", 0, 60, "reach", {"keep_reach"}),
+                ("pull_request", 0, 60, "reach inputs", {"keep_record"}), ("pull_request", 0, 60, "reach", set()),
                 ("pull_request", 0, 60, "inputs", set()), ("pull_request", 1, 60, "reach inputs", set()),
                 ("pull_request", 0, 7, "reach inputs", set()), ("merge_group", 0, 60, "reach inputs", {"keep_reach"}),
                 ("push", 0, 60, "reach inputs", set()),

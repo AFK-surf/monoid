@@ -170,7 +170,12 @@ def test(pionc: str, args: list[str], reach_out: Path | None, tmp: Path) -> int:
             part.write_bytes(joined)
             os.replace(part, reach_out)
             if baseline is not None:
-                print(_tally(joined, [run.output() for run in runs], Path(baseline)), flush=True)
+                try:
+                    told = _tally(joined, [run.output() for run in runs], Path(baseline))
+                except Exception as e:
+                    # (every test passed, and this only counts them)
+                    told = f"client-core tests: not counted: {type(e).__name__}: {e}"
+                print(told, flush=True)
     return 0
 
 

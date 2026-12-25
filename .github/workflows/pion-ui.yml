@@ -7100,7 +7100,7 @@ jobs:
           echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"
 
       # A pull request's green run leaves which tests passed, and with what inputs. The queue's run of that pull request
-      # takes it only where every one of them is the same here: it then compiles all and tests nothing again.
+      # takes it only where every one of them is the same here: it then has nothing to test again, nor to compile for it.
       - name: Tell what the client core's tests depend on, and take the pull request's own snapshot (PR / merge_group)
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         env:
@@ -7328,6 +7328,10 @@ jobs:
             /^members = \[$/ { print "  \"packages/core_runtime\","; members++ }
             END { if (members != 1) exit 1 }
           ' pion/client-core/pion.toml > "$test_root/pion/client-core/pion.toml"
+          # (and the commits core_runtime's own lock pins: without them pionc asks GitHub for what only it depends on by
+          # its tag, whatever that names as the tests run. The two locks' entries, each once)
+          awk 'BEGIN { RS = ""; ORS = "\n\n" } !seen[$0]++' pion/client-core/pion.lock \
+            pion/client-core/packages/core_runtime/pion.lock > "$test_root/pion/client-core/pion.lock"
           # Wait for the background native and fmt jobs started in earlier steps; fail closed if a job never started,
           # died without writing its status, wrote an invalid status, or hit JOB_END - 14.
           wait_bg() {
@@ -7470,8 +7474,9 @@ jobs:
           # holds as passed a test that passed only when run again by itself)
           if { [ "$GITHUB_EVENT_NAME" = merge_group ] || [ "$GITHUB_EVENT_NAME" = pull_request ]; } && [ "$RC" -eq 0 ] &&
             [ $((JOB_END - T2)) -ge 8 ] && [ -s "$RUNNER_TEMP/client-core-reach.json" ]; then
-            echo "keep_reach=true" >> "$GITHUB_OUTPUT"
-            if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ -s "$RUNNER_TEMP/client-core-inputs.json" ]; then
+            if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+              echo "keep_reach=true" >> "$GITHUB_OUTPUT"
+            elif [ -s "$RUNNER_TEMP/client-core-inputs.json" ]; then
               mkdir -p "$RUNNER_TEMP/pr-record"
               cp "$RUNNER_TEMP/client-core-reach.json" "$RUNNER_TEMP/pr-record/reach.json"
               cp "$RUNNER_TEMP/client-core-inputs.json" "$RUNNER_TEMP/pr-record/inputs.json"

@@ -110,6 +110,12 @@ class CoreTestsTest(unittest.TestCase):
         base.with_name("run").write_text("71\n")
         self.assertIn("client-core tests: 3 run, 117 not run again, as they passed in the pull request's own run 71\n",
                       self.run_with(*asked, **plan)[1])
+        # What cannot be counted is said, and fails nothing: every test passed.
+        base.with_name("run").write_bytes(b"\xff")
+        code, out, _ = self.run_with(*asked, **plan)
+        self.assertEqual(code, 0)
+        self.assertIn("client-core tests: not counted: UnicodeDecodeError: ", out)
+        self.assertTrue(self.reach.exists())
         # Without a baseline none was spared.
         self.assertNotIn("not run again", self.run_with("--write-reach", str(self.reach), "ws", **plan)[1])
 
