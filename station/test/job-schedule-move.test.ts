@@ -589,3 +589,76 @@ test("round 10: failedGroups blocks single-flight re-run, Jobs.stop confirms lef
   assert.equal(startedOnB, true, "B starts once A's group has exited");
   assert.equal(m.state(item).state, "there");
 });
+
+test("JobsModule.plan filters kept and moved jobs by workspace, persists ws across reload, and scopes legacy entries", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sf-jobs-ws-filter-"));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  const wsBySession = new Map<string, string>([
+    ["s-a-kept", "ws-a"],
+    ["s-a-moved", "ws-a"],
+    ["s-b-live", "ws-b"],
+  ]);
+  let live: (CarriedJob & { id: string })[] = [
+    { id: "j1", session: "s-a-kept", name: "kept", command: "npm run kept" },
+    { id: "j2", session: "s-a-moved", name: "moved", command: "npm run moved" },
+    { id: "j3", session: "s-b-live", name: "worker", command: "npm run worker" },
+  ];
+  const makeModule = () =>
+    new JobsModule({
+      data: dir,
+      up: (keys, ws) => live.filter((j) => (keys !== null ? keys.includes(j.session) : ws === undefined || wsBySession.get(j.session) === ws)),
+      stop: async (id) => {
+        live = live.filter((j) => j.id !== id);
+      },
+      start: () => {},
+      chatOf: (s) => s,
+      wsOf: (s) => wsBySession.get(s) ?? null,
+      ask: async () => ({ ok: true }),
+      here: () => "a",
+    });
+
+  const m = makeModule();
+  cleanups.push(() => m.settled());
+  await m.keep(["s-a-kept"], "holding");
+  await m.move({ module: "jobs", id: "s-a-moved#moved", label: "moved", needs: [] }, "b");
+  await m.settled();
+
+  const wsBIds = (await m.plan("ws-b")).map((x) => x.id).sort();
+  assert.deepEqual(wsBIds, ["s-b-live#worker"], "ws-b plan must not include ws-a kept or moved jobs");
+
+  const wsAIds = (await m.plan("ws-a")).map((x) => x.id).sort();
+  assert.deepEqual(wsAIds, ["s-a-kept#kept", "s-a-moved#moved"], "ws-a plan includes its kept and moved jobs");
+
+  // Simulate station restart where sessions were deleted: persisted `ws` on jobs.log still scopes both records.
+  wsBySession.delete("s-a-kept");
+  wsBySession.delete("s-a-moved");
+  const reloaded = makeModule();
+  cleanups.push(() => reloaded.settled());
+  assert.deepEqual((await reloaded.plan("ws-b")).map((x) => x.id).sort(), ["s-b-live#worker"], "reloaded ws-b still excludes ws-a jobs after session deletion");
+  assert.deepEqual((await reloaded.plan("ws-a")).map((x) => x.id).sort(), ["s-a-kept#kept", "s-a-moved#moved"], "reloaded ws-a retains persisted ws ownership");
+
+  // Legacy jobs.log records without `ws` resolve via wsOf; unknown deleted sessions do not leak into other workspaces.
+  const legacyDir = mkdtempSync(join(tmpdir(), "sf-jobs-ws-legacy-"));
+  cleanups.push(() => rmSync(legacyDir, { recursive: true, force: true }));
+  const { mkdirSync: mkd, writeFileSync: wfs } = await import("node:fs");
+  mkd(join(legacyDir, "move"), { recursive: true });
+  wfs(
+    join(legacyDir, "move", "jobs.log"),
+    `${JSON.stringify({ k: "s-leg-a#dev", v: { kept: { session: "s-leg-a", name: "dev", command: "npm run dev" } } })}\n` +
+      `${JSON.stringify({ k: "s-gone#ghost", v: { moved: { session: "s-gone", name: "ghost", command: "npm run ghost" }, to: "b" } })}\n`,
+  );
+  const legacyWs = new Map<string, string>([["s-leg-a", "ws-a"]]);
+  const legacyMod = new JobsModule({
+    data: legacyDir,
+    up: () => [],
+    stop: async () => {},
+    start: () => {},
+    chatOf: (s) => s,
+    wsOf: (s) => legacyWs.get(s) ?? null,
+    ask: async () => ({ ok: true }),
+    here: () => "a",
+  });
+  cleanups.push(() => legacyMod.settled());
+  assert.deepEqual((await legacyMod.plan("ws-a")).map((x) => x.id), ["s-leg-a#dev"], "legacy ws-a record resolves via wsOf");
+  assert.deepEqual((await legacyMod.plan("ws-b")).map((x) => x.id), [], "legacy ws-a and unknown-session records do not leak into ws-b");
+});

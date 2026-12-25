@@ -36,13 +36,15 @@ export type JobsDeps = {
   start: (job: CarriedJob) => Promise<void> | void;
   /// The chat item a session is of (chats.ts: the first of those sharing its home chat).
   chatOf: (session: string) => string;
+  /// The workspace a session belongs to (live or handed over), or null when unknown.
+  wsOf?: (session: string) => string | null;
   ask: (station: string, request: Json) => Promise<Json>;
   here: () => string;
 };
 
 /// What the module keeps of a job, by its item id: stopped here as its chat was held (`kept`), or moved (to which
 /// station).
-type Kept = { kept: CarriedJob } | { moved: CarriedJob; to: string; op?: string };
+type Kept = { kept: CarriedJob; ws?: string } | { moved: CarriedJob; to: string; op?: string; ws?: string };
 /// The file of before (every job kept and moved, one object): taken in as the log is first written.
 type Before = { kept?: CarriedJob[]; moved?: { job: CarriedJob; to: string }[] };
 
@@ -85,16 +87,22 @@ export class JobsModule implements Module {
     const k = this.#k.get(id);
     return k !== undefined && "kept" in k ? k.kept : undefined;
   }
-  #moved(id: string): { job: CarriedJob; to: string; op?: string } | undefined {
+  #moved(id: string): { job: CarriedJob; to: string; op?: string; ws?: string } | undefined {
     const k = this.#k.get(id);
-    return k !== undefined && "moved" in k ? { job: k.moved, to: k.to, op: k.op } : undefined;
+    return k !== undefined && "moved" in k ? { job: k.moved, to: k.to, op: k.op, ws: k.ws } : undefined;
   }
   /// Job `j` kept here, stopped (`kept`), moved there, or neither: its line written.
   async #put(j: CarriedJob, as: { kept: true } | { to: string; op?: string } | null): Promise<void> {
     const id = jobItemId(j);
     this.#index(j, as !== null && "kept" in as);
     if (as === null) await this.#k.delete(id);
-    else await this.#k.set(id, "kept" in as ? { kept: j } : { moved: j, to: as.to, ...(as.op !== undefined ? { op: as.op } : {}) });
+    else {
+      const existingWs = this.#k.get(id)?.ws;
+      const resolvedWs = this.#d.wsOf?.(j.session);
+      const ws = resolvedWs !== undefined && resolvedWs !== null ? resolvedWs : existingWs;
+      const wsField = ws !== undefined ? { ws } : {};
+      await this.#k.set(id, "kept" in as ? { kept: j, ...wsField } : { moved: j, to: as.to, ...(as.op !== undefined ? { op: as.op } : {}), ...wsField });
+    }
   }
 
   /// The jobs of `keys` up now stopped and kept (a chat held): each to be moved, or started here again.
@@ -178,7 +186,16 @@ export class JobsModule implements Module {
       items.push(of(j));
     };
     for (const j of this.#d.up(null, ws)) add(j);
-    for (const k of this.#k.values()) add("kept" in k ? k.kept : k.moved);
+    for (const k of this.#k.values()) {
+      const job = "kept" in k ? k.kept : k.moved;
+      const jobWs = k.ws ?? this.#d.wsOf?.(job.session) ?? null;
+      if (jobWs !== null) {
+        if (ws !== "" && jobWs !== ws) continue;
+      } else if (this.#d.wsOf !== undefined && ws !== "") {
+        continue;
+      }
+      add(job);
+    }
     return items;
   }
 
@@ -231,7 +248,7 @@ export class JobsModule implements Module {
     const id = m.job.schedule?.id;
     // (its stop's own key, kept before it is asked: asked again, its answer lost, that station answers the same)
     const op = m.op ?? randomUUID();
-    if (m.op === undefined) await this.#k.set(item.id, { moved: m.job, to: m.to, op });
+    if (m.op === undefined) await this.#k.set(item.id, { moved: m.job, to: m.to, op, ...(m.ws !== undefined ? { ws: m.ws } : {}) });
     const said = await this.#d.ask(from, { method: "move.job.stop", session: m.job.session, name: m.job.name, ...(id !== undefined ? { id, op } : {}) }) as Json;
     if (id !== undefined && said?.gone === true) {
       await this.#put(m.job, null);

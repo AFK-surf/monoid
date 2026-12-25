@@ -13,6 +13,7 @@ import { SIZE_MOST, SIZES_BATCH, Sizes } from "./sizes.ts";
 import type { Ask } from "../replica/peers.ts";
 import type { Store } from "../store/store.ts";
 import type { SessionPage } from "../store/store.ts";
+import { comingWs, handedWs } from "../store/rows.ts";
 import { type ShareMoves, accountItemId, accountsModule } from "./accounts.ts";
 import { HISTORY_ASK_BYTES, PLAN_PAGE, chatsModule, giveBack, historyAsked } from "./chats.ts";
 import { connectsModule } from "./connects.ts";
@@ -281,9 +282,24 @@ export class Moves {
     const v = d.vault ?? none;
     this.vault = new VaultModule({ data: d.data, owners: (ws) => v.owners(ws), plain: v.plain, vaults: v.vaults, ask });
     this.settings = new SettingsModule({ data: d.data, ask, config: d.config ?? { raw: () => ({}), updateSoon: async () => {} } });
+    const sessionWs = (session: string): string | null => {
+      const raw = d.store.sessionWs(session);
+      if (raw === undefined) return null;
+      const home = d.home();
+      const homeWs = home !== null && home !== "" ? home : null;
+      if (raw === null || raw === "") return homeWs;
+      for (const prefix of [handedWs(""), comingWs(""), "retired:"]) {
+        if (raw.startsWith(prefix)) {
+          const inner = raw.slice(prefix.length);
+          return inner !== "" ? inner : homeWs;
+        }
+      }
+      return raw;
+    };
     this.jobs = new JobsModule({
       data: d.data, up: d.jobs.up, stop: d.jobs.stop, start: d.jobs.start, ask: (s, r) => this.#ask(s, { ...r, fromData: d.data }), here,
       chatOf: (session) => this.handover.chatOf(session),
+      wsOf: sessionWs,
     });
     this.handover = new Handover({
       data: d.data, here: d.here, home: d.home, roster: d.roster, ask: this.#ask, fibers: d.fibers, store: d.store, hub: d.hub, connects: d.connects,

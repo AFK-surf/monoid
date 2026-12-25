@@ -360,3 +360,38 @@ test("a linked worktree made or removed between two plans is seen by the next, i
   rmSync(join(repo, ".git", "worktrees", "late"), { recursive: true });
   assert.deepEqual(repos(await a.moves.scheduler.plan(WS, B)), [], "removed: gone");
 });
+
+test("scheduler.plan keeps kept and moved jobs isolated to their own workspace", async () => {
+  const w = world();
+  const a = w.get(A);
+  const b = w.get(B);
+  const store = a.rig.store;
+  const room = (n: string) => join(a.rig.dir, "sessions", n, "workspace");
+
+  // Home workspace (`WS`) chats: one kept locally and one handed off to `B` with a moved job.
+  store.insertSession({ key: "chat:home-kept", connect: "ember", runtime: "claude", profile: "cc", workspace: room("hk"), token: "thk", createdAt: 1, lastActiveAt: 1, ws: null });
+  store.insertSession({ key: "chat:home-moved", connect: "ember", runtime: "claude", profile: "cc", workspace: room("hm"), token: "thm", createdAt: 1, lastActiveAt: 1, ws: WS });
+  b.rig.store.insertSession({ key: "chat:home-moved", connect: "ember", runtime: "claude", profile: "cc", workspace: join(b.rig.dir, "sessions", "hm", "workspace"), token: "thm-b", createdAt: 1, lastActiveAt: 1, ws: WS });
+  // Second workspace (`other-ws`) chat with a live job.
+  store.insertSession({ key: "chat:other-live", connect: "ember", runtime: "claude", profile: "cc", workspace: room("ol"), token: "tol", createdAt: 1, lastActiveAt: 1, ws: "other-ws" });
+
+  a.jobs.push(
+    { id: "A-hk", session: "chat:home-kept", name: "kept", command: "npm run kept", cwd: room("hk") } as Json,
+    { id: "A-hm", session: "chat:home-moved", name: "moved", command: "npm run moved", cwd: room("hm") } as Json,
+    { id: "A-ol", session: "chat:other-live", name: "other", command: "npm run other", cwd: room("ol") } as Json,
+  );
+
+  await a.moves.jobs.keep(["chat:home-kept"], "holding");
+  // Hand off `chat:home-moved` first (as real moves do: chats move before jobs), so its row carries `handed:<WS>`.
+  store.handOff(["chat:home-moved"], B, WS, {});
+  await a.moves.jobs.move({ module: "jobs", id: "chat:home-moved#moved", label: "moved", needs: [] }, B);
+  await a.moves.jobs.settled();
+
+  const otherPlan = await a.moves.scheduler.plan("other-ws", B);
+  const otherJobs = otherPlan.items.filter((x) => x.module === "jobs").map((x) => x.id).sort();
+  assert.deepEqual(otherJobs, ["chat:other-live#other"], "other-ws plan must not leak WS kept or moved jobs");
+
+  const homePlan = await a.moves.scheduler.plan(WS, B);
+  const homeJobs = homePlan.items.filter((x) => x.module === "jobs").map((x) => x.id).sort();
+  assert.deepEqual(homeJobs, ["chat:home-kept#kept", "chat:home-moved#moved"], "WS plan keeps its kept and handed-over moved jobs");
+});
