@@ -1184,29 +1184,35 @@ fn settings_side_row_node(parent : view::View, core : settings::Core, here : () 
       })
       None => ()
     }
-    r.box(fn(w) {
+    let valued = fn() { said(fn(x) { x.value })() != "" }
+    let dotted = fn() { valued() && collections::opt_map(row(), settings_row_marked).unwrap_or(false) }
+    let titled = r.box(fn(w) {
       sf::style_node(w, fn() { settings_side_words() }, in_row=true, loc="src/sfpages/settings_list.pion@stillfail")
-      // (what it needs whole is what the row's fit keeps for it: else its end stayed, and the title was cut to nothing)
-      w.keeps_held(.Is(true), loc="src/sfpages/settings_list.pion@stillfail") |> ignore
       sf::words_node(w, said(fn(x) { x.title }), fn() { sf::theme().chat_list.title.then(settings_side_title) }, loc="src/sfpages/settings_list.pion@stillfail") |> ignore
     }, loc="src/sfpages/settings_list.pion@stillfail")
-    |> ignore
-    // (its red dot stands by itself: it stays where the words after it leave, so what needs a look is still said)
-    let dotted = fn() { said(fn(x) { x.value })() != "" && collections::opt_map(row(), settings_row_marked).unwrap_or(false) }
-    r.show(dotted, fn(d) {
-      d
-      .width(.Is(Some(sf::dot_across)), loc="src/sfpages/settings_list.pion@stillfail")
-      .height(.Is(Some(sf::dot_across)), loc="src/sfpages/settings_list.pion@stillfail")
-      .shrink(.Is(0.0), loc="src/sfpages/settings_list.pion@stillfail")
-      .radius(.Is(1.0e6), loc="src/sfpages/settings_list.pion@stillfail")
-      .ground(.By(fn() { sf::theme().p.red }), loc="src/sfpages/settings_list.pion@stillfail")
-      |> ignore
-    }, loc="src/sfpages/settings_list.pion@stillfail")
-    r.show(fn() { said(fn(x) { x.value })() != "" }, fn(e) {
+    // (its red dot stands by itself: it stays where the words after it leave, so what needs a look is still said. The two
+    // one list, not a `show` each: a row with neither, most of them, makes nothing more for it)
+    r.each(fn() { if dotted() { ["dot", "said by it"] } else if valued() { ["said"] } else { [] } }, fn(k) { k }, fn(e, k) {
+      let key = signals::untracked(fn() { k.get() })
+      if key == "dot" {
+        e
+        .width(.Is(Some(sf::dot_across)), loc="src/sfpages/settings_list.pion@stillfail")
+        .height(.Is(Some(sf::dot_across)), loc="src/sfpages/settings_list.pion@stillfail")
+        .shrink(.Is(0.0), loc="src/sfpages/settings_list.pion@stillfail")
+        .radius(.Is(1.0e6), loc="src/sfpages/settings_list.pion@stillfail")
+        .ground(.By(fn() { sf::theme().p.red }), loc="src/sfpages/settings_list.pion@stillfail")
+        |> ignore
+        return
+      }
+      // (what its title needs whole is what the row's fit keeps for it: else this stayed, and the title was cut to
+      // nothing. Said as there is an end, not of every row: it has the title measured once more)
+      titled.keeps_held(.Is(true), loc="src/sfpages/settings_list.pion@stillfail") |> ignore
       // (what the row holds itself leaves where it has not the room: what is at its end, before its title is cut)
       e.drops(.Is(1), loc="src/sfpages/settings_list.pion@stillfail") |> ignore
       // (nearer its dot than the row's parts are to each other)
-      e.margin(.By(fn() { (if dotted() { settings_side_dot_near } else { 0.0 }, 0.0, 0.0, 0.0) }), loc="src/sfpages/settings_list.pion@stillfail") |> ignore
+      if key == "said by it" {
+        e.margin(.Is((settings_side_dot_near, 0.0, 0.0, 0.0)), loc="src/sfpages/settings_list.pion@stillfail") |> ignore
+      }
       e.box(fn(end) {
         sf::style_node(end, fn() { settings_side_end() }, loc="src/sfpages/settings_list.pion@stillfail")
         sf::words_node(end, said(fn(x) { x.value }), fn() { sf::theme().chat_list.last.then(settings_side_said) }, loc="src/sfpages/settings_list.pion@stillfail")
