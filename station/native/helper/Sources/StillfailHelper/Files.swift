@@ -423,17 +423,19 @@ enum Files {
   // MARK: Spotlight
 
   /// What Spotlight finds under `dir` for `query`, as this app asks it (mdfind, its child: the folders' grants this app
-  /// holds are its own): at most `most`, whatever it has found by 3 s.
-  static func spotlight(_ query: String, within dir: String, most: Int) -> [String] {
+  /// holds are its own): at most `most`, whatever it has found by `limit`.
+  static func spotlight(
+    _ query: String, within dir: String, most: Int, finder: [String] = ["/usr/bin/mdfind"], limit: TimeInterval = 3
+  ) -> [String] {
     let process = Process()
-    process.executableURL = URL(fileURLWithPath: "/usr/bin/mdfind")
-    process.arguments = ["-0", "-onlyin", dir, query]
+    process.executableURL = URL(fileURLWithPath: finder[0])
+    process.arguments = finder.dropFirst() + ["-0", "-onlyin", dir, query]
     let out = Pipe()
     process.standardOutput = out
     process.standardError = FileHandle.nullDevice
     do { try process.run() } catch { return [] }
     let stop = DispatchWorkItem { if process.isRunning { process.terminate() } }
-    DispatchQueue.global().asyncAfter(deadline: .now() + 3, execute: stop)
+    Deadlines.queue.asyncAfter(deadline: .now() + limit, execute: stop)
     var paths: [String] = []
     var carry = Data()
     let handle = out.fileHandleForReading

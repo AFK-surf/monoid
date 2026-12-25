@@ -43,10 +43,6 @@ enum Status {
     ]
   }
 
-  /// Where the deadline of a look waits: a queue of its own. The shared one gives it no thread while other work holds
-  /// all the threads it may have.
-  private static let deadlines = DispatchQueue(label: "fail.still.helper.status-deadline")
-
   /// The grants as a process started now would have them: asked of a new process (this executable's `status`), as a
   /// running one keeps what it had when it started. Its parent's (this app's) are what it reports. nil where that
   /// process says nothing by `deadline`, which ends it.
@@ -67,7 +63,7 @@ enum Status {
     }
     // timer: macOS's permission daemon may not answer it.
     let late = DispatchWorkItem { if process.isRunning { kill(process.processIdentifier, SIGKILL) } }
-    deadlines.asyncAfter(deadline: .now() + deadline, execute: late)
+    Deadlines.queue.asyncAfter(deadline: .now() + deadline, execute: late)
     let data = pipe.fileHandleForReading.readDataToEndOfFile()
     process.waitUntilExit()
     late.cancel()

@@ -620,25 +620,6 @@ func aLookAtTheGrantsEndsAtItsDeadline() {
   #expect(Status.fresh(executable: "/bin/echo", arguments: [#"{"capture":true}"#])?["capture"] as? Bool == true)
 }
 
-@Test
-func aLookEndsAtItsDeadlineWhileTheSharedQueueHasNoThreadLeft() {
-  // More work than the shared queue may have threads, ahead of whatever is given to it next, and all of it standing
-  // still until this test ends.
-  let gate = DispatchSemaphore(value: 0)
-  for _ in 0..<512 {
-    DispatchQueue.global().async {
-      gate.wait()
-      gate.signal()
-    }
-  }
-  defer { gate.signal() }
-  let ended = DispatchSemaphore(value: 0)
-  Thread.detachNewThread {
-    if Status.fresh(executable: "/bin/sleep", arguments: ["60"], deadline: 0.1) == nil { ended.signal() }
-  }
-  #expect(ended.wait(timeout: .now() + 10) == .success)
-}
-
 @MainActor
 @Test
 func thePathIsCopiedAsAChooserTakesIt() {

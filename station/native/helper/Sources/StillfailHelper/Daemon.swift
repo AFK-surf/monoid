@@ -124,7 +124,7 @@ final class Daemon {
   /// What starting again does outside this class (a test's its own): the work off this thread, its deadline, the version
   /// waiting put in its place, the next process, and this one's end with why.
   var apart: (@escaping () -> Void) -> Void = { DispatchQueue.global().async(execute: $0) }
-  var after: (TimeInterval, @escaping () -> Void) -> Void = { DispatchQueue.global().asyncAfter(deadline: .now() + $0, execute: $1) }
+  var after: (TimeInterval, @escaping () -> Void) -> Void = { Deadlines.queue.asyncAfter(deadline: .now() + $0, execute: $1) }
   var updates: () throws -> Void = { try Install(directory: URL(fileURLWithPath: home, isDirectory: true)).update() }
   var again: (Daemon) -> Void = { daemon in DispatchQueue.main.async { daemon.restart() } }
   var ends: (String?) -> Void = { why in
