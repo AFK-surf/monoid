@@ -34,12 +34,16 @@ function parseKv(out) {
   );
 }
 
+/// A string of it: the control characters JSON.stringify writes as `\b` and `\f` are `\u0008` and `\u000c`.
+const canonicalString = (s) => JSON.stringify(s).replace(/\\(.)/g, (said, c) => (c === "b" ? "\\u0008" : c === "f" ? "\\u000c" : said));
+
 /// Canonical JSON (AFK-surf/group core/src/im/canon.mbt): no space, an object's keys the shorter first, then by code unit.
 function canonical(j) {
   if (Array.isArray(j)) return `[${j.map(canonical).join(",")}]`;
+  if (typeof j === "string") return canonicalString(j);
   if (j === null || typeof j !== "object") return JSON.stringify(j);
   const keys = Object.keys(j).sort((a, b) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0));
-  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonical(j[k])}`).join(",")}}`;
+  return `{${keys.map((k) => `${canonicalString(k)}:${canonical(j[k])}`).join(",")}}`;
 }
 
 /// What an event's device signs, and what its id is the SHA-256 of: all of it but the signature.
@@ -61,7 +65,7 @@ function eventOf(json) {
   assert.deepEqual(Object.keys(e).sort(), ["author", "body", "device", "dseq", "enc", "hlc", "kind", "prev", "sig", "space", "topic", "v"]);
   assert.deepEqual([e.v, e.enc], [2, 0]);
   assert.ok(Number.isInteger(e.dseq) && e.dseq >= 1, "dseq is a whole number from 1");
-  assert.ok(e.hlc.length === 2 && e.hlc.every(Number.isInteger), "hlc is two whole numbers");
+  assert.ok(e.hlc.length === 2 && e.hlc.every((n) => Number.isSafeInteger(n) && n >= 0), "hlc is two whole numbers from 0");
   for (const k of ["space", "author", "device", "prev", "topic", "kind", "sig"]) assert.equal(typeof e[k], "string", k);
   assert.match(e.device, /^[0-9a-f]{64}$/);
   assert.match(e.sig, /^[0-9a-f]{128}$/);

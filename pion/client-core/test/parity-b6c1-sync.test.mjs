@@ -16,7 +16,9 @@ test("the core sends { held } and reads { order, rows }, as the station's change
   const door = source("pion/station/packages/reader_serve/src/proto.pion");
   const reads = door.slice(door.indexOf("pub fn changed_read("));
   assert.ok(reads.startsWith("pub fn changed_read("), "proto.pion has changed_read");
-  const body = reads.slice(0, reads.indexOf("\n}\n"));
+  const end = reads.indexOf("\n}\n");
+  assert.ok(end > 0, "changed_read's closing brace");
+  const body = reads.slice(0, end);
   assert.ok(body.includes('json_get_last(obj, "held")'), "changed_read reads { held }");
   assert.ok(body.includes("Route::Refuse(400,") && body.includes("body.length() > 1000000") && body.includes("Route::Refuse(413,"), "changed_read refuses what is not { held }, and too much");
 
