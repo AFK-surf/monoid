@@ -15462,4 +15462,7 @@ pub let station_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bu
 /// How this device reaches a station (`stationNet`), read so too.
 pub let station_net_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedStationNet]] = signals::ref_new(fn(_) { Option::None })
 
+/// A workspace's Hub (`hub`), read so too.
+pub let hub_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedHubView]] = signals::ref_new(fn(_) { Option::None })
+
 pub let pending_logins_read : signals::Ref[(Option[codec::Json]) -> Option[ImmArray[core_bus::TypedPendingLogin]]] = signals::ref_new(fn(_) { Option::None })

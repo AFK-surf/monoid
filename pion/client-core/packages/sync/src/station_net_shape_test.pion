@@ -11,31 +11,42 @@ fn sns_net(raw : String) -> core_bus::TypedStationNet {
   }
 }
 
-let SNS_WHOLE : String = "{\"path\":\"hub\",\"relay\":\"hub.example\",\"rttMs\":320,\"rttHistory\":[300,320],\"rxBps\":2048,\"txBps\":512,\"rxBytes\":4096,\"txBytes\":1024,\"packets\":{\"sent\":100,\"lost\":9},\"today\":{\"rx\":4096,\"tx\":1024},\"p2p\":{\"path\":\"direct\",\"relay\":null,\"rttMs\":21,\"rxBytes\":1,\"txBytes\":1,\"packets\":{\"sent\":100,\"lost\":9}}}"
+let SNS_WHOLE : String = "{\"path\":\"hub\",\"relay\":\"hub.example\",\"rttMs\":320,\"rxBytes\":4096,\"txBytes\":1024,\"todayRxBytes\":8192,\"todayTxBytes\":2048,\"samples\":[{\"rxBps\":1,\"txBps\":1,\"sent\":50,\"lost\":4},{\"rxBps\":2048,\"txBps\":512,\"sent\":50,\"lost\":5}],\"p2p\":{\"path\":\"direct\",\"relay\":null,\"rttMs\":21,\"sent\":100,\"lost\":9}}"
+
+/// Every field said (a P2P link standing by has nothing measured, so none says both: here it says it is not).
+fn sns_whole() -> core_bus::TypedStationNet {
+  let net = sns_net(SNS_WHOLE)
+  match net.p2p {
+    Some(p) => core_bus::TypedStationNet::{ ..net, p2p: Some(core_bus::TypedNetP2p::{ ..p, standby: Some(false) }) }
+    None => panic("no P2P beside it")
+  }
+}
 
 test "stationNet as sent is StationNet: choosing, direct, over the Hub with P2P beside it, standing by" {
   if present::present_net(base_codec::Json::Null, fn(_ : String) -> Option[String] { None }, "en") is Some(_) { panic("figures of no link") }
   for raw in [
     "{}",
     "{\"path\":\"choosing\"}",
-    "{\"path\":\"direct\",\"rttMs\":0,\"rxBps\":0,\"txBps\":0,\"rxBytes\":0,\"txBytes\":0}",
-    "{\"path\":\"relay\",\"relay\":\"r1\",\"rttMs\":1e300,\"rxBps\":-1,\"txBps\":1e300}",
+    "{\"path\":\"direct\",\"rttMs\":0,\"samples\":[{\"rxBps\":0,\"txBps\":0,\"sent\":0,\"lost\":0}],\"rxBytes\":0,\"txBytes\":0}",
+    "{\"path\":\"relay\",\"relay\":\"r1\",\"rttMs\":1e300,\"samples\":[{\"rxBps\":-1,\"txBps\":1e300}]}",
     "{\"path\":\"hub\",\"relay\":\"hub.example\",\"p2p\":{\"path\":\"standby\",\"standby\":true}}",
     SNS_WHOLE,
   ] {
     cst_is("StationNet", core_bus::TypedView::StationNet(sns_net(raw)), raw)
   }
-  let whole = sns_net(SNS_WHOLE)
-  if whole.rtt is None || whole.hub != Some(true) || !(whole.p2p is Some(p) && p.rtt is Some(_)) { panic("not whole") }
+  let whole = sns_whole()
+  cst_is("StationNet", core_bus::TypedView::StationNet(whole), "whole", full=true)
+  if whole.rtt is None || whole.loss is None || whole.hub != Some(true) || whole.down == "—" || whole.up == "—" { panic("not whole") }
+  if !(whole.p2p is Some(p) && p.rtt is Some(_) && p.loss is Some(_)) { panic("P2P beside it not whole") }
 }
 
 test "hub as sent is HubView: up, on its way back, refused" {
   let up = core_bus::TypedHubView::{
-    host: "hub.example", online: true, reconnecting: false, net: Some(sns_net(SNS_WHOLE)),
+    host: "hub.example", online: true, reconnecting: false, net: Some(sns_whole()),
     refused: Some(core_bus::TypedHubRefused::{ code: "unauthorized", why: Some("bad token") }),
     routed_stations: 2, routed_station_ids: core_bus::Rows::of(["ws/a", "ws/b"]),
   }
-  cst_is("HubView", core_bus::TypedView::Hub(up), "up")
+  cst_is("HubView", core_bus::TypedView::Hub(up), "up", full=true)
   cst_is("HubView", core_bus::TypedView::Hub(core_bus::TypedHubView::{ ..up, refused: Some(core_bus::TypedHubRefused::{ code: "replaced", why: None }) }), "refused, no words")
   cst_is("HubView", core_bus::TypedView::Hub(core_bus::TypedHubView::{
     host: "", online: false, reconnecting: true, net: None, refused: None, routed_stations: 0, routed_station_ids: core_bus::Rows::of([]),

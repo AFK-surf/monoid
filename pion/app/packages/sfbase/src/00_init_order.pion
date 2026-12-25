@@ -39723,5 +39723,6 @@ let folder_order_gen : signals::Ref[Int] = signals::ref_new(0)
 let init_station_reads : Unit = {
   settings::station_view_read.v = station_view_of
   settings::station_net_read.v = station_net_of
+  settings::hub_view_read.v = hub_view_of
   settings::pending_logins_read.v = station_part_logins_of
 }

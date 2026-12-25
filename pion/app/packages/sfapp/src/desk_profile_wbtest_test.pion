@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "halt"
 import "settings"
@@ -1064,8 +1065,20 @@ test "first station gate shows the workspace switcher, settings and two secondar
 
 ///|
 test "first station gate waits for stations, yields to safe mode, and lets rigs and Hub through" {
-  for state in ["loading", "loading-workspace", "loading-hub", "empty", "lock", "station", "rig", "hub"] {
+  for state in ["loading", "loading-workspace", "loading-hub", "empty", "lock", "station", "rig", "hub", "hub-mark"] {
     fresh_app()
+    // (the Hub as an app is told it: a mark, its struct found by it)
+    let mark = codec::Json::String("view 7")
+    let looked = sfbase::chats_typed_lookup.v
+    sfbase::chats_typed_lookup.v = fn(v) {
+      if physical_equal(v, mark) {
+        Some(core_bus::TypedView::Hub(core_bus::TypedHubView::{
+          host: "hub.example.com", online: true, reconnecting: false, net: Option::None, refused: Option::None, routed_stations: 0, routed_station_ids: core_bus::Rows::of([]),
+        }))
+      } else {
+        looked(v)
+      }
+    }
     let base = sffixture::fixture("settings-first-station")
     settings::fixture_page("settings-first-station") |> ignore
     let rigs = settings::obj([("rigs", codec::Json::Array([settings::obj([("id", settings::str("rig"))])]))])
@@ -1079,7 +1092,8 @@ test "first station gate waits for stations, yields to safe mode, and lets rigs 
         "workspace" if state == "loading-workspace" => Option::None
         "workspace" => Some(settings::obj([]))
         "hub" if state == "loading-hub" => Option::None
-        "hub" if state == "hub" => Some(settings::obj([]))
+        "hub" if state == "hub" => Some(settings::obj([("host", settings::str("hub.example.com")), ("online", codec::Json::True)]))
+        "hub" if state == "hub-mark" => Some(mark)
         "hub" => Some(codec::Json::Null)
         "lock" if state == "lock" => Some(settings::obj([("me", settings::obj([("waiting", codec::Json::True)]))]))
         _ => t.value
@@ -1097,10 +1111,11 @@ test "first station gate waits for stations, yields to safe mode, and lets rigs 
       let core = sfbase::settings_core(src, w)
       if settings::workspace_needs_station(core, settings::here_of(core, w.id, w.name), hub_enabled=true) { panic("premature setup for \{state}") }
     }
-    if state == "hub" {
+    if state == "hub" || state == "hub-mark" {
       let core = sfbase::settings_core(src, w)
       if !settings::workspace_needs_station(core, settings::here_of(core, w.id, w.name)) { panic("disabled Hub bypassed onboarding") }
     }
+    sfbase::chats_typed_lookup.v = looked
   }
 }
 

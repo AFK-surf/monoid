@@ -1584,8 +1584,8 @@ pub fn workspace_needs_station(core : Core, here : Here, hub_enabled? : Bool) ->
     return false
   }
   if hub_enabled.unwrap_or(false) {
-    guard hub_of(core, here.workspace).value is Some(hub) else { return false }
-    if hub is codec::Json::Object(_) { return false }
+    let hub = hub_of(core, here.workspace).value
+    if hub is Option::None || (hub_view_read.v)(hub) is Some(_) { return false }
   }
   true
 }
