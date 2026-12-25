@@ -53,11 +53,20 @@ export class Pairing extends DurableObject<Env> {
     return kept !== null && kept.sub === sub && kept.id === id ? kept : fail(404, "pairing_not_found");
   }
 
-  async #event(kept: Kept, event: { event: string } & Record<string, unknown>): Promise<void> {
+  #record(kept: Kept, event: { event: string } & Record<string, unknown>): string {
     const told = { n: ++kept.n, ...event } as PairingEvent;
     kept.events = [...kept.events, told].slice(-KEPT);
     this.ctx.storage.kv.put("pairing", kept);
-    await this.tell(kept.sub, JSON.stringify({ type: "station_pairing", id: kept.id, ...told }));
+    return JSON.stringify({ type: "station_pairing", id: kept.id, ...told });
+  }
+
+  async #event(kept: Kept, event: { event: string } & Record<string, unknown>): Promise<void> {
+    await this.tell(kept.sub, this.#record(kept, event));
+  }
+
+  /** Test builds override it: schedules the pairing's expiry alarm. */
+  protected scheduleAlarm(atMs: number): Promise<void> {
+    return this.ctx.storage.setAlarm(atMs); // timer: the pairing's own deadline
   }
 
   /** The slot taken for a new pairing; false while another holds it. */
@@ -67,7 +76,7 @@ export class Pairing extends DurableObject<Env> {
     const made = nowSec();
     const kept: Kept = { id, sub, workspace, rig, made, expires: made + PAIRING_TTL_SEC, conns: 0, n: 0, arrived: false, events: [] };
     this.ctx.storage.kv.put("pairing", kept);
-    await this.ctx.storage.setAlarm(kept.expires * 1000); // timer: the pairing's own deadline
+    await this.scheduleAlarm(kept.expires * 1000);
     return { expires_at: kept.expires };
   }
 
@@ -112,8 +121,16 @@ export class Pairing extends DurableObject<Env> {
     if (kept.arrived) return true;
     kept.arrived = true;
     kept.expires = kept.made + PAIRING_ARRIVED_TTL_SEC;
-    await this.ctx.storage.setAlarm(kept.expires * 1000); // timer: the pairing's own deadline
-    await this.#event(kept, { event: "arrived", host, os });
+    // Persist before awaiting the alarm so concurrent connects, CPace messages, retries, or end() cannot race a stale snapshot.
+    const frame = this.#record(kept, { event: "arrived", host, os });
+    await this.scheduleAlarm(kept.expires * 1000);
+    const current = this.ctx.storage.kv.get<Kept>("pairing");
+    if (current === undefined) return true;
+    if (current.id !== kept.id) {
+      if (current.expires < kept.expires) await this.scheduleAlarm(current.expires * 1000);
+      return true;
+    }
+    await this.tell(kept.sub, frame);
     return true;
   }
 
@@ -160,7 +177,7 @@ export class Pairing extends DurableObject<Env> {
   async alarm(): Promise<void> {
     const kept = this.ctx.storage.kv.get<Kept>("pairing");
     if (!kept) return;
-    if (kept.expires > nowSec()) return void (await this.ctx.storage.setAlarm(kept.expires * 1000)); // timer: the deadline moved on as the machine came
+    if (kept.expires > nowSec()) return void (await this.scheduleAlarm(kept.expires * 1000));
     this.#clear("expired");
     await this.tell(kept.sub, JSON.stringify({ type: "station_pairing", id: kept.id, n: kept.n + 1, event: "expired" }));
   }
