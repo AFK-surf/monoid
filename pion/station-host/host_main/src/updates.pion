@@ -135,6 +135,8 @@ enum Work {
   // A runtime's install or removal ended: kind, task generation, why it failed, what is read of it after,
   // whether it was a removal, and whether it was cancelled by POST /updates/cancel.
   RuntimeEnded(String, Int, Option[host_upkeep::Said], Option[Seen], Bool, Bool)
+  // A runtime an install stopped half way left without its command (kind, task generation), and how to install it again.
+  HalfInstalled(String, Int, How)
   // Codex was put in place of an incomplete one by the repair of this generation, the one before kept there.
   Repaired(Int, String)
   // Codex read again for turns refused as too old (`old_codex_read`), under this generation.
