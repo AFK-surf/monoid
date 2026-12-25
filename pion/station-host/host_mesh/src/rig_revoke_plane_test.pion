@@ -38,3 +38,25 @@ test "rig_revoke_sink preserves CloudOpened/CloudClosed state bits and signals O
   }
   debug_assert(sink.next() is None, "closed sink returns None after draining")
 }
+
+test "PlaneInbox::stop closes queued watch latches and rig revoke sink on an unopened plane" {
+  let plane = PlaneInbox::new_unopened()
+  let rosters = RosterLatch::new()
+  let auth = RosterLatch::new()
+  let slots = RosterLatch::new()
+  let said = PlaneSaidLatch::new()
+  let sink = RigRevokeSink::new()
+  debug_assert(plane.watch_rosters_latch(rosters), "watch_rosters_latch queued")
+  debug_assert(plane.watch_member_authority(auth), "watch_member_authority queued")
+  debug_assert(plane.watch_slots(slots), "watch_slots queued")
+  debug_assert(plane.watch_said(said), "watch_said queued")
+  debug_assert(plane.set_rig_revoke_sink(sink), "set_rig_revoke_sink queued")
+
+  plane.stop(0L)
+
+  debug_assert(!rosters.wait(), "rosters latch closed by PlaneInbox::stop")
+  debug_assert(!auth.wait(), "member authority latch closed by PlaneInbox::stop")
+  debug_assert(!slots.wait(), "slots latch closed by PlaneInbox::stop")
+  debug_assert(said.next() is None, "said latch closed by PlaneInbox::stop")
+  debug_assert(sink.next() is None, "rig revoke sink closed by PlaneInbox::stop")
+}

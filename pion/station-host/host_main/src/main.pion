@@ -555,6 +555,9 @@ fn serve_doors(w : World, loose : LooseParts, data : String, dir : String, ver :
   // (when the stop began, and when its last step on this thread ended: host_upkeep stop_step.pion)
   let stop_at : Array[Int64] = [0L, 0L]
   let session_ready : Channel[Bool] = Channel::new(1)
+  let session_ready_tok = host_runtime::CancelToken::new()
+  let startup_db_stop = sql_db::stop_word()
+  let startup_db_stop_id = sql_db::stop_word_id(startup_db_stop)
   let local_admin = env_get(w,"STILLFAIL_LOCAL_ADMIN") == Some("1")
   let parts = env_get(w,"STILLFAIL_PARTS_DOOR") == Some("1")
   let exporter = ExporterHandle::new(true)
@@ -867,16 +870,19 @@ fn serve_doors(w : World, loose : LooseParts, data : String, dir : String, ver :
     let status_procs = host_sessions::StatusProcesses::new()
     spawn(owners, fn() -> Unit {
       tracker.enter("sessions")
-      match host_sessions::run(w,data,assets,agents_port,admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(vault_door),passwords=Some(passwords),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token),shutdown_started=Some(shutdown_started),mcp=Some(managed_mcp),memory=Some(memory),app=app,xshare=Some(xshare),ops=host_sessions::MemberOps::new(resources,updates,workload=Some(workload),elevation=elevation),control_fd=launcher_control_fd,status_events=Some(status_events),status_procs=Some(status_procs),plugins=Some(plugin_tools),launcher_handed_over=Some(launcher_handed_over),version=ver,store_changes=Some(store_changes),handover_flag=Some(launcher_handover),shutdown_began_us=Some(shutdown_began_us),mcp_lane=Some(mcp_lane),garden_chat=Some(garden_chat),cmft_carry=Some(frame_tokens)) {
+      match host_sessions::run(w,data,assets,agents_port,admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(vault_door),passwords=Some(passwords),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token),shutdown_started=Some(shutdown_started),mcp=Some(managed_mcp),memory=Some(memory),app=app,xshare=Some(xshare),ops=host_sessions::MemberOps::new(resources,updates,workload=Some(workload),elevation=elevation),control_fd=launcher_control_fd,status_events=Some(status_events),status_procs=Some(status_procs),plugins=Some(plugin_tools),launcher_handed_over=Some(launcher_handed_over),version=ver,store_changes=Some(store_changes),handover_flag=Some(launcher_handover),shutdown_began_us=Some(shutdown_began_us),mcp_lane=Some(mcp_lane),garden_chat=Some(garden_chat),cmft_carry=Some(frame_tokens),ready_tok=Some(session_ready_tok),startup_db_stop=Some(startup_db_stop_id)) {
         Err(e) => { host_upkeep::station_log_error(w, "sessions", "sessions actor failed", [("error", base_codec::json_str(e))]); failed.store(1); host_runtime::cancel(token) }
         Ok(_) => ()
       }
+      session_ready.close()
+      host_runtime::cancel(session_ready_tok)
       sessions.stop()
       mcp_lane.close()
       tracker.leave("sessions")
     })
     let mut read_indexes_bg : Option[host_sessions::ReadIndexBuilder] = None
-    if session_ready.recv() == Some(true) {
+    let ready_res = wait_session_ready(w, signals, session_ready, session_ready_tok)
+    if ready_res == Some(true) {
       let _ = wal_ckpt_start.send(true)
       control.starting(w, "sessions")
       // Open the foreground stores before any background SQLite writers take the writer lock.
@@ -1106,6 +1112,7 @@ fn serve_doors(w : World, loose : LooseParts, data : String, dir : String, ver :
         } else { host_runtime::cancel(agents_token); duplex_queue.close(); failed.store(1) }
         host_runtime::cancel(session_stop)
         host_sessions::wake()
+        sql_db::stop_word_say(startup_db_stop)
         host_runtime::cancel(token)
         // Wake these workers before the doors join. The outer shutdown also covers a failed sessions startup.
         exports.close()
@@ -1115,10 +1122,20 @@ fn serve_doors(w : World, loose : LooseParts, data : String, dir : String, ver :
       let _ = host_upkeep::stop_step(w, "doors", stop_at[1])
       // Also closes on startup failure before the supervisor takes the fd.
       close_power(power)
+    } else if ready_res == None {
+      stop_at[0] = clock_monotonic_us()
+      stop_at[1] = stop_at[0]
+      host_runtime::cancel(shutdown_started)
+      host_runtime::cancel(wal_ckpt_stop)
+      wal_ckpt_start.close()
+      host_runtime::cancel(session_stop)
+      host_sessions::wake()
+      sql_db::stop_word_say(startup_db_stop)
+      host_runtime::cancel(token)
     } else { failed.store(1); host_runtime::cancel(token) }
     plane.set_device_admit(None)
     device_admit_ch.close()
-    plane.input.close()
+    plane.stop(0L)
     member_authority.close()
     status_roster.close()
     rig_bridge_ch.close()
@@ -1145,6 +1162,7 @@ fn serve_doors(w : World, loose : LooseParts, data : String, dir : String, ver :
     host_sessions::stop_usage_maintenance()
     host_runtime::cancel(session_stop)
     host_sessions::wake()
+    sql_db::stop_word_say(startup_db_stop)
     // (each of those a stop may leave was told above, or by `token`: the second they get begins here, loose.pion)
     leavable.mark_shutdown(if stop_at[0] > 0L { stop_at[0] } else { clock_monotonic_us() })
     loose.told()
@@ -1162,6 +1180,47 @@ fn serve_doors(w : World, loose : LooseParts, data : String, dir : String, ver :
 }
 
 extern "C" fn host_open_fds() -> Int
+
+// Watches `signals` alongside `session_ready_tok` so SIGTERM/SIGINT arriving before sessions is ready
+// wakes immediately instead of stalling behind startup SQLite busy waits.
+// Returns `None` when signalled before ready, otherwise `Some(ready)`.
+fn wait_session_ready(
+  w : World,
+  signals : Int,
+  session_ready : Channel[Bool],
+  session_ready_tok : host_runtime::CancelToken,
+) -> Option[Bool] {
+  if signals >= 0 {
+    let opened : Result[host_runtime::Reactor[Control], String] = host_runtime::Reactor::open(w, session_ready_tok)
+    match opened {
+      Ok(r) => {
+        let mut signalled = false
+        if r.add(w, signals, Control::Signal, net::EV_READ) {
+          while true {
+            match r.wait(w, 60000) {
+              Ok(evs) => {
+                let mut done = false
+                for ev in evs {
+                  match ev {
+                    Source(Control::Signal, _) => { signalled = true; done = true; break }
+                    Cancelled => { done = true; break }
+                    _ => ()
+                  }
+                }
+                if done { break }
+              }
+              Err(_) => break
+            }
+          }
+        }
+        r.close(w)
+        if signalled { return None }
+      }
+      Err(_) => ()
+    }
+  }
+  Some(session_ready.recv() == Some(true))
+}
 
 let AGENTS_DRAIN_STOP_MOST_MS : Int64 = 20000L
 let AGENTS_DRAIN_RESERVED_MS : Int64 = 15000L

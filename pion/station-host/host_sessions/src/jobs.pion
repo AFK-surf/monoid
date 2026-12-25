@@ -391,6 +391,10 @@ fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : J
   }
   jobs.said_as = fn() -> String { host_upkeep::config_lang(w,data).product.name }
   jobs.env_for = fn(session : String, env : Array[String]) -> Array[String] { job_git_env(data,db,home_workspace(w,data),session,env) }
+  // During `jobs.relaunch`, a stale disk file whose SQLite row is already terminal (`exited`/`stopped`/`failed`)
+  // adopts that exact state from SQLite (`lookup_job`); skip writing the identical terminal row back to SQLite so
+  // startup does not contend on a held write lock just to echo SQLite's own state.
+  let relaunch_db_terminal : Map[String, (String, Option[Int], Int64)] = Map::new()
   jobs.on_job_changed = fn(j : station_jobs::JobRecord) -> Unit {
     let stop_due = j.stop_deadline_at.unwrap_or(-1L)
     let restart_due = j.next_restart_at.unwrap_or(-1L)
@@ -398,13 +402,34 @@ fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : J
     for deadline in [stop_due,restart_due,group_due] {
       if deadline>schedule.through { schedule.through=deadline }
     }
-    match persist_job_state(db, schedule, j, jobs=Some(jobs)) { Some(e) => io_eprintln(w, e); None => () }
+    let already_in_db = match relaunch_db_terminal.get(j.id) {
+      Some((jst, jec, jended)) =>
+      j.pgid.is_none() &&
+      !j.queued &&
+      station_jobs::job_state_to_str(j.state) == jst &&
+      j.exit_code == jec &&
+      j.ended_at == Some(jended)
+      None => false
+    }
+    if !already_in_db {
+      match persist_job_state(db, schedule, j, jobs=Some(jobs)) { Some(e) => io_eprintln(w, e); None => () }
+    }
   }
   jobs.fence = fence
   if fence.is_some() { jobs.fence_resolved = true }
   jobs.resolve_fence = resolve_fence
   match hydrate_job_asks(db,jobs.asks) { Err(e) => io_eprintln(w,"jobs: what queued tasks asked of the machine not read: "+e); Ok(_) => () }
-  let report = jobs.relaunch(clock_now_ms(w),Some(fn(id : String) -> Result[Option[(String,Option[Int],Option[Int64])],String] { station_store::lookup_job_status(db,id) }))
+  let report = jobs.relaunch(clock_now_ms(w),Some(fn(id : String) -> Result[Option[(String,Option[Int],Option[Int64])],String] {
+    let res = station_store::lookup_job_status(db,id)
+    match res {
+      Ok(Some((jst, jec, Some(jended)))) if jst == "exited" || jst == "stopped" || jst == "failed" => {
+        relaunch_db_terminal.set(id, (jst, jec, jended))
+      }
+      _ => ()
+    }
+    res
+  }))
+  relaunch_db_terminal.clear()
   for id in report.adopted { schedule.adopted.add(id) }
   // (jobs the station before this one started, Node's at a handover, kept only in the store: followed as they run)
   match station_store::list_adoptable_jobs(db) {

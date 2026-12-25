@@ -516,6 +516,8 @@ fn refuse_left(message : PlaneMessage) -> Unit {
     | RigAddRecovery(_)
     | SetRigRevokeSink(_)
     | VerifyRigRevoke(_, _, _, _, _, _, _) => refuse_rig_plane_msg(message)
+    WatchRostersLatch(l) | WatchMemberAuthority(l) | WatchSlots(l) => l.close()
+    WatchSaid(l) => l.close()
     Completion(_, _, _, _)
     | Serve(_, _, _, _, _, _, _)
     | Answered(_, _, _)
@@ -524,10 +526,6 @@ fn refuse_left(message : PlaneMessage) -> Unit {
     | ReachShrunk
     | ReachSaid
     | Watch(_)
-    | WatchRostersLatch(_)
-    | WatchMemberAuthority(_)
-    | WatchSlots(_)
-    | WatchSaid(_)
     | Members(_, _)
     | MemberDuplex(_)
     | DuplexWrite(_, _)
