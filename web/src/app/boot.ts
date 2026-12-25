@@ -32,6 +32,13 @@ const channels: Partial<Record<BootChannel, ChannelProgress>> = {};
 
 const boot = (): HTMLElement | null => document.getElementById("boot");
 
+// The canvas's input field is transparent but still takes Tab and appears as a text box to screen readers.
+// It starts hidden in app.html and only becomes available when the app replaces the splash.
+function hideIme(hidden: boolean): void {
+  const ime = document.getElementById("ime");
+  if (ime) ime.hidden = hidden;
+}
+
 function removeProgress(): void {
   const b = boot();
   if (typeof b?.querySelector === "function") b.querySelector(".progress")?.remove();
@@ -377,6 +384,7 @@ export function bootIsTerminal(): boolean {
 }
 
 function ensureBootElement(): HTMLElement | null {
+  hideIme(true);
   let b = boot();
   if (!b && typeof document !== "undefined" && document.body && typeof document.createElement === "function") {
     b = document.createElement("div");
@@ -424,6 +432,7 @@ export function bootFailed(opts?: { force?: boolean }): void {
  *  in the page to come back (bootShow) should the person go on to the app. */
 export function bootHide(): void {
   clearWait();
+  hideIme(true);
   const b = boot();
   if (b) b.hidden = true;
 }
@@ -436,6 +445,11 @@ export function bootShow(): void {
 
 /** Taken away from the page at once (the guide put up in the app's place). */
 export function bootGone(): void {
+  hideIme(true);
+  removeBoot();
+}
+
+function removeBoot(): void {
   clearWait();
   boot()?.remove();
 }
@@ -616,6 +630,7 @@ export function bootGoesWithFirstFrame(host: Presents | undefined, onPresented?:
   let unsub: (() => void) | null = null;
   let rafScheduled = false;
   const finish = () => {
+    hideIme(false);
     unsub?.();
     unsub = null;
   };
@@ -646,7 +661,9 @@ export function bootGoesWithFirstFrame(host: Presents | undefined, onPresented?:
     return;
   }
   if (!host || typeof host.present !== "function") {
-    bootGone();
+    if (bootIsTerminal()) return;
+    removeBoot();
+    finish();
     return;
   }
   const present = host.present;
