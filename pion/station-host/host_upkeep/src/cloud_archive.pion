@@ -355,13 +355,6 @@ fn ca_stream_uploader(cat : Catalog, path : String, ctx : station_replica::Sfb1C
   }
 }
 
-fn ca_s3_put(client : station_replica::S3Client, key : String, body : Bytes) -> Result[Unit, String] {
-  match client.object_request("PUT", key, Map::new(), body) {
-    Ok(_) => Ok(())
-    Err(e) => Err(s3_error_text(e))
-  }
-}
-
 fn ca_same_state(a : station_store::CloudConversation, b : station_store::CloudConversation) -> Bool {
   if a.max_archived_at != b.max_archived_at { return false }
   if a.members.length() != b.members.length() || a.threads.length() != b.threads.length() { return false }
