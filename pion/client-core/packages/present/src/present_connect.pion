@@ -87,10 +87,15 @@ fn pc_url_host(s : String) -> Option[String] {
 /// What a Comma connect is called and where it is reached (none: neither its product nor its server is known).
 fn pc_comma(c : base_codec::Json, lang : String) -> (Option[String], String) {
   let comma = cj_at(c, "comma")
-  let product = match cj_string(comma, "product") {
+  comma_named(cj_string(comma, "product"), cj_string(c, "name"), cj_string(comma, "server"), lang)
+}
+
+/// `pc_comma` of its `product` (none: told by the `name` its station gave it) and `server`, each where it is known.
+pub fn comma_named(product : Option[String], name : Option[String], server : Option[String], lang : String) -> (Option[String], String) {
+  let product = match product {
     Some(p) => p
     None =>
-    match cj_string(c, "name") {
+    match name {
       Some("Comma for Teams") => "cft"
       Some("Personal Comma") => "personal"
       _ => ""
@@ -101,7 +106,7 @@ fn pc_comma(c : base_codec::Json, lang : String) -> (Option[String], String) {
     "personal" => Some(i18n::tr(lang, "web-pages.connect.comma.personal"))
     _ => None
   }
-  let host = match cj_string(comma, "server") { Some(s) => pc_url_host(s.trim()); None => None }
+  let host = match server { Some(s) => pc_url_host(s.trim()); None => None }
   (name, host.unwrap_or(name.unwrap_or("Comma")))
 }
 

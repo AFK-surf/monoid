@@ -694,6 +694,21 @@ test "telegram_paired_name: the last account whose id was not there when the cod
   if named([("1", "@a")], ["1", "9"]) != "" { panic("an account gone is no one paired") }
 }
 
+test "A pairing answer's code is read of its own fields, beside its station's whole overview" {
+  let rows : Array[codec::Json] = []
+  for i in 0..<2000 { rows.push(settings::obj([("id", settings::str("s" + i.to_string())), ("expiresAt", settings::str("never")), ("code", codec::Json::Null)])) }
+  let answer = fn(more : Array[(String, codec::Json)]) -> Option[codec::Json] {
+    let fields = [("overview", settings::obj([("sessions", codec::Json::Array(rows))])), ("code", settings::str("AAAA1111")), ("link", settings::str("https://t.me/my_bot?start=AAAA1111"))]
+    for f in more { fields.push(f) }
+    Some(settings::obj(fields))
+  }
+  let ends = ("expiresAt", codec::Json::Number(1796997600000.75, Option::None))
+  let want = core_bus::TypedTelegramPairing::{ connect: "k1", code: "AAAA1111", link: "https://t.me/my_bot?start=AAAA1111", expires_at: 1796997600000L }
+  if cd_pairing_of(answer([("connect", settings::str("k1")), ends])) != Some(want) { panic("a part of a millisecond") }
+  if cd_pairing_of(answer([ends])) != Some(core_bus::TypedTelegramPairing::{ ..want, connect: "" }) { panic("no connect said") }
+  if cd_pairing_of(Some(settings::obj([("connect", settings::str("k1")), ends]))) is Some(_) { panic("no code") }
+}
+
 test "A connect page's pairing dialog has New code beside Done, which takes the place of a code whose time is gone" {
   let asked : Array[String] = []
   let t = setting_tester(.Connect("ws1/st1", "k1"), 1280.0, mode="settings-connect-telegram", over=fn(s) {

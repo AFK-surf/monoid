@@ -219,17 +219,19 @@ pub fn directory_stations(stations : Array[(String, String, String, Bool)], ws_s
 /// connection offline; its runtime is not known, so nothing is said of it.
 pub fn directory_connect_of(claim : DirectoryClaim, lang : String) -> core_bus::TypedConnect {
   let feishu = claim.kind == "feishu" || claim.kind == "lark"
+  let (name, place_text) = if claim.kind == "comma" { comma_named(None, Some(claim.name), None, lang) } else { (None, "") }
   core_bus::TypedConnect::{
     ..connect_worded(core_bus::TypedConnect::{
       ..core_bus::TypedConnect::none(),
       id: directory_holder_local(claim),
-      name: claim.name,
+      name: name.unwrap_or(claim.name),
       kind: if feishu { "feishu" } else { claim.kind },
       mode: claim.mode,
       team: claim.team,
       bot_image: claim.bot_image,
       feishu: if feishu { Some(connect_feishu_of(claim.kind, false, false)) } else { None },
       connection: Some(core_bus::TypedConnectState::{ state: "offline", last_error: None, workspace: None, error: None }),
+      place_text,
     }, lang),
     runtime_text: "",
     run_text: "",

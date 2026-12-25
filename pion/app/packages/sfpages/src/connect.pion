@@ -892,6 +892,14 @@ fn cd_telegram_node(b : view::View, core : settings::Core, station : String, cv 
 }
 
 ///|
+/// The code a `telegram.pair` answer holds, none where it holds none: its own fields alone, the station's whole overview
+/// beside them left as it is.
+fn cd_pairing_of(answer : Option[codec::Json]) -> Option[core_bus::TypedTelegramPairing] {
+  let code = settings::text(answer, "code")
+  if code == "" { return Option::None }
+  Some(core_bus::TypedTelegramPairing::{ connect: settings::text(answer, "connect"), code, link: settings::text(answer, "link"), expires_at: settings::number(answer, "expiresAt").to_int64() })
+}
+
 /// A new pairing code for a Telegram connect (`telegram.pair`), shown in a dialog as the connect's page says it now
 /// (`pairing`, its link as the QR code `qr`, as the wizard's step shows it; `users` those paired with the connect now):
 /// what the station tells the page, so a code made anew, let go of or used on another device changes the dialog as it
@@ -918,7 +926,7 @@ fn cd_telegram_pair(core : settings::Core, station : String, id : String, users 
     (core.call)("telegram.pair", settings::obj([("station", settings::str(station)), ("id", settings::str(id))]), fn(r) {
       match r {
         Ok(answer) => {
-          let decoded : Option[core_bus::TypedTelegramPairing] = sfbase::part_of(Some(answer))
+          let decoded = cd_pairing_of(Some(answer))
           let decoded_qr : Option[core_bus::TypedQrCode] = sfbase::part_of(settings::field(Some(answer), "qr"))
           let want = match decoded { Some(p) => p.code; Option::None => "" }
           let live = live_code()

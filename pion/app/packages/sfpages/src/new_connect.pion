@@ -395,6 +395,7 @@ fn nc_body_node(p : view::View, src : sfbase::Source, core : settings::Core, f :
         nc_watch_added(core, f, signals::untracked(view), close)
       }
     })
+    let mode_words = signals::computed(fn(_) { nc_mode_words(view()) }, same=fn(a, b) { a == b }, loc="src/sfpages/new_connect.pion@stillfail")
     b.pick(fn() { nc_kind(step, view()) }, fn(k, kind) {
       // (its parts as far apart as the step's: nc_body_box's)
       sf::style_node(k, fn() { nc_body_box() }, loc="src/sfpages/new_connect.pion@stillfail")
@@ -411,7 +412,7 @@ fn nc_body_node(p : view::View, src : sfbase::Source, core : settings::Core, f :
         "groupBind" => {
           nc_models_node(k, src, core, f, view)
           sf::field_node(k, fn() { sf::t("web-pages.connect.mode") }, fn(m) {
-            mode_choices_node(m, fn() { nc_mode_words(view()) }, fn() {
+            mode_choices_node(m, fn() { mode_words.get() }, fn() {
               let v = view()
               (settings::text(v, "mode"), settings::flag(v, "requireMention"), false)
             }, fn(n) {
@@ -423,7 +424,7 @@ fn nc_body_node(p : view::View, src : sfbase::Source, core : settings::Core, f :
         "weixinBind" => {
           nc_models_node(k, src, core, f, view)
           sf::field_node(k, fn() { sf::t("web-pages.connect.mode") }, fn(m) {
-            mode_choices_node(m, fn() { nc_mode_words(view()) }, fn() {
+            mode_choices_node(m, fn() { mode_words.get() }, fn() {
               let v = view()
               (settings::text(v, "mode"), settings::flag(v, "requireMention"), false)
             }, fn(n) {
@@ -437,7 +438,7 @@ fn nc_body_node(p : view::View, src : sfbase::Source, core : settings::Core, f :
         "telegramBind" => {
           nc_models_node(k, src, core, f, view)
           sf::field_node(k, fn() { sf::t("web-pages.connect.mode") }, fn(m) {
-            mode_choices_node(m, fn() { nc_mode_words(view()) }, fn() {
+            mode_choices_node(m, fn() { mode_words.get() }, fn() {
               let v = view()
               (settings::text(v, "mode"), settings::flag(v, "requireMention"), false)
             }, fn(n) {
@@ -452,7 +453,7 @@ fn nc_body_node(p : view::View, src : sfbase::Source, core : settings::Core, f :
         "feishuBind" | "bind" => {
           nc_models_node(k, src, core, f, view)
           sf::field_node(k, fn() { sf::t("web-pages.connect.mode") }, fn(m) {
-            mode_choices_node(m, fn() { nc_mode_words(view()) }, fn() {
+            mode_choices_node(m, fn() { mode_words.get() }, fn() {
               let v = view()
               (settings::text(v, "mode"), settings::flag(v, "requireMention"), settings::flag(v, "threads"))
             }, fn(n) {
