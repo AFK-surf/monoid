@@ -290,11 +290,12 @@ const claudeWindow = (known: ClaudeWindow, usedPercent: number, resetsAt: number
 });
 
 /// The allowance `claude -p` told as a turn ran, or as a probe of it did (claude-probe.ts: its `rate_limit_event`'s
-/// `rate_limit_info`), over `before` (what was told last of the same `claude setup-token` login; never what was read of
-/// /api/oauth/usage): the windows it names replaced, the others kept. Its `utilization` is a fraction (0.08: 8%, where
-/// /api/oauth/usage says 8) and its `resetsAt` epoch seconds. A window it says `rejected` is used up. Null where it
-/// names no window it can be read for.
-export function claudeRateLimitQuota(info: Json, before: ProfileQuota | null): ProfileQuota | null {
+/// `rate_limit_info`), over `before`: the standard windows it names replaced, all other windows (including model-scoped
+/// ones) kept. When `preserveOAuthFields` is true (normal OAuth subscription passive update), also preserves
+/// `/api/oauth/usage`-only fields (`resets`, `resetCount`, `resetExpiries`, `plan`) from `before`. Its `utilization` is
+/// a fraction (0.08: 8%, where /api/oauth/usage says 8) and its `resetsAt` epoch seconds. A window it says `rejected` is
+/// used up. Null where it names no window it can be read for.
+export function claudeRateLimitQuota(info: Json, before: ProfileQuota | null, preserveOAuthFields = false): ProfileQuota | null {
   if (!isObject(info)) return null;
   const told = new Map<string, QuotaWindow>();
   const windowOf = (kind: string, w: Json): void => {
@@ -319,7 +320,11 @@ export function claudeRateLimitQuota(info: Json, before: ProfileQuota | null): P
   const seen = before?.state === "ok" ? before : null;
   const kept = seen !== null ? seen.windows.filter((w) => !told.has(w.label)) : [];
   const order = [...CLAUDE_WINDOWS.values()].map((w) => w.label);
-  const windows = [...kept, ...told.values()].sort((a, b) => order.indexOf(a.label) - order.indexOf(b.label));
+  const rank = (label: string) => {
+    const idx = order.indexOf(label);
+    return idx === -1 ? order.length : idx;
+  };
+  const windows = [...kept, ...told.values()].sort((a, b) => rank(a.label) - rank(b.label));
   const q = quota("ok", windows, null);
   // Extra usage only where it says: on (in use, or allowed), off (a reason it is not), else as before.
   const overage = info.isUsingOverage === true || info.overageStatus === "allowed" || info.overageStatus === "allowed_warning"
@@ -328,6 +333,12 @@ export function claudeRateLimitQuota(info: Json, before: ProfileQuota | null): P
       ? false
       : seen?.extraUsage;
   if (overage !== undefined) q.extraUsage = overage;
+  if (preserveOAuthFields && seen !== null) {
+    if (seen.resets !== undefined) q.resets = seen.resets;
+    if (seen.resetCount !== undefined) q.resetCount = seen.resetCount;
+    if (seen.resetExpiries !== undefined) q.resetExpiries = seen.resetExpiries;
+    if (seen.plan !== undefined) q.plan = seen.plan;
+  }
   return q;
 }
 

@@ -1,5 +1,6 @@
 import "base_codec"
 import "crypto"
+import "host_mesh"
 import "host_runtime"
 import "sql_db"
 import "station_jobs"
@@ -24,7 +25,7 @@ fn kust_write_creds(dir : String, id : String, token : String, refresh_token : O
   debug_assert(station_sys::write_file_mode(home + "/.credentials.json", base_codec::json_stringify(creds).to_bytes(), 384, false), "write creds " + id)
 }
 
-fn kust_profile_entry(id : String, borrowed : Bool) -> base_codec::Json {
+fn kust_profile_entry(id : String, borrowed : Bool, machine~ : Bool = false) -> base_codec::Json {
   let fs : Array[(String, base_codec::Json)] = [
     ("id", base_codec::json_str(id)),
     ("name", base_codec::json_str(id)),
@@ -34,6 +35,9 @@ fn kust_profile_entry(id : String, borrowed : Bool) -> base_codec::Json {
   ]
   if borrowed {
     fs.push(("share", base_codec::json_obj([("borrowed", base_codec::json_bool(true))])))
+  }
+  if machine {
+    fs.push(("machine", base_codec::json_bool(true)))
   }
   base_codec::json_obj(fs)
 }
@@ -86,9 +90,50 @@ fn kust_stored_quota(db : sql_db::Db, profile : String) -> String {
   }
 }
 
-test "keep_usage only applies rate_limit_event to local non-borrowed setup-token logins" (w : World) {
+fn kust_stored_quota_at(db : sql_db::Db, profile : String) -> Int64 {
+  match db.first("SELECT quota_at FROM profile_status WHERE profile=?1", [base_codec::json_str(profile)]) {
+    Ok(Some(r)) => int_column(r, "quota_at")
+    _ => panic("missing profile_status row for " + profile)
+  }
+}
+
+fn kust_rich_oauth_quota(checked_at : Int64) -> base_codec::Json {
+  base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("checkedAt", sql_db::int64_to_json(checked_at)),
+    ("plan", base_codec::json_str("max")),
+    ("extraUsage", base_codec::json_bool(true)),
+    ("resetCount", base_codec::json_int(2)),
+    ("resetExpiries", base_codec::json_arr([sql_db::int64_to_json(checked_at + 86400000L)])),
+    ("resets", base_codec::json_arr([base_codec::json_obj([("kind", base_codec::json_str("five_hour")), ("left", base_codec::json_int(2))])])),
+    ("windows", base_codec::json_arr([
+      base_codec::json_obj([
+        ("label", base_codec::json_str("5 小时")),
+        ("kind", base_codec::json_str("rolling")),
+        ("minutes", base_codec::json_int(300)),
+        ("usedPercent", base_codec::json_int(10)),
+      ]),
+      base_codec::json_obj([
+        ("label", base_codec::json_str("每周")),
+        ("kind", base_codec::json_str("weekly")),
+        ("minutes", base_codec::json_int(10080)),
+        ("usedPercent", base_codec::json_int(20)),
+      ]),
+    ])),
+    ("scoped", base_codec::json_arr([
+      base_codec::json_obj([
+        ("label", base_codec::json_str("每周 · Fable")),
+        ("scope", base_codec::json_str("Fable")),
+        ("minutes", base_codec::json_int(10080)),
+        ("usedPercent", base_codec::json_int(82)),
+      ]),
+    ])),
+  ])
+}
+
+test "keep_usage losslessly updates local OAuth subscriptions, skips borrowed/machine/restricted/login, and keeps setup-token contract" (w : World) {
   station_sys::set_world(w)
-  let dir = scratch("keep-usage-setup-token-only")
+  let dir = scratch("keep-usage-passive-oauth")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db
   let owner = wt_test_owner(dir)
@@ -99,11 +144,19 @@ test "keep_usage only applies rate_limit_event to local non-borrowed setup-token
   let tok_oauth = "sk-ant-oat01-test-oauth"
   let tok_profile_scope = "sk-ant-oat01-test-profile-scope"
   let tok_borrowed = "sk-ant-oat01-test-borrowed"
+  let tok_machine = "sk-ant-oat01-test-machine"
+  let tok_restricted = "sk-ant-oat01-test-restricted"
+  let tok_login = "sk-ant-oat01-test-login"
+  let tok_revoked = "sk-ant-oat01-test-revoked"
   let tok_setup = "sk-ant-oat01-test-setup"
 
   kust_write_creds(dir, "cc-oauth", tok_oauth, Some("sk-ant-ort01-test-refresh"), ["user:inference", "user:profile"], exp)
   kust_write_creds(dir, "cc-profile-scope", tok_profile_scope, None, ["user:inference", "user:profile"], exp)
   kust_write_creds(dir, "cc-borrowed", tok_borrowed, None, ["user:inference"], exp)
+  kust_write_creds(dir, "cc-machine", tok_machine, Some("sk-ant-ort01-test-m"), ["user:inference", "user:profile"], exp)
+  kust_write_creds(dir, "cc-restricted", tok_restricted, Some("sk-ant-ort01-test-r"), ["user:inference", "user:profile"], exp)
+  kust_write_creds(dir, "cc-login", tok_login, Some("sk-ant-ort01-test-l"), ["user:inference", "user:profile"], exp)
+  kust_write_creds(dir, "cc-revoked", tok_revoked, Some("sk-ant-ort01-test-rv"), ["user:inference", "user:profile"], exp)
   kust_write_creds(dir, "cc-setup", tok_setup, None, ["user:inference"], exp)
 
   let cfg = base_codec::json_obj([
@@ -111,74 +164,173 @@ test "keep_usage only applies rate_limit_event to local non-borrowed setup-token
       kust_profile_entry("cc-oauth", false),
       kust_profile_entry("cc-profile-scope", false),
       kust_profile_entry("cc-borrowed", true),
+      kust_profile_entry("cc-machine", false, machine=true),
+      kust_profile_entry("cc-restricted", false),
+      kust_profile_entry("cc-login", false),
+      kust_profile_entry("cc-revoked", false),
       kust_profile_entry("cc-setup", false),
     ])),
   ])
   debug_assert(station_sys::write_file_mode(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384, false), "write config.json")
 
-  let existing_quota = base_codec::json_obj([
-    ("state", base_codec::json_str("ok")),
-    ("checkedAt", sql_db::int64_to_json(now - 60000L)),
-    ("windows", base_codec::json_arr([
-      base_codec::json_obj([
-        ("label", base_codec::json_str("5h")),
-        ("minutes", base_codec::json_int(300)),
-        ("usedPercent", base_codec::json_int(10)),
-      ]),
-      base_codec::json_obj([
-        ("label", base_codec::json_str("Weekly")),
-        ("minutes", base_codec::json_int(10080)),
-        ("usedPercent", base_codec::json_int(20)),
-      ]),
-    ])),
-    ("scoped", base_codec::json_arr([
-      base_codec::json_obj([
-        ("label", base_codec::json_str("Weekly (Fable)")),
-        ("scope", base_codec::json_str("Fable")),
-        ("minutes", base_codec::json_int(10080)),
-        ("usedPercent", base_codec::json_int(82)),
-      ]),
-    ])),
-  ])
+  let existing_quota = kust_rich_oauth_quota(now - 120000L)
+  for id in ["cc-oauth", "cc-profile-scope", "cc-borrowed", "cc-machine", "cc-login", "cc-revoked", "cc-setup"] {
+    keep_quota_at(db, id, existing_quota, now - 120000L)
+  }
+  keep_quota_at(db, "cc-restricted", base_codec::json_obj([
+    ("state", base_codec::json_str("blocked")),
+    ("restricted", base_codec::json_bool(true)),
+    ("windows", base_codec::json_arr([])),
+    ("checkedAt", sql_db::int64_to_json(now - 120000L)),
+  ]), now - 120000L)
+  keep_check(w, db, "cc-login", base_codec::json_obj([
+    ("state", base_codec::json_str("login")),
+    ("detail", base_codec::json_str("expired")),
+    ("checkedAt", sql_db::int64_to_json(now - 120000L)),
+  ]))
+  tokens.borrowed.auth_revoked.set("cc-revoked", 1L)
 
-  for id in ["cc-oauth", "cc-profile-scope", "cc-borrowed", "cc-setup"] {
-    keep_quota_at(db, id, existing_quota, now - 60000L)
+  for pair in [
+    ("chat:oauth", "t-oauth", "cc-oauth"),
+    ("chat:profile-scope", "t-profile-scope", "cc-profile-scope"),
+    ("chat:borrowed", "t-borrowed", "cc-borrowed"),
+    ("chat:machine", "t-machine", "cc-machine"),
+    ("chat:restricted", "t-restricted", "cc-restricted"),
+    ("chat:login", "t-login", "cc-login"),
+    ("chat:revoked", "t-revoked", "cc-revoked"),
+    ("chat:setup", "t-setup", "cc-setup"),
+  ] {
+    kust_seed_session(db, owner, pair.0, pair.1, pair.2)
   }
 
-  kust_seed_session(db, owner, "chat:oauth", "t-oauth", "cc-oauth")
-  kust_seed_session(db, owner, "chat:profile-scope", "t-profile-scope", "cc-profile-scope")
-  kust_seed_session(db, owner, "chat:borrowed", "t-borrowed", "cc-borrowed")
-  kust_seed_session(db, owner, "chat:setup", "t-setup", "cc-setup")
+  let raw = "{\"unifiedWindows\":{\"five_hour\":{\"utilization\":0.42,\"status\":\"allowed\"},\"seven_day\":{\"utilization\":0.55,\"status\":\"allowed\"},\"seven_day_opus\":{\"utilization\":0.12,\"status\":\"allowed\"},\"seven_day_sonnet\":{\"utilization\":0.33,\"status\":\"allowed\"}}}"
 
-  let raw = "{\"unifiedWindows\":{\"five_hour\":{\"utilization\":0.42,\"status\":\"allowed\"},\"seven_day\":{\"utilization\":0.55,\"status\":\"allowed\"}}}"
-
-  // 1) Normal OAuth login (refreshToken + user:profile): must not overwrite scoped Fable quota.
+  // 1) Normal OAuth login (refreshToken + user:profile): losslessly merges standard windows, preserves scoped/resets/plan/extraUsage, NO seenAt, NO owner.quota_generation.
   let res_oauth = keep_usage(w, db, owner, tokens, "chat:oauth", "t-oauth", crypto::sha256_hex(tok_oauth.to_bytes()), raw)
-  debug_assert(match res_oauth { Ok(None) => true; _ => false }, "normal oauth must be ignored")
+  debug_assert(match res_oauth { Ok(Some(("cc-oauth", _))) => true; _ => false }, "normal oauth updates usage")
   let q_oauth = kust_stored_quota(db, "cc-oauth")
-  debug_assert(q_oauth.contains("\"scope\":\"Fable\"") && q_oauth.contains("\"usedPercent\":82") && !q_oauth.contains("\"usedPercent\":42"), "normal oauth preserves Fable: " + q_oauth)
-  debug_assert(kust_quota_hours_count(db, "cc-oauth") == 0L, "normal oauth writes no quota hours")
+  debug_assert(q_oauth.contains("\"usedPercent\":42") && q_oauth.contains("\"usedPercent\":55"), "updated 5h/7d: " + q_oauth)
+  debug_assert(q_oauth.contains("\"usedPercent\":12") && q_oauth.contains("\"usedPercent\":33"), "updated Opus/Sonnet: " + q_oauth)
+  debug_assert(q_oauth.contains("\"scope\":\"Fable\"") && q_oauth.contains("\"usedPercent\":82"), "preserved Fable scoped window: " + q_oauth)
+  debug_assert(q_oauth.contains("\"resetCount\":2") && q_oauth.contains("\"resetExpiries\"") && q_oauth.contains("\"resets\""), "preserved resets metadata: " + q_oauth)
+  debug_assert(q_oauth.contains("\"plan\":\"max\"") && q_oauth.contains("\"extraUsage\":true"), "preserved plan and extraUsage: " + q_oauth)
+  debug_assert(!q_oauth.contains("\"seenAt\""), "normal oauth must NOT write seenAt: " + q_oauth)
+  debug_assert(owner.quota_generation.get("cc-oauth").is_none(), "normal oauth must NOT set owner.quota_generation")
+  debug_assert(kust_quota_hours_count(db, "cc-oauth") == 1L, "normal oauth writes 1 quota hour")
 
-  // 2) Login without refreshToken but carrying user:profile scope: must not overwrite scoped Fable quota.
+  // 2) Login without refreshToken but carrying user:profile scope: treated as OAuth (not setup-token), losslessly merged, no seenAt.
   let res_ps = keep_usage(w, db, owner, tokens, "chat:profile-scope", "t-profile-scope", crypto::sha256_hex(tok_profile_scope.to_bytes()), raw)
-  debug_assert(match res_ps { Ok(None) => true; _ => false }, "user:profile token must be ignored")
+  debug_assert(match res_ps { Ok(Some(("cc-profile-scope", _))) => true; _ => false }, "user:profile token updates usage")
   let q_ps = kust_stored_quota(db, "cc-profile-scope")
-  debug_assert(q_ps.contains("\"scope\":\"Fable\"") && q_ps.contains("\"usedPercent\":82") && !q_ps.contains("\"usedPercent\":42"), "user:profile preserves Fable: " + q_ps)
-  debug_assert(kust_quota_hours_count(db, "cc-profile-scope") == 0L, "user:profile writes no quota hours")
+  debug_assert(q_ps.contains("\"scope\":\"Fable\"") && q_ps.contains("\"usedPercent\":82") && q_ps.contains("\"usedPercent\":42"), "user:profile merges and preserves Fable: " + q_ps)
+  debug_assert(!q_ps.contains("\"seenAt\""), "user:profile must NOT write seenAt: " + q_ps)
 
-  // 3) Borrowed profile even with setup-token credentials on disk: must not overwrite scoped Fable quota.
+  // 3) Borrowed and machine profiles: skipped completely.
   let res_b = keep_usage(w, db, owner, tokens, "chat:borrowed", "t-borrowed", crypto::sha256_hex(tok_borrowed.to_bytes()), raw)
   debug_assert(match res_b { Ok(None) => true; _ => false }, "borrowed profile must be ignored")
-  let q_b = kust_stored_quota(db, "cc-borrowed")
-  debug_assert(q_b.contains("\"scope\":\"Fable\"") && q_b.contains("\"usedPercent\":82") && !q_b.contains("\"usedPercent\":42"), "borrowed preserves Fable: " + q_b)
   debug_assert(kust_quota_hours_count(db, "cc-borrowed") == 0L, "borrowed writes no quota hours")
 
-  // 4) Local non-borrowed setup-token profile: continues to apply rate_limit_event readings.
+  let res_m = keep_usage(w, db, owner, tokens, "chat:machine", "t-machine", crypto::sha256_hex(tok_machine.to_bytes()), raw)
+  debug_assert(match res_m { Ok(None) => true; _ => false }, "machine profile must be ignored")
+  debug_assert(kust_quota_hours_count(db, "cc-machine") == 0L, "machine writes no quota hours")
+
+  // 4) Restricted, login, and auth_revoked profiles: never overwritten.
+  let res_r = keep_usage(w, db, owner, tokens, "chat:restricted", "t-restricted", crypto::sha256_hex(tok_restricted.to_bytes()), raw)
+  debug_assert(match res_r { Ok(None) => true; _ => false }, "restricted profile must be ignored")
+  debug_assert(kust_stored_quota(db, "cc-restricted").contains("\"restricted\":true"), "restricted preserved")
+
+  let res_l = keep_usage(w, db, owner, tokens, "chat:login", "t-login", crypto::sha256_hex(tok_login.to_bytes()), raw)
+  debug_assert(match res_l { Ok(None) => true; _ => false }, "login profile must be ignored")
+  debug_assert(!kust_stored_quota(db, "cc-login").contains("\"usedPercent\":42"), "login quota untouched")
+
+  let res_rv = keep_usage(w, db, owner, tokens, "chat:revoked", "t-revoked", crypto::sha256_hex(tok_revoked.to_bytes()), raw)
+  debug_assert(match res_rv { Ok(None) => true; _ => false }, "auth_revoked profile must be ignored")
+  debug_assert(!kust_stored_quota(db, "cc-revoked").contains("\"usedPercent\":42"), "revoked quota untouched")
+
+  // 5) Local non-borrowed setup-token profile: keeps original contract (seenAt + owner.quota_generation).
   let res_s = keep_usage(w, db, owner, tokens, "chat:setup", "t-setup", crypto::sha256_hex(tok_setup.to_bytes()), raw)
   debug_assert(match res_s { Ok(Some(("cc-setup", _))) => true; _ => false }, "local setup-token updates usage")
   let q_s = kust_stored_quota(db, "cc-setup")
-  debug_assert(q_s.contains("\"usedPercent\":42") && q_s.contains("\"usedPercent\":55"), "local setup-token recorded 42% / 55%: " + q_s)
-  debug_assert(kust_quota_hours_count(db, "cc-setup") == 1L, "local setup-token writes 1 quota hour")
+  debug_assert(q_s.contains("\"usedPercent\":42") && q_s.contains("\"seenAt\""), "local setup-token records seenAt: " + q_s)
+  debug_assert(owner.quota_generation.get("cc-setup") == Some(crypto::sha256_hex(tok_setup.to_bytes())), "setup-token sets owner.quota_generation")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "keep_usage_actor_classified OAuth 60s write throttle, 5h..7h fallback deferral, and share.status alignment" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("keep-usage-oauth-throttle")
+  let (door, pool) = br_make_door(dir)
+  let db = sched_db()
+  let owner = wt_test_owner(dir)
+  let tok = "sk-ant-oat01-throttle"
+  let gen = crypto::sha256_hex(tok.to_bytes())
+  let base = 1800000000000L
+  kust_write_creds(dir, "cc", tok, Some("sk-ant-ort01-ref"), ["user:inference", "user:profile"], base + 3600000L)
+  let cfg = base_codec::json_obj([("profiles", base_codec::json_arr([kust_profile_entry("cc", false)]))])
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384, false), "write config.json")
+  kust_seed_session(db, owner, "s1", "t1", "cc")
+  keep_quota_at(db, "cc", kust_rich_oauth_quota(base - 120000L), base - 120000L)
+
+  let token_fn = fn(id : String) -> Option[String] { if id == "cc" { Some(tok) } else { None } }
+  let is_setup_fn = fn(_ : String) -> Bool { false }
+  let raw_30 = "{\"unifiedWindows\":{\"five_hour\":{\"utilization\":0.30,\"status\":\"allowed\"},\"seven_day\":{\"utilization\":0.20,\"status\":\"allowed\"}}}"
+  let raw_35 = "{\"unifiedWindows\":{\"five_hour\":{\"utilization\":0.35,\"status\":\"allowed\"},\"seven_day\":{\"utilization\":0.20,\"status\":\"allowed\"}}}"
+  let raw_100 = "{\"unifiedWindows\":{\"five_hour\":{\"utilization\":1.0,\"status\":\"rejected\"},\"seven_day\":{\"utilization\":0.20,\"status\":\"allowed\"}}}"
+
+  // 1) Value change writes immediately and defers claude_due to base + 6h (random=0.5).
+  let r1 = keep_usage_actor_classified(db, owner, door, "s1", "t1", gen, raw_30, base, base, token_fn, is_setup_token=is_setup_fn, random=fn() { 0.5 })
+  debug_assert(r1 is Ok(Some(("cc", false, true, false))), "changed value writes immediately")
+  debug_assert(kust_stored_quota_at(db, "cc") == base, "DB updated at base")
+  debug_assert(door.tokens.claude_due.get("cc") == Some(base + 21600000L), "claude_due deferred to +6h")
+
+  // 2) Identical value within 60s (+30s): throttled (changed=false, no DB write, no PendingStatusWrites), claude_due NOT re-rolled.
+  let r2 = keep_usage_actor_classified(db, owner, door, "s1", "t1", gen, raw_30, base + 30000L, base + 30000L, token_fn, is_setup_token=is_setup_fn, random=fn() { 1.0 })
+  debug_assert(r2 is Ok(Some(("cc", false, false, false))), "identical within 60s throttled")
+  debug_assert(kust_stored_quota_at(db, "cc") == base, "DB timestamp unchanged when throttled")
+  debug_assert(!door.tokens.status_writes.rows.contains("cc"), "no pending status write queued when throttled")
+  debug_assert(door.tokens.claude_due.get("cc") == Some(base + 21600000L), "claude_due not re-rolled while >= now+5h")
+
+  // 3) Identical value at >=60s (+60s): writes through.
+  let r3 = keep_usage_actor_classified(db, owner, door, "s1", "t1", gen, raw_30, base + 60000L, base + 60000L, token_fn, is_setup_token=is_setup_fn, random=fn() { 0.0 })
+  debug_assert(r3 is Ok(Some(("cc", false, true, false))), "identical at >=60s writes")
+  debug_assert(kust_stored_quota_at(db, "cc") == base + 60000L, "DB updated at +60s")
+
+  // 4) Backwards wall-clock jump (at < last_at): writes immediately instead of getting stuck.
+  let r_back = keep_usage_actor_classified(db, owner, door, "s1", "t1", gen, raw_30, base + 61000L, base + 50000L, token_fn, is_setup_token=is_setup_fn, random=fn() { 0.0 })
+  debug_assert(r_back is Ok(Some(("cc", false, true, false))), "clock backwards writes immediately")
+
+  // 5) Value change within 60s (+55s): writes immediately.
+  let r4 = keep_usage_actor_classified(db, owner, door, "s1", "t1", gen, raw_35, base + 62000L, base + 55000L, token_fn, is_setup_token=is_setup_fn, random=fn() { 0.0 })
+  debug_assert(r4 is Ok(Some(("cc", false, true, false))), "value change bypasses 60s throttle")
+
+  // 6) Urgent 100%/rejected and recovery bypass 60s throttle immediately.
+  let r5 = keep_usage_actor_classified(db, owner, door, "s1", "t1", gen, raw_100, base + 63000L, base + 56000L, token_fn, is_setup_token=is_setup_fn, random=fn() { 0.0 })
+  debug_assert(r5 is Ok(Some(("cc", true, true, true))), "100%/rejected bypasses throttle urgently")
+  let r6 = keep_usage_actor_classified(db, owner, door, "s1", "t1", gen, raw_35, base + 64000L, base + 57000L, token_fn, is_setup_token=is_setup_fn, random=fn() { 0.0 })
+  debug_assert(r6 is Ok(Some(("cc", true, true, true))), "recovery from 100% bypasses throttle urgently")
+
+  // 7) Longer Retry-After / backoff (10h) is NEVER shortened by passive deferral.
+  let long_backoff = base + 36000000L
+  door.tokens.quota_backoff.set("cc", (1, long_backoff))
+  door.tokens.claude_due.set("cc", long_backoff)
+  let _ = keep_usage_actor_classified(db, owner, door, "s1", "t1", gen, raw_35, base + 70000L, base + 120000L, token_fn, is_setup_token=is_setup_fn, random=fn() { 0.0 })
+  debug_assert(door.tokens.claude_due.get("cc") == Some(long_backoff), "longer Retry-After/backoff never shortened")
+
+  // 8) share.status within 5h..7h window returns cached quota without submitting active QuotaAny; manual refresh still works.
+  door.tokens.clear_quota_backoff("cc")
+  door.tokens.claude_due.set("cc", base + 21600000L)
+  let peer_at = base + 10800000L // +3h, well past 30m min_fresh but inside 6h passive deferral
+  let peer_inbox = host_mesh::PlaneInbox::new()
+  let req = host_mesh::PeerRequest::local("ws1", "st-b", "{}", peer_inbox)
+  let _ = door.handle_host_status_ask(Some(w), db, "cc", false, "", req, peer_at)
+  debug_assert(ssr_take_answer(peer_inbox) is Some(Ok(_)), "share.status answered from cache")
+  debug_assert(ajq_drain_pool_jobs(pool).length() == 0, "share.status must not submit active QuotaAny within 5h..7h window")
+  let inbox = host_mesh::PlaneInbox::new()
+  let ask = host_mesh::MemberAsk::new(pm_viewer("owner"), "POST", "/profiles/cc/quota", "{}", "", 999L, inbox)
+  debug_assert(door.submit_quota("cc", kust_profile_entry("cc", false), Some(ask)), "manual quota refresh still submits immediately")
+  debug_assert(ajq_drain_pool_jobs(pool).length() == 1, "manual refresh enqueued 1 job")
 
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
