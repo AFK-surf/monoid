@@ -3,6 +3,7 @@ package dev.mbui;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.Application;
+import android.content.Intent;
 import android.os.Bundle;
 
 /**
@@ -84,7 +85,19 @@ public final class StillfailApp extends Application {
                 if (a instanceof MainActivity) startAhead(a);
             }
 
-            @Override public void onActivityCreated(Activity a, Bundle saved) {}
+            // After process death Android restores the original launch intent, even though Notices.from
+            // cleared the activity's copy. Drop that tap inside super.onCreate, before Invar reads it again.
+            // Fresh taps on this singleTask activity still arrive through onNewIntent.
+            @Override public void onActivityCreated(Activity a, Bundle saved) {
+                if (saved == null || a.getClass() != MainActivity.class) return;
+                Intent intent = a.getIntent();
+                if (intent == null) return;
+                intent.removeExtra(Notices.OPENS);
+                if (Intent.ACTION_VIEW.equals(intent.getAction())
+                        && ("https".equals(intent.getScheme()) || "http".equals(intent.getScheme()))) {
+                    intent.setData(null);
+                }
+            }
             @Override public void onActivityStarted(Activity a) {
                 if (a instanceof MainActivity) { mainStarted++; syncHostVisible(); }
             }
