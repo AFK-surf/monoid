@@ -1380,6 +1380,7 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/pion-station-words.allow",
     "scripts/pion-tui-words.allow",
     "scripts/pion-ui-words.allow",
+    "scripts/pipeline-closure.rb",
     "scripts/plan-covers.ts",
     "scripts/plan-inline-guards.sh",
     "scripts/plan-job.sh",
