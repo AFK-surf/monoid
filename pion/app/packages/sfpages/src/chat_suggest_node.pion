@@ -29,6 +29,7 @@ let suggest_lines : Int = 5
 fn suggest_end(src : sfbase::Source, r : sfbase::ChatRef, view : () -> sfbase::ChatView, last : () -> Option[(Double, Bool)]) -> Option[(Double, Double)] {
   guard sfbase::suggests_on.v && !src.read_only else { return Option::None }
   let v = view()
+  guard sfbase::suggest_pref_enabled(r.station, v.me) else { return Option::None }
   guard v.thread is Some(thread) && !v.newer && !v.archived && !v.offline && !v.pending && v.moving is Option::None else { return Option::None }
   guard v.asks.is_empty() && v.outbox.is_empty() && !collections::arr_iter(v.agents).any(sfbase::at_work) else { return Option::None }
   guard sfbase::sending_now(r.station + "\u{1}" + r.session).is_empty() else { return Option::None }
