@@ -1,7 +1,4 @@
-import "codec"
-import "collections"
 import "plugin_proto" as proto
-import "settings"
 import "sf"
 import "signals"
 
@@ -19,6 +16,9 @@ import "signals"
 // Signing in is the app's to show, never the plugin's: while one is under way the app's own panel
 // (plugin_view_signin_node.pion) stands in the tree's place, naming the plugin as the manifest the workspace approved
 // does and the site as the core says it, with the code to type there. The plugin is told only whether the person signed in.
+//
+// How the core is asked is plugin_view_reach.pion's. A browser has neither (the core refuses both there), so its build
+// carries plugin_view_reach_web.pion instead, which answers as pv_ask_nowhere does.
 
 ///|
 /// The presses of a view waiting for an answer at once.
@@ -29,6 +29,8 @@ pub let plugin_view_chains_most : Int = 8
 /// goes on with.
 struct PvChain {
   op : Int
+  /// The person's press it is of (plugin_pages_pressed), 0 where it is of none: what a second page opens for.
+  press : Int
   mut steps : Int64
   mut state : String
   mut results : Array[proto::AsyncResult]
@@ -40,8 +42,8 @@ struct PvChain {
 }
 
 ///|
-fn pv_chain(op : Int) -> PvChain {
-  PvChain::{ op, steps: 0L, state: "", results: [], left: 0, over: false, shown: false }
+fn pv_chain(op : Int, press : Int) -> PvChain {
+  PvChain::{ op, press, steps: 0L, state: "", results: [], left: 0, over: false, shown: false }
 }
 
 ///|
@@ -128,104 +130,15 @@ fn pv_cut(v : PluginView) -> Unit {
 }
 
 ///|
-/// The core's params for a call of this view: its workspace, station, plugin and module, and `more`.
-fn pv_params(v : PluginView, more : Array[(String, codec::Json)]) -> codec::Json {
-  let ps = [
-    ("workspace", codec::Json::String(v.ws)),
-    ("station", codec::Json::String(v.station)),
-    ("id", codec::Json::String(v.plugin)),
-    ("sha256", codec::Json::String(v.sha)),
-  ]
-  codec::Json::Object(collections::ordered_map_from_array(collections::arr_concat(ps, more)))
-}
-
-///|
-/// A failed call's code: the core's own word where it is one a view is promised, else `other`.
-fn pv_failed(id : Int64, e : codec::Json, other : String) -> proto::AsyncResult {
-  let code = settings::text(Some(e), "code")
-  let said = settings::text(Some(e), "message")
-  match code {
-    "signin_required" | "signin_cancelled" | "signin_denied" | "signin_expired" | "signin_unavailable" | "network" | "http_too_large" | "concurrency" =>
-    proto::AsyncResult::Failed(id, code, said)
-    _ => proto::AsyncResult::Failed(id, other, said)
-  }
-}
-
-///|
-/// Effect `e` (an HTTP request or a sign-in) asked of the core, `k` told its outcome once.
-fn pv_ask(v : PluginView, e : proto::Effect, k : (proto::AsyncResult) -> Unit) -> Unit {
-  let src = match v.src {
-    Some(s) => s
-    Option::None => return k(proto::AsyncResult::Failed(proto::effect_id(e), "network", "this view reaches nothing here"))
-  }
-  match e {
-    proto::Effect::HttpRequest(id, http_method, url, headers, body, secret_ref, enc) => {
-      let hs : Array[codec::Json] = []
-      for h in headers {
-        hs.push(codec::Json::Array([codec::Json::String(h.name), codec::Json::String(h.value)]))
-      }
-      let params = pv_params(v, [
-        ("method", codec::Json::String(http_method)),
-        ("url", codec::Json::String(url)),
-        ("headers", codec::Json::Array(hs)),
-        ("body", codec::Json::String(body)),
-        ("bodyEncoding", codec::Json::String(enc)),
-        ("secretRef", codec::Json::String(secret_ref)),
-      ])
-      (src.read_bytes)("plugin.view.http", params, fn(r) {
-        k(match r {
-          Ok((said, bytes)) => pv_answered(id, said, bytes)
-          Err(e) => pv_failed(id, e, "network")
-        })
-      })
-    }
-    proto::Effect::UiSignin(id, key, "begin") => pv_signin_begin(v, src, id, key, k)
-    proto::Effect::UiSignin(id, key, action) => {
-      let name = if action == "out" { "plugin.view.signin.out" } else { "plugin.view.signin.status" }
-      (src.call)(name, pv_params(v, [("key", codec::Json::String(key))]), fn(r) {
-        k(match r {
-          Ok(j) => pv_signed(id, settings::flag(Some(j), "signedIn"), true)
-          Err(e) if settings::text(Some(e), "code") == "unsupported" => pv_signed(id, false, false)
-          Err(e) => pv_failed(id, e, "signin_unavailable")
-        })
-      })
-    }
-    _ => k(proto::AsyncResult::Failed(proto::effect_id(e), "unsupported", "not a view's"))
-  }
-}
-
-///|
-fn pv_answered(id : Int64, said : codec::Json, bytes : Bytes) -> proto::AsyncResult {
-  let hs : Array[proto::Header] = []
-  for h in settings::items(Some(said), "headers") {
-    match h {
-      codec::Json::Array(nv) if nv.length() == 2 =>
-      match (nv[0], nv[1]) {
-        (codec::Json::String(name), codec::Json::String(value)) => hs.push(proto::Header::{ name, value })
-        _ => ()
-      }
-      _ => ()
-    }
-  }
-  let status = match settings::field(Some(said), "status") {
-    Some(codec::Json::Number(n, _)) => n.to_int()
-    _ => 0
-  }
-  proto::AsyncResult::HttpResponse(id, status, hs, bytes.to_string())
-}
-
-///|
 /// What a view is told of a sign-in: whether its person is signed in, and whether they can be here.
 fn pv_signed(id : Int64, on : Bool, available : Bool) -> proto::AsyncResult {
   proto::AsyncResult::RpcReply(id, proto::obj([("signedIn", proto::Json::Bool(on)), ("available", proto::Json::Bool(available))]))
 }
 
 ///|
-/// Has the person sign in for `key`: the code asked for and shown, `k` told as they did, refused, or closed it. Any other
-/// under way in the view is given up.
-fn pv_signin_begin(v : PluginView, src : Source, id : Int64, key : String, k : (proto::AsyncResult) -> Unit) -> Unit {
-  plugin_view_signin_close(v)
-  let site = match v.manifest {
+/// The site `key`'s sign-in goes to, as the approved manifest says it.
+fn pv_signin_site(v : PluginView, key : String) -> String {
+  match v.manifest {
     Some(m) =>
     match proto::signin_of(m, key) {
       Some(g) => g.site
@@ -233,50 +146,29 @@ fn pv_signin_begin(v : PluginView, src : Source, id : Int64, key : String, k : (
     }
     Option::None => ""
   }
+}
+
+///|
+/// A sign-in of `v`'s begun, any other under way in it given up.
+fn pv_signin_opened(v : PluginView, id : Int64, k : (proto::AsyncResult) -> Unit) -> PvSignin {
+  plugin_view_signin_close(v)
   let s = PvSignin::{ id, flow: "", over: false, k }
   v.signing = Some(s)
-  v.signin.set(PluginSigninShown::Asking(site))
-  (src.call)("plugin.view.signin.begin", pv_params(v, [("key", codec::Json::String(key))]), fn(r) {
-    match r {
-      Ok(j) => {
-        let flow = settings::text(Some(j), "flow")
-        if s.over {
-          return pv_signin_cancel(v, src, flow)
-        }
-        s.flow = flow
-        // (the site the core holds the sign-in to, by the registry's manifest as it reads it)
-        v.signin.set(PluginSigninShown::Code(settings::text(Some(j), "site"), settings::text(Some(j), "userCode"), settings::text(Some(j), "verificationUri")))
-        (src.call)("plugin.view.signin.wait", pv_flow_params(v, flow), fn(r) {
-          // (over already: nothing to tell the core)
-          s.flow = ""
-          match r {
-            Ok(j) => {
-              let on = settings::flag(Some(j), "signedIn")
-              if on && !s.over && settings::text(Some(j), "kept") == "run" {
-                toast_later(sf::t("web-pages.plugins.view.signin.runOnly"))
-              }
-              pv_signin_end(v, s, pv_signed(id, on, true))
-            }
-            Err(e) => pv_signin_end(v, s, pv_failed(id, e, "signin_unavailable"))
-          }
-        })
-      }
-      // (said till the person closes it)
-      Err(e) if settings::text(Some(e), "code") == "unsupported" => if !s.over { v.signin.set(PluginSigninShown::Elsewhere(site)) }
-      Err(e) => pv_signin_end(v, s, pv_failed(id, e, "signin_unavailable"))
+  s
+}
+
+///|
+/// Effect `e` where a view reaches nothing (a browser): no request is made, nobody is signed in, and one who asks to is
+/// told where they can, till they close it.
+fn pv_ask_nowhere(v : PluginView, e : proto::Effect, k : (proto::AsyncResult) -> Unit) -> Unit {
+  match e {
+    proto::Effect::HttpRequest(id, _, _, _, _, _, _) => k(proto::AsyncResult::Failed(id, "network", "not in a browser"))
+    proto::Effect::UiSignin(id, key, "begin") => {
+      pv_signin_opened(v, id, k) |> ignore
+      v.signin.set(PluginSigninShown::Elsewhere(pv_signin_site(v, key)))
     }
-  })
-}
-
-///|
-fn pv_flow_params(v : PluginView, flow : String) -> codec::Json {
-  codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String(v.ws)), ("flow", codec::Json::String(flow))]))
-}
-
-///|
-fn pv_signin_cancel(v : PluginView, src : Source, flow : String) -> Unit {
-  if flow != "" {
-    (src.call)("plugin.view.signin.cancel", pv_flow_params(v, flow), fn(_) { () })
+    proto::Effect::UiSignin(id, _, _) => k(pv_signed(id, false, false))
+    _ => k(proto::AsyncResult::Failed(proto::effect_id(e), "unsupported", "not a view's"))
   }
 }
 
