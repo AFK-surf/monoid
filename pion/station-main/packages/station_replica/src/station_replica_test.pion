@@ -131,8 +131,17 @@ test "backup_config validation and strict secret hiding" {
   ])
   let norm = read_backup_config(raw_cfg, home="ws")
   assert(norm.mode == "auto")
+  assert(norm.stations.length() == 0)
+  assert(norm.accept_others)
   assert(norm.upload_mbps == 12.0)
   assert(norm.s3.length() == 1)
+  // Omitted, null, and unknown peer backup settings default to off.
+  let def_cfg = read_backup_config(base_codec::json_null())
+  assert(def_cfg.mode == "manual" && def_cfg.stations.length() == 0 && !def_cfg.accept_others)
+  let empty_cfg = read_backup_config(base_codec::json_obj([("backup", base_codec::json_obj([]))]))
+  assert(empty_cfg.mode == "manual" && empty_cfg.stations.length() == 0 && !empty_cfg.accept_others)
+  let bogus_cfg = read_backup_config(base_codec::json_obj([("backup", base_codec::json_obj([("stations", base_codec::json_str("bogus"))]))]))
+  assert(bogus_cfg.mode == "manual" && bogus_cfg.stations.length() == 0 && !bogus_cfg.accept_others)
   let view = build_backup_view(
     norm,
     [],

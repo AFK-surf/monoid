@@ -455,11 +455,11 @@ pub fn read_backup_config(raw_config : base_codec::Json, home : String = "") -> 
     Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
     _ => base_codec::json_obj([])
   }
-  let mut is_manual = false
+  let mut is_manual = true
   let stations : Array[String] = []
   match base_codec::json_get(b, "stations") {
+    Some(base_codec::Json::Str("auto")) => is_manual = false
     Some(base_codec::Json::Arr(xs)) => {
-      is_manual = true
       let seen : Map[String, Bool] = Map::new()
       for i in 0..<xs.length() {
         match xs[i] {
@@ -480,7 +480,7 @@ pub fn read_backup_config(raw_config : base_codec::Json, home : String = "") -> 
     }
     _ => ()
   }
-  let accept_others = station_common::json_bool_field(b, "acceptOthers").unwrap_or(true)
+  let accept_others = station_common::json_bool_field(b, "acceptOthers").unwrap_or(false)
   let s3 : Array[NormalizedS3Target] = []
   let seen : Map[String, Bool] = Map::new()
   // (one neither read nor lost: a save writes it back)

@@ -50,6 +50,7 @@ test "replica spool paths require one named part under the expected root" {
 test "replica spooled CAS and batches publish once, reject bad input and remove every part" (w : World) {
   station_sys::set_world(w)
   let (parent,data) = rw3_tmp("copies-spool")
+  debug_assert(station_sys::write_file_atomic(data + "/config.json","{\"backup\":{\"acceptOthers\":true}}".to_bytes()),"accept copies")
   let root = kept_root(data)
   let h = rw3_make_handle(data)
   let inbox = host_mesh::PlaneInbox::new()
@@ -130,6 +131,7 @@ test "replica wire refusals skip hello, timeouts send one probe and incoming pro
   let before = gate.note_failure(key,"",RG_T0)
   c.old.set(peer,true)
   let hello = c.hello_request(w,ws,probe=true)
+  debug_assert(station_sys::write_file_atomic(data + "/config.json","{\"backup\":{\"acceptOthers\":true}}".to_bytes()),"accept copies")
   let inbox = host_mesh::PlaneInbox::new()
   let r = host_mesh::PeerRequest::local(ws,peer,base_codec::json_stringify(hello),inbox)
   serve_replica(data,kept_root(data),r,c.handle,fn() -> Int64 { RG_T0 })
@@ -202,6 +204,7 @@ test "replica Windows realpath normalization feeds spool_part_name" {
 test "replica inbound spool publish, head patch and cold restart readback" (w : World) {
   station_sys::set_world(w)
   let (parent,data) = rw3_tmp("inbound")
+  debug_assert(station_sys::write_file_atomic(data + "/config.json","{\"backup\":{\"acceptOthers\":true}}".to_bytes()),"accept copies")
   let root = kept_root(data)
   let dir = root + "/.spool"
   debug_assert(station_sys::mkdir_p(dir),"create spool")
@@ -217,7 +220,7 @@ test "replica inbound spool publish, head patch and cold restart readback" (w : 
     let request = req(method,RW3_HOME,RW3_ORIGIN,fields)
     let r = host_mesh::PeerRequest::local(RW3_HOME,RW3_ORIGIN,base_codec::json_stringify(request),inbox,spool=spool)
     // A missing probe path keeps the injected disk state independent of the host's free space.
-    serve_replica(data + "/missing",root,r,h,fn() -> Int64 { RG_T0 })
+    serve_replica_with(data,data + "/missing",root,r,h,fn() -> Int64 { RG_T0 })
     debug_assert(station_sys::read_dir(dir).unwrap_or(["?"]).length() == 0,method + " left a part")
     rw3_recv_answer(inbox)
   }

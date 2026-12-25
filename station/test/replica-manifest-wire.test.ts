@@ -107,7 +107,7 @@ const readsUnder = (readOf: Map<string, number>, dir: string, hashes: Iterable<s
 test("hello and held say `manifest` and `light` among the heads a station takes, and PeerPlace learns it from held", async () => {
   assert.deepEqual([...REPLICA_HEADS], ["patch", "manifest", "light"]);
   const place = new FolderPlace(tmp("w32-wire-serve"));
-  const handler = serve({ place, inWorkspace: () => true, hello: () => [], chat: async () => { throw new Error("unused"); } });
+  const handler = serve({ place, inWorkspace: () => true, acceptOthers: () => true, hello: () => [], chat: async () => { throw new Error("unused"); } });
   const hello = await handler(sid("d"), { method: "replica.hello", workspace: HOME, formerly: [], acceptCopies: true, heads: [...REPLICA_HEADS] }, HOME);
   assert.ok(Array.isArray(hello.heads) && hello.heads.includes("manifest"), "hello answers manifest");
   assert.ok(hello.heads.includes("light"), "hello answers light");

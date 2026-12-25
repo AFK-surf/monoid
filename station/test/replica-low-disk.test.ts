@@ -79,6 +79,7 @@ class LowDiskMesh {
       fibers,
       changed: () => {},
       restart: async () => null,
+      backup: () => ({ mode: "auto", stations: [], acceptOthers: true, s3: [] }),
       ...(opts?.diskSpace !== undefined ? { diskSpace: opts.diskSpace } : {}),
     });
     bus.on("replica.", node.copies.answers());
@@ -305,6 +306,7 @@ test("stale replica.hello reply with acceptCopies=true arriving after heard(acce
     fibers,
     changed: () => {},
     restart: async () => null,
+    backup: () => ({ mode: "auto", stations: [], acceptOthers: true, s3: [] }),
   });
   closing.push(async () => {
     await originCopies.close();
@@ -362,6 +364,7 @@ test("reverse out-of-order replica.hello: older hello(false) arriving after newe
     fibers,
     changed: () => {},
     restart: async () => null,
+    backup: () => ({ mode: "auto", stations: [], acceptOthers: true, s3: [] }),
   });
   closing.push(async () => {
     await originCopies.close();

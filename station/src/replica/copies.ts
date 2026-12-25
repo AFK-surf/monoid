@@ -35,7 +35,7 @@ import { type S3ClientOptions, S3HttpError, S3Place } from "./s3.ts";
 import { RetryGate, s3RetryFingerprint } from "./retry-gate.ts";
 import { CHAT_READ_TIMEOUT, type ChatCopy, type ChatReading, newestWhole, readChatSoon } from "./chat.ts";
 
-const DEFAULT_BACKUP: NormalizedBackupConfig = { mode: "auto", stations: [], acceptOthers: true, s3: [] };
+const DEFAULT_BACKUP: NormalizedBackupConfig = { mode: "manual", stations: [], acceptOthers: false, s3: [] };
 export type RestoreFrom = { station: string } | { s3: string };
 
 /// What the store says is gathered this long before the export's thread is told (a burst of changes, one pass).

@@ -134,6 +134,8 @@ fn copies_close_passes(w : World, root : String, case : String) -> Unit {
   if case == "more" || case == "overlap" || case == "hung" {
     // seed `replica/own` so `has_replica_work()` triggers the initial pass on these peerless fixtures
     debug_assert(station_sys::mkdir_p(data + "/replica/own"), "mkdir replica own")
+  } else if case == "idle" {
+    debug_assert(station_sys::write_file_atomic(data + "/config.json", "{\"backup\":{\"stations\":\"auto\"}}".to_bytes()), "enable peer backup")
   }
   let busy_db = if case == "busy-stamps" {
     let config = "{\"backup\":{\"s3\":[{\"id\":\"test\",\"name\":\"Test\",\"endpoint\":\"http://127.0.0.1:9\",\"bucket\":\"test-bucket\",\"accessKeyId\":\"synthetic-ak\",\"secretAccessKey\":\"synthetic-sk\",\"encryptionKey\":\"" + CL_ORIGIN + "\"}]}}"

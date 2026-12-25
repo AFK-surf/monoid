@@ -376,6 +376,7 @@ fn cl_serve_kept(root : String, ws : String, req_str : String, bytes : Option[By
 fn test_low_disk_live_failover(w : World, root : String) -> Unit {
   let data = root + "/ld-origin"
   debug_assert(station_sys::mkdir_p(data + "/replica"), "mkdir ld")
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", "{\"backup\":{\"stations\":\"auto\",\"acceptOthers\":true}}".to_bytes()), "enable peer backup")
   let db = cl_init_db(data + "/stillfail.db")
   let _ = cl_insert_chat(db, data, "chat:refusal-1", 2)
 
@@ -532,6 +533,7 @@ fn test_stations_live_handover(w : World, root : String) -> Unit {
   let kept1 = root + "/st-kept-1"
   let kept2 = root + "/st-kept-2"
   debug_assert(station_sys::mkdir_p(data + "/replica") && station_sys::mkdir_p(kept1) && station_sys::mkdir_p(kept2), "mkdir st")
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", "{\"backup\":{\"stations\":\"auto\",\"acceptOthers\":true}}".to_bytes()), "enable peer backup")
   let db = cl_init_db(data + "/stillfail.db")
   for i in 0..<5 { let _ = cl_insert_chat(db, data, "chat:day-" + i.to_string(), 4) }
 

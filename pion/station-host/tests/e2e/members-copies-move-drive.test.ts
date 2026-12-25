@@ -126,7 +126,7 @@ test("members' copies, retire, move stop and drive watch over the member door; s
     const cfg = JSON.parse(readFileSync(join(a.data, "config.json"), "utf8"));
     assert.equal(cfg.language, "en", "the rest of config.json kept");
     assert.deepEqual(cfg.backup, {
-      stations: "auto", acceptOthers: false,
+      stations: [], acceptOthers: false,
       s3: [],
       uploadMbps: 4,
     });

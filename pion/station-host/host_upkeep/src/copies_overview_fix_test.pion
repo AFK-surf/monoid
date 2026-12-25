@@ -41,7 +41,7 @@ fn cof_make_copies(data : String, plane : host_mesh::PlaneInbox, handle : Copies
     places_at: -1L,
     places_tries: 0,
     disk_at: -1L,
-    backup: station_replica::read_backup_config(base_codec::json_null()),
+    backup: station_replica::read_backup_config(base_codec::json_obj([("backup", base_codec::json_obj([("stations", base_codec::json_str("auto")), ("acceptOthers", base_codec::json_bool(true))]))])),
     told_sessions: [],
     told_threads: [],
     removed_sessions: [],
@@ -1228,6 +1228,10 @@ test "L3(Rank 1): places_changed and backup_changed skip export on empty idle st
   c.backup.s3.clear()
 
   c.of.set(ws, [here, peer])
+  // Default config disables peer backup, so a peer in the roster alone does not schedule replica work.
+  c.backup = station_replica::read_backup_config(base_codec::json_null())
+  debug_assert(!c.has_replica_work(), "default off backup with peer in roster has no replica work")
+  c.backup = station_replica::read_backup_config(base_codec::json_obj([("backup", base_codec::json_obj([("stations", base_codec::json_str("auto")), ("acceptOthers", base_codec::json_bool(true))]))]))
   debug_assert(c.has_replica_work(), "non-empty targets(ws) triggers pass")
   c.backup_changed(2000L)
   debug_assert(c.gather_at == 2000L + GATHER_MS, "backup_changed schedules gather_at when peer keeper exists")
@@ -1271,7 +1275,7 @@ test "L3(Rank 1): places_changed and backup_changed skip export on empty idle st
   c.transcript_sessions.clear()
 
   // includeTranscripts=true with mode=auto sets want_transcripts in backup_changed and schedules gather_at.
-  c.backup = station_replica::read_backup_config(base_codec::json_obj([("backup", base_codec::json_obj([("includeTranscripts", base_codec::json_bool(true))]))]))
+  c.backup = station_replica::read_backup_config(base_codec::json_obj([("backup", base_codec::json_obj([("stations", base_codec::json_str("auto")), ("includeTranscripts", base_codec::json_bool(true))]))]))
   c.backup_changed(3000L)
   debug_assert(c.want_transcripts && c.gather_at == 3000L + GATHER_MS, "backup_changed schedules gather_at when wants_transcripts is true")
   c.want_transcripts = false
