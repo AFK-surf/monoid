@@ -30,6 +30,8 @@ Real Android Doze / OEM background socket freezing, carrier CGNAT half-open TCP 
 - **`mesh.race`** (enriched):
   - `stillfail.race` (`old|new|neither`), `stillfail.wake`, `stillfail.main_timed_out`, `stillfail.pinned`, `stillfail.via`
 - **`mesh.connect` / `mesh.route` / `mesh.path`** (existing): per-dial timing (`onto_ms`, `dialled_ms`, `credential_ms`), relay failover reasons, and path loss.
+- **`mesh.open`** (`open_watch.pion`): one request whose stream took at least 1 s to open on its link, a child of the request's span. A slow request without one waited for its answer.
+  - `stillfail.ms`, `stillfail.streams` (streams of the app's own open on the link meanwhile; near 100 the app itself filled it) and `stillfail.outcome`: `opened`, `replaced` (the link was taken for gone after 5 s), `lost` (the link ended otherwise) or `left` (the request was cancelled).
 
 ## Pillar 2: Loading (Cold Start, Wake HTTP Fanout, Chat Open)
 

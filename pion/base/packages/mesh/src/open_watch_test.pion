@@ -1,0 +1,224 @@
+// A link whose other end gives no room for another stream while it still answers pings (`open_watch.pion`): taken for
+// gone once a stream waited 5 s to open, never for a slow answer, a program that slept, or streams of our own.
+
+fn ow_must(cond : Bool, what : String) -> Unit {
+  if !cond { panic("open_watch: " + what) }
+}
+
+struct OwSpan {
+  name : String
+  parent : Option[String]
+  attrs : Array[String]
+  mut failed : Bool
+  mut ended : Int
+}
+
+fn ow_trace(spans : Array[OwSpan]) -> Trace {
+  Trace::{
+    peer_key: "peer",
+    start_fn: fn(name : String, parent : Option[String]) -> Span {
+      if name != "mesh.open" { return Span::none() }
+      let rec = OwSpan::{ name, parent, attrs: [], failed: false, ended: 0 }
+      spans.push(rec)
+      let say = fn(key : String, v : SpanValue) -> Unit {
+        match v {
+          SpanValue::Str(text) => if key != "peer" { rec.attrs.push(key + "=" + text) }
+          SpanValue::Int(n) => rec.attrs.push(key + "=" + n.to_string())
+          _ => ()
+        }
+      }
+      Span::{ ..Span::none(), set_fn: say, own_fn: say, fail_fn: fn() { rec.failed = true }, end_fn: fn() { rec.ended += 1 } }
+    },
+  }
+}
+
+struct OwAsk {
+  mut reply : Option[Reply]
+  mut failed : Bool
+  fiber : Array[effect::Fiber[Unit]]
+}
+
+/// A request asked on a link, its body left unread.
+fn ow_ask(net : SimNet, link : Link, headers : Array[(String, String)] = []) -> OwAsk {
+  let ask = OwAsk::{ reply: None, failed: false, fiber: [] }
+  ask.fiber.push(net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    link.request_k("GET", "/ow", fn(rex : effect::Exit[Reply]) -> Unit {
+      match rex {
+        effect::Exit::Succeeded(r) => ask.reply = Some(r)
+        effect::Exit::Failed(_) => ask.failed = true
+        effect::Exit::Interrupted => ()
+      }
+      k(effect::Exit::Succeeded(()))
+    }, headers=headers)
+  }))
+  ask
+}
+
+fn ow_current(client : Mesh, peer : String) -> Link {
+  match client.current(peer) {
+    Some(l) => l
+    None => panic("open_watch: a link stands")
+  }
+}
+
+test "open_watch: a stream that waits 5 s to open takes its link for gone, and the next request goes on a new dial" {
+  let net = SimNet::new()
+  let _ = net.relay(sim_r1, 20)
+  let spans : Array[OwSpan] = []
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1], trace=ow_trace(spans))
+  let peer = server.device_id()
+  let link = dw_open(net, client, peer)
+  net.take_room(link)
+  let tp = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+  let ask = ow_ask(net, link, headers=[("traceparent", tp)])
+  let second = ow_ask(net, link)
+  net.rt.advance(4900)
+  ow_must(link.usable() && !ask.failed && link.missed == 0, "kept for 5 s, its pings answered")
+  net.rt.advance(200)
+  ow_must(ask.failed && second.failed && !link.usable(), "what waited fails as the link is let go of")
+  ow_must(client.current(peer).is_none() || ow_current(client, peer).uid != link.uid, "the link is no longer the peer's")
+  ow_must(spans.length() == 2 && spans[0].failed && spans[0].ended == 1, "each slow open said once")
+  ow_must(spans[0].attrs.join(" ") == "ms=5000 streams=0 outcome=replaced", spans[0].attrs.join(" "))
+  ow_must(spans[0].parent == Some(tp) && spans[1].parent.is_none(), "a child of its request")
+  let again = dw_open(net, client, peer)
+  let next = ow_ask(net, again)
+  net.rt.advance(500)
+  ow_must(again.uid != link.uid && next.reply.is_some(), "asked on a new dial")
+  ow_must(spans.length() == 2, "an open at once says nothing")
+  dw_close(net, client, server)
+}
+
+test "open_watch: another way answering its pings takes the requests over at once, with no new dial" {
+  let net = SimNet::new()
+  let _ = net.relay(sim_r1, 80)
+  let _ = net.relay(sim_r2, 15)
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1, sim_r2], [sim_r1, sim_r2])
+  let peer = server.device_id()
+  let (slow, quick) = dw_two_ways(net, client, peer)
+  net.take_room(quick)
+  let ask = ow_ask(net, quick)
+  net.rt.advance(5050)
+  ow_must(ask.failed && !quick.usable(), "the stuck way is closed")
+  ow_must(ow_current(client, peer).uid == slow.uid && slow.usable() && client.dialing == 0, "the other took over")
+  dw_close(net, client, server)
+}
+
+test "open_watch: room given back in time opens the stream on the same link; its wait is said from 1 s" {
+  let net = SimNet::new()
+  let _ = net.relay(sim_r1, 20)
+  let spans : Array[OwSpan] = []
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1], trace=ow_trace(spans))
+  let peer = server.device_id()
+  let link = dw_open(net, client, peer)
+  for wait in [900, 3000] {
+    net.take_room(link)
+    let ask = ow_ask(net, link)
+    net.rt.advance(wait)
+    net.give_room(link)
+    net.rt.advance(300)
+    ow_must(ask.reply.is_some() && link.usable(), "answered on the same link")
+  }
+  net.rt.advance(20000)
+  ow_must(ow_current(client, peer).uid == link.uid && link.openings.timer.is_none(), "the watch ended with the wait")
+  ow_must(spans.length() == 1 && spans[0].attrs.join(" ") == "ms=3000 streams=1 outcome=opened" && !spans[0].failed, "only the longer one said")
+  dw_close(net, client, server)
+}
+
+test "open_watch: a request whose stream opened is never judged, however long its answer takes" {
+  let net = SimNet::new()
+  let way = net.relay(sim_r1, 20)
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1])
+  let peer = server.device_id()
+  let link = dw_open(net, client, peer)
+  way.ms = 3000
+  let ask = ow_ask(net, link)
+  net.rt.advance(5500)
+  ow_must(ask.reply.is_none() && !ask.failed && link.usable(), "still waiting on its link past 5 s")
+  net.rt.advance(1500)
+  ow_must(ask.reply.is_some(), "answered there")
+  dw_close(net, client, server)
+}
+
+test "open_watch: a timer that wakes late, or streams of our own that fill the link, say nothing of the other end" {
+  let net = SimNet::new()
+  let _ = net.relay(sim_r1, 20)
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1])
+  let peer = server.device_id()
+  let link = dw_open(net, client, peer)
+  let held : Array[() -> Unit] = []
+  for _ in 0..<open_own_full { held.push(link.stream_began()) }
+  net.take_room(link)
+  let ask = ow_ask(net, link)
+  net.rt.advance(12000)
+  ow_must(!ask.failed && link.usable(), "filled by our own: kept")
+  for end in held { end() }
+  net.rt.advance(2900)
+  // (woken 1.1 s after it was due: the program slept, and the wait starts over)
+  link.judge_openings(net.rt.now() - 1100L)
+  net.rt.advance(4900)
+  ow_must(!ask.failed && link.usable(), "kept for 5 s awake")
+  net.rt.advance(200)
+  ow_must(ask.failed && !link.usable(), "let go of after them")
+  dw_close(net, client, server)
+}
+
+test "open_watch: room our own streams leave just before the watch looks is waited for 5 s, however long they filled the link" {
+  for filled in [4980, 9980] {
+    let net = SimNet::new()
+    let _ = net.relay(sim_r1, 20)
+    let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1])
+    let peer = server.device_id()
+    let link = dw_open(net, client, peer)
+    let held : Array[() -> Unit] = []
+    for _ in 0..<open_own_full + 5 { held.push(link.stream_began()) }
+    net.take_room(link)
+    let ask = ow_ask(net, link)
+    net.rt.advance(filled)
+    for i in 0..<6 { (held[i])() }
+    // (one more ends later, the link no longer full: the wait goes on)
+    net.rt.advance(2000)
+    (held[6])()
+    net.rt.advance(2900)
+    ow_must(!ask.failed && link.usable(), "kept: the room left is on its way")
+    net.rt.advance(200)
+    ow_must(ask.failed && !link.usable(), "none came in 5 s: let go of")
+    dw_close(net, client, server)
+  }
+}
+
+test "open_watch: a peer whose every link sticks loses one a minute, its requests waiting meanwhile, never a dial loop" {
+  let net = SimNet::new()
+  let _ = net.relay(sim_r1, 20)
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1])
+  let peer = server.device_id()
+  let first = dw_open(net, client, peer)
+  net.take_room(first)
+  let _ = ow_ask(net, first)
+  net.rt.advance(5050)
+  ow_must(!first.usable(), "the first let go of")
+  let next = dw_open(net, client, peer)
+  net.take_room(next)
+  let ask = ow_ask(net, next)
+  net.rt.advance(50000)
+  ow_must(next.usable() && !ask.failed, "kept within the minute, its request waiting")
+  net.rt.advance(10000)
+  ow_must(!next.usable() && ask.failed, "let go of a minute after the first")
+  dw_close(net, client, server)
+}
+
+test "open_watch: a request cancelled as it waits leaves no timer and no link lost" {
+  let net = SimNet::new()
+  let _ = net.relay(sim_r1, 20)
+  let spans : Array[OwSpan] = []
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1], trace=ow_trace(spans))
+  let peer = server.device_id()
+  let link = dw_open(net, client, peer)
+  net.take_room(link)
+  let ask = ow_ask(net, link)
+  net.rt.advance(2000)
+  ask.fiber[0].interrupt()
+  net.rt.advance(10000)
+  ow_must(link.usable() && link.streams == 0 && link.openings.timer.is_none(), "nothing left of it")
+  ow_must(spans.length() == 1 && spans[0].attrs.join(" ") == "ms=2000 streams=0 outcome=left", "said as left")
+  dw_close(net, client, server)
+}

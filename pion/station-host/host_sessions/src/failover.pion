@@ -1128,7 +1128,8 @@ fn handle_turn_ended_failover_with(
   match fail_kind {
     TurnFailKind::OpenTimeout => return open_timed_out(w_opt, engine, db, owner, key, session_runtime_of(db, key), run, error_msg, now_ms, now_mono_ms)
     // (left for a person: codex_patience.pion)
-    TurnFailKind::Unanswered | TurnFailKind::Silent => { net_forget(owner, key); return false }
+    TurnFailKind::Unanswered => { net_forget(owner, key); return false }
+    TurnFailKind::Silent => return silent_failed(w_opt, engine, db, owner, key, session_runtime_of(db, key), run, error_msg, now_ms, now_mono_ms)
     _ => ()
   }
   // (what it said or did is in its conversation: it goes on from there, never from its message again)

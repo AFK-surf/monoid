@@ -57,6 +57,8 @@ pub struct StationCardsState {
   pages : Map[String, PreviewPage]
   page_order : Array[String]
   mut next_load : Int
+  // the previews of each station going and waiting (`cc_preview_places.pion`)
+  preview_places : Map[String, PreviewPlaces]
   // which of these topics are to be said again
   touched : Array[String]
 }
@@ -79,6 +81,7 @@ pub fn StationCardsState::new() -> StationCardsState {
     pages: Map::new(),
     page_order: [],
     next_load: 0,
+    preview_places: Map::new(),
     touched: [],
   }
 }
@@ -823,7 +826,8 @@ fn sc_copy(xs : Array[base_codec::Json]) -> Array[base_codec::Json] {
 /// request to the service at `port` of the station (`/preview/<port><path>`), its body beside the call; answered
 /// `{status, headers}` with its body beside, or with `stream` its head (`{head}`) then each piece (`{chunk: true}`, the
 /// piece beside) and null at its end. Its page's progress counts it (`previewLoad`, `core.ts` `#call`'s `loads`); an
-/// event stream counts as ended once it connected. Cancelled, it is let go of and counted failed.
+/// event stream counts as ended once it connected. It waits for a place where too many of the station's go already
+/// (`cc_preview_places.pion`). Cancelled, waiting or going, it is let go of and counted failed.
 fn ClientCore::call_station_preview(self : ClientCore, id : Int64, params : base_codec::Json, bytes : Option[Bytes]) -> Option[protocol::CoreEvent] {
   let p = fn(k : String) -> String { match base_codec::json_get(params, k) { Some(base_codec::Json::Str(s)) => s; _ => "" } }
   let st = p("station")
@@ -852,9 +856,11 @@ fn ClientCore::call_station_preview(self : ClientCore, id : Int64, params : base
     }
   }
   let stream = match base_codec::json_get(params, "stream") { Some(base_codec::Json::Bool(b)) => b; _ => false }
-  let streams = match self.station_streams_of(st) {
-    Some(s) => s
-    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "offline", message: i18n::tr(self.lang, "core-views.station.offline", [("name", self.station_display_name(st))]) }))
+  let offline = fn() -> protocol::CoreError {
+    protocol::CoreError::{ code: "offline", message: i18n::tr(self.lang, "core-views.station.offline", [("name", self.station_display_name(st))]) }
+  }
+  if self.station_streams_of(st).is_none() {
+    return Some(protocol::CoreEvent::Err(id, offline()))
   }
   let load = self.preview_load_start(st, port, method_name, path, headers)
   let c = self.open_call_begin(id, st)
@@ -863,10 +869,17 @@ fn ClientCore::call_station_preview(self : ClientCore, id : Int64, params : base
   let head_said : Array[Array[(String, String)]] = [[]]
   let pieces : Array[Bytes] = []
   let fibers : Array[effect::Fiber[Unit]] = []
+  let places : Array[PreviewPlace] = []
+  let give_back = fn() -> Unit {
+    if places.length() > 0 {
+      self.preview_place_end(st, places[0])
+    }
+  }
   c.stop = fn() -> Unit {
     if fibers.length() > 0 {
       fibers[0].interrupt()
     }
+    give_back()
     // (cancelled or let go of before its end: counted failed)
     self.preview_load_end(load, Some(i18n::tr(self.lang, "core-misc.call.cancelled")))
   }
@@ -874,75 +887,102 @@ fn ClientCore::call_station_preview(self : ClientCore, id : Int64, params : base
   // (a person opened it: it may dial, `requests.ts` `preview`)
   headers.push((P2P_DIAL_HEADER, "1"))
   let headers = self.trace_call_headers(headers)
-  let fiber = self.rt.fork_quiet_named("preview:" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    read_within_k(
-      streams,
-      method_name,
-      full,
-      headers,
-      body,
-      fn(s : Int, h : Array[(String, String)]) -> Unit {
-        if c.over || !self.open_call_stands(c) {
-          return
-        }
-        status[0] = s
-        head_said[0] = h
-        self.preview_load_head(load, s)
-        let mut event_stream = false
-        for x in h {
-          if present::mn_lower(x.0) == "content-type" && present::mn_lower(present::js_trim(x.1)).starts_with("text/event-stream") {
-            event_stream = true
+  let stale = fn() -> Unit {
+    c.stop = fn() -> Unit { () }
+    give_back()
+    self.preview_load_end(load, Some(i18n::tr(self.lang, "core-misc.auth.stale")))
+    self.open_call_stale(c)
+  }
+  let failed = fn(err : protocol::CoreError) -> Unit {
+    c.stop = fn() -> Unit { () }
+    give_back()
+    self.preview_load_end(load, Some(err.message))
+    self.open_call_answer(c, protocol::CoreEvent::Err(id, err))
+  }
+  let begin = fn() -> Unit {
+    // (it may have waited: what it was asked under, and the link it goes on, looked at again)
+    if !self.open_call_stands(c) {
+      stale()
+      return
+    }
+    guard self.station_streams_of(st) is Some(streams) else {
+      failed(offline())
+      return
+    }
+    fibers.push(self.rt.fork_quiet_named("preview:" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      read_within_k(
+        streams,
+        method_name,
+        full,
+        headers,
+        body,
+        fn(s : Int, h : Array[(String, String)]) -> Unit {
+          if c.over || !self.open_call_stands(c) {
+            return
           }
-        }
-        if event_stream {
-          self.preview_load_end(load, None)
-        }
-        if stream {
-          let _ = self.open_call_progress(c, base_codec::json_obj([("head", base_codec::json_obj([("status", base_codec::json_int(s)), ("headers", sc_pairs(h))]))]))
-        }
-      },
-      fn(piece : Bytes) -> Unit {
-        if c.over || !self.open_call_stands(c) {
-          return
-        }
-        if stream {
-          let _ = self.open_call_progress(c, base_codec::json_obj([("chunk", base_codec::json_bool(true))]), bytes=Some(piece))
-        } else {
-          pieces.push(piece)
-        }
-      },
-      fn(ex : effect::Exit[Unit]) -> Unit {
-        fk(effect::Exit::Succeeded(()))
-        if c.over {
-          return
-        }
-        if !self.open_call_stands(c) {
-          self.preview_load_end(load, Some(i18n::tr(self.lang, "core-misc.auth.stale")))
-          self.open_call_stale(c)
-          return
-        }
-        c.stop = fn() -> Unit { () }
-        match ex {
-          effect::Exit::Succeeded(_) => {
-            self.preview_load_end(load, None)
-            if stream {
-              self.open_call_answer(c, protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
-            } else {
-              self.open_call_answer(c, protocol::CoreEvent::Ok(id, base_codec::json_obj([("status", base_codec::json_int(status[0])), ("headers", sc_pairs(head_said[0]))]), Some(join_pieces(pieces))))
+          status[0] = s
+          head_said[0] = h
+          self.preview_load_head(load, s)
+          let mut event_stream = false
+          for x in h {
+            if present::mn_lower(x.0) == "content-type" && present::mn_lower(present::js_trim(x.1)).starts_with("text/event-stream") {
+              event_stream = true
             }
           }
-          effect::Exit::Failed(e) => {
-            let err = station_transport_failure(e, self.lang, self.cloud_origin)
-            self.preview_load_end(load, Some(err.message))
-            self.open_call_answer(c, protocol::CoreEvent::Err(id, err))
+          if event_stream {
+            self.preview_load_end(load, None)
           }
-          effect::Exit::Interrupted => ()
-        }
-      },
-      bounded=!stream,
-    )
+          if stream {
+            let _ = self.open_call_progress(c, base_codec::json_obj([("head", base_codec::json_obj([("status", base_codec::json_int(s)), ("headers", sc_pairs(h))]))]))
+          }
+        },
+        fn(piece : Bytes) -> Unit {
+          if c.over || !self.open_call_stands(c) {
+            return
+          }
+          if stream {
+            let _ = self.open_call_progress(c, base_codec::json_obj([("chunk", base_codec::json_bool(true))]), bytes=Some(piece))
+          } else {
+            pieces.push(piece)
+          }
+        },
+        fn(ex : effect::Exit[Unit]) -> Unit {
+          fk(effect::Exit::Succeeded(()))
+          give_back()
+          if c.over {
+            return
+          }
+          if !self.open_call_stands(c) {
+            stale()
+            return
+          }
+          c.stop = fn() -> Unit { () }
+          match ex {
+            effect::Exit::Succeeded(_) => {
+              self.preview_load_end(load, None)
+              if stream {
+                self.open_call_answer(c, protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+              } else {
+                self.open_call_answer(c, protocol::CoreEvent::Ok(id, base_codec::json_obj([("status", base_codec::json_int(status[0])), ("headers", sc_pairs(head_said[0]))]), Some(join_pieces(pieces))))
+              }
+            }
+            effect::Exit::Failed(e) => {
+              failed(station_transport_failure(e, self.lang, self.cloud_origin))
+            }
+            effect::Exit::Interrupted => ()
+          }
+        },
+        bounded=!stream,
+      )
+    }))
+  }
+  let place = self.preview_place(st, begin, fn() -> Unit {
+    failed(protocol::CoreError::{ code: "timeout", message: i18n::tr(self.lang, "station.core.previewQueueTimeout") })
   })
-  fibers.push(fiber)
+  places.push(place)
+  if c.over {
+    give_back()
+  }
   None
 }
 

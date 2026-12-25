@@ -768,7 +768,7 @@ fn check_profile_checked(
     let svc = field(access, "service")
     if svc == "colab" {
       let urls = colab_urls_for(w)
-      return colab_check_with(w, stop, home, urls, words, clock_now_ms(w))
+      return colab_check_with(w, stop, home, urls, words, clock_now_ms(w), data, pid)
     }
     return check_result(w, "failed", words.tr("station.profile.unknownProvider", []), None, None, "config")
   }
@@ -796,7 +796,7 @@ fn check_profile_checked(
       None => return check_result(w, "failed", words.tr("station.profile.unknownProvider", []), None, None, "config")
     }
     let key = if is_login && (provider_id == "kimi-code" || provider_id == "kimi-code-global") {
-      let (k_tok, signed_out) = maybe_renew_kimi_before_check(w, stop, home, provider=provider_id)
+      let (k_tok, signed_out) = maybe_renew_kimi_before_check(w, stop, data, pid, home, provider=provider_id)
       if signed_out || k_tok == "" {
         return check_result(w, "login", words.tr("station.profile.kimiSignedOut", []), None, None)
       }

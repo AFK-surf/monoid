@@ -61,7 +61,7 @@ enum ProfileWork {
   ScanRenewKimis(Int64,String)
   // Interactive HTTP/OAuth device-code login steps (Console, Kimi, Copilot, Cursor).
   LoginDeviceStart(String,Int64,String,String,host_runtime::CancelToken,Option[String])
-  LoginPoll(String,Int64,String,String,String,String,String,String,String,host_runtime::CancelToken,Option[String])
+  LoginPoll(String,Int64,String,String,String,String,String,String,String,String,host_runtime::CancelToken,Option[String])
   LoginFinish(String,Int64,String,String,String,Bool,String,String,String,String,Int64,Option[String],host_runtime::CancelToken,LoginCommitGate,Option[String])
   // Short-lived Codex access token minted for a member (`POST /profiles/:id/codex-token`):
   // (profile_id, profile_json, viewer_workspace, force_refresh).
@@ -402,9 +402,8 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "", leaving~
         Ok(j) => string_items(j)
         Err(_) => []
       }
-      let http_fn = kimi_renewal_http_fn(w, self.stop)
       let env_base = env_get(w, "STILLFAIL_KIMI_AUTH_API").unwrap_or("")
-      let results = run_scan_renew_kimis_with(self.data, if env_base != "" { kimi_strip_slash(env_base) } else { "" }, now_ms, skip_ids, http_fn)
+      let results = run_scan_renew_kimis_with(self.data, if env_base != "" { kimi_strip_slash(env_base) } else { "" }, now_ms, skip_ids, fn(id) { kimi_renewal_http_fn(w, self.stop, self.data, id) })
       let arr : Array[base_codec::Json] = []
       for item in results {
         arr.push(base_codec::json_obj([
@@ -418,18 +417,18 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "", leaving~
     LoginDeviceStart(id,run_id,provider,home,login_cancel,proxy_url) => {
       if host_runtime::cancelled(self.stop) || host_runtime::cancelled(login_cancel) { return }
       match interactive_kind_of(provider, "") {
-        Some(kind) => match run_interactive_device_start(w, login_cancel, kind, home, proxy_url=proxy_url) {
+        Some(kind) => match run_interactive_device_start(w, login_cancel, kind, self.data, home, proxy_url=proxy_url) {
           Ok((g, dev_id, auth_base)) => self.told(LoginDeviceStarted(id, run_id, Ok((g.device_code, g.user_code, g.url, g.expires_in_ms, g.interval_ms, dev_id, auth_base))))
           Err(e) => self.told(LoginDeviceStarted(id, run_id, Err(e)))
         }
         None => self.told(LoginDeviceStarted(id, run_id, Err("unknown provider " + provider)))
       }
     }
-    LoginPoll(id,run_id,provider,runtime,device_code,device_id,auth_base,cursor_uuid,cursor_verifier,login_cancel,proxy_url) => {
+    LoginPoll(id,run_id,provider,runtime,device_code,device_id,auth_base,cursor_uuid,cursor_verifier,home,login_cancel,proxy_url) => {
       if host_runtime::cancelled(self.stop) || host_runtime::cancelled(login_cancel) { return }
       match interactive_kind_of(provider, runtime) {
         Some(kind) => {
-          let outcome = run_interactive_poll(w, login_cancel, kind, device_code, device_id, auth_base, cursor_uuid, cursor_verifier, proxy_url=proxy_url)
+          let outcome = run_interactive_poll(w, login_cancel, kind, device_code, device_id, auth_base, cursor_uuid, cursor_verifier, self.data, home, proxy_url=proxy_url)
           self.told(LoginPolled(id, run_id, outcome))
         }
         None => self.told(LoginPolled(id, run_id, InteractivePollOutcome::Failed("unknown provider")))

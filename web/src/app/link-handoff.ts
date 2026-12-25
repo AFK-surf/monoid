@@ -50,7 +50,7 @@ export function appScheme(hostname: string, beta: boolean): string {
 }
 
 export function isAppLinkPath(pathname: string): boolean {
-  return pathname.startsWith("/o/") || pathname.startsWith("/w/") || pathname === "/invite";
+  return pathname.startsWith("/o/") || pathname.startsWith("/w/") || pathname === "/invite" || pathname === "/join";
 }
 
 /** What kind of page an app link opens, read from its path and query alone (client/core-ts/src/asks.ts `linkTarget`):

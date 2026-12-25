@@ -387,7 +387,7 @@ fn ProfileLogins::tick_interactive_polls(self : ProfileLogins, now : Int64) -> U
     let p = match self.pending.get(id) { Some(x) => x; None => continue }
     if p.state != "needs_approval" || now >= p.expires_at { continue }
     st.in_flight = true
-    if !self.submit_interactive(LoginPoll(id, st.run_id, st.provider, p.runtime, st.device_code, st.device_id, st.auth_base, st.cursor_uuid, st.cursor_verifier, st.cancel, st.egress_proxy_url)) {
+    if !self.submit_interactive(LoginPoll(id, st.run_id, st.provider, p.runtime, st.device_code, st.device_id, st.auth_base, st.cursor_uuid, st.cursor_verifier, p.home, st.cancel, st.egress_proxy_url)) {
       st.in_flight = false
       st.next_poll_at = now + st.poll_interval_ms
     }

@@ -19,7 +19,7 @@ fn w(id : String, session : String, queued_at : Double, screen : Bool = false, s
 }
 
 fn r(id : String, screen : Bool = false, small : Bool = false, cpus : Int = 1, ran_at : Double = 0.0) -> Started {
-  Started::{ id: id, screen: screen, small: small, cpus: cpus, ran_at: ran_at }
+  Started::{ id: id, screen: screen, small: small, outstayed: false, cpus: cpus, ran_at: ran_at }
 }
 
 fn never(_s : String) -> Option[Double] {
@@ -210,10 +210,48 @@ test "admit: a small task holds the small slot only for SMALL_SLOT_MS (FB-108 #2
   assert(!holds_small_slot(true, now - SMALL_SLOT_MS, now))
   assert(!holds_small_slot(false, now - 1000.0, now))
   let next = w("next", "b", now - 500.0, small=true)
-  let brief = r("brief", small=holds_small_slot(true, now - 60000.0, now))
-  let hung = r("hung", small=holds_small_slot(true, now - 29.0 * 3600000.0, now))
-  assert(picked_eq(normal([next], [brief]), Some(Picked::Wait("small"))))
-  assert(picked_eq(normal([next], [hung]), Some(Picked::Start(next))))
+  let ran = fn(ago : Double) -> Started { Started::of("ran", false, true, 1, now - ago, now) }
+  assert(picked_eq(normal([next], [ran(5000.0)]), Some(Picked::Wait("small"))))
+  assert(picked_eq(normal([next], [ran(5.0 * 60000.0)]), Some(Picked::Start(next))))
+  assert(picked_eq(normal([next], [ran(29.0 * 3600000.0)]), Some(Picked::Start(next))))
+}
+
+test "admit: under high memory pressure at most MAX_SMALL_UNDER_PRESSURE small tasks run at once" {
+  let now = 50000000.0
+  let next = w("next", "b", now - 500.0, small=true)
+  let high = fn(running : Array[Started]) -> Option[Picked] { pick([next], running, Some("high"), false, never, free_claims(), now~) }
+  let long : Array[Started] = []
+  for i in 0..<MAX_SMALL_UNDER_PRESSURE - 1 { long.push(Started::of("l" + i.to_string(), false, true, 1, now - 300000.0, now)) }
+  assert(picked_eq(high(long), Some(Picked::Start(next))))
+  // (plain tasks and small ones of a sandbox are not among them)
+  let beside = [r("build", cpus=4), r("tests"), Started::of("elsewhere", false, true, 0, now - 300000.0, now)]
+  for s in long { beside.push(s) }
+  assert(picked_eq(high(beside), Some(Picked::Start(next))))
+  long.push(Started::of("last", false, true, 1, now - 300000.0, now))
+  assert(picked_eq(high(long), Some(Picked::Wait("memory"))))
+  assert(picked_eq(normal([next], long), Some(Picked::Start(next))))
+  assert(picked_eq(pick([next], [], Some("critical"), false, never, free_claims(), now~), Some(Picked::Wait("memory"))))
+}
+
+test "small tasks past their slot take task CPU slots, but a task held for never waits for them" {
+  let now = 50000000.0
+  let long = fn(id : String, ran_at : Double) -> Started { Started::of(id, false, true, 1, ran_at, now) }
+  let two = [long("a", now - 60000.0), long("b", now - 90000.0)]
+  let plain = w("plain", "s1", now - 1000.0)
+  let small = w("small", "s2", now - 500.0, small=true)
+  assert(picked_eq(slotted([plain], two, 3, now), Some(Picked::Start(plain))))
+  assert(picked_eq(slotted([plain], two, 2, now), Some(Picked::Wait("cpu_slots"))))
+  // (the next small task is not held back by them)
+  assert(picked_eq(slotted([plain, small], two, 2, now), Some(Picked::Start(small))))
+  // (one that waited its time starts though they run on, and only the plain tasks are waited for)
+  let due = w("due", "s3", now - BACKFILL_HOLD_MS, cpus=2)
+  assert(picked_eq(slotted([plain, due], two, 2, now), Some(Picked::Start(due))))
+  assert(picked_eq(slotted([plain, due], [two[0], r("build", ran_at=1.0)], 2, now), Some(Picked::Wait("cpu_slots"))))
+  // (as many as MAX_BACKFILL_AHEAD of them since it was queued: held for at once, not after BACKFILL_HOLD_MS)
+  let early = w("early", "s3", now - 200000.0, cpus=2)
+  let four = [long("a", now - 150000.0), long("b", now - 120000.0), long("c", now - 90000.0), long("d", now - 60000.0)]
+  assert(picked_eq(slotted([early], four, 2, now), Some(Picked::Start(early))))
+  assert(picked_eq(slotted([w("early", "s3", now - 130000.0, cpus=2)], four, 2, now), Some(Picked::Wait("cpu_slots"))))
 }
 
 test "admit: MemoryGate holds ordinary tasks through transient normal or unread readings after pressure" {

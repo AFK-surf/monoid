@@ -43,10 +43,13 @@ struct LinkRoomsStore {
   reading : Map[String, Int64]
   again : Map[String, Bool]
   mut reads : Int64
+  /// The rooms asked for here, by request (cc_calls_link.pion), and how many were.
+  asks : Map[String, LinkAsked]
+  mut turns : Int64
 }
 
 fn LinkRoomsStore::new() -> LinkRoomsStore {
-  LinkRoomsStore::{ held: Map::new(), fresh: Map::new(), reading: Map::new(), again: Map::new(), reads: 0L }
+  LinkRoomsStore::{ held: Map::new(), fresh: Map::new(), reading: Map::new(), again: Map::new(), reads: 0L, asks: Map::new(), turns: 0L }
 }
 
 fn LinkRoomsStore::clear(self : LinkRoomsStore) -> Unit {
@@ -54,6 +57,7 @@ fn LinkRoomsStore::clear(self : LinkRoomsStore) -> Unit {
   self.fresh.clear()
   self.reading.clear()
   self.again.clear()
+  self.asks.clear()
 }
 
 /// A station's link let go of: what it said shows on, and is read again on the next.
@@ -66,6 +70,9 @@ fn LinkRoomsStore::let_go_link(self : LinkRoomsStore, st : String) -> Unit {
 fn LinkRoomsStore::drop_station(self : LinkRoomsStore, st : String) -> Unit {
   self.held.remove(st)
   self.let_go_link(st)
+  for k in self.asks.keys() {
+    if self.asks.get(k) is Some(a) && a.station == st { self.asks.remove(k) }
+  }
 }
 
 /// The texts of `key`, each cut to what a row can hold; `left` is what is left of the row.

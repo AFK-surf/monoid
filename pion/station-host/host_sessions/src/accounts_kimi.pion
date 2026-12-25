@@ -237,6 +237,7 @@ fn kimi_ready_to_give(home : String, now_ms : Int64) -> Bool {
 // `kimi_waiting`): renewed where it is due, and the actor told how it stands now (`Request::KimiHanded`). Serialized per
 // home with the minute scanner (`KIMI_RENEW_FLIGHT`), so the single-use refresh token is never spent twice.
 struct KimiHandedJob {
+  data : String
   profile : String
   home : String
   base : String
@@ -245,7 +246,7 @@ struct KimiHandedJob {
 }
 
 fn KimiHandedJob::run(self : KimiHandedJob, w : World) -> Unit {
-  let _ = renew_kimi_profile_core(self.home, self.base, clock_now_ms(w), kimi_renewal_http_fn(w, self.stop))
+  let _ = renew_kimi_profile_core(self.home, self.base, clock_now_ms(w), kimi_renewal_http_fn(w, self.stop, self.data, self.profile))
   if self.box.send(Request::KimiHanded(self.profile)) { wake() }
 }
 
@@ -271,13 +272,13 @@ fn kimi_device_token(
   Ok(device_poll_from_core(pion_auth_core::poll_kimi_device(kimi_config(base), device_id, device_code, http_fn)?))
 }
 
-// `interactive_http_fn` for a renewal's one request: none sent once `stop` or the station's stop came, and one sent not
+// `account_http` for a renewal's one request: none sent once `stop` or the station's stop came, and one sent not
 // ended by it (renewal_stop.pion). What follows the answer (`renew_kimi_profile_in_flight`) takes no stop.
-fn kimi_renewal_http_fn(w : World, stop : host_runtime::CancelToken, leaving~ : RenewalStop = STATION_RENEWALS) -> (String, String, Array[(String, String)], String) -> Result[(Int, String), String] {
+fn kimi_renewal_http_fn(w : World, stop : host_runtime::CancelToken, data : String, profile_id : String, leaving~ : RenewalStop = STATION_RENEWALS) -> (String, String, Array[(String, String)], String) -> Result[(Int, String), String] {
   fn(method : String, url : String, hdrs : Array[(String, String)], body : String) -> Result[(Int, String), String] {
     renewal_through(w, "kimi", stop, fn(r : Renewal) -> Result[(Int, String), String] {
       if !r.goes_out() { return Err("the station is stopping") }
-      (interactive_http_fn(w, r.token()))(method, url, hdrs, body)
+      (account_http(w, r.token(), data, profile_id, 20000))(method, url, hdrs, body)
     }, leaving~)
   }
 }
@@ -416,7 +417,7 @@ fn run_scan_renew_kimis_with(
   base : String,
   now_ms : Int64,
   skip_ids : Array[String],
-  http_fn : (String, String, Array[(String, String)], String) -> Result[(Int, String), String],
+  http_of : (String) -> (String, String, Array[(String, String)], String) -> Result[(Int, String), String],
 ) -> Array[(String, String, String)] {
   let out : Array[(String, String, String)] = []
   let cfg = base_codec::json_obj(read_config_fields_local(data))
@@ -435,7 +436,7 @@ fn run_scan_renew_kimis_with(
         _ => if prov == "kimi-code-global" { KIMI_AUTH_GLOBAL } else { KIMI_AUTH_DEFAULT }
       }
     }
-    match renew_kimi_profile_core(home, eff_base, now_ms, http_fn) {
+    match renew_kimi_profile_core(home, eff_base, now_ms, http_of(id)) {
       Ok(true) => out.push((id, "ok", ""))
       Ok(false) => ()
       Err(KimiRenewErr::Refused(_, safe)) => out.push((id, "refused", safe))
@@ -450,11 +451,13 @@ fn run_scan_renew_kimis_with(
 fn maybe_renew_kimi_before_check(
   w : World,
   stop : host_runtime::CancelToken,
+  data : String,
+  profile_id : String,
   home : String,
   provider : String = "kimi-code",
 ) -> (String, Bool) {
   let now = clock_now_ms(w)
-  let http_fn = kimi_renewal_http_fn(w, stop)
+  let http_fn = kimi_renewal_http_fn(w, stop, data, profile_id)
   let saved = match read_kimi(home) { Some(l) => l.auth_base; None => None }
   let _ = renew_kimi_profile_core(home, kimi_auth_origin_for(w, provider, saved), now, http_fn)
   match read_kimi(home) {

@@ -122,6 +122,41 @@ pub fn account_env_over(
   if !ci { for name in replaced { if !set.contains(name) && !unset.contains(name) { unset.push(name) } } }
 }
 
+/// The proxy `env` names for a request of the station's own: uppercase `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` before
+/// lowercase.
+pub fn env_egress(env : Array[(String, String)]) -> EgressProxy {
+  let either = fn(upper : String, lower : String) -> String {
+    for name in [upper, lower] {
+      match station_drivers::env_get(env, name) { Some(v) if v.trim() != "" => return v.trim(); _ => () }
+    }
+    ""
+  }
+  let p = either("HTTPS_PROXY", "https_proxy")
+  EgressProxy::{ proxy: if p != "" { p } else { either("ALL_PROXY", "all_proxy") }, no_proxy: either("NO_PROXY", "no_proxy") }
+}
+
+/// Where a request the station itself makes for the account of profile `entry` goes out, as the programs started for it
+/// (`account_env_over`): through its own proxy, else config.json `cfg`'s `agentEnv`'s. None named: as the environment
+/// says. A pool's way out goes over it, and is the caller's (host_sessions `profile_http_request`).
+pub fn account_egress(cfg : base_codec::Json, entry : base_codec::Json) -> EgressProxy {
+  let env : Map[String, String] = Map::new()
+  account_env_over([], agent_env_vars(cfg), profile_proxy_vars(entry), env, [])
+  let named : Array[(String, String)] = []
+  for k in env.keys() { named.push((k, env[k])) }
+  env_egress(named)
+}
+
+/// How a request to `url` for profile `id` goes out now (`egress_via`).
+pub fn account_egress_via(data : String, id : String, url : String) -> (Int, String) {
+  let cfg = account_config(data)
+  let mut entry = base_codec::json_null()
+  match base_codec::json_get(cfg, "profiles") {
+    Some(Arr(entries)) if id != "" => { for p in entries { if jstr(p, "id") == id { entry = p; break } } }
+    _ => ()
+  }
+  egress_via(account_egress(cfg, entry), url)
+}
+
 // config.json of the station at `data` as it stands, null where it cannot be read.
 fn account_config(data : String) -> base_codec::Json {
   if data == "" { return base_codec::json_null() }

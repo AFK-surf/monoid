@@ -165,7 +165,7 @@ test "a Kimi renewal the pool refuses still tells the actor, so no start waits o
   let profile = "kimi-code"
   let opened : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
   let box = match opened { Ok(b) => b; Err(e) => panic(e) }
-  let job = KimiHandedJob::{ profile: profile, home: dir + "/home", base: "http://127.0.0.1:1", box: box, stop: host_runtime::CancelToken::new() }
+  let job = KimiHandedJob::{ data: dir, profile: profile, home: dir + "/home", base: "http://127.0.0.1:1", box: box, stop: host_runtime::CancelToken::new() }
 
   job.refuse()
   match box.try_recv() {
