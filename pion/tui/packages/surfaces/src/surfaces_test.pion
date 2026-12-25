@@ -949,6 +949,42 @@ test "screen and job links use Core routes and stop requires a second key" {
   require(stop.length() == 1 && stop[0] is SurfaceEffect::Call("job.stop", _), "confirmed stop did not reach Core")
 }
 
+fn finished_job_log() -> JobLog {
+  let log = JobLog::new("example/station-a", "build", "Build", "")
+  let lines : Array[codec::Json] = []
+  for n in 1..<81 {
+    let run = obj([("text", str("output-" + n.to_string()))])
+    lines.push(obj([("n", num(n)), ("runs", codec::Json::Array([run]))]))
+  }
+  log.receive(obj([("state", str("done")), ("lines", codec::Json::Array(lines))]))
+  log
+}
+
+test "pausing a job log keeps the visible output after following the tail" {
+  say(tui_words::Lang::En)
+  let log = finished_job_log()
+  log.handle(press(102), 24) |> ignore
+  let paused = scene_roundtrip(Surface::Log(log), 100, 24)
+  require(paused.contains("Paused") && paused.contains("output-61") && paused.contains("output-80"), "pause moved off the tail")
+  log.handle(press(57354), 24) |> ignore
+  require(scene_roundtrip(Surface::Log(log), 100, 24).contains("output-42"), "Page Up did not start at the paused page")
+  log.handle(press(102), 24) |> ignore
+  log.handle(press(102), 24) |> ignore
+  require(scene_roundtrip(Surface::Log(log), 100, 24).contains("output-80"), "pause restored an old page")
+}
+
+test "job log navigation starts at the visible row after a resize" {
+  say(tui_words::Lang::En)
+  let log = finished_job_log()
+  log.handle(press(57357), 10) |> ignore
+  require(scene_roundtrip(Surface::Log(log), 100, 24).contains("output-61"), "the resized page missed the tail")
+  log.handle(press(57352), 24) |> ignore
+  require(scene_roundtrip(Surface::Log(log), 100, 24).contains("output-60"), "the first Up did not move")
+  log.handle(press(57357), 10) |> ignore
+  log.handle(press(57354), 24) |> ignore
+  require(scene_roundtrip(Surface::Log(log), 100, 24).contains("output-42"), "Page Up started at the old height")
+}
+
 test "safe mode submits the exact six digits and rechecks device ownership" {
   say(tui_words::Lang::En)
   let settings = Settings::new(Route::Security, test_context(140, 42).settings)
