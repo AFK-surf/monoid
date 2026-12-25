@@ -168,7 +168,7 @@ test "fails_gone: listed_key_prefix omits failsGone when empty and rewrite_kept_
   assert(gone_prefix.contains("\"failsGone\":[\"ws/st-1/c-0@100\"]"))
   assert(gone_prefix != empty_prefix)
 
-  // Capture `INSERT OR REPLACE INTO chat_row(...)` written by `rewrite_kept_chat`
+  // Capture `INSERT INTO chat_row(...)` written by `rewrite_kept_chat`
   let written_sent : Array[String] = []
   let sh = shell::Shell::stood_in(
     effect::Runtime::new(),
@@ -179,7 +179,7 @@ test "fails_gone: listed_key_prefix omits failsGone when empty and rewrite_kept_
       }
       if op == "sql.run" {
         let sql_s = j_str(args, "sql")
-        if sql_s.contains("INSERT OR REPLACE INTO chat_row") {
+        if sql_s.contains("INSERT INTO chat_row") {
           let params = j_arr(args, "params")
           if params.length() >= 5 {
             match params[4] {
