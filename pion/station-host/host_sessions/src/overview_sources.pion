@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_upkeep"
+import "sql_db"
 
 // Who has the overview published and what that costs, said in one line for all of them, never one a publication: the
 // first ten minutes after the station started, then an hour at a time, by a publication (no timer: a quiet station says
@@ -56,4 +57,55 @@ fn OverviewSources::told(self : OverviewSources, source : String, now : Int64, m
   self.since = now
   self.said = true
   Some(fields)
+}
+
+// What each part of the publications took, for the same line: all the time of a part, and the processor's alone, so a
+// machine that waits is told from work that is slow. Counted from one mark to the next.
+struct OverviewSegments {
+  mut at_us : Int64
+  mut cpu_ns : Int64
+  names : Array[String]
+  by : Map[String, SegmentCost]
+}
+
+struct SegmentCost {
+  count : Int
+  us : Int64
+  cpu_ns : Int64
+  longest_us : Int64
+}
+
+fn OverviewSegments::new() -> OverviewSegments { OverviewSegments::{ at_us: 0L, cpu_ns: 0L, names: [], by: Map::new() } }
+
+fn OverviewSegments::begin(self : OverviewSegments) -> Unit {
+  self.at_us = clock_monotonic_us()
+  self.cpu_ns = sql_db::thread_cpu_ns()
+}
+
+// What went by since the last mark was `name`.
+fn OverviewSegments::mark(self : OverviewSegments, name : String) -> Unit {
+  let (us, cpu_ns) = (clock_monotonic_us(), sql_db::thread_cpu_ns())
+  self.add(name, us - self.at_us, cpu_ns - self.cpu_ns)
+  self.at_us = us
+  self.cpu_ns = cpu_ns
+}
+
+fn OverviewSegments::add(self : OverviewSegments, name : String, us : Int64, cpu_ns : Int64) -> Unit {
+  let was = match self.by.get(name) {
+    Some(c) => c
+    None => { self.names.push(name); SegmentCost::{ count: 0, us: 0L, cpu_ns: 0L, longest_us: 0L } }
+  }
+  self.by.set(name, SegmentCost::{ count: was.count + 1, us: was.us + us, cpu_ns: was.cpu_ns + cpu_ns, longest_us: if us > was.longest_us { us } else { was.longest_us } })
+}
+
+// What the line says of them, in the order they came, counted anew from here.
+fn OverviewSegments::take(self : OverviewSegments) -> base_codec::Json {
+  let lines : Array[String] = []
+  for name in self.names {
+    let c = self.by[name]
+    lines.push(name + " count=" + c.count.to_string() + " totalMs=" + (c.us / 1000L).to_string() + " cpuMs=" + (c.cpu_ns / 1000000L).to_string() + " longestMs=" + (c.longest_us / 1000L).to_string())
+  }
+  self.names.clear()
+  self.by.clear()
+  host_upkeep::names_json(lines)
 }

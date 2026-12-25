@@ -357,9 +357,9 @@ fn run(w : World, log : Scope, args : Array[String], data : String, dir : String
   let signals = if managed { -1 } else { host_signal_fd() }
   let let_be = !managed || host_ignore_managed_signals() == 0
   // From here on no thread waits for the log to be written: not this one, which pings the launcher.
-  host_runtime::start_log_writer(log)
+  host_upkeep::start_log_writer(log)
   let watch = AtomicInt::new(host_watch_dir(dir.as_cstr()))
-  let channel = Launcher::{fd:control, carries:args.contains("--launcher-carries"), heartbeats:args.contains("--launcher-heartbeat"), sleep_capable:args.contains("--launcher-sleep"), sleep_exit:AtomicInt::new(0), ready:false, pending:"", carried:Mutex::new(default_carried()), handover:AtomicInt::new(0), handed_over:AtomicInt::new(0), took_over:AtomicInt::new(0), vault_finished:AtomicInt::new(0), ports_id:-1L, mcp_id:-1L, shown_mcp:shown_mcp, shown_admin:shown_admin, passwords:None, vault:None, cmft:host_sessions::CmftCarry::new(), updates:None}
+  let channel = Launcher::{fd:control, carries:args.contains("--launcher-carries"), heartbeats:args.contains("--launcher-heartbeat"), sleep_capable:args.contains("--launcher-sleep"), sleep_exit:AtomicInt::new(0), ready:false, pending:"", carried:Mutex::new(default_carried()), handover:AtomicInt::new(0), handed_over:AtomicInt::new(0), took_over:AtomicInt::new(0), vault_finished:AtomicInt::new(0), ports_id:-1L, mcp_id:-1L, shown_mcp:shown_mcp, shown_admin:shown_admin, passwords:None, vault:None, take_in:TakeIn::new(), cmft:host_sessions::CmftCarry::new(), updates:None}
   let ver = version(w,args)
   let close_listeners = fn() -> Unit {
     for fd in [mcp,api,signals,take_watch_fd(watch)] { if fd >= 0 { tcp_close(w,fd) } }
@@ -470,7 +470,7 @@ fn run(w : World, log : Scope, args : Array[String], data : String, dir : String
         sql_db::set_no_ckpt_on_close_all(false)
         return match served { Ok(_) => Ok(channel.sleep_exit.load()); Err(e) => Err(e) }
       }
-      Ok(-2) => { io_eprintln(w,"station data directory is in use"); Ok(3) }
+      Ok(-2) => { io_eprintln(w,host_upkeep::config_lang(w,data).tr("station.cli.held",[("dir",data)])); Ok(3) }
       Ok(_) => Ok(0)
       Err(e) => Err(e)
     }
@@ -1064,10 +1064,18 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             if let Err(e) = write_local_door(dir, shown_port(tcp_local_port(w, api), control.shown_admin), local_token, own_id) { host_upkeep::station_log_warn(w, "station", "the app's local door is not told", [("error", base_codec::json_str(e))]) }
           }
           if sessions.send(host_sessions::Request::Serving) { host_sessions::wake() }
+          let handed = control.take_in
+          handed.begin()
+          spawn(s, fn() -> Unit {
+            tracker.enter("take_in")
+            handed.run(fn(job : TakeInJob) -> Unit { take_in(w, vault_door, passwords, fn() -> Unit { host_sessions::request_recheck_system_cards() }, job) })
+            tracker.leave("take_in")
+          })
           match service_loop(w,data,dir,ver,mcp,api,control,signals,watch,token,boxes[1],reader,exporter,copies,shutdown_started=Some(shutdown_started),plane=Some(plane),power=power,stop_began=stop_at,monitor=Some(health_monitor),shutdown_began_us=Some(shutdown_began_us)) {
             Err(e) => { host_upkeep::station_log_error(w, "station", "service loop failed", [("error", base_codec::json_str(e))]); failed.store(1) }
             Ok(_) => ()
           }
+          handed.end()
           // Start the watchdog's total shutdown budget BEFORE draining AgentsDoor and stopping plane/sessions.
           if control.handover.load() != 0 { sql_db::set_no_ckpt_on_close_all(true) }
           host_runtime::cancel(shutdown_started)

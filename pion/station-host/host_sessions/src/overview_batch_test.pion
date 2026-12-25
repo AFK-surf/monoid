@@ -118,8 +118,8 @@ test "overview batch: profile deltas keep the exact delivered baseline for each 
   let changed = b.replace("true", "false")
   let before = "{\"gone\":true,\"profiles\":[" + a + "," + b + "],\"machine\":1}"
   let after = "{\"profiles\":[" + jitter + "," + changed + "],\"machine\":2,\"count\":3}"
-  let changes : Map[String, Map[String, OverviewChange]] = Map::new()
-  let delta = overview_change(changes, before, after, Some(12L))
+  let compare = OverviewCompare::new(Some(12L))
+  let delta = compare.change("after", before, after)
   debug_assert(!delta.equal, "both a field and a profile changed")
   for whole in [false, true] {
     for items in [true, false] {
@@ -134,7 +134,7 @@ test "overview batch: profile deltas keep the exact delivered baseline for each 
     }
   }
   let moved = before.replace(a, jitter).replace("\"gone\":true", "\"gone\":false")
-  let again = overview_change(changes, before, moved, Some(12L))
+  let again = compare.change("moved", before, moved)
   for whole in [true, false] {
     let (wire, _) = match again.patch(false, whole) { Some(pair) => pair; None => panic("missing update") }
     debug_assert(wire.contains(jitter) == whole, "only mixed streams need to match the full profile bytes")
@@ -186,8 +186,8 @@ test "overview batch: a row stream beside a whole stream takes the rows whose by
   let c = "{\"id\":\"c\",\"usage\":{\"turns\":7}}"
   let before = "{\"counts\":1,\"profiles\":[" + a + "," + b + "," + c + "]}"
   let after = "{\"counts\":2,\"profiles\":[" + drift + "," + used + "," + c + "]}"
-  let changes : Map[String, Map[String, OverviewChange]] = Map::new()
-  let delta = overview_change(changes, before, after, Some(12L))
+  let compare = OverviewCompare::new(Some(12L))
+  let delta = compare.change("after", before, after)
   // Alone on its device: the one row that moved as compared.
   let (alone, _) = match delta.patch(true, false) { Some(pair) => pair; None => panic("missing patch") }
   debug_assert(alone == "{\"set\":{\"counts\":2},\"profilesPatch\":{\"set\":[" + used + "]}}", alone)
@@ -201,6 +201,6 @@ test "overview batch: a row stream beside a whole stream takes the rows whose by
   // A counts tick tells counts alone: no reading rides along.
   let tick_before = "{\"counts\":2,\"machine\":{\"cpu\":1},\"processes\":[{\"pgid\":1,\"rssMb\":10}]}"
   let tick_after = "{\"counts\":3,\"machine\":{\"cpu\":9},\"processes\":[{\"pgid\":1,\"rssMb\":11}]}"
-  let (tick, _) = match overview_change(changes, tick_before, tick_after, Some(12L)).patch(true, false) { Some(pair) => pair; None => panic("missing tick") }
+  let (tick, _) = match compare.change("tick_after", tick_before, tick_after).patch(true, false) { Some(pair) => pair; None => panic("missing tick") }
   debug_assert(tick == "{\"set\":{\"counts\":3}}", tick)
 }

@@ -188,6 +188,22 @@ class CoreReachTest(unittest.TestCase):
         out.write_text(f"test sync::a ... ok\n{ok}\n")
         self.assertEqual(ci_core_reach.main(["check", str(self.dest), str(out)]), 0)
 
+    def test_join(self):
+        ok = "test result: ok. 2 passed; 0 failed\n"
+
+        def snap(*ids, **change):
+            return json.dumps({**GOOD, "packages": [{"stable_id": i} for i in ids], **change}).encode()
+
+        self.assertEqual(json.loads(ci_core_reach.join([(snap("a", "b"), ok), (snap("sync"), ok)])),
+                         {**GOOD, "packages": [{"stable_id": "a"}, {"stable_id": "b"}, {"stable_id": "sync"}]})
+        rerun = ok.replace("failed", "failed; 1 isolated rerun")
+        for parts in ([(snap("a"), rerun), (snap("sync"), ok)], [(snap("a"), ok), (snap("sync"), rerun)],
+                      [(snap("a"), ok), (snap("sync"), "")], [(snap("a"), ok), (snap("a", "sync"), ok)],
+                      [(snap("a"), ok), (snap("sync", hash_mode="other"), ok)],
+                      *([(snap("a"), ok), (raw, ok)] for raw in BAD), *([(raw, ok), (snap("sync"), ok)] for raw in BAD)):
+            with self.subTest(parts), self.assertRaises(ValueError):
+                ci_core_reach.join(parts)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,22 @@
+// What the log's writer says of lines it could not write: one warning to the cloud, one line back to the writer.
+import "base_codec"
+import "station_sys"
+
+// (`debug_assert` is left out of a release build)
+fn dropped_must(ok : Bool, what : String) -> Unit { if !ok { panic(what) } }
+
+test "lines the log dropped leave for the cloud as one warning, and its own line goes to the writer alone" (w : World) {
+  station_sys::set_world(w)
+  let root = log_test_dir("lines-dropped")
+  let _ = station_sys::mkdir_p(root)
+  dropped_must(station_sys::write_file_atomic(root + "/config.json", "{\"telemetry\":{\"logs\":true}}".to_bytes()), "write config.json")
+  let h = new_log_export_handle(root, "0.1.99", LOG_TEST_HOME, "linux", "x64", "pion", "station")
+  log_export_rm_tree(root)
+  let line = log_lines_dropped_to(Some(h), 1700000000000L, 5, 138000L)
+  dropped_must(line.contains(" WARN station: the log could not be written in time, lines dropped here lines=5 behindMs=138000\n"), line)
+  let waiting : Array[String] = []
+  h.waiting.with_lock(fn(xs) { for x in xs { waiting.push(x.level.to_string() + " " + x.message + " " + x.fields_json) } })
+  dropped_must(waiting.length() == 1, "one warning waits for the cloud")
+  dropped_must(waiting[0] == "1 the log could not be written in time, lines dropped here {\"lines\":5,\"behindMs\":138000}", waiting[0])
+  dropped_must(log_lines_dropped_to(None, 1700000000000L, 5, 138000L) == line, "said where nothing is exported too")
+}

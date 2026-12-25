@@ -208,9 +208,8 @@ test "a pool station keeps its own subscriptions signed in while none is lent, t
   debug_assert(station_sys::write_file_atomic(agy_token_file(root + "/homes/agy-sub"), ("{\"token\":{\"access_token\":\"ya29.made-up\",\"refresh_token\":\"1//rt-made-up\",\"expiry\":\"" + iso_ms(now + 30L * 60000L) + "\"}}").to_bytes()), "agy near its end")
   let sharing = sp_sharing(root)
   let renew_q : Channel[String] = Channel::new(16)
-  let homes : Channel[Bool] = Channel::new(4)
   // Not a pool: nothing looked at, no wait for it.
-  sharing.sessions = Some((renew_q, homes, 0L))
+  sharing.sessions = Some((renew_q, 0L))
   debug_assert(sharing.pool_keep_delay(now) == -1L, "no keep for a station that is no pool")
   sharing.pool_keep_due(None, now)
   debug_assert(renew_q.try_recv().is_err(), "nothing renewed")
@@ -221,7 +220,7 @@ test "a pool station keeps its own subscriptions signed in while none is lent, t
   sharing.pool_keep_due(None, now)
   debug_assert(sharing.pool_keep_delay(now) == POOL_KEEP_SOON_MS, "again soon")
   // Its sessions actor there: each enabled login near its end renewed once; disabled, far, setup token and key left alone.
-  sharing.sessions = Some((renew_q, homes, 0L))
+  sharing.sessions = Some((renew_q, 0L))
   let later = now + POOL_KEEP_SOON_MS
   sharing.pool_keep_due(None, later)
   let asked : Array[String] = []
@@ -286,8 +285,7 @@ test "a pool station skips disabled and terminal profile_status accounts in pool
 
   let sharing = sp_sharing(root)
   let renew_q : Channel[String] = Channel::new(32)
-  let homes : Channel[Bool] = Channel::new(4)
-  sharing.sessions = Some((renew_q, homes, 0L))
+  sharing.sessions = Some((renew_q, 0L))
   let _ = sharing.put_pool_config(None, sp_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[]}"))
   sharing.pool_keep_due(None, now)
   let asked : Array[String] = []

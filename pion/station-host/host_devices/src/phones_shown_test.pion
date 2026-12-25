@@ -14,8 +14,8 @@ test "phones shown: whose phone each is, whether it answers, and the chats of th
   phones.set("b", ActivePhone::{ ..pnt_active_phone("b", "mei@example.com", "ws-a", "unauthorized"), offer_id: 8L, device_name: "", owner_name: "" })
   phones.set("c", pnt_active_phone("c", "lin@example.com", "ws-b", "connected"))
   let shown = fn(lang : String, now : Int64) -> Array[base_codec::Json] {
-    match phones_shown_json(store, phones, "ws-a", host_upkeep::words_for(lang), now) {
-      Ok(text) => match base_codec::json_parse(text) { Ok(Arr(xs)) => xs; _ => panic(text) }
+    match phones_shown_json(store, phones, "ws-a", now) {
+      Ok(text) => match base_codec::json_parse(text) { Ok(Arr(xs)) => phones_worded(xs, host_upkeep::words_for(lang)); _ => panic(text) }
       Err(e) => panic(e)
     }
   }

@@ -6,7 +6,10 @@ import "sql_db"
 struct CommaTaskDrop {
   drop : (base_codec::Json) -> Bool
   refs : Option[Array[String]]
-  station_decision : (String, String, Bool) -> Option[Bool]
+  // (a row's station, and where its task matches its key whether `named` holds that key: whether the row goes; None: its
+  // body says)
+  station_decision : (String, Option[Bool]) -> Option[Bool]
+  named : Array[String]
 }
 
 // What a build of some stations takes away of the Task index (stats.ts `#goneOf`): of each station read whole, every
@@ -15,7 +18,6 @@ fn comma_moved_drop(gone : Array[(String, Option[Array[base_codec::Json]])], unr
   let whole : Map[String, Bool] = Map::new()
   let read : Map[String, Bool] = Map::new()
   let refs : Map[String, Bool] = Map::new()
-  let refs_hex : Map[String, Bool] = Map::new()
   for g in gone {
     let (at, ts) = g
     if unread.contains(at) { continue }
@@ -27,7 +29,6 @@ fn comma_moved_drop(gone : Array[(String, Option[Array[base_codec::Json]])], unr
           let n = base_codec::json_stringify(t)
           let ref_str = if at == "" { n } else { n + "@" + at }
           refs.set(ref_str, true)
-          refs_hex.set(str_hex_lower(ref_str), true)
         }
       }
     }
@@ -36,20 +37,18 @@ fn comma_moved_drop(gone : Array[(String, Option[Array[base_codec::Json]])], unr
     let at = field(row, "station")
     if !read.contains(at) { false } else if whole.contains(at) { true } else { refs.contains(field(row, "task")) }
   }
-  let station_decision = fn(at : String, hex : String, task_eq_key : Bool) -> Option[Bool] {
+  let station_decision = fn(at : String, named : Option[Bool]) -> Option[Bool] {
     if !read.contains(at) {
       Some(false)
     } else if whole.contains(at) {
       Some(true)
     } else if refs.length() == 0 {
       Some(false)
-    } else if task_eq_key {
-      Some(refs_hex.contains(hex))
     } else {
-      None
+      named
     }
   }
-  CommaTaskDrop::{ drop: drop, refs: if whole.length() == 0 { Some(refs.keys()) } else { None }, station_decision: station_decision }
+  CommaTaskDrop::{ drop: drop, refs: if whole.length() == 0 { Some(refs.keys()) } else { None }, station_decision: station_decision, named: refs.keys() }
 }
 
 // Read inside the write transaction. Keep rowids as Int64 and restore the full scan's order across batches:

@@ -51,7 +51,7 @@ fn set_created_chat_options(db : sql_db::Db, key : String, runtime : String, ask
   let speed = optional(field(model,"speed")).unwrap_or(field(ask,"speed"))
   if speed != "" && !["standard","fast","ultrafast"].contains(speed) { return Err(reject("speed must be standard, fast or ultrafast")) }
   validate_runtime_speed(runtime,speed)?
-  let fast = if speed!="" { base_codec::json_int(if speed=="standard" { 0 } else { 1 }) } else {
+  let fast = if !base_codec::string_in(FAST_RUNTIMES,runtime) { base_codec::json_null() } else if speed!="" { base_codec::json_int(if speed=="standard" { 0 } else { 1 }) } else {
     match base_codec::json_get(model,"fast").unwrap_or(prop(ask,"fast")) { Bool(b) => base_codec::json_int(if b { 1 } else { 0 }); _ => base_codec::json_null() }
   }
   let _ = db.run("UPDATE sessions SET speed=?2, fast=?3, context=?4, profile_pinned=?5, tui=?6 WHERE key=?1",[
@@ -106,9 +106,12 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
     if !(copy is Null) && (field(copy,"name").trim() == "" || field(copy,"name").length() > 128) { return Err(reject("presetCopy: a preset needs a name")) }
     if wants_preset && copy is Null { return Err(reject("presetCopy: a preset needs a name")) }
     let model_copy = prop(copy,"model")
-    let requested = optional(field(model_copy,"runtime")).unwrap_or(field(ask,"runtime"))
+    let requested = if field(model_copy,"runtime") != "" { field(model_copy,"runtime") } else if model_copy is Obj(_) {
+      preset_model_runtime(cfg_res.unwrap_or(base_codec::json_null()),statuses_kept(db),field(copy,"name"),field(model_copy,"model"),ws,home,field(ask,"runtime"))?
+    } else { field(ask,"runtime") }
     let model = match optional(field(model_copy,"model")) { Some(v) => Some(v); None => optional(field(ask,"model")) }
     let effort = optional(field(model_copy,"effort")).unwrap_or(field(ask,"effort"))
+    let asked_effort = effort
     let named_profile = optional(field(model_copy,"profile")).unwrap_or(field(ask,"profile").trim())
     let title = field(ask,"title")
     let creator = optional(field(ask,"createdBy")).unwrap_or(opener)
@@ -138,7 +141,7 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
       let unpinned_health = named_profile == "" && requested != "" && requested != "acp"
       let first_pick = match (owner, unpinned_health) {
         (Some(o), true) => match cfg_res {
-          Ok(c) => match pick_new_chat_profile(w,db,o,c,ws,home,requested,model,speed,now) {
+          Ok(c) => match pick_new_chat_profile(w,db,o,c,ws,home,requested,model,speed,now,among=preset_accounts(model_copy)) {
             Ok(p) => Ok((requested,p))
             Err(e) => Err(e)
           }
@@ -179,6 +182,15 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
         Err(e) => return Err(e)
       }
     }
+    // (one its opener took after itself, not asked for, is left out where no account here takes it)
+    let among = if named_profile != "" { [profile.id] } else { preset_accounts(model_copy) }
+    let effort = if asked_effort == "" || effort != asked_effort { effort } else {
+      match new_effort_refusal(db,cfg_res.unwrap_or(base_codec::json_null()),runtime,model,effort,among,ws,home) {
+        Some(_) if inherited => ""
+        Some(why) => return Err(reject(why))
+        None => effort
+      }
+    }
     let (cap,warning) = created_context(ask,model_copy,Some(runtime),data=r.data,selected=model.unwrap_or(profile.model.unwrap_or("")))?
     let (child,tid) = new_chat(w,db,r.data,"",base_codec::json_str(creator),base_codec::json_str(runtime),base_codec::json_str(profile.id),nullable_text(model.unwrap_or("")),nullable_text(effort),ws_json,now)?
     name_opened_chat(db,child,tid,title)?
@@ -189,7 +201,8 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
     } else {
       match prop(ask,"led") { Bool(b) => base_codec::json_int(if b { 1 } else { 0 }); _ => base_codec::json_null() }
     }
-    set_created_chat_options(db,child,runtime,ask,model_copy,cap,runtime=="acp" || named_profile!="",method=="session.create.preset.tui")?
+    set_created_chat_options(db,child,runtime,ask,model_copy,cap,runtime=="acp" || named_profile!="" || preset_accounts(model_copy).length()==1,method=="session.create.preset.tui")?
+    keep_preset_accounts(db,child,model_copy)?
     let sub = field(ask,"createdBySub").trim()
     if sub != "" {
       let _ = db.run("INSERT INTO session_creators(session_key,email_lower,sub) VALUES(?1,?2,?3)",[child_j,base_codec::json_str(station_common::ascii_lower(creator)),base_codec::json_str(sub)])?
@@ -206,7 +219,9 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
     if !(copy is Null) {
       let row = db.first("SELECT workspace FROM sessions WHERE key=?1",[child_j])?.unwrap_or(Map::new())
       let root = text_column(row,"workspace")
-      if root == "" || !station_sys::write_file_atomic(root+"/.stillfail-preset.json",(base_codec::json_stringify(peer_preset_copy(copy,peer))+"\n").to_bytes()) { return Err(reject("could not save the chat preset")) }
+      // (a folder said to be nowhere else is this station's: preset_copy_for)
+      let kept = match normalize_preset_for_save(copy,"",true) { Ok(p) => p; Err(e) => return Err(reject(e.raw)) }
+      if !preset_keep(root,kept) { return Err(reject("could not save the chat preset")) }
     }
     let thread = peer_thread(db,cloud,ws,child)?
     made.push(child)
@@ -224,23 +239,6 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
   }
   if out is Ok(_) { for k in made { r.hooks.made(k,now) } }
   out
-}
-
-fn peer_preset_copy(copy : base_codec::Json, peer : String) -> base_codec::Json {
-  let dirs : Array[base_codec::Json] = []
-  for entry in values(prop(copy,"dirs")) {
-    let path = field(entry,"path")
-    if path == "" { continue }
-    // A peer's local path is still on that peer. Only copy the directory description.
-    let elsewhere = optional(field(entry,"elsewhere")).unwrap_or(peer)
-    dirs.push(base_codec::json_obj([
-      ("path",base_codec::json_str(path)),("elsewhere",base_codec::json_str(elsewhere)),("repo",nullable_text(field(entry,"repo"))),
-    ]))
-  }
-  base_codec::json_obj([
-    ("id",base_codec::json_str(field(copy,"id"))),("name",prop(copy,"name")),("dirs",base_codec::json_arr(dirs)),
-    ("instructions",base_codec::json_str(field(copy,"instructions"))),("model",prop(copy,"model")),
-  ])
 }
 
 fn peer_opened_answer(db : sql_db::Db, cloud : base_codec::Json, ws : String, key : String, thread : Map[String,base_codec::Json], opener : String, warning : Option[String]) -> Result[base_codec::Json,sql_db::SqlError] {

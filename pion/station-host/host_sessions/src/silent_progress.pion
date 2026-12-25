@@ -133,6 +133,7 @@ fn active_progress_step_hint(payload : String) -> Bool {
 // workspace from disk, so it is asked only once every cheaper guard has passed.
 fn active_progress_live(db : sql_db::Db, owner : TurnOwner, key : String, home : () -> String, payload : String, now_wall : Int64) -> Unit {
   let run = match owner.active.get(key) { Some(r) => r; None => return }
+  owner.failover.spans.live(key, now_wall)
   if !active_progress_step_hint(payload) { return }
   let parsed = match base_codec::json_parse(payload) { Ok(j) => j; Err(_) => return }
   let ev = prop(parsed,"event")
@@ -142,6 +143,7 @@ fn active_progress_live(db : sql_db::Db, owner : TurnOwner, key : String, home :
   let ap = active_progress_of(db,owner,key,run)
   if kind == "start" && field(ev,"step") == "tool" {
     let _ = slide_mid_turn_wait(owner, key, owner.mono_ms())
+    owner.failover.spans.tool(key)
     if !ap.open_tools.contains(id) { ap.open_tools.push(id) }
     return
   }

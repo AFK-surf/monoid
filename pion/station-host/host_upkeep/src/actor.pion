@@ -146,6 +146,7 @@ pub fn UpkeepWorker::run(worker : UpkeepWorker, routes : Option[UpkeepRoutes]) -
       Err(_) => {
         read_conn.close()
         last_search_ms = 0L
+        db.rest()
         pion_rt_trim_thread()
         continue
       }
@@ -292,6 +293,8 @@ pub fn PatrolWorker::run(self : PatrolWorker, p : Patrol, machine : (World, Stri
     if left > 0L {
       // timer: local disk sampling or the storage.ts round deadline
       let step = if left > 30000L { 30000 } else { left.to_int() }
+      // (a disk running low is looked at every 30 s: its connection keeps the schema)
+      if left >= host_runtime::IDLE_TRIM_WAIT_MS { db.rest() }
       match poll.wait(w, step) { Err(e) => { (p.error)(e); break }; Ok(_) => () }
       pion_rt_trim_thread()
       continue

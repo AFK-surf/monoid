@@ -646,8 +646,8 @@ fn ReadIndexBuilder::run_worker_loop(
       trimmed_idle,
       fn() -> Option[Bool] { self.wake.recv() },
       fn(ms : Int64) -> Result[Option[Bool], Unit] { self.wake.recv_timeout(ms) },
-      // (its connection's clean pages let go on this thread, once a burst: the builder holds it while idle)
-      on_idle=fn() -> Unit { match db_opt[0] { Some(d) => d.release_memory(); None => () } },
+      // (its connection let rest on this thread, once a burst: the builder holds it while idle)
+      on_idle=fn() -> Unit { match db_opt[0] { Some(d) => d.rest(); None => () } },
     )
     // (a wake before the hand-back was due may have come before the trim: wait once more with the deadline)
     trimmed_idle = next_idle

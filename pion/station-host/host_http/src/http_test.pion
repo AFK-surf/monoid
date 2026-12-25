@@ -215,3 +215,20 @@ test "a call moved to the background outlives its client; one whose client went 
   debug_assert(!left.move_on(Reply::{ status: 200, body: "later" }) && left.is_gone())
   debug_assert(!(ch2.try_recv() is Ok(Some(_))), "it is told nothing")
 }
+
+test "a refusal through `takes` ends with what the tool takes, every item kept; any other answer is as it was" {
+  let said = "\n\nstation_task takes: {}"
+  let refused = "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[{\"type\":\"image\",\"data\":\"AA\"},{\"type\":\"text\",\"text\":\"key is required\",\"_meta\":{\"k\":1}},{\"type\":\"text\",\"text\":\"more\"}],\"isError\":true}}"
+  let want = "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[{\"type\":\"image\",\"data\":\"AA\"},{\"type\":\"text\",\"text\":\"key is required\\n\\nstation_task takes: {}\",\"_meta\":{\"k\":1}},{\"type\":\"text\",\"text\":\"more\"}],\"isError\":true}}"
+  debug_assert(refusal_said(refused, said) == want, refusal_said(refused, said))
+  // A refusal of no text gets one.
+  let bare = refusal_said("{\"id\":7,\"result\":{\"content\":[],\"isError\":true}}", said)
+  debug_assert(bare == "{\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"station_task takes: {}\"}],\"isError\":true}}", bare)
+  for whole in ["{\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"started\"}]}}", "{\"id\":7,\"error\":{\"code\":-32602,\"message\":\"unknown tool\"}}", "not json"] {
+    debug_assert(refusal_said(whole, said) == whole, whole)
+  }
+  // An answer given later says it too, through the request it was asked by.
+  let ch : Channel[Reply] = Channel::new(1)
+  debug_assert(Pending::waiting(ch).takes(said).send(Reply::{ status: 200, body: refused }), "sent")
+  match ch.recv() { Some(r) => debug_assert(r.body == want, r.body); None => panic("no answer") }
+}

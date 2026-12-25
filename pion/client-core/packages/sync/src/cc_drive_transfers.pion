@@ -352,7 +352,8 @@ fn ClientCore::drive_transfers_shown(self : ClientCore, topic : protocol::Topic)
   let ws = topic_text(topic, "workspace")
   let stations = self.drive_transfer_stations(ws)
   for i in 0..<stations.length() {
-    self.read_drive_transfers(ws + "/" + stations[i].0)
+    let st = ws + "/" + stations[i].0
+    if self.station_shown_read("transfers", st) { self.read_drive_transfers(st) }
   }
 }
 

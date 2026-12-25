@@ -1,0 +1,27 @@
+import "base_codec"
+import "station_common"
+
+test "a stall in the actor's start says which part of it, and a start done says how long each part took" {
+  let watch = ActorWatch::new()
+  let starting = StartSteps::new(watch)
+  starting.next(SUB_START_OPEN, 1000L)
+  starting.next(SUB_START_TRANSCRIPTS, 1040L)
+  debug_assert(watch.step.load() == STEP_STARTING, "still the start, its stall clock not set back")
+  let fields = base_codec::json_obj(watch_fields(STEP_STARTING, "", 20000L, "", sub_step=watch.sub_step.load()))
+  debug_assert(station_common::json_str_field(fields, "subStep") == Some("transcripts"), "the part it stands on")
+  debug_assert(station_common::json_str_field(fields, "step") == Some(step_name(STEP_STARTING) + " (transcripts)"), "and in the step's name")
+  starting.next(SUB_START_WAITS, 36040L)
+  starting.next(0, 43140L)
+  debug_assert(watch.sub_step.load() == 0, "past the last part")
+  let said = base_codec::json_stringify(base_codec::json_obj(starting.fields()))
+  debug_assert(said == "{\"totalMs\":42140,\"partsMs\":{\"open\":40,\"transcripts\":35000,\"waits\":7100}}", said)
+}
+
+test "every part of the start has a name of its own, said on the start alone" {
+  let parts = [(SUB_START_OPEN, "open"), (SUB_START_RECOVER, "recover"), (SUB_START_RUNNERS, "runners"), (SUB_START_MCP, "managed_mcp"), (SUB_START_TRANSCRIPTS, "transcripts"), (SUB_START_ACCOUNTS, "accounts"), (SUB_START_MODELS, "model_servers"), (SUB_START_TURNS, "turns"), (SUB_START_WAITS, "waits"), (SUB_START_INBOX, "inbox"), (SUB_START_WORKERS, "workers")]
+  for part in parts {
+    let (sub, name) = part
+    debug_assert(sub_step_name(STEP_STARTING, sub) == name, name)
+    debug_assert(sub_step_name(STEP_ROUND, sub) == "" && sub_step_name(STEP_STOPPING, sub) == "", "said on the start alone: " + name)
+  }
+}

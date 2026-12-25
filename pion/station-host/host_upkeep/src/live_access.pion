@@ -5,6 +5,9 @@ import "sql_db"
 import "station_replica"
 import "station_store"
 
+// What a sync the stop, or a change of the settings, cut short answers.
+let S3_STOPPED : String = "S3 backup cancelled"
+
 let live_stale : String = "The backup changed during export. Export it again."
 
 fn live_stamp(db : sql_db::Db, ws : String, target : station_replica::NormalizedS3Target, owner : String,
@@ -146,15 +149,22 @@ fn Copies::close_ledger_progress(
 fn live_sync(
   w : World, real : String, level : S3Level, head : station_replica::Head, stamp : String, exports : host_runtime::BoundedChan[ExportAsk],
   published : (Int64) -> Unit, refresh : (Int64) -> Unit,
-  prior : Option[LiveReceipt], remember : (LiveReceipt) -> Unit,
+  prior : Option[LiveReceipt], remember : (LiveReceipt) -> Unit, store : CloudStoreStop,
 ) -> Result[Int,S3Failure] {
-  let db = match sql_db::Db::attach(real+"/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(s3_failed(e.message)) }
+  let db = match s3_step("store",fn() { sql_db::Db::attach(real+"/stillfail.db",wait_ms=5000) }) { Ok(d) => d; Err(e) => return Err(s3_failed(e.message)) }
+  // (the sessions actor writes this store: a wait for it, a statement and a transaction here end with the stop)
+  if !store.stops(db) {
+    db.close()
+    return Err(s3_failed("the connection could not be given its stop word"))
+  }
   let backup = fn() -> station_replica::NormalizedBackupConfig {
-    station_replica::read_backup_config(read_json(w,real+"/config.json").unwrap_or(base_codec::json_null()))
+    s3_step("config",fn() { station_replica::read_backup_config(read_json(w,real+"/config.json").unwrap_or(base_codec::json_null())) })
   }
   let result = live_sync_with(db,real,level,head,stamp,backup,fn(hashes) {
-    export_sources(exports,fn() -> Bool { host_runtime::cancelled(level.stop) },hashes)
-  },published,refresh,prior,remember,log_warn=fn(why) { io_eprintln(w,why) })
+    s3_step("export",fn() { export_sources(exports,fn() -> Bool { host_runtime::cancelled(level.stop) },hashes) })
+  },published,refresh,prior,remember,log_warn=fn(why) { io_eprintln(w,why) },settled=fn(f) {
+    match store.held(f) { Some(r) => r; None => Err(S3_STOPPED) }
+  })
   db.close()
   result
 }
@@ -164,6 +174,7 @@ fn live_sync_with(
   backup : () -> station_replica::NormalizedBackupConfig, sources : (Array[String]) -> Result[Map[String,String],String],
   published : (Int64) -> Unit, refresh : (Int64) -> Unit,
   prior : Option[LiveReceipt], remember : (LiveReceipt) -> Unit, log_warn : (String) -> Unit = fn(_) {},
+  settled : (() -> Result[Unit,String]) -> Result[Unit,String] = fn(f) { f() },
 ) -> Result[Int,S3Failure] {
   let ws = head.workspace
   let target = level.client.target
@@ -180,14 +191,16 @@ fn live_sync_with(
   // (the catalog keeps `check`: it holds the origin alone, never the whole head)
   let origin = head.origin
   let open_catalog = fn() -> Result[Catalog,String] {
-    let access = catalog_access(db,target,ws,origin,origin,[],backup)?
+    let access = s3_step("store",fn() { catalog_access(db,target,ws,origin,origin,[],backup) })?
     keep_generation = stamp.ends_with(":") && (match access.pin { Some(p) => p.ledger.is_none(); None => true })
     let mut opened = false
     let check = fn() -> Result[Unit,String] {
-      (access.check)()?
-      if host_runtime::cancelled(level.stop) { return Err("S3 backup cancelled") }
-      if opened && live_stamp(db,ws,target,origin,backup)? != stamp { return Err(live_stale) }
-      Ok(())
+      if host_runtime::cancelled(level.stop) { return Err(S3_STOPPED) }
+      s3_step("store",fn() {
+        (access.check)()?
+        if opened && live_stamp(db,ws,target,origin,backup)? != stamp { return Err(live_stale) }
+        Ok(())
+      })
     }
     let guarded = CatalogAccess::{..access,check:check}
     let cat = Catalog::open(level.client,ws,origin,Some(guarded),sink=eff_sink)?
@@ -197,19 +210,20 @@ fn live_sync_with(
     Ok(cat)
   }
   let result = fn() -> Result[Int,String] {
-    let watermark = match station_store::retire_old_gens_needed(db,ws,target.id) { Ok(n) => n; Err(e) => return Err(e.message) }
+    let watermark = match s3_step("store",fn() { station_store::retire_old_gens_needed(db,ws,target.id) }) { Ok(n) => n; Err(e) => return Err(e.message) }
     let clean = watermark == 0L && stamp != "" &&
-    station_store::cloud_delete_pending(db,[target.id],domains=[base_codec::json_str(delete_target_scope(target))]).unwrap_or(-1) == 0
+    s3_step("store",fn() { station_store::cloud_delete_pending(db,[target.id],domains=[base_codec::json_str(delete_target_scope(target))]) }).unwrap_or(-1) == 0
     let missing = live_publish(level,real,head,open_catalog,sources,published,watermark > 0L,fn(gen : String) -> Unit { if gen_made(gen) > after { after = gen_made(gen) } },
       if clean { prior } else { None },if clean { stamp } else { "" },remember,complete=fn() {
         if host_runtime::cancelled(level.stop) { return }
-        match retire_former_live(db,real,level.client,ws,head.origin,backup,is_stopping=fn() { host_runtime::cancelled(level.stop) },sink=eff_sink) {
+        match s3_step("former",fn() { retire_former_live(db,real,level.client,ws,head.origin,backup,is_stopping=fn() { host_runtime::cancelled(level.stop) },sink=eff_sink,settled=settled) }) {
           Ok(_) => ()
+          Err(_) if host_runtime::cancelled(level.stop) => ()
           Err(e) => log_warn("copies: former Live backup cleanup deferred: "+e)
         }
-    })?
+      },settled=settled)?
     if watermark > 0L && !head.partial && missing == 0 {
-      match station_store::clear_retire_old_gens(db,ws,target.id,watermark) { Ok(_) => wake_manual_compaction(); Err(e) => return Err(e.message) }
+      match s3_step("store",fn() { station_store::clear_retire_old_gens(db,ws,target.id,watermark) }) { Ok(_) => wake_manual_compaction(); Err(e) => return Err(e.message) }
     }
     Ok(missing)
   }()
