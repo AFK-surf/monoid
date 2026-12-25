@@ -33,9 +33,8 @@ export type VaultDeps = {
     putVault(v: Json): void; putItem(i: Json): void; forgetItem(ws: string, vault: string, id: string): void; forgetVault(ws: string, id: string): void;
     resets?(ws: string, sub?: string): Json[];
     ownerSub?(ws: string, owner: string): string | null;
-    ownerEmail?(ws: string, ownerSub: string): string | null;
     chainsFor?(roots: string[]): Record<string, unknown[]>;
-    applyResets?(ws: string, ownerSub: string, ownerEmail: string, resets: Json[], resetChains: Record<string, unknown[]>): { ok: true; accepted: number } | { ok: false; error: string };
+    applyResets?(ws: string, ownerSub: string, resets: Json[], resetChains: Record<string, unknown[]>): { ok: true; accepted: number } | { ok: false; error: string };
   };
   ask: (station: string, request: Json) => Promise<Json>;
 };
@@ -185,10 +184,7 @@ export class VaultModule implements Module {
         const resetChains = request.resetChains !== null && typeof request.resetChains === "object" && !Array.isArray(request.resetChains)
           ? (request.resetChains as Record<string, unknown[]>)
           : {};
-        const resolvedEmail = owner.includes("@")
-          ? owner
-          : (this.#d.vaults.ownerEmail?.(ws, ownerSub) ?? "");
-        const applied = this.#d.vaults.applyResets(ws, ownerSub, resolvedEmail, request.resets, resetChains);
+        const applied = this.#d.vaults.applyResets(ws, ownerSub, request.resets, resetChains);
         if (!applied.ok) throw new Refused(applied.error);
         resetsAccepted = applied.accepted;
       }

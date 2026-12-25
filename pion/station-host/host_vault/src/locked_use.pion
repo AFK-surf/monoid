@@ -204,6 +204,7 @@ pub fn VaultActor::deny_locked(
   lock : vault::LockView,
   d : base_codec::Json,
   viewer_email : String = "",
+  roster : Option[lock::LockState] = None,
   now : Int64 = 0L,
   personal_only : Bool = false,
   caller_device : Option[String] = None,
@@ -211,11 +212,12 @@ pub fn VaultActor::deny_locked(
   if !valid_workspace(ws) || ws != field(d, "ws") || lock.ws != ws || integer(d, "v") != Some(1L) {
     return Err(Refused(403, "invalid workspace denial"))
   }
-  if !lock.members.contains(viewer) {
+  // (outside security mode one whose own lock is not heard here yet may still refuse what is kept for them, below)
+  let named = lock.members.contains(viewer)
+  if !named && !personal_only {
     return Err(Refused(403, "workspace membership required"))
   }
   let id = field(d, "request")
-  let email_lc = jscase::lower(viewer_email.trim())
   with_held(self, fn(db : sql_db::Db, entries : Map[String, Held]) -> Result[Unit, GrantError] {
     db.tx_err(fn(tx : sql_db::Db) -> Result[Unit, GrantError] {
       let row = match tx.first("SELECT body, session FROM vault_requests WHERE ws=? AND id=? AND status='pending'", [text(ws), text(id)]) {
@@ -234,8 +236,8 @@ pub fn VaultActor::deny_locked(
       let sig_key = match base_codec::json_get(d, "sig") { Some(s) => field(s, "key"); None => "" }
       let by_empty = sig_key == "" || vault::signers_of(lock, sig_key).length() == 0
       if owner_only {
-        let req_owner = jscase::lower(field(r, "owner"))
-        if req_owner == "" || email_lc == "" || email_lc != req_owner {
+        let owners = request_owners(tx, ws, roster)
+        if !(if named { owners.is_of(r, viewer) } else { owners.may_refuse(r, viewer, viewer_email) }) {
           return Err(Refused(403, "only the person it is kept for decides it"))
         }
         let sig_ok = if !by_empty {
@@ -250,6 +252,8 @@ pub fn VaultActor::deny_locked(
         if !sig_ok {
           return Err(Refused(403, "a refusal is signed by one of their devices in the lock"))
         }
+      } else if !named {
+        return Err(Refused(403, "workspace membership required"))
       } else if is_describe || is_remove {
         let vid = field(r, "vault")
         let vrow = match tx.first("SELECT body FROM vaults WHERE ws=? AND id=?", [text(ws), text(vid)]) {

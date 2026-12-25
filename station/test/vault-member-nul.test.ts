@@ -14,7 +14,7 @@ const ambiguous = (id: string) => `{"ws":"w","id":"${id}","seq":0,"members\\u000
 
 function world(db = new DatabaseSync(":memory:")) {
   const vaults = new VaultStore(db);
-  const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w" } as never),
+  const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w", members: new Map() } as never),
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
     proxy: {} as never, vaults, plain: noPlain });
   const insert = db.prepare("INSERT INTO vaults(ws,id,seq,body) VALUES('w',?,0,?)");
@@ -24,7 +24,7 @@ function world(db = new DatabaseSync(":memory:")) {
     request.run(`r-${id}`, JSON.stringify({ ws: "w", id: `r-${id}`, session: "s", vault: id,
       at: 0, item: "i", mode: "env", status: "pending" }));
   };
-  const pending = (sub = "alice") => secrets.pending("w", { ws: "w" } as never,
+  const pending = (sub = "alice") => secrets.pending("w", { ws: "w", members: new Map() } as never,
     { sub, email: `${sub}@example.test` }).map((r) => r.id);
   const visible = () => vaults.memberVaults("w", "alice").filter((v) => v.members.includes("alice")).map((v) => v.id);
   return { db, vaults, secrets, add, pending, visible };
