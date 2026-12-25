@@ -26,6 +26,8 @@ export const IDLE_MS = 10 * 60_000;
 const IDLE_CHECK = 60_000;
 /// What scrcpy encodes of it, only to keep it up (the link to the phone carries it): small, seldom.
 const KEEP_SIDE = 320, KEEP_FPS = 1, KEEP_RATE = 100_000;
+/// Cap on buffered scrcpy startup output so a long-lived display never grows unboundedly in memory.
+const MAX_SAID_CHARS = 64 * 1024;
 
 /// A display up now: Android's id of it (`--display`, `-d` of `input`) and the one `screencap -d` takes (SurfaceFlinger's
 /// from Android 13 or so; before, as on an Android 12 emulator, Android's own), its size and density.
@@ -92,11 +94,18 @@ export type DisplaysOptions = {
   idleMs?: number;
 };
 
+type Opening = {
+  promise: Promise<Display>;
+  cancel: () => void;
+  settled: Promise<void>;
+};
+
 export class PhoneDisplays {
   readonly #o: DisplaysOptions;
   readonly #file: string;
   readonly #held = new Map<string, Held>();
-  readonly #opening = new Map<string, Promise<Display>>();
+  readonly #opening = new Map<string, Opening>();
+  readonly #closing = new Map<string, Promise<void>>();
   #check: (() => void) | null = null;
   #closed = false;
 
@@ -107,17 +116,31 @@ export class PhoneDisplays {
 
   /// Grant `grant`'s display, made if it has none (`port`: its adb server, `serial`: the phone in it).
   open(grant: string, owner: string, title: string, port: number, serial: string): Promise<Display> {
+    if (this.#closed) return Promise.reject(new Error("the station is stopping"));
     const held = this.#held.get(grant);
     if (held !== undefined && !held.closing) {
       held.title = title;
       return Promise.resolve(held.display);
     }
-    let opening = this.#opening.get(grant);
-    if (opening === undefined) {
-      opening = this.#start(grant, owner, title, ["-P", String(port), "-s", serial]).finally(() => this.#opening.delete(grant));
-      this.#opening.set(grant, opening);
-    }
-    return opening;
+    const existing = this.#opening.get(grant);
+    if (existing !== undefined) return existing.promise;
+    let cancelled = false;
+    let onCancel = () => {};
+    const isCancelled = () => cancelled || this.#closed;
+    const cancel = () => {
+      if (cancelled) return;
+      cancelled = true;
+      onCancel();
+    };
+    let markSettled!: () => void;
+    const settled = new Promise<void>((r) => { markSettled = r; });
+    const entry: Opening = { promise: Promise.resolve(null as never), cancel, settled };
+    entry.promise = this.#start(grant, owner, title, ["-P", String(port), "-s", serial], isCancelled, (fn) => { onCancel = fn; }).finally(() => {
+      if (this.#opening.get(grant) === entry) this.#opening.delete(grant);
+      markSettled();
+    });
+    this.#opening.set(grant, entry);
+    return entry.promise;
   }
 
   /// The titles of the chats whose displays are up on `owner`'s phone.
@@ -131,23 +154,63 @@ export class PhoneDisplays {
     return h !== undefined && !h.closing;
   }
 
-  async #start(grant: string, owner: string, title: string, server: string[]): Promise<Display> {
+  async #start(
+    grant: string,
+    owner: string,
+    title: string,
+    server: string[],
+    isCancelled: () => boolean,
+    setOnCancel: (fn: () => void) => void,
+  ): Promise<Display> {
+    const cancelReason = () => (this.#closed ? "the station is stopping" : "display closed");
+    if (isCancelled()) throw new Error(cancelReason());
     const adb = this.#o.adb();
     if (adb === null) throw new Error("adb is not on this machine");
     const run = (args: string[]) => adbRun(adb, [...server, ...args]);
     const shell = (command: string) => run(["shell", `${DISPLAY_MARK} ${command}`]);
     const sdk = Number((await shell("getprop ro.build.version.sdk")).trim());
+    if (isCancelled()) throw new Error(cancelReason());
     const size = sizeOf(await shell("wm size"));
+    if (isCancelled()) throw new Error(cancelReason());
     const density = densityOf(await shell("wm density"));
+    if (isCancelled()) throw new Error(cancelReason());
     if (size.width === 0 || density === 0) throw new Error("the phone did not say its screen's size");
     const scid = randomInt(1, 0x7fffffff).toString(16).padStart(8, "0");
     // Kept on the phone for the next (the link to it may carry 0.1 MB/s): put again when it is not the same.
     const jar = `/data/local/tmp/stillfail-display-${SERVER_VERSION}.jar`;
     const there = Number((await shell(`stat -c %s ${jar} 2>/dev/null`).catch(() => "")).trim());
-    if (there !== (await stat(this.#file)).size) await run(["push", this.#file, jar]);
+    if (isCancelled()) throw new Error(cancelReason());
+    if (there !== (await stat(this.#file)).size) {
+      if (isCancelled()) throw new Error(cancelReason());
+      await run(["push", this.#file, jar]);
+    }
+    if (isCancelled()) throw new Error(cancelReason());
     const port = Number((await run(["forward", "tcp:0", `localabstract:scrcpy_${scid}`])).trim());
     if (!Number.isInteger(port) || port <= 0) throw new Error("adb gave no port for the display");
     const forward = { port, adb: [adb, ...server] };
+    let child: ChildProcess | null = null;
+    let socket: net.Socket | null = null;
+    let probeSocket: net.Socket | null = null;
+    let forwardRemoved = false;
+    const removeForward = () => {
+      if (forwardRemoved) return Promise.resolve();
+      forwardRemoved = true;
+      return adbRun(adb, [...server, "forward", "--remove", `tcp:${port}`]).then(() => {}, () => {});
+    };
+    const cleanup = async () => {
+      setOnCancel(() => {});
+      probeSocket?.destroy();
+      probeSocket = null;
+      socket?.destroy();
+      child?.kill();
+      await removeForward();
+    };
+    let said = "";
+    let spawnError = "";
+    const fail = async (why: string, explicit = false): Promise<never> => {
+      await cleanup();
+      throw new Error(explicit ? why : said.trim().split("\n").slice(-3).join(" ") || spawnError || why);
+    };
     const args = [
       `scid=${scid}`, "log_level=info", "audio=false", "control=false", "tunnel_forward=true", "cleanup=false", "video_codec=h264",
       `max_size=${KEEP_SIDE}`, `max_fps=${KEEP_FPS}`, `video_bit_rate=${KEEP_RATE}`, "power_on=false",
@@ -159,66 +222,96 @@ export class PhoneDisplays {
       // trusted, as every one of the shell's is there.
       ...(sdk >= 33 ? ["display_ime_policy=hide"] : []),
     ];
-    const child = spawnAdb(await adbRunnable(adb, [...server, "shell", `${DISPLAY_MARK} CLASSPATH=${jar} app_process / com.genymobile.scrcpy.Server ${SERVER_VERSION} ${args.join(" ")}`]));
-    let said = "";
-    child.stdout?.on("data", (d) => (said += d));
-    child.stderr?.on("data", (d) => (said += d));
-    let ended = false;
-    child.on("close", () => (ended = true));
-    let socket: net.Socket | null = null;
-    const fail = (why: string): never => {
-      socket?.destroy();
-      child.kill();
-      void adbRun(adb, [...server, "forward", "--remove", `tcp:${port}`]).catch(() => {});
-      throw new Error(said.trim().split("\n").slice(-3).join(" ") || why);
-    };
-    // (a forward tunnel takes a connection before anything listens: the byte the program sends first says it does)
-    const until = wall.now() + START_TIMEOUT;
-    while (socket === null) {
-      if (ended) fail("scrcpy ended");
-      if (wall.now() > until) fail("scrcpy did not start");
-      const s = await connect(port).catch(() => null);
-      if (s !== null && (await firstOf(s))) {
-        socket = s;
-        break;
+    try {
+      if (isCancelled()) return await fail(cancelReason(), true);
+      const runnable = await adbRunnable(adb, [...server, "shell", `${DISPLAY_MARK} CLASSPATH=${jar} app_process / com.genymobile.scrcpy.Server ${SERVER_VERSION} ${args.join(" ")}`]);
+      if (isCancelled()) return await fail(cancelReason(), true);
+      child = spawnAdb(runnable);
+      let keepSaid = true;
+      const appendSaid = (chunk: Buffer | string) => {
+        if (!keepSaid || said.length >= MAX_SAID_CHARS) return;
+        said += String(chunk).slice(0, MAX_SAID_CHARS - said.length);
+      };
+      child.stdout?.on("data", appendSaid);
+      child.stderr?.on("data", appendSaid);
+      let ended = false;
+      child.on("error", (err) => {
+        ended = true;
+        if (!spawnError) spawnError = err.message;
+      });
+      child.on("close", () => (ended = true));
+      setOnCancel(() => {
+        probeSocket?.destroy();
+        socket?.destroy();
+        child?.kill();
+      });
+      // (a forward tunnel takes a connection before anything listens: the byte the program sends first says it does)
+      const until = wall.now() + START_TIMEOUT;
+      while (socket === null) {
+        if (isCancelled()) return await fail(cancelReason(), true);
+        if (ended) return await fail("scrcpy ended");
+        if (wall.now() > until) return await fail("scrcpy did not start");
+        const s = await connect(port).catch(() => null);
+        if (s !== null) {
+          probeSocket = s;
+          const got = await firstOf(s);
+          if (probeSocket === s) probeSocket = null;
+          if (got && !isCancelled()) {
+            socket = s;
+            break;
+          }
+          s.destroy();
+        }
+        if (isCancelled()) return await fail(cancelReason(), true);
+        if (ended) return await fail("scrcpy ended");
+        await wall.sleep(100);
       }
-      s?.destroy();
-      await wall.sleep(100);
+      // Read only to keep it flowing (scrcpy blocks on a full socket).
+      socket.on("data", () => {});
+      socket.on("error", () => {});
+      socket.resume();
+      let made = displayOf(said);
+      while (made === null) {
+        if (isCancelled()) return await fail(cancelReason(), true);
+        if (ended) return await fail("scrcpy ended");
+        if (wall.now() > until) return await fail("scrcpy made no display");
+        await wall.sleep(100);
+        made = displayOf(said);
+      }
+      // Stop buffering scrcpy logs once the display id is parsed, while keeping pipes drained so scrcpy never blocks.
+      keepSaid = false;
+      child.stdout?.off("data", appendSaid);
+      child.stderr?.off("data", appendSaid);
+      child.stdout?.resume();
+      child.stderr?.resume();
+      if (isCancelled()) return await fail(cancelReason(), true);
+      const surface = await surfaceOf(await shell("dumpsys display").catch(() => ""), await shell("dumpsys SurfaceFlinger --display-id").catch(() => ""), made.id,
+        () => shell("dumpsys SurfaceFlinger").catch(() => ""));
+      // (ended or cancelled while SurfaceFlinger was queried: clean up before exposing in #held or emitting changed)
+      if (isCancelled() || ended || socket.destroyed) {
+        return await fail(isCancelled() ? cancelReason() : "scrcpy ended", isCancelled());
+      }
+      const display: Display = { ...made, surface: surface ?? String(made.id) };
+      const held: Held = { grant, owner, title, display, opened: wall.now(), child, socket, forward, closing: false };
+      setOnCancel(() => {});
+      this.#held.set(grant, held);
+      const gone = () => void this.#gone(held);
+      child.on("close", gone);
+      socket.on("close", gone);
+      socket.on("error", gone);
+      log.info("adb", "a chat's display made on the phone", { grant, id: made.id, surface, size: `${made.width}x${made.height}` });
+      this.#watch();
+      this.#o.changed(owner);
+      return display;
+    } catch (error) {
+      if (!forwardRemoved) await cleanup();
+      throw error;
     }
-    // Read only to keep it flowing (scrcpy blocks on a full socket).
-    socket.on("data", () => {});
-    socket.on("error", () => {});
-    socket.resume();
-    let made = displayOf(said);
-    while (made === null) {
-      if (ended) fail("scrcpy ended");
-      if (wall.now() > until) fail("scrcpy made no display");
-      await wall.sleep(100);
-      made = displayOf(said);
-    }
-    const surface = await surfaceOf(await shell("dumpsys display").catch(() => ""), await shell("dumpsys SurfaceFlinger --display-id").catch(() => ""), made.id,
-      () => shell("dumpsys SurfaceFlinger").catch(() => ""));
-    const display: Display = { ...made, surface: surface ?? String(made.id) };
-    const held: Held = { grant, owner, title, display, opened: wall.now(), child, socket, forward, closing: false };
-    this.#held.set(grant, held);
-    const gone = () => void this.#gone(held);
-    child.on("close", gone);
-    socket.on("close", gone);
-    socket.on("error", gone);
-    // (ended while it was looked at)
-    if (this.#closed || ended || socket.destroyed) {
-      gone();
-      throw new Error(this.#closed ? "the station is stopping" : said.trim().split("\n").slice(-3).join(" ") || "scrcpy ended");
-    }
-    log.info("adb", "a chat's display made on the phone", { grant, id: made.id, surface, size: `${made.width}x${made.height}` });
-    this.#watch();
-    this.#o.changed(owner);
-    return display;
   }
 
   /// Done once its apps are closed and scrcpy is ended (the grant's adb server is still needed till then).
   #gone(held: Held): Promise<void> {
-    if (this.#held.get(held.grant) !== held) return Promise.resolve();
+    if (this.#held.get(held.grant) !== held) return this.#closing.get(held.grant) ?? Promise.resolve();
     this.#held.delete(held.grant);
     held.closing = true;
     const [adb, ...server] = held.forward.adb;
@@ -235,7 +328,10 @@ export class PhoneDisplays {
       held.socket.destroy();
       held.child.kill();
       return adbRun(adb!, [...server, "forward", "--remove", `tcp:${held.forward.port}`]).then(() => {}, () => {});
+    }).finally(() => {
+      if (this.#closing.get(held.grant) === ended) this.#closing.delete(held.grant);
     });
+    this.#closing.set(held.grant, ended);
     log.info("adb", "a chat's display closed", { grant: held.grant });
     this.#o.changed(held.owner);
     if (this.#held.size === 0) {
@@ -248,8 +344,17 @@ export class PhoneDisplays {
   /// Grant `grant`'s display closed (the grant ended, handed back); its apps close with it. Done when the phone is
   /// through with it: the grant's adb server is stopped only then.
   close(grant: string): Promise<void> {
+    const opening = this.#opening.get(grant);
+    if (opening !== undefined) {
+      opening.cancel();
+      return opening.settled.then(() => {
+        const late = this.#held.get(grant);
+        return late !== undefined ? this.#gone(late) : (this.#closing.get(grant) ?? Promise.resolve());
+      });
+    }
     const held = this.#held.get(grant);
-    return held === undefined ? Promise.resolve() : this.#gone(held);
+    if (held !== undefined) return this.#gone(held);
+    return this.#closing.get(grant) ?? Promise.resolve();
   }
 
   #watch() {
@@ -273,6 +378,9 @@ export class PhoneDisplays {
 
   closeAll() {
     this.#closed = true;
+    this.#check?.();
+    this.#check = null;
+    for (const opening of [...this.#opening.values()]) opening.cancel();
     for (const held of [...this.#held.values()]) void this.#gone(held);
   }
 }
@@ -292,14 +400,23 @@ async function adbRun(path: string, args: string[]): Promise<string> {
   const child = spawnAdb(await adbRunnable(path, args));
   return new Promise((resolve, reject) => {
     let out = "", err = "";
+    let settled = false;
     const stop = wall.after(ADB_TIMEOUT, () => child.kill());
-    child.stdout?.on("data", (d) => (out += d));
-    child.stderr?.on("data", (d) => (err += d));
-    child.on("error", (e) => (stop(), reject(e)));
-    child.on("close", (code) => {
+    const finish = (error: Error | null) => {
+      if (settled) return;
+      settled = true;
       stop();
-      if (code === 0) resolve(out);
-      else reject(new Error(err.trim() || `adb ended with ${code}`));
+      if (error !== null) reject(error);
+      else resolve(out);
+    };
+    child.stdout?.on("data", (d) => (out += d));
+    child.stderr?.on("data", (d) => {
+      if (err.length < MAX_SAID_CHARS) err += String(d).slice(0, MAX_SAID_CHARS - err.length);
+    });
+    child.on("error", (e) => finish(e));
+    child.on("close", (code) => {
+      if (code === 0) finish(null);
+      else finish(new Error(err.trim() || `adb ended with ${code}`));
     });
   });
 }
