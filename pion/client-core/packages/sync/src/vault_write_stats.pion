@@ -1,0 +1,55 @@
+// Which fields the writes of a workspace's `vault` record changed, for `core.held`: the record is written whole however
+// little of it moved, so this says what sets the writes going. A field is said by the program's own name alone (one it
+// does not name is `other`), with how many writes changed it and its bytes as written: never what it holds, whose it is,
+// nor an id in it.
+
+import "base_codec"
+import "store"
+import "vault_core"
+
+/// The fields of the record this core writes, the only names ever said.
+let VAULT_FIELDS_SAID : Array[String] = [
+  "vaults", "later", "before", "reanchorBefore", "incompleteReanchor", "unrecoverableReanchor", "on", "at", "keeps", "refused",
+  "hidden", "discoverable", "requests", "asked", "uses", "crossUses", "plain", "plainOn", "plainLasts", "boxes", "extraBoxes",
+  "asks", "extraAsks", "joins", "joinDismisses", "memberChains", "memberChainPaths", "memberRoles", "ownStationChains",
+  "vaultResets", "servesReset", "resetWal", "resetPending", "resetSafeRootsByStation", "pendingPersonRecovery",
+]
+
+fn bump_vault_field(m : Map[String, (Int, Int64)], field : String, rows : Int, bytes : Int64) -> Unit {
+  let k = if VAULT_FIELDS_SAID.contains(field) { field } else { "other" }
+  let had = m.get(k).unwrap_or((0, 0L))
+  m.set(k, (had.0 + rows, had.1 + bytes))
+}
+
+/// A `vault` record written, `was` before and `now` as written: each field that moved counted (one gone, of no bytes),
+/// unless reporting is off.
+fn ClientCore::note_vault_write(self : ClientCore, was : vault_core::VaultHeld, now : vault_core::VaultHeld) -> Unit {
+  if !self.db.write_stats {
+    return
+  }
+  let m = self.vault.field_writes
+  for f in now.fields {
+    match was.get(f.0) {
+      Some(x) if vault_json_exact_equal(x, f.1) => ()
+      _ => bump_vault_field(m, f.0, 1, base_codec::json_stringify(f.1).to_bytes().length().to_int64())
+    }
+  }
+  for f in was.fields {
+    if now.get(f.0).is_none() { bump_vault_field(m, f.0, 1, 0L) }
+  }
+}
+
+/// `<field>=<writes>/<bytes>` of every field counted in `cores` since last asked, the most bytes first, `other` last:
+/// all of them, as the small ones are what is looked for.
+pub fn take_vault_field_writes_all(cores : Array[ClientCore]) -> String {
+  let merged : Map[String, (Int, Int64)] = Map::new()
+  for c in dedup_cores(cores) {
+    let m = c.vault.field_writes
+    for k in m.keys() {
+      let v = m.get(k).unwrap_or((0, 0L))
+      bump_vault_field(merged, k, v.0, v.1)
+    }
+    m.clear()
+  }
+  store::format_write_top(merged, VAULT_FIELDS_SAID.length(), rest="other")
+}
