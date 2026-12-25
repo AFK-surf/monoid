@@ -2,6 +2,7 @@
 // app's own signing in going on to monoid.link's.
 
 import "codec"
+import "collections"
 import "fs"
 import "link_runtime"
 import "link_ui"
@@ -64,8 +65,18 @@ test "an account signed in is told to try again whatever the core refuses with, 
     answer.v = Err(ida_json("{\"code\":\"\{code}\",\"message\":\"refused\"}"))
     ask()
     taken()
-    ida_must(told.join("") == "try again" && sl_refused.untracked() == code, code + ": " + told.join("") + ", shown " + sl_refused.untracked())
+    ida_must(told.join("") == "try again" && sl_refused.untracked() == "core/" + code, code + ": " + told.join("") + ", shown " + sl_refused.untracked())
   }
+  sf::set_words(sfbase::fill)
+  // the core's one code for the network and for this device told apart, its words never shown
+  for host in [(sf::t("core-misc.host.network"), "core/host-network"), (sf::t("core-misc.host.failed"), "core/host-local"), ("https://lin.example.com refused", "core/host")] {
+    told.clear()
+    answer.v = Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("host")), ("message", codec::Json::String(host.0))])))
+    ask()
+    taken()
+    ida_must(told.join("") == "try again" && sl_refused.untracked() == host.1, host.1 + ": shown " + sl_refused.untracked())
+  }
+  ida_must(sf::t("core-misc.host.network") != sf::t("core-misc.host.failed") && !sf::t("core-misc.host.network").contains("core-misc"), "the app holds both words")
   told.clear()
   answer.v = Ok(ida_json("{\"identity_token\":\"id-3\"}"))
   ask()
@@ -92,7 +103,9 @@ test "an account signed in is told to try again whatever the core refuses with, 
   told.clear()
   ask()
   ida_must(told.join("") == "sign in first" && ida_waiting().0 == 0, "nobody signed in: " + told.join(""))
+  sl_refused.set("core/host")
   shutdown()
+  ida_must(sl_refused.untracked() == "", "no code left as the runtime goes")
   sl_ui_src.v = None
 }
 
@@ -165,12 +178,16 @@ test "signing in to the app from monoid.link's page signs in to monoid.link with
     handle_auth_post("{\"req_id\":\{last},\"nonce\":\"nonce-1\"}", None)
     ida_must(asked.length() == 1 && asked[0].contains("\"account\":\"sub-lin\""), "as the account signed in: " + asked.join(""))
     // refused, the page says with what, until one comes
-    let foot = sf::t("web-pages.experimental.monoidLink.refused", args=[("code", "rate_limited")])
+    let foot = sf::t("web-pages.experimental.monoidLink.refused", args=[("code", "core/rate_limited")])
     ida_must(t.find(foot) is None, "no code while none is refused")
     refuse.v = "rate_limited"
     ida_asked_again(host)
     t.run_for(ui::move_most_ms)
-    ida_must(t.find(foot) is Some(_), "the page says the code")
+    // (over the page, at the foot of the person's own half: never under the page, which fills its room)
+    match t.shown_of(foot) {
+      Some((x, y, w, h)) => ida_must(x > 800.0 && x + w < 1140.0 && y > 700.0 && y + h <= 820.0, "the page says the code at its foot: \{x}, \{y}, \{w}, \{h}")
+      None => panic("the page does not say the code")
+    }
     refuse.v = ""
     ida_asked_again(host)
     t.run_for(ui::move_most_ms)

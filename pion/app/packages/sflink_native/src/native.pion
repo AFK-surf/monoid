@@ -322,11 +322,26 @@ fn back_told(tell : (Option[sfbase::MonoidLinkBack]) -> Unit) -> (Option[link_ui
 /// No identity of the account signed in here: never told as nobody signed in, whatever the core's code. It says
 /// `signed_out` too while its accounts are not read yet, or as another sign-in took the token; an account really gone
 /// leaves the app's accounts, which the runtime is told by itself (sflink_account_changed). The log says where it
-/// stopped (`step`) and the code, the page the code: never the account, the nonce or a token.
+/// stopped (`step`) and the code, the page the same two: never the account, the nonce, a token or the core's words.
 fn identity_failed(step : String, code : String, words : String) -> link_ui::MonoidIdentityTokenResult {
+  let code = identity_code(code, words)
   identity_noted(step, code)
-  sl_refused.set(if code == "" { step } else { code })
+  sl_refused.set(if code == "" { step } else { step + "/" + code })
   link_ui::MonoidIdentityTokenResult::NetworkError(if words == "" { step } else { words })
+}
+
+/// `host` told apart as the core's `host_failure` does, which says it in its words alone: the network, or this device.
+/// Words of neither (the core still in another language) leave it `host`.
+fn identity_code(code : String, words : String) -> String {
+  if code != "host" || words == "" {
+    code
+  } else if words == sf::t("core-misc.host.network") {
+    "host-network"
+  } else if words == sf::t("core-misc.host.failed") {
+    "host-local"
+  } else {
+    code
+  }
 }
 
 fn identity_noted(step : String, code : String) -> Unit {
@@ -601,6 +616,7 @@ fn sflink_shutdown() -> Unit {
     }
   })
   let_go_auth_cbs()
+  sl_refused.set("")
   drop_station_asks()
   sl_ready_gen.set(0)
   match to_stop {
@@ -639,11 +655,17 @@ fn sflink_account_changed(sub : String, label : String, name : String) -> Unit {
   if left { let_go_auth_cbs() }
 }
 
-/// Why the last identity was refused, as its code: so that a picture of the page says it.
-fn refused_node(parent : view::View) -> Unit {
+/// Why the last identity was refused, as its code: so that a picture of the page says it. It lies over the page, which
+/// fills all of its room itself, and moves nothing of it: at its foot, on a desktop under the person's own half, where
+/// the page says that it failed.
+fn refused_node(parent : view::View, is_mobile : Bool) -> Unit {
   parent.show(fn() { sl_refused.get() != "" }, fn(foot) {
-    foot.padding(.Is((16.0, 0.0, 16.0, 16.0)), loc="src/sflink_native/native.pion@stillfail") |> ignore
-    sf::words_node(foot, fn() { sf::t("web-pages.experimental.monoidLink.refused", args=[("code", sl_refused.get())]) }, fn() { ui::text_style(size=.Meta, color=.Subtle) }, loc="src/sflink_native/native.pion@stillfail").lies_along(.Is(.Middle), loc="src/sflink_native/native.pion@stillfail") |> ignore
+    foot
+    .over_edges(.Is((if is_mobile { view::Edge::Pt(20.0) } else { view::Edge::Share(0.5) }, view::Edge::Auto, view::Edge::Pt(if is_mobile { 20.0 } else { 8.0 }), view::Edge::Pt(if is_mobile { 40.0 } else { 24.0 }))), loc="src/sflink_native/native.pion@stillfail")
+    .lines_up(.Is(Some(if is_mobile { view::Along::Start } else { view::Along::Middle })), loc="src/sflink_native/native.pion@stillfail")
+    .points(.Is(false))
+    |> ignore
+    sf::words_node(foot, fn() { sf::t("web-pages.experimental.monoidLink.refused", args=[("code", sl_refused.get())]) }, fn() { ui::text_style(size=.Meta, color=.Subtle) }, loc="src/sflink_native/native.pion@stillfail") |> ignore
   }, loc="src/sflink_native/native.pion@stillfail")
   |> ignore
 }
@@ -768,7 +790,7 @@ fn sflink_mount(parent : view::View, src : sfbase::Source, frame : sfbase::Monoi
           initial_dark=sf::theme().dark,
           initial_snapshot=init_snap,
         )
-        refused_node(slot)
+        refused_node(slot, is_mobile)
         // (after the page: what the link leads to is shown on it)
         slot.reacts(fn() { sl_link_waits.get() }, fn(_n) {
           match sfbase::monoid_link_waiting_take() { Some(link) => worker.send(link_ui::Cmd::OpenLink(link)), None => () }
