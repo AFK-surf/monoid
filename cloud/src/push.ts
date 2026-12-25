@@ -13,7 +13,9 @@ import { APNS_MAX_BYTES, apnsActivity, apnsAlertJson, apnsKeys, apnsPushAny } fr
 import { activityTag, liveRegistration, type LiveChange } from "./liveActivity";
 import { fcmPushAny, serviceAccounts } from "./fcm";
 import { langOf, requestLang, type Lang } from "./i18n.ts";
+import { productOf } from "../../client/i18n/brand.ts";
 import { pushNoticeCode } from "./pushCode.ts";
+import { supersededBy } from "./pushProduct.ts";
 import { chatTag, kindsOk, line, noticeBodyFor, shown, showsOf, type Shows } from "./noticeText";
 import type { ActivePresence } from "./account";
 import { cloudLogToTelemetry, noted, recordRootSpan, stationSender } from "./tracing";
@@ -106,7 +108,8 @@ export async function registration(request: Request, env: Env, sub: string, sid:
   // The language its notifications are said in: the one the client says, else its request's.
   const lang = typeof input.lang === "string" && input.lang ? langOf(input.lang) : requestLang(request);
   // What it shows of notices (its kinds, whether what was said), as its settings say: none said, all in full.
-  await dir.registerPush(sub, sid, device, lang, showsOf(input));
+  // Which product's app it is: the one whose origin it asked on (a guest's: guests.ts `asOrigin`).
+  await dir.registerPush(sub, sid, device, lang, showsOf(input), productOf(env.PUBLIC_ORIGIN).id);
   return new Response(null, { status: 204 });
 }
 
@@ -278,6 +281,8 @@ export async function stationNotify(request: Request, env: Env, ctx?: Pick<Execu
   const presenceStarted = clock.now();
   const { map: presence, timedOut: presenceTimedOut } = asking.size ? await presenceOf(env, asking) : { map: new Map<string, ActivePresence[]>(), timedOut: false };
   const presenceMs = asking.size ? Math.max(0, clock.now() - presenceStarted) : 0;
+  const superseded = supersededBy([...Object.values(targets.devices).flat(), ...(targets.managers ?? [])]);
+  let skippedSuperseded = 0;
   let skippedMuted = 0;
   let skippedResting = 0;
   let skippedQuieted = 0;
@@ -315,13 +320,23 @@ export async function stationNotify(request: Request, env: Env, ctx?: Pick<Execu
           };
     // A device signed in with several of the people named gets it once.
     const devices = new Map<string, PushRegistration>();
-    const addDevice = (device: PushRegistration) => devices.set(device.kind === "web" ? `web ${device.endpoint}` : `${device.kind} ${device.token}`, device);
+    // (signed in as two people named, one with monoid and one without: kept as the one without, who hears it only here)
+    const silenced = (device: PushRegistration) => n.kind !== "approve" && superseded(device);
+    const addDevice = (device: PushRegistration) => {
+      const key = device.kind === "web" ? `web ${device.endpoint}` : `${device.kind} ${device.token}`;
+      if (!devices.has(key) || !silenced(device)) devices.set(key, device);
+    };
     if (n.audience === "managers") {
       for (const device of targets.managers ?? []) addDevice(device);
     } else {
       for (const email of n.to) for (const device of targets.devices[email.toLowerCase()] ?? []) addDevice(device);
     }
     for (const device of devices.values()) {
+      // (still.fail's app of someone whose monoid is told: before what either shows is asked)
+      if (silenced(device)) {
+        skippedSuperseded++;
+        continue;
+      }
       // (a kind it does not show, or of a workspace it turned off, is not sent)
       if (!shown(device.shows, n.kind, targets.workspace)) {
         skippedMuted++;
@@ -370,6 +385,7 @@ export async function stationNotify(request: Request, env: Env, ctx?: Pick<Execu
     "stillfail.push.presence_ms": presenceMs,
     "stillfail.push.deliver_ms": deliverMs,
     ...(stationLagMs !== undefined ? { "stillfail.push.station_lag_ms": stationLagMs } : {}),
+    "stillfail.push.skipped_superseded": skippedSuperseded,
     "stillfail.push.skipped_muted": skippedMuted,
     "stillfail.push.skipped_resting": skippedResting,
     "stillfail.push.skipped_quieted": skippedQuieted,
@@ -509,7 +525,8 @@ async function deliver(env: Env, dir: ReturnType<Env["DIRECTORY"]["getByName"]>,
  * A safe-mode newcomer's device waiting to be let in (`cloud.notice.approveAsk`, to the workspace's owners and admins),
  * or an owner or admin there to let it in now (`cloud.notice.approveReady`, to the newcomer): pushed to `devices`, each
  * in its language, opening 设置 › 安全 of the workspace (`/w/<workspace>/security`). The words name the person alone:
- * nothing of the lock, which only the devices decide. How many were sent.
+ * nothing of the lock, which only the devices decide. still.fail's app is told beside monoid's (`supersededBy` is not
+ * asked): either may be the device that can let them in. How many were sent.
  */
 export async function lockRequestPush(env: Env, devices: PushRegistration[], workspace: string, title: string, words: "cloud.notice.approveAsk" | "cloud.notice.approveReady", name: string, tag: string): Promise<number> {
   const dir = env.DIRECTORY.getByName("primary");

@@ -127,6 +127,8 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   if (!db.rows("PRAGMA table_info(push)").some((r) => r.name === "sandbox")) db.run("ALTER TABLE push ADD COLUMN sandbox INTEGER");
   // The credential that last took an app's token (its Firebase project, its APNs topic: push.ts), tried first.
   if (!db.rows("PRAGMA table_info(push)").some((r) => r.name === "app")) db.run("ALTER TABLE push ADD COLUMN app TEXT");
+  // Nor which product's app registered it (client/i18n/brand.ts Product.id: pushProduct.ts), null for one from before.
+  if (!db.rows("PRAGMA table_info(push)").some((r) => r.name === "product")) db.run("ALTER TABLE push ADD COLUMN product TEXT");
   // Nor had workspaces a mark of their own (an emoji, an icon, as a station's), before they could; their first letter till then.
   const marked = new Set(db.rows("PRAGMA table_info(workspaces)").map((r) => r.name as string));
   for (const column of ["emoji TEXT", "icon TEXT"]) {
