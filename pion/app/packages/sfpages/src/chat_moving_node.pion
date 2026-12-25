@@ -73,6 +73,7 @@ pub fn chat_moving_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
     .gap(.Is(ui::Space::S1_5.px()), loc="src/sfpages/chat_moving_node.pion@stillfail")
     .says(.By(fn() { Some(view::said(.Group, label=route() + " " + sf::t("web-main.chat.movingReadOnly"))) }), loc="src/sfpages/chat_moving_node.pion@stillfail")
     |> ignore
+    sfbase::toast_keeps_off(card, chat=Some((r.station, r.session)))
     // (原站 → 目标, 迁移期间只读 at its end; wrapping under it where the row has not the room)
     card.box(fn(line) {
       line
@@ -154,7 +155,10 @@ pub fn chat_moving_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
         sf::words_node(note, fn() { sf::t("web-pages.stations.move.switching") }, fn() { moving_detail_words }, loc="src/sfpages/chat_moving_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/chat_moving_node.pion@stillfail")
       move_controls(actions, fn() { held() || paused() || collections::opt_map(moving(), fn(m) { m.can_pause }).unwrap_or(false) }, held, paused, stopped, fn(op) {
-        (src.call)(op, settings::obj([("station", settings::str(r.station))]), fn(res) {
+        // (stopped by the chat it is: one still waiting for its turn never ends another's move)
+        let of_chat = [("station", settings::str(r.station))]
+        if op == "move.stop" && r.session != "" { of_chat.push(("item", settings::str(r.session))) }
+        (src.call)(op, settings::obj(of_chat), fn(res) {
           match res {
             Err(e) => { ui::haptic(.Reject); sfbase::toast_later(sfbase::error_words(e)) }
             Ok(_) => ()

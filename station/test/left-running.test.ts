@@ -3,10 +3,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { finishLeft, leftRunning, macEnvironment, macMatches, procFile, requireTestFile, type Processes, type ProcessRow, unix } from "./left-running.ts";
-import { finishGroups, runnerPath } from "./kill-groups.ts";
+import { finishGroups, runnerPath, waitUnix } from "./kill-groups.ts";
 
 function proc(entries: Record<string, { environ?: string; cmdline?: string }>): string {
   const root = mkdtempSync(join(process.env.STILLFAIL_TEST_TMP ?? "/tmp", "proc-"));
@@ -469,6 +469,21 @@ test("cleanup waits, finds a late fork and leaves a descendant in a different gr
   assert.deepEqual(sent, [41, 42, 44]);
   assert.deepEqual([...live.keys()], [43]);
   assert.equal(io.unfinished!.size, 0);
+});
+
+test("Linux: a process reaped as its exit is waited for is gone, while a live thread or process still fails", { skip: process.platform !== "linux" }, () => {
+  const wait = (pid: number, before = "") =>
+    spawnSync("/usr/bin/python3", ["-I", "-c", before + waitUnix, "0", String(pid)], { encoding: "utf8" });
+  // What the kernel answers between the two steps of reaping a process, which no test can time.
+  const reaping = "import errno, os\ndef asked(pid): raise OSError(errno.EINVAL, 'reaping')\nos.pidfd_open = asked\n";
+  const gone = spawnSync("/bin/true").pid;
+  assert.equal(wait(gone).status, 0);
+  const reaped = wait(gone, reaping);
+  assert.equal(reaped.status, 0, reaped.stderr);
+  assert.equal(wait(process.pid, reaping).status, 1);
+  const thread = readdirSync("/proc/self/task").map(Number).find((id) => id !== process.pid);
+  assert.ok(thread);
+  assert.equal(wait(thread).status, 1);
 });
 
 test("exit does not repeat a send or retry a denied PID and can still release a verified orphan", () => {

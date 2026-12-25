@@ -447,18 +447,16 @@ fn interactive_kind_of(provider : String, runtime : String) -> Option[Interactiv
   }
 }
 
+// A sign-in's requests: `home`'s own account where it signs in again, whose way out it keeps, else as the station's
+// agents go out.
 fn interactive_http_fn(
   w : World,
   stop : host_runtime::CancelToken,
+  data : String,
+  home : String,
   proxy_url~ : Option[String] = None,
 ) -> (String, String, Array[(String, String)], String) -> Result[(Int, String), String] {
-  fn(method : String, url : String, hdrs : Array[(String, String)], body : String) -> Result[(Int, String), String] {
-    let (st, text, _) = match proxy_url {
-      Some(u) => host_connects::http_request_cancel_proxy(w, stop, method, url, hdrs, body, 20000, host_connects::HttpProxyMode::Proxy(u))?
-      None => host_connects::http_request_cancel(w, stop, method, url, hdrs, body, 20000)?
-    }
-    Ok((st, text))
-  }
+  account_http(w, stop, data, profile_id_of_home(data, home), 20000, proxy_url=proxy_url)
 }
 
 // Off-actor worker step 1: prepare home directory (and reuse Kimi deviceId if present),
@@ -467,13 +465,14 @@ fn run_interactive_device_start(
   w : World,
   stop : host_runtime::CancelToken,
   kind : InteractiveLoginKind,
+  data : String,
   home : String,
   proxy_url~ : Option[String] = None,
 ) -> Result[(DeviceGrant, String, String), String] {
   if !station_sys::mkdir_p(home) {
     return Err("cannot prepare the profile's home")
   }
-  let http_fn = interactive_http_fn(w, stop, proxy_url=proxy_url)
+  let http_fn = interactive_http_fn(w, stop, data, home, proxy_url=proxy_url)
   match kind {
     Console => {
       let g = start_console_device(console_origin(w), http_fn)?
@@ -510,9 +509,11 @@ fn run_interactive_poll(
   auth_base : String,
   cursor_uuid : String,
   cursor_verifier : String,
+  data : String,
+  home : String,
   proxy_url~ : Option[String] = None,
 ) -> InteractivePollOutcome {
-  let http_fn = interactive_http_fn(w, stop, proxy_url=proxy_url)
+  let http_fn = interactive_http_fn(w, stop, data, home, proxy_url=proxy_url)
   match kind {
     Cursor => match poll_cursor(cursor_urls(w), cursor_uuid, cursor_verifier, http_fn) {
       Ok(None) => InteractivePollOutcome::Pending(false)
@@ -901,7 +902,7 @@ fn run_interactive_finish_and_settle(
     cursor_urls(w),
     cursor_key_name(w, data),
     Some(host_upkeep::config_lang(w, data)),
-    interactive_http_fn(w, stop, proxy_url=proxy_url),
+    interactive_http_fn(w, stop, data, home, proxy_url=proxy_url),
     update_fn,
     colab_urls=Some(colab_urls_for(w)),
     kimi_auth_base=resolved_kimi_auth,

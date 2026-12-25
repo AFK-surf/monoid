@@ -15,6 +15,8 @@
 // - The rest (its stations' state, the model's own words and allowance, the person's presets, the station automatic
 //   assignment picks of its pool by how busy each is) may be as they were: the page made again after says what
 //   changed. A station forgotten lets go of every page kept of its workspace (`refresh_forgotten_stations`).
+// - A preset that binds its model alone holds more: which stations of the pool can run it now (`choose_bound_state`),
+//   since that decides the station it starts on and what `spent` says.
 //
 // The stamp is read with the page it is of, in one read (`new_chat_read_once`): the workspace's record parsed once
 // for both through `workspace_doc` (`evaluate_new_chat_topic` reads it once more of its own, to know whether it is held
@@ -23,7 +25,7 @@
 // What the stamp reads of the station a chat starts on is what `choose_new_chat` reads to say `blocked`, `problem`
 // and `waiting`, and only that: whether its profiles are read, each one's being on and open to the workspace, the
 // models they run being none or some, another station lending it some, its and its workspace's names. A profile's
-// allowance, its uses and a station's readings move none of it. Once `overview_cache.new_chat_reads` (what a page
+// allowance (but for a bound model's, above), its uses and a station's readings move none of it. Once `overview_cache.new_chat_reads` (what a page
 // read of which station) is in, this reads by it, so one fact says what a page was made of.
 
 import "base_codec"
@@ -171,6 +173,15 @@ fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : St
             let merged = a.resolve_choice(self.lang)
             chosen.push(present::cj_opt_num(merged.context))
             chosen.push(present::ch_str_arr(merged.efforts))
+          }
+        } else if bound is Some(pm) {
+          // (which of them can run it now decides the station and what `spent` says)
+          for row in candidates {
+            chosen.push(base_codec::json_int(match self.choose_bound_state(row_text(row, "station"), pm) {
+              present::BoundState::Ready => 0
+              present::BoundState::Spent(_) => 1
+              present::BoundState::Unready => 2
+            }))
           }
         }
       }

@@ -76,6 +76,14 @@ fn cl_without(j : base_codec::Json, keys : Array[String]) -> base_codec::Json {
 
 // ── a link down ──
 
+/// The minutes a link of cause `update_late` has not been reached for (its `late`), in digits.
+fn link_late(link : base_codec::Json) -> String {
+  match cl_get(link, "late") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int().to_string()
+    _ => "1"
+  }
+}
+
 /// `linkShown`: a chat's link while it is down or coming back (still being opened after a miss within its grace too,
 /// unlike `looks.ts`), in words; `None` while it is up. What is not the
 /// station being out of reach is said as what it is: its update under way (`cause: "updating"`, busy), one side too
@@ -97,6 +105,11 @@ pub fn link_shown(link : base_codec::Json, name : String, lang : String) -> Opti
   if state != Some("online") && cause == Some("updating") {
     let text = if name == "" { i18n::tr(lang, "core-logic.looks.link.updating") } else { i18n::tr(lang, "core-logic.looks.link.updating.named", [("name", name)]) }
     return Some(base_codec::json_obj([("tone", base_codec::json_str("busy")), ("text", base_codec::json_str(text))]))
+  }
+  if state != Some("online") && cause == Some("update_late") {
+    let n = link_late(link)
+    let text = if name == "" { i18n::tr(lang, "core-logic.looks.link.updateLate", [("n", n)]) } else { i18n::tr(lang, "core-logic.looks.link.updateLate.named", [("name", name), ("n", n)]) }
+    return Some(base_codec::json_obj([("tone", base_codec::json_str("trouble")), ("text", base_codec::json_str(text))]))
   }
   if (state == Some("offline") || state == Some("error")) && cause == Some("lock") {
     let text = if name == "" { i18n::tr(lang, "core-logic.looks.link.lock") } else { i18n::tr(lang, "core-logic.looks.link.lock.named", [("name", name)]) }
@@ -396,6 +409,7 @@ pub fn outbox_held(outbox : Array[base_codec::Json], kept : OutboxKept, lang : S
 
 /// `offlineNote`: the line over a chat's composer while its station is taken for down: why, and that what is sent goes
 /// once it is reached. `cached=false` avoids claiming previously loaded content when no thread row is cached locally.
+/// Not back since its update, it says for how long and what to look at alone: the composer under it says the rest.
 pub fn offline_note(link : base_codec::Json, name : String, lang : String, cached : Bool = true) -> String {
   let cause = cl_str(link, "cause")
   if cause == Some("lock") {
@@ -403,6 +417,9 @@ pub fn offline_note(link : base_codec::Json, name : String, lang : String, cache
       Some(m) => return i18n::tr(lang, "core-logic.looks.offline.lock", [("name", if name == "" { "station" } else { name }), ("reason", m)])
       None => ()
     }
+  }
+  if cause == Some("update_late") {
+    return i18n::tr(lang, "core-logic.looks.link.updateLate.named", [("name", if name == "" { "station" } else { name }), ("n", link_late(link))])
   }
   let key = if cached {
     match cause {
@@ -474,6 +491,7 @@ fn move_sessions(item : base_codec::Json) -> Array[String] {
 /// for a stage not known.
 fn moving_stage_words(stage : String, held : Bool, lang : String) -> Option[String] {
   let key = match stage {
+    "queued" => "core-logic.looks.moving.stage.queued"
     "begin" => "core-logic.looks.moving.stage.begin"
     "gather" | "lacking" | "put" => if held { "core-logic.looks.moving.stage.syncHeld" } else { "core-logic.looks.moving.stage.sync" }
     "place" => "core-logic.looks.moving.stage.place"
@@ -559,7 +577,7 @@ pub fn moving_of(chats : base_codec::Json, keys : Array[String], named : (String
       ]
       if paused && !stopping { fs.push(("paused", base_codec::json_bool(true))) }
       if stopping { fs.push(("stopping", base_codec::json_bool(true))) }
-      if !brief && !held && !offline && !checking && !stopping && cl_str(c, "stage") != Some("show") {
+      if !brief && !held && !offline && !checking && !stopping && cl_str(c, "stage") != Some("show") && cl_str(c, "stage") != Some("queued") {
         fs.push(("canPause", base_codec::json_bool(true)))
       }
       match detail {

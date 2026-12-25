@@ -372,12 +372,14 @@ pub struct OnceBook {
   // The requests waiting for a write under way: by their token, its slot and request headers (answered through the
   // inbox of the request that settles it, their door's).
   waiting : Mutex[Map[Int64, OnceWaiter]]
+  // The kept writes a process before this one began and never answered, by when (member_writes_store.pion).
+  begun : Mutex[Map[String, Int64]]
   // Ensures `take_up` runs at most once per book (idempotent across MoveHandle::start and actor startup).
   taken_up : AtomicInt
 }
 
 pub fn OnceBook::new(data : String = "") -> OnceBook {
-  OnceBook::{ data: data, slots: Mutex::new(Map::new()), ages: Mutex::new(OnceAges::new(ready=data == "")), under: Mutex::new(Map::new()), waiting: Mutex::new(Map::new()), taken_up: AtomicInt::new(0) }
+  OnceBook::{ data: data, slots: Mutex::new(Map::new()), ages: Mutex::new(OnceAges::new(ready=data == "")), under: Mutex::new(Map::new()), waiting: Mutex::new(Map::new()), begun: Mutex::new(Map::new()), taken_up: AtomicInt::new(0) }
 }
 
 fn project_once_reply(
@@ -555,8 +557,8 @@ pub fn OnceBook::take(
       let o = self.held(m, a)
       // (by its own key and time alone: one past its ten minutes is none, and goes)
       let slot = o.slot(ask.viewer, ask.method, ask.headers, path, now=now)
-      // (a message's key before the store's were read: none taken, so none is written twice)
-      let unread = slot != "" && !a.ready && send_slot_parts(slot).is_some()
+      // (a key the store keeps before the store's were read: none taken, so none is done twice)
+      let unread = slot != "" && !a.ready && (send_slot_parts(slot).is_some() || kept_write_kind(ask.method, path).is_some())
       let kept = if slot == "" || unread { None } else { o.live(slot, now) }
       let mut waits = false
       let mut body_mismatch = false

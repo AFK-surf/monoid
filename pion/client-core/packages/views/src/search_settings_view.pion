@@ -9,6 +9,7 @@ import "words"
 // - `archive` returns ONLY `archived = 1` chats sorted by recent activity descending.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "sql"
 import "store"
@@ -1254,14 +1255,10 @@ pub fn project_station_updates(
   is_online : Option[(String) -> Bool] = None,
   lang : String = "zh",
   shown_software : Option[(String, base_codec::Json) -> base_codec::Json] = None,
-) -> sql::SqlResult[base_codec::Json] {
+) -> sql::SqlResult[core_bus::TypedStationUpdates] {
+  let title_text = i18n::tr(lang, "core-views.stationUpdates.title")
   if !workspace_manages_ssv(db, ws_scope) {
-    return sql::SqlResult::Ok(base_codec::json_obj([
-      ("items", base_codec::json_arr([])),
-      ("offered", base_codec::json_int(0)),
-      ("labelText", base_codec::json_str("")),
-      ("titleText", base_codec::json_str(i18n::tr(lang, "core-views.stationUpdates.title"))),
-    ]))
+    return sql::SqlResult::Ok(core_bus::TypedStationUpdates::{ items: core_bus::Rows::of([]), offered: 0, label_text: "", title_text })
   }
   let st_rows = match store::workspace_page_documents(db, ws_scope, "software") {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -1269,7 +1266,7 @@ pub fn project_station_updates(
   }
   let dismissed_map = dismissed_updates_map_ssv(db)
   let prefix = if ws_scope.length() > 0 { ws_scope + "/" } else { "" }
-  let items : Array[base_codec::Json] = []
+  let items : Array[core_bus::TypedStationUpdate] = []
   let mut offered = 0
   let mut going = 0
   let mut offline : Option[Map[String, Bool]] = None
@@ -1388,22 +1385,11 @@ pub fn project_station_updates(
       _ => false
     }
     let can_auto = online && !overridden && auto_off && !waits
-    let row : Array[(String, base_codec::Json)] = [
-      ("station", base_codec::json_str(r.address)),
-      ("name", base_codec::json_str(sname)),
-      ("state", base_codec::json_str(state)),
-      ("versionText", base_codec::json_str(version_text)),
-      ("canUpdate", base_codec::json_bool(online && !overridden && state != "updating")),
-      ("canAuto", base_codec::json_bool(can_auto)),
-    ]
-    push_opt_str(row, "detail", detail)
-    if stale {
-      row.push(("stale", base_codec::json_bool(true)))
-    }
-    if state == "updating" {
-      push_opt_int(row, "percent", round_percent_ssv(sw))
-    }
-    items.push(base_codec::json_obj(row))
+    items.push(core_bus::TypedStationUpdate::{
+      station: r.address, name: sname, state, version_text, detail, stale: if stale { Some(true) } else { None },
+      percent: if state == "updating" { round_percent_ssv(sw) } else { None },
+      can_update: online && !overridden && state != "updating", can_auto,
+    })
   }
 
   let label_text = if offered > 0 {
@@ -1417,10 +1403,5 @@ pub fn project_station_updates(
   } else {
     ""
   }
-  sql::SqlResult::Ok(base_codec::json_obj([
-    ("items", base_codec::json_arr(items)),
-    ("offered", base_codec::json_int(offered)),
-    ("labelText", base_codec::json_str(label_text)),
-    ("titleText", base_codec::json_str(i18n::tr(lang, "core-views.stationUpdates.title"))),
-  ]))
+  sql::SqlResult::Ok(core_bus::TypedStationUpdates::{ items: core_bus::Rows::of(items), offered, label_text, title_text })
 }

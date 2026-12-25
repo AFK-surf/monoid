@@ -220,7 +220,7 @@ function evalWorkflowJob(workflow: string, name: string, results: Record<string,
   Object.assign(all, results);
   const lookup = (path: string) => {
     if (path === "github.ref") return opts.ref ?? "refs/heads/main";
-    if (path === "github.event_name") return opts.event ?? "push";
+    if (path === "github.event_name") return opts.event ?? "schedule";
     if (path === "github.repository_owner") return "AFK-surf";
     if (path === "github.repository") return "AFK-surf/monoid";
     if (path === "github.event.pull_request.head.repo.full_name") return opts.fork ? "fork/monoid" : "AFK-surf/monoid";
@@ -389,7 +389,7 @@ test("Mac station reuse: only the queue bundle that needs the host waits for it"
   assert.match(jobBlock(pipeline, "mac-build"), /run: bash scripts\/mq-mac-station-pion\.sh bundle/);
 });
 
-test("main pushes skip checks but a failed or cancelled dispatch check holds deployed/beta", () => {
+test("main's half-hourly runs skip checks but a failed or cancelled dispatch check holds deployed/beta", () => {
   const checks = ["check-base", "check-mac", "helper-tests", "check-linux", "check-rust", "check-station"];
   for (const job of checks) assert.ok(needsOf(jobBlock(pipeline, "gate")).includes(job), `gate waits for ${job}`);
   const skipped = Object.fromEntries(checks.map((name) => [name, "skipped"]));
@@ -401,13 +401,13 @@ test("main pushes skip checks but a failed or cancelled dispatch check holds dep
     assert.equal(evalJob(job, {}, { outputs }), false, job);
     assert.equal(evalJob(job, {}, { event: "workflow_dispatch", outputs }), true, job);
   }
-  // station-host-sessions runs on push: main when planned to publish its CAS and reach snapshot,
+  // station-host-sessions runs on schedule: main when planned to publish its CAS and reach snapshot,
   // and stays outside done.needs so it never delays beta releases.
-  assert.equal(evalJob("station-host-sessions", {}, { outputs }), true, "station-host-sessions on push main when planned");
+  assert.equal(evalJob("station-host-sessions", {}, { outputs }), true, "station-host-sessions on main's schedule when planned");
   assert.equal(
     evalJob("station-host-sessions", {}, { outputs: { ...outputs, station_host_sessions: "false" } }),
     false,
-    "station-host-sessions skipped on push main when unplanned",
+    "station-host-sessions skipped on main's schedule when unplanned",
   );
   assert.equal(
     evalJob("station-host-sessions", {}, { event: "workflow_dispatch", outputs }),
@@ -429,13 +429,7 @@ test("pipeline: station-host-sessions runs host_static_guards unconditionally an
   const budgetStep = job.steps!.find((s) => s.name === "Check host_sessions reach save budget (main / workflow_dispatch)")!;
   const run = String(testStep.run ?? "");
   const budget = String(budgetStep.run ?? "");
-  assert.match(run, /^set -euo pipefail$/m, "test step fails loudly on missing find paths");
-  assert.match(
-    run,
-    /\[ -s "\$reach_in" \] && \[ -s "\$ext_in" \] && \[ "\$\(cat "\$ext_in"\)" = "\$ext_now" \]/,
-    "affected-from requires both reach.json and matching ext.sha256",
-  );
-  assert.match(run, /reach_args\+=\(--affected-from "\$reach_in"\)/, "affected-from is set only with matching ext.sha256");
+  assert.match(run, /^set -euo pipefail$/m, "test step fails loudly");
   assert.match(budget, /if \[ ! -s "\$reach_out" \] \|\| \[ ! -s "\$ext_out" \]; then/, "reach save requires ext.sha256");
   assert.match(budget, /mv "\$ext_out" "\$reach_dir\/ext\.sha256"/, "reach save persists ext.sha256 beside reach.json");
   assert.match(run, /--package host_static_guards pion\/station-host --jobs 8/, "host_static_guards runs unconditionally");
@@ -456,27 +450,34 @@ test("pipeline: station-host-sessions runs host_static_guards unconditionally an
   assert.match(guards, /assert found, "missing JSON summary line"/, "macOS guard fails closed if JSON summary is missing");
 });
 
-test("pipeline: the Mac's host_sessions leaves a snapshot only from a queue run's first attempt, and takes the nearest", () => {
-  const steps = docs[".github/workflows/pipeline.yml"]!.jobs!["station-host-macos-sessions"]!.steps!;
+for (const mac of [true, false]) test(`pipeline: ${mac ? "the Mac" : "Linux"}'s host_sessions leaves a snapshot only from a queue run's first attempt, and takes the nearest`, () => {
+  const steps = docs[".github/workflows/pipeline.yml"]!.jobs![mac ? "station-host-macos-sessions" : "station-host-sessions"]!.steps!;
   const named = (name: string) => steps.find((s) => s.name === name)!;
   const upload = named("Keep the host_sessions reach snapshot for later runs (merge_group)");
   const save = named("Check host_sessions reach save budget (main / workflow_dispatch)");
-  for (const [step, event] of [[upload, "merge_group"], [save, "workflow_dispatch"]] as const) {
+  for (const [step, event] of [[upload, "github.event_name == 'merge_group'"], [save, mac ? "github.event_name == 'workflow_dispatch'"
+    : "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')"]] as const) {
     const wants = String(step.if).split(" && ");
-    for (const want of [`github.event_name == '${event}'`, "steps.test.outcome == 'success'", "steps.test.outputs.keep_reach == 'true'",
+    for (const want of [event, ...step === save ? ["github.ref == 'refs/heads/main'"] : [], "steps.test.outcome == 'success'", "steps.test.outputs.keep_reach == 'true'",
       "github.run_attempt == 1"]) assert.ok(wants.includes(want), `${step.name}: ${want}`);
-    assert.doesNotMatch(String(step.if), /\|\|/, step.name);
+    assert.doesNotMatch(String(step.if).replace(event, ""), /\|\|/, step.name);
   }
+  // What a run off main leaves is an artifact of one day, never a cache.
+  assert.equal(upload.uses, "actions/upload-artifact@v7");
+  assert.equal(Number((upload as { with?: Record<string, unknown> }).with?.["retention-days"]), 1);
+  assert.deepEqual(steps.filter((s) => /^actions\/cache(\/save)?@/.test(String(s.uses)) && !String(s.if).includes("github.ref == 'refs/heads/main'")), []);
   assert.equal(String((upload as { with?: Record<string, unknown> }).with?.name), "${{ steps.queue-reach.outputs.name }}");
 
-  const run = String(named("Run macOS host_sessions unit tests").run);
+  const run = String(named(`Run ${mac ? "macOS" : "Linux"} host_sessions unit tests`).run);
   assert.ok(String(upload.if).includes("steps.queue-reach.outputs.name != ''"));
-  assert.equal(steps.find((s) => s.id === "queue-reach")!.if, "runner.environment != 'self-hosted'");
-  const chooses = /\n(reach_args=\(\)\nuse_aff=0\n[\s\S]*?\nfi\n)source /.exec(run)?.[1];
+  const taking = steps.find((s) => s.id === "queue-reach")!;
+  assert.equal(taking.if, mac ? "runner.environment != 'self-hosted'" : undefined);
+  assert.match(String(taking.run), mac ? /\nname="host-sessions-reach-darwin-arm64-\$\(/ : /\nname="host-sessions-reach-linux-x64-\$\(/);
+  const chooses = (mac ? /\n(reach_args=\(\)\nuse_aff=0\n[\s\S]*?\nfi\n)source / : /\n(made_with=[\s\S]*?)# Keep SQLite /).exec(run)?.[1];
   assert.ok(chooses, "the part that chooses a snapshot");
   const keeps = /\n(keep=true\n[\s\S]*?keep_reach=\$keep" >> "\$GITHUB_OUTPUT")/.exec(run)?.[1];
   assert.ok(keeps, "the part that says whether the snapshot is kept");
-  const dir = mkdtempSync(join(tmpdir(), "mac-reach-"));
+  const dir = mkdtempSync(join(tmpdir(), "hs-reach-"));
   const bash = (script: string, env: Record<string, string>) => {
     const r = spawnSync("bash", ["-c", `set -euo pipefail\n${script}`], {
       cwd: new URL("..", import.meta.url), encoding: "utf8", env: { PATH: process.env.PATH!, RUNNER_TEMP: dir, ...env },
@@ -494,12 +495,12 @@ test("pipeline: the Mac's host_sessions leaves a snapshot only from a queue run'
       mkdirSync(main, { recursive: true });
       put({ "queue-reach.pid": "", "queue-reach.log": "", "host-sessions-made-with": "now\n", ...files });
       const said = bash(`reach_in=${main}/reach.json ext_in=${main}/ext.sha256 reach_out=${dir}/out.json ext_out=${dir}/ext\n` +
-        `${chooses}\nprintf 'ARGS %s\\n' "$use_aff \${reach_args[*]-}"`, { GITHUB_EVENT_NAME: event, GITHUB_RUN_ATTEMPT: "1", RUNNER_ENVIRONMENT: "github-hosted", ...more });
+        `${chooses}\ncase "\${reach_args[*]-}" in *--affected-from*) aff=1 ;; *) aff=0 ;; esac\nprintf 'ARGS %s\\n' "\${use_aff-$aff} \${reach_args[*]-}"`, { GITHUB_EVENT_NAME: event, GITHUB_RUN_ATTEMPT: "1", RUNNER_ENVIRONMENT: "github-hosted", ...more });
       return /^ARGS (.*)$/m.exec(said)![1]!.replaceAll(dir, "").trim();
     };
     const mains = { "main/reach.json": "{}", "main/ext.sha256": "now\n", "main/commit": `${near}\n` };
     const queues = { "queue-reach.json": "{}", "queue-reach.commits": `${near}\n${far}\n` };
-    for (const event of ["pull_request", "merge_group"]) {
+    for (const event of ["pull_request", "merge_group", ...mac ? [] : ["schedule"]]) {
       assert.equal(chosen(event, {}), "0 --write-reach /out.json");
       assert.equal(chosen(event, mains), "1 --affected-from /main/reach.json --write-reach /out.json");
       assert.equal(chosen(event, { ...mains, "main/commit": far, ...queues }), "1 --affected-from /queue-reach.json --write-reach /out.json");
@@ -511,24 +512,30 @@ test("pipeline: the Mac's host_sessions leaves a snapshot only from a queue run'
       assert.equal(chosen(event, { "queue-reach.commits": `${near}\n` }), "0 --write-reach /out.json");
       assert.equal(chosen(event, { ...mains, "main/commit": "", ...queues, "queue-reach.commits": "" }), "1 --affected-from /queue-reach.json --write-reach /out.json");
       // A run attempted again tests everything, and so does a self-hosted Mac, which has none of the queue's files.
+      if (!mac) assert.match(String(taking.run), /\nif \[ "\$GITHUB_EVENT_NAME" = workflow_dispatch \] \|\| \[ "\$GITHUB_RUN_ATTEMPT" != 1 \]; then exit 0; fi\n/);
       assert.equal(chosen(event, { ...mains, ...queues }, { GITHUB_RUN_ATTEMPT: "2" }), "0 --write-reach /out.json");
-      assert.equal(chosen(event, { ...mains, ...queues }, { RUNNER_ENVIRONMENT: "self-hosted" }), "0");
+      if (mac) assert.equal(chosen(event, { ...mains, ...queues }, { RUNNER_ENVIRONMENT: "self-hosted" }), "0");
     }
     // A run by hand (main's among them) tests everything, whatever snapshot is there.
     assert.equal(chosen("workflow_dispatch", { ...mains, ...queues }), "0 --write-reach /out.json");
-    assert.equal(chosen("push", { ...mains, ...queues }), "0");
+    if (mac) assert.equal(chosen("schedule", { ...mains, ...queues }), "0");
 
     // Main's snapshot is taken only where all it was made with stands: one part changed alone, and it is not.
     const bin = join(dir, "..", `${basename(dir)}-bin`);
     mkdirSync(bin);
     try {
-      const parts: Record<string, string> = { uname: "arm64", sw_vers: "27.0", "xcode-select": "/X/Contents/Developer", plutil: "27A1",
-        xcrun: "26A1", node: "v24", runner: "r1", cli: "c1" };
+      const own: Record<string, string> = mac
+        ? { sw_vers: "27.0", "xcode-select": "/X/Contents/Developer", plutil: "27A1", xcrun: "26A1" }
+        : { cat: "24.04", ldd: "2.39", cc: "13.3", git: "2.51", python3: "3.12", sqlite3: "3.45" };
+      const keys: Record<string, string> = { ...mac ? {} : { "shell-station": "s1" }, runner: "r1", cli: "c1" };
+      const parts: Record<string, string> = { uname: "arch", node: "v24", ...own, ...keys };
       const stub = (name: string, body: string) => { writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`); chmodSync(join(bin, name), 0o755); };
       const madeWith = (change: Record<string, string> = {}, fails = "") => {
         const said = { ...parts, ...change };
-        for (const name of ["uname", "sw_vers", "xcode-select", "plutil", "xcrun"]) stub(name, name === fails ? "exit 1" : `echo ${said[name]}`);
-        stub("node", `case "$*" in -v) ${fails === "node" ? "exit 1" : `echo ${said.node}`} ;; *"key runner"*) ${fails === "runner" ? "exit 1" : `echo ${said.runner}`} ;; *"key cli"*) ${fails === "cli" ? "exit 1" : `echo ${said.cli}`} ;; *) exit 9 ;; esac`);
+        for (const name of Object.keys(own)) stub(name, name === fails ? "exit 1" : `echo ${said[name]}`);
+        stub("uname", `case "$*" in -s) echo ${mac ? "Darwin" : "Linux"} ;; *) ${fails === "uname" ? "exit 1" : `echo ${said.uname}`} ;; esac`);
+        const answers = Object.keys(keys).map((k) => `"scripts/native.ts key ${k} ${mac ? "darwin-arm64" : "linux-x64"}") ${fails === k ? "exit 1" : `echo ${said[k]}`} ;;`);
+        stub("node", `case "$*" in -v) ${fails === "node" ? "exit 1" : `echo ${said.node}`} ;; ${answers.join(" ")} *) exit 9 ;; esac`);
         return spawnSync("bash", ["scripts/host-sessions-made-with.sh"], { cwd: new URL("..", import.meta.url), encoding: "utf8",
           env: { PATH: `${bin}:${process.env.PATH}` } });
       };
@@ -542,6 +549,8 @@ test("pipeline: the Mac's host_sessions leaves a snapshot only from a queue run'
         if (part === "xcode-select") continue; // (where Xcode is, not which it is)
         const other = madeWith({ [part]: "other" }).stdout;
         assert.match(other, /^[0-9a-f]{64}\n$/);
+        assert.notEqual(other, now, part);
+        if (!mac) continue; // (how a run chooses by that hash is asked above)
         const files = { ...mains, "host-sessions-made-with": now };
         assert.equal(chosen("merge_group", { ...files, "main/ext.sha256": now }), "1 --affected-from /main/reach.json --write-reach /out.json");
         assert.equal(chosen("merge_group", { ...files, "main/ext.sha256": other }), "0 --write-reach /out.json", `another ${part}`);
@@ -563,6 +572,25 @@ test("pipeline: the Mac's host_sessions leaves a snapshot only from a queue run'
     assert.equal(kept(false, 3), "keep_reach=false");
     assert.equal(kept(false, 60, line({ isolated_reruns: 1 })), "keep_reach=false");
     assert.equal(kept(false, 60, line({ filtered_out: 1 })), "keep_reach=false", "the main run never filters tests out");
+    if (!mac) {
+      // Main saves the CAS: with no test left to run, it builds the tests all the same; no other run does.
+      const builds = /\n(if \[ "\$GITHUB_REF" = refs\/heads\/main \] && grep [\s\S]*?\nfi\n)/.exec(run)?.[1];
+      assert.ok(builds, "the part that builds the tests where none is left to run");
+      const built = (ref: string, selection: string, rc = 0) => {
+        put({ "hs.out": `{"ok":true,"total":1,"passed":1${selection}}\n` });
+        rmSync(join(dir, "host-sessions-build.out"), { force: true });
+        const r = spawnSync("bash", ["-c", `set -euo pipefail\nenv() { shift; "$@"; }\npionc() { echo "$*"; return ${rc}; }\nhs_out=${dir}/hs.out\n${builds}`],
+          { encoding: "utf8", env: { PATH: process.env.PATH!, RUNNER_TEMP: dir, GITHUB_REF: ref } });
+        return [r.status, existsSync(join(dir, "host-sessions-build.out")) ? readFileSync(join(dir, "host-sessions-build.out"), "utf8").trim() : ""];
+      };
+      const selected = (n: number) => `,"selection":{"mode":"affected","packages":[{"package":"host_sessions","fallback_reason":null,"candidates":10,"selected":${n},"skipped":${10 - n}}]}`;
+      const build = "test --json --no-run --package host_sessions pion/station-host --jobs 8";
+      assert.deepEqual(built("refs/heads/main", selected(0)), [0, build]);
+      assert.deepEqual(built("refs/heads/main", selected(0), 1), [1, build], "a build that fails fails the job");
+      for (const [ref, selection] of [["refs/heads/main", selected(1)], ["refs/heads/main", selected(10)], ["refs/heads/main", ""],
+        ["refs/pull/1/merge", selected(0)], ["refs/heads/gh-readonly-queue/main/pr-1-a", selected(0)]] as const) assert.deepEqual(built(ref, selection), [0, ""], `${ref} ${selection}`);
+      return; // (only the Mac runs guards beside)
+    }
     assert.equal(kept(true, 60, line({}), line({ filtered_out: 4987, isolated_reruns: 1 })), "keep_reach=false", "a guard that passed only by itself");
     assert.equal(kept(true, 60, line({}), line({})), "keep_reach=false", "guards without filtered_out");
   } finally {
@@ -912,6 +940,76 @@ test("natives-readers-linux runs when planned and station-host-sessions skips re
   assert.ok(exprLen < 21000, `plan natives run expression length ${exprLen} >= 21000`);
 });
 
+// Betas go out every half hour: nothing after the marker releases nothing, and a round that failed left its marker, so
+// the next one plans the same range (more, when main moved) and releases it.
+test("a half-hourly run releases what is after its marker, and nothing when all is out", () => {
+  assert.match(pipeline, /^on:\n  schedule:\n    - cron: '\*\/30 \* \* \* \*'\n  pull_request:/m);
+  const dir = mkdtempSync(join(tmpdir(), "half-hour-"));
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=lin", "-c", "user.email=lin@example.com", ...args], {
+    cwd: dir, encoding: "utf8", env: { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: "1" },
+  }).trim();
+  try {
+    git("init", "-q", "-b", "main");
+    mkdirSync(join(dir, "scripts"));
+    const shas = ["one", "two", "three"].map((name) => {
+      writeFileSync(join(dir, `${name}.txt`), name);
+      git("add", "."); git("commit", "-q", "-m", name);
+      return git("rev-parse", "HEAD");
+    });
+    const [released, failed, head] = shas as [string, string, string];
+    // The marker as it is, and the plan showing what it was given.
+    writeFileSync(join(dir, "scripts/deployed-marker.py"), 'import os; print(os.environ["MARKER"])\n');
+    writeFileSync(join(dir, "scripts/plan.sh"), 'echo "range=$range"; echo "files=$(tr "\\n" " ")"\n');
+    mkdirSync(join(dir, "bin"));
+    writeFileSync(join(dir, "bin/gh"), `#!/bin/sh
+# (runs 1x: cut before their plan ended; 2x: only asked for another's jobs again; 7x: planned, then failed)
+case $2 in *"head_sha=$GITHUB_SHA&"*) echo "$LEFT" ;; */runs/1?/jobs*) ;; */runs/2?/jobs*) printf 'plan\\nmake-up\\n' ;; */runs/7?/jobs*) echo plan ;; *) exit 1 ;; esac
+`, { mode: 0o755 });
+    for (const [workflow, name] of [[pipeline, "pipeline"], [betaStation, "beta-station"]] as const) {
+      const script = jobBlock(workflow, "plan").match(/      - id: plan\n[\s\S]*?        run: \|\n((?:          .*\n|\n)+)/)![1]!
+        .replace(/^ {10}/gm, "").replaceAll("${{ github.event.merge_group.base_sha }}", "");
+      const planned = (marker: string, sha: string, event = "schedule", left = "") => {
+        const output = join(dir, "output");
+        writeFileSync(output, "");
+        execFileSync("bash", ["-euo", "pipefail", "-c", script], {
+          cwd: dir, encoding: "utf8",
+          env: { PATH: `${dir}/bin:${process.env.PATH}`, HOME: dir, MARKER: marker, LEFT: left, GITHUB_REPOSITORY: "AFK-surf/monoid", RUNNER_TEMP: dir, GITHUB_OUTPUT: output, GITHUB_ENV: join(dir, "env"),
+            GITHUB_SHA: sha, GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: event },
+        });
+        return readFileSync(output, "utf8");
+      };
+      // A round failed at `failed`: the next, at a newer head or the same, starts from what was released.
+      assert.match(planned(released, head), new RegExp(`range=${released}\\.\\.${head}\nfiles=three\\.txt two\\.txt \n`), name);
+      assert.match(planned(released, failed), /files=two\.txt \n/, name);
+      assert.doesNotMatch(planned(released, head), /idle=/, name);
+      // All out, or a newer commit out already by hand: nothing.
+      for (const marker of [head, failed]) {
+        const out = planned(marker, failed);
+        assert.match(out, /^files= \n/m, name);
+        assert.equal(/^idle=true$/m.test(out), name === "pipeline", name);
+      }
+      // The same commit again after its round failed: that round's failed jobs, nothing built anew. By hand, as asked.
+      if (name === "pipeline") {
+        assert.match(planned(released, failed, "schedule", "77"), /^idle=true\nmake_up=77\n[\s\S]*^files= $/m);
+        assert.match(planned(released, failed, "schedule", "11 21 77 78"), /^make_up=77$/m);
+        // None that put anything: this round builds.
+        const fresh = planned(released, failed, "schedule", "11 21");
+        assert.doesNotMatch(fresh, /idle=|make_up=/);
+        assert.match(fresh, /files=two\.txt \n/);
+        assert.doesNotMatch(planned(released, failed, "workflow_dispatch", "77"), /idle=|make_up=/);
+        assert.doesNotMatch(planned(failed, failed, "schedule", "77"), /make_up=/);
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  assert.equal(evalJob("changelog-build", {}, { outputs: { idle: "true" } }), false);
+  assert.equal(evalJob("changelog-build", {}, { outputs: {} }), true);
+  assert.equal(evalJob("make-up", {}, { outputs: { idle: "true", make_up: "77" } }), true);
+  assert.equal(evalJob("make-up", {}, { outputs: { idle: "true", make_up: "" } }), false);
+  assert.equal(evalJob("make-up", {}, { event: "workflow_dispatch", outputs: { make_up: "77" } }), false);
+});
+
 test("native status jobs cover every build and main bypasses the join", () => {
   for (const name of ["natives", "gate", "natives-store", "done", "planned-out"]) {
     const needs = needsOf(jobBlock(pipeline, name));
@@ -931,7 +1029,7 @@ test("native status jobs cover every build and main bypasses the join", () => {
 // --- beta-station.yml ------------------------------------------------------------------------------------------------
 test("beta-station: serialized main concurrency group, main/dispatch only, no job-level concurrency", () => {
   assert.match(betaStation, /^name: beta-station\n/m);
-  assert.match(betaStation, /^on:\n  push:\n    branches: \[main\]\n  workflow_dispatch:\n/m);
+  assert.match(betaStation, /^on:\n  schedule:\n    - cron: '\*\/30 \* \* \* \*'\n  workflow_dispatch:\n/m);
   assert.doesNotMatch(betaStation, /^  pull_request:|^  merge_group:/m);
   assert.match(betaStation, /^concurrency:\n  group: beta-station-\$\{\{ github\.ref \}\}\n  cancel-in-progress: false\n/m);
   assert.match(jobBlock(betaStation, "put-station"), /sh scripts\/release-put\.sh "\$RUNNER_TEMP\/release"/, "its feed through the put that refuses an older build");
@@ -1007,7 +1105,7 @@ test("beta-station: wait-natives gates station-mac when missing_mac_natives is n
   const waitScript = readFileSync(new URL("../scripts/wait-natives.sh", import.meta.url), "utf8");
   assert.doesNotMatch(betaStation, /wait-shell\.sh/, "beta-station must not depend on scripts/wait-shell.sh");
   assert.match(waitBlock, /bash scripts\/wait-natives\.sh --deadline "\$JOB_END" --poll-interval 2 -- "\$\{missing_mac\[@\]\}"/);
-  assert.match(waitScript, /workflows\/pipeline\.yml\/runs\?branch=main&event=push&per_page=5/);
+  assert.match(waitScript, /workflows\/pipeline\.yml\/runs\?branch=main&event=schedule&per_page=5/);
   assert.match(waitScript, /workflows\/main-natives-linux\.yml\/runs\?branch=main&per_page=5/);
 });
 
@@ -1148,7 +1246,7 @@ function pipelineAfter(e: Event) {
     "github.event.workflow_run.head_branch": branch,
     "github.event.workflow_run.head_repository.full_name": e.repo ?? "AFK-surf/monoid",
     "github.repository": "AFK-surf/monoid",
-    "github.event.workflow_run.event": e.event ?? "push",
+    "github.event.workflow_run.event": e.event ?? "schedule",
     "github.event.workflow_run.conclusion": e.conclusion ?? "success",
   };
   const lookup = (outs: Record<string, string>) => (path: string) => {
@@ -2103,7 +2201,7 @@ for (const job of ["desktop-win", "desktop-win-arm64"]) {
 }
 
 const stepIfOf = (step: string) => step.match(/^ {6}- if: (.+)$|^ {8}if: (.+)$/m)?.slice(1).find(Boolean);
-function stepRuns(cond: string | undefined, outputs: Record<string, string>, steps: Record<string, string> = {}, event = "push") {
+function stepRuns(cond: string | undefined, outputs: Record<string, string>, steps: Record<string, string> = {}, event = "schedule") {
   if (!cond) return true;
   const lookup = (path: string) => {
     if (path === "github.event_name") return event;
@@ -2233,7 +2331,7 @@ test("check-station-pr runs only on pull_request when station_tests_pr=true and 
   assert.equal(evalJob("check-station-pr", {}, { ...pr, outputs: { station_tests_pr: "true" } }), true, "PR runs check-station-pr when planned");
   assert.equal(evalJob("check-station-pr", {}, { ...pr, outputs: { station_tests_pr: "false" } }), false, "PR skips check-station-pr when not planned");
   assert.equal(evalJob("check-station-pr", {}, { ...queue, outputs: { station_tests_pr: "true" } }), false, "merge_group skips check-station-pr");
-  assert.equal(evalJob("check-station-pr", {}, { outputs: { station_tests_pr: "true" } }), false, "main push skips check-station-pr");
+  assert.equal(evalJob("check-station-pr", {}, { outputs: { station_tests_pr: "true" } }), false, "main skips check-station-pr");
   assert.equal(evalJob("check-station-pr", {}, { event: "workflow_dispatch", outputs: { station_tests_pr: "true" } }), false, "workflow_dispatch skips check-station-pr");
   assert.equal(evalJob("check-station-pr", { "natives-build-linux": "cancelled" }, { ...pr, outputs: { station_tests_pr: "true" } }), false, "cancelled natives skips check-station-pr");
 });
@@ -2323,7 +2421,7 @@ test("main reuses queue stations before setup and keeps build tools for mixed jo
     assert.match(build.run!, /file station-pion linux-arm64/);
     const values: Record<string, string> = {
       "matrix.target": target, "matrix.parts": "station-pion:" + target, "matrix.slot": "default",
-      "github.ref": "refs/heads/main", "github.event_name": "push", "runner.temp": "/tmp",
+      "github.ref": "refs/heads/main", "github.event_name": "schedule", "runner.temp": "/tmp",
       "steps.mq-station-pion.outputs.hit": "true",
       "steps.mq-station-pion.outputs.all_hit": "true",
       "steps.pion-cas.outcome": "skipped",
@@ -4443,7 +4541,7 @@ test("seeded sparse checkouts use portable cross-OS pack-seed cache with main pu
   for (const [label, step] of [["key", keyStep], ["check", checkStep], ["build", buildStep], ["save", saveStep]] as const) {
     assert.ok(step, `missing pack-seed ${label} step`);
     assert.match(step.if ?? "", /github\.ref == 'refs\/heads\/main'/, label);
-    assert.match(step.if ?? "", /github\.event_name == 'push'/, label);
+    assert.match(step.if ?? "", /github\.event_name == 'schedule'/, label);
   }
   assert.equal(checkStep.uses, "actions/cache/restore@v6");
   assert.equal(checkStep.with?.path, ".git-pack-seed");
@@ -4555,9 +4653,9 @@ test("pipeline station-host-sessions uses linux-linker before pion-cas and inlin
   assert.equal(steps.filter((s) => s.uses === "./.github/actions/linux-linker").length, 1);
   const testRun = steps.find((s) => s.id === "test")!.run!;
   const testCmds = testRun.split("\n").filter((l) => /pionc test /.test(l));
-  assert.equal(testCmds.length, 2, "expected host_sessions and host_static_guards test commands");
+  assert.equal(testCmds.length, 3, "expected host_sessions, its build with none to run, and host_static_guards");
   for (const line of testCmds) {
-    assert.match(line, /^env PION_NO_PROVENANCE=1 /, `inline PION_NO_PROVENANCE=1 on: ${line.trim()}`);
+    assert.match(line, /^\s*env PION_NO_PROVENANCE=1 /, `inline PION_NO_PROVENANCE=1 on: ${line.trim()}`);
   }
   assert.doesNotMatch(testRun, /export PION_NO_PROVENANCE/);
   assert.ok(

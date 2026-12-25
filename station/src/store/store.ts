@@ -804,6 +804,17 @@ export const KEPT_SENDS_PAGE_MOST = 512;
 export const KEPT_SENDS_DROP = "DELETE FROM kept_sends WHERE rowid IN (SELECT rowid FROM kept_sends INDEXED BY kept_sends_at WHERE at <= ? ORDER BY at LIMIT ?)";
 export const KEPT_SENDS_DROP_MOST = 4096;
 
+/// Which keyed write a `kept_writes` row is of (api/kept-writes.ts): `path` its method and path ("POST /drive/remove").
+export type KeptWriteKey = { viewer: string; workspace: string; path: string; key: string };
+/// Its row: `status` 0 for one begun and not answered, else its answer's, with its body (JSON).
+export type KeptWriteRow = KeptWriteKey & { at: number; status: number; body: string };
+// (the Pion station's statements, host_mesh member_writes_store.pion)
+export const KEPT_WRITE_PUT = "INSERT INTO kept_writes(viewer, workspace, path, key, at, status, body) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(viewer, workspace, path, key) DO UPDATE SET at=excluded.at, status=excluded.status, body=excluded.body";
+export const KEPT_WRITE_DROP = "DELETE FROM kept_writes WHERE viewer = ?1 AND workspace = ?2 AND path = ?3 AND key = ?4";
+export const KEPT_WRITE_OF = "SELECT at, status, body FROM kept_writes WHERE viewer = ?1 AND workspace = ?2 AND path = ?3 AND key = ?4";
+export const KEPT_WRITES_PAGE = "SELECT rowid AS r, viewer, workspace, path, key, at, status, body FROM kept_writes INDEXED BY kept_writes_at WHERE at >= ? AND (at > ? OR rowid > ?) ORDER BY at, rowid LIMIT ?";
+export const KEPT_WRITES_DROP = "DELETE FROM kept_writes WHERE rowid IN (SELECT rowid FROM kept_writes INDEXED BY kept_writes_at WHERE at <= ? ORDER BY at LIMIT ?)";
+
 export class Store {
   readonly chatWrites = new ChatWrites();
   readonly db: DatabaseSync;
@@ -5814,6 +5825,50 @@ export class Store {
     }
   }
 
+  /// Members' keyed writes kept by the station before, either engine's (`kept_writes`), still within their ten minutes at
+  /// `now`, oldest first, read a page at a time by the `at` index. A read error throws, so those writes wait rather than
+  /// be done twice.
+  keptWritesWithin(now: number): KeptWriteRow[] {
+    const out: KeptWriteRow[] = [];
+    let lo = now - KEPT_SEND_MS + 1;
+    let after = -1;
+    for (;;) {
+      const rows = this.#all(KEPT_WRITES_PAGE, lo, lo, after, KEPT_SENDS_PAGE_MOST);
+      for (const { r, ...row } of rows) {
+        lo = row.at;
+        after = r;
+        out.push(row as KeptWriteRow);
+      }
+      if (rows.length < KEPT_SENDS_PAGE_MOST) return out;
+    }
+  }
+
+  /// A keyed write kept as begun, just before what is done elsewhere: throws where it could not be, and it is not done.
+  beginKeptWrite(k: KeptWriteKey, at: number): void {
+    this.putKeptWrite(k, at, 0, "");
+  }
+
+  /// A keyed write's answer kept: in the transaction that does it where the store alone does (within one its caller
+  /// holds open), else once it is known.
+  putKeptWrite(k: KeptWriteKey, at: number, status: number, body: string): void {
+    this.#run(KEPT_WRITE_PUT, k.viewer, k.workspace, k.path, k.key, at, status, body);
+  }
+
+  /// A keyed write that did nothing: its row gone, so that it is done when asked again.
+  dropKeptWrite(k: KeptWriteKey): void {
+    this.#run(KEPT_WRITE_DROP, k.viewer, k.workspace, k.path, k.key);
+  }
+
+  /// A keyed write's row, if it is kept.
+  keptWrite(k: KeptWriteKey): Pick<KeptWriteRow, "at" | "status" | "body"> | null {
+    return (this.#one(KEPT_WRITE_OF, k.viewer, k.workspace, k.path, k.key) as KeptWriteRow | undefined) ?? null;
+  }
+
+  /// Kept writes past their ten minutes at `now` let go, as `dropKeptSendsPast` lets go of messages. How many.
+  dropKeptWritesPast(now: number): number {
+    return this.#run(KEPT_WRITES_DROP, now - KEPT_SEND_MS, KEPT_SENDS_DROP_MOST);
+  }
+
   /// Chats kept instead of offered for archiving. Null selects every viewer, for automatic archiving.
   keptChats(viewer: string | null): Set<number> {
     const rows = viewer === null ? this.#all("SELECT DISTINCT thread FROM kept_chats")
@@ -7407,10 +7462,15 @@ export class Store {
     });
   }
 
-  /// Schedule `id` run once now by hand (null: no schedule running or paused).
-  triggerSchedule(id: string): ScheduleFired | null {
+  /// Schedule `id` run once now by hand (null: no schedule running or paused). `kept`: what is written with the run
+  /// (its asker's answer under their key), the two whole or not at all.
+  triggerSchedule(id: string, kept?: () => void): ScheduleFired | null {
     return this.#with((changes) => {
-      const f = this.#atomic("trigger_schedule", () => triggerSchedule(this.db, id, this.now()));
+      const f = this.#atomic("trigger_schedule", () => {
+        const fired = triggerSchedule(this.db, id, this.now());
+        if (fired !== null) kept?.();
+        return fired;
+      });
       if (f !== null) this.#jobChanged(id, changes);
       return f;
     });

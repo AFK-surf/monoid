@@ -4054,6 +4054,10 @@ let words_keys : String =
 "web-main.chat.switchStation.refillDays\u{1e}" +
 "web-main.chat.switchStation.refillHours\u{1e}" +
 "web-main.chat.switchStation.refillMinutes\u{1e}" +
+"web-main.chat.switchStation.stage.contacting\u{1e}" +
+"web-main.chat.switchStation.stage.preparing\u{1e}" +
+"web-main.chat.switchStation.stage.transferring\u{1e}" +
+"web-main.chat.switchStation.stage.transferringProgress\u{1e}" +
 "web-main.chat.switchStation.switched\u{1e}" +
 "web-main.chat.switchStation.unlocked\u{1e}" +
 "web-main.chat.switchStation.unread\u{1e}" +
@@ -6382,6 +6386,10 @@ let words_keys : String =
 "web-pages.drive.view.label\u{1e}" +
 "web-pages.drive.view.list\u{1e}" +
 "web-pages.drive.view.tree\u{1e}" +
+"web-pages.experimental.monoidLink.ask.open\u{1e}" +
+"web-pages.experimental.monoidLink.ask.title\u{1e}" +
+"web-pages.experimental.monoidLink.ask.words\u{1e}" +
+"web-pages.experimental.monoidLink.needsBeta\u{1e}" +
 "web-pages.files.addFavorite\u{1e}" +
 "web-pages.files.alreadyFavorite\u{1e}" +
 "web-pages.files.applyAll\u{1e}" +
@@ -7982,6 +7990,7 @@ let words_keys : String =
 "web-pages.stations.move.full\u{1e}" +
 "web-pages.stations.move.fullNote\u{1e}" +
 "web-pages.stations.move.fullNoteSize\u{1e}" +
+"web-pages.stations.move.fullOnly\u{1e}" +
 "web-pages.stations.move.fullSize\u{1e}" +
 "web-pages.stations.move.measuring\u{1e}" +
 "web-pages.stations.move.menu\u{1e}" +
@@ -9647,6 +9656,10 @@ let en_packed : String =
 "Quota refills in {d}d {h}h\u{1e}" +
 "Quota refills in {h}h {m}m\u{1e}" +
 "Quota refills in {m}m\u{1e}" +
+"Contacting “{station}”…\u{1e}" +
+"Preparing switch…\u{1e}" +
+"Transferring chat…\u{1e}" +
+"Transferring chat ({done}/{total})…\u{1e}" +
 "Continuing on “{station}”\u{1e}" +
 "Auto-handoff unlocked\u{1e}" +
 "Quota unknown\u{1e}" +
@@ -11975,6 +11988,10 @@ let en_packed : String =
 "View\u{1e}" +
 "List\u{1e}" +
 "Tree\u{1e}" +
+"Open\u{1e}" +
+"Open this chat with monoid.link?\u{1e}" +
+"Someone invited you and your AI to a chat. This feature is still in beta.\u{1e}" +
+"You need the Monoid beta to open this\u{1e}" +
 "Add to favorites\u{1e}" +
 "Already in favorites\u{1e}" +
 "Do this for the other {n}\u{1f}Do this for the other {n}\u{1e}" +
@@ -13575,6 +13592,7 @@ let en_packed : String =
 "Full move (with files and jobs)\u{1e}" +
 "Takes files, execution history and background jobs too; slower\u{1e}" +
 "{size} in all, with files, execution history and background jobs; slower\u{1e}" +
+"This chat's station is an older version and can only move it with its files. Update it to move the chat alone\u{1e}" +
 "Full move (with files and jobs, {size})\u{1e}" +
 "Working out the size…\u{1e}" +
 "Move to another station\u{1e}" +
@@ -15228,6 +15246,10 @@ let ja_packed : String =
 "{d} 日 {h} 時間後に回復します\u{1e}" +
 "{h} 時間 {m} 分後に回復します\u{1e}" +
 "{m} 分後に回復します\u{1e}" +
+"「{station}」に接続中…\u{1e}" +
+"切り替えを準備中…\u{1e}" +
+"履歴を転送中…\u{1e}" +
+"履歴を転送中（{done}/{total}）…\u{1e}" +
 "「{station}」で続行します\u{1e}" +
 "自動引き継ぎを解除しました\u{1e}" +
 "残量不明\u{1e}" +
@@ -17556,6 +17578,10 @@ let ja_packed : String =
 "表示形式\u{1e}" +
 "リスト\u{1e}" +
 "ツリー\u{1e}" +
+"開く\u{1e}" +
+"monoid.link でこのチャットを開きますか？\u{1e}" +
+"あなたとあなたの AI がチャットに招待されています。この機能はまだベータ版です。\u{1e}" +
+"開くには Monoid のベータ版が必要です\u{1e}" +
 "お気に入りに追加\u{1e}" +
 "お気に入りに追加済み\u{1e}" +
 "残り {n} 項目にも同じ操作を適用\u{1f}残り {n} 項目にも同じ操作を適用\u{1e}" +
@@ -19156,6 +19182,7 @@ let ja_packed : String =
 "完全移行（ファイルとジョブも）\u{1e}" +
 "ファイル、実行履歴、バックグラウンドジョブも移します。時間がかかります\u{1e}" +
 "合計 {size}。ファイル、実行履歴、バックグラウンドジョブも移すため時間がかかります\u{1e}" +
+"元の station のバージョンが古いため、ファイルごとの移行のみ可能です。更新するとチャットだけを移せます\u{1e}" +
 "完全移行（ファイルとジョブも、{size}）\u{1e}" +
 "サイズを計算中…\u{1e}" +
 "別の station へ移行\u{1e}" +
@@ -20809,6 +20836,10 @@ let ko_packed : String =
 "{d}일 {h}시간 후 한도 회복\u{1e}" +
 "{h}시간 {m}분 후 한도 회복\u{1e}" +
 "{m}분 후 한도 회복\u{1e}" +
+"“{station}”에 연결 중…\u{1e}" +
+"전환 준비 중…\u{1e}" +
+"기록 전송 중…\u{1e}" +
+"기록 전송 중 ({done}/{total})…\u{1e}" +
 "“{station}”에서 계속합니다\u{1e}" +
 "자동 인계를 해제했습니다\u{1e}" +
 "한도 알 수 없음\u{1e}" +
@@ -23137,6 +23168,10 @@ let ko_packed : String =
 "보기\u{1e}" +
 "목록\u{1e}" +
 "파일 트리\u{1e}" +
+"열기\u{1e}" +
+"monoid.link로 이 채팅을 열까요?\u{1e}" +
+"누군가 당신과 당신의 AI를 채팅에 초대했습니다. 이 기능은 아직 베타입니다.\u{1e}" +
+"열려면 Monoid 베타가 필요합니다\u{1e}" +
 "즐겨찾기에 추가\u{1e}" +
 "이미 즐겨찾기에 있음\u{1e}" +
 "나머지 {n}개 항목에도 동일하게 적용\u{1f}나머지 {n}개 항목에도 동일하게 적용\u{1e}" +
@@ -24737,6 +24772,7 @@ let ko_packed : String =
 "전체 이전(파일과 작업 포함)\u{1e}" +
 "파일, 실행 기록, 백그라운드 작업까지 옮기며 더 오래 걸립니다\u{1e}" +
 "총 {size}. 파일, 실행 기록, 백그라운드 작업까지 옮기며 더 오래 걸립니다\u{1e}" +
+"원래 station의 버전이 오래되어 파일까지 함께만 옮길 수 있습니다. 업데이트하면 대화만 옮길 수 있습니다\u{1e}" +
 "전체 이전(파일과 작업 포함, {size})\u{1e}" +
 "크기를 계산하는 중…\u{1e}" +
 "다른 station으로 이전\u{1e}" +
@@ -26390,6 +26426,10 @@ let zh_packed : String =
 "额度将在 {d} 天 {h} 小时后恢复\u{1e}" +
 "额度将在 {h} 小时 {m} 分钟后恢复\u{1e}" +
 "额度将在 {m} 分钟后恢复\u{1e}" +
+"正在联系「{station}」…\u{1e}" +
+"正在准备切换…\u{1e}" +
+"正在传输记录…\u{1e}" +
+"正在传输记录（{done}/{total}）…\u{1e}" +
 "已切换到「{station}」继续\u{1e}" +
 "已解锁自动交接\u{1e}" +
 "额度未知\u{1e}" +
@@ -28718,6 +28758,10 @@ let zh_packed : String =
 "显示方式\u{1e}" +
 "列表\u{1e}" +
 "文件树\u{1e}" +
+"打开\u{1e}" +
+"用 monoid.link 打开这个聊天？\u{1e}" +
+"有人请你和你的 AI 一起聊。这个功能还在测试。\u{1e}" +
+"要用 Monoid 测试版才能打开\u{1e}" +
 "添加到收藏\u{1e}" +
 "已收藏\u{1e}" +
 "对其余 {n} 项都这样做\u{1f}对其余 {n} 项都这样做\u{1e}" +
@@ -30318,6 +30362,7 @@ let zh_packed : String =
 "全量迁移（含文件和后台任务）\u{1e}" +
 "连文件、执行历史和后台任务一起迁，比较慢\u{1e}" +
 "共 {size}，含文件、执行历史和后台任务，较慢\u{1e}" +
+"原 station 版本较旧，只能连文件一起迁；更新后可只迁对话\u{1e}" +
 "全量迁移（含文件和后台任务，{size}）\u{1e}" +
 "正在计算大小…\u{1e}" +
 "迁移到另一台 station\u{1e}" +
@@ -31971,6 +32016,10 @@ let zh_tw_packed : String =
 "額度將在 {d} 天 {h} 小時後恢復\u{1e}" +
 "額度將在 {h} 小時 {m} 分鐘後恢復\u{1e}" +
 "額度將在 {m} 分鐘後恢復\u{1e}" +
+"正在聯繫「{station}」…\u{1e}" +
+"正在準備切換…\u{1e}" +
+"正在傳輸紀錄…\u{1e}" +
+"正在傳輸紀錄（{done}/{total}）…\u{1e}" +
 "已切換到「{station}」繼續\u{1e}" +
 "已解鎖自動交接\u{1e}" +
 "額度未知\u{1e}" +
@@ -34299,6 +34348,10 @@ let zh_tw_packed : String =
 "顯示方式\u{1e}" +
 "列表\u{1e}" +
 "檔案樹\u{1e}" +
+"開啟\u{1e}" +
+"用 monoid.link 開啟這個聊天？\u{1e}" +
+"有人請你和你的 AI 一起聊。這個功能還在測試。\u{1e}" +
+"要用 Monoid 測試版才能開啟\u{1e}" +
 "加入個人收藏\u{1e}" +
 "已收藏\u{1e}" +
 "對其餘 {n} 項都這樣做\u{1f}對其餘 {n} 項都這樣做\u{1e}" +
@@ -35899,6 +35952,7 @@ let zh_tw_packed : String =
 "全量遷移（含檔案和背景任務）\u{1e}" +
 "連檔案、執行歷史和背景任務一起遷，比較慢\u{1e}" +
 "共 {size}，含檔案、執行歷史和背景任務，較慢\u{1e}" +
+"原 station 版本較舊，只能連檔案一起遷；更新後可只遷對話\u{1e}" +
 "全量遷移（含檔案和背景任務，{size}）\u{1e}" +
 "正在計算大小…\u{1e}" +
 "遷移到另一台 station\u{1e}" +

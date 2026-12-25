@@ -312,6 +312,8 @@ export type Launched = {
   err: () => string;
   /// Everything it said so far (stdout and stderr), not only the tail `err` gives.
   said: () => string;
+  /// Every message it gave its launcher so far.
+  channelSaid: () => any[];
   alive: () => boolean;
   meshPort: () => number | null;
 };
@@ -452,7 +454,7 @@ export async function launch(data: string, app: string, env: Record<string, stri
     child.kill("SIGKILL");
     await ended;
   };
-  return { child, door, stop, kill, err: tail, said: () => err, alive, meshPort: mesh.port };
+  return { child, door, stop, kill, err: tail, said: () => err, channelSaid: () => said, alive, meshPort: mesh.port };
 }
 
 export type Answer = { status: number; text: string; json: any };

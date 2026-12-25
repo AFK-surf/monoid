@@ -42,7 +42,7 @@ const STATION_LOCAL = [
   "comma_router_once", "comma_router_once_targets", "connect_threads", "device_builds", "device_builds_since",
   "folder_migrations", "host_15m", "identities", "inbox_state", "job_ends", "job_ends_meta", "job_ends_replaced",
   "job_name_first", "job_name_first_meta", "job_notices", "job_runs", "job_workload_by_id", "job_workload_ended",
-  "job_workload_meta", "job_workload_replaced", "jobs", "latest_thread_change_ids", "latest_thread_changed",
+  "job_workload_meta", "job_workload_replaced", "jobs", "kept_writes", "latest_thread_change_ids", "latest_thread_changed",
   "latest_thread_members", "latest_thread_meta", "latest_thread_rows", "latest_thread_scopes",
   "latest_thread_updating", "login_card_keys", "login_card_meta", "mesh_announcements", "mesh_relay_records",
   "mesh_relay_registrations", "mesh_relay_tokens", "model_stars", "move_job_stops", "open_proposals",

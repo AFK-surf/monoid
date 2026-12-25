@@ -301,7 +301,7 @@ fn fx_move_view(params : collections::OrderedMap[String, codec::Json]) -> codec:
     codec::Json::Null
   } else {
     str(fill("core-views.move.back.text", [("n", there.to_string())]))
-  }), ("modules", codec::Json::Array(modules)), ("nothing", str(if fx_move.stage == "empty" { tr("core-views.move.nothing") } else { "" }))])
+  }), ("modules", codec::Json::Array(modules)), ("nothing", str(if fx_move.stage == "empty" { tr("core-views.move.nothing") } else { "" })), ("fullOnly", codec::Json::False)])
 }
 
 ///|

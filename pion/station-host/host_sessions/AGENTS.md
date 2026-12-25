@@ -112,11 +112,11 @@
   (`unsaved_sessions`).
 - `sqlite_ffi` looks handles up with no lock: a connection and its statements are used and closed only by the thread
   holding its `sql_db::Db` (head of `station_sqlite.c`). Never hand a raw handle to another thread.
-- A member's keyed message keeps its answer in `kept_sends` in the message's own transaction (delivery.pion
-  `message`, host_mesh `member_once_store.pion`): a keep that fails rolls the message back. The actor reads the table
-  before any member is served (`OnceBook::recover`) and takes no message's key while it cannot; Node's
-  `<data>/run/kept-sends.json` is written once as it hands over, before handover.json, never as a message is kept: a file
-  written later would be taken up again by the next process after it removed the first.
+- A member's keyed message keeps its answer in `kept_sends` in the message's own transaction (`message`, host_mesh
+  `member_once_store.pion`): a keep that fails rolls it back. The actor reads the table before any member is served and
+  takes no message's key while it cannot; Node's `kept-sends.json` is written once as it hands over, before
+  handover.json, or it would be taken up again. Writes done elsewhere (`kept_writes`, `write_receipts.pion`) are
+  kept as begun first: no answer is unknown, never redone. No credential there.
 - A Telegram connect's `users` are written only on the sessions actor (`telegram_redeem`, `telegram_unbind`), never by the worker, which asks a pairing through `telegram-pair` and sends the reply itself: the actor never calls the Bot API. Codes are compared in constant time and live in `telegram-state.json` (Node's bytes), and a plain edit never changes a connect's bot, token or users (`telegram_entry`).
 - The station's own words in a chat (a turn that failed or was cut off, an account changed or spent, a stop) are written
   through `station_says_in_tx` alone, which keeps them and says them in the platform thread they are in, marked as the
@@ -145,8 +145,8 @@
   `borrowed_failover.pion`) falls back to a valid `UserInput` continuation line so `noted_prompt`
   preserves read-back notes and ACP runtimes never receive an empty `session/prompt`.
 - A person's move of one chat is light by default (`files: "without"`, a `Go` with `light`): the hand-over's own zero-file
-  turn, never a second way. A full move (files, jobs, needs) is only what someone chose. `POST /move` that says no
-  `files` stays full, as apps from before mean it. What light cannot carry (a job running, linked chats) is refused
-  with the full move offered, and nothing ever turns a light move into a full one by itself.
+  turn. A `POST /move` with no `files` is full for older apps. What light cannot carry is refused with the full move
+  offered, never turned into one. Auto-move caps never refuse it (it queues there), nor another move (`move_queue.pion`);
+  a stop naming a chat stops no other.
 - Name every thread started in the sessions actor's scope (`host_upkeep::sessions_thread`), by what it is, never whom
   it serves. Why: a stop that hung on one said only `scope_join`.

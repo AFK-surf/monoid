@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "settings"
 import "sf"
@@ -371,11 +372,13 @@ test "stations overview needs-attention: requests first and answered in place, a
     so_rig("win", Some(false), None),
     so_rig("farm", None, None),
   ]
-  let updates = Some(so_obj([("labelText", codec::Json::String("2 台 station 有新版本")), ("items", codec::Json::Array([
-    so_obj([("station", codec::Json::String("ws1/a")), ("name", codec::Json::String("Ash")), ("state", codec::Json::String("offered")), ("canUpdate", codec::Json::True)]),
-    so_obj([("station", codec::Json::String("ws1/p")), ("name", codec::Json::String("Pine")), ("state", codec::Json::String("failed")), ("canUpdate", codec::Json::True)]),
-    so_obj([("station", codec::Json::String("ws1/c")), ("name", codec::Json::String("Cedar")), ("state", codec::Json::String("updating"))]),
-  ]))]))
+  let update = fn(station : String, name : String, state : String, can : Bool) {
+    core_bus::TypedStationUpdate::{ station, name, state, version_text: "", detail: Option::None, stale: Option::None, percent: Option::None, can_update: can, can_auto: false }
+  }
+  let said = fn(label : String, items : Array[core_bus::TypedStationUpdate]) {
+    Some(core_bus::TypedStationUpdates::{ items: core_bus::Rows::of(items), offered: 0, label_text: label, title_text: "" })
+  }
+  let updates = said("2 台 station 有新版本", [update("ws1/a", "Ash", "offered", true), update("ws1/p", "Pine", "failed", true), update("ws1/c", "Cedar", "updating", false)])
   let jobs = so_jobs(Some(so_jobs_view(["gpu", "gpu"], [], 0, 0)))
   let a = so_attention(stations, rigs, updates, "ws1", false, jobs)
   let names = collections::arr_map(a, fn(x) { x.name })
@@ -400,7 +403,7 @@ test "stations overview needs-attention: requests first and answered in place, a
   let moved = [so_st("full", Some(true), Some(29), Some(4), more=[("acceptAutoChats", codec::Json::True)])]
   if !(so_attention(moved, [], Option::None, "ws1", false, jobs)[0].key == so_attention([stations[2]], [], Option::None, "ws1", false, jobs)[0].key) { panic("key moved with a figure") }
   // (all well: nothing, 全部正常)
-  let well = so_attention([stations[0]], [rigs[5]], Some(so_obj([("items", codec::Json::Array([]))])), "ws1", false, jobs)
+  let well = so_attention([stations[0]], [rigs[5]], said("", []), "ws1", false, jobs)
   if !(well.is_empty() && so_attn_sub(well) == "全部正常") { panic("all well") }
 }
 

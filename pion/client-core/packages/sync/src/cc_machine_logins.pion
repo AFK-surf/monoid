@@ -391,11 +391,12 @@ fn ClientCore::machine_logins_unheld(self : ClientCore, st : String) -> Option[p
 
 /// A station's link down, in words (`views.ts` `downWords`).
 fn ClientCore::down_words(self : ClientCore, st : String, name : String) -> String {
-  let cause = match self.station_links.get(st) {
-    Some(seen) => seen.cause
-    None => None
+  let (cause, late) = match self.station_links.get(st) {
+    Some(seen) => (seen.cause, seen.late)
+    None => (None, 0)
   }
   match cause {
+    Some("update_late") => i18n::tr(self.lang, "core-views.station.update_late", [("name", name), ("n", late.to_string())])
     Some("updating") => i18n::tr(self.lang, "core-views.station.updating", [("name", name)])
     Some("network") => i18n::tr(self.lang, "core-views.station.offline_network", [("name", name)])
     Some("unreached") => i18n::tr(self.lang, "core-views.station.unreachable", [("name", name)])

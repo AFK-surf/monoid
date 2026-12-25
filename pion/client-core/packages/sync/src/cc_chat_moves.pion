@@ -230,6 +230,31 @@ fn ClientCore::refresh_chat_moves(self : ClientCore, st : String, destinations :
   })
 }
 
+/// A chat made on this device is still open by the key it was asked under (`new:`), which no station knows: a call about
+/// the chat itself names it as its station does once it is made. The calls that keep a draft or an outbox by that key
+/// (`chat.send`, `composer.*`, `draft.*`) find it themselves.
+fn ClientCore::made_chat_named(self : ClientCore, name : String, params : base_codec::Json) -> base_codec::Json {
+  let fields = match name {
+    "move.start" | "move.stop" => ["item"]
+    "chat.dismissMoveFailed" | "chat.dismissSwitchStation" => ["session"]
+    "session.stop" | "session.retry" | "session.cancelRetry" | "session.clear" | "session.compact" | "session.delete" | "session.deletePreview" |
+    "session.evict" | "session.handoff" | "session.reassign" | "session.settings" | "session.transcript" | "session.unlockAuto" | "session.warm" => ["session", "key"]
+    _ => return params
+  }
+  let st = cj_string(params, "station").unwrap_or("")
+  if st == "" { return params }
+  for field in fields {
+    match cj_string(params, field) {
+      Some(s) if s.starts_with("new:") => match self.resolve_made_pending_session(st, s) {
+        Some((made, _)) => return j_set_field(params, field, base_codec::json_str(made))
+        None => ()
+      }
+      _ => ()
+    }
+  }
+  params
+}
+
 /// Aim any call's params where its moved chat now lives (`views/moved.ts` `aimed`): by the session it names, `"key"`
 /// (only when recorded in `moved`) among them, before its thread. A page opened at the station a chat came from shows it
 /// under its thread's number where it is now, which the station it came from says nothing of.

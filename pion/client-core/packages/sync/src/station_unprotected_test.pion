@@ -191,9 +191,9 @@ test "station unprotected: with_chats_station reports unprotected whole station,
     core.note_station_link(addr, ConnectionState::Connected)
   }
   let briefs : Array[views::StationBrief] = [
-    views::StationBrief::{ id: LW_ST, address: addr_ok, name: "Willow", online: true, emoji: None, icon: None, updating: false, offline_text: None, reconnecting_text: None, running: 0 },
-    views::StationBrief::{ id: LW_ST2, address: addr_bare, name: "Workshop", online: true, emoji: None, icon: None, updating: false, offline_text: None, reconnecting_text: None, running: 0 },
-    views::StationBrief::{ id: rig_id, address: addr_rig, name: "RigBox", online: true, emoji: None, icon: None, updating: false, offline_text: None, reconnecting_text: None, running: 0 },
+    views::StationBrief::{ id: LW_ST, address: addr_ok, name: "Willow", online: true, emoji: None, icon: None, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0 },
+    views::StationBrief::{ id: LW_ST2, address: addr_bare, name: "Workshop", online: true, emoji: None, icon: None, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0 },
+    views::StationBrief::{ id: rig_id, address: addr_rig, name: "RigBox", online: true, emoji: None, icon: None, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0 },
   ]
   let host = TopicHost::{ now_ms: rt.now(), utc_offset_min: 0, lang: core.lang, viewer_email: "", is_online: None }
   let parts : Map[String, base_codec::Json] = Map::new()
@@ -207,9 +207,9 @@ test "station unprotected: with_chats_station reports unprotected whole station,
   bare_ev.link.put("offline", LinkWhy::Failed(effect::EffectError::Custom("lock")), true)
   core.note_station_link(addr_bare, ConnectionState::Disconnected("offline"))
   let down_briefs : Array[views::StationBrief] = [
-    views::StationBrief::{ id: LW_ST, address: addr_ok, name: "Willow", online: true, emoji: None, icon: None, updating: false, offline_text: None, reconnecting_text: None, running: 0 },
-    views::StationBrief::{ id: LW_ST2, address: addr_bare, name: "Workshop", online: false, emoji: None, icon: None, updating: false, offline_text: None, reconnecting_text: None, running: 0 },
-    views::StationBrief::{ id: rig_id, address: addr_rig, name: "RigBox", online: true, emoji: None, icon: None, updating: false, offline_text: None, reconnecting_text: None, running: 0 },
+    views::StationBrief::{ id: LW_ST, address: addr_ok, name: "Willow", online: true, emoji: None, icon: None, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0 },
+    views::StationBrief::{ id: LW_ST2, address: addr_bare, name: "Workshop", online: false, emoji: None, icon: None, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0 },
+    views::StationBrief::{ id: rig_id, address: addr_rig, name: "RigBox", online: true, emoji: None, icon: None, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0 },
   ]
   let down_chats = core.with_chats_station(base_v, LW_WS, down_briefs, parts, host, [], [])
   lw_must(cj_string(present::cj_at(down_chats, "trouble"), "state") == Some("offline"), "offline station reports offline before unprotected")

@@ -8,4 +8,5 @@
   (`netWait`), never for what a wait stopped or given up left behind; only its own retry starts it again, never a kick
   or release heard before it failed. Its chat is told once for a run of them. Why: a network outage stopped every chat
   until someone replied to each.
+- A turn ended by the station for silence (`silent`, not an old station's `stalled`, which is still left for a person) is tried again independently up to `SILENT_RETRY_MOST` (2) times after `retry_after` without occupying `net_probes`, then left for a person.
 - Limits, refusals, sign-ins and a context too long still wait on a person: trying again cannot mend them.

@@ -7,7 +7,7 @@ pub enum RoomAsk {
   Enter(Int64, String)
   /// `link_read` and `link_send`, answered `Tool` under the same number.
   Read(Int64)
-  /// What it says, and its `status_said` for its own person, "" for none.
+  /// What it says, and its `status_said` for its own person: "" for none, but never for both.
   Send(Int64, String, String)
   /// The agent's turn is over: what it read is its own from now on.
   TurnOver

@@ -36,7 +36,7 @@ fn ao_briefs(n : Int) -> Array[views::StationBrief] {
     let i = (2 * n - 1 - k + 3) % n
     out.push(views::StationBrief::{
       address: ao_station(i), id: "st-" + i.to_string(), name: "Station " + i.to_string(), emoji: None, icon: None,
-      online: true, updating: false, offline_text: None, reconnecting_text: None, running: 0,
+      online: true, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0,
     })
   }
   out

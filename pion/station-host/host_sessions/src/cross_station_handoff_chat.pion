@@ -385,6 +385,7 @@ fn try_submit_native_chat_handoff(
     let _ = owner.failover.handoff_in_flight.remove(key)
     let _ = owner.failover.handoff_cancels.remove(key)
     let _ = owner.failover.handoff_active_jobs.remove(key)
+    clear_handoff_stage(owner, key)
     return Err("station connect pool is full; retry shortly")
   }
   Ok(token)
@@ -718,6 +719,11 @@ fn run_native_chat_handoff_job(w : World, job : NativeChatHandoffJob, sched_cach
       match rep.result { Ok(ans) => Ok(ans.json()); Err(e) => Err(e) }
     },
     plugins=sched_plugins,
+    on_stage=Some(fn(stage : String, done : Int, total : Int, to_name : String) -> Unit {
+      if effective_job.box.send(Request::NativeChatHandoffStage(effective_job.token, effective_job.key, HandoffStage::{ stage, done, total, to_name })) {
+        wake()
+      }
+    }),
   )
   sched_plugins_done(w, sched_plugins)
   if effective_job.box.send(Request::NativeChatHandoffPrepared(outcome)) { wake() }
@@ -728,6 +734,7 @@ fn execute_native_chat_handoff_with(
   job : NativeChatHandoffJob,
   ask_fn : (String, base_codec::Json) -> Result[base_codec::Json, String],
   plugins~ : Option[host_plugins::SchedPlugins] = None,
+  on_stage~ : Option[(String, Int, Int, String) -> Unit] = None,
 ) -> NativeChatHandoffOutcome {
   let fail = fn(err : String, retain : Bool) -> NativeChatHandoffOutcome {
     NativeChatHandoffOutcome::{
@@ -778,6 +785,9 @@ fn execute_native_chat_handoff_with(
       continue
     }
     cand_names.set(c.0, c.1)
+    if c.1 != "" {
+      match on_stage { Some(cb) => cb("contacting", 0, 0, c.1); None => () }
+    }
     match ask_fn(c.0, build_connect_describe_request(job.ws)) {
       Ok(desc) => {
         // Mixed-version fail-closed gate: target MUST advertise `sessionChatHandoff: true`.
@@ -908,9 +918,12 @@ fn execute_native_chat_handoff_with(
     }
     let (pages,exported_max_n,exported_max_letter_n) = match exported {
       Some(p) => p
-      None => match handoff_chat_export_pages_ro_full(job.data,job.key,job.home_thread_id) {
-        Ok(p) => { exported = Some(p); p }
-        Err(e) => return fail(e,false)
+      None => {
+        match on_stage { Some(cb) => cb("preparing", 0, 0, to_name); None => () }
+        match handoff_chat_export_pages_ro_full(job.data,job.key,job.home_thread_id) {
+          Ok(p) => { exported = Some(p); p }
+          Err(e) => return fail(e,false)
+        }
       }
     }
     let write_out = fn(state : String, tb : Int64, t_link : String) -> Unit {
@@ -934,6 +947,7 @@ fn execute_native_chat_handoff_with(
       ]))
     }
     write_out("preparing", 0L, "")
+    match on_stage { Some(cb) => cb("contacting", 0, 0, to_name); None => () }
     let prep_req = base_codec::json_obj([
       ("method", base_codec::json_str(HANDOFF_CHAT_PREPARE)),
       ("workspace", base_codec::json_str(job.ws)),
@@ -1019,6 +1033,7 @@ fn execute_native_chat_handoff_with(
         ("page", base_codec::json_str(handoff_id + "-" + b_idx.to_string())),
         ("tables", batches[b_idx]),
       ])
+      match on_stage { Some(cb) => cb("transferring", b_idx + 1, batches.length(), to_name); None => () }
       match ask_fn(to_id, page_req) {
         Ok(_) => ()
         Err(e) => { rows_err = e; break }

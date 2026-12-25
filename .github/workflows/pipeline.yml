@@ -1,5 +1,8 @@
 # Ready PRs run Linux checks. The merge queue checks the combined change on all platforms.
-# Pushes to main publish the beta parts that changed since deployed/beta. A dispatch can also run checks.
+# Every half hour main's head is published: the beta parts that changed since deployed/beta, none when it is there
+# already. A run that failed or was cut leaves deployed/beta where it was, so the next one releases what it did not (of
+# the same commit still, by running that run's failed jobs again: make-up).
+# A dispatch can also run checks.
 # The native parts (scripts/native.ts: the station's mesh addon, launcher and runner, the web's iroh, Android's shell,
 # the media service's ffmpeg) are prebuilt: the natives job builds those whose key the release
 # native-artifacts lacks, on macos-ci, and on main publishes them there; every other job gets them from the release (a
@@ -9,8 +12,8 @@
 # Stable: the manual Publish stable workflow. Relay remains manual (deploying it drops every connection).
 name: pipeline
 on:
-  push:
-    branches: [main]
+  schedule:
+    - cron: '*/30 * * * *'
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
@@ -48,7 +51,7 @@ env:
 jobs:
   plan:
     # Forks use contributions.yml. Only main can deploy.
-    if: github.repository_owner == 'AFK-surf' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft))
+    if: github.repository_owner == 'AFK-surf' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -83,6 +86,8 @@ jobs:
       missing_mac_reader_list: ${{ steps.natives.outputs.missing_mac_reader_list }}
       missing_mac_station_pion_list: ${{ steps.natives.outputs.missing_mac_station_pion_list }}
       branch_manifests: ${{ steps.natives.outputs.branch_manifests }}
+      idle: ${{ steps.plan.outputs.idle }}
+      make_up: ${{ steps.plan.outputs.make_up }}
       windows_natives: ${{ steps.plan.outputs.windows_natives }}
       launcher_windows: ${{ steps.plan.outputs.launcher_windows }}
       station_tests: ${{ steps.plan.outputs.station_tests }}
@@ -155,6 +160,28 @@ jobs:
             if [ -n "$base" ] && ! git cat-file -e "$base^{commit}" 2>/dev/null; then
               git fetch --no-tags --depth=1 origin "$base"
             fi
+            # The half hour's run, with all of its commit out already (or a newer one by hand): it releases nothing.
+            if [ "$GITHUB_EVENT_NAME" = schedule ] && [ -n "$base" ] && git merge-base --is-ancestor "$GITHUB_SHA" "$base"; then
+              base=$GITHUB_SHA
+              echo "idle=true" >> "$GITHUB_OUTPUT"
+            elif [ "$GITHUB_EVENT_NAME" = schedule ]; then
+              # A round of this very commit ended without all of it out: make-up runs what is left of that one. Built
+              # again here, the packages it did put would have other bytes under the same build's names, which
+              # scripts/release-put.sh refuses. One whose plan did not end put nothing, and one that only asked for
+              # another's jobs again (make-up) has none of its own: neither is run again, or two would ask for each other.
+              make_up=
+              ended=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pipeline.yml/runs?branch=main&head_sha=$GITHUB_SHA&status=completed&per_page=100" \
+                --jq '[.workflow_runs[] | select(.conclusion != "success") | .id] | sort | .[]')
+              for run in $ended; do
+                jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" --paginate \
+                  --jq '.jobs[] | select((.name == "plan" and .conclusion == "success") or (.name == "make-up" and .conclusion != "skipped")) | .name')
+                if [ "$jobs" = plan ]; then make_up=$run; break; fi
+              done
+              if [ -n "$make_up" ]; then
+                base=$GITHUB_SHA
+                { echo "idle=true"; echo "make_up=$make_up"; } >> "$GITHUB_OUTPUT"
+              fi
+            fi
           elif [ "$GITHUB_EVENT_NAME" = merge_group ]; then
             base="${{ github.event.merge_group.base_sha }}"
             git cat-file -e "$base^{commit}" 2>/dev/null || git fetch -q --no-tags --depth=1 origin "$base" || true
@@ -183,6 +210,7 @@ jobs:
           STILLFAIL_CHECK_BASE_RUNS: ${{ steps.plan.outputs.check_base }}
           PLAN_CHECK_BASE: ${{ steps.plan.outputs.check_base }}
           PLAN_CHECK_LINUX: ${{ steps.plan.outputs.check_linux }}
+          PLAN_IDLE: ${{ steps.plan.outputs.idle }}
           PLAN_RANGE: ${{ steps.plan.outputs.range }}
           MINI1: ${{ vars.MINI1 }}
         run: bash scripts/plan-job.sh
@@ -224,6 +252,27 @@ jobs:
           else
             echo "ready=false" >> "$GITHUB_OUTPUT"
           fi
+
+  # What a failed or cut round of this same commit left is released by running its failed jobs again, its own artifacts
+  # kept. That run waits for this one (the concurrency group), which cancels itself: it published nothing, and a success
+  # would tell .github/stable-plan.py that this commit's beta is out.
+  make-up:
+    needs: [plan]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'schedule' && needs.plan.outputs.make_up != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ needs.plan.outputs.make_up }}
+        run: |
+          runs="repos/$GITHUB_REPOSITORY/actions/runs"
+          gh api -X POST "$runs/$RUN/rerun-failed-jobs"
+          echo "::notice::releasing what run $RUN left"
+          gh api -X POST "$runs/$GITHUB_RUN_ID/cancel"
+          sleep 60; exit 1 # (never a success, however late the cancel comes)
 
   # Native artifacts remain private to the branch run. Main publishes by source key.
   # Linux x64 jobs wait only for host builds and any readers they need.
@@ -311,7 +360,7 @@ jobs:
         with: { allow-preinstalled: 'true' }
       - name: Try the merge_group station archive
         id: mq-station-pion
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (matrix.target == 'linux-x64' || matrix.target == 'linux-arm64' || matrix.target == 'win32-x64' || matrix.target == 'win32-arm64') && (contains(matrix.parts, format('station-pion:{0}', matrix.target)) || contains(matrix.parts, format('pion-reader:{0}', matrix.target)) || contains(matrix.parts, format('updater:{0}', matrix.target)))
+        if: github.event_name == 'schedule' && github.ref == 'refs/heads/main' && (matrix.target == 'linux-x64' || matrix.target == 'linux-arm64' || matrix.target == 'win32-x64' || matrix.target == 'win32-arm64') && (contains(matrix.parts, format('station-pion:{0}', matrix.target)) || contains(matrix.parts, format('pion-reader:{0}', matrix.target)) || contains(matrix.parts, format('updater:{0}', matrix.target)))
         continue-on-error: true
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -904,7 +953,7 @@ jobs:
   publish-mac-station-pion-mq:
     name: publish (mac · station-pion · mq reuse)
     needs: [plan]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.plan.outputs.natives_mac_station_pion == 'needed' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && github.event_name == 'schedule' && github.ref == 'refs/heads/main' && needs.plan.outputs.natives_mac_station_pion == 'needed' }}
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 3
@@ -2857,7 +2906,7 @@ jobs:
 
   # Linux x64 host_sessions unit test shard (1,150+ tests), wired directly into gate.needs so failure,
   # cancellation, or unexpected skip blocks branch merges while keeping Linux station-host under 3m.
-  # push: main also runs when planned to publish main's exact CAS and reach snapshot; done does not wait on it.
+  # schedule: main also runs when planned to publish main's exact CAS and reach snapshot; done does not wait on it.
   station-host-sessions:
     needs: [plan, natives-build-linux]
     if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && needs.plan.outputs.station_host_sessions == 'true' }}
@@ -3075,6 +3124,24 @@ jobs:
           # Decoupled from source hashes so PR / merge_group runs can restore the latest main reach snapshot for the
           # same `(toolchain_rev, pionc_sha)` pair; `cache_prune.pion` collapses `<pionc_sha>-<run_id>-<attempt>`.
           echo "prefix=pion-station-reach-host-sessions-linux-x64-v1-${toolchain_rev}-${pionc_sha}" >> "$GITHUB_OUTPUT"
+      - name: Say what host_sessions tests are made with, and start taking the merge queue's snapshot
+        id: queue-reach
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REACH_PREFIX: ${{ steps.reach-key.outputs.prefix }}
+        run: |
+          set -euo pipefail
+          made_with=$(bash scripts/host-sessions-made-with.sh)
+          printf '%s\n' "$made_with" > "$RUNNER_TEMP/host-sessions-made-with"
+          # A merge queue run leaves its snapshot to the runs after it under this name (the prefix: the compiler).
+          name="host-sessions-reach-linux-x64-$(printf '%s\n' "$REACH_PREFIX" "$made_with" | sha256sum | cut -c1-64)"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          # (a run by hand and one attempted again test everything: they take none)
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || [ "$GITHUB_RUN_ATTEMPT" != 1 ]; then exit 0; fi
+          perl -MPOSIX -e 'setsid(); alarm 15; exec @ARGV' -- env -u GITHUB_ENV -u GITHUB_OUTPUT \
+            python3 -B pion/app/scripts/ci_core_reach.py take "$RUNNER_TEMP/queue-reach.json" "$name" \
+            < /dev/null > "$RUNNER_TEMP/queue-reach.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/queue-reach.pid"
       - name: Restore host_sessions reach snapshot (PR / merge_group)
         id: reach-cache
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
@@ -3171,44 +3238,39 @@ jobs:
           ext_in="$HOME/.cache/pion-reach/host-sessions-linux-x64/ext.sha256"
           reach_out="$RUNNER_TEMP/station-host-sessions-reach.json"
           ext_out="$RUNNER_TEMP/station-host-sessions-ext.sha256"
-          # Non-.pion fixtures, fake agents, golden corpus, scale gate, and wasm/manifest inputs read by host_sessions tests.
-          ext_now=$(
-            find \
-              station/test/golden-corpus \
-              station/test/golden-corpus.test.ts \
-              station/side/pion-scale-gate.test.ts \
-              station/test/fixtures/agy-kept.json \
-              station/test/fixtures/claude-left-by-pion.json \
-              station/test/fixtures/mention-vectors.json \
-              station/test/fixtures/notice-reader-page.json \
-              station/test/fixtures/thumbs \
-              station/test/fake/generic-acp.mjs \
-              station/test/fake/fx.mjs \
-              pion/sched/packages/sched_cli/testdata/station_shadow_samples.ndjson \
-              pion/sched/packages/sched_plugin/testdata \
-              pion/station-host/host_plugins/testdata \
-              pion/plugin_sdk/examples/sched_model_router/manifest.json \
-              pion/plugin_sdk/examples/sched_vn_affinity/manifest.json \
-              pion/plugin_sdk/examples/hook_audit/manifest.json \
-              pion/plugin_sdk/examples/connect_echo_demo/manifest.json \
-              -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | awk '{print $1}'
-          )
-          [ "${#ext_now}" -eq 64 ] || { echo "::error::invalid host_sessions ext_now '$ext_now'"; exit 1; }
+          made_with=$(cat "$RUNNER_TEMP/host-sessions-made-with")
           reach_args=()
-          if [ "${GITHUB_EVENT_NAME:-}" = pull_request ] || [ "${GITHUB_EVENT_NAME:-}" = merge_group ]; then
-            if [ -s "$reach_in" ] && [ -s "$ext_in" ] && [ "$(cat "$ext_in")" = "$ext_now" ]; then
-              echo "Using host_sessions reach baseline: $reach_in"
-              reach_args+=(--affected-from "$reach_in")
+          # The queue's snapshot is of the nearest commit behind this one (on main, most often this very one), so only what
+          # differs from it is left to test. It is waited for 5 s at most: main's cached one stands in for it in a pull
+          # request or the queue, and main itself then tests everything, as does a run by hand or one attempted again.
+          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] && [ "$GITHUB_RUN_ATTEMPT" = 1 ]; then
+            tick=0
+            while kill -0 "$(cat "$RUNNER_TEMP/queue-reach.pid")" 2>/dev/null && [ "$tick" -lt 25 ]; do
+              sleep 0.2
+              tick=$((tick + 1))
+            done
+            cat "$RUNNER_TEMP/queue-reach.log"
+            # (main's name says the compiler alone: what else it was made with stands beside it)
+            main_reach="$RUNNER_TEMP/no-main-reach.json"
+            if [ -s "$reach_in" ] && [ -s "$ext_in" ] && [ "$(cat "$ext_in")" = "$made_with" ]; then
+              main_reach="$reach_in"
             elif [ -s "$reach_in" ]; then
-              echo "host_sessions external fixtures missing or changed; running full suite"
-            else
-              echo "No host_sessions reach baseline restored; running full suite"
+              echo "Main's snapshot was made with another system, C compiler, Node, native program or fixture"
             fi
-          elif [ "${GITHUB_REF:-}" = refs/heads/main ] && { [ "${GITHUB_EVENT_NAME:-}" = push ] || [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ]; }; then
-            rm -f "$reach_out" "$ext_out"
-            printf '%s\n' "$ext_now" > "$ext_out"
-            reach_args+=(--write-reach "$reach_out")
+            reach_in="$(python3 -B pion/app/scripts/ci_core_reach.py pick "$RUNNER_TEMP/queue-reach.json" "$main_reach")"
+          else
+            reach_in=
           fi
+          if [ -n "$reach_in" ]; then
+            echo "Using host_sessions reach baseline: $reach_in"
+            reach_args+=(--affected-from "$reach_in")
+          else
+            echo "No host_sessions reach baseline; running full suite"
+          fi
+          # (what this run leaves to the runs after it; kept only if every test passed the first time)
+          rm -f "$reach_out" "$ext_out"
+          printf '%s\n' "$made_with" > "$ext_out"
+          reach_args+=(--write-reach "$reach_out")
           # Keep SQLite test files on a private tmpfs when it has space and permits execution.
           unit_tmp=""
           trap 'bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp"' EXIT
@@ -3218,6 +3280,12 @@ jobs:
           hs_out="$RUNNER_TEMP/host-sessions-test.out"
           rm -f "$hs_out"
           env PION_NO_PROVENANCE=1 ${unit_env[@]+"${unit_env[@]}"} pionc test --json --timings --package host_sessions pion/station-host --jobs 8 ${reach_args[@]+"${reach_args[@]}"} | tee "$hs_out"
+          # With no test left to run, pionc compiles and links nothing of the tests' own code, and the CAS that main saves
+          # would lack what the next commits build on: main then builds the tests too, and runs none.
+          if [ "$GITHUB_REF" = refs/heads/main ] && grep -Eq '"candidates":[0-9]+,"selected":0,' "$hs_out"; then
+            env PION_NO_PROVENANCE=1 pionc test --json --no-run --package host_sessions pion/station-host --jobs 8 \
+              > "$RUNNER_TEMP/host-sessions-build.out" 2>&1 || { tail -c 4000 "$RUNNER_TEMP/host-sessions-build.out"; exit 1; }
+          fi
           # Static source-scanning invariants live in zero-dependency test-only package host_static_guards so they run in ~1s
           # without rebuilding host_sessions; always run them here (PR, merge_group, main, and workflow_dispatch).
           env PION_NO_PROVENANCE=1 ${unit_env[@]+"${unit_env[@]}"} pionc test --json --timings --package host_static_guards pion/station-host --jobs 8 \
@@ -3235,6 +3303,21 @@ jobs:
                   break
           assert found, "missing JSON summary line"
           PY
+          # A snapshot holds a test that failed and passed only when run again by itself as passed: such a run leaves none.
+          keep=true
+          python3 -B pion/app/scripts/ci_core_reach.py check "$reach_out" "$hs_out" || keep=false
+          [ $((JOB_END - $(date +%s))) -ge 8 ] || keep=false
+          echo "keep_reach=$keep" >> "$GITHUB_OUTPUT"
+      - name: Keep the host_sessions reach snapshot for later runs (merge_group)
+        if: github.event_name == 'merge_group' && steps.test.outcome == 'success' && steps.test.outputs.keep_reach == 'true' && steps.queue-reach.outputs.name != '' && github.run_attempt == 1
+        uses: actions/upload-artifact@v7
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          name: ${{ steps.queue-reach.outputs.name }}
+          path: ${{ runner.temp }}/station-host-sessions-reach.json
+          retention-days: 1
+          overwrite: true
       - name: Stop prefetched Linux host tools
         if: always()
         run: |
@@ -3264,7 +3347,7 @@ jobs:
         with: { mode: save, slot: pipeline-station-host-sessions, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
       - name: Check host_sessions reach save budget (main / workflow_dispatch)
         id: reach-budget
-        if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.test.outcome == 'success'
+        if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.test.outcome == 'success' && steps.test.outputs.keep_reach == 'true' && github.run_attempt == 1
         run: |
           left=$(( JOB_END - $(date +%s) ))
           if [ "$left" -lt 4 ]; then
@@ -3295,10 +3378,11 @@ jobs:
           rm -rf "$reach_dir" && mkdir -p "$reach_dir"
           mv "$reach_out" "$reach_dir/reach.json"
           mv "$ext_out" "$reach_dir/ext.sha256"
+          printf '%s\n' "$GITHUB_SHA" > "$reach_dir/commit"
           echo "Reach snapshot: $(du -sh "$reach_dir" | cut -f1) to save as ${{ steps.reach-key.outputs.prefix }}-${{ github.run_id }}-${{ github.run_attempt }} (${left}s left)"
           echo "ok=true" >> "$GITHUB_OUTPUT"
       - name: Save host_sessions reach cache (main / workflow_dispatch)
-        if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.reach-budget.outputs.ok == 'true'
+        if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.reach-budget.outputs.ok == 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
@@ -3307,7 +3391,7 @@ jobs:
           key: ${{ steps.reach-key.outputs.prefix }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compute Git object-pack seed bucket key (main)
         id: pack-seed-key
-        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'schedule' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -3317,7 +3401,7 @@ jobs:
           echo "key=pion-git-pack-seed-v1-${day}-${even_hour}" >> "$GITHUB_OUTPUT"
       - name: Check Git object-pack seed bucket (main)
         id: pack-seed-check
-        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'schedule' }}
         uses: actions/cache/restore@v6
         continue-on-error: true
         with:
@@ -3327,7 +3411,7 @@ jobs:
           lookup-only: true
       - name: Build union Git object-pack seed (main)
         id: pack-seed-build
-        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'push' && steps.pack-seed-check.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'schedule' && steps.pack-seed-check.outputs.cache-hit != 'true' }}
         shell: bash
         timeout-minutes: 1
         continue-on-error: true
@@ -3336,7 +3420,7 @@ jobs:
           PACK_SEED_KEY: ${{ steps.pack-seed-key.outputs.key }}
         run: bash scripts/build-git-pack-seed.sh
       - name: Save union Git object-pack seed (main)
-        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'push' && steps.pack-seed-check.outputs.cache-hit != 'true' && steps.pack-seed-build.outputs.ok == 'true' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'schedule' && steps.pack-seed-check.outputs.cache-hit != 'true' && steps.pack-seed-build.outputs.ok == 'true' }}
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
@@ -6734,7 +6818,7 @@ jobs:
     if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-win.result) && github.ref == 'refs/heads/main' && needs.plan.outputs.win_beta == 'true' }}
     runs-on: windows-2025
     environment: production
-    timeout-minutes: ${{ github.event_name == 'push' && 5 || 10 }}
+    timeout-minutes: ${{ github.event_name == 'schedule' && 5 || 10 }}
     defaults:
       run:
         shell: bash
@@ -6755,7 +6839,7 @@ jobs:
           git config --global http.lowSpeedTime 20
           echo "JOB_BEGAN=$(date +%s)" >> "$GITHUB_ENV"
           # (less the 3-5 s of "Set up job" before this step: preview's windows, 43998071944)
-          echo "JOB_END=$(( $(date +%s) + ${{ github.event_name == 'push' && 5 || 10 }} * 60 - 5 ))" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( $(date +%s) + ${{ github.event_name == 'schedule' && 5 || 10 }} * 60 - 5 ))" >> "$GITHUB_ENV"
       # Defender's real-time scan disabled (or kept off what the job writes, caches, compiles and links — including
       # ~/.cache for pionc/git/CAS, Visual Studio and Windows Kits); also exports VS_LLVM_DIR so clang setup avoids a
       # second vswhere.exe call.
@@ -7188,7 +7272,7 @@ jobs:
     if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-win.result) && github.ref == 'refs/heads/main' && needs.plan.outputs.win_beta == 'true' }}
     runs-on: windows-2025
     environment: production
-    timeout-minutes: ${{ github.event_name == 'push' && 5 || 10 }}
+    timeout-minutes: ${{ github.event_name == 'schedule' && 5 || 10 }}
     defaults:
       run:
         shell: bash
@@ -7203,7 +7287,7 @@ jobs:
           git config --global http.lowSpeedLimit 1024
           git config --global http.lowSpeedTime 20
           echo "JOB_BEGAN=$(date +%s)" >> "$GITHUB_ENV"
-          echo "JOB_END=$(( $(date +%s) + ${{ github.event_name == 'push' && 5 || 10 }} * 60 - 5 ))" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( $(date +%s) + ${{ github.event_name == 'schedule' && 5 || 10 }} * 60 - 5 ))" >> "$GITHUB_ENV"
       - shell: pwsh
         run: |
           $t = Get-Date
@@ -7710,7 +7794,7 @@ jobs:
 
   changelog-build:
     needs: [plan]
-    if: ${{ !cancelled() && !failure() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' }}
+    if: ${{ !cancelled() && !failure() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.plan.outputs.idle != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:

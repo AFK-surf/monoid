@@ -49,7 +49,7 @@ test "mono-clock unification: warm/left runners, TierJob, mid-turn slide, and ov
   let t0 = owner.mono_ms()
   let job_hi = TierJob::{
     key: "tier-hi", kind: "connect", text: "hi", tier: true, listed: false, held: true,
-    config: None, targets: "{}", thread: 0L, due_mono_ms: t0 + TIER_DECISION_MS.to_int64(),
+    config: None, profile: "", data: "", targets: "{}", thread: 0L, due_mono_ms: t0 + TIER_DECISION_MS.to_int64(),
     clock: Some(clock), stop: owner.stop, box: owner.box,
   }
   debug_assert(job_hi.remaining_ms() == TIER_DECISION_MS.to_int64(), "TierJob::remaining_ms exact at 1e12")
@@ -61,7 +61,7 @@ test "mono-clock unification: warm/left runners, TierJob, mid-turn slide, and ov
   let low_clock = ActorClock::new(1700000000000L, 100L)
   let job_lo = TierJob::{
     key: "tier-lo", kind: "connect", text: "lo", tier: true, listed: false, held: true,
-    config: None, targets: "{}", thread: 0L, due_mono_ms: 100L + TIER_DECISION_MS.to_int64(),
+    config: None, profile: "", data: "", targets: "{}", thread: 0L, due_mono_ms: 100L + TIER_DECISION_MS.to_int64(),
     clock: Some(low_clock), stop: owner.stop, box: owner.box,
   }
   debug_assert(job_lo.remaining_ms() == TIER_DECISION_MS.to_int64(), "TierJob::remaining_ms does not prematurely expire when virtual mono < OS uptime")

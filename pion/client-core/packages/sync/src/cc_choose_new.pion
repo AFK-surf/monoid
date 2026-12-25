@@ -162,8 +162,35 @@ fn ClientCore::choose_keep_choice(self : ClientCore, scope_ws : String, id : Str
   self.choose_put(at, Some(base_codec::json_obj(kept)))
 }
 
+/// Whether an account of `addr` can run `pm` now (`present::station_bound_state`): decided as it is asked, never kept,
+/// since the clock and allowances move it while `choose_runs_bound` stands.
+fn ClientCore::choose_bound_state(self : ClientCore, addr : String, pm : base_codec::Json) -> present::BoundState {
+  guard self.choose_model_overview(addr) is Some(overview) else { return present::BoundState::Unready }
+  let scope_ws = choose_scope_of(addr)
+  let joined = match self.choose_kept_workspace(scope_ws) {
+    Some(k) => k.station_joined(present::choose_station_id(addr)) == Some(true)
+    None => false
+  }
+  present::station_bound_state(overview, pm, scope_ws, joined, self.choose_now(), self.lang)
+}
+
+/// When the first account of `pool` that runs `pm` is back, where every station of it that runs `pm` is used up.
+fn ClientCore::choose_pool_spent(self : ClientCore, pool : Array[base_codec::Json], pm : base_codec::Json) -> Option[Double] {
+  let mut back : Option[Double] = None
+  for row in pool {
+    let st = row_text(row, "station")
+    if !self.choose_runs_bound(st, pm) { continue }
+    match self.choose_bound_state(st, pm) {
+      present::BoundState::Spent(at) => back = match back { Some(b) if b <= at => back; _ => Some(at) }
+      _ => return None
+    }
+  }
+  back
+}
+
 /// `#pickBest`: the least busy station of `pool` (`station-busy.ts`) that runs `pm` (any, where none), held while
-/// another is not a step and a half less busy, the one just used last among equals.
+/// another is not a step and a half less busy, the one just used last among equals. One with an account that can run
+/// `pm` now comes before every one whose accounts are used up or out of reach, however busy.
 fn ClientCore::choose_pick_best(self : ClientCore, pool : Array[base_codec::Json], scope_ws : String, pm : Option[base_codec::Json], remember : Bool = true, sticky : Bool = true) -> Option[base_codec::Json] {
   let list : Array[base_codec::Json] = []
   for i in 0..<pool.length() {
@@ -184,7 +211,7 @@ fn ClientCore::choose_pick_best(self : ClientCore, pool : Array[base_codec::Json
   }
   let recent = self.choose.auto_recent.get(scope_ws)
   let shown = if sticky { self.choose.auto_shown.get(scope_ws) } else { None }
-  let ranks : Array[(Int, Double, Int)] = []
+  let ranks : Array[(Int, Int, Double, Int)] = []
   for i in 0..<list.length() {
     let (agents, cpu) = present::busy_of(list[i])
     let f = present::busy_full(cpu)
@@ -194,16 +221,20 @@ fn ClientCore::choose_pick_best(self : ClientCore, pool : Array[base_codec::Json
       Some(_) => id == recent
       None => false
     }
-    ranks.push((if f { 1 } else { 0 }, present::busy_weight(agents, cpu) - (if held { 1.5 } else { 0.0 }), if is_recent { 1 } else { 0 }))
+    let unready = match pm {
+      Some(m) if list.length() > 1 => match self.choose_bound_state(row_text(list[i], "station"), m) { present::BoundState::Ready => 0; _ => 1 }
+      _ => 0
+    }
+    ranks.push((unready, if f { 1 } else { 0 }, present::busy_weight(agents, cpu) - (if held { 1.5 } else { 0.0 }), if is_recent { 1 } else { 0 }))
   }
-  // (full ones last, then by weight, then the one just used last: a stable sort)
+  // (those that cannot run it now last, then full ones, then by weight, then the one just used last: a stable sort)
   let order : Array[Int] = []
   for i in 0..<list.length() {
     let mut pos = order.length()
     while pos > 0 {
-      let (fa, wa, ra) = ranks[order[pos - 1]]
-      let (fb, wb, rb) = ranks[i]
-      let after = if fa != fb { fa > fb } else if wa != wb { wa > wb } else { ra > rb }
+      let (ua, fa, wa, ra) = ranks[order[pos - 1]]
+      let (ub, fb, wb, rb) = ranks[i]
+      let after = if ua != ub { ua > ub } else if fa != fb { fa > fb } else if wa != wb { wa > wb } else { ra > rb }
       if after {
         pos -= 1
       } else {
@@ -709,19 +740,40 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
     None
   }
   set("problem", present::cj_opt_str(problem))
-  match r.entry {
-    Some(e) =>
-    match present::cj_get(e, "spent") {
-      Some(sp) => if present::cj_is_obj(sp) {
-        let n = match cj_string(e, "name") { Some(x) => x; None => "" }
-        set("spent", base_codec::json_str(match present::cj_text(sp, "back") {
-          Some(back) => i18n::tr(lang, "core-logic.choose.spent.back", args=[("name", n), ("back", back)])
-          None => i18n::tr(lang, "core-logic.choose.spent", args=[("name", n)])
-        }))
-      }
-      None => ()
+  let entry = match r.entry { Some(e) => e; None => base_codec::Json::Null }
+  let entry_spent = present::cj_at(entry, "spent")
+  // Under automatic assignment the words speak of the pool, back with its first account. A bound model goes by the
+  // accounts the preset allows, any other by its own: those on the runtime, terminal and speed shown, whichever
+  // account it is kept to (another station's has another id).
+  let pool_pm = if !auto_mode {
+    None
+  } else if binds_model.is_some() {
+    binds_model
+  } else if present::cj_is_obj(entry_spent) {
+    let pm : Array[(String, base_codec::Json)] = [("model", present::cj_at(entry, "model"))]
+    match r.runtime { Some(rt) => pm.push(("runtime", base_codec::json_str(rt))); None => () }
+    if r.tui { pm.push(("tui", base_codec::json_bool(true))) }
+    match r.speed { Some(s) => pm.push(("speed", base_codec::json_str(s))); None => () }
+    Some(base_codec::json_obj(pm))
+  } else {
+    None
+  }
+  let pool_spent = match pool_pm { Some(pm) => self.choose_pool_spent(auto_pool, pm); None => None }
+  let entry_name = row_text(entry, "name")
+  match pool_spent {
+    Some(until) => {
+      let n = if entry_name.length() > 0 { entry_name } else { present::model_name(row_text(pool_pm.unwrap_or(entry), "model"), lang) }
+      set("spent", base_codec::json_str(match present::spent_back(until, self.choose_now(), lang) {
+        Some(back) => i18n::tr(lang, "core-logic.choose.spent.pool.back", args=[("name", n), ("back", back)])
+        None => i18n::tr(lang, "core-logic.choose.spent.pool", args=[("name", n)])
+      }))
     }
-    None => ()
+    None => if present::cj_is_obj(entry_spent) {
+      set("spent", base_codec::json_str(match present::cj_text(entry_spent, "back") {
+        Some(back) => i18n::tr(lang, "core-logic.choose.spent.back", args=[("name", entry_name), ("back", back)])
+        None => i18n::tr(lang, "core-logic.choose.spent", args=[("name", entry_name)])
+      }))
+    }
   }
   set("pickAccount", base_codec::json_bool(r.accounts.length() > 1))
   set("model", match r.entry { Some(e) => e; None => base_codec::Json::Null })

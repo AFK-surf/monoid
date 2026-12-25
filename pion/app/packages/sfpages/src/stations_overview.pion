@@ -520,7 +520,7 @@ fn so_request_note(q : Option[codec::Json]) -> String {
 /// place, where the rig is this person's; one row a rig where it is another's), then each machine once at its worst,
 /// then the releases in one row (updated in place where any can be); in their kind's order, each kind in the list's
 /// order (a figure that moves never moves a row).
-fn so_attention(stations : Array[codec::Json], rigs : Array[codec::Json], updates : Option[codec::Json], ws : String, busy : Bool, jobs : SoJobs) -> Array[SoAttn] {
+fn so_attention(stations : Array[codec::Json], rigs : Array[codec::Json], updates : Option[core_bus::TypedStationUpdates], ws : String, busy : Bool, jobs : SoJobs) -> Array[SoAttn] {
   let out : Array[SoAttn] = []
   for r in rigs {
     let rv = Some(r)
@@ -554,12 +554,12 @@ fn so_attention(stations : Array[codec::Json], rigs : Array[codec::Json], update
       Option::None => ()
     }
   }
-  let listed = collections::arr_filter(settings::items(updates, "items"), fn(u) { settings::text(Some(u), "state") != "updating" })
+  let (label, listed) = match updates { Some(u) => (u.label_text, collections::arr_filter(u.items.items.to_array(), fn(u) { u.state != "updating" })); None => ("", []) }
   if !listed.is_empty() {
-    let failed = collections::arr_filter(listed, fn(u) { settings::text(Some(u), "state") == "failed" }).length()
-    let names = collections::arr_map(listed, fn(u) { settings::text(Some(u), "name") })
-    let a = so_attn_row(if failed > 0 { "u/b" } else { "u/w" }, 4, "", settings::text(updates, "labelText"), "", "", false, if failed > 0 { sf::t("web-pages.stations.overview.attnUpdateFailed", args=[("n", failed.to_string())]) } else { "" }, settings::join(names, sf::t("web-pages.stations.overview.listSep")), failed > 0, "")
-    let can = collections::arr_any(listed, fn(u) { settings::flag(Some(u), "canUpdate") })
+    let failed = collections::arr_filter(listed, fn(u) { u.state == "failed" }).length()
+    let names = collections::arr_map(listed, fn(u) { u.name })
+    let a = so_attn_row(if failed > 0 { "u/b" } else { "u/w" }, 4, "", label, "", "", false, if failed > 0 { sf::t("web-pages.stations.overview.attnUpdateFailed", args=[("n", failed.to_string())]) } else { "" }, settings::join(names, sf::t("web-pages.stations.overview.listSep")), failed > 0, "")
+    let can = collections::arr_any(listed, fn(u) { u.can_update })
     out.push(SoAttn::{ ..a, n: listed.length(), act: if can { 3 } else { 0 } })
   }
   let at : collections::OrderedMap[String, Int] = collections::ordered_map_new()
@@ -1102,7 +1102,7 @@ pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -
       _ => false
     }
   }
-  let updates_now = signals::computed(fn(_) { if stations() is Some(_) { station_updates_now(core, here().workspace) } else { Option::None } }, same=opt_same, loc="src/sfpages/stations_overview.pion@stillfail")
+  let updates_now = signals::computed(fn(_) { if stations() is Some(_) { station_updates_now(core, here().workspace) } else { Option::None } }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_overview.pion@stillfail")
   let busy = signals::computed(fn(_) { settings::cpu_busy(core) }, loc="src/sfpages/stations_overview.pion@stillfail")
   let ws_view = fn() { settings::workspace_view(core, here()).value }
   let manager = fn() {
@@ -1279,12 +1279,13 @@ pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -
       Option::None => (core.push)(settings::Route::Usage)
     }
   }
+  let waiting = fn() { match signals::untracked(fn() { updates_now.get() }) { Some(u) => u.items.items.to_array(); None => [] } }
   let open_releases = fn() {
     match open_updates {
       Some(f) => f()
       Option::None =>
-      match collections::arr_get(settings::items(signals::untracked(fn() { updates_now.get() }), "items"), 0) {
-        Some(u) => open(settings::text(Some(u), "station"))
+      match collections::arr_get(waiting(), 0) {
+        Some(u) => open(u.station)
         Option::None => ()
       }
     }
@@ -1308,9 +1309,9 @@ pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -
     },
     pausing: fn(a : SoAttn) { settings::is_doing(core, ["autoChats.save"], [("station", a.address)]) },
     update_all: fn() {
-      for u in settings::items(signals::untracked(fn() { updates_now.get() }), "items") {
-        if settings::flag(Some(u), "canUpdate") && settings::text(Some(u), "state") != "updating" {
-          station_update_call(core, settings::text(Some(u), "station"))
+      for u in waiting() {
+        if u.can_update && u.state != "updating" {
+          station_update_call(core, u.station)
         }
       }
     },

@@ -4364,7 +4364,7 @@ fn ActorsGen::fire_wait_now_k(
                     if !is_json_null(last) && net_retrying(last) {
                       // (another session of its runtime tries its model now: this one waits on that, not beside it; or
                       // this one is that try, taken before anything is asked)
-                      if self.net_probe_busy(a) {
+                      if a.net_waiting && self.net_probe_busy(a) {
                         let again = retry_after(if a.net_failures > 0 { a.net_failures - 1 } else { 0 })
                         self.log(a, "info", "another session tries the model service again now; waiting on it", [
                           ("seconds", sessions_core::jnum(again)),
@@ -4375,17 +4375,23 @@ fn ActorsGen::fire_wait_now_k(
                       }
                       self.log(a, "info", "trying again a turn whose model service could not be reached", [
                         ("seconds", sessions_core::jnum(seconds)),
-                        ("tries", sessions_core::jint(a.net_failures)),
+                        ("tries", sessions_core::jint(if a.net_waiting { a.net_failures } else { a.silent_retries })),
                       ])
-                      self.net_probe_take(a)
+                      if a.net_waiting {
+                        self.net_probe_take(a)
+                      }
                       self.words_k(a, "GO_ON_AFTER_NETWORK", [], fn(ex_w : effect::Exit[String]) -> Unit {
                         match ex_w {
                           effect::Exit::Interrupted => {
-                            self.net_probe_let_go(a)
+                            if a.net_waiting {
+                              self.net_probe_let_go(a)
+                            }
                             finish(effect::Exit::Interrupted)
                           }
                           effect::Exit::Failed(e) => {
-                            self.net_probe_let_go(a)
+                            if a.net_waiting {
+                              self.net_probe_let_go(a)
+                            }
                             finish(effect::Exit::Failed(e))
                           }
                           effect::Exit::Succeeded(words) => {
@@ -5906,7 +5912,7 @@ fn ActorsGen::on_turn_ended_record_k(
               Some(secs) => {
                 self.log(a, "info", "its model service could not be reached; trying again after a while", [
                   ("seconds", sessions_core::jnum(secs)),
-                  ("tries", sessions_core::jint(a.net_failures)),
+                  ("tries", sessions_core::jint(if a.net_waiting { a.net_failures } else { a.silent_retries })),
                 ])
                 Some(base_codec::json_obj([("kind", sessions_core::jstr("waiting")), ("seconds", sessions_core::jnum(secs))]))
               }

@@ -179,7 +179,7 @@ fn borrow_retry_delay_ms(owner : TurnOwner, now : Int64) -> Int64 {
   let mut best = -1L
   for queue in [BORROW_REDELIVER, BORROW_AUTO_RESUME_QUEUE] {
     for item in borrow_items(owner, queue) {
-      if owner.rooms.held(item.key) || moving_here(owner, item.key) { continue }
+      if begins_held(owner, item.key) || moving_here(owner, item.key) { continue }
       let left = item.due_mono_ms - now
       if left <= 0L { return 0L }
       if best < 0L || left < best { best = left }
@@ -192,7 +192,7 @@ fn borrow_due(_w : Option[World], db : sql_db::Db, owner : TurnOwner, queue : Mu
   let due : Array[BorrowRetry] = []
   for item in borrow_items(owner, queue) {
     let key = item.key
-    if item.due_mono_ms > now || owner.rooms.held(key) || moving_here(owner, key) { continue }
+    if item.due_mono_ms > now || begins_held(owner, key) || moving_here(owner, key) { continue }
     let sk = owner.slot_key(key)
     // Check ownership before removing the entry so a temporary handover
     // can still release the held message if it rolls back.

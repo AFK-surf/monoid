@@ -169,9 +169,13 @@ export const queues = (job: JobRow): boolean => job.id.startsWith("remote_");
 
 /// A job as the pages show it: its record, what it said lately (newest first) and when its output last grew.
 export async function shown(store: Store, job: JobRow): Promise<Json> {
+  return shownNow(store, job, await outputAt(job.log));
+}
+/// The same with nothing waited for (`outputAt` read before): for what is kept in a transaction.
+export function shownNow(store: Store, job: JobRow, at: Awaited<ReturnType<typeof outputAt>>): Json {
   const v = jobJson(job);
   v.notices = store.jobNotices(job.id, NOTICES_SHOWN);
-  v.outputAt = await outputAt(job.log);
+  v.outputAt = at;
   return v;
 }
 
@@ -1139,8 +1143,8 @@ export class Jobs {
   }
 
   /// Schedule `id` paused, resumed, run now (`trigger`) or changed (`update`: a new schedule, zone, prompt), as its
-  /// agent's job_manage or a person's page asks. Throws why not.
-  manageSchedule(id: string, action: "pause" | "resume" | "trigger" | "update", change: { schedule?: string; tz?: string; prompt?: string } = {}): JobRow {
+  /// agent's job_manage or a person's page asks. Throws why not. `withRun`: written with a run now (`triggerSchedule`).
+  manageSchedule(id: string, action: "pause" | "resume" | "trigger" | "update", change: { schedule?: string; tz?: string; prompt?: string } = {}, withRun?: () => void): JobRow {
     const job = this.store.getJob(id);
     if (job === null) throw new Error(`no job ${id}`);
     if (job.kind !== "schedule") throw new Error(`${named(job)} runs on no schedule`);
@@ -1155,7 +1159,7 @@ export class Jobs {
       if (job.state === "running") return job;
       this.store.resumeSchedule(id, spec !== null ? nextRunAfter(spec, now) : null);
     } else if (action === "trigger") {
-      const fired = this.store.triggerSchedule(id);
+      const fired = this.store.triggerSchedule(id, withRun);
       if (fired !== null) this.runFired(fired);
     } else {
       let json: string | null = null;

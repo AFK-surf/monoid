@@ -67,3 +67,9 @@ fn home_proxy_vars(data : String, home : String) -> Array[(String, String)] {
   for p in host_upkeep::config_profiles_disk(data) { if home_of_profile(data, p) == home { return host_upkeep::profile_proxy_vars(p) } }
   []
 }
+
+// The id of the profile whose home `home` is, "" for a sign-in that is no profile yet.
+fn profile_id_of_home(data : String, home : String) -> String {
+  for p in host_upkeep::config_profiles_disk(data) { if home_of_profile(data, p) == home { return field(p, "id") } }
+  ""
+}

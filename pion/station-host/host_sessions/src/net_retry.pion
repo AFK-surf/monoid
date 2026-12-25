@@ -24,6 +24,12 @@ let NET_WAKE_APART_MS : Int64 = 2000L
 // Turns in a row of a session (`TurnOwner::slot_key`) that could not reach their model once their prompt went.
 let NET_RETRIES : Mutex[Map[String, Int]] = Mutex::new(Map::new())
 
+// Turns in a row of a session (`TurnOwner::slot_key`) ended by the station for silence.
+let SILENT_RETRIES : Mutex[Map[String, Int]] = Mutex::new(Map::new())
+
+// Whether a session's current waiting timer is for a silent timeout retry (not a network model-unreachable wait).
+let SILENT_WAITING : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
+
 // Starts in a row of a session that failed so before their prompt went.
 let NET_STARTS : Mutex[Map[String, Int]] = Mutex::new(Map::new())
 
@@ -64,6 +70,59 @@ fn net_count_of(counts : Mutex[Map[String, Int]], owner : TurnOwner, key : Strin
 
 fn net_failures_of(owner : TurnOwner, key : String) -> Int {
   net_count_of(NET_RETRIES, owner, key)
+}
+
+fn silent_retries_of(owner : TurnOwner, key : String) -> Int {
+  net_count_of(SILENT_RETRIES, owner, key)
+}
+
+fn is_silent_wait(owner : TurnOwner, key : String) -> Bool {
+  let sk = owner.slot_key(key)
+  let mut waiting = false
+  SILENT_WAITING.with_lock(fn(m : Map[String, Bool]) -> Unit { waiting = m.get(sk).unwrap_or(false) })
+  waiting
+}
+
+fn clear_silent_wait(owner : TurnOwner, key : String) -> Unit {
+  let sk = owner.slot_key(key)
+  SILENT_WAITING.with_lock(fn(m : Map[String, Bool]) -> Unit { let _ = m.remove(sk) })
+}
+
+fn snapshot_retry_counts(counts : Mutex[Map[String, Int]], owner : TurnOwner) -> Map[String, Int] {
+  let prefix = owner.data_slot
+  let out : Map[String, Int] = Map::new()
+  counts.with_lock(fn(m : Map[String, Int]) -> Unit {
+    for sk in m.keys() {
+      if !sk.starts_with(prefix) { continue }
+      match m.get(sk) {
+        Some(n) if n > 0 => out.set(sk.slice(prefix.length(), sk.length()), n)
+        _ => ()
+      }
+    }
+  })
+  out
+}
+
+fn snapshot_silent_retries(owner : TurnOwner) -> Map[String, Int] {
+  snapshot_retry_counts(SILENT_RETRIES, owner)
+}
+
+fn snapshot_net_retries(owner : TurnOwner) -> Map[String, Int] {
+  snapshot_retry_counts(NET_RETRIES, owner)
+}
+
+fn snapshot_silent_waiting(owner : TurnOwner) -> Map[String, Bool] {
+  let prefix = owner.data_slot
+  let out : Map[String, Bool] = Map::new()
+  SILENT_WAITING.with_lock(fn(m : Map[String, Bool]) -> Unit {
+    for sk in m.keys() {
+      if !sk.starts_with(prefix) { continue }
+      if m.get(sk) == Some(true) {
+        out.set(sk.slice(prefix.length(), sk.length()), true)
+      }
+    }
+  })
+  out
 }
 
 fn net_words(w_opt : Option[World], data : String, key : String) -> String {
@@ -109,7 +168,44 @@ fn net_failed(
   match sessions_actors::transient_step(reason, went, false, false, false, tries) {
     sessions_actors::TransientStep::TryTurnAgain(secs) => net_retry_wait(w_opt, engine, db, owner, key, runtime, run, error_msg, net_seconds(secs), now_ms, now_mono_ms)
     sessions_actors::TransientStep::TryStartAgain(secs) => net_start_again(w_opt, engine, db, owner, key, runtime, run, error_msg, net_seconds(secs), now_ms, now_mono_ms)
-    sessions_actors::TransientStep::LeaveForPerson => {
+    _ => {
+      net_forget(owner, key)
+      false
+    }
+  }
+}
+
+// A turn of `key` ended by the station for silence: tried again independently up to `SILENT_RETRY_MOST` times without
+// occupying `NET_PROBES`, then left for a person.
+fn silent_failed(
+  w_opt : Option[World],
+  engine : SessionEngine,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  _runtime : String,
+  run : Running,
+  error_msg : String,
+  now_ms : Int64,
+  now_mono_ms : Int64,
+) -> Bool {
+  let tries = silent_retries_of(owner, key)
+  match sessions_actors::transient_step("network", true, false, true, false, tries) {
+    sessions_actors::TransientStep::TrySilentAgain(secs) => {
+      let sk = owner.slot_key(key)
+      SILENT_RETRIES.with_lock(fn(m : Map[String, Int]) -> Unit { m.set(sk, tries + 1) })
+      SILENT_WAITING.with_lock(fn(m : Map[String, Bool]) -> Unit { m.set(sk, true) })
+      let s = net_seconds(secs)
+      net_tell(w_opt, db, owner, key, run.turn, now_ms)
+      engine.app.gen().counters.now = now_ms.to_double()
+      let _ = engine.store("setWaitFor", [base_codec::json_str(run.turn), base_codec::json_str(net_words(w_opt, owner.data, "station.wait.network")), base_codec::json_bool(false)])
+      engine.end_or_owe(key, run.turn, "failed", base_codec::json_str(unread_detail(owner, key, run, "network: " + error_msg)), now_ms, declared=base_codec::json_str("waiting"), wait_seconds=base_codec::json_num(s.to_double()))
+      owner.release_slot(key)
+      owner.borrow.sync_local_active(owner)
+      owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + s * 1000L, seconds: s })
+      true
+    }
+    _ => {
       net_forget(owner, key)
       false
     }
@@ -135,6 +231,7 @@ fn net_start_again(
   let sk = owner.slot_key(key)
   let held = match run.pending { Some(p) => p.newest; None => "" }
   NET_STARTS.with_lock(fn(m : Map[String, Int]) -> Unit { m.set(sk, m.get(sk).unwrap_or(0) + 1) })
+  SILENT_WAITING.with_lock(fn(m : Map[String, Bool]) -> Unit { let _ = m.remove(sk) })
   if held != "" {
     net_redeliver_at(owner, key, runtime, now_mono_ms + secs * 1000L)
     fail_input(owner, key, held)
@@ -170,6 +267,7 @@ fn net_retry_wait(
   let sk = owner.slot_key(key)
   let n = net_failures_of(owner, key)
   NET_RETRIES.with_lock(fn(m : Map[String, Int]) -> Unit { m.set(sk, n + 1) })
+  SILENT_WAITING.with_lock(fn(m : Map[String, Bool]) -> Unit { let _ = m.remove(sk) })
   let ps = owner.slot_key(runtime)
   NET_PROBES.with_lock(fn(m : Map[String, String]) -> Unit {
     match m.get(ps) {
@@ -193,6 +291,8 @@ fn net_forget(owner : TurnOwner, key : String) -> Unit {
   borrow_forget(owner, key)
   let sk = owner.slot_key(key)
   NET_RETRIES.with_lock(fn(m : Map[String, Int]) -> Unit { let _ = m.remove(sk) })
+  SILENT_RETRIES.with_lock(fn(m : Map[String, Int]) -> Unit { let _ = m.remove(sk) })
+  SILENT_WAITING.with_lock(fn(m : Map[String, Bool]) -> Unit { let _ = m.remove(sk) })
   NET_STARTS.with_lock(fn(m : Map[String, Int]) -> Unit { let _ = m.remove(sk) })
   net_redeliver_drop(owner, key)
   let prefix = owner.data_slot
@@ -222,6 +322,8 @@ fn net_turn_ended(db : sql_db::Db, owner : TurnOwner, key : String, runtime : St
   }
   if !lost {
     NET_RETRIES.with_lock(fn(m : Map[String, Int]) -> Unit { let _ = m.remove(sk) })
+    SILENT_RETRIES.with_lock(fn(m : Map[String, Int]) -> Unit { let _ = m.remove(sk) })
+    SILENT_WAITING.with_lock(fn(m : Map[String, Bool]) -> Unit { let _ = m.remove(sk) })
     NET_STARTS.with_lock(fn(m : Map[String, Int]) -> Unit { let _ = m.remove(sk) })
     net_redeliver_drop(owner, key)
   }
@@ -235,7 +337,7 @@ fn net_turn_ended(db : sql_db::Db, owner : TurnOwner, key : String, runtime : St
   NET_PROBES.with_lock(fn(m : Map[String, String]) -> Unit { let _ = m.remove(ps) })
   let woken : Array[String] = []
   for wk in owner.waiting.keys() {
-    if wk == key { continue }
+    if wk == key || is_silent_wait(owner, wk) { continue }
     match db.first("SELECT s.runtime, t.outcome, t.declared, t.detail FROM sessions s JOIN turns t ON t.id = (SELECT t2.id FROM turns t2 WHERE t2.session_key = s.key ORDER BY t2.started_at DESC, t2.rowid DESC LIMIT 1) WHERE s.key = ?1", [base_codec::json_str(wk)]) {
       Ok(Some(r)) => if text_column(r, "runtime") == runtime && is_retrying_wait(r) && text_column(r, "detail").starts_with("network:") { woken.push(wk) }
       _ => ()
@@ -318,7 +420,7 @@ fn net_redeliver_due(owner : TurnOwner, now_mono_ms : Int64) -> Array[String] {
     let gone : Array[String] = []
     for rk in m.keys() {
       match m.get(rk) {
-        Some(r) if rk.starts_with(prefix) && r.due_mono_ms <= now_mono_ms && !owner.rooms.held(r.key) => {
+        Some(r) if rk.starts_with(prefix) && r.due_mono_ms <= now_mono_ms && !begins_held(owner, r.key) => {
           due.push(r.key)
           gone.push(rk)
         }
@@ -345,7 +447,7 @@ fn net_redeliver_delay_ms(owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
   NET_REDELIVER.with_lock(fn(m : Map[String, NetRedeliver]) -> Unit {
     for rk in m.keys() {
       match m.get(rk) {
-        Some(r) if rk.starts_with(prefix) && !owner.rooms.held(r.key) => {
+        Some(r) if rk.starts_with(prefix) && !begins_held(owner, r.key) => {
           let left = r.due_mono_ms - now_mono_ms
           let d = if left > 0L { left } else { 0L }
           if best < 0L || d < best { best = d }
@@ -363,7 +465,7 @@ fn net_waits_taken(db : sql_db::Db, owner : TurnOwner) -> Unit {
   for key in owner.waiting.keys() {
     match db.first("SELECT s.runtime, t.outcome, t.declared, t.detail FROM sessions s JOIN turns t ON t.id = (SELECT t2.id FROM turns t2 WHERE t2.session_key = s.key ORDER BY t2.started_at DESC, t2.rowid DESC LIMIT 1) WHERE s.key = ?1", [base_codec::json_str(key)]) {
       Ok(Some(r)) if is_retrying_wait(r) && text_column(r, "detail").starts_with("borrow_not_lent:") => borrow_wait_taken(owner, key)
-      Ok(Some(r)) => if is_retrying_wait(r) && text_column(r, "detail").starts_with("network:") {
+      Ok(Some(r)) => if is_retrying_wait(r) && text_column(r, "detail").starts_with("network:") && !is_silent_wait(owner, key) {
         let sk = owner.slot_key(key)
         NET_RETRIES.with_lock(fn(m : Map[String, Int]) -> Unit { if m.get(sk).unwrap_or(0) == 0 { m.set(sk, 1) } })
         let ps = owner.slot_key(text_column(r, "runtime"))

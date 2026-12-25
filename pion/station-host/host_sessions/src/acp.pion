@@ -329,6 +329,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
               None => ()
             }
           }
+          if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Silent }
           return Err(acp_stalled(stall, why))
         }
         None => ()

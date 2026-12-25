@@ -97,6 +97,7 @@ pub struct MoveAsked {
   module : String
   targets : Array[core_bus::TypedMoveTarget]
   can_move : Bool
+  full_only : Bool
   size : Option[core_bus::TypedMoveSize]
 }
 
@@ -353,7 +354,7 @@ pub fn move_shown(raw : base_codec::Json, o : MoveAsked, lang : String) -> core_
     title: if o.to_name == "" { i18n::tr(lang, "core-views.move.summary.title") } else { i18n::tr(lang, "core-views.move.summary.to", [("name", o.to_name)]) },
     count: mv_count(done_all, total_all, lang), note: standout.join(" · "),
     all_there: acts && o.to != "" && total_all > 0.0 && to_move == 0.0, all_move, all_back, modules: core_bus::Rows::of(shown),
-    nothing, size: o.size,
+    nothing, full_only: o.full_only, size: o.size,
   }
 }
 

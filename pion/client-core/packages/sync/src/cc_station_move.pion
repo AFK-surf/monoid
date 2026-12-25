@@ -423,7 +423,9 @@ fn ClientCore::move_value(self : ClientCore, topic : protocol::Topic, raw : base
     if !found { to_name = self.station_display_name(ws + "/" + to_id) }
   }
   let role = self.choose_role(ws)
-  let asked = present::MoveAsked::{ to, to_name, module: topic_text(topic, "module"), targets: first, can_move: role == "owner" || role == "admin", size: self.move_size_value(topic) }
+  // (as the move itself is refused by, `light_move_gate`; its overview not read yet says nothing of it)
+  let full_only = match self.choose_overview(st) { Some(ov) => !store::station_has_capability(ov, "lightMove"); None => false }
+  let asked = present::MoveAsked::{ to, to_name, module: topic_text(topic, "module"), targets: first, can_move: role == "owner" || role == "admin", full_only, size: self.move_size_value(topic) }
   core_bus::TypedView::StationMove(present::move_shown(raw, asked, self.lang))
 }
 

@@ -312,3 +312,9 @@ export function handoffWords(state: HandoffState, lang: Lang, product: string) {
     quiet: say("stay"),
   };
 }
+
+/** The words of a monoid.link chat's link (`/join`), in `lang`, naming `product`. */
+export function joinWords(lang: Lang, product: string) {
+  const say = (key: string) => bootText(lang, `web-boot.join.${key}`, { product });
+  return { title: say("title"), lead: say("lead"), onComputer: say("onComputer"), open: say("open"), download: say("download"), copy: say("copy"), notCopied: say("notCopied"), copied: bootText(lang, "web-boot.gpu.copied") };
+}

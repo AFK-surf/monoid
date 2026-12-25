@@ -127,6 +127,7 @@ pub fn ClientCore::sub_gen_ok(self : ClientCore, topic : protocol::Topic, gen : 
 /// domain in the `cc_calls_*.pion` files.
 fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json, bytes : Option[Bytes], read_unchanged : Option[() -> Unit], defer_marks_push : Bool) -> Option[protocol::CoreEvent] {
   let original = params
+  let params = self.made_chat_named(call_name, params)
   let params = if call_name == "copies.handoff" { params } else { self.aim_moved_call(params) }
   // (a write of a chat going to another station now: refused, saying where it goes; and a move of one chat asked,
   // kept till it is answered: cc_moving_gate.pion)
@@ -346,6 +347,9 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
   if is_choose_call(call_name) {
     return self.call_choose(id, call_name, params)
   }
+  if call_name == "linkRoom.ask" {
+    return self.call_link_room(id, params)
+  }
   if is_form_call(call_name) {
     return self.call_form(id, call_name, params)
   }
@@ -500,6 +504,11 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
           if req.method != "GET" && (call_name == "copies.restore" || is_credential_changing_op(call_name) || is_credential_changing_path(req.path) || is_credential_changing_body(req.body)) {
             self.perform_asked(id, call_name, with_lang)
             return Some(None)
+          }
+          if call_name == "session.new" {
+            // (its station knows it by this if it is asked again after a restart: the chat made then is answered)
+            let body = j_set_field(req.body.unwrap_or(base_codec::json_obj([])), "clientKey", base_codec::json_str(base_codec::hex_encode(self.db.shell.random(16))))
+            return Some(self.call_station_read(id, call_name, OpRequest::{ ..req, body: Some(body) }, st_target))
           }
           // (a chat deleted for good alone, never with its sub-chats: `cascade` goes as cc_calls_session_delete.pion says)
           if is_overlay_station_op(call_name) || (call_name == "session.delete" && !j_bool(with_lang, "cascade")) {

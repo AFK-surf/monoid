@@ -794,8 +794,19 @@ pub fn project_chat(
     let cards = store::session_agent_cards_many(db, station, keys, compact_jobs=compact)
     for r in agents {
       let key = j_str(r, "key")
-      chat_agents_raw.push(session_state::raw_session(r))
-      chat_agents_jobs.push(match cards.get(key) { Some(c) => c.session_jobs; None => None })
+      let card = cards.get(key)
+      let raw = match card {
+        Some(c) => match (if c.summary.is_some() { c.summary } else { c.detail_session }) {
+          Some(src) => match base_codec::json_get(src, "handoffStage") {
+            Some(base_codec::Json::Obj(fs)) => cl_with(r, "handoffStage", base_codec::Json::Obj(fs))
+            _ => r
+          }
+          None => r
+        }
+        None => r
+      }
+      chat_agents_raw.push(session_state::raw_session(raw))
+      chat_agents_jobs.push(match card { Some(c) => c.session_jobs; None => None })
     }
   }
   let chat_agents_out : Array[ShownChatAgent] = []

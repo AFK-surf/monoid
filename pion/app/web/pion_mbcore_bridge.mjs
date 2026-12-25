@@ -136,7 +136,9 @@ export function attachMbcoreBridge(rt) {
     },
     mb_core_web_auth_return_to() {
       const l = here();
-      return rt.mkCStr(l ? l.pathname + l.search + (l.hash ?? "") : "/");
+      if (!l) return rt.mkCStr("/");
+      // (a monoid.link chat's key, `/join#<key>`, stays in the page: web/src/login/return-to.ts `signInFrom`)
+      return rt.mkCStr(l.pathname + l.search + (/^\/join\/*$/i.test(l.pathname) ? "" : l.hash ?? ""));
     },
     mb_stillfail_web_core_linked() {
       return core() ? 1 : 0;

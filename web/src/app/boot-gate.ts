@@ -4,6 +4,8 @@
 //
 // 0. A referral code is taken off the address and kept (referral.ts), and an old link's backend parameter brought to
 //    the name Invar's host reads (gpu.ts `backendSearchRenamed`), before anything else reads the address.
+// 0a. A monoid.link chat's link (`/join#<key>`) is for the desktop app alone: its own page says so, whoever is signed
+//    in here (link-handoff.ts `planJoin`).
 // 1. A link this browser's person chose to open in the desktop app (link-handoff.ts `desktopUrl`) is handed over at
 //    once: no sign-in, no WebGL 2 asked, nothing of the app fetched (start.ts shows handoff-page.ts in its place).
 //    `web=1` is taken off the address and the link stays in the browser (`saveStay`).
@@ -18,7 +20,7 @@
 import { signInFrom } from "../login/return-to.ts";
 import type { AuthProbeState } from "./auth-probe.ts";
 import { backendSearchRenamed, hasSupportedGraphics } from "./gpu.ts";
-import { LINK_OPENS_KEY, planLinkHandoff, STAY_IN_WEB_KEY } from "./link-handoff.ts";
+import { type JoinPlan, LINK_OPENS_KEY, planJoin, planLinkHandoff, STAY_IN_WEB_KEY } from "./link-handoff.ts";
 import { isNumbered } from "./page-history.ts";
 import { type KeptIn, taken } from "./referral.ts";
 
@@ -62,6 +64,8 @@ export interface BootPorts {
 export type BootAction =
   /** The link handed to the desktop app (the page says so, with a way back to the web). */
   | { readonly kind: "handoff"; readonly desktopUrl: string; readonly routeKey: string; readonly where: Where }
+  /** A monoid.link chat's link: the page that says so. The web app has nothing for it, signed in or not. */
+  | { readonly kind: "join"; readonly plan: JoinPlan }
   /** Signed out, a link the desktop app could open: offered there, or signing in on the web. */
   | { readonly kind: "offer-signed-out"; readonly offerUrl: string; readonly routeKey: string; readonly where: Where }
   /** Signed out: the sign-in page, which comes back to this address whole. */
@@ -208,6 +212,8 @@ export async function webStep(p: BootPorts, where: Where, offerUrl: string | nul
 
 /** What the page does as it loads (see the file's head). */
 export async function decideBootAction(p: BootPorts): Promise<BootAction> {
+  const join = planJoin(p.where, p.userAgent, p.maxTouchPoints);
+  if (join !== null) return { kind: "join", plan: join };
   const link = linkStep(p);
   if (link.desktopUrl !== null) return { kind: "handoff", desktopUrl: link.desktopUrl, routeKey: link.routeKey, where: link.where };
   return webStep(p, link.where, link.offerUrl);

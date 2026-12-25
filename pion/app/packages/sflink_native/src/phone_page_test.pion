@@ -77,6 +77,7 @@ fn spp_answering() -> Unit {
         send_button: None,
         on_share_link: None,
         on_mend_ai: None,
+        link_station: None,
         room_statuses: None,
         language: fn() { "zh" },
       }
@@ -86,6 +87,7 @@ fn spp_answering() -> Unit {
     shutdown: fn() { () },
     system_wake: fn() { () },
     active_runtimes: fn() { 0 },
+    link_waits: fn() { () },
   })
 }
 
