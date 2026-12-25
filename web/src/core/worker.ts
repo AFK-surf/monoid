@@ -80,6 +80,7 @@ function toPage(message: unknown): void {
 }
 
 function emit(client: number, message: unknown): void {
+  if (dead) return;
   const send = clients.get(client);
   if (!send) return;
   try {
@@ -95,7 +96,7 @@ function gone(client: number): void {
   if (!clients.delete(client)) return;
   for (const [id, c] of remotes) if (c === client) remotes.delete(id);
   if (mine === client) mine = null;
-  guard(() => core?.disconnect(client));
+  if (!dead) guard(() => core?.disconnect(client));
 }
 
 /**
@@ -153,6 +154,7 @@ function guard(run: () => void): void {
 // The channel keeps its name from before the rename: a worker of a build from before it must hear of this one and retire.
 const builds = new BroadcastChannel("stillfail-core-builds");
 builds.onmessage = (event: MessageEvent) => {
+  if (dead) return;
   const other = (event.data as { built?: unknown } | null)?.built;
   if (typeof other !== "number" || other === BUILT_AT) return;
   if (other > BUILT_AT) retire();
@@ -179,7 +181,7 @@ scope.onmessage = (event) => {
   const data: unknown = event.data;
   if (dead) return;
   if (core !== null) return local(data);
-  if (leader === null) {
+  if (holding || leader === null) {
     queued.push(data);
     return;
   }
@@ -259,7 +261,7 @@ function relayed(event: MessageEvent): void {
   if (data.to !== tab) return;
   if ("up" in data) {
     if (core !== null) fromTab(data.from, data.up);
-  } else if (core === null && data.from === leader) {
+  } else if (!holding && core === null && data.from === leader) {
     // What the core running elsewhere says to this page.
     toPage(data.down);
   }
@@ -267,7 +269,7 @@ function relayed(event: MessageEvent): void {
 
 /** The core runs in worker `id`: what was queued goes to it; when it is another than before, the page subscribes anew. */
 function follow(id: string): void {
-  if (core !== null || id === leader) return;
+  if (dead || holding || core !== null || id === leader) return;
   closeProbe();
   const before = leader;
   leader = id;
@@ -303,7 +305,7 @@ function fromTab(id: string, message: unknown): void {
         const c = client;
         void navigator.locks.request(tabLock(id), () => {
           if (remotes.get(id) === c) gone(c);
-        });
+        }).catch(() => {});
       });
       return;
     }
@@ -316,7 +318,7 @@ function fromTab(id: string, message: unknown): void {
         const c = client;
         void navigator.locks.request(tabLock(id), () => {
           if (remotes.get(id) === c) gone(c);
-        });
+        }).catch(() => {});
       }
       running.receive(client, ...unwrap(message, coreBornAt));
     });
@@ -340,6 +342,7 @@ const BUSY_HOLDER_MS = 15_000;
 
 /** The lock taken from this worker by another that heard nothing from it: this core is done, and its page starts a worker that follows that one. */
 const lost = (error: unknown) => {
+  if (dead) return;
   if ((error as { name?: unknown } | null)?.name === "AbortError") fatal("core lock taken by another tab");
   else fault(error);
 };
@@ -516,35 +519,47 @@ async function lead(): Promise<void> {
   // Other workers can send all their hellos before this grant. Let them wait for SQLite.
   relay.postMessage({ holder: tab } satisfies Relayed);
   const followed = leader !== null;
+  leader = null;
   const testChannel = (globalThis as { name?: string }).name?.endsWith("-test") ?? false;
   const pion = pionBootConfig();
   const build = typeof __BUILD__ === "string" ? __BUILD__ : "";
   const builtAt = import.meta.env.DEV ? 0 : BUILT_AT;
   const userAgent = typeof navigator !== "undefined" ? navigator.userAgent : "";
   const locale = typeof navigator !== "undefined" ? (navigator.language ?? "") : "";
-  ready = startPionWeb({
-    emit,
-    testChannel,
-    loadIroh: loadIroh as never,
-    onFatal: (reason, error) => {
-      if (!dead) fault(error);
-      fatal(reason);
-    },
-    onReport: fault,
-    onProgress: (loaded, total) => toPage({ bootProgress: { loaded, total } }),
-    urls: { wasmUrl: pion.wasmUrl, rtUrl: pion.rtUrl },
-    build,
-    builtAt,
-    userAgent,
-    locale,
-    ...(pion.dir !== undefined ? { dir: pion.dir } : {}),
-    ...(pion.origin !== undefined ? { origin: pion.origin } : {}),
-  }).then(started => {
-    coreStop = started.stop;
-    return started;
-  });
-  ready.catch((error: unknown) => fatal(`core failed to start: ${String(error)}`));
-  const running = await ready;
+  let running: PionWebCore;
+  try {
+    ready = startPionWeb({
+      emit,
+      testChannel,
+      loadIroh: loadIroh as never,
+      onFatal: (reason, error) => {
+        if (!dead) fault(error);
+        fatal(reason);
+      },
+      onReport: fault,
+      onProgress: (loaded, total) => {
+        if (!dead) toPage({ bootProgress: { loaded, total } });
+      },
+      urls: { wasmUrl: pion.wasmUrl, rtUrl: pion.rtUrl },
+      build,
+      builtAt,
+      userAgent,
+      locale,
+      ...(pion.dir !== undefined ? { dir: pion.dir } : {}),
+      ...(pion.origin !== undefined ? { origin: pion.origin } : {}),
+    }).then(started => {
+      if (dead) {
+        void started.stop().catch(() => {});
+        return started;
+      }
+      coreStop = started.stop;
+      return started;
+    });
+    running = await ready;
+  } catch (error) {
+    fatal(`core failed to start: ${String(error)}`);
+    return;
+  }
   if (dead) return;
   coreBornAt = Date.now();
   core = running;
