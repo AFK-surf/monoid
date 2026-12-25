@@ -94,6 +94,52 @@ test "overage_credits_json accepts string and positive finite numeric balance" {
     !overage_credits_json(ar_parse("{\"state\":\"unavailable\",\"credits\":{\"hasCredits\":true,\"balance\":10}}")),
     "state not ok",
   )
+  account_rules_must(
+    overage_credits_json(ar_parse("{\"state\":\"ok\",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":1e-9}}")),
+    "tiny positive numeric balance",
+  )
+  account_rules_must(
+    overage_credits_json(ar_parse("{\"state\":\"ok\",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":1e305}}")),
+    "huge finite positive numeric balance",
+  )
+  account_rules_must(
+    !overage_credits_json(ar_parse("{\"state\":\"ok\",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":1e309}}")),
+    "overflow numeric balance rejected",
+  )
+  account_rules_must(
+    !overage_credits_json(ar_parse("{\"state\":\"ok\",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":1e-400}}")),
+    "underflow numeric balance rejected",
+  )
+  account_rules_must(
+    !overage_credits_json(ar_parse("{\"state\":\"ok\",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"1e-9\"}}")),
+    "exponent string balance rejected",
+  )
+  account_rules_must(positive_credit_balance_num(0.0001), "positive_credit_balance_num 0.0001")
+  account_rules_must(!positive_credit_balance_num(0.0), "positive_credit_balance_num 0")
+  account_rules_must(!positive_credit_balance_num(-0.0), "positive_credit_balance_num -0")
+  account_rules_must(!positive_credit_balance_num(-1.0), "positive_credit_balance_num -1")
+  account_rules_must(!positive_credit_balance_num(0.0 / 0.0), "positive_credit_balance_num NaN")
+  account_rules_must(!positive_credit_balance_num(1.0 / 0.0), "positive_credit_balance_num +Inf")
+  account_rules_must(credits_usable("ok", true, false, false, None, Some(1.0e-9)), "credits_usable numeric 1e-9")
+  account_rules_must(credits_usable("ok", true, false, false, None, Some(1.0e305)), "credits_usable numeric 1e305")
+  account_rules_must(!credits_usable("ok", true, false, false, None, Some(0.0)), "credits_usable numeric 0")
+  account_rules_must(credits_usable("ok", true, false, false, Some("$0.01"), None), "credits_usable string $0.01")
+  account_rules_must(!credits_usable("ok", true, false, false, Some("0.00"), None), "credits_usable string 0.00")
+  account_rules_must(!credits_usable("blocked", true, true, true, Some("$10"), Some(10.0)), "credits_usable blocked")
+}
+
+test "window_reset_ms, window_effective_used_pct, quota_windows_used_max, and quota_windows_within_limit" {
+  account_rules_must(!window_reset_ms(None, 5000L), "None never resets")
+  account_rules_must(!window_reset_ms(Some(5001L), 5000L), "future reset")
+  account_rules_must(window_reset_ms(Some(5000L), 5000L), "exact reset")
+  account_rules_must(window_reset_ms(Some(4999L), 5000L), "past reset")
+  account_rules_must(window_effective_used_pct(100, Some(5000L), 5000L) == 0, "reset clears used")
+  account_rules_must(window_effective_used_pct(100, Some(5001L), 5000L) == 100, "unreset keeps used")
+  account_rules_must(quota_windows_used_max("unavailable", [(100, None)], 5000L) == 50, "non-ok defaults 50")
+  account_rules_must(quota_windows_used_max("ok", [], 5000L) == 50, "empty defaults 50")
+  account_rules_must(quota_windows_used_max("ok", [(20, Some(9000L)), (100, Some(5000L))], 5000L) == 20, "max ignores reset window")
+  account_rules_must(quota_windows_within_limit("ok", [(20, Some(9000L)), (100, Some(5000L))], 5000L), "within after reset")
+  account_rules_must(!quota_windows_within_limit("ok", [(20, Some(9000L)), (100, Some(5001L))], 5000L), "over before reset")
 }
 
 test "window_applies_to_model handles gemini/3p group scopes and provider prefixes" {
@@ -105,9 +151,14 @@ test "window_applies_to_model handles gemini/3p group scopes and provider prefix
   account_rules_must(window_applies_to_model(Some("3p"), "us.anthropic.claude-opus-4-6@20260101", true), "region-prefixed claude is 3p")
   account_rules_must(!window_applies_to_model(Some("3p"), "google/gemini-2.5-flash", true), "gemini not 3p")
   account_rules_must(window_applies_to_model(Some("gemini"), "", true), "empty model matches group scope")
-  account_rules_must(window_applies_to_model(Some("Opus"), "claude-opus-4-6", false), "substring scope case-insensitive")
-  account_rules_must(!window_applies_to_model(Some("Opus"), "claude-sonnet-4-6", false), "substring mismatch")
-  account_rules_must(!window_applies_to_model(Some("Opus"), "", false), "empty model rejects substring scope")
+  account_rules_must(window_applies_to_model(Some("Opus"), "claude-opus-4-6", false), "word scope case-insensitive")
+  account_rules_must(!window_applies_to_model(Some("Opus"), "claude-sonnet-4-6", false), "word scope mismatch")
+  account_rules_must(!window_applies_to_model(Some("Opus"), "", false), "empty model rejects word scope")
+  account_rules_must(scope_owned_by_model("Claude Fable", "claude-fable-5-2"), "multi-word scope matches")
+  account_rules_must(!scope_owned_by_model("Fable", "fable/claude-sonnet-4"), "provider prefix ignored")
+  account_rules_must(!scope_owned_by_model("   ", "claude-fable-5-2"), "blank scope owns nothing")
+  account_rules_must(window_applies_to_model(Some("Claude Fable"), "claude-fable-5-2", false), "window_applies multi-word scope")
+  account_rules_must(!window_applies_to_model(Some("Fable"), "fable/claude-sonnet-4", false), "window_applies ignores provider prefix")
 }
 
 test "quota_exhausted, quota_refill_at, quota_left_percent, and quota_fresh_or_reset" {
