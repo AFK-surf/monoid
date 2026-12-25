@@ -13,6 +13,7 @@ struct MemoryPressureWatch {
   mut looks : Int
   since : Map[String, Int]
   paused : Map[String, Array[Int]]
+  paused_commands : Map[String, Map[Int, String]]
   stopping : Map[String, Bool]
   pending_kills : Array[PressurePendingKill]
   non_orphan : Map[Int, String]
@@ -31,6 +32,7 @@ fn MemoryPressureWatch::new() -> MemoryPressureWatch {
     looks: 0,
     since: Map::new(),
     paused: Map::new(),
+    paused_commands: Map::new(),
     stopping: Map::new(),
     pending_kills: [],
     non_orphan: Map::new(),
@@ -118,6 +120,7 @@ fn MemoryPressureWatch::close(
   }
   if resumed_ok {
     self.paused.clear()
+    self.paused_commands.clear()
     save_paused([])
   } else {
     // Keep failed-to-resume PIDs persisted on disk so the next station startup resumes them.
@@ -212,10 +215,61 @@ fn MemoryPressureWatch::step(
   for k in drop_since { let _ = self.since.remove(k) }
   for u in units { if !self.since.contains(u.key) { self.since.set(u.key, self.looks) } }
 
+  let same_live_pid = fn(pid : Int, expected_cmd : Option[String]) -> Bool {
+    match by_pid.get(pid) {
+      None => false
+      Some(proc) => match expected_cmd {
+        None => true
+        Some(cmd) => cmd == "" || cmd == proc.command
+      }
+    }
+  }
+
+  let do_pause = fn(pids : Array[Int], stop_flag : Bool) -> Bool {
+    match pause {
+      Some(pfn) => pfn(pids, stop_flag)
+      None => {
+        let sig = if stop_flag { SIGSTOP_NUM } else { SIGCONT_NUM }
+        for pid in pids { signal(pid, sig) }
+        true
+      }
+    }
+  }
+
   let drop_paused : Array[String] = []
-  for k in self.paused.keys() { if !present.contains(k) { drop_paused.push(k) } }
+  let dropped_pids : Array[(Int, Option[String])] = []
+  for k in self.paused.keys() {
+    if !present.contains(k) {
+      drop_paused.push(k)
+      let cmds = self.paused_commands.get(k)
+      match self.paused.get(k) {
+        Some(ps) => {
+          for pid in ps {
+            let expected = match cmds { Some(m) => m.get(pid); None => None }
+            dropped_pids.push((pid, expected))
+          }
+        }
+        None => ()
+      }
+    }
+  }
   if drop_paused.length() > 0 {
-    for k in drop_paused { let _ = self.paused.remove(k) }
+    for k in drop_paused {
+      let _ = self.paused.remove(k)
+      let _ = self.paused_commands.remove(k)
+    }
+    let still_paused : Map[Int, Bool] = Map::new()
+    for pid in self.all_paused_pids() { still_paused.set(pid, true) }
+    let to_resume : Array[Int] = []
+    let seen_resume : Map[Int, Bool] = Map::new()
+    for item in dropped_pids {
+      let pid = item.0
+      if !still_paused.contains(pid) && !seen_resume.contains(pid) && same_live_pid(pid, item.1) {
+        seen_resume.set(pid, true)
+        to_resume.push(pid)
+      }
+    }
+    if to_resume.length() > 0 { let _ = do_pause(to_resume, false) }
     save_paused(self.all_paused_pids())
   }
 
@@ -267,17 +321,6 @@ fn MemoryPressureWatch::step(
     }
   }
 
-  let do_pause = fn(pids : Array[Int], stop_flag : Bool) -> Bool {
-    match pause {
-      Some(pfn) => pfn(pids, stop_flag)
-      None => {
-        let sig = if stop_flag { SIGSTOP_NUM } else { SIGCONT_NUM }
-        for pid in pids { signal(pid, sig) }
-        true
-      }
-    }
-  }
-
   let stop_unit = fn(u : PressureUnit, msg : String) -> Unit {
     self.stopping.set(u.key, true)
     tell(u, msg)
@@ -287,13 +330,37 @@ fn MemoryPressureWatch::step(
         let _ = self.stopping.remove(u.key)
       }
       None => {
-        for pid in u.pids { signal(pid, SIGTERM_NUM) }
-        if self.paused.contains(u.key) {
+        let was_paused = self.paused.get(u.key)
+        let was_cmds = self.paused_commands.get(u.key)
+        if was_paused.is_some() {
           let _ = self.paused.remove(u.key)
-          if pause.is_none() { let _ = do_pause(u.pids, false) }
+          let _ = self.paused_commands.remove(u.key)
+        }
+        let pids : Array[Int] = []
+        let seen_stop : Map[Int, Bool] = Map::new()
+        for pid in u.pids {
+          if !seen_stop.contains(pid) { seen_stop.set(pid, true); pids.push(pid) }
+        }
+        match was_paused {
+          Some(old_pids) => {
+            let still_paused : Map[Int, Bool] = Map::new()
+            for pid in self.all_paused_pids() { still_paused.set(pid, true) }
+            for pid in old_pids {
+              let expected = match was_cmds { Some(m) => m.get(pid); None => None }
+              if !seen_stop.contains(pid) && !still_paused.contains(pid) && same_live_pid(pid, expected) {
+                seen_stop.set(pid, true)
+                pids.push(pid)
+              }
+            }
+          }
+          None => ()
+        }
+        for pid in pids { signal(pid, SIGTERM_NUM) }
+        if was_paused.is_some() {
+          if pause.is_none() { let _ = do_pause(pids, false) }
           save_paused(self.all_paused_pids())
         }
-        self.pending_kills.push(PressurePendingKill::{ due: now + STOP_GRACE_MS, unit_key: u.key, pids: u.pids })
+        self.pending_kills.push(PressurePendingKill::{ due: now + STOP_GRACE_MS, unit_key: u.key, pids: pids })
       }
     }
   }
@@ -322,6 +389,7 @@ fn MemoryPressureWatch::step(
           Some(u) => {
             let old_pids = self.paused.get(u.key).unwrap_or([])
             let _ = self.paused.remove(u.key)
+            let _ = self.paused_commands.remove(u.key)
             let merged : Array[Int] = []
             let seen : Map[Int, Bool] = Map::new()
             for pid in old_pids { if !seen.contains(pid) { seen.set(pid, true); merged.push(pid) } }
@@ -498,6 +566,14 @@ fn MemoryPressureWatch::step(
       for u in waiting_big {
         if self.closed { break }
         self.paused.set(u.key, u.pids)
+        let cmds : Map[Int, String] = Map::new()
+        for pid in u.pids {
+          match by_pid.get(pid) {
+            Some(p) if p.command != "" => cmds.set(pid, p.command)
+            _ => ()
+          }
+        }
+        self.paused_commands.set(u.key, cmds)
         let _ = do_pause(u.pids, true)
         paused_any = true
         tell(
