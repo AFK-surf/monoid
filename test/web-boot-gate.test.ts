@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test, { mock } from "node:test";
 import { type IdbFactory, parseStoredAccounts, probeAuth } from "../web/src/app/auth-probe.ts";
 import { type BootPorts, decideBootAction, TAB_WORKSPACE_KEY, TAB_WORKSPACE_LINK_KEY, isPageRevisit, isSharePopup, stayedRoute, stayInWeb, webStep } from "../web/src/app/boot-gate.ts";
-import { browserOf, handoffWords, hasWasmJspi, jspiGuideFor, type Lang } from "../web/src/app/gpu.ts";
+import { browserOf, handoffWords, hasWasmJspi, joinWords, jspiGuideFor, type Lang } from "../web/src/app/gpu.ts";
 import { LINK_OPENS_APP, LINK_OPENS_KEY, STAY_IN_WEB_KEY } from "../web/src/app/link-handoff.ts";
 import { PENDING } from "../web/src/app/referral.ts";
 
@@ -228,6 +228,35 @@ test("a link its person chose to open in the desktop app goes there before sign-
   assert.equal(calls.probe, 0);
   assert.equal(calls.jspi, 0);
   assert.equal(calls.gl, 0);
+});
+
+test("a monoid.link chat's link has a page of its own, whoever is signed in and whatever this browser does with links", async () => {
+  const win = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36";
+  const openUrl = "monoid-beta://join#made-up-key";
+  for (const auth of ["signed-in", "signed-out", "unknown"] as const) {
+    for (const local of [new Kept(), new Kept({ [LINK_OPENS_KEY]: LINK_OPENS_APP })]) {
+      const { ports, calls } = page("https://app.monoid.zone/join#made-up-key", { auth, gl: false, jspi: false, local });
+      assert.deepEqual(await decideBootAction(ports), { kind: "join", plan: { openUrl, downloadUrl: "https://app.monoid.build/releases/latest/mac-beta", copyUrl: null } });
+      assert.equal(calls.probe, 0);
+    }
+  }
+  const plan = async (url: string, ua?: string, maxTouchPoints?: number) => {
+    const action = await decideBootAction(page(url, { ...(ua ? { ua } : {}), maxTouchPoints }).ports);
+    return action.kind === "join" ? action.plan : action.kind;
+  };
+  // (only the test channel's app has the feature: the stable host's page goes to it too)
+  assert.deepEqual(await plan("https://app.monoid.build/join#made-up-key", win), { openUrl, downloadUrl: "https://app.monoid.build/releases/latest/win-beta", copyUrl: null });
+  assert.deepEqual(await plan("https://app.monoid.zone/join#made-up-key", "Mozilla/5.0 (X11; Linux x86_64) Chrome/130.0.0.0"), { openUrl, downloadUrl: "https://monoid.zone/", copyUrl: null });
+  for (const phone of [await plan("https://app.monoid.zone/join#made-up-key", PHONE_UA), await plan("https://app.monoid.zone/join#made-up-key", DESKTOP_UA, 5)]) {
+    assert.deepEqual(phone, { openUrl: null, downloadUrl: null, copyUrl: "https://app.monoid.zone/join#made-up-key" });
+  }
+  assert.equal(await plan("https://app.monoid.zone/joining#made-up-key"), "boot-app");
+  assert.equal(await plan("https://app.monoid.zone/join"), "boot-app");
+  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"] as Lang[]) {
+    const w = joinWords(lang, "Monoid");
+    for (const said of Object.values(w)) assert.doesNotMatch(said, /web-boot\.|\{\w+\}|^$/, lang);
+    assert.ok(w.open.includes("Monoid") && w.download.includes("Monoid"), lang);
+  }
 });
 
 test("a referral code is taken off and kept before the link is planned", async () => {

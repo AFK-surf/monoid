@@ -7,6 +7,7 @@
 import interLatin from "@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url";
 import { productOf } from "../../../client/i18n/brand.ts";
 import { browserOf, type Guide, guideFor, jspiGuideFor, type Lang, langFor, type Words } from "./gpu.ts";
+import { copied } from "./copied.ts";
 
 // The card's corner is 26; what sits in its corners (the steps' panel, 重试) is 6 in from its edge, so theirs is 20.
 const STYLE = `
@@ -84,33 +85,6 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
 
 function words(into: HTMLElement, parts: Words[]): void {
   for (const p of parts) into.append(typeof p === "string" ? document.createTextNode(p) : el("b", "", p.b));
-}
-
-/** The address onto the clipboard: the browser's way, else the old one (a page not served securely has no
- *  navigator.clipboard). */
-async function copied(address: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard) {
-      await navigator.clipboard.writeText(address);
-      return true;
-    }
-  } catch {
-    // refused: the old way
-  }
-  const t = el("textarea");
-  t.value = address;
-  t.setAttribute("readonly", "");
-  t.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0";
-  document.body.append(t);
-  t.select();
-  let done = false;
-  try {
-    done = document.execCommand("copy");
-  } catch {
-    done = false;
-  }
-  t.remove();
-  return done;
 }
 
 let kept: string | null = null;

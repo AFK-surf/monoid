@@ -197,7 +197,7 @@ pub fn open_link_in(src : Source, url : String, outside? : Bool, at? : Option[Do
   let notice = match notice { Some(v) => v, None => false }
   let or_else = match or_else { Some(v) => v, None => fn() { } }
   // (a chat's of monoid.link: its key goes to the plugin alone)
-  if monoid_link_opens(url) {
+  if monoid_link_opens(src, url) {
     return
   }
 

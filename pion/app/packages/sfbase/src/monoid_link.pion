@@ -62,17 +62,51 @@ fn monoid_link_join_of(url : String) -> Option[String] {
   }
 }
 
-/// Opens `url` in the plugin's page where it is a chat's link and the plugin is on here. Whether it did.
-pub fn monoid_link_opens(url : String) -> Bool {
+/// Opens `url` in the plugin's page where it is a chat's link. With the plugin off here, the person is asked first, and
+/// Open turns it on; on a channel without it they are told what they need. Until then nothing of it starts, and a link
+/// not opened is kept nowhere. Whether `url` is one, taken here: on the web none is, whose own page says it (`/join`).
+pub fn monoid_link_opens(src : Source, url : String) -> Bool {
   match monoid_link_join_of(url) {
-    Some(link) if signals::untracked(monoid_link_available) => {
-      monoid_link_waiting.v = link
-      go_place("monoid-link", kept=true) |> ignore
-      match monoid_link_hooks.v { Some(h) => (h.link_waits)(), Option::None => () }
+    Some(link) if ui::platform() != 4 => {
+      if signals::untracked(monoid_link_available) {
+        monoid_link_open_now(link)
+      } else if monoid_link_offered(src) {
+        sf::confirm(sf::t("web-pages.experimental.monoidLink.ask.title"), sf::t("web-pages.experimental.monoidLink.ask.words"), sf::t("web-pages.experimental.monoidLink.ask.open"), fn() {
+          monoid_link_turn_on(src)
+          monoid_link_open_now(link)
+        })
+      } else {
+        toast_later(sf::t("web-pages.experimental.monoidLink.needsBeta"))
+      }
       true
     }
     _ => false
   }
+}
+
+fn monoid_link_open_now(link : String) -> Unit {
+  monoid_link_waiting.v = link
+  go_place("monoid-link", kept=true) |> ignore
+  match monoid_link_hooks.v { Some(h) => (h.link_waits)(), Option::None => () }
+}
+
+/// Whether this channel has the plugin among its experiments (before the prefs are read, whether it is the test one).
+fn monoid_link_offered(src : Source) -> Bool {
+  signals::untracked(fn() {
+    let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
+    if prefs is None { return is_test_channel() }
+    for item in settings::experimental_items_from(prefs) { if item.0 == "monoidLink" { return true } }
+    false
+  })
+}
+
+/// Its experiment's switch turned on, as pressed in the settings, and the page there at once: the frame that reads the
+/// prefs finds it told already. Refused by the core, that frame turns it off again.
+fn monoid_link_turn_on(src : Source) -> Unit {
+  let ws = signals::untracked(fn() { workspace_in_view(src).0 }).unwrap_or(Workspace::{ id: "", name: "", emoji: "", icon: "", email: "" })
+  settings::set_experimental(settings_core(src, ws), "monoidLink", true)
+  monoid_link_told.v = true
+  monoid_link_feature.set(true)
 }
 
 /// `text` as it is given to someone else: a chat's link on the host of this app's own channel, so that a browser hands
@@ -210,6 +244,7 @@ pub fn monoid_link_account_changed(sub : String, label : String, name : String) 
 
 /// Shut down any active native `monoid.link` runtime (preserves local identity and keystore files).
 pub fn monoid_link_shutdown() -> Unit {
+  monoid_link_waiting.v = ""
   match monoid_link_hooks.v {
     Some(h) => (h.shutdown)()
     Option::None => ()
