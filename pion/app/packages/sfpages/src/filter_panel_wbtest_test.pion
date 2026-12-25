@@ -784,7 +784,7 @@ test "a filter panel says everything in two sizes and two weights, no value larg
         ui::set_tree_theme(sf::ui_theme_now)
         sf::set_comma_look(comma)
         sf::action_box_node(root, fn() { "open-looks" }, fn(btn) {
-          filter_menu(.Node(btn), if shown == "board" { "all" } else { shown }, fn(_) { }, src=Some(src), ws="ws1", in_board=shown == "board", archive=if shown == "archive" { Some(ArchiveFilter::{ value: fn() { Some(codec::Json::Object(collections::ordered_map_from_array([("tags", codec::Json::Array(collections::arr_map(["ui", "rust", "ops", "pion", "lean"], codec::Json::string)))]))) }, tag: signals::signal(Some("ui")), include_subchats: signals::signal(false), on_change: fn() { }, call_filters: fn(_, _, _, _, _) { } }) } else { Option::None })
+          filter_menu(.Node(btn), if shown == "board" { "all" } else { shown }, fn(_) { }, src=Some(src), ws="ws1", in_board=shown == "board", archive=if shown == "archive" { Some(ArchiveFilter::{ value: fn() { Some(ohm_archive(["ui", "rust", "ops", "pion", "lean"])) }, tag: signals::signal(Some("ui")), include_subchats: signals::signal(false), on_change: fn() { }, call_filters: fn(_, _, _, _, _) { } }) } else { Option::None })
         }, fn(b) {
           b.width(.Is(Some(44.0))).height(.Is(Some(44.0))) |> ignore
         }) |> ignore

@@ -1,4 +1,5 @@
 import "base_codec"
+import "core_bus"
 import "store"
 import "sql"
 
@@ -228,7 +229,7 @@ struct ArchiveWindow {
   key : String
   window_guard : store::DbGuard
   oldest : Int64
-  days : Array[base_codec::Json]
+  days : core_bus::Rows[core_bus::TypedArchiveDay]
 }
 
 pub fn ArchiveFiltersCache::apply_page(self : ArchiveFiltersCache, db : sql::Sql, station : String, delta : ArchiveDelta, before : Int64, after : Int64) -> Option[String] {

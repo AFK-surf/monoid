@@ -54,7 +54,7 @@ fn aft_source(two~ : Bool = false, muted~ : Bool = false) -> ApvSource {
     s.marks.set(apv_marks(items, snoozed=[apv_item(6, "延后的")]))
   }
   s.notices.set(apv_obj([("items", codec::Json::Array([
-    apv_obj([("id", apv_s("n1")), ("kind", apv_s("done")), ("title", apv_s("通知里的一条")), ("body", apv_s("说了什么")), ("station", apv_s("ws1/st1")), ("session", apv_s("s-n1")), ("seq", apv_n(3.0)), ("at", apv_n(-60000.0))]),
+    apv_notice([("id", apv_s("n1")), ("kind", apv_s("done")), ("title", apv_s("通知里的一条")), ("body", apv_s("说了什么")), ("station", apv_s("ws1/st1")), ("session", apv_s("s-n1")), ("seq", apv_n(3.0)), ("at", apv_n(-60000.0))]),
   ]))]))
   s
 }

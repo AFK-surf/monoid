@@ -549,7 +549,7 @@ test "R3 P2-2 whitebox: archive_found_rows constrains remote message hits to act
     hits_of=fn(_) { Some(hits) },
     project=Some("monoid"),
   ) {
-    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Ok(j) => ao_json(j)
     sql::SqlResult::Err(e) => panic(e.to_string())
   }
   xs_must(j_int(res, "total") == 2, "expected both title hit m2500 and remote hit m10")

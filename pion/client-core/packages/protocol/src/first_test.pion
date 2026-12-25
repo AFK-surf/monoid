@@ -279,18 +279,16 @@ test "router: a live topic is let go of with no token, and its have is never sam
   ft_must(r.kept_count() == 0, "nothing kept")
 }
 
-/// An `archive` value of `n` rows (its days keyed by `label`).
-fn ft_archive(n : Int) -> base_codec::Json {
+/// A `search` value of `n` found chats.
+fn ft_found(n : Int) -> base_codec::Json {
   let items : Array[base_codec::Json] = []
   for i in 0..<n {
-    items.push(base_codec::json_obj([("station", ft_str("s1")), ("id", ft_str("a" + i.to_string())), ("title", ft_str("archived " + i.to_string()))]))
+    items.push(base_codec::json_obj([("station", ft_str("s1")), ("id", ft_str("a" + i.to_string())), ("title", ft_str("found " + i.to_string()))]))
   }
-  base_codec::json_obj([
-    ("days", base_codec::json_arr([base_codec::json_obj([("label", ft_str("today")), ("items", base_codec::json_arr(items))])])),
-  ])
+  base_codec::json_obj([("items", base_codec::json_arr(items))])
 }
 
-test "router over the wire: archive limit 20 -> 40 asked from 20 answers its keyed ops with from; q or another scope whole" {
+test "router over the wire: search limit 20 -> 40 asked from 20 answers its keyed ops with from; query or another scope whole" {
   let fake = ProtoFakeDb::new()
   let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
   let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
@@ -299,7 +297,7 @@ test "router over the wire: archive limit 20 -> 40 asked from 20 answers its key
       Some(base_codec::Json::Num(n, _)) => n.to_int()
       _ => 10
     }
-    Some(CoreEvent::Value(id, ft_archive(limit), None))
+    Some(CoreEvent::Value(id, ft_found(limit), None))
   })
   let wire = fn(text : String) -> String {
     match r.handle_wire(text) {
@@ -307,8 +305,8 @@ test "router over the wire: archive limit 20 -> 40 asked from 20 answers its key
       None => panic("first: nothing answered " + text)
     }
   }
-  ft_must(wire("{\"id\":1,\"subscribe\":{\"topic\":\"archive\",\"scope\":\"ws1\",\"limit\":20},\"keyed\":true}").contains("\"value\""), "20 whole")
-  let from = wire("{\"id\":2,\"subscribe\":{\"topic\":\"archive\",\"scope\":\"ws1\",\"limit\":40},\"keyed\":true,\"from\":1}")
+  ft_must(wire("{\"id\":1,\"subscribe\":{\"topic\":\"search\",\"scope\":\"ws1\",\"query\":\"\",\"limit\":20},\"keyed\":true}").contains("\"value\""), "20 whole")
+  let from = wire("{\"id\":2,\"subscribe\":{\"topic\":\"search\",\"scope\":\"ws1\",\"query\":\"\",\"limit\":40},\"keyed\":true,\"from\":1}")
   ft_must(from.contains("\"delta\"") && from.contains("\"from\":1") && !from.contains("\"kept\""), "40 from 20: " + from)
   let ops = match base_codec::json_parse(from) {
     base_codec::JsonParseResult::Ok(j) =>
@@ -318,10 +316,10 @@ test "router over the wire: archive limit 20 -> 40 asked from 20 answers its key
     }
     base_codec::JsonParseResult::Err(_) => panic("first: not JSON")
   }
-  ft_must(json_equal(apply_keyed(ft_archive(20), ops), ft_archive(40)), "applied to what 1 holds it is the value")
-  let typed = wire("{\"id\":3,\"subscribe\":{\"topic\":\"archive\",\"scope\":\"ws1\",\"q\":\"x\",\"limit\":40},\"keyed\":true,\"from\":1}")
-  ft_must(typed.contains("\"value\"") && !typed.contains("\"from\""), "q differs: " + typed)
-  let other = wire("{\"id\":4,\"subscribe\":{\"topic\":\"archive\",\"scope\":\"ws2\",\"limit\":40},\"keyed\":true,\"from\":1}")
+  ft_must(json_equal(apply_keyed(ft_found(20), ops), ft_found(40)), "applied to what 1 holds it is the value")
+  let typed = wire("{\"id\":3,\"subscribe\":{\"topic\":\"search\",\"scope\":\"ws1\",\"query\":\"x\",\"limit\":40},\"keyed\":true,\"from\":1}")
+  ft_must(typed.contains("\"value\"") && !typed.contains("\"from\""), "query differs: " + typed)
+  let other = wire("{\"id\":4,\"subscribe\":{\"topic\":\"search\",\"scope\":\"ws2\",\"query\":\"\",\"limit\":40},\"keyed\":true,\"from\":1}")
   ft_must(other.contains("\"value\"") && !other.contains("\"from\""), "another workspace: " + other)
 }
 

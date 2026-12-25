@@ -313,7 +313,7 @@ test "wide: 已归档 one of the sidebar's lists, slid to: its rows under its fi
   let row = fn(id : String, title : String) -> codec::Json {
     codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String(id)), ("session", codec::Json::String("s-" + id)), ("thread", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("title", codec::Json::String(title)), ("last", codec::Json::String("说完了")), ("at", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("clock", codec::Json::String("14:05")), ("how", codec::Json::String("手动归档")), ("deletable", codec::Json::True)]))
   }
-  let archive : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("days", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("今天")), ("items", codec::Json::Array([row("a1", "整理上个月的发票"), row("a2", "试一下新的图标尺寸")]))]))]))]))
+  let archive : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("days", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("今天")), ("items", codec::Json::Array([row("a1", "整理上个月的发票"), row("a2", "试一下新的图标尺寸")]))]))])), ("errors", codec::Json::Array([])), ("wait", codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)])))]))
   let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
     if name == "archive" {
       sfbase::Topic::{ value: Some(archive), error: Option::None, version: 1 }

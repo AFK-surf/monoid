@@ -141,7 +141,7 @@ fn ClientCore::archive_made(self : ClientCore, id : Int64, topic : protocol::Top
   }
   made_of.set(key, said)
   // (read for one holding no value, of what moved since the others showing it were told: they are told too)
-  if was.is_some() && was != Some(said) && self.router.active_sub_value(id).is_none() && self.archive_held_beside(id, key) {
+  if was.is_some() && was != Some(said) && self.router.active_sub_view(id).is_none() && self.archive_held_beside(id, key) {
     self.queue_view_refresh(fn(_t) { true }, topic_key=Some(key))
   }
 }
@@ -149,7 +149,7 @@ fn ClientCore::archive_made(self : ClientCore, id : Int64, topic : protocol::Top
 /// Whether a subscription to `key` other than `id` holds a value of it.
 fn ClientCore::archive_held_beside(self : ClientCore, id : Int64, key : String) -> Bool {
   for sub in self.router.active_subs_named("archive") {
-    if sub.0 != id && protocol::topic_key(sub.1) == key && self.router.active_sub_value(sub.0).is_some() { return true }
+    if sub.0 != id && protocol::topic_key(sub.1) == key && self.router.active_sub_view(sub.0).is_some() { return true }
   }
   false
 }

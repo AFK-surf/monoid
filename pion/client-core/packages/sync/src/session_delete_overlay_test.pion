@@ -134,7 +134,7 @@ test "session.delete archive on SQLite: no row or count before the answer, resto
   laa_archived_row(core.db, "stay", 302, laa_agent("agy", "model"))
   let _ = laa_ok(core.db.run("INSERT OR REPLACE INTO list (station, list, confirmed) VALUES ('ws/a', 'archived', 1)"))
   let check = fn(n : Int) -> Unit {
-    let page = laa_ok(views::project_archive(core.db, CO_WS, [cf_brief(CO_ST, "A")], rt.now(), restoring_of=fn(st) { core.local_outbox.restoring_keys(st) }))
+    let page = ao_json(laa_ok(views::project_archive(core.db, CO_WS, [cf_brief(CO_ST, "A")], rt.now(), restoring_of=fn(st) { core.local_outbox.restoring_keys(st) })))
     let raw = base_codec::json_stringify(page)
     ch_must(j_int(page, "total") == n && raw.contains("stay") && raw.contains("gone") == (n == 2), raw)
   }

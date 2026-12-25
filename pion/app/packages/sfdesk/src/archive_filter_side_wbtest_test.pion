@@ -33,7 +33,7 @@ fn side_archive(params : collections::OrderedMap[String, codec::Json]) -> codec:
     if (project is Some(p) && p != a.2) || (tag is Some(t) && !a.3.contains(t)) {
       continue
     }
-    items.push(side_obj([("station", codec::Json::String("ws/st")), ("id", codec::Json::String(a.0)), ("session", codec::Json::String(a.0)), ("thread", codec::Json::Null), ("title", codec::Json::String(a.1)), ("last", codec::Json::String("")), ("clock", codec::Json::String("10:00")), ("how", codec::Json::String("手动归档")), ("deletable", codec::Json::True)]))
+    items.push(side_obj([("station", codec::Json::String("ws/st")), ("id", codec::Json::String(a.0)), ("session", codec::Json::String(a.0)), ("thread", codec::Json::Null), ("title", codec::Json::String(a.1)), ("last", codec::Json::String("")), ("at", codec::Json::Number(0.0, Option::None)), ("clock", codec::Json::String("10:00")), ("how", codec::Json::String("手动归档")), ("deletable", codec::Json::True)]))
   }
   side_obj([
     ("days", codec::Json::Array([side_obj([("label", codec::Json::String("今天")), ("items", codec::Json::Array(items))])])),
@@ -87,7 +87,7 @@ test "switching to another non-empty workspace clears archive filter and page li
         }
         let items : Array[codec::Json] = []
         if project is Option::None && tag is Option::None {
-          items.push(side_obj([("station", codec::Json::String("ws-b/st")), ("id", codec::Json::String("b1")), ("session", codec::Json::String("b1")), ("thread", codec::Json::Null), ("title", codec::Json::String("工作区B归档")), ("last", codec::Json::String("")), ("clock", codec::Json::String("11:00")), ("how", codec::Json::String("手动归档")), ("deletable", codec::Json::True)]))
+          items.push(side_obj([("station", codec::Json::String("ws-b/st")), ("id", codec::Json::String("b1")), ("session", codec::Json::String("b1")), ("thread", codec::Json::Null), ("title", codec::Json::String("工作区B归档")), ("last", codec::Json::String("")), ("at", codec::Json::Number(0.0, Option::None)), ("clock", codec::Json::String("11:00")), ("how", codec::Json::String("手动归档")), ("deletable", codec::Json::True)]))
         }
         Some(side_obj([
           ("days", codec::Json::Array([side_obj([("label", codec::Json::String("今天")), ("items", codec::Json::Array(items))])])),

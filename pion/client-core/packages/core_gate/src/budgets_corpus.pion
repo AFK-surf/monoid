@@ -96,11 +96,12 @@ fn ba_change_limit(name : String) -> Int {
     "chatThings q/thing" => 16
     "driveBrowse phone/file" => 16
     "driveBrowse columns/file" => 16
-    "archive/down" => 16
     "notices/card" => 16
     "longJobs/job" => 16
     "resources/sample" => 8
     // (made whole each time, as the views `core_bus::is_view_topic` names are)
+    "archive/archived" => 24
+    "archive/down" => 24
     "profilesOverview/down" => 8
     "connects mine/down" => 8
     _ => 4

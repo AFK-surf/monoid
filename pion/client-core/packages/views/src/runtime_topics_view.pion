@@ -1,12 +1,13 @@
 // Pure runtime topic projections strictly conforming to `client/core-ts/src/shapes/`:
 // - `project_status` (`StatusView`, `shapes/common.ts` & `client/core-ts/src/status.ts`)
 // - `project_lock_prompts` (`LockPromptsView`, `shapes/lock.ts` & `client/core-ts/src/views/lock.ts`)
-// - `project_notices` (`NoticesView`, `shapes/common.ts` & `client/core-ts/src/notices.ts`)
+// - `notices_in_order` (`NoticesView`, `shapes/common.ts` & `client/core-ts/src/notices.ts`)
 // - `project_notify` (`NotifyView`, `shapes/prefs.ts` & `client/core-ts/src/attention.ts`)
 //
 // Zero static empty stubs: every projection computes deterministically from live inputs / SQLite.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "sql"
 import "store"
@@ -426,7 +427,6 @@ pub fn project_lock_prompts(
 // 3. `notices` & `notify` topics (`NoticesView`, `NotifyView`, `shapes/{common,prefs}.ts`)
 // ---------------------------------------------------------------------------
 
-pub fn notices_keep_limit() -> Int { 50 }
 pub fn notice_body_max_chars() -> Int { 140 }
 
 pub struct NoticeItemInput {
@@ -539,49 +539,23 @@ fn notice_to_json_rtv(n : NoticeItemInput, hide_preview : Bool, lang : String) -
   base_codec::json_obj(nf)
 }
 
-/// Project `notices` topic (`NoticesView`: `{ items }`, oldest first, capped at `KEEP = 20`),
-/// strictly isolated to `workspace_filter` when provided (`Some(ws)`).
-pub fn project_notices(
-  items : Array[NoticeItemInput],
-  workspace_filter : Option[String] = None,
-  lang : String = "zh",
-) -> base_codec::Json {
-  let filtered : Array[NoticeItemInput] = []
-  for i in 0..<items.length() {
-    let it = items[i]
-    match workspace_filter {
-      Some(ws) => if ws.length() > 0 && it.workspace != ws { continue }
-      None => ()
-    }
-    filtered.push(it)
-  }
-  // Sort oldest first (`at` ascending).
-  for i in 1..<filtered.length() {
-    let cur = filtered[i]
-    let mut j = i - 1
-    while j >= 0 && filtered[j].at > cur.at {
-      filtered[j + 1] = filtered[j]
-      j -= 1
-    }
-    filtered[j + 1] = cur
-  }
-  let keep = notices_keep_limit()
-  let start = if filtered.length() > keep { filtered.length() - keep } else { 0 }
-  let out : Array[base_codec::Json] = []
-  for i in start..<filtered.length() {
-    out.push(notice_to_json_rtv(filtered[i], false, lang))
-  }
-  base_codec::json_obj([("items", base_codec::json_arr(out))])
-}
-
 /// The `notices` topic of notices in the order given (`notices.ts` `value`: already a workspace's, or the latest `KEEP`
 /// of all of them).
-pub fn notices_in_order(items : Array[NoticeItemInput], lang : String = "zh") -> base_codec::Json {
-  let out : Array[base_codec::Json] = []
+pub fn notices_in_order(items : Array[NoticeItemInput]) -> core_bus::TypedNoticesView {
+  let out : Array[core_bus::TypedNotice] = []
   for n in items {
-    out.push(notice_to_json_rtv(n, false, lang))
+    out.push(core_bus::TypedNotice::{
+      id: n.id, kind: n.kind, station: n.station, workspace: n.workspace, station_id: n.station_id, session: n.session,
+      station_name: match n.station_name { Some("") => None; name => name },
+      thread: n.thread, seq: n.seq, title: n.title, body: truncate_notice_body_rtv(n.body, notice_body_max_chars()),
+      tag: n.tag, url: n.url, at: n.at,
+      target: match n.target {
+        Some(t) => Some(core_bus::TypedInboxTarget::{ route: j_str(t, "route"), station: j_opt_str(t, "station"), id: j_opt_str(t, "id") })
+        None => None
+      },
+    })
   }
-  base_codec::json_obj([("items", base_codec::json_arr(out))])
+  core_bus::TypedNoticesView::{ items: core_bus::Rows::of(out) }
 }
 
 fn str_in_rtv(xs : Array[String], s : String) -> Bool {

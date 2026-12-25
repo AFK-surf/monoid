@@ -204,7 +204,7 @@ fn attention_history_items(src : sfbase::Source, w : sfbase::Workspace) -> Array
 
 /// Whether a notice of 最近通知记录 opens beside the inbox: a chat's (a session, no settings target).
 fn attention_history_opens_here(notice : core_bus::TypedNotice) -> Bool {
-  notice.session != "" && !notice.has_target
+  notice.session != "" && notice.target is None
 }
 
 /// Open a system item of 待处理 over the inbox: a device's pairing (`lock_pair`), an approval waiting (`lock_pending`)
@@ -260,9 +260,9 @@ fn attention_open_history(src : sfbase::Source, w : sfbase::Workspace, notice : 
     station: notice.station,
     session: notice.session,
     title: notice.title,
-    station_name: notice.station_name,
+    station_name: notice.station_name.unwrap_or(""),
   }
-  if notice.seq > 0.0 { sfbase::go_to(chat, notice.seq, ask=true) }
+  if notice.seq is Some(n) && n > 0 { sfbase::go_to(chat, n.to_double(), ask=true) }
   sfbase::history_push()
   let pages = sfbase::app.nav.pages()
   if pages.length() > 0 && pages[0] == .Place("attention") {

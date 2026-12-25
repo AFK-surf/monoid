@@ -54,9 +54,8 @@ pub fn archive_node(v : view::View, src : sfbase::Source, core : settings::Core,
   }
   let read = fn() { (core.topic)("archive", asked()).get() }
   // (what the core last answered: shown while what is asked now (other words, a page more) has not come)
-  // (the core's value, a new JSON each time it changes: told by its object)
-  let last : signals::Signal[Option[codec::Json]] = signals::signal_by(Option::None, same=fn(a, b) { physical_equal(a, b) })
-  let last_days : signals::Ref[(Option[codec::Json], ImmArray[core_bus::TypedArchiveDay])] = signals::ref_new((Option::None, []))
+  // (the core's value, another each time it changes: told by its object)
+  let last : signals::Signal[Option[core_bus::TypedArchiveView]] = signals::signal_by(Option::None, same=fn(a, b) { physical_equal(a, b) })
   // (another workspace's filter and page size are none of this one's; returning to the same workspace keeps them)
   let seen_ws : signals::Ref[String] = signals::ref_new(signals::untracked(fn() { here().workspace }))
   v.reacts(fn() { here().workspace }, fn(cur) {
@@ -65,22 +64,21 @@ pub fn archive_node(v : view::View, src : sfbase::Source, core : settings::Core,
       tag.set(Option::None)
       include_subchats.set(false)
       limit.set(archive_page_size)
-      last_days.v = (Option::None, [])
       last.set(Option::None)
     }
     seen_ws.v = cur
   }, at_start=false)
   v.reacts(read, fn(r) {
-    let now = r.value
-    if now is Some(_) {
-      sfbase::archive_days_held(last_days, now) |> ignore
-      last.set(now)
-    }
+    let now = sfbase::archive_view_of(r.value)
+    if now is Some(_) { last.set(now) }
   })
   let view = fn() { last.get() }
-  let days = fn() { sfbase::archive_days_held(last_days, view()) }
-  let wait = fn() { settings::field(view(), "wait") }
-  let reading = fn() { view() is Option::None || (days().length() == 0 && note_waits(wait())) }
+  let days = fn() { sfbase::archive_days_of(view()) }
+  let failing = fn() { sfbase::usage_wait_failing(collections::opt_map(view(), fn(v) { v.wait })) }
+  let note = fn() { match view() { Some(v) => v.note.unwrap_or(""); None => "" } }
+  let reading = fn() {
+    match view() { Some(v) => v.days.items.length() == 0 && (v.wait.reading || failing().length() > 0); None => true }
+  }
   // (each block by what it is: each chat by its station and session; kept by key as the core's value changes, so a
   // block reading its own is told only as that one changes, comes or goes: View::keyed_by)
   let listed : signals::KeyedList[String, (String, ArchivePart)] = v.keyed_by(fn() {
@@ -88,7 +86,7 @@ pub fn archive_node(v : view::View, src : sfbase::Source, core : settings::Core,
     for d in days() {
       let label = d.label
       out.push(("day/" + label, .ArchiveDay(label)))
-      for it in d.items {
+      for it in d.items.items {
         out.push(("row/" + it.station + "/" + it.session, .ArchiveRow(it)))
       }
     }
@@ -106,13 +104,13 @@ pub fn archive_node(v : view::View, src : sfbase::Source, core : settings::Core,
       out.push("wait")
       return out
     }
-    for i, _ in settings::items(view(), "errors") {
-      out.push("error/" + i.to_string())
+    if view() is Some(v) {
+      for i in 0..<v.errors.items.length() { out.push("error/" + i.to_string()) }
     }
-    if settings::text(view(), "note") != "" {
+    if note() != "" {
       out.push("note")
     }
-    if days().length() == 0 && q.get() == "" && !filtered() && settings::number(view(), "subchatsHidden") <= 0.0 {
+    if days().length() == 0 && q.get() == "" && !filtered() && !(view() is Some(v) && v.subchats_hidden > 0) {
       out.push("empty")
     }
     out.extend(listed.keys())
@@ -145,7 +143,7 @@ pub fn archive_node(v : view::View, src : sfbase::Source, core : settings::Core,
     }
   }
   // (near the last it holds while the core has more: a page more, once for what was answered)
-  let more = fn() { settings::flag(view(), "more") && read().value is Some(_) }
+  let more = fn() { view() is Some(v) && v.more && read().value is Some(_) }
   let ask_more = fn() { limit.set(limit.untracked() + archive_page_size) }
   let filter_label = fn() {
     let summary = archive_filter_summary(tag_now(), include_subchats=include_subchats.get())
@@ -195,13 +193,13 @@ pub fn archive_node(v : view::View, src : sfbase::Source, core : settings::Core,
           _ => ""
         }
       }, note=fn() {
-        sf::WaitNote::{ reading: true, text: "", failing: settings::failing_of(wait()) }
+        sf::WaitNote::{ reading: true, text: "", failing: failing() }
       }, loc="src/sfpages/archive_node.pion@stillfail")
-      "note" => sf::page_said_node(b, fn() { settings::text(view(), "note") }, loc="src/sfpages/archive_node.pion@stillfail")
+      "note" => sf::page_said_node(b, note, loc="src/sfpages/archive_node.pion@stillfail")
       "empty" => sf::page_said_node(b, fn() { sf::t("android-misc.archive.note") }, loc="src/sfpages/archive_node.pion@stillfail")
       _ if key.starts_with("error/") => {
         let i = collections::str_iter(utf16::exact_view(key, start=6)).fold(init=0, fn(n, ch) { n * 10 + (ch.to_int() - '0'.to_int()) })
-        sf::page_said_node(b, fn() { settings::text(collections::arr_get(settings::items(view(), "errors"), i), "text") }, bad=true, loc="src/sfpages/archive_node.pion@stillfail")
+        sf::page_said_node(b, fn() { match view() { Some(v) if i < v.errors.items.length() => v.errors.items[i].text; _ => "" } }, bad=true, loc="src/sfpages/archive_node.pion@stillfail")
       }
       // (made once for its key alone where the list takes none: its kind by its key)
       // (made once for its key alone where the list takes none: its kind by its key)
@@ -236,15 +234,6 @@ fn archive_entry_same(a : (String, ArchivePart), b : (String, ArchivePart)) -> B
 enum ArchivePart {
   ArchiveDay(String)
   ArchiveRow(core_bus::TypedArchiveItem)
-}
-
-///|
-/// Whether the archive's note says it still waits for a station (failing_of's, the settings' parts).
-fn note_waits(note : Option[codec::Json]) -> Bool {
-  match note {
-    Some(codec::Json::Object(_)) => settings::flag(note, "reading") || settings::failing_of(note).length() > 0
-    _ => false
-  }
 }
 
 ///|
@@ -287,7 +276,7 @@ pub fn archive_filter_put(p : collections::OrderedMap[String, codec::Json], tag 
 }
 
 ///|
-pub fn archive_filter_all(v : Option[codec::Json], tag : Option[String]) -> Array[String] {
+pub fn archive_filter_all(v : Option[core_bus::TypedArchiveView], tag : Option[String]) -> Array[String] {
   let out : Array[String] = []
   let add = fn(k : String) {
     if !out.contains(k) {
@@ -298,17 +287,14 @@ pub fn archive_filter_all(v : Option[codec::Json], tag : Option[String]) -> Arra
     Some(t) => add("t:" + t)
     Option::None => ()
   }
-  for t in settings::items(v, "tags") {
-    match t {
-      codec::Json::String(name) if name != "" => add("t:" + name)
-      _ => ()
-    }
+  if v is Some(x) && x.tags is Some(tags) {
+    for name in tags.items { if name != "" { add("t:" + name) } }
   }
   out
 }
 
 ///|
-pub fn archive_filter_keys(v : Option[codec::Json], tag : Option[String]) -> Array[String] {
+pub fn archive_filter_keys(v : Option[core_bus::TypedArchiveView], tag : Option[String]) -> Array[String] {
   let all = archive_filter_all(v, tag)
   let out : Array[String] = []
   let mut tags = 0
@@ -318,7 +304,7 @@ pub fn archive_filter_keys(v : Option[codec::Json], tag : Option[String]) -> Arr
     }
     tags += 1
   }
-  if settings::flag(v, "moreFilters") || out.length() < all.length() {
+  if (v is Some(x) && x.more_filters) || out.length() < all.length() {
     out.push("m")
   }
   out
@@ -400,7 +386,7 @@ fn archive_filter_items_of(j : codec::Json) -> Array[(String, String, Int)] {
 ///|
 /// Archive filter state bound into the desktop sidebar's `chats_view_panel` when `shown == "archive"`.
 pub struct ArchiveFilter {
-  pub value : () -> Option[codec::Json]
+  pub value : () -> Option[core_bus::TypedArchiveView]
   pub tag : signals::Signal[Option[String]]
   pub include_subchats : signals::Signal[Bool]
   pub on_change : () -> Unit
@@ -414,13 +400,13 @@ pub fn archive_filter_active(tag : Option[String], include_subchats? : Bool) -> 
 }
 
 ///|
-pub fn archive_filter_has_candidates(v : Option[codec::Json], tag : Option[String]) -> Bool {
-  !archive_filter_all(v, tag).is_empty() || settings::flag(v, "moreFilters")
+pub fn archive_filter_has_candidates(v : Option[core_bus::TypedArchiveView], tag : Option[String]) -> Bool {
+  !archive_filter_all(v, tag).is_empty() || (v is Some(x) && x.more_filters)
 }
 
 ///|
-pub fn archive_filter_has_more(v : Option[codec::Json], tag : Option[String]) -> Bool {
-  settings::flag(v, "moreFilters") || archive_filter_keys(v, tag).contains("m")
+pub fn archive_filter_has_more(v : Option[core_bus::TypedArchiveView], tag : Option[String]) -> Bool {
+  (v is Some(x) && x.more_filters) || archive_filter_keys(v, tag).contains("m")
 }
 
 ///|
@@ -442,7 +428,7 @@ pub fn archive_filter_summary(tag : Option[String], include_subchats? : Bool) ->
 /// is unavailable.
 fn archive_filter_more_panel(
   from : sf::Anchor,
-  v : () -> Option[codec::Json],
+  v : () -> Option[core_bus::TypedArchiveView],
   tag : signals::Signal[Option[String]],
   include_subchats : signals::Signal[Bool],
   asked_again : () -> Unit,
@@ -534,9 +520,10 @@ fn archive_filter_more_panel(
     // (react to incremental archive sync updating `v` while the panel stays open, including after reaching `more: false`)
     let sync_sig = fn() -> String {
       let cur = v()
-      let fv = settings::text(cur, "filtersVersion")
-      let total = settings::number(cur, "total").to_int().to_string()
-      let more = if settings::flag(cur, "moreFilters") { "1" } else { "0" }
+      let (fv, total, more) = match cur {
+        Some(x) => (x.filters_version.unwrap_or(""), x.total.to_string(), if x.more_filters { "1" } else { "0" })
+        None => ("", "0", "0")
+      }
       let subs = if include_subchats.get() { "1" } else { "0" }
       subs + "\u{2}" + fv + "\u{2}" + total + "\u{2}" + more + "\u{2}" + archive_filter_all(cur, Option::None).join("\u{1}")
     }
@@ -652,7 +639,7 @@ fn archive_filter_more_panel(
 /// capsules with concentric `×` clear buttons matching `sidebar.pion`'s `active_filter_bar_node`.
 pub fn archive_active_filter_bar_node(
   parent : view::View,
-  v : () -> Option[codec::Json],
+  v : () -> Option[core_bus::TypedArchiveView],
   tag : signals::Signal[Option[String]],
   include_subchats : signals::Signal[Bool],
   asked_again : () -> Unit,
@@ -758,7 +745,7 @@ fn archive_row_node(r : view::View, src : sfbase::Source, core : settings::Core,
     }, tail=fn(a) {
       let how = fn() { it().how }
       a.says(.By(fn() { if how() == "" { Option::None } else { Some(view::said(view::Role::Text, label=how())) } }), loc="src/sfpages/archive_node.pion@stillfail") |> ignore
-      sf::words_node(a, fn() { collections::arr_filter([it().place, it().clock], fn(s) { s != "" }).join("  ") }, fn() {
+      sf::words_node(a, fn() { collections::arr_filter([it().place.unwrap_or(""), it().clock], fn(s) { s != "" }).join("  ") }, fn() {
         archive_when
       }, loc="src/sfpages/archive_node.pion@stillfail")
       |> ignore
@@ -853,7 +840,7 @@ fn archive_key_look(k : view::View, last : () -> Bool) -> () -> Double {
 /// said as it is pressed, the core's list having it back at once; the station's answer said only when it is a no.
 fn archive_restore_from(src : sfbase::Source, it : core_bus::TypedArchiveItem) -> Unit {
   let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(it.station)), ("session", codec::Json::String(it.session))])
-  if it.thread is Some(n) { p.set("thread", codec::Json::Number(n, Option::None)) }
+  if it.thread is Some(n) { p.set("thread", codec::Json::Number(n.to_double(), Option::None)) }
   (sfbase::archive_undo(src, p))()
 }
 
@@ -873,7 +860,7 @@ fn archive_sample_node(s : view::View, src : sfbase::Source, core : settings::Co
   sf::day_heading_node(s, fn() { sf::sample_words(2) }, wide_in=0.0, loc="src/sfpages/archive_node.pion@stillfail")
   let rows = [(7, 4), (10, 5), (6, 4), (12, 6), (8, 4), (9, 5), (5, 4)]
   for i, n in rows {
-    let it = core_bus::TypedArchiveItem::{ ..sfbase::archive_empty_item(), station: "sample", session: "sample" + i.to_string(), title: sf::sample_words(n.0), place: sf::sample_words(n.1), clock: sf::sample_words(3) }
+    let it = core_bus::TypedArchiveItem::{ ..sfbase::archive_empty_item(), station: "sample", session: "sample" + i.to_string(), title: sf::sample_words(n.0), place: Some(sf::sample_words(n.1)), clock: sf::sample_words(3) }
     archive_row_node(s, src, core.quiet(), fn() { it })
   }
 }

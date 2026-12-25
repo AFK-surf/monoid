@@ -1061,13 +1061,15 @@ pub fn fix_triage_phase2_notices() -> codec::Json {
       ("kind", codec::Json::String(kind)),
       ("workspace", codec::Json::String(ws)),
       ("station", codec::Json::String(station)),
+      ("stationId", codec::Json::String(utf16::exact_view(station, start=ws.length() + 1))),
       ("stationName", codec::Json::String(station_name)),
+      ("session", codec::Json::String(session)),
       ("title", codec::Json::String(title)),
       ("body", codec::Json::String(body)),
+      ("url", codec::Json::String("")),
       ("tag", codec::Json::String(station + ":" + title)),
       ("at", n(-mins * 60000.0)),
     ])
-    if session != "" { m.set("session", codec::Json::String(session)) }
     if seq > 0.0 { m.set("seq", n(seq)) }
     if route != "" {
       m.set("target", codec::Json::Object(collections::ordered_map_from_array([

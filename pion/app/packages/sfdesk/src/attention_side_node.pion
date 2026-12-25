@@ -334,7 +334,7 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
       if wide.attention_tab.get() == "history" {
         for idx, n in attention_history_items(src, w) {
           let nid = match n.id {
-            "" => n.tag + "@" + n.at.to_int64().to_string() + "#" + idx.to_string()
+            "" => n.tag + "@" + n.at.to_string() + "#" + idx.to_string()
             s => s
           }
           rows.push(("h/" + nid, n))

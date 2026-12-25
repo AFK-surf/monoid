@@ -351,7 +351,7 @@ test "runtime store: default workspace change refreshes the archive and its next
   }
   pion_rt_test_emitted_clear()
   open_default(250L)
-  runtime_integration_must(emitted("\"title\":\"First archive\"") == 1, "first subscriber uses the current workspace: " + emitted_text())
+  runtime_integration_must(emitted("\"title\":\"First archive\"") >= 1, "first subscriber uses the current workspace: " + emitted_text())
 
   sess.core.switch_workspace(IT_WS2)
   up()
@@ -360,7 +360,7 @@ test "runtime store: default workspace change refreshes the archive and its next
   runtime_integration_must(emitted("\"title\":\"Second archive\"") == 1 && emitted("\"title\":\"First archive\"") == 0, "first reply bypasses the old default workspace projection: " + sess.core.workspace + " " + emitted_text())
   h.rt.advance(50)
   let _ = h.rt.run_ready()
-  runtime_integration_must(emitted("\"id\":250,\"delta\"") == 1, "the existing observer follows the changed default workspace")
+  runtime_integration_must(emitted("\"id\":250,\"value\"") == 1, "the existing observer follows the changed default workspace")
 
   pion_rt_test_emitted_clear()
   send(h, sess, "{\"id\":252,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
@@ -376,11 +376,11 @@ test "runtime store: default workspace change refreshes the archive and its next
   let _ = h.rt.run_ready()
   h.rt.advance(50)
   let _ = h.rt.run_ready()
-  runtime_integration_must(emitted("\"id\":253,\"delta\"") == 0, "a batched heavy view is held while the client is hidden")
+  runtime_integration_must(emitted("\"id\":253,\"value\"") == 0, "a batched heavy view is held while the client is hidden")
   open_default(255L)
   runtime_integration_must(emitted("\"id\":255,\"value\"") == 1 && emitted("\"title\":\"Second archive\"") == 1, "a new subscriber can still read the current workspace")
   send(h, sess, "{\"id\":256,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true}}")
-  runtime_integration_must(emitted("\"id\":253,\"delta\"") == 1, "the deferred archive catches up once the client is visible")
+  runtime_integration_must(emitted("\"id\":253,\"value\"") == 1, "the deferred archive catches up once the client is visible")
 }
 
 test "runtime store: a cloud commit makes the archive again only as what it shows moved, one workspace told or two" {

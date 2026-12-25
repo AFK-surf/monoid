@@ -3,6 +3,7 @@
 // one station's archive moving reads that station's alone, and what the page does not show makes no page of it.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "protocol"
 import "sql"
@@ -271,7 +272,7 @@ test "archive of one's own: more of it loaded reads each station's larger window
 
 /// What page `id` shows now, as it was last told.
 fn amr_told(core : ClientCore, id : Int64) -> String {
-  match core.router.active_sub_value(id) { Some(v) => base_codec::json_stringify(v); None => "" }
+  match core.router.active_sub_view(id) { Some(v) => core_bus::view_text(v).1; None => "" }
 }
 
 /// Another subscription of the very page 1 is of.

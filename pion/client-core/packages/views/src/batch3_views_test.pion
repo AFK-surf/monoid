@@ -6,6 +6,7 @@
 // - `project_fleet`, `project_usage`, `project_agent_rates`, `project_chat_jobs`, `project_long_jobs`
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "protocol"
 import "shell"
@@ -495,7 +496,7 @@ test "Batch 3: search, chatSearch, settings, stationUpdates, archive (archived=1
   assert(j_bool(upd_items[0], "stale"))
 
   let arch_j = match project_archive(db, "ws-1", briefs, now_ms) {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => b3_archive_json(v)
     sql::SqlResult::Err(_) => panic("archive failed")
   }
   let arch_days = j_arr(arch_j, "days")
@@ -562,7 +563,7 @@ test "Batch 3: archive LIKE patterns, per-station search_cache reuse, and lazy l
   let sc : Map[String, (String, Array[ArchivedRow])] = Map::new()
   let mut offset_calls = 0
   let r1 = match project_archive(db, "ws-1", briefs, now_ms, search_cache=Some(sc), query="warp", limit=1, offset_at=fn(_) { offset_calls += 1; 0 }) {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => b3_archive_json(v)
     sql::SqlResult::Err(_) => panic("archive search 1 failed")
   }
   assert_opt_eq(j_opt_int(r1, "total"), Some(3))
@@ -579,7 +580,7 @@ test "Batch 3: archive LIKE patterns, per-station search_cache reuse, and lazy l
   // Warm repeat with the same query runs zero SQL queries for cached stations.
   fake.archive_queries.clear()
   let _ = match project_archive(db, "ws-1", briefs, now_ms, search_cache=Some(sc), query="warp", limit=1) {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => b3_archive_json(v)
     sql::SqlResult::Err(_) => panic("archive search warm failed")
   }
   assert_eq(fake.archive_queries.length(), 0)
@@ -587,7 +588,7 @@ test "Batch 3: archive LIKE patterns, per-station search_cache reuse, and lazy l
   // Invalidating st-1 alone re-queries ONLY st-1 while st-2 stays cached.
   sc.remove("ws-1/st-1")
   let r2 = match project_archive(db, "ws-1", briefs, now_ms, search_cache=Some(sc), query="warp", limit=5) {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => b3_archive_json(v)
     sql::SqlResult::Err(_) => panic("archive search 2 failed")
   }
   assert_eq(fake.archive_queries.length(), 1)
@@ -602,7 +603,7 @@ test "Batch 3: archive LIKE patterns, per-station search_cache reuse, and lazy l
 
   // Clearing the query releases retained search_cache entries.
   let _ = match project_archive(db, "ws-1", briefs, now_ms, search_cache=Some(sc), query="", limit=5) {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => b3_archive_json(v)
     sql::SqlResult::Err(_) => panic("archive clear failed")
   }
   assert_eq(sc.length(), 0)
@@ -799,4 +800,9 @@ test "profiles: grouped as views/profiles.ts groups them, a model server its sta
   if group_title_mpv("local", "zh") != i18n::tr("zh", "core-views.profiles.group.local") {
     panic("title")
   }
+}
+
+/// The archive as it is sent.
+fn b3_archive_json(v : core_bus::TypedArchiveView) -> base_codec::Json {
+  match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::Archive(v)).1) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("not JSON") }
 }

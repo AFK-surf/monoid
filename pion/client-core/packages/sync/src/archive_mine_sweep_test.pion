@@ -2,6 +2,7 @@
 // workspace showing each viewer their own chats alone. A sweep of a station's archive makes it once a page that brought
 // something and never for pages as kept, its note of being read shown where the page says one.
 
+import "core_bus"
 import "base_codec"
 import "effect"
 import "protocol"
@@ -22,11 +23,6 @@ fn asw_said(xs : Array[Int]) -> String {
   let out : Array[String] = []
   for x in xs { out.push(x.to_string()) }
   out.join(",")
-}
-
-/// Whether a page says a station of it is being read.
-fn asw_reading(page : base_codec::Json) -> Bool {
-  match base_codec::json_get(page, "wait") { Some(w) => base_codec::json_get(w, "reading") is Some(base_codec::Json::Bool(true)); None => false }
 }
 
 /// A page of a station's archive: its own chats `from` till `to` (as `amr_core` puts them), titled `T<n>` and `extra`.
@@ -95,7 +91,7 @@ test "archive of every chat: an older row read anew is shown on the page that ho
     let v = core.evaluate_view_topic(id, topic)
     if topic.name == "archive" {
       made[0] += 1
-      let reading = match v { Some(protocol::CoreEvent::Value(_, j, _)) => asw_reading(j); _ => panic("no page") }
+      let reading = match v { Some(protocol::CoreEvent::View(_, core_bus::TypedView::Archive(a))) => a.wait.reading; _ => panic("no page") }
       whose.push(id.to_string() + (if reading { " being read" } else { " read" }))
     }
     v
@@ -156,7 +152,7 @@ test "archive of one's own: chats taken out of it here leave its page as full as
   let _ = core.handle_wire("{\"id\":5,\"subscribe\":{\"topic\":\"archive\",\"scope\":\"" + AMR_WS + "\",\"limit\":2}}")
   amr_settle(core, rt)
   let shows = fn(titles : Array[String]) -> Bool {
-    let v = match core.router.active_sub_value(5L) { Some(v) => base_codec::json_stringify(v); None => "" }
+    let v = amr_told(core, 5L)
     for t in titles { if !v.contains("\"" + t + "\"") { return false } }
     true
   }
@@ -228,7 +224,7 @@ test "archive of one's own: a searched page says its station is being read, then
   let _ = core.handle_wire("{\"id\":5,\"subscribe\":{\"topic\":\"archive\",\"scope\":\"" + AMR_WS + "\",\"project\":\"p1\"}}")
   amr_settle(core, rt)
   let reading = fn(id : Int64) -> Bool {
-    match core.router.active_sub_value(id) { Some(v) => asw_reading(v); None => false }
+    core.router.active_sub_view(id) is Some(core_bus::TypedView::Archive(v)) && v.wait.reading
   }
   let made = asw_count(core)
   let _ = asw_sweep(core, rt, st, made, fn(_) { "" })
