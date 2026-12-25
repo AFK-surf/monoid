@@ -53,6 +53,8 @@ test "account rebuild rescues migrated workspace_chat_ref rows and skips invalid
   arc_must(db.exec("INSERT INTO workspace_chat_ref (ws, station, chat, opened_ord, freq_count, freq_at) VALUES ('" + ws + "', '" + st + "', 'dead', 0, 0, 0)") is sql::SqlResult::Ok(_), "seed dead")
   arc_must(db.exec("INSERT INTO workspace_chat_ref (ws, station, chat, opened_ord, freq_count, freq_at) VALUES ('" + ws + "', '" + st + "', 'bad-fc', 0, 10001, 50)") is sql::SqlResult::Ok(_), "seed bad fc")
   arc_must(db.exec("INSERT INTO workspace_chat_ref (ws, station, chat, opened_ord, freq_count, freq_at) VALUES ('', '" + st + "', 'bad-ws', 1, 0, 0)") is sql::SqlResult::Ok(_), "seed bad ws")
+  arc_must(db.exec(store::NOTICE_ITEM_DDL) is sql::SqlResult::Ok(_), "notice rows")
+  arc_must(db.exec("INSERT INTO notice_item (ws, slot, n, json) VALUES ('ws-rec', 2, 52, '{\"id\":\"n1\",\"kind\":\"done\"}'), ('ws-rec', 3, 4, '{\"id\":\"n2\",\"kind\":\"done\"}'), ('ws-rec', 5, 5, '{')") is sql::SqlResult::Ok(_), "seed notices")
   db.close()
 
   let (rebuilt, ro) = match rebuild_account(bridge, name, "") {
@@ -70,6 +72,10 @@ test "account rebuild rescues migrated workspace_chat_ref rows and skips invalid
     sql::SqlResult::Err(e) => panic(e.message)
   }
   arc_must(frec.length() == 3 && frec.get(st + "\u{1}c1") == Some((3, 120L)) && frec.get(st + "\u{1}c3") == Some((2, 110L)) && frec.get(st + "\u{1}c4") == Some((1, 200L)), "frecency rescued")
+  match store::notice_items_kept(rebuilt, ws) {
+    sql::SqlResult::Ok(xs) => arc_must(base_codec::json_stringify(base_codec::json_arr(xs)) == "[{\"id\":\"n1\",\"kind\":\"done\"}]", "notices rescued, those not of their shape skipped")
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
   let total = match rebuilt.all("SELECT count(*) FROM workspace_chat_ref") {
     sql::SqlResult::Ok(rows) => sql::col_int(rows[0], 0)
     sql::SqlResult::Err(e) => panic(e.message)

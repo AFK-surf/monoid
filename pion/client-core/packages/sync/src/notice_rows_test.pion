@@ -1,0 +1,277 @@
+// A workspace's notices kept a row each (store's notice_rows.pion): the document from before taken in whole or not at
+// all, one new notice one row written, an older app's document read again, what cannot be read never written over.
+
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+struct NrtRig {
+  rt : effect::Runtime
+  sh : sqlite_shell::SqliteShell
+  c : ClientCore
+  name : String
+  sql_n : Array[Int64]
+  fail : Array[Bool]
+}
+
+// (a core on `name`'s database, the table as the test left it: `w194_setup_core` makes it)
+fn nrt_core(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String) -> NrtRig {
+  let sql_n = [0L]
+  let fail = [false]
+  let c = w194_setup_core(rt, sh, name, sql_n, [0L], fail, [5L], made=false)
+  NrtRig::{ rt, sh, c, name, sql_n, fail }
+}
+
+fn nrt_open(name : String) -> NrtRig {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account(name)
+  nrt_core(rt, sh, name)
+}
+
+fn NrtRig::again(self : NrtRig) -> NrtRig {
+  self.c.db.close()
+  nrt_core(self.rt, self.sh, self.name)
+}
+
+fn NrtRig::done(self : NrtRig) -> Unit {
+  self.c.db.close()
+  self.sh.dispose()
+}
+
+fn nrt_doc(ids : Array[String]) -> String {
+  let xs : Array[String] = []
+  for id in ids { xs.push("{\"id\":\"" + id + "\",\"kind\":\"done\",\"station\":\"" + ch_st("st1") + "\",\"workspace\":\"" + CH_WS + "\",\"title\":\"" + id + "\",\"at\":1}") }
+  "[" + xs.join(",") + "]"
+}
+
+fn nrt_former(db : sql::Sql) -> Option[String] {
+  wpk_ok(store::get_workspace_pref(db, CH_WS, store::NOTICES_FORMER_PREF), "former")
+}
+
+fn nrt_push(c : ClientCore, id : String, name : Option[String]) -> Unit {
+  let j = match base_codec::json_parse(nrt_doc([id])) { base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs[0]; _ => panic("doc") }
+  match nc_item_from_json(j) {
+    Some(n) => c.notices.heard.push_system(CH_WS, views::NoticeItemInput::{ ..n, station_name: name })
+    None => panic("item")
+  }
+}
+
+fn nrt_save(c : ClientCore) -> Unit {
+  c.notices_save_ws_soon(CH_WS)
+  c.flush_notices_saves()
+}
+
+fn nrt_ids(c : ClientCore) -> String {
+  let out : Array[String] = []
+  for n in c.notices_items(Some(CH_WS)) { out.push(n.id) }
+  out.join(",")
+}
+
+// (as the rows have it: each one's place and id)
+fn nrt_rows(db : sql::Sql) -> String {
+  let out : Array[String] = []
+  for r in mt_rows(db, "SELECT slot, n, json_extract(json, '$.id') FROM notice_item ORDER BY n") {
+    wpk_must(sql::col_int64(r, 0) == sql::col_int64(r, 1) % store::NOTICE_SLOTS, "slot of n")
+    out.push(sql::col_int64(r, 1).to_string() + ":" + sql::col_text(r, 2))
+  }
+  out.join(",")
+}
+
+test "notice rows: as many places as a workspace keeps notices" {
+  wpk_must(store::NOTICE_SLOTS == present::notices_keep().to_int64(), "slots")
+}
+
+test "notice rows: reading makes no table and writes nothing, the first keeping takes the document in" {
+  let r = nrt_open("nrt-first")
+  wpk_ok(store::put_workspace_pref(r.c.db, CH_WS, store::NOTICES_FORMER_PREF, nrt_doc(["a", "b"])), "seed")
+  let r = r.again()
+  let db = r.c.db
+  let gen = db.write_generation()
+  wpk_must(nrt_ids(r.c) == "a,b", "the document shown: " + nrt_ids(r.c))
+  wpk_must(db.write_generation() == gen && !wpk_ok(store::notice_items_made(db), "made"), "a read wrote")
+  nrt_push(r.c, "c", None)
+  nrt_save(r.c)
+  wpk_must(nrt_rows(db) == "0:a,1:b,2:c" && nrt_former(db).is_none(), "taken in: " + nrt_rows(db))
+  wpk_must(!db.has_soon_open(), "in a transaction of its own")
+  let r = r.again()
+  wpk_must(nrt_ids(r.c) == "a,b,c", "after a restart: " + nrt_ids(r.c))
+  r.done()
+}
+
+test "notice rows: a first keeping that fails leaves the document and no table, and is made the next time" {
+  let r = nrt_open("nrt-fail")
+  let db = r.c.db
+  wpk_ok(store::put_workspace_pref(db, CH_WS, store::NOTICES_FORMER_PREF, nrt_doc(["a"])), "seed")
+  nrt_push(r.c, "b", None)
+  r.fail[0] = true
+  nrt_save(r.c)
+  r.fail[0] = false
+  wpk_must(!wpk_ok(store::notice_items_made(db), "made") && nrt_former(db) == Some(nrt_doc(["a"])), "went back whole")
+  wpk_must(r.c.notices.dirty_ws.contains(CH_WS), "still to be kept")
+  r.sh.fail_commits = 1
+  r.c.flush_notices_saves()
+  wpk_must(!wpk_ok(store::notice_items_made(db), "made") && nrt_former(db) == Some(nrt_doc(["a"])), "went back whole at its commit")
+  r.c.flush_notices_saves()
+  wpk_must(nrt_rows(db) == "0:a,1:b" && nrt_former(db).is_none() && r.c.notices.dirty_ws.length() == 0, "made the next time")
+  r.done()
+}
+
+test "notice rows: the first keeping waits out a burst's savepoint" {
+  let r = nrt_open("nrt-savepoint")
+  let db = r.c.db
+  wpk_ok(r.c.put_workspace_pref_soon(CH_WS, "links", "[]"), "deferred batch")
+  nrt_push(r.c, "a", None)
+  let sp = sql::Burst::new(db)
+  wpk_ok(sp.begin(), "savepoint")
+  nrt_save(r.c)
+  wpk_must(db.in_savepoint() && r.c.notices.dirty_ws.contains(CH_WS), "waits")
+  wpk_ok(sp.commit(), "burst")
+  wpk_must(!wpk_ok(store::notice_items_made(db), "made"), "not made under it")
+  r.c.flush_notices_saves()
+  wpk_must(nrt_rows(db) == "0:a", "made after")
+  r.done()
+}
+
+test "notice rows: a new notice writes one row, over the one it pushes out" {
+  let r = nrt_open("nrt-ring")
+  let db = r.c.db
+  for i in 0..<50 { nrt_push(r.c, "s" + i.to_string(), None) }
+  nrt_save(r.c)
+  let changed = fn() -> Int64 { sql::col_int64(mt_rows(db, "SELECT total_changes()")[0], 0) }
+  for i in 50..<103 {
+    nrt_push(r.c, "s" + i.to_string(), None)
+    let was = changed()
+    nrt_save(r.c)
+    wpk_must(changed() - was == 1L, "rows written for one notice: " + (changed() - was).to_string())
+  }
+  wpk_must(sql::col_int64(mt_rows(db, "SELECT count(*) * 1000 + min(n) FROM notice_item")[0], 0) == 50053L, "the latest 50: " + nrt_rows(db))
+  let was = changed()
+  nrt_save(r.c)
+  wpk_must(changed() == was, "nothing new, nothing written")
+  // (a station's name said later is put in its own rows)
+  r.c.notices.heard.set_station_name(CH_WS, ch_st("st1"), "Maple")
+  nrt_save(r.c)
+  wpk_must(changed() - was == 50L, "named: " + (changed() - was).to_string())
+  wpk_ok(db.flush_soon(), "commit")
+  let shown = nrt_ids(r.c)
+  let r = r.again()
+  wpk_must(nrt_ids(r.c) == shown && r.c.notices_items(Some(CH_WS))[0].station_name == Some("Maple"), "after a restart")
+  r.done()
+}
+
+test "notice rows: a document an older app wrote since is taken in after the rows" {
+  let r = nrt_open("nrt-older")
+  nrt_push(r.c, "a", None)
+  nrt_push(r.c, "b", None)
+  nrt_save(r.c)
+  wpk_ok(store::put_workspace_pref(r.c.db, CH_WS, store::NOTICES_FORMER_PREF, nrt_doc(["x", "y"])), "older app")
+  let r = r.again()
+  wpk_must(nrt_ids(r.c) == "a,b,x,y", "both shown: " + nrt_ids(r.c))
+  nrt_push(r.c, "c", None)
+  nrt_save(r.c)
+  wpk_must(nrt_rows(r.c.db) == "0:a,1:b,2:x,3:y,4:c" && nrt_former(r.c.db).is_none(), "taken in: " + nrt_rows(r.c.db))
+  r.done()
+}
+
+test "notice rows: what is not of its shape is never written over" {
+  for bad in ["{\"not\":1}", "[{\"id\":\"a\"}]", "[1"] {
+    let r = nrt_open("nrt-bad")
+    let db = r.c.db
+    mt_exec(db, "INSERT INTO workspace_pref (workspace, key, json) VALUES ('" + CH_WS + "', 'noticesHistory', '" + bad + "')")
+    nrt_push(r.c, "n", None)
+    nrt_save(r.c)
+    wpk_must(nrt_ids(r.c) == "n", "what is heard is still shown")
+    wpk_must(nrt_former(db) == Some(bad) && !wpk_ok(store::notice_items_made(db), "made") && r.c.notices.dirty_ws.contains(CH_WS), "left as it was: " + bad)
+    r.done()
+  }
+}
+
+test "notice rows: a read-only database is read, rows and document, and never written" {
+  let r = nrt_open("nrt-ro")
+  nrt_push(r.c, "a", None)
+  nrt_save(r.c)
+  wpk_ok(store::put_workspace_pref(r.c.db, CH_WS, store::NOTICES_FORMER_PREF, nrt_doc(["x"])), "older app")
+  let r = r.again()
+  let db = r.c.db
+  db.set_read_only(true)
+  nrt_push(r.c, "b", None)
+  nrt_save(r.c)
+  wpk_must(nrt_ids(r.c) == "a,x,b", "shown: " + nrt_ids(r.c))
+  wpk_must(nrt_rows(db) == "0:a" && nrt_former(db) == Some(nrt_doc(["x"])) && r.c.notices.dirty_ws.contains(CH_WS), "left as it was")
+  db.set_read_only(false)
+  r.c.flush_notices_saves()
+  wpk_must(nrt_rows(db) == "0:a,1:x,2:b" && nrt_former(db).is_none(), "kept once it may be: " + nrt_rows(db))
+  r.done()
+}
+
+test "notice rows: one notice of 50 is a page or two of the WAL, not the whole list" {
+  let (_, sh, c, _, _, path) = w194_open_wal("rows")
+  let db = c.db
+  w194_seed_ring(c, CH_WS, 50, 680)
+  nrt_save(c)
+  wpk_ok(db.flush_soon(), "seed")
+  let mut most = 0L
+  let mut all = 0L
+  for i in 0..<20 {
+    wpk_must(sql::col_int(mt_rows(db, "PRAGMA wal_checkpoint(TRUNCATE)")[0], 0) == 0, "clean WAL")
+    w194_emit_chat_notice(c, i)
+    c.flush_notices_saves()
+    wpk_ok(db.flush_soon(), "commit")
+    let (_, frames, _) = wci_ckpt_now(db)
+    all += frames
+    if frames > most { most = frames }
+  }
+  db.close()
+  sh.dispose()
+  w194_cleanup(path)
+  wpk_must(all >= 20L && most <= 2L, "frames of 20 notices: " + all.to_string() + ", the most of one: " + most.to_string())
+}
+
+test "notice rows: a workspace dropped takes its rows, another's stay, and it starts anew" {
+  let r = nrt_open("nrt-drop")
+  let db = r.c.db
+  nrt_push(r.c, "a", None)
+  nrt_save(r.c)
+  mt_exec(db, "INSERT INTO notice_item (ws, slot, n, json) VALUES ('other', 0, 0, '{\"id\":\"o\",\"kind\":\"done\"}')")
+  wpk_ok(exec_drop_workspace_sql(db, CH_WS, [ch_st("st1")]), "drop")
+  r.c.notices_drop_workspace(CH_WS)
+  wpk_must(nrt_rows(db) == "0:o", "its rows gone alone: " + nrt_rows(db))
+  nrt_push(r.c, "b", None)
+  nrt_save(r.c)
+  wpk_must(sql::col_int64(mt_rows(db, "SELECT count(*) FROM notice_item WHERE ws = '" + CH_WS + "'")[0], 0) == 1L, "anew")
+  r.done()
+}
+
+test "notice rows: the plan leaves the rows as the list is, whatever they held" {
+  // (every way 4 kept ids and a new one may stand in a list, against rows with a hole)
+  let ids : Map[String, (Int64, Bool)] = Map::new()
+  ids.set("a", (3L, false)); ids.set("b", (4L, true)); ids.set("c", (6L, false)); ids.set("d", (52L, false))
+  let held = store::NoticesHeld::{ ids, last: 52L }
+  let names = ["a", "b", "c", "d", "e"]
+  for code in 0..<3125 {
+    let list : Array[(String, Bool)] = []
+    let seen : Map[String, Bool] = Map::new()
+    let mut left = code
+    for _ in 0..<5 {
+      let id = names[left % 5]
+      left = left / 5
+      if !seen.contains(id) { seen.set(id, true); list.push((id, true)) }
+    }
+    let plan = store::notice_items_plan(held, list)
+    let slots : Map[Int64, (Int64, String)] = Map::new()
+    if !plan.anew { for id in ids.keys() { let n = ids.get(id).unwrap_or((-1L, false)).0; slots.set(n % store::NOTICE_SLOTS, (n, id)) } }
+    for w in plan.rows { slots.set(w.1 % store::NOTICE_SLOTS, (w.1, list[w.0].0)) }
+    wpk_must(slots.length() == list.length(), "rows held: " + code.to_string())
+    let mut before = -1L
+    for it in list {
+      let (n, named) = plan.held.ids.get(it.0).unwrap_or((-1L, false))
+      wpk_must(named && n > before && n <= plan.held.last && slots.get(n % store::NOTICE_SLOTS) == Some((n, it.0)), "place of " + it.0 + ": " + code.to_string())
+      before = n
+    }
+  }
+}

@@ -99,6 +99,9 @@ The account's SQLite: what is read of it, what is kept beside a record, and what
 - A workspace's records (`ws_records.pion`) are a row each, their tables made as a workspace's records are first read or
   written, never as the database opens (no schema version), a write touching only the rows it wins: never kept whole
   as one document, whose every row written read and wrote the workspace's whole.
+- A workspace's notices (`notice_rows.pion`) are a row each in as many places as it keeps, a new one over the oldest,
+  their table made as one is first kept: a read makes nothing, and neither rows nor the document from before that cannot
+  be read are written over.
 - An empty account database is made whole in one outer transaction, each install a savepoint of it so an optional one
   fails alone: no install begins a transaction of its own (a nested `BEGIN` fails).
 
