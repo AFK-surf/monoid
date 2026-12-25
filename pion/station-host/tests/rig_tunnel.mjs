@@ -2017,18 +2017,21 @@ test("R9: rig.* RPCs without pre-written grants.json, 20 MiB spooled file.put, o
         assert.equal(g.result?.job?.exitCode, 0);
       }, 15000, 200);
 
-      // P1-6: Pure rig MUST have pushed outbound `task.changed` to source peer!
-      await until(async () => {
-        assert.ok(receivedChanged.some((m) => m.workspace === "ws-r9" && m.request?.method === "task.changed"),
-          `expected outbound task.changed from pure rig, got: ${JSON.stringify(receivedChanged)}`);
-      }, 10000);
-
-      // 3. P1-3 (explicit `rig.revoke` stops running task immediately & preserves workdir).
-      const prepRev = await ask({ method: "task.prepare", session: "s-r9", key: "k-rev", spec: { name: "rev", command: "printf REVOKED-KEPT > kept.txt; sleep 30", small: true } });
+      // 3. P1-3 (explicit `rig.revoke` stops running task immediately & preserves workdir): the task to be stopped.
+      const prepRev = await ask({ method: "task.prepare", session: "s-r9", key: "k-rev", spec: { name: "rev", command: "printf REVOKED-KEPT > kept.txt; echo WRITTEN; sleep 30", small: true } });
       assert.equal(prepRev.error, undefined);
       const startRev = await ask({ method: "task.start", session: "s-r9", key: "k-rev" });
       assert.equal(startRev.error, undefined);
-      await delay(250);
+
+      // P1-6: Pure rig MUST have pushed outbound `task.changed` to source peer!
+      // (and the task to be stopped has written, as its log says: a running task's files are not given out, and a job runs
+      // lower than the station, so a busy machine may take a while)
+      await until(async () => {
+        assert.ok(receivedChanged.some((m) => m.workspace === "ws-r9" && m.request?.method === "task.changed"),
+          `expected outbound task.changed from pure rig, got: ${JSON.stringify(receivedChanged)}`);
+        const said = await ask({ method: "task.log", session: "s-r9", key: "k-rev" });
+        assert.match(String(said.result?.log), /WRITTEN/, `the task to be stopped has written: ${JSON.stringify(said)}`);
+      }, 10000);
 
       const revokeSigned = owner.signRig("revoke", {
         v: 1, sub: "user-lin", ws: "ws-r9", rig: rigId, request: "req-r9-live", at: Math.floor(Date.now() / 1000),

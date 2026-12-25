@@ -24,7 +24,7 @@ test "live step reads share a deadline and write on completion" (w : World) {
   mtw_assert(station_sys::mkdir_p(tmp), "create data directory")
   let store = match station_store::Store::open(tmp + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db
-  let reader = match attach_lengths_reader(tmp) { Ok(d) => d; Err(e) => panic(e.message) }
+  let reader = match attach_lengths_reader(tmp) { Ok(d) => d; Err(e) => panic(e) }
   mtw_assert(text_column(reader.all("PRAGMA journal_mode", []).unwrap_or([])[0], "journal_mode") == "wal", "disk WAL")
   mtw_assert(int_column(reader.all("PRAGMA cache_size", []).unwrap_or([])[0], "cache_size") == -16384L, "16 MiB reader")
   mtw_assert(int_column(reader.all("PRAGMA temp_store", []).unwrap_or([])[0], "temp_store") == 2L, "memory temp store")

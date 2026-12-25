@@ -66,11 +66,15 @@ fn codex_drain_if_changed(owner : TurnOwner, profile : String, digest : String) 
 }
 
 fn TurnOwner::failed_put(self : TurnOwner, key : String, newest : String) -> Unit {
+  let _ = self.failover.given_up.remove(key)
+  let _ = self.failover.held_late.remove(key)
   self.failed_input.set(key, newest)
   self.procs_moved()
 }
 
 fn TurnOwner::failed_drop(self : TurnOwner, key : String) -> Unit {
   let _ = self.failed_input.remove(key)
+  let _ = self.failover.given_up.remove(key)
+  let _ = self.failover.held_late.remove(key)
   self.procs_moved()
 }

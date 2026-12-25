@@ -1,0 +1,347 @@
+import "base_codec"
+import "host_runtime"
+import "station_jobs"
+import "station_drivers"
+import "station_ops"
+import "station_sys"
+
+// One place for each runtime's transcripts, shared by every home the station keeps (sessions/agent-home.ts
+// `linkTranscripts`, read/transcript.ts `sharedTranscripts`): `<data>/transcripts/<runtime>`. Each profile home's
+// transcript directory is a link there, so a session is the station's, not an account's, and what a hand-over carries
+// (`<data>/transcripts*/`) is every transcript a chat has, whichever home wrote it. A real directory there (a runtime made
+// it before it was linked) of a home under the data directory puts what it holds there and gives way to the link; so does
+// one of a home under `<data>/homes/` that no profile names any more. One outside the data directory is the person's
+// own: left alone.
+//
+// When, and on which thread:
+// - a home that a profile of config.json names: as the station starts, before a turn is taken up (a session goes on from
+//   the transcript its runtime finds through the link); after that only one whose name is new there, on the wait pool
+//   (host_sessions agent_skills.pion);
+// - one that the share actor makes or places again: on that actor's thread, that home alone, before config.json is
+//   written and without its lock (a directory may take long to move), and looked at once more after; where another thread
+//   is at that home, it waits for it, so that no turn runs on the account before its transcripts are there;
+// - the homes that no profile names: once as the station starts, on a thread of their own (nothing waits for them).
+
+// read/transcript.ts `transcriptDir`.
+fn transcript_dir(runtime : String) -> String {
+  match runtime {
+    "claude" => "projects"
+    "codex" => "sessions"
+    "dsh" => "dsh-sessions"
+    "mar" => "mar"
+    "grok" | "cursor" | "devin" | "hermes" | "agy" | "pi" | "copilot" | "kiro" | "fx" | "vibe" => runtime + "/sessions"
+    _ => "dsh-sessions"
+  }
+}
+
+pub let RUNTIME_KINDS : ImmArray[String] = ["claude","codex","dsh","grok","cursor","devin","hermes","agy","pi","copilot","kiro","fx","vibe"]
+
+// The runtimes profile `p` runs (agents/profiles.ts `profileRuntimes`, station_drivers `profile_runtimes`): an
+// OpenCode Go key's four, an Anthropic key's three, a provider's what it speaks, a subscription its own.
+fn runtimes_of(p : base_codec::Json, home : String) -> Array[String] {
+  let access = jget(p,"access")
+  let base = station_drivers::Profile::default(jstr(p,"id"),station_drivers::runtime_kind_from_str(jstr(p,"runtime")),home)
+  let prof = station_drivers::Profile::{..base,access_kind:station_drivers::access_kind_from_str(jstr(access,"kind")),access_provider:said_or_none(jstr(access,"provider")),access_endpoint:said_or_none(jstr(access,"endpoint")),access_protocol:said_or_none(jstr(access,"protocol")),access_login:jget(access,"login") is Bool(true)}
+  let out : Array[String] = []
+  for r in station_drivers::profile_runtimes(prof) { out.push(station_drivers::runtime_kind_to_str(r)) }
+  out
+}
+
+fn said_or_none(s : String) -> Option[String] { if s == "" { None } else { Some(s) } }
+
+pub fn kind_of(path : String) -> String {
+  match station_sys::lstat_raw(path) { Some(raw) => match station_jobs::parse_lstat_str(raw) { Some(st) => st.kind; None => "" }; None => "" }
+}
+
+fn real_or(path : String) -> String { station_sys::realpath(path).unwrap_or(path) }
+
+// The homes of config.json's profiles already linked by this process, each with the runtimes it had then.
+pub struct LinkedHomes {
+  seen : Mutex[Map[String,Bool]]
+}
+
+pub fn LinkedHomes::new() -> LinkedHomes { LinkedHomes::{ seen: Mutex::new(Map::new()) } }
+
+// The homes that config.json (`config`) names linked (`linkTranscripts`), but for those linked before: a call after a
+// change of one profile reads that one's directories. What is left alone is said by `say`, and is tried again next time.
+pub fn LinkedHomes::link(self : LinkedHomes, data : String, config : String, say : (String) -> Unit, stopped~ : () -> Bool = fn() -> Bool { false }) -> Unit {
+  let cfg = match base_codec::json_parse(config) { Ok(j) => j; Err(_) => return }
+  let now : Array[String] = []
+  match jget(cfg,"profiles") {
+    Arr(ps) => {
+      for p in ps {
+        if stopped() { return }
+        let home = match linked_home(data,p) { Some(h) => h; None => continue }
+        let key = home + "\n" + runtimes_of(p,home).join(",")
+        now.push(key)
+        if self.seen.with_lock(fn(m) { m.contains(key) }) { continue }
+        if link_profile_home(data,p,say,stopped=stopped) { self.seen.with_lock(fn(m) { m.set(key,true) }) }
+      }
+    }
+    _ => ()
+  }
+  // (one taken out of config.json and put back later is a new one)
+  self.seen.with_lock(fn(m) { for k in m.keys() { if !now.contains(k) { let _ = m.remove(k) } } })
+}
+
+// The home of profile `p` where its transcripts are linked from: none for this machine's own login, which keeps the
+// person's own home.
+fn linked_home(data : String, p : base_codec::Json) -> Option[String] {
+  if jstr(p,"id") == "" || (jget(p,"machine") is Bool(true)) { None } else { Some(home_of(data,p)) }
+}
+
+// Profile `p`'s home made, and the transcript directory of every runtime it runs linked to its shared place (a
+// service's profile runs none). False: one was left alone.
+fn link_profile_home(data : String, p : base_codec::Json, say : (String) -> Unit, stopped~ : () -> Bool = fn() -> Bool { false }, waits~ : Option[host_runtime::CancelToken] = None) -> Bool {
+  let home = match linked_home(data,p) { Some(h) => h; None => return true }
+  let _ = station_sys::mkdir_p(home)
+  let ours = within(real_or(home),real_or(data))
+  let mut all = true
+  for runtime in runtimes_of(p,home) {
+    if base_codec::string_in(RUNTIME_KINDS,runtime) && !link_dir(say,home + "/" + transcript_dir(runtime),data + "/transcripts/" + runtime,ours,stopped=stopped,waits=waits) { all = false }
+  }
+  all
+}
+
+// The homes under `<data>/homes/` that `config` does not name, linked too: what they hold is the station's. `stopped`
+// ends it between two directories, and before one is moved aside: what is not done then is done at the next start.
+pub fn link_left_homes(data : String, config : String, stopped : () -> Bool, say : (String) -> Unit) -> Unit {
+  let cfg = match base_codec::json_parse(config) { Ok(j) => j; Err(_) => return }
+  let named : Array[String] = []
+  match jget(cfg,"profiles") {
+    Arr(ps) => { for p in ps { match linked_home(data,p) { Some(h) => named.push(real_or(h)); None => () } } }
+    _ => ()
+  }
+  for name in station_sys::read_dir(data + "/homes").unwrap_or([]) {
+    if stopped() { return }
+    let home = data + "/homes/" + name
+    if named.contains(real_or(home)) || kind_of(home) != "dir" { continue }
+    for runtime in RUNTIME_KINDS {
+      if stopped() { return }
+      let dir = home + "/" + transcript_dir(runtime)
+      if kind_of(dir) != "dir" { continue }
+      // (Codex keeps its rollouts by date, in directories; Claude Code's own sessions/ in a home of its holds files only)
+      if runtime == "codex" && !station_sys::holds_dir(dir) { continue }
+      let _ = link_dir(say,dir,data + "/transcripts/" + runtime,true,stopped=stopped)
+    }
+  }
+}
+
+// The transcript directories being linked now, each with a channel closed as that ends. Two threads never link one
+// directory at the same time: the second would move the first one's work aside.
+let LINKING : Mutex[Map[String,Channel[Bool]]] = Mutex::new(Map::new())
+
+// Held for one file at a time: as it takes another's place in the shared place, and as its name in a directory set aside
+// goes. Directories of two homes may hold a file of the same name: what was compared before is looked at again under it, so
+// a file in the shared place gives way only to one that begins with all of it, and what is there only grows.
+let PLACING : Mutex[Bool] = Mutex::new(true)
+
+fn is_linked(dir : String, shared : String) -> Bool {
+  let kind = kind_of(dir)
+  if kind != "link" && kind != "dir_link" { return false }
+  match (station_sys::realpath(dir),station_sys::realpath(shared)) { (Some(a),Some(b)) => a == b; _ => false }
+}
+
+// Directory `dir` linked to `shared` (`share`), unless another thread is doing that one now: it is left to that thread,
+// or, with `waits`, waited for until that is cancelled. True: it is linked now.
+fn link_dir(say : (String) -> Unit, dir : String, shared : String, gathers : Bool, stopped~ : () -> Bool = fn() -> Bool { false }, waits~ : Option[host_runtime::CancelToken] = None) -> Bool {
+  while true {
+    // (linked before: seen by a few reads)
+    if is_linked(dir,shared) { return true }
+    let ended : Channel[Bool] = Channel::new(1)
+    let other = LINKING.with_lock(fn(m) -> Option[Channel[Bool]] { match m.get(dir) { Some(c) => Some(c); None => { m.set(dir,ended); None } } })
+    match (other,waits) {
+      (None,_) => {
+        let done = share(say,dir,shared,gathers,stopped)
+        LINKING.with_lock(fn(m) { let _ = m.remove(dir) })
+        ended.close()
+        return done
+      }
+      (Some(_),None) => return false
+      (Some(c),Some(stop)) => {
+        say("agent home: waits for another thread to link " + dir)
+        if host_runtime::wait_unless(c,stop) is Stopped { return false }
+      }
+    }
+  }
+  false
+}
+
+// Transcript directory `dir` made a link to the shared place `shared` (agent-home.ts `share`): a real one, where it
+// `gathers`, has what it holds put there and is moved aside for the link (back where it was when no link can be made),
+// what was written meanwhile gathered too, and what is aside goes only where all of it is there, each file looked at once
+// more as it goes.
+fn share(say : (String) -> Unit, dir : String, shared : String, gathers : Bool, stopped : () -> Bool) -> Bool {
+  let _ = station_sys::mkdir_p(shared)
+  let mut slash = -1
+  let b = dir.to_bytes()
+  for i in 0..<b.length() { if b[i].to_int() == 47 { slash = i } }
+  if slash > 0 { let _ = station_sys::mkdir_p(dir.slice(0,slash)) }
+  // (a runtime writing there in the moment it is moved aside makes it again: gathered again)
+  for _ in 0..<3 {
+    let kind = kind_of(dir)
+    if kind == "" {
+      match station_ops::link_os(shared, dir, station_ops::StandIns::junction_only()) {
+        Ok(station_ops::Made::Link) | Ok(station_ops::Made::Junction) => return true
+        _ => ()
+      }
+      continue
+    }
+    if (kind == "link" || kind == "dir_link") && real_or(dir) == real_or(shared) { return true }
+    if !gathers || kind != "dir" { say("agent home: a profile's transcripts are not in the shared place: " + dir); return false }
+    let _ = gather(dir,shared,[],[],stopped)
+    // (told to stop: `dir` is still whole where it was)
+    if stopped() { return false }
+    let mut aside = dir + ".unshared"
+    let mut n = 2
+    while kind_of(aside) != "" { aside = dir + ".unshared-" + n.to_string(); n += 1 }
+    if !station_sys::rename(dir,aside) { say("agent home: a home's transcripts not moved to the shared place: " + dir); return false }
+    let made = match station_ops::link_os(shared, dir, station_ops::StandIns::junction_only()) {
+      Ok(station_ops::Made::Link) | Ok(station_ops::Made::Junction) => true
+      _ => false
+    }
+    if !made && kind_of(dir) == "" {
+      // (no link made, nothing there: the directory put back as it was)
+      let _ = station_sys::rename(aside,dir)
+      say("agent home: a home's transcripts could not be linked to the shared place: " + dir)
+      return false
+    }
+    // (a stop does not end this one: no later start looks at what is aside)
+    let left = gather(aside,shared,[],[],fn() -> Bool { let _ = stopped(); false })
+    if left.length() > 0 { say("agent home: transcripts kept aside, the shared place has others of the same names: " + aside + " (" + left.length().to_string() + ", first " + left[0] + ")") }
+    else {
+      // (all of it is in the shared place too: told to stop, the rest only stays on the disk)
+      let rest = remove_shared(aside,shared,[],stopped)
+      if rest.length() > 0 { say("agent home: transcripts moved to the shared place, their old directory not removed whole: " + aside + " (first " + rest[0] + ")") }
+    }
+    if made { return true }
+  }
+  false
+}
+
+pub fn stat_of(path : String) -> Option[station_jobs::FsStat] {
+  match station_sys::lstat_raw(path) { Some(raw) => station_jobs::parse_lstat_str(raw); None => None }
+}
+
+// Every file under `from` put at the same place under `to` as well (agent-home.ts `gather`): the same file, a hard link,
+// so a runtime that goes on writing it by either path writes both; through a link, what it links to. A file of the same
+// name there that is not the same file stays, unless it is a copy of this one from before it grew: then this one takes
+// its place; one that holds all this one does and more is that copy further along. What is left out, each by its path:
+// where one went its own way, was not come to before `stopped`, or could not be read (a directory that cannot be listed is left out whole).
+fn gather(from : String, to : String, left : Array[String], seen : Array[String], stopped : () -> Bool) -> Array[String] {
+  let names = match station_sys::read_dir(from) { Some(n) => n; None => { left.push(from); return left } }
+  for name in names {
+    if stopped() { left.push(from); return left }
+    let path = from + "/" + name
+    let there = to + "/" + name
+    let real = match station_sys::realpath(path) { Some(r) => r; None => { left.push(path); continue } }
+    let st = match stat_of(real) { Some(s) => s; None => { left.push(path); continue } }
+    if st.kind == "dir" {
+      if seen.contains(real) || Some(real) == station_sys::realpath(there) { continue }
+      seen.push(real)
+      let _ = station_sys::mkdir_p(there)
+      let _ = gather(real,there,left,seen,stopped)
+      continue
+    }
+    if st.kind != "file" { left.push(path); continue }
+    if !put_file(real,there,stopped) { left.push(path) }
+  }
+  left
+}
+
+fn stat_through(path : String) -> Option[station_jobs::FsStat] {
+  match station_sys::stat_raw(path) { Some(raw) => station_jobs::parse_lstat_str(raw); None => None }
+}
+
+fn same_file(a : station_jobs::FsStat, b : station_jobs::FsStat) -> Bool { a.dev == b.dev && a.ino == b.ino }
+
+fn as_it_was(now : Option[station_jobs::FsStat], was : station_jobs::FsStat) -> Bool {
+  match now { Some(st) => same_file(st,was) && st.size == was.size; None => false }
+}
+
+// How often a file is compared again because another home's took the place there meanwhile.
+let PLACE_TRIES : Int = 4
+
+// File `real` put at `there` (`gather`). True: all it holds is there.
+fn put_file(real : String, there : String, stopped : () -> Bool) -> Bool {
+  for _ in 0..<PLACE_TRIES {
+    let st = match stat_of(real) { Some(s) => s; None => return false }
+    match stat_through(there) {
+      // (not made: another home's may have come there first)
+      None => if hard_link(real,there) == 0 { return true }
+      Some(other) => {
+        if same_file(other,st) { return true }
+        if other.size >= st.size { return begins(there,real,st.size,stopped) }
+        if !begins(real,there,other.size,stopped) || stopped() { return false }
+        // (a link of its own made beside it first, a name of this one alone: never one already there)
+        let next = there + "." + station_sys::random_hex(8).unwrap_or("x") + ".sharing"
+        if hard_link(real,next) != 0 { return false }
+        let put = PLACING.with_lock(fn(_) -> Option[Bool] { if as_it_was(stat_through(there),other) { Some(station_sys::rename(next,there)) } else { None } })
+        if put == Some(true) { return true }
+        let _ = station_sys::unlink(next)
+        if put == Some(false) { return false }
+      }
+    }
+  }
+  false
+}
+
+// Directory `aside`, all of it put under `shared` before (`gather`), taken away: a file only while the one there holds all
+// of it. What stays, each by its path: one that grew since, or what was not come to before `stopped`.
+fn remove_shared(aside : String, shared : String, rest : Array[String], stopped : () -> Bool) -> Array[String] {
+  let _ = (station_jobs::sys_fs().chmod)(aside,448)
+  let names = match station_sys::read_dir(aside) { Some(n) => n; None => { rest.push(aside); return rest } }
+  for name in names {
+    if stopped() { rest.push(aside); return rest }
+    let path = aside + "/" + name
+    let there = shared + "/" + name
+    match kind_of(path) {
+      "dir" => { let _ = remove_shared(path,there,rest,stopped) }
+      "file" => if !take_away(path,there,stopped) { rest.push(path) }
+      // (a link: what it leads to stays)
+      _ => if !station_jobs::remove_tree_bounded(station_jobs::sys_fs(),path) { rest.push(path) }
+    }
+  }
+  if rest.length() == 0 && !station_sys::rmdir(aside) { rest.push(aside) }
+  rest
+}
+
+// File `path` taken away while `there` is the same file or, compared first, holds all of it. True: it is gone.
+fn take_away(path : String, there : String, stopped : () -> Bool) -> Bool {
+  let mut compared : Option[(station_jobs::FsStat,station_jobs::FsStat)] = None
+  for _ in 0..<PLACE_TRIES {
+    let gone = PLACING.with_lock(fn(_) -> Option[Bool] {
+      match (stat_of(path),stat_through(there)) {
+        (Some(st),Some(other)) => {
+          let holds = same_file(st,other) || (match compared { Some((a,b)) => as_it_was(Some(st),a) && as_it_was(Some(other),b); None => false })
+          if holds { Some(station_sys::unlink(path)) } else { None }
+        }
+        _ => Some(false)
+      }
+    })
+    match gone { Some(done) => return done; None => () }
+    match (stat_of(path),stat_through(there)) {
+      (Some(st),Some(other)) => {
+        if other.size < st.size || !begins(there,path,st.size,stopped) { return false }
+        compared = Some((st,other))
+      }
+      _ => return false
+    }
+  }
+  false
+}
+
+// Whether file `a` begins with the first `n` bytes of file `b`, read a piece at a time. Not known as `stopped`: no.
+fn begins(a : String, b : String, n : Int64, stopped : () -> Bool) -> Bool {
+  let mut at = 0L
+  while at < n {
+    if stopped() { return false }
+    let want = if n - at > 1048576L { 1048576L } else { n - at }
+    match (station_sys::read_range(a,at,want),station_sys::read_range(b,at,want)) {
+      (Some(x),Some(y)) => if x.length().to_int64() != want || y.length().to_int64() != want || x.to_string() != y.to_string() { return false }
+      _ => return false
+    }
+    at += want
+  }
+  true
+}

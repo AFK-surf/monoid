@@ -325,15 +325,14 @@ func theWrongButtonOfTheChoiceIsSaidAtItsStep() {
 func aGrantForChosenAppsAloneIsNeverShownDone() {
   var walk = Walk(.accessibility)
   for up in [[list], [choice, list], [chosenApps, list], [password, chosenApps, list]] { walk.see(up) }
-  // macOS says the grant is had, though it is for the apps chosen; and its message for the screen comes in front.
-  walk.look(true)
+  // It is no grant (Control.swift); and macOS's message for the screen comes in front.
+  walk.look(false)
   for up in [[chosenApps, list], [message, chosenApps, list], [message, list], [list]] {
     walk.see(up)
     #expect(!walk.progress.isDone)
     #expect(!walk.progress.isFinishing(at: walk.now))
   }
   // Every app after all.
-  walk.look(false)
   walk.see([choice, list])
   walk.see([warnings, list])
   walk.look(true)

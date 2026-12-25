@@ -61,7 +61,7 @@ enum Qcc {
       let status = child.waited()
       channel.line(["event": "exit", "status": Int(status)])
       // (the read below ends too)
-      shutdown(channel.fd, SHUT_RDWR)
+      channel.end()
       told.signal()
     }
     while channel.readLine() != nil {}

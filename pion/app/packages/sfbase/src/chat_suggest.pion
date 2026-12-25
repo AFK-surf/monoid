@@ -1,0 +1,64 @@
+import "codec"
+import "collections"
+import "settings"
+import "signals"
+
+// What the viewer may want to say next in a chat, as its workspace's Monoid Garden suggests it (the core's
+// `chat.suggest`): asked once for each end the chat comes to, kept while the app runs so a chat left and come back to
+// asks nothing again. Only ever offered: one that cannot be had is none, and says nothing.
+
+///|
+/// Whether suggestions are asked for: not in a replay nor in a scripted run a trace is recorded of (what a model says
+/// is never the same twice, so a trace of it could not be replayed).
+// moved to 00_init_order.pion: suggests_on
+
+///|
+/// What was suggested for each chat, by the viewer, the chat and its workspace's sign-in: for which entry at its end,
+/// and what (empty while it is asked, and where there is none).
+// kept across runs: emptied by writings_reset (sfbase's reset)
+// moved to 00_init_order.pion: suggested_kept
+
+///|
+/// How many chats' suggestions are kept: past it all are let go of.
+// moved to 00_init_order.pion: suggested_most
+
+///|
+/// What is suggested for chat `r` as viewer `me` sees it: the entry at the chat's end it was asked for (-1 none yet),
+/// and what the viewer may say there.
+pub fn chat_suggested(r : ChatRef, me : String) -> signals::Signal[(Double, Array[String])] {
+  let ws = settings::workspace_of(r.station)
+  let key = me + "\u{1}" + signals::untracked(fn() { workspace_auth_epoch(ws) }).to_string() + "\u{1}" + r.station + "\u{1}" + r.session
+  match collections::ordered_map_get_mapkey(suggested_kept, key) {
+    Some(s) => s
+    Option::None => {
+      if suggested_kept.length() >= suggested_most { suggested_kept.clear() }
+      let s : signals::Signal[(Double, Array[String])] = signals::signal((-1.0, []))
+      suggested_kept.set(key, s)
+      s
+    }
+  }
+}
+
+///|
+/// Ask what the viewer may say in chat `r` (its number `thread`) now that it ends at entry `end`, told in `into`: at
+/// most once for an end, and what comes for an end the chat has moved on from is dropped.
+pub fn suggest_ask(src : Source, r : ChatRef, thread : Double, end : Double, into : signals::Signal[(Double, Array[String])]) -> Unit {
+  guard into.untracked().0 != end else { return }
+  into.set((end, []))
+  (src.call)("chat.suggest", settings::obj([("station", settings::str(r.station)), ("thread", codec::Json::Number(thread, Option::None))]), fn(res) {
+    guard into.untracked().0 == end && res is Ok(v) else { return }
+    let items = suggested_items(v)
+    if !items.is_empty() { into.set((end, items)) }
+  })
+}
+
+///|
+/// The words an answer of `chat.suggest` suggests.
+pub fn suggested_items(v : codec::Json) -> Array[String] {
+  collections::arr_filter_map(settings::items(Some(v), "items"), fn(x) {
+    match x {
+      codec::Json::String(s) if s.trim() != "" => Some(s)
+      _ => Option::None
+    }
+  })
+}

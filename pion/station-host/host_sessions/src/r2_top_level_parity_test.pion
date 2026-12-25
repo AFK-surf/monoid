@@ -39,7 +39,7 @@ fn r2_test_engine(data : String, admin : host_runtime::Mailbox[host_http::Public
   let app = tr.app
   app.heard_json(base_codec::json_obj([("db", base_codec::json_str(data + "/stillfail.db"))]))
   tr.drain()
-  let engine = SessionEngine::{ app: app, tr: tr, hooks: HookFeed::new(), owns_shell: false }
+  let engine = SessionEngine::{ app: app, tr: tr, hooks: HookFeed::new(), owed: OwedEnds::new(), owns_shell: false }
   debug_assert(app.gen().resources.db.is_some(), "r2_test_engine attached db")
   engine
 }
@@ -378,7 +378,7 @@ test "R2 top-level: resolve_due_refill honors spent, enabled:false, and ws=NULL 
   // Once cc2 regains quota headroom, resolve_due_refill resumes immediately.
   fo_set_status(db, "cc2", ok_chk, ok_q)
   let r_ok = resolve_due_refill(db, cfg, owner, "s-ref", srow, last, now, mono, home=Some("ws-home"))
-  debug_assert(r_ok == Some(("resume", station_drivers::GO_ON_AFTER_SPENT)), "resolve_due_refill resumes when healthy fallback is eligible")
+  debug_assert(r_ok == Some(("resume", station_drivers::GO_ON_AFTER_REFILL)), "resolve_due_refill resumes when healthy fallback is eligible")
 
   // R3 Counterexample 4: if the only profile with headroom (cc2) is disabled (`enabled: false`) while cc3 is withheld,
   // resolve_due_refill MUST keep waiting (never resurrect disabled profile via default fallback).

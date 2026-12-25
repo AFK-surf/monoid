@@ -305,7 +305,7 @@ fn ClientCore::revision_page(
             self.history.entry_span_committed_pairs(ev.db, st, before, now, pairs)
           }
           (ev.on_entries_committed)(before, now, [th])
-          for n in changed { (ev.on_entry_written)(th, n) }
+          for n in changed { (ev.on_entry_written)(th, n, None) }
         }
         self.page_thread_changed(st, th)
         self.outbox.tell(CoreEvent::OverlayApplied(st, th.to_string(), "chat_window"))
@@ -524,7 +524,7 @@ fn unreplaced(payload : base_codec::Json, replaced : Array[(Int, Int)], first : 
 fn StationEvents::replacements_committed(self : StationEvents, rows : Array[(Int, Int)]) -> Unit {
   let touched : Map[Int, Bool] = Map::new()
   for pair in rows {
-    (self.on_entry_written)(pair.0, pair.1)
+    (self.on_entry_written)(pair.0, pair.1, None)
     self.revisions.moved(pair.0)
     if touched.contains(pair.0) { continue }
     touched.set(pair.0, true)

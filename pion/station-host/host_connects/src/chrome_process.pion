@@ -253,13 +253,14 @@ fn ChromeHost::ensure(self : ChromeHost, w : World, _s : Scope) -> Result[Chrome
 
 /// Chrome started on profile `base`/`relative` (`profile`, absolute) with `args`, waited for until it says its DevTools
 /// port there; `accept` is asked of it before it is given (refused: ended). The station's own (`ensure`) and each
-/// account's (chrome_account.pion).
-fn chrome_launch(w : World, data : String, base : String, relative : String, profile : String, binary : String, args : Array[String], headless : Bool, stopping : host_runtime::CancelToken, accept : (ChromeProcess,Int) -> Result[Unit,String], left~ : Option[AtomicInt] = None) -> Result[ChromeProcess,String] {
+/// account's (chrome_account.pion). `lower`: at a lower CPU priority than the station, but not one a person signs in to.
+fn chrome_launch(w : World, data : String, base : String, relative : String, profile : String, binary : String, args : Array[String], headless : Bool, stopping : host_runtime::CancelToken, accept : (ChromeProcess,Int) -> Result[Unit,String], left~ : Option[AtomicInt] = None, lower~ : Bool = true) -> Result[ChromeProcess,String] {
   let active_file = relative+"/DevToolsActivePort"
   let before = station_sys::read_file_under_nofollow_capped(base,active_file,4096L).unwrap_or(Bytes::new(0)).to_string()
   if host_runtime::cancelled(stopping) { return Err("connects actor stopped") }
-  let plain = station_sys::SpawnOptions::{program:binary,args,cwd:data,env:None,
+  let own = station_sys::SpawnOptions::{program:binary,args,cwd:data,env:None,
     new_pgid:true,strip_malloc_space_efficient:false,pipe_stdin:false,pipe_stdout:false,pipe_stderr:false}
+  let plain = if lower { station_sys::niced_options(own) } else { own }
   // (in the agents' cgroup scope where there is one, its marker in the browser's directory: host_upkeep
   // agent_scope.pion; started again as before, once, where its scope's shell never ran)
   let tries : Array[(station_sys::SpawnOptions,String)] = []

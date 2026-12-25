@@ -50,6 +50,11 @@ pub fn local_parts(ms : Int64, utc_offset_min : Int) -> (Int, Int, Int, Int, Int
 }
 
 pub fn format_month_day(month : Int, day : Int, lang : String) -> String {
+  format_month(month, lang).replace("{day}", day.to_string())
+}
+
+/// A day of `month` as `lang` says it, its number yet to be put in place of `{day}`.
+pub fn format_month(month : Int, lang : String) -> String {
   let key = match month {
     1 => "core-logic.format.date.1"
     2 => "core-logic.format.date.2"
@@ -65,7 +70,7 @@ pub fn format_month_day(month : Int, day : Int, lang : String) -> String {
     12 => "core-logic.format.date.12"
     _ => "core-logic.format.date.12"
   }
-  i18n::tr(lang, key, args=[("day", day.to_string())])
+  i18n::tr(lang, key)
 }
 
 /// Exact port of `client/core-ts/src/format.ts` `dayLabelIn(lang, ms, now, offsetMin)`.

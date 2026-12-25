@@ -8,41 +8,6 @@ pub fn station_records_params(ws : String) -> collections::OrderedMap[String, co
   collections::ordered_map_from_array([("workspace", codec::Json::String(ws)), ("kinds", codec::Json::String("station_folder,station_item"))])
 }
 
-pub fn station_records_typed_of(v : codec::Json) -> Option[core_bus::TypedStationRecordsView] {
-  match (chats_typed_lookup.v)(v) {
-    Some(core_bus::TypedView::StationRecords(snap)) => Some(snap)
-    _ => Option::None
-  }
-}
-
-pub fn station_records_of(value : Option[codec::Json]) -> (ImmArray[core_bus::TypedStationFolder], ImmArray[core_bus::TypedStationItem]) {
-  guard value is Some(v) else { return ([].take_imm(), [].take_imm()) }
-  if station_records_typed_of(v) is Some(snap) { return (snap.folders, snap.items) }
-  let folders : Array[core_bus::TypedStationFolder] = []
-  let items : Array[core_bus::TypedStationItem] = []
-  let present : Map[String, Bool] = Map::new()
-  for row in settings::items(Some(v), "rows") {
-    guard row is codec::Json::Object(o) else { continue }
-    let realm = rr_text(o, "scope")
-    guard realm == "team" || realm == "personal" else { continue }
-    let body = rr_obj(o, "body")
-    let id = rr_text(o, "id")
-    let rank = rr_text(o, "rank")
-    match rr_text(o, "kind") {
-      "station_folder" => {
-        present.set(folder_fold_key(realm, id), true)
-        folders.push(core_bus::TypedStationFolder::{ realm, id, rank, name: rr_text(body, "name"), note: rr_text(body, "note"), icon: rr_text(body, "icon") })
-      }
-      "station_item" => items.push(core_bus::TypedStationItem::{ realm, id, rank, folder: rr_text(body, "folderId"), station: rr_text(body, "station") })
-      _ => ()
-    }
-  }
-  let kept = collections::arr_filter(items, fn(i) { present.contains(folder_fold_key(i.realm, i.folder)) })
-  collections::arr_sort_by(folders, fn(a, b) { rr_order(a.rank, a.id, b.rank, b.id) })
-  collections::arr_sort_by(kept, fn(a, b) { rr_order(a.rank, a.id, b.rank, b.id) })
-  (folders.take_imm(), kept.take_imm())
-}
-
 pub fn station_records_of_ws(src : Source, ws : String) -> (ImmArray[core_bus::TypedStationFolder], ImmArray[core_bus::TypedStationItem]) {
   guard ws != "" else { return ([].take_imm(), [].take_imm()) }
   station_records_of(src.topic("wsRecords", station_records_params(ws)).get().value)

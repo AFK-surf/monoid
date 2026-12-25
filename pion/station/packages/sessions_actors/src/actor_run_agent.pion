@@ -1513,7 +1513,7 @@ pub fn ActorsGen::continue_after_codex_update_k(
                                 effect::Exit::Interrupted => k(effect::Exit::Interrupted)
                                 effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
                                 effect::Exit::Succeeded(_) => {
-                                  self.has_pending_k(a, fn(ex5 : effect::Exit[Bool]) -> Unit {
+                                  self.can_give_k(a, fn(ex5 : effect::Exit[Bool]) -> Unit {
                                     match ex5 {
                                       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
                                       effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
@@ -1602,7 +1602,7 @@ pub fn ActorsGen::reassign_k(
           self.reassign_cap_k(a, thread, seq, k)
           return
         }
-        self.has_pending_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
+        self.can_give_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
           match ex_hp {
             effect::Exit::Interrupted => k(effect::Exit::Interrupted)
             effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
@@ -1750,6 +1750,7 @@ pub fn ActorsGen::reassign_k(
                                                               codex_retried: false,
                                                               passive: false,
                                                               fresh: false,
+                                                              held: false,
                                                             })
                                                             self.pause_for_session_cap_k(
                                                               a,

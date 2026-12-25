@@ -6,13 +6,14 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { endRunners } from "./end-runners.ts";
 
 type Json = any;
 
@@ -382,14 +383,7 @@ test("Cue's cmft.dispatch runs a host-isolated session on the connect's bind wit
     comma.server.closeAllConnections();
     comma.server.close();
     // (a stopping host leaves its agents' runners for the next to take up: what it left ended by what their files say)
-    const runners = join(data, "run", "runners");
-    for (const f of existsSync(runners) ? readdirSync(runners).filter((n) => n.endsWith(".json")) : []) {
-      try {
-        const info = JSON.parse(readFileSync(join(runners, f), "utf8"));
-        if (typeof info.pgid === "number") try { process.kill(-info.pgid, "SIGKILL"); } catch {}
-        if (typeof info.runner === "number") try { process.kill(info.runner, "SIGKILL"); } catch {}
-      } catch {}
-    }
+    await endRunners(data);
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -400,14 +394,7 @@ async function stopHostAndRunners(host: ChildProcess, data: string) {
     host.kill("SIGTERM");
     await new Promise((r) => host.once("exit", r));
   }
-  const runners = join(data, "run", "runners");
-  for (const f of existsSync(runners) ? readdirSync(runners).filter((n) => n.endsWith(".json")) : []) {
-    try {
-      const info = JSON.parse(readFileSync(join(runners, f), "utf8"));
-      if (typeof info.pgid === "number") try { process.kill(-info.pgid, "SIGKILL"); } catch {}
-      if (typeof info.runner === "number") try { process.kill(info.runner, "SIGKILL"); } catch {}
-    } catch {}
-  }
+  await endRunners(data);
 }
 
 const SHADOW_AND_HANDOVER_AGENT = (logFile: string) => `#!/usr/bin/env node

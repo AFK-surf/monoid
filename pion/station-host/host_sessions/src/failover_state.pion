@@ -37,6 +37,9 @@ struct UnsupportedMark {
 }
 
 struct FailoverState {
+  turn_ends : TurnEnds
+  // The engine's own (owed_ends.pion), for an end written with no engine at hand: a suspended turn's.
+  mut owed : OwedEnds
   // profile_id -> transient 402 strike state
   credit_strikes : Map[String, CreditStrike]
   // account_key (or profile_id fallback), or that and "\0" + a model group (`spent_key`: Antigravity's "gemini" / "3p",
@@ -71,6 +74,18 @@ struct FailoverState {
   overage_notified : Map[String, String]
   // session_key -> its last turn that said or did something (`Request::Worked`)
   worked : Map[String, String]
+  // session_key -> the newest of what is held as its turn was given up on (`failed_input`, beside its own newest; `NOTHING_WAITED`: none yet): held
+  // until a person says more or presses 重试, whatever ends meanwhile that did not hand it on
+  given_up : Map[String, String]
+  // session_key -> its turns given up on that may be at work still, until `Request::TurnGone` says each is over. While
+  // there is one, a notice that comes joins what is held; after it, one starts a turn as ever (`turn_gone`).
+  strays : Map[String, Array[String]]
+  // session_key -> a notice came since and was held for that alone
+  held_late : Map[String, Bool]
+  // session_key -> what was said (`InputBatch::newest_said`) of which a turn given up on may have read some (held_said.pion)
+  held_said : Map[String, String]
+  // session_key -> its last turn whose agent went with its words unanswered (unread_words.pion)
+  words_out : Map[String, String]
   // Production/test callback to trigger async model refresh for a profile
   mut on_refresh_models : Option[(String) -> Unit]
   // Production/test callback to recheck a profile on auth failure (id, force, reason) -> check state ("ok"|"login"|"failed"|"blocked"|"checking")
@@ -98,18 +113,22 @@ struct FailoverState {
   cloud_notifier : CloudNotifier
   // Direct actor-thread ephemeral SSE sink (used by `cloud_notify_billed_fallback_for` so a full mailbox never drops it).
   mut tell_live : Option[(String, base_codec::Json, base_codec::Json) -> Unit]
+  // Told of every chat made here (`chat_made`): billed_start.pion.
+  mut on_chat_made : Option[(TurnOwner, String, Int64) -> Unit]
   // session_key -> consecutive rate-limit refill failure count (capped at 6 for 60s -> 1h exponential backoff).
   refill_failures : Map[String, Int]
   // session_key -> rate-limited failed turn id woken by a confirmed allowance reset (one-shot skip of stale 300s backoff).
   allowance_reset_turns : Map[String, String]
   // Set when an allowance reset arrives while `cap_queue` is non-empty; consumed by actor loop to run `deliver_pending`.
   mut cap_redeliver_pending : Bool
-  // session_key -> consecutive `TurnFailKind::Overloaded` auto-retry count (15s -> 30s -> give up; FB-192).
+  // session_key -> consecutive `TurnFailKind::Overloaded` auto-retries in a row (`retry_after`: 30 s doubled up to 10 min, without end; overload_retry.pion).
   overloaded_retries : Map[String, Int]
   // FB-66: live MCP heard count, 3-miss retry/backoff, and 1h `tools_out` pool pass-over state.
   tools : ToolsReachState
   // Why the last move off an account passed each other one over (pick_reasons.pion).
   passed : PassedOver
+  // The spans of the turns and processes under way (run_spans.pion)
+  spans : RunSpans
   // Shared WaitPool handle for non-blocking off-actor failover work (e.g. Claude subagent carry).
   mut waits : Option[WaitPool]
   // Background tasks stopped with a session's leaving process, keyed by session key.
@@ -187,6 +206,8 @@ struct FailoverState {
 
 fn FailoverState::new() -> FailoverState {
   FailoverState::{
+    turn_ends: TurnEnds::new(),
+    owed: OwedEnds::new(),
     credit_strikes: Map::new(),
     spent_at: Map::new(),
     spent_until: Map::new(),
@@ -203,6 +224,11 @@ fn FailoverState::new() -> FailoverState {
     model_unsupported: Map::new(),
     overage_notified: Map::new(),
     worked: Map::new(),
+    given_up: Map::new(),
+    strays: Map::new(),
+    held_late: Map::new(),
+    held_said: Map::new(),
+    words_out: Map::new(),
     on_refresh_models: None,
     on_recheck_profile: None,
     on_mark_borrow_unavailable: None,
@@ -217,12 +243,14 @@ fn FailoverState::new() -> FailoverState {
     rate_cap_stops: Map::new(),
     cloud_notifier: CloudNotifier::new(host_shim::wall_ms()),
     tell_live: None,
+    on_chat_made: None,
     refill_failures: Map::new(),
     allowance_reset_turns: Map::new(),
     cap_redeliver_pending: false,
     overloaded_retries: Map::new(),
     tools: ToolsReachState::new(),
     passed: PassedOver::new(),
+    spans: RunSpans::new(),
     waits: None,
     stopped_tasks: Map::new(),
     going_tasks: Map::new(),
@@ -767,89 +795,6 @@ fn failover_home_ws(w : Option[World], data : String) -> Option[String] {
       Ok(j) => optional(field(j, "workspace"))
       Err(_) => None
     }
-  }
-}
-
-// Posts `station.notice.overageCredits` once per overage window for `(session_key, account_key)`,
-// checked against persisted SQLite `entries` since `since_ms` (scoped by profile label in notice JSON)
-// so two sessions sharing an overage account each get 1 notice, switching accounts posts the new account's
-// notice, restarts dedupe via SQLite, and a new overage window after `reset_allowance` re-posts.
-fn overage_credits_notice(
-  lang : host_upkeep::Words,
-  profile_label : String,
-  unlimited : Bool,
-  balance : Option[String],
-  overage~ : Bool = false,
-) -> (base_codec::Json, String) {
-  // (an additional budget, Copilot's `overage_permitted`, bills each request past the included ones: no balance to
-  // tell: accounts.ts `overageCreditsCode`)
-  if !unlimited && overage {
-    let text = lang.tr("station.notice.overageBudget", [("profile", profile_label)])
-    let c = station_ops::notice_code("station.notice.overageBudget", args=[("profile", base_codec::json_str(profile_label))])
-    return (c, text)
-  }
-  if unlimited {
-    let text = lang.tr("station.notice.overageCreditsUnlimited", [("profile", profile_label)])
-    let c = station_ops::notice_code("station.notice.overageCreditsUnlimited", args=[("profile", base_codec::json_str(profile_label))])
-    (c, text)
-  } else {
-    let bal = station_drivers::format_credits_decimal(balance.unwrap_or(""))
-    let bal_text = lang.tr("station.notice.creditsBalance", [("balance", bal)])
-    let bal_code = station_ops::notice_code("station.notice.creditsBalance", args=[("balance", base_codec::json_str(bal))])
-    let text = lang.tr("station.notice.overageCredits", [("profile", profile_label), ("credits", bal_text)])
-    let c = station_ops::notice_code(
-      "station.notice.overageCredits",
-      args=[("profile", base_codec::json_str(profile_label)), ("credits", bal_code)],
-    )
-    (c, text)
-  }
-}
-
-fn maybe_post_overage_notice(
-  w : Option[World],
-  db : sql_db::Db,
-  owner : TurnOwner,
-  session_key : String,
-  profile_id : String,
-  profile_label : String,
-  quota : Option[station_drivers::ProfileQuota],
-  now_ms : Int64,
-  account_key~ : String = "",
-) -> Bool {
-  let (epoch_key, since_ms, credits) = match station_drivers::overage_window_since_ms(quota, now_ms) {
-    Some(v) => v
-    None => return false
-  }
-  let eff_acc = if account_key != "" { account_key } else { profile_id }
-  let overage_key = session_key + "\u{0000}" + eff_acc
-  if owner.failover.overage_notified.get(overage_key) == Some(epoch_key) {
-    return false
-  }
-  let lang = failover_words(w, owner.data)
-  let (code, said) = overage_credits_notice(lang, profile_label, credits.unlimited, credits.balance, overage=credits.overage)
-  let posted = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-    let thread = match session_notice_thread(t, session_key)? { Some(id) => id; None => return Ok(false) }
-    match t.first(
-      "SELECT 1 FROM entries WHERE thread = ?1 AND notice LIKE '%\"station.notice.overage%' AND profile = ?3 AND at >= ?2 LIMIT 1",
-      [sql_db::int64_to_json(thread), sql_db::int64_to_json(since_ms), base_codec::json_str(eff_acc)],
-    )? {
-      Some(_) => return Ok(false)
-      None => ()
-    }
-    let notice_entry = station_store::EntryNotice::{ ..station_store::EntryNotice::coded(code), profile: Some(eff_acc) }
-    let _ = station_says_in_tx(t, session_key, thread, said, now_ms, notice=Some(notice_entry))?
-    Ok(true)
-  })
-  match posted {
-    Ok(true) => {
-      owner.failover.overage_notified.set(overage_key, epoch_key)
-      true
-    }
-    Ok(false) => {
-      owner.failover.overage_notified.set(overage_key, epoch_key)
-      false
-    }
-    Err(_) => false
   }
 }
 

@@ -220,3 +220,20 @@ test "atomic writes without sync replace the file and reject links and directori
   }
   expect(rmdir(run) && rmdir(root), "no temporary files after rejection")
 }
+
+test "a directory's listing alone tells whether it holds one; only a name of unknown kind is looked at" (w : World) {
+  set_world(w)
+  let looked : Array[String] = []
+  let look = fn(name : String) -> Bool { looked.push(name); name == "unknown-dir" }
+  let entry = fn(name : String, kind : fs::FileKind) -> fs::DirEntry { fs::DirEntry::{ name, kind } }
+  expect(!any_dir([entry("a.json", fs::FileKind::File), entry("link", fs::FileKind::Symlink)], look) && looked.length() == 0, "files and links: none looked at")
+  expect(any_dir([entry("a.json", fs::FileKind::File), entry("2026", fs::FileKind::Dir)], look) && looked.length() == 0, "a directory: told by the listing")
+  expect(!any_dir([entry("unknown-file", fs::FileKind::Other)], look) && looked == ["unknown-file"], "an unknown one: looked at")
+  expect(any_dir([entry("a.json", fs::FileKind::File), entry("unknown-dir", fs::FileKind::Other)], look), "an unknown one that is a directory counts")
+  let dir = match fs::create_temp_dir(w, fs::temp_dir(w), "station-holds-dir-*") { Ok(d) => d; Err(e) => panic(e.message) }
+  expect(write_file_atomic(dir + "/123.json", "{}".to_bytes()), "a file")
+  expect(!holds_dir(dir) && !holds_dir(dir + "/none"), "files alone, and nothing there")
+  expect(mkdir_p(dir + "/2026"), "a directory")
+  expect(holds_dir(dir), "one there")
+  let _ = fs::remove_all(w, dir)
+}

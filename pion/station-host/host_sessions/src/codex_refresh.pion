@@ -27,7 +27,17 @@ pub enum CodexCallErr {
 
 /// One request to a Codex app-server started for it: `initialize`, `initialized`, then `method` with `params`, its
 /// result once answered; what the app-server asks meanwhile is refused as unsupported.
-pub fn codex_app_server_call(w : World, stop : host_runtime::CancelToken, argv : Array[String], env_set : Map[String, String], cwd : String, method : String, params : base_codec::Json) -> Result[base_codec::Json, CodexCallErr] {
+pub fn codex_app_server_call(w : World, stop : host_runtime::CancelToken, argv : Array[String], env_set : Map[String, String], cwd : String, method : String, params : base_codec::Json, leaving~ : RenewalStop = STATION_RENEWALS) -> Result[base_codec::Json, CodexCallErr] {
+  // (`refreshToken` makes it a renewal of the login, whose new token Codex keeps itself before it answers)
+  let renews = prop(params, "refreshToken") is Bool(true)
+  if !renews { return codex_app_server_asked(w, fn() -> Bool { !host_runtime::cancelled(stop) }, fn() -> Bool { true }, argv, env_set, cwd, method, params) }
+  renewal_through(w, "codex", stop, fn(r : Renewal) -> Result[base_codec::Json, CodexCallErr] {
+    codex_app_server_asked(w, fn() -> Bool { !host_runtime::cancelled(r.token()) }, fn() -> Bool { r.goes_out() }, argv, env_set, cwd, method, params)
+  }, leaving~)
+}
+
+// `codex_app_server_call` for as long as `going` says, `method` asked only where `may_ask` lets it be.
+fn codex_app_server_asked(w : World, going : () -> Bool, may_ask : () -> Bool, argv : Array[String], env_set : Map[String, String], cwd : String, method : String, params : base_codec::Json) -> Result[base_codec::Json, CodexCallErr] {
   let rpc = fn(id : Int, m : String, p : base_codec::Json) -> String {
     base_codec::json_stringify(base_codec::json_obj([("jsonrpc", base_codec::json_str("2.0")), ("id", base_codec::json_int(id)), ("method", base_codec::json_str(m)), ("params", p)])) + "\n"
   }
@@ -40,7 +50,7 @@ pub fn codex_app_server_call(w : World, stop : host_runtime::CancelToken, argv :
       write_line(w, child, rpc(1, "initialize", base_codec::json_obj([("clientInfo", base_codec::json_obj([("name", base_codec::json_str("stillfail")), ("version", base_codec::json_str("1"))]))])))?
       let scanner = BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES,drop_prefixes=CODEX_DROP_PREFIXES)
       let deadline = clock_monotonic_us() + 25000000L
-      while !host_runtime::cancelled(stop) && clock_monotonic_us() < deadline {
+      while going() && clock_monotonic_us() < deadline {
         let _ = proc::child_read_stderr_timeout(w, child, 65536, 0)
         match proc::child_read_stdout_timeout(w, child, 16384, 50)? {
           Data(bytes) => {
@@ -64,6 +74,7 @@ pub fn codex_app_server_call(w : World, stop : host_runtime::CancelToken, argv :
                   return Ok(())
                 }
                 write_line(w, child, base_codec::json_stringify(base_codec::json_obj([("jsonrpc", base_codec::json_str("2.0")), ("method", base_codec::json_str("initialized")), ("params", base_codec::json_obj([]))])) + "\n")?
+                if !may_ask() { return Ok(()) }
                 write_line(w, child, rpc(2, method, params))?
               }
             }

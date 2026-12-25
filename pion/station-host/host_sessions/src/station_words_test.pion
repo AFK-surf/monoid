@@ -1,0 +1,150 @@
+// What this station refuses or says is in its language, or its asker's, as Node's is: `station.*`, never a private text.
+
+fn zh_dir(name : String, cloud : String = "") -> String {
+  let dir = rl_temp_dir(name)
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", "{\"language\":\"zh\"}".to_bytes(), 384, false), "config")
+  if cloud != "" { debug_assert(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_mode(dir + "/mesh/cloud.json", cloud.to_bytes(), 384, false), "cloud") }
+  dir
+}
+
+let STATIONS : String = "{\"stations\":[{\"id\":\"aaaaaaaaaaaa1111\",\"name\":\"Desk\"},{\"id\":\"bbbbbbbbbbbb2222\",\"name\":\"Mini\"},{\"id\":\"cccccccccccc3333\",\"name\":\"Rack\",\"mode\":\"tasks\"}]}"
+
+test "a move's target: found by name, id or its start, and refused in the asker's words" {
+  let zh = host_upkeep::words_for("zh")
+  let roster = parsed_json(STATIONS)
+  let own = parsed_json("{\"station\":\"aaaaaaaaaaaa1111\",\"home\":\"w1\"}")
+  for given in ["Mini", "mini", " bbbbbbbbbbbb2222 ", "bbbbbbbb"] {
+    match move_target(zh, own, roster, given) { Ok(p) => debug_assert(p == ("bbbbbbbbbbbb2222", "Mini"), given); Err(r) => panic(given + ": " + r.body) }
+  }
+  let refused = fn(own : base_codec::Json, given : String, status : Int, says : String) -> Unit {
+    match move_target(zh, own, roster, given) {
+      Ok(_) => panic(given + " goes nowhere")
+      Err(r) => debug_assert(r.status == status && error_of(r) == says, given + ": " + r.body)
+    }
+  }
+  refused(own, "nowhere", 400, "这个工作区里没有「nowhere」这台 station：请从工作区的 station 中选一台。")
+  refused(own, "bbbb", 400, "这个工作区里没有「bbbb」这台 station：请从工作区的 station 中选一台。")
+  refused(own, "desk", 400, "这就是这台 station：请选另一台。")
+  refused(own, "Rack", 409, "「Rack」只执行任务：请选工作区里一台完整的 station。")
+  refused(parsed_json("{\"station\":\"aaaaaaaaaaaa1111\",\"rig\":true}"), "Mini", 409, "这台 station 只执行任务，没有可迁移的聊天：请先把它改回完整 station。")
+}
+
+test "a card of a move no longer asked refuses its press" (w : World) {
+  station_sys::set_world(w)
+  let dir = zh_dir("move-card-gone")
+  let words = host_upkeep::words_at(dir)
+  debug_assert(move_card_may(dir, words, parsed_json("{\"id\":\"mv-1\"}"), "owner", Some("w1"), 1L, "1") == Some("这张卡片已经失效：请让 agent 重新发起。"), "an owner's press of a card nothing keeps")
+}
+
+test "a chat said to be back is back only once it is shown here" (w : World) {
+  station_sys::set_world(w)
+  let dir = zh_dir("move-back-shown")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  fb66_seed_session(store.db, "s1", "t", "claude", "cc", false)
+  let plane = host_mesh::PlaneInbox::new()
+  plane.stop(0L)
+  let words = host_upkeep::words_at(dir)
+  debug_assert(store.db.run("UPDATE sessions SET ws='coming:w1' WHERE key='s1'", []).is_ok(), "on its way")
+  match chat_back_shown(dir, words, plane, "w1", "bbbbbbbbbbbb2222", "s1") {
+    Err(e) => debug_assert(e.contains("正在从「bbbbbbbbbbbb」迁回这里"), e)
+    Ok(_) => panic("not shown here yet")
+  }
+  debug_assert(store.db.run("UPDATE sessions SET ws='w1' WHERE key='s1'", []).is_ok(), "shown")
+  debug_assert(chat_back_shown(dir, words, plane, "w1", "bbbbbbbbbbbb2222", "s1").is_ok(), "back")
+  store.close()
+}
+
+test "a platform's chat is not written to from the app" (w : World) {
+  station_sys::set_world(w)
+  let dir = zh_dir("post-platform")
+  let db = letter_store()
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(9,'slack:T1','C1','9',1)", []).is_ok(), "a Slack thread")
+  let r = message(w, db, dir, "9", "{\"text\":\"hello\"}", "lin@example.com")
+  debug_assert(r.status == 400 && error_of(r) == "只能在 still.fail 自己的对话里发消息", r.body)
+  let en = message(w, db, dir, "9", "{\"text\":\"hello\"}", "lin@example.com", lang="en")
+  debug_assert(error_of(en) == "You can only post in still.fail chats", en.body)
+  debug_assert(db.first("SELECT 1 FROM entries WHERE thread=9", []) is Ok(None), "nothing kept")
+}
+
+test "a login's refusals are said in who asks' words" (w : World) {
+  station_sys::set_world(w)
+  let dir = zh_dir("login-said")
+  debug_assert(login_said(dir, "", "no such login") == "没有这个登录（可能已经结束很久了）", "the station's")
+  debug_assert(login_said(dir, "en", "no such login") == "No such login (it may have ended a while ago)", "the asker's")
+  for why in ["only a failed login can be started again", "this login has ended", "login has ended", "bad command"] {
+    debug_assert(login_said(dir, "zh", why) != why && login_said(dir, "zh", why) != "", why)
+  }
+  debug_assert(login_said(dir, "zh", "gh: not found") == "gh: not found", "a program's own words stay")
+}
+
+test "each way a Claude login's renewal fails is said in the station's words" (w : World) {
+  station_sys::set_world(w)
+  let zh = host_upkeep::words_for("zh")
+  let stop = host_runtime::CancelToken::new()
+  let dir = zh_dir("claude-renew")
+  let said = fn(r : String) -> String { claude_renew_said(zh, r).unwrap_or("untold: " + r) }
+  match claude_creds_read(w, stop, dir, false) { Err(e) => debug_assert(said(e) == zh.tr("station.claudeAuth.noCredentials", []), e); Ok(_) => panic("none kept") }
+  debug_assert(station_sys::mkdir_p(dir + "/.credentials.json"), "one that is no file")
+  match claude_creds_read(w, stop, dir, false) { Err(e) => debug_assert(said(e) == zh.tr("station.claudeAuth.credentialsUnreadable", []), e); Ok(_) => panic("unreadable") }
+  // No folder can be made in one that is not there: said at once, not once a wait ran out.
+  match claude_refresh_lock_acquire(w, stop, dir + "/gone/lock") {
+    Err(e) => debug_assert(said(e) == "无法取得 Claude 登录续期锁", e)
+    Ok(_) => panic("no lock can be made there")
+  }
+  match claude_refresh_lock_acquire(w, stop, dir + "/lock") {
+    Ok(held) => {
+      match claude_refresh_lock_acquire(w, stop, dir + "/lock", wait_ms=0L) {
+        Err(e) => debug_assert(said(e) == zh.tr("station.claudeAuth.refreshLocked", []), e)
+        Ok(_) => panic("held")
+      }
+      held.release()
+    }
+    Err(e) => panic(e)
+  }
+  for m in [CLAUDE_KEYCHAIN_UNREAD, CLAUDE_NO_ACCOUNT, CLAUDE_UNSAVED] { debug_assert(!said(m).starts_with("untold"), m) }
+}
+
+test "an account given no name is called by what it is, and a missing key is said in the asker's words" {
+  let zh = host_upkeep::words_for("zh")
+  let none = base_codec::json_obj([])
+  debug_assert(unnamed_profile_label(zh, "codex", "env", none) == "环境变量（Codex）", unnamed_profile_label(zh, "codex", "env", none))
+  debug_assert(unnamed_profile_label(zh, "claude", "anthropic-api", none) == "Anthropic API", "a provider's own name")
+  for asked in [("{\"runtime\":\"claude\",\"access\":{\"kind\":\"anthropic-api\",\"key\":\" \"}}", "要填 key"), ("{\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}}", "订阅账号需通过登录添加")] {
+    match validate_keyed_profile_input(parsed_json(asked.0)) { Err(e) => debug_assert(zh.tr(e, []) == asked.1, e); Ok(_) => panic("taken: " + asked.0) }
+  }
+}
+
+test "a restart no launcher can do, or no manager asked, is refused in words" (w : World) {
+  station_sys::set_world(w)
+  let zh = host_upkeep::words_for("zh")
+  let owner = member_station_restart(w, -1, ar_ask("POST", "/station/restart", "{}", "owner"), zh)
+  debug_assert(owner.status == 409 && error_of(owner) == "这台 station 不是由启动器运行的，无法从这里重启", owner.body)
+  let member = member_station_restart(w, -1, ar_ask("POST", "/station/restart", "{}", "member"), zh)
+  debug_assert(member.status == 403 && error_of(member) == "只有管理员可以重启 station", member.body)
+}
+
+test "a read-only member's clone, and a chat an older app cannot show, are refused in the asker's words" (w : World) {
+  station_sys::set_world(w)
+  let at = PresetsAt::{ home: rl_temp_dir("clone-read-only") + "/agent/ws", me: "st1", address: "w1/st1" }
+  for ask in [("POST", "/presets/clone"), ("DELETE", "/presets/clones/c1")] {
+    match presets_route(at, "", ask.0, ask.1, "{}", "u1", "lin@example.com", true, 1L, "", lang="zh") {
+      Some((r, _)) => debug_assert(r.status == 403 && error_of(r) == host_upkeep::words_for("zh").tr("station.presets.clone.readOnly", []), r.body)
+      None => panic("no route")
+    }
+  }
+  let old = runtime_compatible_reply("/sessions/a", "{\"stillfail-runtimes\":\"claude,codex\",\"stillfail-lang\":\"zh\"}", "", reply(200, "{\"session\":{\"key\":\"a\",\"runtime\":\"kiro\"}}"))
+  debug_assert(old.status == 426 && error_of(old) == host_upkeep::words_for("zh").tr("station.admin.updateClientForRuntime", []), old.body)
+}
+
+test "a Comma Task on a runtime not here, and a person who says no name, are said in the station's words" (w : World) {
+  station_sys::set_world(w)
+  let dir = zh_dir("comma-words", cloud="{\"station\":\"st-a\",\"workspace\":\"w1\"}")
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", "{\"language\":\"zh\",\"connects\":[{\"id\":\"cm1\",\"kind\":\"comma\",\"enabled\":true,\"workspace\":\"w1\",\"comma\":{\"server\":\"https://comma.example\",\"token\":\"tok\"}}]}".to_bytes(), 384, false), "a Comma connect")
+  match handle_comma_invite(w, letter_store(), dir, "cm1", "w1", "t", "1.0", Some("kiro"), "") {
+    Err(e) => debug_assert(e == host_upkeep::words_for("zh").tr("station.comma.noRuntime", [("runtime", "kiro")]), e)
+    Ok(k) => panic("taken: " + k)
+  }
+  let person = parsed_json("{\"kind\":\"person\",\"id\":\"P7\"}")
+  comma_learn_author("cm1", "P7", person, data=dir, now=1700000000000L, member=host_upkeep::words_for("zh").tr("station.comma.member", []))
+  debug_assert(person_name_in("cm1", "P7", dir, Some(host_connects::PeopleNames::new()), surface="comma:cm1") == Some(host_upkeep::words_for("zh").tr("station.comma.member", [])), "called a member")
+}

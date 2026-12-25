@@ -15,24 +15,47 @@ import "sql_db"
 import "station_sys"
 
 /// One process's read of the session's length, told to stop at its `at`-th place (0: never): what it said, and how
-/// many places it came to.
-fn tls_read(dir : String, at : Int) -> (Option[Int64], Int) {
-  let db = match attach_lengths_reader(dir) { Ok(d) => d; Err(e) => panic(e.message) }
+/// many places it came to. It reads with the station's own client (`TranscriptLengthsReader::routed_client`), which
+/// alone says whether to go on; the one around it only counts the places.
+fn tls_read(w : World, dir : String, at : Int) -> (Option[Int64], Int) {
+  let db = match attach_lengths_reader(dir) { Ok(d) => d; Err(e) => panic(e) }
   let stop = host_runtime::CancelToken::new()
   let places = AtomicInt::new(0)
   let reached = fn() -> Unit { if places.fetch_add(1) + 1 == at { host_runtime::cancel(stop) } }
-  let real = builders_core::ShellClient::new()
+  let reader = TranscriptLengthsReader::new(sep="/")
+  let own = reader.routed_client(stop)
   let client = builders_core::ShellClient::new(routed=Some(fn(op : String, raw : String, payload : Option[Bytes]) -> Result[host_shim::ShellDone, builders_core::ShellError] {
-    if host_runtime::cancelled(stop) { return Err(builders_core::shell_error("station stopping")) }
     reached()
-    match real.shell_call_wait(op, match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }, payload) {
+    match own.shell_call_wait(op, match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }, payload) {
       Ok((j, b)) => Ok(host_shim::ShellDone::{ id: 1L, error: "", json: match j { Some(v) => base_codec::json_stringify(v); None => "" }, bytes: b })
       Err(e) => Err(e)
     }
-  }), stopped=fn() -> Bool { reached(); host_runtime::cancelled(stop) })
-  let said = readops_local::session_transcript_length(db, readops_core::ReaderState::new(client, "/"), dir, ucx_key(0))
+  }), stopped=fn() -> Bool { reached(); own.going() is Err(_) }, stops_sync=true)
+  let mut said : Option[Int64] = None
+  scope(w, fn(s : Scope) -> Unit {
+    tls_spawn_answers(s, reader)
+    said = readops_local::session_transcript_length(db, readops_core::ReaderState::new(client, "/"), dir, ucx_key(0))
+    host_shim::shell_call(TLS_READ_OVER, "fs.stat", "{\"path\":\"/\"}", None)
+  })
   db.close()
   (said, places.load())
+}
+
+/// The call whose answer ends `tls_spawn_answers`.
+let TLS_READ_OVER : Int64 = 1L
+
+/// Hands the reader the shell's answers to its calls, as the sessions actor does.
+fn tls_spawn_answers(s : Scope, reader : TranscriptLengthsReader) -> Unit {
+  spawn(s, fn() -> Unit {
+    while true {
+      match host_shim::wait(-1L) {
+        Some(ShellDone(d)) if d.id == lengths_shell_id => reader.complete_shell(d)
+        Some(ShellDone(d)) if d.id == TLS_READ_OVER => break
+        None => panic("the shell stopped while a length was read")
+        _ => ()
+      }
+    }
+  })
 }
 
 /// The entries of the transcript, 17 KB each, and the size of its segments: what is read as written, or unpacked at
@@ -62,17 +85,20 @@ fn tls_every_place(w : World, kept : UcqKept, least : Int) -> Unit {
   debug_assert(station_sys::write_file_mode(path, sb.to_string().to_bytes(), mode=420, append=false), "write transcript")
   kept.put(dir, path, segment)
   let marks = builders_search::marks_dir("/", dir)
-  let (whole, _) = tls_read(dir, 0)
+  let (whole, _) = tls_read(w, dir, 0)
   debug_assert(whole == Some(entries), "whole: " + (match whole { Some(n) => n.to_string(); None => "none" }))
   let mut at = 1
   let mut wrong = ""
+  // (the last place is after the whole count was kept: only what is said is held back there)
+  let mut marked = 0
   while true {
     uc_rm_rf(marks)
-    let (said, places) = tls_read(dir, at)
+    let (said, places) = tls_read(w, dir, at)
     if places < at { break }
     if said.is_some() { wrong = wrong + " " + at.to_string() + ":" + said.unwrap_or(0L).to_string() }
-    if station_sys::read_dir(marks).unwrap_or([]).length() != 0 { wrong = wrong + " " + at.to_string() + ":marks" }
-    let (next, _) = tls_read(dir, 0)
+    if marked != 0 { wrong = wrong + " " + marked.to_string() + ":marks"; marked = 0 }
+    if station_sys::read_dir(marks).unwrap_or([]).length() != 0 { marked = at }
+    let (next, _) = tls_read(w, dir, 0)
     if next != Some(entries) { wrong = wrong + " " + at.to_string() + ":next " + next.unwrap_or(-1L).to_string() }
     at += 1
   }

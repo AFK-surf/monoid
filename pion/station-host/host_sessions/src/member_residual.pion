@@ -215,13 +215,13 @@ fn member_manage_schedule(w : World, db : sql_db::Db, jobs : station_jobs::JobMa
 }
 
 // P1-7: Reuse the production launcher control channel opened by host_main (--launcher-fds / --control-fd / --launcher-pipe).
-fn member_station_restart(w : World, control_fd : Int, ask : host_mesh::MemberAsk) -> host_http::Reply {
+fn member_station_restart(w : World, control_fd : Int, ask : host_mesh::MemberAsk, words : host_upkeep::Words) -> host_http::Reply {
   if ask.viewer.managed_by_org { return coded(403, ORG_MANAGE_IN_CONSOLE, ORG_MANAGED_STATION) }
   if !ask.viewer.manages_station() {
-    return said(403, "only the owners and admins of this station's workspaces can restart it")
+    return said(403, words.tr("station.restart.managersOnly", []))
   }
   if control_fd < 0 {
-    return said(409, "not launched by launcher")
+    return said(409, words.tr("station.restart.cannot", []))
   }
   let msg = "{\"restartFront\":true}\n"
   if tcp_write(w, control_fd, msg) != msg.length() {
@@ -247,7 +247,7 @@ fn member_residual_route(w : World, db : sql_db::Db, jobs : station_jobs::JobMan
       let job = member_search_job(owner.stop, owner.data, ask.viewer, query, ask, connects)
       if pool.submit(Job::MemberSearch(job)) { Some(None) } else { Some(Some(said(503, "the station is busy; try again shortly"))) }
     }
-    ("POST", 3) if parts[1] == "station" && parts[2] == "restart" => Some(Some(member_station_restart(w, control_fd, ask)))
+    ("POST", 3) if parts[1] == "station" && parts[2] == "restart" => Some(Some(member_station_restart(w, control_fd, ask, ask_words(w, owner.data, settings_ask(ask)))))
     ("POST", 3) if parts[1] == "station" && parts[2] == "cloud-origin" => {
       let a = settings_ask(ask)
       let words = ask_words(w, owner.data, a)

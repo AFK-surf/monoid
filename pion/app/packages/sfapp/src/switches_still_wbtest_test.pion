@@ -36,7 +36,12 @@ import "view"
 // - a number running while it is seen, by its cause, not by where it is (switch_running): what counts is the press's
 //   own look and what the first telling, since the press, of each thing asked brings; a later telling of what was told
 //   already since the press (a transfer's progress) and what the clock rebuilds (a countdown, the next episode at its
-//   end: Tester::clock_came) happen while it is seen.
+//   end: Tester::clock_came) happen while it is seen;
+// - the content a loading placeholder stood for, taking its place (switch_read): only where all of this holds: what
+//   goes is the placeholder and nothing else; what comes was told by a topic the press itself asked and nobody had been
+//   told before (kept already, a placeholder over it is a flash and counts); nothing of it was there as the press was
+//   made, but where the page kept what it had for the whole wait (sf::later_ms) before it said it is reading; and
+//   nothing that stays moves by it.
 
 ///|
 /// How late the made-up core answers in each pass (ms).
@@ -74,6 +79,9 @@ fn switch_heard_of(m : String) -> Unit {
     if collections::ordered_map_contains_mapkey(o, "subscribe") || collections::ordered_map_contains_mapkey(o, "call") {
       switch_asked.push(n.to_int())
     }
+    if collections::ordered_map_get_mapkey(o, "subscribe") is Some(topic) {
+      switch_topics.set(n.to_int(), topic.stringify())
+    }
     return
   }
   guard m.starts_with("in ") else { return }
@@ -84,6 +92,9 @@ fn switch_heard_of(m : String) -> Unit {
   if (collections::ordered_map_contains_mapkey(o, "ok") || collections::ordered_map_contains_mapkey(o, "error")) && core::client.call_unread(n.to_int()) {
     return
   }
+  if collections::ordered_map_get_mapkey(switch_topics, n.to_int()) is Some(topic) && !collections::ordered_map_contains_mapkey(switch_told_by, topic) {
+    switch_told_by.set(topic, n.to_int())
+  }
   switch_heard.push(n.to_int())
 }
 
@@ -92,6 +103,8 @@ fn switch_heard_of(m : String) -> Unit {
 fn switch_tester(mode : String, s : Screen, ms : Double) -> ui::Tester {
   switch_leaks("\{s.name} \{mode}: before its fixture")
   let app = fixture_app(mode)
+  switch_topics.clear()
+  switch_told_by.clear()
   switch_leaks("\{s.name} \{mode}: its fixture made")
   let src = sffixture::round_trip_again(sffixture::round_trip(app, ms), 0.0, heard=switch_heard_of, late=fn(_, _) { ms })
   switch_leaks("\{s.name} \{mode}: its source made")
@@ -292,6 +305,7 @@ pub struct SwitchChange {
   priv bones : Bool
   priv what : Array[String]
   priv running : Bool
+  priv read : Bool
   priv why : String
 }
 
@@ -307,6 +321,52 @@ fn switch_running(pressed : Bool, first : Bool, later : Bool, clock : Bool) -> B
 }
 
 ///|
+/// Whether node `k` (switch_places' key) is a loading placeholder: a `Status` whose words say it is being read.
+fn switch_placeholder(k : String) -> Bool {
+  let status = "\{invar_dbg_role(view::Role::Status)} "
+  k.starts_with(status) && utf16::substr(k, start=utf16::len(status), end=utf16::len(k)).starts_with(sf::t("common.reading"))
+}
+
+///|
+/// Whether a loading placeholder is among `places`.
+fn switch_reading(places : collections::OrderedMap[String, (Double, Double, Double, Double)]) -> Bool {
+  let it = collections::ordered_map_iter_lazy(places)
+  while true {
+    match (it.next)() {
+      Some((k, _)) => if switch_placeholder(k) { return true }
+      None => break
+    }
+  }
+  false
+}
+
+///|
+/// Whether a change, from what was there (`last`) to what is once it is over (`here`), is content taking its loading
+/// placeholder's place and no more (the file's head): a placeholder gone and nothing else, nothing that stays moved,
+/// nothing come that was there as the press was made (`at_press`) unless the placeholder came only after the whole wait
+/// (`waited`), and the content told first by what the press asked (`fresh`).
+fn switch_read(last : collections::OrderedMap[String, (Double, Double, Double, Double)], here : collections::OrderedMap[String, (Double, Double, Double, Double)], at_press : collections::OrderedMap[String, (Double, Double, Double, Double)], fresh : Bool, waited : Bool) -> Bool {
+  guard fresh else { return false }
+  let mut left = false
+  { let it = collections::ordered_map_iter_lazy(last); while true { match (it.next)() { Some((k, was)) => {
+    match collections::ordered_map_get_mapkey(here, k) {
+      Some(r) => {
+        let step = collections::cmp_maximum(collections::cmp_maximum((r.0 - was.0).abs(), (r.1 - was.1).abs()), collections::cmp_maximum((r.2 - was.2).abs(), (r.3 - was.3).abs()))
+        if step > switch_sum_left { return false }
+      }
+      Option::None => {
+        if !switch_placeholder(k) { return false }
+        left = true
+      }
+    }
+  }, None => break } } }
+  { let it = collections::ordered_map_iter_lazy(here); while true { match (it.next)() { Some((k, _)) => {
+    if !waited && !collections::ordered_map_contains_mapkey(last, k) && collections::ordered_map_contains_mapkey(at_press, k) { return false }
+  }, None => break } } }
+  left
+}
+
+///|
 /// What `t`'s screen does from the press `press` makes (at `from`) till it has had time to settle, `ms` late: each
 /// frame at 60, the moments it differs from the frame before by a named node moved, sized otherwise, come or gone
 /// (`skip`'s, the pressed control's own and what it opened, not counted); frames in a row that differ are one change,
@@ -314,6 +374,9 @@ fn switch_running(pressed : Bool, first : Bool, later : Bool, clock : Bool) -> B
 fn switch_measure(t : ui::Tester, press : () -> Unit, skip : collections::OrderedMap[String, Bool], top : String, ms : Double) -> (Double, Array[SwitchChange]) {
   let from = t.time()
   let mut last = switch_places(t)
+  let at_press = last
+  // (what the press asked since, by id)
+  let asked : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   // (what was told since the press, by id: a later telling of one of them is no first answer)
   let told : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   switch_heard.clear()
@@ -326,6 +389,12 @@ fn switch_measure(t : ui::Tester, press : () -> Unit, skip : collections::Ordere
   let mut run_bones = false
   let mut run_what : Array[String] = []
   let mut run_running = true
+  // (what was there as the run began, and whether what it was told is fresh: switch_read's)
+  let mut run_last = last
+  let mut run_fresh = false
+  let mut run_kept = false
+  // (when a placeholder last came where there was none)
+  let mut reading_at = -1.0
   let mut run_why = ""
   let mut first = true
   // (whether the frame before was drawn as a moment only the clock brings came)
@@ -339,7 +408,20 @@ fn switch_measure(t : ui::Tester, press : () -> Unit, skip : collections::Ordere
     }
     let mut first_told = false
     let mut later = false
+    for id in switch_asked {
+      asked.set(id, true)
+    }
+    // (whether what was told now came of topics the press asked, none of them told before)
+    let mut fresh = false
+    let mut kept = false
     for id in switch_heard {
+      if collections::ordered_map_get_mapkey(switch_topics, id) is Some(topic) {
+        if collections::ordered_map_contains_mapkey(asked, id) && collections::ordered_map_get_mapkey(switch_told_by, topic) == Some(id) && !collections::ordered_map_contains_mapkey(told, id) {
+          fresh = true
+        } else {
+          kept = true
+        }
+      }
       if collections::ordered_map_contains_mapkey(told, id) {
         later = true
       } else {
@@ -390,18 +472,26 @@ fn switch_measure(t : ui::Tester, press : () -> Unit, skip : collections::Ordere
       }
     }, None => break } } }
     let now = t.time() - from
+    if switch_reading(here) && !switch_reading(last) {
+      reading_at = now
+    }
     if what.length() > 0 {
       if run_from < 0.0 {
         run_from = now
         run_bones = false
         run_what = []
         run_running = true
+        run_last = last
+        run_fresh = false
+        run_kept = false
         run_why = (if pressed { "the press" } else if first_told { "a first answer" } else if later { "a later telling" } else if clock { "the clock" } else { "" }) +
         " / built: " + t.built_why()
       }
       run_to = now
       run_bones = run_bones || t.bones_drawn() > 0
       run_running = run_running && switch_running(pressed, first_told, later, clock)
+      run_fresh = run_fresh || fresh
+      run_kept = run_kept || kept
       for x in what {
         if run_what.length() < 6 {
           run_what.push(x)
@@ -410,13 +500,13 @@ fn switch_measure(t : ui::Tester, press : () -> Unit, skip : collections::Ordere
     } else if run_from >= 0.0 && going {
       run_to = now
     } else if run_from >= 0.0 {
-      changes.push(SwitchChange::{ from: run_from, to: run_to, bones: run_bones, what: run_what, running: run_running, why: run_why })
+      changes.push(SwitchChange::{ from: run_from, to: run_to, bones: run_bones, what: run_what, running: run_running, read: switch_read(run_last, last, at_press, run_fresh && !run_kept, reading_at >= sf::later_ms - 0.5), why: run_why })
       run_from = -1.0
     }
     last = here
   }
   if run_from >= 0.0 {
-    changes.push(SwitchChange::{ from: run_from, to: run_to, bones: run_bones, what: run_what, running: run_running, why: run_why })
+    changes.push(SwitchChange::{ from: run_from, to: run_to, bones: run_bones, what: run_what, running: run_running, read: switch_read(run_last, last, at_press, run_fresh && !run_kept, reading_at >= sf::later_ms - 0.5), why: run_why })
   }
   (from, changes)
 }
@@ -428,13 +518,14 @@ fn switch_measure(t : ui::Tester, press : () -> Unit, skip : collections::Ordere
 /// many times.
 fn switch_said(t : ui::Tester, at : String, row : String, from : Double, changes : Array[SwitchChange], found : collections::OrderedMap[String, Int]) -> Unit {
   let ways = collections::arr_filter(t.ways_set_out(), fn(w) { w.at > from + 0.5 && !w.made.contains("kit/toast_node.mbt") })
-  let counted = collections::arr_filter(changes, fn(c) { !c.running }).length()
-  let running = changes.length() - counted
+  let counted = collections::arr_filter(changes, fn(c) { !c.running && !c.read }).length()
+  let running = collections::arr_filter(changes, fn(c) { c.running }).length()
   let said = collections::arr_map(changes, fn(c) {
     "+\{dmath::format_double_shortest(dmath::round_half_up(c.from))}" +
     (if c.to > c.from { "..\{dmath::format_double_shortest(dmath::round_half_up(c.to))}" } else { "" }) +
     (if c.bones { " bones" } else { "" }) +
-    (if c.running { " running" } else { "" })
+    (if c.running { " running" } else { "" }) +
+    (if c.read { " read" } else { "" })
   })
   ui::log(("SWITCHES_PRESSED \{at}: \{ways.length()} ways, \{counted} changes, \{running} running \{said.join(" ")}").to_string())
   for w in ways {
@@ -657,6 +748,87 @@ fn switches_part(part : Int, parts : Int) -> Unit {
   if said.length() > 0 {
     panic("abort: fail at switches_still_wbtest.mbt:683: switches still against switches_known:\n" + said.join("\n"))
   }
+}
+
+///|
+/// A page of a name at its top, a button and what `state` says under it: nothing, the placeholder, or its content; the
+/// name `lower` once the content is there. Pressed, the button asks topic `topic` of the made-up core as subscription 2,
+/// shows the placeholder at once (`waits`: `waits` ms on, what was there kept till then) and the content as it is told,
+/// 100 ms after the placeholder. `over`: the content was there already as it was pressed.
+fn switch_read_counted(in_hand : Bool, lower : Bool, over? : Bool, waits? : Double) -> Int {
+  let state = signals::signal(if over.unwrap_or(false) { 2 } else { 0 })
+  let wait = waits.unwrap_or(0.0)
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, finish=false, w=390.0, h=600.0, platform=2)
+  ui::set_view_app(fn(root) {
+    root.box(fn(b) {
+      b.height(.Is(Some(40.0))).says(.Is(Some(view::said(.Button, label="open")))) |> ignore
+    })
+    root.box(fn(b) {
+      b.height(.Is(Some(100.0))) |> ignore
+      b.show(at_once=true, fn() { state.get() == 1 }, fn(w) {
+        w.height(.Is(Some(100.0))).says(.Is(Some(view::said(.Status, label=sf::t("common.reading"))))) |> ignore
+      })
+      b.show(at_once=true, fn() { state.get() == 2 }, fn(w) {
+        w.height(.Is(Some(100.0))).says(.Is(Some(view::said(.Button, label="content")))) |> ignore
+      })
+    })
+    root.box(fn(b) {
+      b.height(.Is(Some(40.0))).margin(.By(fn() { (0.0, if lower && state.get() == 2 { 24.0 } else { 0.0 }, 0.0, 0.0) }))
+      .says(.Is(Some(view::said(.Button, label="under")))) |> ignore
+    })
+  })
+  switch_topics.clear()
+  switch_told_by.clear()
+  if in_hand {
+    switch_heard_of("out {\"id\":1,\"subscribe\":{\"topic\":\"things\"}}")
+    switch_heard_of("in {\"id\":1,\"value\":1}")
+  }
+  t.draw()
+  t.run_for(200.0)
+  let said = signals::ref_new(false)
+  if wait > 0.0 {
+    ui::later_between_frames(wait, "made wait", fn() {
+      if !said.v { state.set(1) }
+    })
+  }
+  ui::later_between_frames(wait + 100.0, "made core", fn() {
+    if !said.v {
+      said.v = true
+      switch_heard_of("in {\"id\":2,\"value\":1}")
+      state.set(2)
+    }
+  })
+  let (_, changes) = switch_measure(t, fn() {
+    switch_heard_of("out {\"id\":2,\"subscribe\":{\"topic\":\"things\"}}")
+    if wait <= 0.0 { state.set(1) }
+    t.draw()
+  }, collections::ordered_map_new(), switch_top(), wait + 100.0)
+  collections::arr_filter(changes, fn(c) { !c.running && !c.read }).length()
+}
+
+///|
+test "switches still: content in its placeholder's place is one change with the press" {
+  if switch_read_counted(false, false) != 1 { panic("the content read for the press counted as a change of its own") }
+}
+
+///|
+test "switches still: a placeholder over what was in hand is a change of its own" {
+  if switch_read_counted(true, false) != 2 { panic("a placeholder shown over a topic told before was not counted") }
+}
+
+///|
+test "switches still: content that moves what stands under it is a change of its own" {
+  if switch_read_counted(false, true) != 2 { panic("content that moved what stays was not counted") }
+}
+
+///|
+test "switches still: a placeholder at once over the same content is a change of its own" {
+  if switch_read_counted(false, false, over=true) != 2 { panic("content gone and come again over a placeholder was not counted") }
+}
+
+///|
+test "switches still: content kept for the whole wait, then read, is one change" {
+  if switch_read_counted(false, false, over=true, waits=sf::later_ms + 20.0) != 1 { panic("what was found after the whole wait counted as a change of its own") }
 }
 
 ///|

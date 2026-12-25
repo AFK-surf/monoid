@@ -159,6 +159,7 @@ const SAID = [
   ["station/src/api/routes/sessions.ts", sessionRoutes, ['if (action === "peek") return peek(', 'if (action === "open") return openFile(', '"stillfail-path"']],
   ["station/src/api/routes/sessions.ts", sessionRoutes, [
     String.raw`method: "POST", pattern: /^\/changed\/threads$/, handle: (r) => changed(read, r, "threads", threadsOf(r), "id")`,
+    String.raw`method: "POST", pattern: /^\/changed\/sessions$/, handle: (r) => changed(read, r, "sessions", sessionsOf(r), "key")`,
     // (`?archived=0`: the live chats' threads alone, what the core lists first)
     '...(param(r, "archived") === "0" ? { archived: false } : {}),',
   ]],
@@ -1090,20 +1091,21 @@ class Loopback {
       }
     }
     if (this.history && method === "GET" && p === "/threads") return this.#json(res, 200, this.history.threads, headers);
-    if (this.history && method === "POST" && p === "/changed/threads") {
+    if (this.history && method === "POST" && (p === "/changed/threads" || p === "/changed/sessions")) {
+      const list = p === "/changed/threads" ? "threads" : "sessions";
       const read = async (_request, _op, { held, id }) => {
-        const order = this.history.threads.map(row => row[id]);
-        const rows = this.history.threads.filter(row => held[row[id]] !== rowDigest(row));
+        const order = this.history[list].map(row => row[id]);
+        const rows = this.history[list].filter(row => held[row[id]] !== rowDigest(row));
         return stationJson(200, JSON.stringify({ order, rows }));
       };
       const request = { method, path: p, headers: req.headers, body: Buffer.from(raw), query: [], lang: "en" };
-      changed(read, request, "threads", {}, "id").then(answer => {
+      changed(read, request, list, {}, list === "threads" ? "id" : "key").then(answer => {
         res.writeHead(answer.status, { ...headers, ...answer.headers });
         res.end(answer.body);
       }, err => res.destroy(err));
       return;
     }
-    if (this.history && method === "GET" && p === "/sessions") return this.#json(res, 200, [], headers);
+    if (this.history && method === "GET" && p === "/sessions") return this.#json(res, 200, this.history.sessions, headers);
     if (this.history && method === "POST" && p === "/batch") {
       const { gets } = JSON.parse(raw);
       const reply = this.history.answer(gets, req.headers);
@@ -1156,6 +1158,8 @@ class Loopback {
     if (method === "GET" && p === "/threads/1/entries" && this.threadPage) {
       return this.#json(res, 200, this.threadPage, headers);
     }
+    // what may be said next (pion/station-host member_suggest.pion)
+    if (method === "POST" && p === "/threads/1/suggest") return this.#json(res, 200, { items: ["Go ahead"] }, headers);
     if (method === "POST" && p === "/threads/1/messages") {
       let body;
       try {
@@ -1713,6 +1717,8 @@ test("live contract: a station's stream, chats, lock and a message sent, each sa
     const compact = await core.call(11, "copies.compact", { station: STATION_ID });
     assert.deepEqual(compact.ok, { accepted: true }, JSON.stringify(compact));
     await station.heard((e) => e.method === "POST" && e.path === "/copies/compact");
+    const next = await core.call(12, "chat.suggest", { station: STATION_ID, thread: 1 });
+    assert.deepEqual(next.ok, { items: ["Go ahead"] }, JSON.stringify(next));
     // a message to the chat the station listed (once the core holds its list: `chats` subscription), posted once, as
     // the station takes it
     core.send({ id: 10, subscribe: { topic: "chats", scope: "" } });
@@ -2284,7 +2290,7 @@ function readAccountDb(dir, read) {
   try { return read(db); } finally { db.close(); }
 }
 
-test("live contract: POST /changed/threads sends the held digests and applies only the changed rows after missed events", { timeout: 20_000 }, async t => {
+test("live contract: POST /changed/threads and /changed/sessions send the held digests and apply only the changed rows after missed events", { timeout: 20_000 }, async t => {
   const station = await new Loopback().listen();
   station.cloudDown = true;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-threads-"));
@@ -2302,10 +2308,14 @@ test("live contract: POST /changed/threads sends the held digests and applies on
       db.close();
     }
     const first = [1, 2, 3].map(id => ({ id, title: `讨论 ${id}`, last: 1, sortAt: 1700000000000 + id }));
+    const agents = ["a", "b", "c"].map((key, i) => ({ key, title: `会话 ${key}`, runtime: "claude", lastActiveAt: 1700000000000 + i }));
     station.history = {
       threads: first,
+      sessions: agents,
       answer(gets) {
         const answers = gets.map(get => {
+          const key = /^\/sessions\/([a-d])\?turns=0&jobs=now$/.exec(get)?.[1];
+          if (key) return { status: 200, body: { key, turns: [], threads: [] } };
           const thread = Number(/^\/threads\/(\d+)\/entries/.exec(get)?.[1]);
           assert.ok(thread > 0, get);
           return { status: 200, body: { last: 1, entries: [{ thread, n: 1, kind: "message", text: "Hello" }] } };
@@ -2325,7 +2335,11 @@ test("live contract: POST /changed/threads sends the held digests and applies on
     assert.equal(`${initial.method} ${initial.path}`, "GET /threads");
     assert.equal(initial.url.search, "?archived=0&page=", "the live chats' threads first, a page at a time");
     await station.heard(e => e.path === "/batch");
-    state.step = "read changed threads after a gap";
+    const ofSessions = e => e.path === "/sessions" || e.path === "/changed/sessions";
+    const firstSessions = await station.heard(ofSessions);
+    assert.equal(`${firstSessions.method} ${firstSessions.path}`, "GET /sessions");
+    state.step = "read changed threads and sessions after a gap";
+    station.history.sessions = [{ key: "d", title: "New", runtime: "claude" }, { ...agents[1], title: "Updated" }, agents[0]];
     station.history.threads = [{ id: 4, title: "New", last: 1 }, { ...first[1], title: "Updated" }, first[0]];
     station.pushSse("missed", {});
     const ask = await station.heard(e => list(e) && e !== initial);
@@ -2335,12 +2349,22 @@ test("live contract: POST /changed/threads sends the held digests and applies on
     assert.equal(ask.headers["content-type"], "application/json");
     assert.equal(ask.headers["idempotency-key"], undefined);
     assert.deepEqual(JSON.parse(ask.raw), { held: Object.fromEntries(first.map(row => [row.id, rowDigest(row)])) });
+    const askSessions = await station.heard(e => ofSessions(e) && e !== firstSessions);
+    assert.equal(`${askSessions.method} ${askSessions.path}${askSessions.url.search}`, "POST /changed/sessions");
+    assert.equal(askSessions.headers[STATION.readsHeader], "1");
+    assert.equal(askSessions.headers["content-type"], "application/json");
+    assert.equal(askSessions.headers["idempotency-key"], undefined);
+    assert.deepEqual(JSON.parse(askSessions.raw), { held: Object.fromEntries(agents.map(row => [row.key, rowDigest(row)])) });
     // Only the committed delta can start a history read for thread 4.
     state.step = "the new thread is listed";
     await station.heard(e => e.path === "/batch" && JSON.parse(e.raw).gets.some(g => g.startsWith("/threads/4/entries")));
     core.proc.stdin.end();
     await core.exited;
     assert.deepEqual(station.seen.filter(list), [initial, ask]);
+    assert.deepEqual(station.seen.filter(ofSessions), [firstSessions, askSessions]);
+    assert.deepEqual(readAccountDb(dir, db => db.prepare("SELECT key, listed, summary FROM session WHERE station=? ORDER BY listed DESC, ord, key")
+      .all(ok.station).map(row => [row.key, row.listed, JSON.parse(row.summary).title])),
+      [["d", 1, "New"], ["b", 1, "Updated"], ["a", 1, "会话 a"], ["c", 0, "会话 c"]]);
     assert.deepEqual(readAccountDb(dir, db => db.prepare("SELECT id, listed, json FROM thread WHERE station=? ORDER BY id")
       .all(ok.station).map(row => [row.id, row.listed, JSON.parse(row.json).title])),
       [[1, 1, "讨论 1"], [2, 1, "Updated"], [3, 0, "讨论 3"], [4, 1, "New"]]);

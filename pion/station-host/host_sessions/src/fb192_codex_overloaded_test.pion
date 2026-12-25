@@ -9,9 +9,8 @@
 //      `turn/completed` and once the interrupt went 120s unconfirmed;
 //    - explicit user cancel (`turn.request.stop`) still finishes as `"agent stopped"`.
 // 3. `handle_turn_ended_failover_with` for `TurnFailKind::Overloaded`:
-//    - 1st -> 15s `schedule_overloaded_wait` (releases slot, not spent, no account switch);
-//    - 2nd -> 30s `schedule_overloaded_wait`;
-//    - 3rd -> exhausts, clears counter, returns `false` so turn ends cleanly;
+//    - 1st -> 30s `schedule_overloaded_wait` (releases slot, not spent, no account switch), doubling each time up to
+//      10 minutes, without end;
 //    - `note_turn_succeeded` / `cancel_waiting` / `after_session_configured_with` resets counter.
 
 import "base_codec"
@@ -263,7 +262,7 @@ test "fb192: codex overload aborts, stops turn/steer, and reports Overloaded on 
   }
 }
 
-test "fb192: failover Overloaded backs off 15s then 30s without spent or switch, exhausts on 3rd, and resets" (w : World) {
+test "fb192: failover Overloaded backs off 30s doubling to 10 minutes without spent or switch, and resets" (w : World) {
   station_sys::set_world(w)
   let (store, owner) = cap_example()
   let db = store.db
@@ -272,7 +271,7 @@ test "fb192: failover Overloaded backs off 15s then 30s without spent or switch,
   let engine = r2_test_engine(owner.data, admin)
   let _ = owner.active.remove("busy")
   let now = 10000L
-  // 1st Overloaded -> 15s wait, releases slot, not spent, no profile switch.
+  // 1st Overloaded -> 30s wait, releases slot, not spent, no profile switch.
   r2_seed_turn(db, "chat", "t-ov-1", "cc", "message", now)
   owner.borrow.slot_held.set("chat", "cc")
   let h1 = handle_turn_ended_failover_with(None, None, engine, db, owner, "chat", r2_make_run("cc", "t-ov-1", ["cc"]), "Server overloaded", now, 1000L, fail_kind=TurnFailKind::Overloaded)
@@ -280,33 +279,40 @@ test "fb192: failover Overloaded backs off 15s then 30s without spent or switch,
   debug_assert(!owner.borrow.slot_held.contains("chat"), "released borrowed slot")
   debug_assert(!owner.failover.is_spent("cc", None, now), "did not mark spent")
   debug_assert(text_column(cap_row(db), "profile") == "cc", "did not switch profile")
-  let w1 = match owner.waiting.get("chat") { Some(t) => t; None => panic("missing 15s wait") }
-  debug_assert(w1.seconds == 15L && w1.due_mono_ms == 16000L, "1st wait is 15s")
+  let w1 = match owner.waiting.get("chat") { Some(t) => t; None => panic("missing 30s wait") }
+  debug_assert(w1.seconds == 30L && w1.due_mono_ms == 31000L, "1st wait is 30s")
   // Simulate retry turn launch (`start_runner` / `pending_turns` calls `cancel_waiting`): must NOT clear `overloaded_retries`!
   cancel_waiting(owner, "chat")
   debug_assert(owner.failover.overloaded_retries.get("chat") == Some(1), "cancel_waiting preserves overloaded_retries across retry launch")
-  // 2nd Overloaded -> 30s wait.
+  // 2nd Overloaded -> 60s wait.
   r2_seed_turn(db, "chat", "t-ov-2", "cc", "message", now + 20000L)
   let h2 = handle_turn_ended_failover_with(None, None, engine, db, owner, "chat", r2_make_run("cc", "t-ov-2", ["cc"]), "Server overloaded", now + 20000L, 21000L, fail_kind=TurnFailKind::Overloaded)
   debug_assert(h2, "2nd overloaded scheduled wait")
-  let w2 = match owner.waiting.get("chat") { Some(t) => t; None => panic("missing 30s wait") }
-  debug_assert(w2.seconds == 30L && w2.due_mono_ms == 51000L, "2nd wait is 30s")
-  // Simulate 2nd retry turn launch calling `cancel_waiting`: count stays 2 so 3rd failure exhausts.
+  let w2 = match owner.waiting.get("chat") { Some(t) => t; None => panic("missing 60s wait") }
+  debug_assert(w2.seconds == 60L && w2.due_mono_ms == 81000L, "2nd wait is 60s")
+  // Simulate 2nd retry turn launch calling `cancel_waiting`: count stays 2.
   cancel_waiting(owner, "chat")
   debug_assert(owner.failover.overloaded_retries.get("chat") == Some(2), "cancel_waiting preserves count 2")
-  // 3rd Overloaded -> exhausts, clears counter, returns false.
-  r2_seed_turn(db, "chat", "t-ov-3", "cc", "message", now + 60000L)
-  let h3 = handle_turn_ended_failover_with(None, None, engine, db, owner, "chat", r2_make_run("cc", "t-ov-3", ["cc"]), "Server overloaded", now + 60000L, 61000L, fail_kind=TurnFailKind::Overloaded)
-  debug_assert(!h3, "3rd overloaded exhausts and returns false")
-  debug_assert(!owner.failover.overloaded_retries.contains("chat"), "counter cleared on exhaustion")
+  // Every later one waits twice as long, to 10 minutes at most, and none gives up.
+  let mut mono = 100000L
+  for expected in [120L, 240L, 480L, 600L, 600L] {
+    let turn = "t-ov-m" + mono.to_string()
+    r2_seed_turn(db, "chat", turn, "cc", "message", now + mono)
+    debug_assert(handle_turn_ended_failover_with(None, None, engine, db, owner, "chat", r2_make_run("cc", turn, ["cc"]), "Server overloaded", now + mono, mono, fail_kind=TurnFailKind::Overloaded), "tried again")
+    let wait = match owner.waiting.get("chat") { Some(t) => t; None => panic("missing wait") }
+    debug_assert(wait.seconds == expected && wait.due_mono_ms == mono + expected * 1000L, "waits " + expected.to_string() + "s: " + wait.seconds.to_string())
+    cancel_waiting(owner, "chat")
+    mono += 700000L
+  }
+  owner.failover.note_turn_succeeded("cc", key="chat", now_ms=now + mono)
   // Verify reset on note_turn_succeeded and stop_waiting_session.
-  r2_seed_turn(db, "chat", "t-ov-4", "cc", "message", now + 70000L)
-  debug_assert(handle_turn_ended_failover_with(None, None, engine, db, owner, "chat", r2_make_run("cc", "t-ov-4", ["cc"]), "Server overloaded", now + 70000L, 71000L, fail_kind=TurnFailKind::Overloaded), "restarts at 15s")
+  r2_seed_turn(db, "chat", "t-ov-4", "cc", "message", now + mono)
+  debug_assert(handle_turn_ended_failover_with(None, None, engine, db, owner, "chat", r2_make_run("cc", "t-ov-4", ["cc"]), "Server overloaded", now + mono, mono, fail_kind=TurnFailKind::Overloaded), "restarts at 30s")
   debug_assert(owner.failover.overloaded_retries.get("chat") == Some(1), "count is 1")
-  owner.failover.note_turn_succeeded("cc", key="chat", now_ms=now + 80000L)
+  owner.failover.note_turn_succeeded("cc", key="chat", now_ms=now + mono + 10000L)
   debug_assert(!owner.failover.overloaded_retries.contains("chat"), "note_turn_succeeded resets counter")
-  r2_seed_turn(db, "chat", "t-ov-5", "cc", "message", now + 90000L)
-  debug_assert(handle_turn_ended_failover_with(None, None, engine, db, owner, "chat", r2_make_run("cc", "t-ov-5", ["cc"]), "Server overloaded", now + 90000L, 91000L, fail_kind=TurnFailKind::Overloaded), "1st again")
+  r2_seed_turn(db, "chat", "t-ov-5", "cc", "message", now + mono + 20000L)
+  debug_assert(handle_turn_ended_failover_with(None, None, engine, db, owner, "chat", r2_make_run("cc", "t-ov-5", ["cc"]), "Server overloaded", now + mono + 20000L, mono + 20000L, fail_kind=TurnFailKind::Overloaded), "1st again")
   let _ = stop_waiting_session(db, owner, "chat")
   debug_assert(!owner.failover.overloaded_retries.contains("chat"), "stop_waiting_session resets counter")
   engine.close()

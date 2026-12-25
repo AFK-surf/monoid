@@ -232,8 +232,8 @@ fn kiro_mac_fs() -> station_drivers::KiroMacFs {
     mkdir_p: fn(p : String) -> Bool { station_sys::mkdir_p(p) },
     read_dir: fn(p : String) -> Option[Array[String]] { station_sys::read_dir(p) },
     readlink: fn(p : String) -> Option[String] { station_sys::readlink(p) },
-    is_symlink: fn(p : String) -> Bool { kind_of(p) == "link" },
-    is_dir: fn(p : String) -> Bool { kind_of(p) == "dir" },
+    is_symlink: fn(p : String) -> Bool { host_upkeep::kind_of(p) == "link" },
+    is_dir: fn(p : String) -> Bool { host_upkeep::kind_of(p) == "dir" },
     lstat_exists: fn(p : String) -> Bool { station_sys::lstat_raw(p).is_some() },
     unlink: fn(p : String) -> Bool { station_sys::unlink(p) },
     remove_dir_all: fn(p : String) -> Bool { (station_jobs::sys_fs().remove_dir_all)(p) },
@@ -265,9 +265,9 @@ fn grok_session_dir(home : String, sid : String) -> Option[String] {
   let dirs = match station_sys::read_dir(root) { Some(d) => d; None => return None }
   for d in dirs {
     // (each step a directory of its own, none a link elsewhere)
-    if kind_of(root + "/" + d) != "dir" { continue }
+    if host_upkeep::kind_of(root + "/" + d) != "dir" { continue }
     let dir = root + "/" + d + "/" + sid
-    if kind_of(dir) == "dir" { return Some(dir) }
+    if host_upkeep::kind_of(dir) == "dir" { return Some(dir) }
   }
   None
 }

@@ -971,7 +971,7 @@ test "a chat's move asked after another agent's account panel opened blocks chan
   t.run_for(ui::move_most_ms)
   t.click(.Button, label="Claude 备用订阅")
   t.run_for(ui::move_most_ms)
-  let saves = named(calls, "pick.save")
+  let saves = named(calls, "pick.set")
   if saves.length() != 1 || settings::text(Some(saves[0].params), "of") != "session:s-c1" { panic("agent's own pick was not restored") }
 }
 

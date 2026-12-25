@@ -1252,8 +1252,10 @@ export class Hub {
     const row = this.store.getSession(key);
     if (row === null || this.heldChats.has(key) || this.holdsNow.size > 0 || !this.online(row) || !this.inAWorkspace(key)) return;
     if (row.running) void this.actor(row).recover();
-    else if (this.store.hasPending(key)) void this.actor(row).kick();
     else {
+      // (what waits may be held for a person alone, `held_handed`: then no turn starts on it, and the session's own wait
+      // is taken up beside it; the actor takes none up once a turn started, `take_wait_k`)
+      if (this.store.hasPending(key)) void this.actor(row).kick();
       const last = this.store.lastTurn(key);
       if (last?.outcome === "failed" && last.detail?.startsWith("rate_limit:")) void this.actor(row).takeRefill();
       else if (last?.declared === "waiting") void this.actor(row).takeWait();
@@ -1737,7 +1739,9 @@ export class Hub {
     await Promise.all(ending);
   }
 
+  /// (its drivers told in the step that found it nobody's: none takes it up in between)
   private endRunnerOf(info: RunnerInfo): Promise<unknown> {
+    for (const driver of this.drivers.values()) driver.endingRunner?.(info);
     return this.options.endRunner ? this.options.endRunner(info) : endRunner(this.config().dataDir, info.id, "a runtime process nobody took up", info);
   }
 

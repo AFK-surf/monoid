@@ -208,7 +208,7 @@ pub struct ProcBackend {
 pub fn real_proc_backend() -> ProcBackend {
   ProcBackend::{
     spawn_proc: fn(event_id : Int64, opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
-      station_sys::proc_spawn(event_id, opts)
+      station_sys::proc_spawn(event_id, station_sys::niced_options(opts))
     },
     kill_handle: fn(cp : station_sys::ChildProcess, sig : Int, group : Bool) -> Int {
       cp.kill(sig, group)

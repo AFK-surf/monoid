@@ -262,9 +262,11 @@ fn TurnOwner::clear_hooks(self : TurnOwner) -> Unit {
   self.chat_made = None
 }
 
-fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_codec::Json]) -> Result[Unit,String] {
+// `written`: what follows it here before the hooks hear of it.
+fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_codec::Json], written~ : () -> Unit = fn() -> Unit {}) -> Result[Unit,String] {
   match self.app.actors.current.local_store(name,args) {
     Ok(Some(_)) => {
+      written()
       self.hooks.stored(name,args,self.app.gen().counters.now.to_int64())
       Ok(())
     }
@@ -275,12 +277,25 @@ fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_c
 
 // Opens turn `id` of session `key` (its JSON string) of `kind` at `now_ms` (store.ts `startTurnFor`): the one way a turn
 // begins here, so its `started_at` is that moment, never the last one another step set the clock to; the latest turn is
-// the one started last (`ORDER BY started_at DESC`).
+// the one started last (`ORDER BY started_at DESC`). The end the turn before it is owed is written with it, first
+// (owed_ends.pion). Any other turn of the session still open is closed as cut off, a suspended one too: whatever asks
+// looks at `has_suspended_turn` first.
 fn SessionEngine::start_turn_for(self : SessionEngine, now_ms : Int64, id : String, key : base_codec::Json, kind : String, by : base_codec::Json, quiet~ : Bool = false) -> Result[Unit,String] {
   self.app.gen().counters.now = now_ms.to_double()
   let args = [base_codec::json_str(id), key, base_codec::json_str(kind), by]
-  if quiet { args.push(base_codec::json_bool(true)) }
-  self.store("startTurnFor", args)
+  let owed = match key { Str(k) => self.owed.by.get(k); _ => None }
+  if quiet || owed.is_some() { args.push(base_codec::json_bool(quiet)) }
+  match owed { Some(o) => args.push(o.to_json()); None => () }
+  self.store("startTurnFor", args, written=fn() -> Unit {
+    match owed {
+      Some(o) => {
+        let _ = self.owed.by.remove(o.key)
+        self.owed.landed.push(o)
+        self.hooks.stored("endTurn", o.args(), o.at)
+      }
+      None => ()
+    }
+  })
 }
 
 fn SessionEngine::end_turn(
@@ -294,7 +309,9 @@ fn SessionEngine::end_turn(
     args.push(match stop_key { Some(key) => base_codec::json_str(key); None => base_codec::json_null() })
     args.push(base_codec::json_bool(quiet))
   }
-  self.store("endTurn", args)
+  self.store("endTurn", args)?
+  match self.hooks.spans { Some(spans) => spans.turn_ended(id, status, detail); None => () }
+  Ok(())
 }
 
 // Resolve whether this turn starts a fresh runtime conversation (actor.ts:545-556):
@@ -401,6 +418,7 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
     // (codex.ts `prompt`: the tier its turn asks, as its launch worked it out: station_drivers `codex_service_tier`)
     let tier = dl.spec.codex_turn_tier.unwrap_or("")
     let req = CodexTurn::{input:dl.input,options:dl.spec.mcp_config_json.unwrap_or("{}"),prompt:dl.prompt,stop:dl.stop,service_tier:tier}
+    if !owner.accounts.contains(dl.profile_id) { owner.failover.spans.opening(dl.key, dl.turn, "codex", text_column(dl.row, "model"), "kick") }
     match start_codex(w,s,owner,dl.profile_id,dl.spec,req,binary=dl.bin) { Err(e) => { dl.steer.release(w); return Err(e) }; Ok(_) => () }
     if dl.pending_long { owner.long_chat_pending.set(dl.key, dl.turn) }
     owner.active_put(dl.key,dl.run)
@@ -420,6 +438,7 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
   let spec = dl.spec
   let profile_id = dl.profile_id
   owner.failover.tools.note_process_opened(key, text_column(dl.row, "runtime"))
+  owner.failover.spans.opening(key, turn, text_column(dl.row, "runtime"), text_column(dl.row, "model"), "kick")
   if dl.pending_long { owner.long_chat_pending.set(key, turn) }
   owner.active_put(key,dl.run)
   sync_owner_read_procs(owner)
@@ -528,6 +547,7 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   // Do NOT clear `long_chat_pending` until `Request::Written(key, turn)` confirms delivery (and never consume it on explicit `/compact`).
   let pending_long = !compact && afresh_note.is_none() && owner.long_chat_pending.contains(key)
   owner.borrow.take_slot(key,profile_id)?
+  if !compact { note_overage_credits(Some(w), db, owner, key, profile_id, owner.wall_ms(w)) }
   let started = start_runner_from_login(w, s, e, db, owner, LoginStart::{ row, key, turn, given, compact, prior, cmft_prepared, afresh_note, resume_id, plan_row, prompt, pending_long }, preplanned, None, login=login, failure~)
   if started.is_err() { owner.release_slot(key) }
   started
@@ -590,6 +610,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
   e.store("setRunning",[keyarg,base_codec::json_bool(true)])?
   owner.failover.cloud_notifier.resumed(text_column(row, "ws"), key, owner.wall_ms(w))
   cmft_turn_started(w,db,owner,key,row,cmft_prepared,turn_id=turn)
+  if !compact { turn_span_started(db, owner, key, turn, text_column(row, "runtime"), text_column(row, "model")) }
   let stop = host_runtime::CancelToken::new()
   let steer : host_runtime::Mailbox[String] = host_runtime::Mailbox::new(4)?
   circuit_turn_started(Some(w),db,owner,key,profile_id,text_column(row,"runtime"),owner.wall_ms(w))
@@ -605,6 +626,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
     Some(h) => match h.runner_launches {
       Some(launch_ch) => {
         owner.failover.tools.note_process_opened(key, text_column(row, "runtime"))
+        owner.failover.spans.opening(key, turn, text_column(row, "runtime"), text_column(row, "model"), "kick")
         owner.active_put(key,run)
         sync_owner_read_procs(owner)
         owner.borrow.sync_local_active(owner)
@@ -907,13 +929,30 @@ enum RetryFailedOutcome {
   Waiting
 }
 
-// Whether what waits for `key` is held because `last`, its last turn, was given up on (its notice says so).
-fn held_unanswered(db : sql_db::Db, owner : TurnOwner, key : String, last : Map[String, base_codec::Json]) -> Bool {
-  if !owner.failed_input.contains(key) { return false }
-  match db.first("SELECT notice FROM entries WHERE thread=?1 AND n=?2", [sql_db::row_val(last, "about_thread"), sql_db::row_val(last, "about_n")]) {
-    Ok(Some(r)) => text_column(r, "notice").contains("\"station.notice.startUnanswered\"")
-    _ => false
-  }
+// Whether what waits for `key` is held because a turn of it was given up on, none having taken it since.
+fn held_unanswered(owner : TurnOwner, key : String) -> Bool {
+  match owner.failover.given_up.get(key) { Some(n) => owner.failed_input.get(key) == Some(n); None => false }
+}
+
+// `InputBatch::newest` of nothing at all.
+let NOTHING_WAITED : String = "[[],0]"
+
+fn hold_unanswered(owner : TurnOwner, key : String, newest : String) -> Unit {
+  fail_input(owner, key, newest)
+  owner.failover.given_up.set(key, newest)
+}
+
+// A turn given up on is over (`Request::TurnGone`). True where a notice that came meanwhile waited for that alone: it
+// goes on as ever, with what is held (but what that turn may have read: `deliver_pending_with`). Else what is held stays
+// so, for a person or the next notice.
+fn turn_gone(owner : TurnOwner, key : String, turn : String) -> Bool {
+  let left : Array[String] = []
+  for t in owner.failover.strays.get(key).unwrap_or([]) { if t != turn { left.push(t) } }
+  if left.length() > 0 { owner.failover.strays.set(key, left); return false }
+  let _ = owner.failover.strays.remove(key)
+  if !owner.failover.held_late.contains(key) { return false }
+  if !owner.failover.held_said.contains(key) { clear_failed_input(owner, key) }
+  true
 }
 
 fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, raw_body : String, hub_action_key~ : Option[(station_store::HubInboxScope, Int, String)] = None) -> Result[RetryFailedOutcome, RetryFailedErr] {
@@ -931,7 +970,7 @@ fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db
   }
   // (held as its turn was given up on: handed in the turn that takes it up again, as its prompt is written,
   // `should_deliver_after_turn_ack`)
-  if !cap_paused && has_pending && !held_unanswered(db, owner, key, last) {
+  if !cap_paused && has_pending && !held_unanswered(owner, key) && !owner.failover.held_said.contains(key) {
     return Err(RetryFailedErr::RetryStale(409, "session has pending messages"))
   }
   // (a local Claude login being read: retried as it is read; a borrowed login being lent: retried as it comes,
@@ -947,6 +986,8 @@ fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db
     return Err(RetryFailedErr::RetryBusy(409, "the account's login is being lent by its station; retry again in a moment"))
   }
   let _ = owner.nudging.remove(key)
+  // (a person asks for it: what that turn may have read is handed again)
+  let _ = owner.failover.held_said.remove(key)
   abandon_waiting(owner, key)
   let _ = owner.failover.overloaded_retries.remove(key)
   if cap_paused && has_pending {
@@ -966,6 +1007,7 @@ fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db
     let _ = owner.failover.cap_queue.remove(key)
   }
   let words = if cap_paused { station_drivers::GO_ON_AFTER_FAILED } else { retry_prompt_words(outcome, declared, detail) }
+  let words = with_unread_words(words, left_unread(db, key))
   let settle_action = match hub_action_key {
     Some((hk, seq_idx, _)) => Some((hk, seq_idx))
     None => None
@@ -1230,17 +1272,4 @@ fn session_notice_at(db : sql_db::Db, key : String, text : String, at : Int64, n
 
 fn turn_notice(w : World, db : sql_db::Db, key : String, turn : String, text : String, bind_retry : Bool = true, notice : Option[station_store::EntryNotice] = None, hooks : Option[ActorHooks] = None, owner : Option[TurnOwner] = None, data : String = "") -> Result[Unit,sql_db::SqlError] {
   turn_notice_at(db, key, turn, text, hooks_wall_ms(w, hooks), bind_retry=bind_retry, notice=notice, owner=owner, w_opt=Some(w), data=data)
-}
-
-// `since`: when the first of the turns it ended without a state started; an agent's post since then is its reply.
-fn fallback_reply(db : sql_db::Db, key : String, turn : String, text : String, since : base_codec::Json, at : Int64) -> Result[Unit,sql_db::SqlError] {
-  let k = base_codec::json_str(key)
-  db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
-    let row = match t.first("SELECT u.thread, COALESCE(?3,u.started_at) AS since FROM turns u JOIN sessions s ON s.key=u.session_key WHERE u.id=?1 AND u.session_key=?2 AND u.ended_at IS NULL AND u.declared IS NULL AND s.archived_at IS NULL AND s.runtime!='mar'",[base_codec::json_str(turn),k,since])? { Some(r) => r; None => return Ok(()) }
-    if replied_since_in_tx(t, key, sql_db::row_val(row, "thread"), sql_db::row_val(row, "since"))? { return Ok(()) }
-    let clipped = if text.length()>16384 { text.slice(0,16384) } else { text }
-    let msg = station_store::NewMessage::{thread:row_id(row,"thread")?,ts:None,author_kind:"agent",author:key,agent_identity:None,text:Some("> "+clipped.replace("\n","\n> ")),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:at}
-    let _=station_store::insert_message_in_tx(t,msg)?
-    Ok(())
-  })
 }

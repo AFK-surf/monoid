@@ -2,6 +2,7 @@
 // 1:1 with `client/core-ts/src/views/agent-rates.ts` and `client/core-ts/src/views/fleet.ts`.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "protocol"
 import "views"
@@ -367,7 +368,7 @@ fn fl_date_clock(ms : Int64, offset_min : Int, lang : String) -> String {
 pub fn fleet_view(
   stations : Array[FleetStation],
   profiles : Array[base_codec::Json],
-  usage : Option[base_codec::Json],
+  usage : Option[core_bus::TypedUsageView],
   now_ms : Int64 = 0L,
   offset_min : Int = 0,
   lang : String = "zh",
@@ -450,9 +451,9 @@ pub fn fleet_view(
     ("devices", base_codec::json_int(used.length())),
   ]
   match usage {
-    Some(u) => if cj_is_obj(u) {
-      let tiles = cj_arr(u, "tiles")
-      let daily = cj_arr(u, "daily")
+    Some(u) => {
+      let tiles = u.tiles.items
+      let daily = u.daily.items
       if tiles.length() >= 3 && daily.length() > 0 {
         let on_day : Map[String, Int] = Map::new()
         for ac in archived {
@@ -462,28 +463,22 @@ pub fn fleet_view(
             on_day.set(d, on_day.get(d).unwrap_or(0) + cnt)
           }
         }
-        let count_d = fn(dj : base_codec::Json) -> Int {
-          on_day.get(fl_nonempty(dj, "day").unwrap_or("")).unwrap_or(0)
-        }
         let mut week_arch = 0
         let mut most_arch = 1
         let shown_days : Array[String] = []
         let mut today_entry = daily[daily.length() - 1]
         for dj in daily {
-          let c = count_d(dj)
+          let c = on_day.get(dj.day).unwrap_or(0)
           week_arch += c
           if c > most_arch {
             most_arch = c
           }
-          match fl_nonempty(dj, "day") {
-            Some(ds) => push_uniq(shown_days, ds)
-            None => ()
-          }
-          if cj_true(dj, "today") {
+          push_uniq(shown_days, dj.day)
+          if dj.day == today_day {
             today_entry = dj
           }
         }
-        if !(week_arch == 0 && cj_true(u, "empty")) {
+        if !(week_arch == 0 && u.empty) {
           let ran_sessions : Array[String] = []
           let mut ran_n = 0
           let mut any_ran = false
@@ -513,10 +508,10 @@ pub fn fleet_view(
               ("value", base_codec::json_str(i18n::tr(lang, "core-logic.fleet.archived_value", [("n", n.to_string())]))),
             ])
           }
-          let tile_stat = fn(t : base_codec::Json) -> base_codec::Json {
+          let tile_stat = fn(t : core_bus::TypedUsageTile) -> base_codec::Json {
             base_codec::json_obj([
-              ("label", base_codec::json_str(fl_nonempty(t, "label").unwrap_or(""))),
-              ("value", base_codec::json_str(fl_nonempty(t, "value").unwrap_or(""))),
+              ("label", base_codec::json_str(t.label)),
+              ("value", base_codec::json_str(t.value)),
             ])
           }
           out.push((
@@ -526,10 +521,10 @@ pub fn fleet_view(
               (
                 "stats",
                 base_codec::json_arr([
-                  arch_stat(count_d(today_entry)),
+                  arch_stat(on_day.get(today_entry.day).unwrap_or(0)),
                   base_codec::json_obj([
-                    ("label", base_codec::json_str(fl_nonempty(tiles[0], "label").unwrap_or(""))),
-                    ("value", base_codec::json_str(fl_nonempty(today_entry, "costText").unwrap_or(""))),
+                    ("label", base_codec::json_str(tiles[0].label)),
+                    ("value", base_codec::json_str(today_entry.cost_text)),
                   ]),
                 ]),
               ),
@@ -537,12 +532,12 @@ pub fn fleet_view(
           ))
           let week_days : Array[base_codec::Json] = []
           for dj in daily {
-            let c = count_d(dj)
+            let c = on_day.get(dj.day).unwrap_or(0)
             week_days.push(base_codec::json_obj([
-              ("label", base_codec::json_str(fl_nonempty(dj, "label").unwrap_or(""))),
+              ("label", base_codec::json_str(dj.label)),
               ("share", pt_num(c.to_double() / most_arch.to_double())),
               ("value", base_codec::json_str(i18n::tr(lang, "core-logic.fleet.archived_value", [("n", c.to_string())]))),
-              ("today", base_codec::json_bool(cj_true(dj, "today"))),
+              ("today", base_codec::json_bool(dj.day == today_day)),
             ]))
           }
           out.push((

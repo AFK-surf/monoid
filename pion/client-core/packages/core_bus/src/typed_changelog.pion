@@ -1,7 +1,8 @@
 import "base_codec"
+import "json"
 
-// The `changelog` and `connectCandidates` values as they cross typed, read field for field as sfbase's
-// `changelog_tabs_of`, `changelog_news_of` and `connect_candidates_of` read their JSON.
+// The `changelog` value as it crosses typed, read field for field as sfbase's `changelog_tabs_of` and
+// `changelog_news_of` read its JSON.
 
 /// A line of a change; `fresh` where its kind is `new`.
 #derive(Eq)
@@ -78,23 +79,10 @@ pub fn typed_changelog_from_base(j : base_codec::Json) -> TypedChangelogView {
 /// sends no frame when it changes.
 pub fn typed_changelog_same(a : TypedChangelogView, b : TypedChangelogView) -> Bool { a == b }
 
-#derive(Eq)
+/// A session a connect could deliver into, `current` the one it does now.
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedConnectCandidate { pub key : String, pub title_text : String, pub description : String, pub current : Bool }
-/// `head` is the value without `candidates` where it is an object, else the value as it is (`null`: no such connect).
-#derive(Eq)
-pub struct TypedConnectCandidatesView { pub candidates : ImmArray[TypedConnectCandidate], pub head : BusJson }
-
-pub fn typed_connect_candidates_from_base(j : base_codec::Json) -> TypedConnectCandidatesView {
-  let out : Array[TypedConnectCandidate] = []
-  for c in bitems(Some(j), "candidates") {
-    let mut key = ""; let mut title_text = ""; let mut description = ""; let mut current = false
-    for f in bfields(c) {
-      let (k, v) = (f.0, Some(f.1))
-      if k == "key" { key = jtext(v) } else if k == "titleText" { title_text = jtext(v) } else if k == "description" { description = jtext(v) } else if k == "current" { current = jflag(v) }
-    }
-    out.push(TypedConnectCandidate::{ key, title_text, description, current })
-  }
-  TypedConnectCandidatesView::{ candidates: out.take_imm(), head: head_of_value(j, ["candidates"]) }
-}
-
-pub fn typed_connect_candidates_same(a : TypedConnectCandidatesView, b : TypedConnectCandidatesView) -> Bool { a == b }
+/// The `connectCandidates` of a station's connect, made so by the core (`view_pipe`): the Hub's are its models, JSON.
+#derive(Eq, Json)
+pub struct TypedConnectCandidatesView { pub candidates : Rows[TypedConnectCandidate] }

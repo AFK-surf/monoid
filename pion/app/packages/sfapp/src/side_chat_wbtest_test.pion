@@ -372,12 +372,20 @@ fn side_placed(station : String, name : String) -> Result[codec::Json, codec::Js
 }
 
 ///|
+/// How many times a send asked where its chat goes: not the askings ahead, as the words are put in (`ahead`).
+fn side_sends_placed(calls : Array[Made]) -> Int {
+  collections::arr_filter(named(calls, "newChat.place"), fn(m) { !settings::flag(Some(m.params), "ahead") }).length()
+}
+
+///|
 test "automatic assignment: the side NewChat's asking where and the NewChat page's never wait on, drop nor let go of each other's" {
   let calls : Array[Made] = []
   let places : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
   let became : Array[sfbase::ChatRef] = []
-  let (t, src) = side_beside_page(calls, fn(name, _, done) {
+  let (t, src) = side_beside_page(calls, fn(name, params, done) {
     if name != "newChat.place" { return false }
+    // (asked ahead as the words are put in, its answer read by no one)
+    if settings::flag(Some(params), "ahead") { done(Ok(codec::Json::Null)); return true }
     places.push(done)
     true
   }, became)
@@ -388,7 +396,7 @@ test "automatic assignment: the side NewChat's asking where and the NewChat page
   if places.length() != 1 { panic("the side NewChat did not ask where its chat goes: " + collections::arr_map(calls, fn(m) { m.name }).join(",")) }
   // (the page sends while the side NewChat's asking is out: asked too, never held for the side's)
   side_beside_send(t, false)
-  if places.length() != 2 { panic("the NewChat page's send waited on the side NewChat's asking: \{named(calls, "newChat.place").length()} asked") }
+  if places.length() != 2 { panic("the NewChat page's send waited on the side NewChat's asking: \{side_sends_placed(calls)} asked") }
   // (the page's answered first: its chat made and sent, the page let go of as it becomes it)
   places[1](side_placed("ws1/st1", "Willow"))
   t.run_for(ui::move_most_ms)
@@ -409,12 +417,14 @@ test "automatic assignment: the side NewChat's chat made never takes the NewChat
   let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
   let became : Array[sfbase::ChatRef] = []
   let (t, src) = side_beside_page(calls, fn(name, params, done) {
+    // (asked ahead as the words are put in, its answer read by no one)
+    if name == "newChat.place" && settings::flag(Some(params), "ahead") { done(Ok(codec::Json::Null)); return true }
     if name == "newChat.place" || name == "composer.take" || name == "newChat.create" || name == "chat.send" {
       seen.push(name + " " + settings::text(Some(params), "station"))
     }
     if name == "newChat.place" {
       // (the page's put on Maple, the side's on Willow)
-      done(if named(calls, "newChat.place").length() == 1 { side_placed("ws1/st2", "Maple") } else { side_placed("ws1/st1", "Willow") })
+      done(if side_sends_placed(calls) == 1 { side_placed("ws1/st2", "Maple") } else { side_placed("ws1/st1", "Willow") })
       return true
     }
     // (the page's first taking held till its chat is made, then refused: its chat made, its words not gone)

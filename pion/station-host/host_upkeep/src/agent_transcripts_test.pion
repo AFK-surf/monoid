@@ -1,0 +1,360 @@
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "station_jobs"
+import "station_sys"
+
+fn at_must(ok : Bool, what : String) -> Unit { if !ok { panic(what) } }
+
+fn at_scratch(name : String) -> String {
+  let dir = station_sys::tmpdir() + "/host-upkeep-" + name + "-" + host_shim::pid().to_string()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  at_must(station_sys::mkdir_p(dir), "scratch made")
+  dir
+}
+
+// All of it, as a start does.
+fn at_link(data : String, config : String, say : (String) -> Unit) -> Unit {
+  LinkedHomes::new().link(data,config,say)
+  link_left_homes(data,config,fn() -> Bool { false },say)
+}
+
+fn at_linked(data : String, home : String) -> Bool { station_sys::realpath(data + "/homes/" + home + "/projects") == station_sys::realpath(data + "/transcripts/claude") && kind_of(data + "/homes/" + home + "/projects") != "dir" }
+
+test "a home's transcripts go to the one shared place and its directory becomes a link there" (w : World) {
+  station_sys::set_world(w)
+  let dir = at_scratch("transcripts-link")
+  let data = dir + "/data"
+  // (a profile's home of its own that its runtime wrote in before it was linked; a home no profile names any more)
+  at_must(station_sys::mkdir_p(data + "/homes/p1/projects/fake") && station_sys::mkdir_p(data + "/homes/gone/projects/old"),"homes made")
+  at_must(station_sys::write_file_atomic(data + "/homes/p1/projects/fake/s1.jsonl","{}\n".to_bytes()),"a transcript written in the home")
+  at_must(station_sys::write_file_atomic(data + "/homes/gone/projects/old/s2.jsonl","{}\n".to_bytes()),"one in a home no profile names")
+  let said : Array[String] = []
+  at_link(data,"{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"home\":\"homes/p1\"},{\"id\":\"m\",\"runtime\":\"claude\",\"machine\":true}]}",fn(s : String) -> Unit { said.push(s) })
+  let shared = data + "/transcripts/claude"
+  at_must(station_sys::realpath(data + "/homes/p1/projects") == station_sys::realpath(shared),"the home's directory a link to the shared place")
+  at_must(station_sys::realpath(data + "/homes/gone/projects") == station_sys::realpath(shared),"so is the one of a home no profile names")
+  at_must(station_sys::lstat_raw(shared + "/fake/s1.jsonl").is_some() && station_sys::lstat_raw(shared + "/old/s2.jsonl").is_some(),"what they held in the shared place")
+  at_must(station_sys::lstat_raw(data + "/homes/p1/projects.unshared").is_none(),"nothing left aside")
+  at_must(station_sys::lstat_raw(data + "/homes/m").is_none() && said.length() == 0,"this machine's own login untouched, nothing left alone")
+  // (again: already linked, nothing changes)
+  at_link(data,"{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"home\":\"homes/p1\"}]}",fn(s : String) -> Unit { said.push(s) })
+  at_must(station_sys::lstat_raw(shared + "/fake/s1.jsonl").is_some() && said.length() == 0,"as it was")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "a transcript of the same name and length but its own bytes is kept aside, never taken for the shared one" (w : World) {
+  station_sys::set_world(w)
+  let dir = at_scratch("transcripts-fork")
+  let data = dir + "/data"
+  let shared = data + "/transcripts/claude/p"
+  at_must(station_sys::mkdir_p(data + "/homes/p1/projects/p") && station_sys::mkdir_p(shared),"made")
+  // (the same length, other bytes: two ways; one that grew from the shared one's start: this one goes on)
+  at_must(station_sys::write_file_atomic(shared + "/fork.jsonl","aaaa\n".to_bytes()) && station_sys::write_file_atomic(data + "/homes/p1/projects/p/fork.jsonl","bbbb\n".to_bytes()),"a fork")
+  at_must(station_sys::write_file_atomic(shared + "/grew.jsonl","a\n".to_bytes()) && station_sys::write_file_atomic(data + "/homes/p1/projects/p/grew.jsonl","a\nb\n".to_bytes()),"one grown")
+  let said : Array[String] = []
+  at_link(data,"{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"home\":\"homes/p1\"}]}",fn(s : String) -> Unit { said.push(s) })
+  at_must(station_sys::realpath(data + "/homes/p1/projects") == station_sys::realpath(data + "/transcripts/claude"),"linked")
+  at_must(station_sys::read_range(shared + "/fork.jsonl",0L,5L).unwrap_or(Bytes::new(0)).to_string() == "aaaa\n","the shared one as it was")
+  at_must(station_sys::read_range(data + "/homes/p1/projects.unshared/p/fork.jsonl",0L,5L).unwrap_or(Bytes::new(0)).to_string() == "bbbb\n","the fork kept aside")
+  at_must(station_sys::read_range(shared + "/grew.jsonl",0L,4L).unwrap_or(Bytes::new(0)).to_string() == "a\nb\n","the one that grew in the shared place")
+  at_must(said.length() == 1 && said[0].contains("kept aside"),"said: " + said.join(" | "))
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "a home no profile names keeps its own flat sessions directory, and its dated rollouts go to the shared place" (w : World) {
+  station_sys::set_world(w)
+  let dir = at_scratch("transcripts-flat")
+  let data = dir + "/data"
+  at_must(station_sys::mkdir_p(data + "/homes/flat/sessions") && station_sys::mkdir_p(data + "/homes/dated/sessions/2026"), "homes made")
+  for i in 0..<40 { at_must(station_sys::write_file_atomic(data + "/homes/flat/sessions/" + i.to_string() + ".json", "{}".to_bytes()), "a session's file") }
+  at_must(station_sys::write_file_atomic(data + "/homes/dated/sessions/2026/r.jsonl", "{}\n".to_bytes()), "a rollout")
+  let said : Array[String] = []
+  at_link(data, "{\"profiles\":[]}", fn(s : String) -> Unit { said.push(s) })
+  at_must(kind_of(data + "/homes/flat/sessions") == "dir" && station_sys::read_dir(data + "/homes/flat/sessions").unwrap_or([]).length() == 40, "the flat one left as it is")
+  at_must(kind_of(data + "/homes/dated/sessions") != "dir" && station_sys::lstat_raw(data + "/transcripts/codex/2026/r.jsonl").is_some(), "the dated one linked")
+  at_must(said.length() == 0, said.join(" | "))
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "a change of config.json links the new profile's home alone, and the homes no profile names wait for their own thread" (w : World) {
+  station_sys::set_world(w)
+  let dir = at_scratch("transcripts-new")
+  let data = dir + "/data"
+  let p = fn(id : String) -> String { "{\"id\":\"" + id + "\",\"runtime\":\"claude\",\"home\":\"homes/" + id + "\"}" }
+  let quiet = fn(s : String) -> Unit { panic(s) }
+  at_must(station_sys::mkdir_p(data + "/homes/left/projects/old"), "a home no profile names")
+  let homes = LinkedHomes::new()
+  homes.link(data, "{\"profiles\":[" + p("p1") + "]}", quiet)
+  at_must(at_linked(data, "p1") && kind_of(data + "/homes/left/projects") == "dir", "the named one linked, the other not looked at")
+  // (what would be seen if p1 were looked at again: its link gone)
+  at_must(station_sys::unlink(data + "/homes/p1/projects"), "p1's link taken away")
+  homes.link(data, "{\"profiles\":[" + p("p1") + "," + p("p2") + "]}", quiet)
+  at_must(at_linked(data, "p2") && kind_of(data + "/homes/p1/projects") == "", "p2 linked, p1 not looked at")
+  // (a config.json that cannot be read forgets nothing; one without p1 does)
+  homes.link(data, "{", quiet)
+  homes.link(data, "{\"profiles\":[" + p("p1") + "," + p("p2") + "]}", quiet)
+  at_must(kind_of(data + "/homes/p1/projects") == "", "still known")
+  homes.link(data, "{\"profiles\":[" + p("p2") + "]}", quiet)
+  homes.link(data, "{\"profiles\":[" + p("p1") + "," + p("p2") + "]}", quiet)
+  at_must(at_linked(data, "p1"), "taken out and put back: linked again")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "told to stop, the homes no profile names are left whole for the next start" (w : World) {
+  station_sys::set_world(w)
+  let dir = at_scratch("transcripts-stop")
+  let data = dir + "/data"
+  at_must(station_sys::mkdir_p(data + "/homes/left/projects/p"), "made")
+  for i in 0..<20 { at_must(station_sys::write_file_atomic(data + "/homes/left/projects/p/" + i.to_string() + ".jsonl", "{}\n".to_bytes()), "a transcript") }
+  let quiet = fn(s : String) -> Unit { panic(s) }
+  let mut asked = 0
+  // (every place it asks at, one after the other)
+  for at in 0..<24 {
+    asked = 0
+    link_left_homes(data, "{\"profiles\":[]}", fn() -> Bool { asked += 1; asked > at }, quiet)
+    if at_linked(data, "left") { panic("linked although told to stop at " + at.to_string()) }
+    at_must(station_sys::read_dir(data + "/homes/left/projects/p").unwrap_or([]).length() == 20 && kind_of(data + "/homes/left/projects.unshared") == "", "whole where it was, stopped at " + at.to_string())
+  }
+  link_left_homes(data, "{\"profiles\":[]}", fn() -> Bool { false }, quiet)
+  at_must(at_linked(data, "left") && station_sys::read_dir(data + "/transcripts/claude/p").unwrap_or([]).length() == 20, "the next start links it")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "a directory another thread is linking is left to it" (w : World) {
+  station_sys::set_world(w)
+  let dir = at_scratch("transcripts-two")
+  let data = dir + "/data"
+  at_must(station_sys::mkdir_p(data + "/homes/p1/projects/p") && station_sys::write_file_atomic(data + "/homes/p1/projects/p/a.jsonl", "{}\n".to_bytes()), "made")
+  let quiet = fn(s : String) -> Unit { panic(s) }
+  let config = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"home\":\"homes/p1\"}]}"
+  let at = data + "/homes/p1/projects"
+  LINKING.with_lock(fn(m) { m.set(at, Channel::new(1)) })
+  let homes = LinkedHomes::new()
+  homes.link(data, config, quiet)
+  at_must(kind_of(at) == "dir", "not touched")
+  LINKING.with_lock(fn(m) { let _ = m.remove(at) })
+  homes.link(data, config, quiet)
+  at_must(at_linked(data, "p1") && LINKING.with_lock(fn(m) { m.length() }) == 0, "not taken for linked before: linked now")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+fn at_copy(root : String) -> Sharing {
+  let sh = sp_sharing(root)
+  sh.state.borrowed.set("sh-1234567890", [("version", base_codec::json_int(-1)), ("hash", base_codec::json_str("")), ("host", base_codec::json_str("st-host"))])
+  sh
+}
+
+fn at_got(v : Int, runtime : String, access : String) -> base_codec::Json {
+  share_json("{\"version\":" + v.to_string() + ",\"allow\":null,\"workspaces\":[\"ws-1\"],\"profile\":{\"id\":\"sub\",\"name\":\"Shared\",\"runtime\":\"" + runtime + "\",\"access\":" + access + "}}")
+}
+
+fn at_place(sh : Sharing, w : World, got : base_codec::Json) -> String {
+  sh.place(Some(w), "sh-1234567890", "st-host", got)
+  match profile_by_share(Some(w), sh.data, "sh-1234567890", true) { Some(p) => home_of(sh.data, p); None => panic("not placed") }
+}
+
+fn at_goes(root : String, home : String, runtime : String) -> Bool {
+  let dir = home + "/" + transcript_dir(runtime)
+  kind_of(dir) != "dir" && is_linked(dir, root + "/transcripts/" + runtime)
+}
+
+let AT_SUB : String = "{\"kind\":\"subscription\"}"
+
+test "a copy's transcripts are linked by the share actor each time it is placed, for the runtimes it has then" (w : World) {
+  station_sys::set_world(w)
+  let root = at_scratch("transcripts-copy")
+  let sh = at_copy(root)
+  let home = at_place(sh, w, at_got(1, "claude", AT_SUB))
+  at_must(at_goes(root, home, "claude"), "linked by the time it is placed")
+  // (its first turn writes in the shared place)
+  at_must(station_sys::mkdir_p(home + "/projects/p") && station_sys::write_file_atomic(home + "/projects/p/first.jsonl", "{}\n".to_bytes()), "a first turn")
+  at_must(station_sys::lstat_raw(root + "/transcripts/claude/p/first.jsonl").is_some(), "in the shared place")
+  // (placed again as it was: nothing moves)
+  let _ = at_place(sh, w, at_got(2, "claude", AT_SUB))
+  at_must(at_goes(root, home, "claude") && station_sys::read_dir(root + "/transcripts/claude/p").unwrap_or([]).length() == 1, "as it was")
+  // (another access: the runtimes it runs from now on, too)
+  at_must(!at_goes(root, home, "codex"), "Codex not run before")
+  at_must(at_place(sh, w, at_got(3, "", "{\"kind\":\"opencode-go\",\"key\":\"k\"}")) == home, "the same home")
+  for runtime in ["claude", "codex", "dsh", "pi"] { at_must(at_goes(root, home, runtime), runtime + " linked as the access changed") }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "an account handed over, and one that comes back, have their transcripts linked with what their homes held" (w : World) {
+  station_sys::set_world(w)
+  let root = at_scratch("transcripts-taken")
+  let sh = at_copy(root)
+  let login = "\"credentials\":{\"auth.json\":\"" + base_codec::base64_encode(tc_login("acct-a", "user-1").to_bytes()) + "\"}"
+  let profile = "\"profile\":{\"name\":\"ChatGPT\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"env\":{}}"
+  let hold = fn(home : String, name : String) -> Unit {
+    let _ = station_sys::unlink(home + "/sessions")
+    at_must(station_sys::mkdir_p(home + "/sessions/2026") && station_sys::write_file_atomic(home + "/sessions/2026/" + name, "{}\n".to_bytes()), "a real directory there")
+  }
+  hold(root + "/homes/cx", "own.jsonl")
+  match sh.take(Some(w), "st-mate", share_json("{\"own\":true,\"profileId\":\"cx\"," + profile + "," + login + "}")) { Ok(_) => (); Err(e) => panic(e) }
+  at_must(at_goes(root, root + "/homes/cx", "codex") && station_sys::lstat_raw(root + "/transcripts/codex/2026/own.jsonl").is_some(), "handed over: linked, its record in the shared place")
+  // (a copy here whose host hands it back)
+  let home = at_place(sh, w, at_got(1, "codex", AT_SUB))
+  hold(home, "back.jsonl")
+  match sh.take(Some(w), "st-host", share_json("{\"id\":\"sh-1234567890\",\"profileId\":\"sub\",\"allow\":null,\"version\":2," + profile + "," + login + "}")) { Ok(_) => (); Err(e) => panic(e) }
+  at_must(at_goes(root, home, "codex") && station_sys::lstat_raw(root + "/transcripts/codex/2026/back.jsonl").is_some(), "come back: linked, its record in the shared place")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "a share actor told to stop leaves a directory whole, and the next start links it" (w : World) {
+  station_sys::set_world(w)
+  let root = at_scratch("transcripts-share-stop")
+  let sh = at_copy(root)
+  let home = root + "/homes/sh-1234567890"
+  at_must(station_sys::mkdir_p(home + "/projects/p") && station_sys::write_file_atomic(home + "/projects/p/a.jsonl", "{}\n".to_bytes()), "a home from before")
+  host_runtime::cancel(sh.agy.stopping)
+  at_must(at_place(sh, w, at_got(1, "claude", AT_SUB)) == home, "placed all the same")
+  at_must(kind_of(home + "/projects") == "dir" && station_sys::lstat_raw(home + "/projects/p/a.jsonl").is_some(), "whole where it was")
+  LinkedHomes::new().link(root, sh_read(Some(w), root + "/config.json").unwrap_or(""), fn(s : String) -> Unit { panic(s) })
+  at_must(at_goes(root, home, "claude") && station_sys::lstat_raw(root + "/transcripts/claude/p/a.jsonl").is_some(), "the next start")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "a record written while its directory is gathered goes to the shared place" (w : World) {
+  station_sys::set_world(w)
+  let data = at_scratch("transcripts-late")
+  let dir = data + "/homes/p1/projects"
+  at_must(station_sys::mkdir_p(dir + "/p"), "made")
+  for i in 0..<5 { at_must(station_sys::write_file_atomic(dir + "/p/" + i.to_string() + ".jsonl", "{}\n".to_bytes()), "a record") }
+  // (asked before each entry and once all of them are gathered, just before the directory is moved aside: one written at
+  // each of these moments, as a turn that started before the link would)
+  let mut n = 0
+  let ok = link_dir(fn(s : String) -> Unit { panic(s) }, dir, data + "/transcripts/claude", true, stopped=fn() -> Bool {
+    if kind_of(dir) == "dir" { n += 1; at_must(station_sys::write_file_atomic(dir + "/p/late" + n.to_string() + ".jsonl", "{}\n".to_bytes()), "written") }
+    false
+  })
+  let there = station_sys::read_dir(data + "/transcripts/claude/p").unwrap_or([])
+  at_must(ok && n > 5 && is_linked(dir, data + "/transcripts/claude"), "linked")
+  at_must(there.length() == 5 + n && there.contains("late" + n.to_string() + ".jsonl"), "every one of them: " + there.length().to_string() + " of " + (5 + n).to_string())
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "the start and the share actor linking the same homes at once lose no record" (w : World) {
+  station_sys::set_world(w)
+  let data = at_scratch("transcripts-race")
+  let homes = 12
+  for h in 0..<homes {
+    let dir = data + "/homes/h" + h.to_string() + "/projects/p"
+    at_must(station_sys::mkdir_p(dir), "made")
+    for i in 0..<20 { at_must(station_sys::write_file_atomic(dir + "/" + h.to_string() + "-" + i.to_string() + ".jsonl", "{}\n".to_bytes()), "a record") }
+  }
+  // (each thread's own words, counted: nothing is left alone or kept aside)
+  let said = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    for t in 0..<4 {
+      spawn(s, fn() -> Unit {
+        if t % 2 == 0 { link_left_homes(data, "{\"profiles\":[]}", fn() -> Bool { false }, fn(_ : String) -> Unit { let _ = said.fetch_add(1) }) }
+        else {
+          for h in 0..<homes {
+            let p = share_json("{\"id\":\"h" + h.to_string() + "\",\"runtime\":\"claude\",\"home\":\"homes/h" + h.to_string() + "\"}")
+            let _ = link_profile_home(data, p, fn(_ : String) -> Unit { let _ = said.fetch_add(1) })
+          }
+        }
+      })
+    }
+  })
+  at_must(said.load() == 0, "nothing left alone")
+  for h in 0..<homes { at_must(at_linked(data, "h" + h.to_string()) && kind_of(data + "/homes/h" + h.to_string() + "/projects.unshared") == "", "linked, nothing aside") }
+  at_must(station_sys::read_dir(data + "/transcripts/claude/p").unwrap_or([]).length() == homes * 20, "every record")
+  at_must(LINKING.with_lock(fn(m) { m.length() }) == 0, "none held")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+fn at_text(path : String) -> String {
+  match stat_of(path) { Some(st) => station_sys::read_range(path, 0L, st.size).unwrap_or(Bytes::new(0)).to_string(); None => "" }
+}
+
+// Two homes hold a record of one name, `first` and `other`, the shared place `there`; `first` is linked, and as it asks for
+// the `at`th time whether to stop, `during` runs. False: it did not ask that often.
+fn at_during(data : String, there : String, first : String, other : String, at : Int, during : () -> Unit) -> Bool {
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+  for pair in [("/transcripts/claude/p", there), ("/homes/a/projects/p", first), ("/homes/b/projects/p", other)] {
+    let (dir, text) = pair
+    at_must(station_sys::mkdir_p(data + dir) && station_sys::write_file_atomic(data + dir + "/s.jsonl", text.to_bytes()), "made")
+  }
+  let mut asked = 0
+  let _ = link_dir(fn(_ : String) -> Unit { () }, data + "/homes/a/projects", data + "/transcripts/claude", true, stopped=fn() -> Bool {
+    if asked == at { during() }
+    asked += 1
+    false
+  })
+  asked > at
+}
+
+test "two homes with a record of one name, linked at the same time, leave the longest in the shared place" (w : World) {
+  station_sys::set_world(w)
+  let data = at_scratch("transcripts-longest")
+  let shared = data + "/transcripts/claude"
+  let short = "1\n"
+  let mid = "1\n2\n"
+  let long = "1\n2\n3\n"
+  for pair in [(mid, long), (long, mid)] {
+    let (first, other) = pair
+    // (the other home linked whole at each place the first one asks at: also when it has compared and not yet put its own)
+    let mut at = 0
+    while at_during(data, short, first, other, at, fn() -> Unit {
+      at_must(link_dir(fn(s : String) -> Unit { panic(s) }, data + "/homes/b/projects", shared, true), "the other linked")
+    }) {
+      if at_text(shared + "/p/s.jsonl") != long { panic("records lost, linked at " + at.to_string()) }
+      at_must(at_linked(data, "a") && at_linked(data, "b") && kind_of(data + "/homes/a/projects.unshared") == "" && kind_of(data + "/homes/b/projects.unshared") == "", "both linked, nothing aside")
+      at_must(station_sys::read_dir(shared + "/p").unwrap_or([]).length() == 1, "no name of the move left")
+      at += 1
+    }
+    at_must(at > 5, "asked at each step")
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "a record that grows as its old directory is taken away is not taken with it" (w : World) {
+  station_sys::set_world(w)
+  let data = at_scratch("transcripts-grows")
+  let mut at = 0
+  let mut aside = 0
+  // (the shared place has more than this home: its file is another one, and a line written to the old one is only there)
+  while at_during(data, "1\n2\n3\n", "1\n2\n", "1\n", at, fn() -> Unit {
+    for dir in ["/homes/a/projects.unshared/p/s.jsonl", "/homes/a/projects/p/s.jsonl"] {
+      if stat_of(data + dir).is_some() { at_must((station_jobs::sys_fs().append_file)(data + dir, "late\n"), "written"); break }
+    }
+  }) {
+    let kept = at_text(data + "/homes/a/projects.unshared/p/s.jsonl")
+    if !kept.contains("late") { panic("a line lost, written at " + at.to_string()) }
+    if at_linked(data, "a") { aside += 1 }
+    at_must(at_text(data + "/transcripts/claude/p/s.jsonl") == "1\n2\n3\n", "the shared one as it was")
+    at += 1
+  }
+  at_must(at > 5 && aside == at, "asked at each step, linked each time")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "a copy placed while another thread links its home waits for that, or for a stop" (w : World) {
+  station_sys::set_world(w)
+  let data = at_scratch("transcripts-waits")
+  let at = data + "/homes/p1/projects"
+  at_must(station_sys::mkdir_p(at + "/p") && station_sys::write_file_atomic(at + "/p/a.jsonl", "{}\n".to_bytes()), "made")
+  let p = share_json("{\"id\":\"p1\",\"runtime\":\"claude\",\"home\":\"homes/p1\"}")
+  let stop = host_runtime::CancelToken::new()
+  let held : Channel[Bool] = Channel::new(1)
+  // (told that it waits: the other thread is told to stop there and leaves the directory as it is)
+  LINKING.with_lock(fn(m) { m.set(at, held) })
+  let mut waited = 0
+  let ok = link_profile_home(data, p, fn(s : String) -> Unit {
+    at_must(s.contains("waits for another thread"), s)
+    waited += 1
+    LINKING.with_lock(fn(m) { let _ = m.remove(at) })
+    held.close()
+  }, waits=Some(stop))
+  at_must(ok && waited == 1 && at_linked(data, "p1") && LINKING.with_lock(fn(m) { m.length() }) == 0, "linked before it goes on")
+  // (a stop ends the wait)
+  let _ = station_sys::unlink(at)
+  let never : Channel[Bool] = Channel::new(1)
+  LINKING.with_lock(fn(m) { m.set(at, never) })
+  host_runtime::cancel(stop)
+  at_must(!link_profile_home(data, p, fn(_ : String) -> Unit { () }, waits=Some(stop)) && kind_of(at) == "", "left to the other")
+  LINKING.with_lock(fn(m) { let _ = m.remove(at) })
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}

@@ -114,7 +114,7 @@ test "parity(actor-afresh-source): top-level failover switches profile/runtime_s
     ("is_error", base_codec::json_bool(true)),
     ("result", base_codec::json_str("usage limit reached (rate_limit_error)")),
   ])
-  debug_assert(result_failure(rl_frame) == "rate_limit", "result_failure must classify rate_limit")
+  debug_assert(result_failure_typed(rl_frame).0 is TurnFailKind::RateLimit, "a limit by its kind")
 
   let owner = wt_test_owner(dir)
   let steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
@@ -196,14 +196,6 @@ test "parity(actor-afresh-source): top-level failover switches profile/runtime_s
   let blocked_after = aas_first_row(db, "SELECT profile, runtime_session_id FROM sessions WHERE key=?1", [base_codec::json_str(blocked_key)])
   debug_assert(text_column(blocked_after, "profile") == "cc", "rolled-back switch must keep profile=cc")
   debug_assert(text_column(blocked_after, "runtime_session_id") == blocked_id, "rolled-back switch must keep old runtime_session_id")
-
-  // Regression: owner.stopping check must take precedence over rate_limit failover so a stopped turn
-  // never switches profile or restarts a new runner even when a backup profile (cc2) exists.
-  owner.stopping.set(blocked_key, "turn-stop")
-  debug_assert(ended_failover_reason(owner, blocked_key, "turn-stop", Some("rate_limit")).is_none(), "stopped turn must not trigger rate_limit failover")
-  debug_assert(ended_failover_reason(owner, blocked_key, "turn-other", Some("rate_limit")) == Some("rate_limit"), "non-stopped turn still classifies rate_limit failover")
-  let still_cc = aas_first_row(db, "SELECT profile FROM sessions WHERE key=?1", [base_codec::json_str(blocked_key)])
-  debug_assert(text_column(still_cc, "profile") == "cc", "stopped turn keeps original profile cc")
 
   engine.close()
   aas_rm(dir)

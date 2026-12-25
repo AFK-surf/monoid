@@ -34,7 +34,7 @@ fn Logins::act(self : Logins, args : base_codec::Json, starter : station_devices
     let answer = fn() { match self.manager.get(id) { Some(v) => done(Ok(self.told(v,id))); None => done(Err("no login " + id)) } }
     match (base_codec::json_get(args,"cancel"),base_codec::json_get(args,"paste")) {
       (Some(Bool(true)),_) => { self.cancel(id,None); answer(); return }
-      (_,Some(Bool(on))) => { match self.manager.paste(id,on) { Ok(_) => answer(); Err(r) => done(Err(r.message)) }; return }
+      (_,Some(Bool(on))) => { match self.manager.paste(id,on) { Ok(_) => answer(); Err(r) => done(Err(login_said(self.data,"",r.message))) }; return }
       _ => ()
     }
     let text = match base_codec::json_get(args,"input") { Some(Str(s)) if s != "" => Some(s); _ => None }
@@ -43,7 +43,7 @@ fn Logins::act(self : Logins, args : base_codec::Json, starter : station_devices
       _ => None
     }
     if text.is_none() && key.is_none() { done(Ok(self.told(view,id))); return }
-    match self.manager.input(id,text,key) { Err(r) => { done(Err(r.message)); return }; Ok(_) => () }
+    match self.manager.input(id,text,key) { Err(r) => { done(Err(login_said(self.data,"",r.message))); return }; Ok(_) => () }
     if !self.flush(id) { done(Err("login input buffer full or closed")); return }
     self.after_settled(id,LOGIN_INPUT_WAIT_MS,answer)
     return
@@ -345,7 +345,7 @@ fn Remoting::login_route(self : Remoting, pool : WaitPool, stop : host_runtime::
   let parts : Array[String] = []
   for p in path.split("/") { if p != "" { parts.push(p) } }
   let out = fn(status : Int, body : base_codec::Json) -> Option[Option[host_http::Reply]] { Some(Some(host_http::Reply::{status:status,body:base_codec::json_stringify(body)})) }
-  let no = fn(status : Int, why : String) -> Option[Option[host_http::Reply]] { Some(Some(login_refused(status,why))) }
+  let no = fn(status : Int, why : String) -> Option[Option[host_http::Reply]] { Some(Some(login_refused(status,login_said(self.data,station_ops::core_lang_of(ask.headers),why)))) }
   if parts.length() == 1 && ask.method == "GET" {
     let all : Array[base_codec::Json] = []
     let listed : Array[String] = []

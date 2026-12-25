@@ -88,7 +88,6 @@ enum DeviceCommand {
   ReclaimRetiredPhone(String, Int64)
   AdmitPhoneListenerConn(String, Int64, String, String, Int, Channel[Result[(String, host_runtime::CancelToken), String]])
   ListPhonesJson(Option[String], Channel[String])
-  ShownPhonesJson(String, Channel[String])
   ListPhoneGrantsJson(String, String, Channel[String])
 
   // Phone grants, grant server PIDs & doors
@@ -579,7 +578,6 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::ReclaimRetiredPhone(_, _) => ()
     DeviceCommand::AdmitPhoneListenerConn(_, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::ListPhonesJson(_, reply) => { let _ = reply.send("[]") }
-    DeviceCommand::ShownPhonesJson(_, reply) => { let _ = reply.send("[]") }
     DeviceCommand::ListPhoneGrantsJson(_, _, reply) => { let _ = reply.send("{\"grants\":[],\"revokes\":[],\"signs\":true}") }
     DeviceCommand::AskPhoneGrant(_, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::AskPhoneGrantForMcp(_, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
@@ -669,7 +667,8 @@ fn run_devices_actor(
   let tcp_asked : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
   let product = host_upkeep::config_lang(w, parent_dir_of(cfg.db_path)).product
   let doors : Map[String, ActiveDoor] = Map::new()
-  let event_subs : Array[DeviceEventsQueue] = []
+  let phones_told = PhonesTold::new()
+  let event_subs : Array[DeviceEventsQueue] = [phones_told.queue]
   let grant_server_pids : Mutex[Map[String, Int]] = Mutex::new(Map::new())
   let grant_servers = GrantServers::new(
     fn() -> Result[Option[String], String] { Ok(find_adb_bin(w)) },
@@ -692,7 +691,7 @@ fn run_devices_actor(
     let mut has_active_tunnels = false
     let live = DevicesLive::new()
     while !host_runtime::cancelled(token) {
-      live.tell(phones.length(), retired_phones.length(), doors.length(), sends.length(), rig_tunnels.length(), event_subs.length())
+      live.tell(phones.length(), retired_phones.length(), doors.length(), sends.length(), rig_tunnels.length(), event_subs.length() - 1)
       let wall = now_ms_fn()
       let rig_wait = next_rig_expiry_wait_ms(rigs, rig_tunnels, wall)
       let link_wait = next_phone_link_wait_ms(phones, wall)
@@ -733,6 +732,7 @@ fn run_devices_actor(
       tick_phone_links(w, s, store, mailbox, phones, retired_phones, event_subs, tcp_asked, product, t_ms)
       has_active_tunnels = sweep_expired_phone_tunnels(store, doors, phones, event_subs, t_ms, t_ms / 1000L, phone_displays=Some(phone_displays), grant_servers=Some(grant_servers))
       phone_displays.idle(t_ms)
+      phones_told.tell(store, phones, event_subs, t_ms)
     }
     live.forget()
     mailbox.stop()

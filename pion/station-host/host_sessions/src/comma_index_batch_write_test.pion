@@ -86,7 +86,12 @@ fn bw_scope_true(c : TableWriteCache, db : sql_db::Db, name : String) -> Bool {
     order.push(cur.str(1))
     most = cur.raw_i64(0)
   }) { Ok(_) => (); Err(e) => panic(e.message) }
-  s.order == order && s.rowids == ids && s.max_rowid == most && s.set.length() == order.length()
+  if s.order.length() != order.length() { return false }
+  for i in 0..<order.length() {
+    let row = c.row(c.seeds.key_of_hex(order[i]))
+    if s.order[i] != row || s.place(row) != i { return false }
+  }
+  s.rowids == ids && s.max_rowid == most
 }
 
 // The write and the reference given the same rows and tombstone rule: their counts, the dumps compared.

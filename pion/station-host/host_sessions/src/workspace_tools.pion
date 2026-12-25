@@ -264,7 +264,7 @@ fn handle_workspace_back(
         Ok(Some(r)) => {
           let tid = int_column(r, "thread")
           if tid > 0L {
-            let _ = resume_turn(w, s, engine, db, owner, srow, key, tid, station_drivers::RESUME_AFTER_RESTART)
+            let _ = resume_turn(w, s, engine, db, owner, srow, key, tid, cut_off_words(db, key))
           }
         }
         _ => { kicked_keys.push(key) }

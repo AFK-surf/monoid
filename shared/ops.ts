@@ -56,6 +56,7 @@ export const PARAMS: Record<string, string> = {
   "chat.relayPlaces": "thread:number",
   "chat.relay": "thread:number connect?:string channel?:string link?:string note?:string join?:boolean",
   "chat.relayPeople": "thread:number connect?:string channel?:string link?:string",
+  "chat.suggest": "thread:number",
   "chat.skills": "session?:string runtime?:string preset?:string",
   "decision.dismiss": "thread:number seq:number",
   "decision.close": "thread:number seq:number option:string optionId?:string",

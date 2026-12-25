@@ -36,8 +36,6 @@ struct Borrowing {
   lent_at : Map[String,Int64]
   // Codex logins of this station's the share actor asked to have renewed by the Codex running on each.
   renewals : Channel[String]
-  // Word from the share actor that it made a profile home here (its transcripts are linked to the shared place).
-  homes : Channel[Bool]
   // A host without a status snapshot sends an empty string.
   statuses : host_runtime::BoundedChan[host_upkeep::PlacedStatus]
   mut pending_status : Option[host_upkeep::PlacedStatus]
@@ -76,8 +74,8 @@ struct Borrowing {
 let SLOT_CAPPED_TTL_MS : Int64 = 30000L
 
 fn Borrowing::new(share : Option[host_upkeep::ShareHandle]) -> Borrowing {
-  let b = Borrowing::{share:share,replies:host_mesh::ReplyQueue::new(64),asked:Map::new(),topping:Map::new(),next:0L,lent:Map::new(),lent_expiry:Map::new(),lent_given:Map::new(),unlent:Map::new(),lent_at:Map::new(),renewals:Channel::new(16),homes:Channel::new(64),statuses:host_runtime::BoundedChan::new(64),pending_status:None,profile_door:None,publish_placed:false,share_events:host_upkeep::ShareEventQueue::new(),copilot_asking:Map::new(),slot_asking:Map::new(),slot_ready:Map::new(),slot_held:Map::new(),slot_capped:Map::new(),adopting:[],kept_places:Map::new(),handing:Map::new(),logins:Map::new(),login_gens:Map::new(),parked:[],unread:Map::new()}
-  match share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::Sessions(b.renewals,b.homes,MESH_WAKE)); let _ = sh.send(host_upkeep::ShareMsg::Statuses(b.statuses)); let _ = sh.send(host_upkeep::ShareMsg::Events(b.share_events)) }; None => () }
+  let b = Borrowing::{share:share,replies:host_mesh::ReplyQueue::new(64),asked:Map::new(),topping:Map::new(),next:0L,lent:Map::new(),lent_expiry:Map::new(),lent_given:Map::new(),unlent:Map::new(),lent_at:Map::new(),renewals:Channel::new(16),statuses:host_runtime::BoundedChan::new(64),pending_status:None,profile_door:None,publish_placed:false,share_events:host_upkeep::ShareEventQueue::new(),copilot_asking:Map::new(),slot_asking:Map::new(),slot_ready:Map::new(),slot_held:Map::new(),slot_capped:Map::new(),adopting:[],kept_places:Map::new(),handing:Map::new(),logins:Map::new(),login_gens:Map::new(),parked:[],unread:Map::new()}
+  match share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::Sessions(b.renewals,MESH_WAKE)); let _ = sh.send(host_upkeep::ShareMsg::Statuses(b.statuses)); let _ = sh.send(host_upkeep::ShareMsg::Events(b.share_events)) }; None => () }
   b
 }
 
@@ -555,19 +553,19 @@ fn vibe_acquire_flock(w : World, stop : host_runtime::CancelToken, lock_path : S
   None
 }
 
-fn vibe_oauth_renew(w : World, stop : host_runtime::CancelToken, data : String, home : String, profile_id~ : String = "") -> String {
+fn vibe_oauth_renew(w : World, stop : host_runtime::CancelToken, data : String, home : String, profile_id~ : String = "", leaving~ : RenewalStop = STATION_RENEWALS) -> String {
   let vhome = home + "/vibe/home"
   let file = vhome + "/oidc_tokens.json"
   let refresh_lock = match vibe_acquire_flock(w, stop, vhome + "/.oidc_tokens.json.refresh.lock") {
     Some(fh) => fh
     None => return "the Mistral Vibe sign-in refresh lock is busy"
   }
-  let res = vibe_oauth_renew_locked(w, stop, data, vhome, file, profile_id=profile_id)
+  let res = renewal_through(w, "vibe", stop, fn(r : Renewal) -> String { vibe_oauth_renew_locked(w, r, data, vhome, file, profile_id=profile_id) }, leaving~)
   let _ = refresh_lock.unlock()
   res
 }
 
-fn vibe_oauth_renew_locked(w : World, stop : host_runtime::CancelToken, data : String, vhome : String, file : String, profile_id~ : String = "") -> String {
+fn vibe_oauth_renew_locked(w : World, r : Renewal, data : String, vhome : String, file : String, profile_id~ : String = "") -> String {
   let tokens = match vibe_read_oidc_tokens(w, file) { Some(t) => t; None => return "the Mistral Vibe sign-in has nothing to renew it with" }
   let now = clock_now_ms(w)
   let min_valid = host_upkeep::vibe_thresholds(tokens).lend_ms
@@ -581,7 +579,7 @@ fn vibe_oauth_renew_locked(w : World, stop : host_runtime::CancelToken, data : S
     return "the Mistral Vibe sign-in is missing a valid OIDC issuer or client_id"
   }
   let disc_url = issuer + "/.well-known/openid-configuration"
-  let disc_body = match profile_http_request(w, stop, data, "GET", disc_url, [("accept", "application/json")], "", 30000, profile_id=profile_id) {
+  let disc_body = match profile_http_request(w, r.token(), data, "GET", disc_url, [("accept", "application/json")], "", 30000, profile_id=profile_id) {
     Ok((st, text, _)) if st >= 200 && st < 300 => text
     Ok((st, _, _)) => return "OIDC discovery failed (" + st.to_string() + ")"
     Err(e) => return "OIDC discovery failed: " + e
@@ -591,7 +589,8 @@ fn vibe_oauth_renew_locked(w : World, stop : host_runtime::CancelToken, data : S
   if token_ep == "" || !vibe_oidc_url_ok(token_ep) { return "OIDC discovery returned no valid token_endpoint" }
   let form = "grant_type=refresh_token&client_id=" + colab_form_encode_part(client_id) + "&refresh_token=" + colab_form_encode_part(refresh)
   let hdrs = [("content-type", "application/x-www-form-urlencoded"), ("accept", "application/json")]
-  let (st, tok_text) = match profile_http_request(w, stop, data, "POST", token_ep, hdrs, form, 30000, profile_id=profile_id) {
+  if !r.goes_out() { return "OIDC refresh failed: the station is stopping" }
+  let (st, tok_text) = match profile_http_request(w, r.token(), data, "POST", token_ep, hdrs, form, 30000, profile_id=profile_id) {
     Ok((code, text, _)) => (code, text)
     Err(e) => return "OIDC refresh failed: " + e
   }
@@ -611,7 +610,7 @@ fn vibe_oauth_renew_locked(w : World, stop : host_runtime::CancelToken, data : S
   let access = field(tok_json, "access_token")
   let expires_in = match prop(tok_json, "expires_in") { Num(n, _) if n > 0.0 => n; _ => 0.0 }
   if access == "" || expires_in <= 0.0 { return "OIDC refresh returned no access_token or expires_in" }
-  let slot_lock = match vibe_acquire_flock(w, stop, vhome + "/.oidc_tokens.json.lock") {
+  let slot_lock = match vibe_acquire_flock(w, r.token(), vhome + "/.oidc_tokens.json.lock") {
     Some(fh) => fh
     None => return "the Mistral Vibe sign-in slot lock is busy"
   }
@@ -718,15 +717,6 @@ fn Borrowing::renew(self : Borrowing, w : World, s : Scope, data : String, owner
       _ => break
     }
   }
-}
-
-// Profile homes the share actor made here: every home's transcripts linked to the shared place again
-// (agenthome/module.ts, at each change of the config).
-fn Borrowing::homes_made(self : Borrowing, w : World, data : String) -> Bool {
-  let mut any = false
-  while true { match self.homes.try_recv() { Ok(Some(_)) => any = true; _ => break } }
-  if any { link_transcripts(data,host_native::station_text(w, data + "/config.json").unwrap_or(""),fn(said : String) -> Unit { io_eprintln(w,said) }) }
-  any
 }
 
 // A refresh without a snapshot must not erase one that arrived in the same batch.

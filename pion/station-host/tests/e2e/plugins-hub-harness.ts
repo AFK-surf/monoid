@@ -80,5 +80,5 @@ export async function hubPlane(ws: string, stateOf: (id: string, hubUrl: string)
     return JSON.stringify({ origin: `http://${authority}`, station: id, ...rest });
   };
   const push = (...ids: string[]) => { for (const id of ids) presence.get(id)?.send(JSON.stringify(state(id))); };
-  return { hubs, viaHub, cloud, push };
+  return { hubs, hubUrl, viaHub, cloud, push };
 }

@@ -1,0 +1,25 @@
+import "base_codec"
+import "core_bus"
+
+// What the `usage` view says, as its JSON text reads: how these tests look into it.
+
+fn uv_said_text(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("not JSON: " + text)
+  }
+}
+
+fn uv_said(v : core_bus::TypedUsageView) -> base_codec::Json {
+  uv_said_text(core_bus::view_text(core_bus::TypedView::Usage(v)).1)
+}
+
+fn uv_said_tables(prices : Array[core_bus::TypedUsagePriceTable]) -> Array[base_codec::Json] {
+  cj_arr(uv_said(core_bus::TypedUsageView::prices_alone(uv_wait([], [], false, "zh"), prices)), "prices")
+}
+
+fn uv_said_summary(summary : Option[core_bus::TypedUsageSummary]) -> Option[base_codec::Json] {
+  guard summary is Some(_) else { return None }
+  let none = core_bus::TypedUsageView::prices_alone(uv_wait([], [], false, "zh"), [])
+  Some(cj_at(uv_said(core_bus::TypedUsageView::{ ..none, summary }), "summary"))
+}

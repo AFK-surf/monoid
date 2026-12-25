@@ -1,3 +1,4 @@
+import "collections"
 import "signals"
 
 // Whether something opened by one opener is presented now: what that opener says of itself while it is (a row whose ⋯
@@ -8,14 +9,10 @@ import "signals"
 /// is presented now and not closing, as that changes (a signal's read: what binds it is told as one opens or closes).
 pub fn presented_from(from : Anchor) -> Bool {
   // (read: what asks is told again as one is presented or let go)
-  presented_said.v.get() |> ignore
-  for let mut i = 0; i < presented_now.v.length(); i = i + 1 {
-    let p = presented_now.v[i]
-    if p.open && p.from == from {
-      return true
-    }
-  }
-  false
+  presented_read(false, fn() {
+    presented_said.v.get() |> ignore
+    collections::arr_iter(presented_now.v).any(fn(p) { p.open && p.from == from })
+  })
 }
 
 ///|

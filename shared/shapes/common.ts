@@ -191,7 +191,7 @@ export const COMMON_SHAPES: Record<string, Shape> = {
     ["author", "String", { said: true, doc: "Who said it." }],
     ["text", "String", { said: true, doc: "Its words as a chat's row has them; a file's word for one without any." }],
     ["time", opt(map("Stamp")), { doc: "When it was said, in words (`at`)." }],
-  ], { doc: "One message of a chat a link names, for the link's card (the `messagePeek` topic, GET /threads/:id/entries of\nthat entry alone): as first said, an edit made since on Slack or Feishu not in it." }),
+  ], { doc: "One message of a chat a link names, for the link's card (the `messagePeek` topic, GET /threads/:id/entries of\nthat entry alone): as it reads now, its latest edit in it (as first said, of a station from before `mergedEntry`)." }),
   StatusView: struct([
     ["state", opt("String")],
     ["text", opt("String"), { said: true }],

@@ -606,7 +606,10 @@ fn Catalog::discard_unpublished(self : Catalog) -> Result[Unit,String] {
   }
 }
 
-fn Catalog::commit(self : Catalog, events : Array[station_replica::S3Tombstone], now : Int64 = -1L, before_publish : Option[() -> Result[Unit,String]] = None) -> Result[Unit,String] {
+// `publish`: given the step that publishes, all uploaded by then, it runs it with what must follow it at once. What this
+// commit retired is deleted after that, so a deletion that fails or is cut short takes nothing from it.
+fn Catalog::commit(self : Catalog, events : Array[station_replica::S3Tombstone], now : Int64 = -1L, before_publish : Option[() -> Result[Unit,String]] = None,
+  publish : (() -> Result[Unit,String]) -> Result[Unit,String] = fn(step) { step() }) -> Result[Unit,String] {
   let a = match self.access { Some(v) => v; None => return Err(catalog_bad) }
   let state = match self.state { Some(v) => v; None => return Err(catalog_bad) }
   if self.closed { return Err(catalog_bad) }
@@ -630,16 +633,22 @@ fn Catalog::commit(self : Catalog, events : Array[station_replica::S3Tombstone],
     root = Some(self.write_page("C1",catalog_encode("C1",rows))?)
   }
   (a.check)()?
-  match before_publish { Some(check) => check()?; None => () }
-  let pending = self.pending_work()
-  if pending.legacy || pending.compaction { (self.sync_pending)(state.pin,pending,true)? }
-  // A failed fence request can have published these keys.
-  self.unpublished = None
-  let next = catalog_s3(self.fence.commit(state,a.owner,root,events))?
-  (self.stage_pending)(pending)
-  (a.save)(next.pin,false)?
-  self.delete_retired(next,self.retired.keys())?
-  self.committed_hash = next.pin.hash
+  let published : Array[station_replica::FenceState] = []
+  publish(fn() {
+    match before_publish { Some(check) => check()?; None => () }
+    let pending = self.pending_work()
+    if pending.legacy || pending.compaction { (self.sync_pending)(state.pin,pending,true)? }
+    // A failed fence request can have published these keys.
+    self.unpublished = None
+    let next = catalog_s3(self.fence.commit(state,a.owner,root,events))?
+    (self.stage_pending)(pending)
+    (a.save)(next.pin,false)?
+    published.push(next)
+    Ok(())
+  })?
+  if published.length() == 0 { return Err(catalog_bad) }
+  self.delete_retired(published[0],self.retired.keys())?
+  self.committed_hash = published[0].pin.hash
   self.release_caches()
   Ok(())
 }
