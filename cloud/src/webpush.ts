@@ -96,26 +96,59 @@ const signingKeys = new Map<string, Promise<CryptoKey>>();
 const tokens = new Map<string, { value: string; until: number }>();
 /** A VAPID token lasts this long (at most 24 hours; push services take up to 12 from some senders). */
 const VAPID_TTL_SEC = 12 * 60 * 60;
+/** Most cached VAPID tokens kept in an isolate: expired entries prune first, then the oldest. */
+const MAX_CACHED_TOKENS = 256;
+/** Most cached VAPID signing keys kept in an isolate. */
+const MAX_CACHED_SIGNING_KEYS = 32;
+
+function cacheToken(cacheKey: string, token: { value: string; until: number }, now: number): void {
+  tokens.delete(cacheKey);
+  for (const [key, entry] of tokens) {
+    if (entry.until <= now) tokens.delete(key);
+  }
+  while (tokens.size >= MAX_CACHED_TOKENS) tokens.delete(tokens.keys().next().value!);
+  tokens.set(cacheKey, token);
+}
 
 /** The `Authorization` of a push to `endpoint` (RFC 8292): an ES256 JWT for its origin, kept until an hour before it ends. */
 export async function vapidAuthorization(vapid: Vapid, endpoint: string, now = Math.floor(Date.now() / 1000)): Promise<string> {
   const aud = new URL(endpoint).origin;
-  const cacheKey = `${vapid.publicKey}|${aud}`;
+  const cacheKey = `${aud}\0${vapid.publicKey}\0${vapid.subject}`;
   let token = tokens.get(cacheKey);
-  if (!token || token.until <= now) {
-    let key = signingKeys.get(vapid.publicKey);
-    if (!key) {
-      key = crypto.subtle.importKey("jwk", jwk(fromB64url(vapid.publicKey), fromB64url(vapid.privateKey)), { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
-      signingKeys.set(vapid.publicKey, key);
-    }
-    const exp = now + VAPID_TTL_SEC;
-    const part = (value: unknown) => toB64url(encoder.encode(JSON.stringify(value)));
-    const input = `${part({ typ: "JWT", alg: "ES256" })}.${part({ aud, exp, sub: vapid.subject })}`;
-    // WebCrypto's ECDSA signature is r || s, which is what JWS wants.
-    const signature = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, await key, encoder.encode(input)));
-    token = { value: `${input}.${toB64url(signature)}`, until: exp - 60 * 60 };
+  if (token && token.until > now) {
+    tokens.delete(cacheKey);
     tokens.set(cacheKey, token);
+    return `vapid t=${token.value}, k=${vapid.publicKey}`;
   }
+  if (token) tokens.delete(cacheKey);
+  const signingKeyId = `${vapid.publicKey}\0${vapid.privateKey}`;
+  let key = signingKeys.get(signingKeyId);
+  if (key) {
+    signingKeys.delete(signingKeyId);
+    signingKeys.set(signingKeyId, key);
+  } else {
+    const imported = crypto.subtle.importKey("jwk", jwk(fromB64url(vapid.publicKey), fromB64url(vapid.privateKey)), { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
+    while (signingKeys.size >= MAX_CACHED_SIGNING_KEYS) signingKeys.delete(signingKeys.keys().next().value!);
+    signingKeys.set(signingKeyId, imported);
+    imported.catch(() => {
+      if (signingKeys.get(signingKeyId) === imported) signingKeys.delete(signingKeyId);
+    });
+    key = imported;
+  }
+  let cryptoKey: CryptoKey;
+  try {
+    cryptoKey = await key;
+  } catch (error) {
+    if (signingKeys.get(signingKeyId) === key) signingKeys.delete(signingKeyId);
+    throw error;
+  }
+  const exp = now + VAPID_TTL_SEC;
+  const part = (value: unknown) => toB64url(encoder.encode(JSON.stringify(value)));
+  const input = `${part({ typ: "JWT", alg: "ES256" })}.${part({ aud, exp, sub: vapid.subject })}`;
+  // WebCrypto's ECDSA signature is r || s, which is what JWS wants.
+  const signature = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, cryptoKey, encoder.encode(input)));
+  token = { value: `${input}.${toB64url(signature)}`, until: exp - 60 * 60 };
+  cacheToken(cacheKey, token, now);
   return `vapid t=${token.value}, k=${vapid.publicKey}`;
 }
 

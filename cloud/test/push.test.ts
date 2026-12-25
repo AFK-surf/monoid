@@ -112,6 +112,98 @@ test("the VAPID token is ES256 for the endpoint's origin, for at most 12 hours",
   assert.ok(claims.exp > now && claims.exp <= now + 12 * 3600);
 });
 
+test("VAPID signing key import failure is evicted so the next push retries and succeeds", async () => {
+  const keys = await vapidKeys();
+  const now = 1_790_000_000;
+  const originalImportKey = crypto.subtle.importKey.bind(crypto.subtle);
+  let attempts = 0;
+  crypto.subtle.importKey = (async (...args: Parameters<SubtleCrypto["importKey"]>) => {
+    const [format, , algorithm] = args;
+    if (format === "jwk" && typeof algorithm === "object" && algorithm !== null && algorithm.name === "ECDSA") {
+      attempts++;
+      if (attempts === 1) throw new Error("transient importKey failure");
+    }
+    return originalImportKey(...args);
+  }) as SubtleCrypto["importKey"];
+  try {
+    await assert.rejects(
+      vapidAuthorization({ ...keys, subject: "mailto:ops@example.test" }, "https://retry.example/send/1", now),
+      /transient importKey failure/,
+    );
+    const auth = await vapidAuthorization({ ...keys, subject: "mailto:ops@example.test" }, "https://retry.example/send/1", now);
+    assert.equal(attempts, 2);
+    const claims = await vapidClaims(auth, keys.publicKey);
+    assert.equal(claims.aud, "https://retry.example");
+    assert.equal(claims.sub, "mailto:ops@example.test");
+  } finally {
+    crypto.subtle.importKey = originalImportKey;
+  }
+});
+
+test("VAPID token cache keys by subject so changing VAPID subject mints a matching JWT", async () => {
+  const keys = await vapidKeys();
+  const now = 1_790_000_000;
+  const endpoint = "https://subject.example/send/abc";
+  const first = await vapidAuthorization({ ...keys, subject: "mailto:first@example.test" }, endpoint, now);
+  const second = await vapidAuthorization({ ...keys, subject: "mailto:second@example.test" }, endpoint, now);
+  assert.notEqual(second, first);
+  assert.equal((await vapidClaims(first, keys.publicKey)).sub, "mailto:first@example.test");
+  assert.equal((await vapidClaims(second, keys.publicKey)).sub, "mailto:second@example.test");
+  // Same subject still hits cache.
+  assert.equal(await vapidAuthorization({ ...keys, subject: "mailto:second@example.test" }, endpoint, now), second);
+});
+
+test("VAPID token cache prunes expired entries before live ones and bounds total cached origins", async () => {
+  const keys = await vapidKeys();
+  const vapid = { ...keys, subject: "mailto:ops@example.test" };
+  const t0 = 1_790_000_000;
+  const originalSign = crypto.subtle.sign.bind(crypto.subtle);
+  let signCalls = 0;
+  crypto.subtle.sign = (async (...args: Parameters<SubtleCrypto["sign"]>) => {
+    signCalls++;
+    return originalSign(...args);
+  }) as SubtleCrypto["sign"];
+  try {
+    // 10 entries expiring at t0 + 11h, plus 246 fresher entries expiring at t0 + 16h (256 total).
+    for (let i = 0; i < 10; i++) {
+      await vapidAuthorization(vapid, `https://old-${i}.push.example/send/1`, t0);
+    }
+    const fresh0 = await vapidAuthorization(vapid, "https://fresh-0.push.example/send/1", t0 + 5 * 3600);
+    for (let i = 1; i < 246; i++) {
+      await vapidAuthorization(vapid, `https://fresh-${i}.push.example/send/1`, t0 + 5 * 3600);
+    }
+    // Touch the older-expiring entries so they sit after fresh-0 in insertion order.
+    for (let i = 0; i < 10; i++) {
+      await vapidAuthorization(vapid, `https://old-${i}.push.example/send/1`, t0 + 6 * 3600);
+    }
+    // At t0 + 12h the 10 old-* entries are expired while fresh-* stay valid.
+    // Adding 10 new origins must prune the expired entries instead of evicting live fresh-0.
+    for (let i = 0; i < 10; i++) {
+      await vapidAuthorization(vapid, `https://extra-${i}.push.example/send/1`, t0 + 12 * 3600);
+    }
+    const beforeHit = signCalls;
+    assert.equal(await vapidAuthorization(vapid, "https://fresh-0.push.example/send/1", t0 + 12 * 3600), fresh0);
+    assert.equal(signCalls, beforeHit, "live entry survives when expired entries are pruned first");
+
+    // Touching fresh-0 moved it to newest; inserting 256 more distinct origins must evict extra-0
+    // so the cache stays bounded rather than growing without limit.
+    const extra0Before = await vapidAuthorization(vapid, "https://extra-0.push.example/send/1", t0 + 12 * 3600);
+    for (let i = 0; i < 256; i++) {
+      await vapidAuthorization(vapid, `https://burst-${i}.push.example/send/1`, t0 + 12 * 3600);
+    }
+    const beforeEvicted = signCalls;
+    const extra0After = await vapidAuthorization(vapid, "https://extra-0.push.example/send/1", t0 + 12 * 3600);
+    assert.equal(signCalls, beforeEvicted + 1, "oldest origin is evicted once cache exceeds its cap");
+    assert.notEqual(extra0After, extra0Before);
+
+    const beforeRecentHit = signCalls;
+    await vapidAuthorization(vapid, "https://burst-255.push.example/send/1", t0 + 12 * 3600);
+    assert.equal(signCalls, beforeRecentHit, "most recent origin remains cached");
+  } finally {
+    crypto.subtle.sign = originalSign;
+  }
+});
+
 test("a notification's text is one line of at most 140 characters, made by its kind", () => {
   assert.equal(noticeBody("done", "修好了\n\n  部署  完成", "Claude"), "Claude: 修好了 部署 完成");
   assert.equal(noticeBody("message", "hi", "Bob"), "Bob: hi");
