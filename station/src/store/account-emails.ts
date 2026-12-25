@@ -34,8 +34,9 @@ export class AccountEmails {
   readonly #seen: () => { rows: Seen[] } | null;
   /// The station's home workspace ("": none).
   readonly #home: () => string;
-  /// When each (workspace, account, email) is written next, and the newest credential it was written with.
-  readonly #next = new Map<string, { at: number; iat: number }>();
+  /// When each (workspace, account, email) is written next, and the newest credential it was written with
+  /// (null after a failed write so retry backoff is never bypassed by a newer credential).
+  readonly #next = new Map<string, { at: number; iat: number | null }>();
   #taken = false;
 
   constructor(db: DatabaseSync, seen: () => { rows: Seen[] } | null = () => ({ rows: [] }), home: () => string = () => "") {
@@ -56,10 +57,14 @@ export class AccountEmails {
     const seen = this.#seen();
     if (seen === null) return;
     // (one account on several devices: the last of them says the last time)
-    const rows = [...seen.rows].sort((a, b) => b.at - a.at);
+    const rows = seen.rows.filter((r) => namesAccount(r.ws, r.sub, r.email)).sort((a, b) => b.at - a.at);
+    if (rows.length === 0) {
+      this.#taken = true;
+      return;
+    }
     try {
       this.#db.exec("BEGIN IMMEDIATE");
-      for (const r of rows) if (namesAccount(r.ws, r.sub, r.email)) this.#keep(r.ws, r.sub, r.email, r.at * 1000);
+      for (const r of rows) this.#keep(r.ws, r.sub, r.email, r.at * 1000);
       this.#db.exec("COMMIT");
       this.#taken = true;
     } catch {
@@ -77,9 +82,10 @@ export class AccountEmails {
     if (!namesAccount(who.workspace, who.sub, email)) return [];
     const key = `${who.workspace}\0${who.sub}\0${email}`;
     const next = this.#next.get(key);
-    if (next !== undefined && now < next.at && iat <= next.iat) return [];
+    if (next !== undefined && now < next.at && (next.iat === null || iat <= next.iat)) return [];
     this.takeSeen();
     let after = AGAIN_MS;
+    let savedIat: number | null = iat;
     let told: Iterable<string> = [];
     try {
       this.#db.exec("BEGIN IMMEDIATE");
@@ -89,8 +95,9 @@ export class AccountEmails {
       if (this.#db.isTransaction) this.#db.exec("ROLLBACK");
       told = [];
       after = RETRY_MS;
+      savedIat = null;
     }
-    this.#next.set(key, { at: now + after, iat });
+    this.#next.set(key, { at: now + after, iat: savedIat });
     return told;
   }
 }
