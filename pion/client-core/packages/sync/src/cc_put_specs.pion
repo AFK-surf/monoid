@@ -295,7 +295,8 @@ fn put_share_plan(at : PutAt, params : base_codec::Json, shown : (PutAt) -> base
     (Some(base_codec::Json::Bool(false)), None) => Some(PutPlan::{ at, sets: [PutSet::{ field: "share", value: base_codec::Json::Null, how: PUT_GONE }] })
     (Some(base_codec::Json::Bool(true)), Some(base_codec::Json::Arr(allow))) => {
       let share = present::cj_at(shown(at), "share")
-      if present::cj_text(share, "role") != Some("host") || present::cj_true(share, "allowAuto") {
+      // (one shared by its labels, or to be, is said by its station: its list is what the selector matches there)
+      if present::cj_text(share, "role") != Some("host") || present::cj_true(share, "allowAuto") || present::share_has_selector(share) || present::cj_get(params, "selector") is Some(base_codec::Json::Obj(_)) {
         return None
       }
       let names = match put_station_names(allow) {

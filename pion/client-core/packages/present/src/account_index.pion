@@ -139,6 +139,7 @@ pub fn account_place_row(share : base_codec::Json, x : ProfilesStation) -> base_
   if x.can_protect {
     r.push(("canProtect", base_codec::json_bool(true)))
   }
+  push_station_scheduling(r, x)
   base_codec::json_obj(r)
 }
 

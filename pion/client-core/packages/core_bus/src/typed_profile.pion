@@ -272,10 +272,26 @@ pub struct TypedProfileShare {
   pub pool_session_max : Option[Int64]
   pub allow : Option[ImmArray[String]]
   pub allow_auto : Option[Bool]
+  pub selector : Option[TypedShareSelector]
   pub reachable : Option[Bool]
   pub pausable : Option[Bool]
   pub host_off : Option[Bool]
   pub users : ImmArray[String]
+}
+
+/// A share's `selector` (`ShareSelector`): the labels, conditions and egress group a station must have to use it.
+#derive(Eq)
+pub struct TypedShareSelector {
+  pub match_labels : Option[ImmArray[TypedStrEntry]]
+  pub match_expressions : Option[ImmArray[TypedShareSelectorExpression]]
+  pub egress_group : Option[String]
+}
+
+#derive(Eq)
+pub struct TypedShareSelectorExpression {
+  pub key : String
+  pub operator : String
+  pub values : Option[ImmArray[String]]
 }
 
 #derive(Eq)
@@ -521,6 +537,22 @@ fn tp_str_entries_of(j : base_codec::Json) -> ImmArray[TypedStrEntry] {
     }
     _ => [].take_imm()
   }
+}
+
+fn tp_share_selector_of(v : Option[base_codec::Json]) -> Option[TypedShareSelector] {
+  if !bis_obj(v) { return None }
+  let exprs = match bfield(v, "matchExpressions") {
+    Some(base_codec::Json::Arr(xs)) => {
+      let out : Array[TypedShareSelectorExpression] = []
+      for x in xs {
+        let xv = Some(x)
+        out.push(TypedShareSelectorExpression::{ key: btext(xv, "key"), operator: btext(xv, "operator"), values: tc_opt_strings(xv, "values") })
+      }
+      Some(out.take_imm())
+    }
+    _ => None
+  }
+  Some(TypedShareSelector::{ match_labels: tp_opt_str_entries(v, "matchLabels"), match_expressions: exprs, egress_group: bopt_text(v, "egressGroup") })
 }
 
 fn tp_opt_str_entries(v : Option[base_codec::Json], key : String) -> Option[ImmArray[TypedStrEntry]] {
@@ -924,6 +956,7 @@ fn tp_share_of(v : Option[base_codec::Json]) -> Option[TypedProfileShare] {
     pool_session_max: tc_opt_i64(v, "poolSessionMax"),
     allow: tc_opt_strings(v, "allow"),
     allow_auto: tc_opt_bool(v, "allowAuto"),
+    selector: tp_share_selector_of(bfield(v, "selector")),
     reachable: tc_opt_bool(v, "reachable"),
     pausable: tc_opt_bool(v, "pausable"),
     host_off: tc_opt_bool(v, "hostOff"),

@@ -41,8 +41,8 @@ pub fn profiles_sharing_summary(rows : Array[ProfileRow]) -> String {
 fn pm_policy_label(row : ProfileRow) -> String {
   if !row.shared {
     sf::t("web-pages.profiles.sharing.policy.unshared")
-  } else if row.share_auto {
-    sf::t("web-pages.profiles.sharing.policy.whitelist")
+  } else if row.share_auto || row.share_selector is Some(_) {
+    sf::t("web-pages.profiles.sharing.policy.labels")
   } else {
     match row.share_stations {
       Some(n) => sf::t("web-pages.profiles.sharing.policy.stations", args=[("n", n.to_string())])
@@ -190,14 +190,14 @@ fn pm_status_sort_key(row : ProfileRow) -> (Int, Int) {
 }
 
 ///|
-/// Sort key for the `共享` column: `0 = unshared`, `1 = whitelist`, `100 + N = N stations`, `100000 = all stations`,
+/// Sort key for the `共享` column: `0 = unshared`, `1 = by labels (or the whitelist, before them)`, `100 + N = N stations`, `100000 = all stations`,
 /// `None = unshareable/unsupported` (always sinks to the bottom regardless of sort direction).
 fn pm_share_sort_key(row : ProfileRow) -> Option[Int] {
   if !row.can_share {
     None
   } else if !row.shared {
     Some(0)
-  } else if row.share_auto {
+  } else if row.share_auto || row.share_selector is Some(_) {
     Some(1)
   } else {
     Some(match row.share_stations { Some(n) => 100 + n; None => 100000 })
@@ -279,12 +279,13 @@ fn pm_matches_status(r : ProfileRow, filter : Int) -> Bool {
 }
 
 ///|
-/// Whether a row matches the selected sharing policy filter: 0=All, 1=Unshared, 2=Whitelist, 3=Manual, 4=Monoid pool.
+/// Whether a row matches the selected sharing policy filter: 0=All, 1=Unshared, 2=By labels (or following the whitelist,
+/// from a station before them), 3=Manual, 4=Monoid pool.
 fn pm_matches_share(r : ProfileRow, filter : Int) -> Bool {
   match filter {
     1 => !r.pooled && !r.shared
-    2 => !r.pooled && r.shared && r.share_auto
-    3 => !r.pooled && r.shared && !r.share_auto
+    2 => !r.pooled && r.shared && (r.share_auto || r.share_selector is Some(_))
+    3 => !r.pooled && r.shared && !r.share_auto && r.share_selector is None
     4 => r.pooled
     _ => true
   }
@@ -523,9 +524,10 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
       let access_kind = match pv.access { Some(a) => a.kind; Option::None => "" }
       let sub = access_kind == "subscription" || (match pv.access { Some(a) => a.login; Option::None => false })
       let claude = access_kind == "subscription" && pv.runtime == Some("claude")
-      let auto_ok = o.share_allow_auto
-      let follow = match pv.share { Some(sh) => sh.allow_auto == Some(true); Option::None => auto_ok }
-      let allowed : Option[Array[String]] = if is_shared && !follow {
+      let sel_ok = o.share_selector
+      let selector = match pv.share { Some(sh) => collections::opt_map(sh.selector, share_typed_selector_json); Option::None => Option::None }
+      let follow = selector is None && (match pv.share { Some(sh) => sh.allow_auto == Some(true); Option::None => false })
+      let allowed : Option[Array[String]] = if is_shared && !follow && selector is None {
         match pv.share {
           Some(sh) => match sh.allow {
             Some(a) => Some(a.to_array())
@@ -536,7 +538,7 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
       } else {
         Option::None
       }
-      pick_stations(core, address, id, sts, share_station_id(address), allowed, initial=!is_shared, subscription=sub, claude=claude, follow=follow, auto_ok=auto_ok, stop=true, still_here=still_here)
+      pick_stations(core, address, id, sts, share_station_id(address), allowed, initial=!is_shared, subscription=sub, claude=claude, selector?=selector, follow=follow, sel_ok=sel_ok, stop=true, still_here=still_here)
     }
     let pw = sfbase::press_wait(fn() {
       match lease.follow() {
@@ -709,36 +711,6 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
     })
   }
   let master_disabled = fn() { batch.busy.get() || visible_selectable().is_empty() }
-  let whitelist_empty = fn() {
-    match stations_topic().value {
-      Some(codec::Json::Array(sts)) => {
-        if sts.length() == 0 {
-          return false
-        }
-        for s in sts {
-          if share_on_whitelist(s) {
-            return false
-          }
-        }
-        true
-      }
-      _ => false
-    }
-  }
-  let show_whitelist_hint = fn() {
-    if !whitelist_empty() {
-      return false
-    }
-    if collections::arr_iter(filters.get()).any(fn(f) { f.field == "sharing" && f.value == "auto" && !f.exclude }) {
-      return true
-    }
-    for r in all_rows() {
-      if r.shared && r.share_auto {
-        return true
-      }
-    }
-    false
-  }
   // Per-group quota snapshots keyed by group id so `quota_compact_group` runs lazily only for mounted rows
   // and keeps sibling column widths steady when a station goes offline.
   let group_quotas : signals::KeyedList[String, (String, Array[Option[core_bus::TypedProfileQuota]])] = v.keyed_by(fn() {
@@ -956,7 +928,7 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
         for st in sts { add((settings::text(Some(st), "station"), settings::text(Some(st), "name"))) }
       }
       if field == "sharing" {
-        add(("auto", sf::t("web-pages.profiles.sharing.filter.whitelist")))
+        add(("auto", sf::t("web-pages.profiles.sharing.filter.labels")))
         add(("manual", sf::t("web-pages.profiles.sharing.filter.custom")))
         add(("off", sf::t("web-pages.profiles.sharing.filter.unshared")))
         add(("pool", profile_pool_label()))
@@ -1047,11 +1019,6 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
       }, loc="src/sfpages/profiles_manage.pion@stillfail")
     }
   }
-  let build_whitelist_hint = fn(b : view::View) {
-    sf::group_node(b, fn(g) {
-      sf::link_row_node(g, fn() { sf::t("web-pages.profiles.sharing.whitelistEmpty") }, fn() { ws_auto_chats_panel(core, signals::untracked(here), .Unanchored) }, note=fn() { sf::t("web-pages.profiles.sharing.whitelistEmptyNote") }, lead=.LeadLine(fn(l) { sf::icon_node(l, "info", 18.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore }), loc="src/sfpages/profiles_manage.pion@stillfail")
-    }, loc="src/sfpages/profiles_manage.pion@stillfail")
-  }
   // Narrow layout reserves bottom room for the floating batch dock; wide uses a flow-child dock below the table.
   let framed = fn() {
     let f = frame()
@@ -1091,10 +1058,6 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
               build_controls(ctrl, false)
             }, loc="src/sfpages/profiles_manage.pion@stillfail")
             |> ignore
-            pane.show(show_whitelist_hint, fn(wb) {
-              wb.shrink(.Is(0.0), loc="src/sfpages/profiles_manage.pion@stillfail").padding(.Is((0.0, 0.0, 0.0, 12.0)), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
-              build_whitelist_hint(wb)
-            }, loc="src/sfpages/profiles_manage.pion@stillfail")
             pane.pick(fn() { table_items.keys().is_empty() }, fn(area, is_empty) {
               if is_empty {
                 area.shrink(.Is(0.0), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
@@ -1172,9 +1135,6 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
       match page_state() {
         "ready" => {
           let out : Array[String] = ["controls"]
-          if show_whitelist_hint() {
-            out.push("whitelist-empty")
-          }
           let vis = table_items.keys()
           if vis.is_empty() {
             out.push("filter-empty")
@@ -1203,7 +1163,6 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
           sf::link_row_node(g, fn() { sf::t("web-pages.profiles.sharing.empty") }, fn() { }, goes=false, loc="src/sfpages/profiles_manage.pion@stillfail")
         }, loc="src/sfpages/profiles_manage.pion@stillfail")
         "controls" => build_controls(b, true)
-        "whitelist-empty" => build_whitelist_hint(b)
         "filter-empty" =>
         sf::group_node(b, fn(g) {
           sf::link_row_node(g, fn() { sf::t("web-pages.profiles.sharing.filterEmpty") }, fn() { }, goes=false, loc="src/sfpages/profiles_manage.pion@stillfail")

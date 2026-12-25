@@ -492,6 +492,26 @@ test "puts profile.share following the whitelist, or every station chosen among:
   ch_must(!core.puts_shown(), "none shown")
 }
 
+test "puts profile.share by its stations' labels, or of one shared by them: the station's to say, its selector sent as asked" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let by_labels = present::cj_with(pit_shared("s1"), "share", present::cj_with(present::cj_at(pit_shared("s1"), "share"), "selector", base_codec::json_obj([("matchLabels", base_codec::json_obj([("gpu", base_codec::json_str("a100"))]))])))
+  ch_overview(core, "st1", pdl_station([pit_shared("s0"), by_labels]))
+  core.invalidate_overview_cache(ch_st("st1"))
+  // (a selector asked: sent whole, no list beside it; its conditions kept as they came)
+  let sel = "{\"matchLabels\":{\"工作区白名单\":\"true\"},\"matchExpressions\":[{\"key\":\"env\",\"operator\":\"NotIn\",\"values\":[\"dev\"]}],\"egressGroup\":\"hk\"}"
+  let _ = pit_call(core, 1, "profile.share", "\"id\":\"s0\",\"on\":true,\"selector\":" + sel)
+  ch_must(!core.puts_shown(), "by labels: none shown")
+  let body = st1.body_of("POST", "/profiles/s0/share")
+  ch_must(body.contains("\"selector\":" + sel) && body.contains("\"allow\":null") && !body.contains("allowAuto"), "selector sent: " + body)
+  // (one shared by labels picked by hand again: the selector let go of (null) and the list both sent, shown by its station)
+  let _ = pit_call(core, 2, "profile.share", "\"id\":\"s1\",\"on\":true,\"allow\":[\"st1\",\"st2\"],\"selector\":null")
+  ch_must(!core.puts_shown(), "of one by labels: none shown")
+  let body1 = st1.body_of("POST", "/profiles/s1/share")
+  ch_must(body1.contains("\"selector\":null") && body1.contains("\"allow\":[\"st1\",\"st2\"]"), "selector let go of: " + body1)
+}
+
 test "puts memory.delete answered, the read after it refused: the skill kept gone, let go of by a read that says it" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()

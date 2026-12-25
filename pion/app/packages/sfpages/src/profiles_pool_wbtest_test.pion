@@ -602,7 +602,7 @@ test "console_only station hides manual profile management, shows banner, filter
     panic("console_only detail must hide share and move rows")
   }
   // 5) share_pick_of and a station's rows filter out peer console_only stations.
-  let pick = share_pick_of([std_station2, co_station], "st2", None, false, false, true)
+  let pick = share_pick_of([std_station2, co_station], "st2", None, false, None, false, true)
   if pick.stations.length() != 1 || settings::text(Some(pick.stations[0]), "id") != "st2" {
     panic("share_pick_of must exclude peer console_only station st1")
   }

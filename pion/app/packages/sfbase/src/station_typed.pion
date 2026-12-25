@@ -284,6 +284,7 @@ fn st_overview_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationOverv
     machine_logins,
     sharing: settings::flag(v, "sharing"),
     share_allow_auto: settings::flag(v, "shareAllowAuto"),
+    share_selector: settings::flag(v, "shareSelector"),
     claude_token_sign_in: ct_opt_bool(v, "claudeTokenSignIn"),
     qoder_profiles: ct_opt_bool(v, "qoderProfiles"),
     can_manage_acp: ct_opt_bool(v, "canManageAcp"),

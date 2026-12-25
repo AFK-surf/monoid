@@ -5,7 +5,7 @@ import "sql"
 fn part_inputs(column : String) -> Array[String] {
   match column {
     "part" => ["counts", "interrupted", "features", "move", "slackUsers", "connects"]
-    "row" => ["viewer", "counts", "disk", "drive", "autoChats", "features", "profileMode", "consoleManaged"]
+    "row" => ["viewer", "counts", "disk", "drive", "autoChats", "features", "profileMode", "consoleManaged", "scheduling"]
     "chat" => ["connects", "disk", "slackUsers", "updates", "feedback", "context", "features", "move", "continueFailed", "cancelRefill"]
     "formerly" => ["copies"]
     "software" => ["updates", "builtAt"]

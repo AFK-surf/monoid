@@ -2088,7 +2088,7 @@
     "other": "將套用於 {n} 個帳號"
   },
   "web-pages.profiles.batch.appliesSkip": "將套用於 {n} 個帳號，已略過 {skip} 個無法分享的帳號",
-  "web-pages.profiles.batch.autoOld": "有帳號所在的 station 版本較舊，更新後才能跟隨工作區白名單",
+  "web-pages.profiles.batch.selectorOld": "有帳號所在的 station 版本較舊，更新後才能按標籤分享",
   "web-pages.profiles.batch.done": {
     "one": "已更新 1 個帳號",
     "other": "已更新 {n} 個帳號"
@@ -2454,13 +2454,26 @@
   "web-pages.profiles.share.copy": "此 Profile 由 {station} 分享，請在該 station 上修改",
   "web-pages.profiles.share.done": "完成",
   "web-pages.profiles.share.everyStation": "全部",
-  "web-pages.profiles.share.followAuto": "跟隨工作區白名單",
-  "web-pages.profiles.share.followAutoEmpty": "白名單為空，可在工作區設定中新增",
-  "web-pages.profiles.share.followAutoNote": {
-    "one": "白名單內現有 1 台 station，隨白名單同步",
-    "other": "白名單內現有 {n} 台 station，隨白名單同步"
+  "web-pages.profiles.share.bySelector": "按標籤分享",
+  "web-pages.profiles.share.bySelectorNote": "只給帶這些標籤的 station 用，標籤變了自動跟隨",
+  "web-pages.profiles.share.bySelectorValue": "按標籤：{labels}",
+  "web-pages.profiles.share.selectorAdd": "新增",
+  "web-pages.profiles.share.selectorEgress": "出口組",
+  "web-pages.profiles.share.selectorEgressBad": "出口組不能有空格",
+  "web-pages.profiles.share.selectorEgressHint": "其他出口組",
+  "web-pages.profiles.share.selectorEmpty": "選擇至少一個標籤或條件",
+  "web-pages.profiles.share.selectorExprBad": "條件寫法：鍵 in 值1,值2、鍵 notin 值1、鍵（有此標籤）或 !鍵（沒有此標籤）",
+  "web-pages.profiles.share.selectorExprHint": "條件，如 env in prod,dev 或 !gpu",
+  "web-pages.profiles.share.selectorExprLabel": "條件",
+  "web-pages.profiles.share.selectorLabelBad": "標籤寫成 鍵=值，鍵和值裡不能有空格",
+  "web-pages.profiles.share.selectorLabelHint": "新增標籤，如 gpu=a100",
+  "web-pages.profiles.share.selectorMatched": {
+    "one": "符合 1 台 station：{stations}",
+    "other": "符合 {n} 台 station：{stations}"
   },
-  "web-pages.profiles.share.followAutoOld": "該 station 版本較舊，更新後可用",
+  "web-pages.profiles.share.selectorMore": "更多條件",
+  "web-pages.profiles.share.selectorNone": "目前沒有 station 符合這些標籤",
+  "web-pages.profiles.share.selectorOld": "該 station 版本較舊，更新後可按標籤分享",
   "web-pages.profiles.share.futureIn": "日後新增的 station 也能使用",
   "web-pages.profiles.share.goHost": "前往 {station}",
   "web-pages.profiles.share.here": "此 station",
@@ -2513,7 +2526,7 @@
   "web-pages.profiles.sharing.empty": "暫無可管理的帳號",
   "web-pages.profiles.sharing.filter.custom": "手動",
   "web-pages.profiles.sharing.filter.unshared": "未分享",
-  "web-pages.profiles.sharing.filter.whitelist": "白名單",
+  "web-pages.profiles.sharing.filter.labels": "按標籤",
   "web-pages.profiles.sharing.filterEmpty": "目前篩選條件下沒有帳號",
   "web-pages.profiles.sharing.policy.all": "所有 station",
   "web-pages.profiles.sharing.policy.stations": {
@@ -2521,7 +2534,7 @@
     "other": "指定 {n} 台"
   },
   "web-pages.profiles.sharing.policy.unshared": "未分享",
-  "web-pages.profiles.sharing.policy.whitelist": "白名單",
+  "web-pages.profiles.sharing.policy.labels": "按標籤",
   "web-pages.profiles.sharing.severalAction": "各站分別設定",
   "web-pages.profiles.sharing.stopOneBody": "其他 station 將無法再使用此帳號，它們那裡的副本會被移除",
   "web-pages.profiles.sharing.stopOneTitle": "停止分享此帳號？",
@@ -2532,8 +2545,6 @@
     "other": "{n} 個未分享"
   },
   "web-pages.profiles.sharing.title": "批次管理",
-  "web-pages.profiles.sharing.whitelistEmpty": "白名單暫無 station",
-  "web-pages.profiles.sharing.whitelistEmptyNote": "點此新增自動分配對話的 station，以便帳號跟隨白名單同步",
   "web-pages.profiles.signIn": "登入",
   "web-pages.profiles.signInNote": "登入在執行 {name} 的機器上完成，你只需在瀏覽器中授權",
   "web-pages.profiles.signInUnfinished": "登入未完成",

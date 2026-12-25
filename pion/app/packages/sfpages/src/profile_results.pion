@@ -164,12 +164,13 @@ fn pb_wait(v : view::View, ready : () -> Bool, resume : () -> Unit) -> Unit {
 // (`cc_put_specs.pion` `PUT_OPS`, `cc_puts.pion`): a batch of them asked all in one turn, so every row shows it at the
 // press, never a lane's few at a time as each is answered.
 // A share the core can show at once alone (`put_share_plan`): off, or a list of its own (beside the stations chosen
-// among); one following the whitelist, or every station chosen among, is the station's to say.
+// among); one following the whitelist, by labels or letting a selector go (`selector` null), or every station chosen
+// among, is the station's to say, as `put_share_plan` leaves it.
 fn pb_at_once(op : String, params : codec::Json) -> Bool {
   match op {
     "profile.delete" => true
     "profile.share" =>
-    !settings::has(Some(params), "allowAuto") &&
+    !settings::has(Some(params), "allowAuto") && settings::field(Some(params), "selector").is_none() &&
     (settings::field(Some(params), "on") == Some(codec::Json::False) || !settings::has(Some(params), "among") || settings::field(Some(params), "allow") is Some(codec::Json::Array(_)))
     _ => false
   }

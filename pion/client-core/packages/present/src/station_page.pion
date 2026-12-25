@@ -475,6 +475,21 @@ pub fn station_row_view(input : StationRowIn, c : PresentClock) -> base_codec::J
   if !input.overview_unreadable && match input.row { Some(o) => cj_true(cj_at(o, "autoChats"), "enabled"); None => false } {
     out.push(("acceptAutoChats", base_codec::json_bool(true)))
   }
+  // (the labels and egress group a share's selector is matched against, only where it says them: a list's row stays as
+  // small as it was for a station with none)
+  match input.row {
+    Some(o) if !input.overview_unreadable => {
+      match station_labels_of(o) {
+        base_codec::Json::Obj(fs) if fs.length() > 0 => out.push(("labels", base_codec::Json::Obj(fs)))
+        _ => ()
+      }
+      let egress = station_egress_of(o)
+      if egress != "" {
+        out.push(("egressGroup", base_codec::json_str(egress)))
+      }
+    }
+    _ => ()
+  }
   if !input.overview_unreadable && match input.row { Some(o) => cj_string(o, "profileMode") == Some("console_only"); None => false } {
     out.push(("profileMode", base_codec::json_str("console_only")))
   }

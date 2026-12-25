@@ -14,19 +14,20 @@ import "view"
 ///|
 /// How a shared account's station scope is decided in the 可用的 station dialog:
 /// - `All`: every station in the workspace, including stations added later (`allow: null`).
-/// - `Follow`: follows the workspace's auto-chat whitelist (`allowAuto: true`).
+/// - `Selector`: the stations carrying the labels chosen (and the egress group, the conditions) (`selector`,
+///   share_labels.pion); a share that followed the workspace's whitelist (`allowAuto`) is its label's selector now.
 /// - `Picked`: only the stations toggled on below (`allow: string[]`); never auto-upgrades to `All`
 ///   even when every current station is on, so stations added later are not added automatically.
 /// - `Adjust`: adds the stations ticked to, or takes them from, each account's own custom list (several accounts,
 ///   some with a custom list), the rest of each list as it is (`pb_share_delta`).
-/// - `Unset`: neutral undecided state (mixed batch edit, or initial share on an older station without
-///   whitelist support) before the user picks a mode.
+/// - `Unset`: neutral undecided state (mixed batch edit, or initial share on a station that lends by no selector)
+///   before the user picks a mode.
 
 #derive(Eq)
 enum ShareMode {
   Unset
   All
-  Follow
+  Selector
   Picked
   Adjust
 }
@@ -35,30 +36,25 @@ enum ShareMode {
 /// What a 可用的 station dialog is choosing: the workspace's stations (ShareStation, or a station's row: `id`, `name`,
 /// `online`, `acceptAutoChats`, `tasksOnly`), the one that has the account (`own`, ticked and not to be unticked; ""
 /// where the accounts are on several stations), which others are ticked for 指定 station (`first` as it opened: the
-/// account's own list, what 指定 begins from each time it is chosen), the explicit policy `mode`, and whether the host
-/// station supports following the whitelist (`auto_ok`).
+/// account's own list, what 指定 begins from each time it is chosen), the explicit policy `mode`, the selector of 按标签
+/// (`sel`), and whether the host station lends by one (`sel_ok`, its `shareSelector`).
 struct SharePick {
   stations : Array[codec::Json]
   own : String
   first : Array[String]
   ticked : sf::LiveMap[String, Bool]
   mode : signals::Signal[ShareMode]
-  auto_ok : Bool
+  sel : ShareSel
+  sel_ok : Bool
 }
 
 ///|
-/// A station on the workspace's whitelist as its item says it: it takes automatically assigned chats and does not
-/// only run tasks (the core's `onWhitelist`, the station's `autoAllow`).
-fn share_on_whitelist(x : codec::Json) -> Bool {
-  settings::flag(Some(x), "acceptAutoChats") && !settings::flag(Some(x), "tasksOnly") && settings::text(Some(x), "mode") != "tasks"
-}
-
-///|
-/// Whether anything more than `own` is chosen: every station, the whitelist (a rule, even while it names none), or one
-/// station ticked in `Picked` mode.
+/// Whether anything more than `own` is chosen: every station, a selector naming something (a rule, even while it
+/// matches none) where the station lends by one, or one station ticked in `Picked` mode.
 fn SharePick::any(self : SharePick) -> Bool {
   match self.mode.get() {
-    ShareMode::All | ShareMode::Follow => true
+    ShareMode::All => true
+    ShareMode::Selector => self.sel_ok && self.sel.names_any()
     .Unset | .Adjust => false
     ShareMode::Picked => {
       for let mut i = 0; i < self.stations.length(); i = i + 1 {
@@ -73,15 +69,9 @@ fn SharePick::any(self : SharePick) -> Bool {
 }
 
 ///|
-/// How many stations are on the whitelist now (`own` counted where it is on it).
-fn SharePick::listed(self : SharePick) -> Int {
-  let mut n = 0
-  for s in self.stations {
-    if share_on_whitelist(s) {
-      n += 1
-    }
-  }
-  n
+/// The same pick, the station lending by selectors as `sel_ok` says (a neutral one begins from no selector either way).
+fn SharePick::with_sel_ok(self : SharePick, sel_ok : Bool) -> SharePick {
+  SharePick::{ ..self, sel_ok }
 }
 
 ///|
@@ -109,15 +99,21 @@ fn SharePick::picked(self : SharePick) -> Array[String] {
 }
 
 ///|
-/// A pick of `stations` for the account on `own`: following the whitelist (`follow`, where the station can, `auto_ok`);
-/// else `Unset` for a first share or neutral multi-select; else every station (`allowed` None -> `All`); else explicit
-/// `Picked` with those `allowed` names (never upgraded to `All` even when every current station is in `allowed`).
-/// 指定's ticks are `own` and, where it is `Picked`, those `allowed`.
-fn share_pick_of(stations : Array[codec::Json], own : String, allowed : Option[Array[String]], initial : Bool, follow : Bool, auto_ok : Bool) -> SharePick {
+/// A pick of `stations` for the account on `own`: by its share's `selector`, or by the whitelist's label where it
+/// followed the whitelist (`follow`), shown as it is even where the station lends by no selector (`sel_ok` false: 按标签
+/// then not to be chosen, nor kept); else, for a first share (`initial`), the whitelist's label where the station lends by
+/// labels and a station carries it, or `Unset` (and for a neutral multi-select); else every station (`allowed` None ->
+/// `All`); else explicit `Picked` with those `allowed` names (never upgraded to `All` even when every current station is
+/// in `allowed`). 指定's ticks are `own` and, where it is `Picked`, those `allowed`.
+fn share_pick_of(stations : Array[codec::Json], own : String, allowed : Option[Array[String]], initial : Bool, selector : Option[codec::Json], follow : Bool, sel_ok : Bool) -> SharePick {
   let stations = collections::arr_filter(stations, fn(x) { settings::text(Some(x), "id") == own || !settings::station_console_only(Some(x)) })
-  let following = follow && auto_ok
-  let mode : ShareMode = if following {
-    ShareMode::Follow
+  let chosen = match selector {
+    Some(codec::Json::Object(m)) => Some(codec::Json::Object(m))
+    // (a first share begins from the whitelist's label as it began from the whitelist: a rule even while it matches none)
+    _ => if follow || (initial && sel_ok) { Some(share_whitelist_selector()) } else { Option::None }
+  }
+  let mode : ShareMode = if chosen is Some(_) {
+    ShareMode::Selector
   } else if initial {
     .Unset
   } else {
@@ -144,7 +140,7 @@ fn share_pick_of(stations : Array[codec::Json], own : String, allowed : Option[A
     let xid = settings::text(Some(x), "id")
     ticked.put(xid, first.contains(xid))
   }
-  SharePick::{ stations: stations, own: own, first: first, ticked: ticked, mode: signals::signal(mode), auto_ok: auto_ok }
+  SharePick::{ stations: stations, own: own, first: first, ticked: ticked, mode: signals::signal(mode), sel: share_sel_of(chosen), sel_ok }
 }
 
 ///|
@@ -182,16 +178,16 @@ struct ShareAdjust {
 }
 
 ///|
-/// The dialog's choice in node `v`: one list of the ways (全部 station, 跟随工作区白名单 with `follow_old` said where the
-/// stations cannot follow it, 指定 station, and 在现有基础上增减 where `adjust` says what it does), the stations of
-/// 指定 station (`own` ticked, not to be unticked, 此 station; `own_note` said over them) and of 增减 (追加 / 移除, then
+/// The dialog's choice in node `v`: one list of the ways (全部 station, 按标签分享 with `sel_old` said where the stations
+/// lend by no selector and its labels under it, 指定 station, and 在现有基础上增减 where `adjust` says what it does), the
+/// stations of 指定 station (`own` ticked, not to be unticked, 此 station; `own_note` said over them) and of 增减 (追加 / 移除, then
 /// the stations other than the accounts' own, `adjust_note` over them) each opening under its way while it is chosen.
 /// A way chosen begins from nothing of another's: 指定 from the accounts' own list, 增减 from none ticked.
-fn share_pick_node(v : view::View, pick : SharePick, core? : Option[settings::Core], ws? : String, protected_ids? : Option[signals::Signal[Array[String]]], follow_old? : () -> String, own_note? : () -> String, adjust? : (ShareAdjust, Array[codec::Json])) -> Unit {
+fn share_pick_node(v : view::View, pick : SharePick, core? : Option[settings::Core], ws? : String, protected_ids? : Option[signals::Signal[Array[String]]], sel_old? : () -> String, own_note? : () -> String, adjust? : (ShareAdjust, Array[codec::Json])) -> Unit {
   let core = match core { Some(v2) => v2, None => Option::None }
   let ws = match ws { Some(v2) => v2, None => "" }
   let protected_ids = match protected_ids { Some(v2) => v2, None => Option::None }
-  let follow_old = match follow_old { Some(v2) => v2, None => fn() { sf::t("web-pages.profiles.share.followAutoOld") } }
+  let sel_old = match sel_old { Some(v2) => v2, None => fn() { sf::t("web-pages.profiles.share.selectorOld") } }
 
   let choose = fn(way : ShareMode) {
     if signals::untracked(fn() { pick.mode.get() }) == way {
@@ -199,6 +195,12 @@ fn share_pick_node(v : view::View, pick : SharePick, core? : Option[settings::Co
     }
     match way {
       ShareMode::Picked => pick.tick_all(fn(x) { pick.first.contains(settings::text(Some(x), "id")) })
+      // (begun from nothing, it begins from the whitelist's label where a station carries it: what following the
+      // whitelist was, one press away)
+      ShareMode::Selector =>
+      if !signals::untracked(fn() { pick.sel.names_any() }) {
+        pick.sel.turn_label(share_whitelist_label, "true", true)
+      }
       ShareMode::Adjust =>
       match adjust {
         Some((a, _)) => {
@@ -214,15 +216,18 @@ fn share_pick_node(v : view::View, pick : SharePick, core? : Option[settings::Co
   sf::panel_choices_node(v, fn(list) {
     let g = list
     share_way_node(g, pick, ShareMode::All, choose, fn() { sf::t("web-pages.profiles.share.allStations") }, fn() { sf::t("web-pages.profiles.share.futureIn") })
-    share_way_node(g, pick, ShareMode::Follow, choose, fn() { sf::t("web-pages.profiles.share.followAuto") }, fn() {
-      if !pick.auto_ok {
-        follow_old()
-      } else if pick.listed() == 0 {
-        sf::t("web-pages.profiles.share.followAutoEmpty")
+    share_way_node(g, pick, ShareMode::Selector, choose, fn() { sf::t("web-pages.profiles.share.bySelector") }, fn() {
+      if !pick.sel_ok { sel_old() } else { sf::t("web-pages.profiles.share.bySelectorNote") }
+    }, disabled=fn() { !pick.sel_ok })
+    // (where the station lends by no selector, a share following the whitelist read as its label's: what it matches
+    // said alone, nothing to change)
+    share_way_part_node(g, fn() { pick.mode.get() == Selector }, fn(b) {
+      if pick.sel_ok {
+        share_selector_node(b, pick.sel, pick.stations, pick.own)
       } else {
-        sf::t("web-pages.profiles.share.followAutoNote", args=[("n", pick.listed().to_string())])
+        share_selector_said_node(b, pick.sel, pick.stations, pick.own)
       }
-    }, disabled=fn() { !pick.auto_ok })
+    })
     share_way_node(g, pick, ShareMode::Picked, choose, fn() { sf::t("web-pages.profiles.share.pickedStations") }, fn() { sf::t("web-pages.profiles.share.pickedNote") })
     share_way_part_node(g, fn() { pick.mode.get() == Picked }, fn(b) {
       match own_note {
@@ -377,14 +382,16 @@ fn share_station_rows(v : view::View, pick : SharePick, core : Option[settings::
 }
 
 ///|
-/// What `profile.share` is asked for one account on `own` once the pick is said: on, and following the whitelist,
-/// every station (no `allow`), or those ticked with `own`; `among` the stations chosen from where it was shared already
-/// (only theirs change: a choice made in another workspace stays), none for a first share (as it is said whole).
-fn SharePick::params(self : SharePick, address : String, id : String, own : String, shared : Bool) -> codec::Json {
+/// What `profile.share` is asked for one account on `own` once the pick is said: on, and by the selector chosen (no
+/// `allow`), every station (no `allow`), or those ticked with `own`, these two letting a selector go (`selector` null)
+/// where its station lends by one (`clear_selector`: the account's own station's, so a batch's rows each say theirs);
+/// `among` the stations chosen from where it was shared already (only theirs change: a choice made in another
+/// workspace stays), none for a first share (as it is said whole).
+fn SharePick::params(self : SharePick, address : String, id : String, own : String, shared : Bool, clear_selector : Bool) -> codec::Json {
   let params = [("station", settings::str(address)), ("id", settings::str(id)), ("on", codec::Json::True)]
   match self.mode.get() {
-    ShareMode::Follow => {
-      params.push(("allowAuto", codec::Json::True))
+    ShareMode::Selector => {
+      params.push(("selector", self.sel.json()))
       return settings::obj(params)
     }
     ShareMode::All => ()
@@ -401,25 +408,30 @@ fn SharePick::params(self : SharePick, address : String, id : String, own : Stri
   if shared {
     params.push(("among", codec::Json::Array(collections::arr_map(self.stations, fn(x) { settings::str(settings::text(Some(x), "id")) }))))
   }
+  // (by a list or to every station: a selector it had is let go of, where the station lends by one)
+  if clear_selector {
+    params.push(("selector", codec::Json::Null))
+  }
   settings::obj(params)
 }
 
 ///|
-/// 可用的 station of the account `id` on station `address` (whose id is `own`): every station, the whitelist
-/// (`follow`, where the station can, `auto_ok`), or those ticked; a first share's (`initial`) with its confirmation's
+/// 可用的 station of the account `id` on station `address` (whose id is `own`): every station, its stations' labels
+/// (its share's `selector`, or the whitelist's label where it followed it, `follow`; where the station lends by labels,
+/// `sel_ok`), or those ticked; a first share's (`initial`) with its confirmation's
 /// words, a Claude subscription's warning with them. `stop`: when true and `!initial`, offers 停止分享 (wide at the
 /// foot's start apart from 取消 and 完成, narrow at the body's end) (批量管理 and an account's own page, whose one row
 /// opens this pick).
-pub fn pick_stations(core : settings::Core, address : String, id : String, stations : Array[codec::Json], own : String, allowed : Option[Array[String]], initial? : Bool, subscription? : Bool, claude? : Bool, follow? : Bool, auto_ok? : Bool, stop? : Bool, still_here? : () -> Bool) -> Unit {
+pub fn pick_stations(core : settings::Core, address : String, id : String, stations : Array[codec::Json], own : String, allowed : Option[Array[String]], initial? : Bool, subscription? : Bool, claude? : Bool, selector? : codec::Json, follow? : Bool, sel_ok? : Bool, stop? : Bool, still_here? : () -> Bool) -> Unit {
   let initial = match initial { Some(v2) => v2, None => false }
   let subscription = match subscription { Some(v2) => v2, None => false }
   let claude = match claude { Some(v2) => v2, None => false }
   let follow = match follow { Some(v2) => v2, None => false }
-  let auto_ok = match auto_ok { Some(v2) => v2, None => false }
+  let sel_ok = match sel_ok { Some(v2) => v2, None => false }
   let stop = match stop { Some(v2) => v2, None => false }
   let still_here = match still_here { Some(v2) => v2, None => fn() { true } }
 
-  let pick = share_pick_of(stations, own, allowed, initial, follow, auto_ok)
+  let pick = share_pick_of(stations, own, allowed, initial, selector, follow, sel_ok)
   let title = if initial {
     if claude {
       sf::t("web-pages.profiles.share.confirmClaudeTitle")
@@ -496,13 +508,13 @@ pub fn pick_stations(core : settings::Core, address : String, id : String, stati
       if !signals::untracked(still_here) {
         return
       }
-      let params = pick.params(address, id, own, !initial)
+      let params = pick.params(address, id, own, !initial, pick.sel_ok)
       if initial {
         settings::act(core, sf::t("web-pages.profiles.share.switch"), "profile.share", params, done=sf::t("web-pages.profiles.share.shared"))
       } else {
         settings::act(core, sf::t("web-pages.profiles.share.stations"), "profile.share", params)
       }
-    }, tone=.Primary, disabled=fn() { initial && !pick.any() }, loc="src/sfpages/share_pick.pion@stillfail")
+    }, tone=.Primary, disabled=fn() { (initial || pick.mode.get() == Selector) && !pick.any() }, loc="src/sfpages/share_pick.pion@stillfail")
     |> ignore
   })
 }
@@ -639,7 +651,8 @@ fn batch_said(core : settings::Core, n : Int, failed : Array[(String, String)], 
 
 ///|
 /// The batch 可用的 station dialog for `rows` (shareable rows, `canBatchShare`) of `stations`:
-/// - All whitelist (`all_auto`) -> pre-fills whitelist
+/// - All by one selector (`all_sel`), or all following the whitelist (`all_auto`, its label's selector now) -> pre-fills
+///   按标签分享 with it
 /// - All every-station (`all_every`) -> pre-fills all stations
 /// - All unshared (`all_unshared`) -> first-share default
 /// - Mixed or multiple custom allow lists -> neutral undecided state (`initial=true, follow=false`, Primary disabled
@@ -665,33 +678,42 @@ pub fn pick_stations_many(core : settings::Core, rows : Array[ProfileRow], stati
   let own = if hosts.length() == 1 { hosts[0] } else { "" }
   let unshared = collections::arr_filter(rows, fn(r) { !r.shared })
   let claude = collections::arr_iter(unshared).any(fn(r) { r.mark.0 == "claude" && r.mark.1 == "subscription" })
-  let mut auto_ok = true
+  let mut sel_ok = true
   let mut rows_all_auto = true
   let mut rows_all_every = true
+  // (the one selector they all share by, where they do, one following the whitelist taken as its label's: compared by
+  // what they say, whatever the order of their keys)
+  let sel_of = fn(r : ProfileRow) -> Option[codec::Json] { if r.share_auto { Some(share_whitelist_selector()) } else { r.share_selector } }
+  let mut one_sel : Option[codec::Json] = if rows.is_empty() { Option::None } else { sel_of(rows[0]) }
   for r in rows {
-    if !r.allow_auto {
-      auto_ok = false
+    if !r.sel_ok {
+      sel_ok = false
     }
     if !r.share_auto {
       rows_all_auto = false
     }
-    if r.share_auto || r.share_stations is Some(_) {
+    if r.share_auto || r.share_selector is Some(_) || r.share_stations is Some(_) {
       rows_all_every = false
+    }
+    match (one_sel, sel_of(r)) {
+      (Some(a), Some(b)) if share_json_same(a, b) => ()
+      _ => one_sel = Option::None
     }
   }
   let all_shared = unshared.is_empty()
   let all_auto = all_shared && rows_all_auto
+  let all_sel = if all_shared { one_sel } else { Option::None }
   let all_every = all_shared && rows_all_every
   let all_unshared = unshared.length() == rows.length()
-  let pick = if all_auto {
-    share_pick_of(stations, own, Option::None, false, true, auto_ok)
+  let pick = if all_sel is Some(_) || all_auto {
+    share_pick_of(stations, own, Option::None, false, all_sel, all_auto, sel_ok)
   } else if all_every {
-    share_pick_of(stations, own, Option::None, false, false, auto_ok)
+    share_pick_of(stations, own, Option::None, false, Option::None, false, sel_ok)
   } else if all_unshared {
-    share_pick_of(stations, own, Option::None, true, auto_ok, auto_ok)
+    share_pick_of(stations, own, Option::None, true, Option::None, false, sel_ok)
   } else {
     // Neutral undecided state: nothing pre-selected until user explicitly picks a target policy.
-    share_pick_of(stations, own, Option::None, true, false, auto_ok)
+    share_pick_of(stations, own, Option::None, true, Option::None, false, false).with_sel_ok(sel_ok)
   }
   let title = if unshared.length() > 0 && claude {
     sf::t("web-pages.profiles.share.confirmClaudeTitle")
@@ -754,7 +776,7 @@ pub fn pick_stations_many(core : settings::Core, rows : Array[ProfileRow], stati
       sf::page_note_node(v, fn() { sf::t("web-pages.profiles.share.confirmClaudeWarning") }, bad=fn() { true }, loc="src/sfpages/share_pick.pion@stillfail")
     }
     let own_note : Option[() -> String] = if own == "" { Some(fn() { sf::t("web-pages.profiles.batch.ownKept") }) } else { Option::None }
-    share_pick_node(v, pick, follow_old=fn() { sf::t("web-pages.profiles.batch.autoOld") }, own_note?=own_note, adjust?=adjust)
+    share_pick_node(v, pick, sel_old=fn() { sf::t("web-pages.profiles.batch.selectorOld") }, own_note?=own_note, adjust?=adjust)
     if !all_unshared {
       share_stop_row_node(v, fn() {
         shut()
@@ -787,15 +809,7 @@ pub fn pick_stations_many(core : settings::Core, rows : Array[ProfileRow], stati
       if stations.is_empty() || !signals::untracked(still_here) {
         return
       }
-      let calls = collections::arr_map(rows, fn(r) {
-        let address = r.station
-        (
-          r.key,
-          "profile.share",
-          pick.params(address, r.id, share_station_id(address), r.shared),
-        )
-      })
-      share_batch_go(core, calls, sharing, waiting, done, still_here, watch?=watch)
+      share_batch_go(core, share_many_calls(pick, rows), sharing, waiting, done, still_here, watch?=watch)
     }, tone=.Primary, disabled=fn() {
       if pick.mode.get() == Adjust {
         match adjust_plan {
@@ -1029,5 +1043,43 @@ fn parse_max_sessions(raw : String) -> Option[codec::Json] {
     Some(codec::Json::Number(n.to_double(), Option::None))
   } else {
     Option::None
+  }
+}
+
+///|
+/// The `profile.share` calls a batch's pick says for `rows`, each by its own station: a selector let go of only where
+/// that station lends by one (`sel_ok`), so rows of old and new stations chosen together each say what theirs takes.
+fn share_many_calls(pick : SharePick, rows : Array[ProfileRow]) -> Array[(String, String, codec::Json)] {
+  collections::arr_map(rows, fn(r) { (r.key, "profile.share", pick.params(r.station, r.id, share_station_id(r.station), r.shared, r.sel_ok)) })
+}
+
+///|
+/// Whether two JSON values say the same: an object's keys in any order, an array's items in theirs.
+fn share_json_same(a : codec::Json, b : codec::Json) -> Bool {
+  match (a, b) {
+    (codec::Json::Object(_), codec::Json::Object(_)) => {
+      let xs = share_pairs_of(Some(a))
+      let ys = share_pairs_of(Some(b))
+      if xs.length() != ys.length() {
+        return false
+      }
+      for kv in xs {
+        match settings::field(Some(b), kv.0) {
+          Some(w) => if !share_json_same(kv.1, w) { return false }
+          Option::None => return false
+        }
+      }
+      true
+    }
+    (codec::Json::Array(xs), codec::Json::Array(ys)) => {
+      if xs.length() != ys.length() {
+        return false
+      }
+      for i in 0..<xs.length() {
+        if !share_json_same(xs[i], ys[i]) { return false }
+      }
+      true
+    }
+    _ => a.stringify() == b.stringify()
   }
 }

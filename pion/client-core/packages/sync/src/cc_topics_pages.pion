@@ -90,7 +90,111 @@ fn ClientCore::profiles_stations(
       },
     })
   }
-  stations
+  self.with_share_scopes(stations)
+}
+
+/// `ov` with the `scheduling` and `shareSelector` `from` says where `ov` says none of its own: what it says itself is
+/// never put over.
+fn share_scopes_into(ov : base_codec::Json, from : base_codec::Json) -> base_codec::Json {
+  if !present::cj_is_obj(ov) {
+    return ov
+  }
+  let mut out = ov
+  if present::cj_get(out, "scheduling").is_none() {
+    match present::cj_get(from, "scheduling") {
+      Some(base_codec::Json::Obj(fs)) => out = present::cj_with(out, "scheduling", base_codec::Json::Obj(fs))
+      _ => ()
+    }
+  }
+  if present::cj_get(out, "shareSelector").is_none() && present::cj_true(from, "shareSelector") {
+    out = present::cj_with(out, "shareSelector", base_codec::json_bool(true))
+  }
+  out
+}
+
+/// Whether `ov` still lacks `scheduling` or `shareSelector` and thus needs its station's kept head.
+fn needs_share_scopes(ov : base_codec::Json) -> Bool {
+  present::cj_is_obj(ov) && (present::cj_get(ov, "scheduling").is_none() || present::cj_get(ov, "shareSelector").is_none())
+}
+
+/// `stations` each with what a share's selector is matched against and whether it lends by one where its overview
+/// says neither (the kept rows' part, `profile_rows_part`, and the profiled slice, `OVERVIEW_PROFILED_FIELDS`, keep
+/// neither): its head's, kept as its overview changes (`pc_head_of_overview`), cached in `share_scope_heads` while
+/// `pc_station_head` stands as read and batched in one read for misses, never put over what the overview says itself;
+/// one whose head is not kept, or not read, has neither, so a selector matches it as a station saying no labels.
+fn ClientCore::with_share_scopes(self : ClientCore, stations : Array[present::ProfilesStation]) -> Array[present::ProfilesStation] {
+  if stations.length() == 0 {
+    return stations
+  }
+  let mut any_need = false
+  for s in stations {
+    if needs_share_scopes(s.overview) {
+      any_need = true
+      break
+    }
+  }
+  if !any_need {
+    return stations
+  }
+  if self.share_scope_heads.settle(self.db) {
+    let resolved : Map[String, base_codec::Json] = Map::new()
+    let missing : Array[String] = []
+    let seen : Map[String, Bool] = Map::new()
+    for s in stations {
+      if needs_share_scopes(s.overview) && !resolved.contains(s.station) {
+        match self.share_scope_heads.get(s.station) {
+          Some(h) => resolved.set(s.station, h)
+          None => if !seen.contains(s.station) {
+            seen.set(s.station, true)
+            missing.push(s.station)
+          }
+        }
+      }
+    }
+    if missing.length() > 0 {
+      match store::pc_heads_of(self.db, missing) {
+        sql::SqlResult::Ok(m) => {
+          let keep = self.share_scope_heads.is_current(self.db)
+          for addr in missing {
+            let head = match m.get(addr) { Some(h) => pc_parse(h); None => base_codec::Json::Null }
+            resolved.set(addr, head)
+            if keep {
+              self.share_scope_heads.put(addr, head)
+            }
+          }
+        }
+        sql::SqlResult::Err(_) => ()
+      }
+    }
+    let out : Array[present::ProfilesStation] = []
+    for s in stations {
+      if !needs_share_scopes(s.overview) {
+        out.push(s)
+      } else {
+        let head = resolved.get(s.station).unwrap_or(base_codec::Json::Null)
+        out.push(present::ProfilesStation::{ ..s, overview: share_scopes_into(s.overview, head) })
+      }
+    }
+    return out
+  }
+  let addrs : Array[String] = []
+  for s in stations {
+    if needs_share_scopes(s.overview) { addrs.push(s.station) }
+  }
+  let heads = match store::pc_heads_of(self.db, addrs) {
+    sql::SqlResult::Ok(m) => m
+    sql::SqlResult::Err(_) => return stations
+  }
+  let out : Array[present::ProfilesStation] = []
+  for s in stations {
+    if !needs_share_scopes(s.overview) {
+      out.push(s)
+    } else {
+      let head = match heads.get(s.station) { Some(h) => pc_parse(h); None => base_codec::Json::Null }
+      out.push(present::ProfilesStation::{ ..s, overview: share_scopes_into(s.overview, head) })
+    }
+  }
+  out
 }
 
 /// The `profile` topic (`#profileOf`): one account of the workspace's, by its key, else by a profile of it on a

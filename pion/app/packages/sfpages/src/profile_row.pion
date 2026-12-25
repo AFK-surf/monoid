@@ -49,11 +49,15 @@ pub struct ProfileRow {
   pub state : core_bus::TypedProfileState
   pub shared : Bool
   pub share_auto : Bool
+  /// The selector it is shared by (its stations' labels), where it is.
+  pub share_selector : Option[codec::Json]
   /// How many stations it is shared to, where they were picked by hand.
   pub share_stations : Option[Int]
   /// Whether its sharing can be set here, may follow the whitelist, and why it cannot be set.
   pub can_share : Bool
   pub allow_auto : Bool
+  /// Its station lends by labels (`batchShareSelector`).
+  pub sel_ok : Bool
   pub why : String
   /// The entry of `profiles` it was read of.
   pub said : Option[codec::Json]
@@ -99,9 +103,11 @@ pub fn profile_row_of(said : codec::Json) -> ProfileRow {
     state,
     shared: settings::flag(e, "shared"),
     share_auto: settings::flag(e, "shareAuto"),
+    share_selector: match settings::field(e, "shareSelector") { Some(codec::Json::Object(m)) => Some(codec::Json::Object(m)); _ => Option::None },
     share_stations: if settings::field(e, "shareStationCount") is Some(codec::Json::Number(n, _)) { Some(n.to_int()) } else { None },
     can_share: settings::flag(e, "canBatchShare"),
     allow_auto: settings::flag(e, "batchShareAllowAuto"),
+    sel_ok: settings::flag(e, "batchShareSelector"),
     why: settings::text(e, "batchShareWhy"),
     said: e,
   }
@@ -229,7 +235,8 @@ fn profile_row_of_overview(address : String, p : core_bus::TypedStationProfile, 
   } else {
     ""
   }
-  let share_auto = p.share is Some(sh) && sh.allow_auto == Some(true)
+  let share_selector = match p.share { Some(sh) => collections::opt_map(sh.selector, share_typed_selector_json); Option::None => Option::None }
+  let share_auto = share_selector is Option::None && p.share is Some(sh) && sh.allow_auto == Some(true)
   let on = ProfileOn::{ id: p.id, enabled: p.enabled, serves: p.serves, workspaces: p.workspaces, share: p.share, kind, check_text: p.check_text, check_tone: p.check_tone, trouble: p.trouble }
   let usable = on.runs(online=s is None || settings::flag(s, "online"), joined=settings::flag(s, "joined"), settings::workspace_of(address), fn(id) {
     collections::arr_iter(stations).any(fn(st) { settings::text(Some(st), "id") == id && settings::flag(Some(st), "online") })
@@ -259,8 +266,9 @@ fn profile_row_of_overview(address : String, p : core_bus::TypedStationProfile, 
     state: on.state(states),
     shared: p.share is Some(_),
     share_auto,
+    share_selector,
     share_stations: match p.share {
-      Some(sh) if why == "" && !share_auto && !stations.is_empty() => collections::opt_map(sh.allow, fn(allow) {
+      Some(sh) if why == "" && !share_auto && share_selector is Option::None && !stations.is_empty() => collections::opt_map(sh.allow, fn(allow) {
         let ids = allow.to_array()
         let host = share_station_id(address)
         collections::arr_filter(stations, fn(st) {
@@ -272,6 +280,7 @@ fn profile_row_of_overview(address : String, p : core_bus::TypedStationProfile, 
     },
     can_share: why == "",
     allow_auto: ov.share_allow_auto,
+    sel_ok: ov.share_selector,
     why,
   }
 }

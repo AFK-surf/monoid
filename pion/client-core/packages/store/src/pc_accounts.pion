@@ -1086,8 +1086,9 @@ pub fn pc_drop_station_profiles(b : sql::Burst, address : String) -> sql::SqlRes
 
 /// Keep the patch guard and the SQL slice on the same set of fields.
 pub let PC_OVERVIEW_FIELDS : Array[String] = [
-  "profiles", "connects", "machineLogins", "machineProfileBindings", "sharing", "shareAllowAuto",
+  "profiles", "connects", "machineLogins", "machineProfileBindings", "sharing", "shareAllowAuto", "shareSelector",
   "profileWithheld", "profileMode", "claudeTokenSignIn", "canManageAcp", "profileDisabledModels", "autoChats", "mesh",
+  "scheduling",
 ]
 
 /// The 12 overview keys `pc_materialize` reads of station `address`, projected in SQLite so unrelated overview churn
@@ -1101,6 +1102,9 @@ pub fn pc_station_overview_slice(db : sql::Sql, address : String) -> sql::SqlRes
   (if has_overview_profiles(db) { "WHEN 'profiles' THEN coalesce(" + overview_profiles_sql(db) + ", s.json -> o.fullkey) " } else { "" }) +
   "WHEN 'autoChats' THEN CASE WHEN json_type(s.json, '$.autoChats.enabled') IS NOT NULL THEN json_object('enabled', s.json -> '$.autoChats.enabled') ELSE json_object() END " +
   "WHEN 'mesh' THEN CASE WHEN json_type(s.json, '$.mesh.reached') IS NOT NULL THEN json_object('reached', s.json -> '$.mesh.reached') ELSE json_object() END " +
+  // (a share's selector is matched against its labels and egress group alone: the rest of it, which changes with
+  // what it runs, crosses nothing)
+  "WHEN 'scheduling' THEN CASE WHEN json_type(s.json, '$.scheduling.station.labels') IS NOT NULL OR json_type(s.json, '$.scheduling.station.egressGroup') IS NOT NULL THEN json_object('station', json_object('labels', s.json -> '$.scheduling.station.labels', 'egressGroup', s.json -> '$.scheduling.station.egressGroup')) ELSE json_object() END " +
   "ELSE s.json -> o.fullkey END)) " +
   "FROM json_each(s.json) AS o " +
   "WHERE o.key IN ('" + PC_OVERVIEW_FIELDS.join("', '") + "')) " +
