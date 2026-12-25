@@ -380,7 +380,7 @@ fn run_admin_task(
       let _ = done.send(str_list_reply(res))
     }
     PackUnfinishedArchived(now, limit, done) => {
-      let ttl = archived_workspace_ttl_ms(w, data)
+      let ttl = match archive_ttl_or_refuse(data, done) { Some(v) => v; None => return }
       let low = if ttl > 0L { now - ttl } else { -1L }
       let owner = make_owner()
       let r = match with_upkeep_db(data, fn(db : sql_db::Db) -> Result[Int, String] {
@@ -416,7 +416,7 @@ fn run_admin_task(
       let _ = done.send(r)
     }
     RunArchiveUpkeepIfDue(now, done) => {
-      let ttl = archived_workspace_ttl_ms(w, data)
+      let ttl = match archive_ttl_or_refuse(data, done) { Some(v) => v; None => return }
       let owner = make_owner()
       let r = match with_upkeep_db(data, fn(db : sql_db::Db) -> Result[Bool, String] {
         let (cur_at, cur_key, left_key, left_id) = upkeep.archive_cursor.lock()
