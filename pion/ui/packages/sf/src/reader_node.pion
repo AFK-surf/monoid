@@ -57,7 +57,7 @@ fn reader_sides_room() -> (Double, Double) {
 /// whose own tools say it), its text shown as it is written in place of the reader. `images`: a Markdown file's images
 /// beside it, by their addresses as written (markdown_node's).
 
-pub fn reader_node(parent : view::View, key : String, file : ViewerFile, markdown~ : Bool, back_label~ : () -> String, on_back~ : () -> Unit, host? : ReaderHost, width? : () -> Double, move_beside? : Option[(() -> Bool, () -> Unit)], source? : Option[() -> Unit], window? : Option[(() -> Bool, () -> Unit)], back_to_main? : Option[() -> Unit], code? : (String) -> Option[(view::View, () -> String) -> Unit], images? : (String) -> Option[PlacedNode], loc~ : String = "") -> view::View {
+pub fn reader_node(parent : view::View, key : String, file : ViewerFile, markdown~ : Bool, back_label~ : () -> String, on_back~ : () -> Unit, host? : ReaderHost, width? : () -> Double, move_beside? : Option[(() -> Bool, () -> Unit)], source? : Option[() -> Unit], share? : Option[() -> Unit], window? : Option[(() -> Bool, () -> Unit)], back_to_main? : Option[() -> Unit], code? : (String) -> Option[(view::View, () -> String) -> Unit], images? : (String) -> Option[PlacedNode], loc~ : String = "") -> view::View {
   let window = match window { Some(v) => v, None => Option::None }
   let back_to_main = match back_to_main { Some(v) => v, None => Option::None }
   // (in a window of its own beside the app's: no way back in it, 移回主窗口 at its bar's end)
@@ -65,6 +65,7 @@ pub fn reader_node(parent : view::View, key : String, file : ViewerFile, markdow
   let host = match host { Some(v) => v, None => .OwnPage }
   let move_beside = match move_beside { Some(v) => v, None => Option::None }
   let source = match source { Some(v) => v, None => Option::None }
+  let on_share = match share { Some(v) => v, None => Option::None }
   let code_block = match code { Some(v) => v, None => fn(_) { Option::None } }
 
   let beside = host != .OwnPage
@@ -185,7 +186,7 @@ pub fn reader_node(parent : view::View, key : String, file : ViewerFile, markdow
       root.each(fn() { [small()] }, fn(k) { k }, keeps=fn() { [true, false] }, at_once=true, fn(c, phone) {
         c.over(.Is(true), loc="src/controls/reader_node.pion@ui") |> ignore
         if phone.untracked() {
-          reader_narrow_chrome(c, r, file, back_label, back, back_to_main, source, paper, tab_w, stage_now, loc="src/controls/reader_node.pion@ui")
+          reader_narrow_chrome(c, r, file, back_label, back, back_to_main, source, on_share, paper, tab_w, stage_now, loc="src/controls/reader_node.pion@ui")
         } else {
           reader_desk_chrome(c, r, file, back_label, back, move_beside, source, window, back_to_main, paper, tab_w, stage_now, loc="src/controls/reader_node.pion@ui")
         }
@@ -1224,7 +1225,7 @@ fn reader_beside_chrome(parent : view::View, r : Reading, paper : () -> ReaderPa
 /// search: sheets from the window's foot, on the page's own ground (the layout's: reader_layout_nodes). The bars as wide
 /// as the reader is laid out (`width`, reader_node's: clear of the column of the system's bars) leaves them.
 
-fn reader_narrow_chrome(parent : view::View, r : Reading, file : ViewerFile, back_label : () -> String, back : () -> Unit, back_to_main : Option[() -> Unit], source : Option[() -> Unit], paper : () -> ReaderPaper, width : () -> Double, stage : () -> ReaderShows, loc~ : String = "") -> Unit {
+fn reader_narrow_chrome(parent : view::View, r : Reading, file : ViewerFile, back_label : () -> String, back : () -> Unit, back_to_main : Option[() -> Unit], source : Option[() -> Unit], on_share : Option[() -> Unit], paper : () -> ReaderPaper, width : () -> Double, stage : () -> ReaderShows, loc~ : String = "") -> Unit {
   let room = fn() { viewer_room_of(parent) }
   let needs_top = fn() {
     match stage() {
@@ -1317,7 +1318,7 @@ fn reader_narrow_chrome(parent : view::View, r : Reading, file : ViewerFile, bac
         // (gone or going, it takes no press: what is under it does)
         .presses(.By(top_on))
         |> ignore
-        let trailing_n = if source is Some(_) { 3.0 } else { 2.0 }
+        let trailing_n = 2.0 + (if source is Some(_) { 1.0 } else { 0.0 }) + (if on_share is Some(_) { 1.0 } else { 0.0 })
         let trailing_w = pg_bar_pill_pad * 2.0 + pg_bar_pill_key * trailing_n + pg_bar_pill_gap * (trailing_n - 1.0)
         let show_start = fn() {
           match back_to_main {
@@ -1388,11 +1389,27 @@ fn reader_narrow_chrome(parent : view::View, r : Reading, file : ViewerFile, bac
         }, loc="src/controls/reader_node.pion@ui")
         |> ignore
         // frameless centred title over the top progressive blur (no glass behind the title, matching mobile chat)
+        let chapter_name = fn() {
+          match r.book.get() {
+            Some(_) => {
+              let ch = chapter()
+              let all = chapters()
+              if ch >= 0 && all.length() >= 2 { all[ch].0 } else { "" }
+            }
+            Option::None => ""
+          }
+        }
         bar.box(fn(title) {
           style_node(title, fn() { narrow_title_box() }, in_row=true, loc="src/controls/reader_node.pion@ui")
           title
           .shrink(.Is(1.0), loc="src/controls/reader_node.pion@ui")
-          .min_width(.Is(Some(0.0)), loc="src/controls/reader_node.pion@ui")
+          .min_width(.By(fn() {
+            let start_min = if show_start() { pg_back_pill_h } else { 0.0 }
+            let bar_w = dmin(width() - narrow_bar_side, narrow_top_most)
+            let avail = dmax(0.0, bar_w - start_min - trailing_w - 16.0)
+            let want = if r.book.get() is Some(_) && chapter_name() != "" { 160.0 } else { pg_title_least }
+            Some(dmin(avail, want))
+          }), loc="src/controls/reader_node.pion@ui")
           .lies_along(.Is(.Middle), loc="src/controls/reader_node.pion@ui")
           |> ignore
           words_node(title, fn() {
@@ -1405,16 +1422,6 @@ fn reader_narrow_chrome(parent : view::View, r : Reading, file : ViewerFile, bac
           .allow_ellipsis(.Is(true), loc="src/controls/reader_node.pion@ui")
           .min_width(.Is(Some(0.0)), loc="src/controls/reader_node.pion@ui")
           |> ignore
-          let chapter_name = fn() {
-            match r.book.get() {
-              Some(_) => {
-                let ch = chapter()
-                let all = chapters()
-                if ch >= 0 && all.length() >= 2 { all[ch].0 } else { "" }
-              }
-              Option::None => ""
-            }
-          }
           let small_look = fn() { narrow_title_small.then(ui::text_style(color=.Data(paper().muted))) }
           title.show(fn() { r.book.get() is Some(_) && (chapter_name() != "" || pct() != "") }, fn(s) {
             s
@@ -1485,6 +1492,16 @@ fn reader_narrow_chrome(parent : view::View, r : Reading, file : ViewerFile, bac
             icon_node(b, "search", viewer_back_icon, .By(fn() { paper().ink }), loc="src/controls/reader_node.pion@ui") |> ignore
           }, loc="src/controls/reader_node.pion@ui")
           |> ignore
+          match on_share {
+            Some(f) =>
+            headless::button(end_pill, fn() { t("android-misc.drive.share") }, fn(_) { f() }, fn(b, s) {
+              style_end_btn(b)
+              reader_lit_over(b, s)
+              icon_node(b, "share", viewer_back_icon, .By(fn() { paper().ink }), loc="src/controls/reader_node.pion@ui") |> ignore
+            }, loc="src/controls/reader_node.pion@ui")
+            |> ignore
+            Option::None => ()
+          }
           headless::button(end_pill, fn() { t("web-main.preview.download") }, fn(_) { (file.save)() }, fn(b, s) {
             style_end_btn(b)
             reader_lit_over(b, s)
