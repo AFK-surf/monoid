@@ -243,7 +243,7 @@ pub fn new_chat_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace
               if is_starting {
                 b.box(fn(col) {
                   col.gap(.Is(ui::Space::px(.S3)), loc="src/sfpages/new_chat_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
-                  sf::wait_line_node(col, fn() { sf::t("web-pages.settings.serverless.startingNote") }, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+                  sf::wait_line_node(col, fn() { sf::t("web-pages.settings.serverless.starting") }, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
                   if can_see {
                     sf::button_node(col, fn() { sf::t("web-main.newChat.seeStations") }, fn() { sfbase::open_page(.Place("stations")) }, tone=.Plain, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
                   }

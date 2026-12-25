@@ -484,6 +484,7 @@ pub fn stations_first_scene_node(b : view::View, core : settings::Core, here : (
             if !org {
               e.width_share(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail").gap(.Is(ui::Space::px(.S3)), loc="src/sfpages/stations_list.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
               e.show(fn() { !serverless_pending(core, here()).is_empty() }, fn(p) {
+                p.width_share(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
                 first_station_l4es_node(p, core, here)
               }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
             }
@@ -493,6 +494,7 @@ pub fn stations_first_scene_node(b : view::View, core : settings::Core, here : (
             if !org {
               e.width_share(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail").gap(.Is(ui::Space::px(.S3)), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
               e.show(fn() { !serverless_pending(core, here()).is_empty() }, fn(p) {
+                p.width_share(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
                 first_station_l4es_node(p, core, here)
               }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
             }

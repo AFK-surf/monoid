@@ -333,7 +333,7 @@ let l4es_card_danger : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium
 fn l4es_spec_label(m : codec::Json) -> String {
   let sys = sf::t(if settings::text(Some(m), "system") == "macos" { "web-pages.settings.serverless.macos" } else { "web-pages.settings.serverless.linux" })
   let size = sf::t(if settings::text(Some(m), "size") == "large" { "web-pages.settings.serverless.large" } else { "web-pages.settings.serverless.standard" })
-  sys + " (" + size + ")"
+  sys + " / " + size
 }
 
 ///|

@@ -217,7 +217,7 @@ test "first-station L4ES pending starting and failed states, l4es_unreachable fo
     }
   })
   t_mem.run_for(ui::move_most_ms)
-  if t_mem.find("Serverless 9f8e") is None || t_mem.find("正在云端启动，约 30 秒后自动加入…") is None {
+  if t_mem.find("Serverless 9f8e") is None || t_mem.find("正在云端启动，就绪后自动加入…") is None {
     panic("member did not see starting serverless station")
   }
   if t_mem.query(.Button, label="删除") is Some(_) || t_mem.find("连接 L4ES") is Some(_) {
@@ -292,7 +292,7 @@ test "new_chat_node NewKind::First shows starting state when a serverless statio
     new_chat_node(root, src, w, frame, tips)
   }, w=1280.0, h=800.0, platform=0, loc="src/sfpages/serverless_failed_wbtest_test.pion@stillfail")
   t.run_for(ui::move_most_ms)
-  if t.find("无服务器 Station 启动中") is None || t.find("Serverless 9f8e 正在云端启动，约 30 秒后自动加入。") is None {
+  if t.find("无服务器 Station 启动中") is None || t.find("Serverless 9f8e 正在云端启动，就绪后自动加入。") is None {
     panic("new_chat_node did not show serverless starting state")
   }
   if t.find("添加第一台 station") is Some(_) {
