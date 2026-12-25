@@ -211,9 +211,11 @@ struct Served {
   slips : Mutex[String]
   // Every request as it came: its line and body.
   asked : Mutex[String]
+  // How many seconds every answer says to wait, "" for none.
+  waits : Mutex[String]
 }
 
-fn Served::new() -> Served { Served::{ answers: Mutex::new("{}"), rows: Mutex::new("[]"), sockets: Mutex::new(""), fails: Mutex::new(""), alone: Mutex::new(""), most: Mutex::new(""), looks: Mutex::new(""), boxes: Mutex::new(""), boxes_fail: Mutex::new(""), slips: Mutex::new(""), asked: Mutex::new("") } }
+fn Served::new() -> Served { Served::{ answers: Mutex::new("{}"), rows: Mutex::new("[]"), sockets: Mutex::new(""), fails: Mutex::new(""), alone: Mutex::new(""), most: Mutex::new(""), looks: Mutex::new(""), boxes: Mutex::new(""), boxes_fail: Mutex::new(""), slips: Mutex::new(""), asked: Mutex::new(""), waits: Mutex::new("") } }
 
 fn held(m : Mutex[String]) -> String { let v = m.lock(); m.unlock(); v }
 
@@ -301,6 +303,13 @@ fn Served::tells(self : Served, w : World, frame : String) -> Unit {
   for fd in held(self.sockets).split(" ") { if fd != "" { ws_frame(w, whole(fd), frame) } }
 }
 
+/// Lets go of every open socket, as a network that went away.
+fn Served::cuts(self : Served, w : World) -> Unit {
+  let open = held(self.sockets)
+  self.sockets.update(fn(_ : String) -> String { "" })
+  for fd in open.split(" ") { if fd != "" { tcp_close(w, whole(fd)) } }
+}
+
 fn Served::dirty(self : Served, w : World) -> Unit { self.tells(w, "{\"type\":\"channel_dirty\",\"channel_id\":\"" + ROOM_ID + "\"}") }
 
 fn whole(s : String) -> Int { match json::parse(s) { Ok(j) => j.as_i64().unwrap_or(0L).to_int(); Err(_) => 0 } }
@@ -386,7 +395,8 @@ fn Served::serve(self : Served, w : World, listener : Int) -> Unit {
     let over = first[1] == "/over"
     self.asked.update(fn(old : String) -> String { old + first[1] + " " + body + "\n" })
     let (status, text) = if over { (200, "{}") } else { self.reply(first[0], first[1], body) }
-    let _ = tcp_write(w, fd, "HTTP/1.1 " + status.to_string() + " X\r\nContent-Type: application/json\r\nContent-Length: " + text.to_bytes().length().to_string() + "\r\nConnection: close\r\n\r\n" + text)
+    let waits = held(self.waits)
+    let _ = tcp_write(w, fd, "HTTP/1.1 " + status.to_string() + " X\r\n" + (if waits == "" { "" } else { "retry-after: " + waits + "\r\n" }) + "Content-Type: application/json\r\nContent-Length: " + text.to_bytes().length().to_string() + "\r\nConnection: close\r\n\r\n" + text)
     tcp_close(w, fd)
     if over {
       for s in held(self.sockets).split(" ") { if s != "" { tcp_close(w, whole(s)) } }
