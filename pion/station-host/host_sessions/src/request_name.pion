@@ -126,6 +126,7 @@ fn request_name(req : Request) -> String {
     Request::RelayRelease(_, _, _) => "RelayRelease"
     Request::RelayCommitTarget(_) => "RelayCommitTarget"
     Request::RelayOriginPosted(_) => "RelayOriginPosted"
+    Request::KeptWrite(_, _) => "KeptWrite"
     Request::ConnectsPause(_, _) => "ConnectsPause"
     Request::ConnectsResume => "ConnectsResume"
     Request::ConnectsFenced => "ConnectsFenced"

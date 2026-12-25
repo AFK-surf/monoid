@@ -329,7 +329,7 @@ fn schedule_jobs_of(db : sql_db::Db, session : String) -> Array[(Int64, base_cod
 
 // Schedule `id` paused, resumed, run now or changed (jobs.ts `manageSchedule`): its view, or why not (and the status a
 // page is answered with).
-fn schedule_manage(db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices, id : String, action : String, args : base_codec::Json, now : Int64) -> Result[base_codec::Json, (Int, String)] {
+fn schedule_manage(db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices, id : String, action : String, args : base_codec::Json, now : Int64, receipt~ : Option[host_mesh::WriteReceipt] = None) -> Result[base_codec::Json, (Int, String)] {
   let r = match db.first("SELECT state, kind, command, COALESCE(schedule_json, '') AS schedule_json FROM jobs WHERE id = ?1", [base_codec::json_str(id)]) {
     Ok(Some(r)) => r
     Ok(None) => return Err((404, "no such job"))
@@ -340,14 +340,27 @@ fn schedule_manage(db : sql_db::Db, jobs : station_jobs::JobManager, notices : I
   if state != "running" && state != "paused" { return Err((409, "this job is " + state)) }
   let w = match host_shim::world() { Some(w) => w; None => return Err((503, "the station is stopping")) }
   let spec = job_runs::schedule_of_json(text_column(r, "schedule_json"))
+  let kept : Array[base_codec::Json] = []
   let done = match action {
     "pause" => db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] { job_runs::schedule_pause_in_tx(t, id) })
     "resume" => {
       let next = match spec { Some(s) => job_runs::next_run_after(w, s, now); None => None }
       db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] { job_runs::schedule_resume_in_tx(t, id, next, now) })
     }
-    "trigger" => match db.tx(fn(t : sql_db::Db) -> Result[Option[job_runs::ScheduleFired], sql_db::SqlError] { job_runs::schedule_trigger_in_tx(t, id, now) }) {
-      Ok(Some(f)) => { schedule_run_fired(db, jobs, notices, f, prev_running=state == "running"); Ok(true) }
+    "trigger" => match db.tx(fn(t : sql_db::Db) -> Result[Option[job_runs::ScheduleFired], sql_db::SqlError] {
+      let fired = job_runs::schedule_trigger_in_tx(t, id, now)?
+      // (a keyed one's answer with it, so that is what every ask under the key is told)
+      match (receipt, schedule_job_json(t, id)) {
+        (Some(k), Some(v)) if fired.is_some() => { k.put(t, now, 200, base_codec::json_stringify(v))?; kept.push(v) }
+        _ => ()
+      }
+      Ok(fired)
+    }) {
+      Ok(Some(f)) => {
+        schedule_run_fired(db, jobs, notices, f, prev_running=state == "running")
+        if kept.length() > 0 { return Ok(kept[0]) }
+        Ok(true)
+      }
       Ok(None) => Ok(false)
       Err(e) => Err(e)
     }

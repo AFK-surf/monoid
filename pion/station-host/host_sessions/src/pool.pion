@@ -337,19 +337,36 @@ fn MemberDrive::run(self : MemberDrive, w : World, stop : host_runtime::CancelTo
     }
     return
   }
+  let receipt = if self.action == "remove" { self.ask.write_receipt() } else { None }
+  if receipt.is_some() {
+    if self.ask.begun_before() { self.removed_before(w,viewer,stop); return }
+    if !write_begun(self.box,receipt) { self.ask.answer(503,"application/json","{\"error\":\"the station is busy; try again shortly\"}"); return }
+  }
   let ch : Channel[host_http::Headed] = Channel::new(1)
   let data = self.data
   let box = self.box
   host_connects::execute_drive_http(w,data,viewer,self.drive,self.action,params,self.ask.body,host_http::Pending::headed(ch),stage_into=Some(fn(name : String) -> Result[(String,String),String] { upload_place(data,name,host_shim::wall_ms()) }),stop=stop,roots_put=fn() -> Unit { overview_changed_by_person(box) })
-  match ch.try_recv() {
-    Ok(Some(h)) => {
-      let headers = h.headers.to_array()
-      let mut typed = false
-      for kv in headers { if http::ascii_lower(kv.0) == "content-type" { typed = true } }
-      if !typed { headers.push(("content-type","application/json")) }
-      self.ask.answer_headers(h.status,headers,h.body)
+  let h = match ch.try_recv() {
+    Ok(Some(h)) => h
+    _ => host_http::Headed::{ status: 500, headers: [], body: "{\"error\":\"the drive did not answer\"}" }
+  }
+  if let Some(r) = receipt {
+    // (kept before it is given: one given and not kept would be done again by a retry to the next process)
+    if self.box.send(Request::KeptWrite(r,KeptWriteStep::Answer(self.ask,h))) { wake(); return }
+  }
+  answer_headed(self.ask,h)
+}
+
+// A removal begun before under this key with no outcome known (`begun_before`): what it names gone, it was done. Still
+// there, it may be what was meant or another put in its place since, so nothing is removed.
+fn MemberDrive::removed_before(self : MemberDrive, w : World, viewer : host_connects::DriveViewer, stop : host_runtime::CancelToken) -> Unit {
+  match host_connects::drive_removal_still_there(w,self.data,viewer,self.drive,self.ask.body,stop) {
+    Err(r) => self.ask.answer(r.status,"application/json",r.body)
+    Ok(false) => self.ask.answer(200,"application/json","{\"ok\":true}")
+    Ok(true) => {
+      let words = member_words(w,self.data,self.ask.headers)
+      self.ask.answer(409,"application/json",base_codec::json_stringify(outcome_unknown_json(words,outcome_unknown_key(host_mesh::KeptWriteKind::DriveRemove))))
     }
-    _ => self.ask.answer(500,"application/json","{\"error\":\"the drive did not answer\"}")
   }
 }
 

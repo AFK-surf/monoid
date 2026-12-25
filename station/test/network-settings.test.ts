@@ -112,6 +112,11 @@ test("a manager restarts the station through its launcher, which a station witho
     assert.equal(asked, 0);
     assert.equal((await route.handle(request("admin"), [])).status, 202);
     assert.equal(asked, 1);
+    // Asked with a key: its answer kept before the launcher is asked, for the next process to give again.
+    const kept: string[] = [];
+    const keyed = { ...request("admin"), kept: { begunBefore: false, begin: () => {}, put: (status: number) => void kept.push(`${status} ${asked}`), drop: () => void kept.push("dropped") } };
+    assert.equal((await route.handle(keyed, [])).status, 202);
+    assert.deepEqual([kept, asked], [["202 1"], 2]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

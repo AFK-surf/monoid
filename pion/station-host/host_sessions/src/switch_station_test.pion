@@ -361,11 +361,11 @@ test "switch_station: write_targets rejects single-chat handoff on handed sessio
   let owner = sw_owner(dir, pool, plane)
   // Single-session POST /sessions/:key/handoff MUST still reject handed sessions with 409.
   let single = sw_member_ask(plane, 54L, "ws-1", "POST", "/sessions/chat:w-gone/handoff", body="{\"to\":\"maple\"}")
-  debug_assert(admit_member_write(db, owner, single).is_none(), "single handoff on handed key rejected")
+  debug_assert(admit_member_write(w, db, owner, single).is_none(), "single handoff on handed key rejected")
   moving_answer(plane, 54L)
   // Batch unlock-auto with [live, handed] passes admit_member_write and skips only handed key.
   let ask_u = sw_member_ask(plane, 55L, "ws-1", "POST", "/sessions/unlock-auto", body="{\"keys\":[\"chat:w-live\",\"chat:w-gone\"]}")
-  let admitted_u = match admit_member_write(db, owner, ask_u) { Some(a) => a; None => panic("batch unlock-auto must not 409") }
+  let admitted_u = match admit_member_write(w, db, owner, ask_u) { Some(a) => a; None => panic("batch unlock-auto must not 409") }
   let ju = sw_parse(handle_member_unlock_auto(db, owner, admitted_u))
   debug_assert(sw_num(prop(ju, "unlocked")) == 1.0 && sw_num(prop(ju, "skipped")) == 1.0, "unlock-auto unlocks live and skips handed")
   // Batch handoff-batch with [live, handed] passes admit_member_write and skips only handed key.
@@ -373,7 +373,7 @@ test "switch_station: write_targets rejects single-chat handoff on handed sessio
   sw_seed_cloud(dir, "willow", "Willow", "ws-1")
   csh_chat_seed_profile_ok(db)
   let ask_b = sw_member_ask(plane, 56L, "ws-1", "POST", "/sessions/handoff-batch", body="{\"keys\":[\"chat:w-live\",\"chat:w-gone\"],\"to\":\"maple\",\"unlockAuto\":true}")
-  let admitted_b = match admit_member_write(db, owner, ask_b) { Some(a) => a; None => panic("batch handoff-batch must not 409") }
+  let admitted_b = match admit_member_write(w, db, owner, ask_b) { Some(a) => a; None => panic("batch handoff-batch must not 409") }
   let jb = sw_parse(handle_member_handoff_batch(w, db, owner, admitted_b))
   debug_assert(values(prop(jb, "queued")).length() == 1 && values(prop(jb, "skipped")).length() == 1, "handoff-batch queues live and skips handed")
   db.close()

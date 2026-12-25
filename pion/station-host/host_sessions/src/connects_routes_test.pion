@@ -453,7 +453,7 @@ test "add_connect_held_guarded returns localized error and station.connect.heldE
       let call = ConnectsCall::{ method: "POST", path: "/connects", query: "", body: "{}", viewer: asker.viewer, lang: lang, local: false, hub_enable: "", decision_models: "", idempotency_key: "" }
       let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
       let box = match box_res { Ok(b) => b; Err(e) => panic(e) }
-      MemberConnects::{ call: call, data: dir, stop: host_runtime::CancelToken::new(), cancel: None, box: box, plane: Some(plane), regs: Registrations::new(dir), weixin_regs: WeixinRegistrations::new(dir), groups: host_connects::GroupBridge::new(), relay_read_pool: RelayReadPool::new(), token: 1L }
+      MemberConnects::{ call: call, data: dir, stop: host_runtime::CancelToken::new(), cancel: None, box: box, plane: Some(plane), regs: Registrations::new(dir), weixin_regs: WeixinRegistrations::new(dir), groups: host_connects::GroupBridge::new(), relay_read_pool: RelayReadPool::new(), token: 1L, receipt: None }
     }
     // 1. Pre-check claimed_elsewhere
     let dir1 = sched_scratch("connect-held-pre-" + lang)

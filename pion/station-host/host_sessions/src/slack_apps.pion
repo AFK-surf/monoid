@@ -207,6 +207,18 @@ fn slack_web(w : World, method : String, token : String, params : Array[(String,
 
 fn jtext(v : base_codec::Json) -> String { match v { Str(s) => s; Null => ""; other => base_codec::json_stringify(other) } }
 
+// Whether what was asked may have been done all the same: no answer, or a failure of Slack's own rather than a refusal.
+fn slack_outcome_unknown(e : SlackFail) -> Bool {
+  match e {
+    Unreached(_) => true
+    Words(_) => false
+    Said(_,code,_) => code.starts_with("HTTP 5") || match code {
+      "internal_error" | "fatal_error" | "service_unavailable" | "request_timeout" => true
+      _ => false
+    }
+  }
+}
+
 // Slack's codes in words people can act on; others as they are (`slackError`).
 fn slack_error(words : host_upkeep::Words, e : SlackFail) -> String {
   match e {
@@ -702,25 +714,20 @@ fn edit_manifest(w : World, data : String, by : String, app : String, edit : (ba
   )
 }
 
-// An app made in `by`'s workspace `team`: its id and OAuth credentials (given only now).
+// An app made in the workspace whose configuration `token` it is: its id and OAuth credentials (given only now).
 fn create_app_core(
-  w : World,
-  now_ms : Int64,
-  load_cfg : () -> base_codec::Json,
-  save_token : (base_codec::Json) -> Result[Unit,String],
   call_api : (String,String,Array[(String,String)],Option[Renewal]) -> Result[base_codec::Json,SlackFail],
-  by : String,
-  team : String,
+  token : String,
   manifest : base_codec::Json,
 ) -> Result[(String,String,String),SlackFail] {
-  let token = config_token_core(w,now_ms,load_cfg,save_token,call_api,by,team)?
   let made = call_api("apps.manifest.create",token,[("manifest",base_codec::json_stringify(manifest))],None)?
   let _ = shape_of_slack(made)
   Ok((jtext(prop(made,"app_id")),jtext(at_path(made,["credentials","client_id"])),jtext(at_path(made,["credentials","client_secret"]))))
 }
 
-fn create_app(w : World, data : String, by : String, team : String, manifest : base_codec::Json) -> Result[(String,String,String),SlackFail] {
-  let made = create_app_core(
+// A working access token of `by`'s workspace `team` (`config_token_core`).
+fn config_token(w : World, data : String, by : String, team : String) -> Result[String,SlackFail] {
+  config_token_core(
     w,
     clock_now_ms(w),
     fn() -> base_codec::Json { base_codec::json_obj(read_config_obj(w,data)) },
@@ -728,8 +735,12 @@ fn create_app(w : World, data : String, by : String, team : String, manifest : b
     slack_app_api(w),
     by,
     team,
-    manifest,
   )
+}
+
+// An app made in `by`'s workspace `team` by its `token` (`config_token`, had before: only the app is asked for here).
+fn create_app_with_token(w : World, data : String, by : String, team : String, token : String, manifest : base_codec::Json) -> Result[(String,String,String),SlackFail] {
+  let made = create_app_core(slack_app_api(w),token,manifest)
   // (apps.ts `createApp`: the app is of the workspace it was made in, asked there first by `for_app`)
   match made {
     Ok((app_id,_,_)) if app_id != "" => {

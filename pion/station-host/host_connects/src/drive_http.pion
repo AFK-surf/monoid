@@ -379,6 +379,17 @@ fn drive_watch_dir_with_prot(data : String, prot : Array[String], viewer : Drive
   if is_sse { Ok(full) } else { Err(d_err(400, "invalid_request", "use Accept: text/event-stream")) }
 }
 
+/// Whether what the removal `body` (`POST /drive/remove`) names is still there, or its refusal as that route says it.
+pub fn drive_removal_still_there(w : World, data : String, viewer : DriveViewer, state : DriveHttpState, body : String, stop : host_runtime::CancelToken) -> Result[Bool, host_http::Reply] {
+  let j = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => base_codec::json_null() }
+  let root = station_common::json_str_field(j, "root").unwrap_or("")
+  let rel = station_common::json_str_field(j, "path").unwrap_or("")
+  match drive_op_still_there(w, data, viewer, root, rel, viewer.allow_anywhere, helper_files=state.get_helper_files(), stop=stop) {
+    Ok(there) => Ok(there)
+    Err(e) => Err(reply_drive_err(e.worded(drive_words(w, data, viewer))))
+  }
+}
+
 pub fn execute_drive_http(
   w : World,
   data : String,
