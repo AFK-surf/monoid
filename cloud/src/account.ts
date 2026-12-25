@@ -608,7 +608,8 @@ export class Account extends DurableObject<Env> {
           await this.revoke(data, old.id, "removed");
       // (not charged to the account's requests a minute: what its other devices ask must not keep the person from
       // signing in a new one; sign-in has its own limits, login.ts's by address and the sessions an account may have)
-      if (data.sessions.length >= LIMITS.sessions) return limited();
+      // (a code of its own, not `limited`: waiting makes no room, only signing out a device does)
+      if (data.sessions.length >= LIMITS.sessions) return reply({ error: "too_many_sessions" }, 429);
       data.email = identity.email;
       data.name = identity.name || data.name;
       data.picture = identity.picture || data.picture;

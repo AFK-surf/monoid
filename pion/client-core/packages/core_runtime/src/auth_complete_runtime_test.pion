@@ -112,6 +112,25 @@ test "runtime: a second account's sign-in that fails leaves the first mounted as
   ac_must(emitted("acc-b1") == 0 && emitted("ref-b1") == 0, "no token in any frame")
 }
 
+test "runtime: a sign-in refused for the account's devices says to sign one out, any other refusal to sign in again" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  for refusal in [(61, 429, "too_many_sessions", "too_many_sessions"), (62, 429, "rate_limited", "login_expired"), (63, 401, "invalid_grant", "login_expired")] {
+    let (id, status, code, said) = refusal
+    pion_rt_test_emitted_clear()
+    let state = "st-" + id.to_string()
+    let _ = sess.core.login_flow.begin_oauth(IT_ORIGIN, state, "verifier-" + state, "app://signed-in", "/w", "Phone")
+    send(h, sess, "{\"id\":" + id.to_string() + ",\"call\":\"auth.complete\",\"params\":{\"query\":\"state=" + state + "&code=code-" + state + "\"}}")
+    match h.take_fetch(IT_ORIGIN + "/v1/auth/token") {
+      Some(c) => h.reply(c, status, "{\"error\":\"" + code + "\"}")
+      None => panic("no POST /v1/auth/token held")
+    }
+    ac_must(emitted("\"code\":\"" + said + "\"") == 1, code + ": " + emitted_text())
+    ac_must(emitted("\"message\":\"too_many_sessions\"") == 0, "said in words: " + emitted_text())
+  }
+  ac_must(sess.accounts.length() == 1, "the first account alone stays signed in")
+}
+
 test "B6c-2e a failed sign-in profile leaves the account signed in and the return target safe" {
   let h = Harness::new()
   let sess = signed_in_session(h)
