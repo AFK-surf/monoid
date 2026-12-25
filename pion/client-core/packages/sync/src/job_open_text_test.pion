@@ -158,7 +158,9 @@ test "each way an open row closes, goes or moves gives its slot its last text fi
       "a card read" => jot_ok(store::job_put_shown(db, store::ClosedJobsCount::new(), t.core.station, jot_parse(jot_job("w", "k", "exited", 11))))
       _ => {
         want = [jot_job("w", "k", "exited", 12)]
+        t.told.clear()
         let _ = jot_ok(t.core.events.apply_snapshot(jot_parse("{\"jobs\":" + "[" + want[0] + "]}")))
+        jot_must(t.told == ["k"], way + ": told")
       }
     }
     t.shows("k", want, way)
@@ -278,6 +280,7 @@ test "the columns made later are made of the row a slot leaves its text to: repa
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let t = Jot::{ sh, core: cf_core(rt, sh, "jot-cols"), told: [] }
+  t.core.events.on_job_detail = fn(key : String) -> Unit { t.told.push(key) }
   let db = t.core.db
   let st = t.core.station
   sjc_chat(db, st, ["k"])
@@ -294,8 +297,9 @@ test "the columns made later are made of the row a slot leaves its text to: repa
   same(db, st, "repaired")
   // by the next list, that says the row as it is held
   t.row_alone(jot_job("w", "k", "running", 3))
+  t.told.clear()
   t.list([jot_job("w", "k", "running", 3)])
-  jot_must(t.cols("w") == "0live1000" && t.slot("w").ends_with(" "), "by the list: " + t.cols("w"))
+  jot_must(t.told == ["k"] && t.cols("w") == "0live1000" && t.slot("w").ends_with(" "), "by the list: " + t.cols("w"))
   same(db, st, "by the list")
   // filled anew, from a database without them
   let before = t.slot("w")
@@ -316,7 +320,7 @@ test "a row of another session than its job says is put right by the job said ag
     let t = jot_new("jot-astray")
     let _ = t.detail("k", "a", [])
     t.say("job", w)
-    t.list([w])
+    if way == "a list" { t.list([w]) }
     mt_run(t.core.db, "UPDATE job SET session='n' WHERE id='w'")
     match way {
       "an event" => t.say("job", w)
@@ -343,6 +347,10 @@ test "of a job a detail lists twice, the first slot alone is left to the row, an
     jot_must(t.detail("k", "b", [w(2), w(2)]), "listed twice")
     jot_must(left() == first(), "the first alone: " + left() + " of " + first())
     t.shows("k", [w(2), w(2)], "twice")
+    // (the same answer after another job came before them: the second place holds what was the first)
+    t.say("job", jot_job("v", "k", "running", 1))
+    jot_must(t.detail("k", "b", [w(2), w(2)]) && left() == first(), "the first alone again: " + left() + " of " + first())
+    t.shows("k", [w(2), w(2)], "twice again")
     t.say("job-removed", "{\"id\":\"w\"}")
     jot_must(left() == "", "none left to a row gone: " + left())
     t.shows("k", [w(2), w(2)], "its row gone")
