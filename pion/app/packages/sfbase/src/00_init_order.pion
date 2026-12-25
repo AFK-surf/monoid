@@ -582,9 +582,6 @@ pub let suggests_on : signals::Ref[Bool] = signals::ref_new(true)
 // monoid-process-global: keyed by the viewer, the workspace's sign-in and the chat, the same in every window
 let suggested_kept : collections::OrderedMap[String, signals::Signal[(Double, Array[String])]] = collections::ordered_map_new()
 
-// monoid-process-global: per-viewer per-workspace prompt suggestion preference fetched from Garden via station
-let suggest_pref_kept : collections::OrderedMap[String, signals::Signal[SuggestPref]] = collections::ordered_map_new()
-
 let suggested_most : Int = 64
 
 // origin: compose_given.mbt:25:1:49:68

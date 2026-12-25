@@ -178,6 +178,11 @@ fn meminfo_now(key : String) -> Int64 {
   }
 }
 
+// A file of /proc about this process, whole.
+fn proc_text(path : String) -> Result[Option[String], String] {
+  match station_sys::read_file_strict(path) { Ok(b) => Ok(Some(b.to_string())); Err(_) => Err("cannot read " + path) }
+}
+
 fn live_job_fence_io(w : World, stop : host_runtime::CancelToken) -> station_jobs::JobFenceIo {
   station_jobs::JobFenceIo::{
     os: station_sys::os_name(),
@@ -198,7 +203,8 @@ fn probed_job_fence(w : World, stop : host_runtime::CancelToken) -> Option[stati
   if station_sys::os_name() != "linux" {
     return None
   }
-  let said = station_jobs::probe_job_fence(live_job_fence_io(w, stop))
+  let io = live_job_fence_io(w, stop)
+  let said = station_jobs::probe_job_fence(io)
   match said.fence {
     Some(f) => {
       let all = match f.total {
@@ -210,7 +216,14 @@ fn probed_job_fence(w : World, stop : host_runtime::CancelToken) -> Option[stati
         None => ""
       }
       let cpu = if f.cpu_most > 0 { " cpuQuotaMost=" + f.cpu_most.to_string() + "%" } else { " noCpuQuota=" + said.cpu_why }
-      io_eprintln(w, "jobs: jobs fenced in cgroup scopes memoryMax=" + f.limits.max.to_string() + high + all + cpu)
+      // (jobs outside the slice are not under BACKGROUND_SLICE: no weight of theirs to set)
+      let weight = if f.total is None { "" } else {
+        match station_jobs::set_background_weight((io.env)("STILLFAIL_BACKGROUND_CPU_WEIGHT"), io.find, io.run, proc_text, f.argv) {
+          Ok(n) => " backgroundCpuWeight=" + n.to_string()
+          Err(why) => " noBackgroundCpuWeight=" + why
+        }
+      }
+      io_eprintln(w, "jobs: jobs fenced in cgroup scopes memoryMax=" + f.limits.max.to_string() + high + all + cpu + weight)
     }
     None => io_eprintln(w, "jobs: jobs not fenced in cgroup scopes: " + said.why)
   }

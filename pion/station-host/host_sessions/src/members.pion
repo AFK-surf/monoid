@@ -252,9 +252,6 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
   if ask.method == "POST" && parts.length() == 4 && parts[1] == "threads" && parts[3] == "suggest" {
     return member_suggest(owner.data,remoting.suggests,ask,parts[2])
   }
-  if (ask.method == "GET" || ask.method == "PUT") && path == "/suggest/preference" {
-    return member_suggest_pref(owner.data,remoting.suggests,ask,ask.method == "PUT")
-  }
   if ask.method == "POST" && (path == "/projects/rename" || path == "/projects/merge") {
     match presets_at(w,owner.data,Some(ask.viewer.workspace)) {
       Ok(at) => {

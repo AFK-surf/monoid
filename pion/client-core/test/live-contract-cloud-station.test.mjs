@@ -1738,10 +1738,6 @@ test("live contract: a station's stream, chats, lock and a message sent, each sa
     await station.heard((e) => e.method === "POST" && e.path === "/copies/compact");
     const next = await core.call(12, "chat.suggest", { station: STATION_ID, thread: 1 });
     assert.deepEqual(next.ok, { items: ["Go ahead"] }, JSON.stringify(next));
-    const pref = await core.call(13, "suggest.preference", { station: STATION_ID });
-    assert.deepEqual(pref.ok, { available: true, enabled: true }, JSON.stringify(pref));
-    const setPref = await core.call(14, "suggest.setPreference", { station: STATION_ID, enabled: false });
-    assert.deepEqual(setPref.ok, { available: true, enabled: false }, JSON.stringify(setPref));
     // a message to the chat the station listed (once the core holds its list: `chats` subscription), posted once, as
     // the station takes it
     core.send({ id: 10, subscribe: { topic: "chats", scope: "" } });
@@ -2137,6 +2133,9 @@ test("live contract: where a monoid.link chat stands is read as it shows, and ag
     await core.waitFor((m) => m.id === 9 && viewOf(core, 9)?.name === "Contract Workspace", "the workspace");
     assert.equal((await core.call(2, "station.connect", { station: `${WS}/${STATION_ID}` })).ok?.connecting, true);
     await station.heard((e) => e.method === "GET" && e.path === "/events");
+    // (shown once the core has its stream open, as its first `/station-marks` read says: a read begun before is read
+    // again as the stream opens, and may still be out as the change below is told)
+    await station.heard((e) => e.method === "GET" && e.path === "/station-marks");
     const asked = () => station.seen.filter((e) => e.method === "GET" && e.path === "/link/rooms").length;
     assert.equal(asked(), 0, "nothing shows them: not read");
     core.send({ id: 10, subscribe: { topic: "linkRooms", workspace: WS } });

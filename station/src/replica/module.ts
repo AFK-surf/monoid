@@ -62,7 +62,7 @@ export const CopiesLive = Layer.effectDiscard(
       data, store,
       here: () => key.id,
       places: () => ({ home: cloud.home(), workspaces: cloud.fullMemberships().map((m) => ({ workspace: m.workspace, name: m.name })) }),
-      within: () => cloud.joinedWorkspaces(),
+      within: () => cloud.knownWorkspaces(),
       roster: (ws) => {
         const m = cloud.membership(ws);
         if (m === null || !cloud.peersCurrent) return null;

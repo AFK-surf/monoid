@@ -655,8 +655,8 @@ export class CoreDirectory extends DurableObject<Env> {
     dropActivity(this.#db, token);
   }
 
-  registerPush(sub: string, sid: string, device: PushDevice, lang: Lang = "zh", shows: Shows | null = null): void {
-    this.#stations.registerPush(sub, sid, device, lang, shows);
+  registerPush(sub: string, sid: string, device: PushDevice, lang: Lang = "zh", shows: Shows | null = null, product: string | null = null): void {
+    this.#stations.registerPush(sub, sid, device, lang, shows, product);
   }
 
   unregisterPush(sub: string, device: { endpoint: string } | { token: string }): void {

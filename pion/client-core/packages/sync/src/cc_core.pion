@@ -358,6 +358,8 @@ pub struct ClientCore {
   pub mut ws_records_ws_gen : Map[String, Int]
   /// The publication of the person's progress choice in this run (`views/progress.ts` `#seq`), from 1.
   mut progress_seq : Int64
+  /// The publication of the person's reply suggestion preference in this run (`cc_reply_suggest.pion`), from 1.
+  mut reply_suggest_seq : Int64
   /// Single deadline wakeup generation and target timestamp for snoozed inbox items (`cc_inbox_state.pion`).
   mut inbox_wake_gen : Int64
   mut inbox_wake_at : Option[Int64]
@@ -896,6 +898,7 @@ pub fn ClientCore::new(
     ws_records_gen: 0,
     ws_records_ws_gen: Map::new(),
     progress_seq: 1L,
+    reply_suggest_seq: 1L,
     inbox_wake_gen: 0L,
     inbox_wake_at: None,
     inbox_memo: InboxMemo::new(),

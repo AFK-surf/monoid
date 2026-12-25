@@ -420,6 +420,9 @@ fn open_schema_db_detail(
       if !existing.contains("sidebar_orders") {
         let _ = db.exec(station_store::SIDEBAR_ORDERS_DDL)
       }
+      if !existing.contains("reply_suggest_prefs") {
+        let _ = db.exec(station_store::REPLY_SUGGEST_PREFS_DDL)
+      }
       // (members' keyed sends' answers (station_store core_ddl, host_mesh `member_once_store`): on a store from before it)
       if !existing.contains("kept_sends") || !existing.contains("kept_sends_at") {
         let _ = db.exec(station_store::KEPT_SENDS_DDL)

@@ -443,6 +443,7 @@ fn fixture_reset() -> Unit {
   fx_sched_on.v = false
   fx_referral.v = ""
   fx_progress.v = (10.0, "require", false)
+  fx_reply_suggest.v = true
   fx_git_identities.clear()
   fx_git_identities.set("ws1", ("Lin", "lin@spark.example.com"))
   fx_git_identities.set("ws2", ("Lin", "lin@personal.example.com"))
@@ -4449,7 +4450,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     })]),)
     // what the settings say of the workspace (the core's views/settings.ts)
     "settings" =>
-    Some(obj([("progressMinutes", codec::Json::Number(fx_progress.v.0, Option::None)), ("progressStrength", str(fx_progress.v.1)), ("progressDuringTurn", if fx_progress.v.2 { codec::Json::True } else { codec::Json::False })]),)
+    Some(obj([("progressMinutes", codec::Json::Number(fx_progress.v.0, Option::None)), ("progressStrength", str(fx_progress.v.1)), ("progressDuringTurn", if fx_progress.v.2 { codec::Json::True } else { codec::Json::False }), ("replySuggest", if fx_reply_suggest.v { codec::Json::True } else { codec::Json::False })]),)
     // (as the core answers it: every tab, the one asked (`part`, the first where none or another is said) with its
     // days, its first `limit` of them; two changes, none more)
     // (as the core answers it: every tab, the one asked (`part`, the first where none or another is said) with its
@@ -4968,6 +4969,11 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
     })) }
     fx_changed()
     return Some(Ok(obj([])))
+  }
+  if name == "replySuggest.set" {
+    fx_reply_suggest.v = flag(p, "enabled")
+    fx_changed()
+    return Some(Ok(obj([("ok", codec::Json::True)])))
   }
   match rigs_fixture_call(name, p) {
     Some(r) => return Some(r)
