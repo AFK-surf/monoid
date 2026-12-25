@@ -115,10 +115,12 @@ pub fn fix_records_topic(params : collections::OrderedMap[String, codec::Json], 
     kept = collections::arr_filter(kept, fn(r) { at(r) != at(op) })
     if frf_text(op, "op") == "upsert" { kept.push(op) }
   }
-  let asked = settings::text(Some(codec::Json::Object(params)), "kinds").split(",")
-  let of = if collections::arr_any(asked, fn(k) { !k.starts_with("station_") }) { "remote" } else { "station" }
+  // (a kind no page knows is let go of; none asked is every kind, whose lists are 远程's)
+  let said = settings::text(Some(codec::Json::Object(params)), "kinds")
+  let asked = collections::arr_filter(said.split(","), fn(k) { ["remote_folder", "remote_item", "station_folder", "station_item"].contains(k) })
+  let of = if asked.is_empty() || collections::arr_any(asked, fn(k) { k.starts_with("remote_") }) { "remote" } else { "station" }
   let listed = fn(kind : String) {
-    let rows = if asked == [""] || asked.contains(of + kind) { collections::arr_filter(kept, fn(r) { frf_text(r, "kind") == of + kind }) } else { [] }
+    let rows = if said == "" || asked.contains(of + kind) { collections::arr_filter(kept, fn(r) { frf_text(r, "kind") == of + kind }) } else { [] }
     collections::arr_sort_by(rows, fn(a, b) {
       let (ka, kb) = (frf_text(a, "rank") + "\u{1f}" + frf_text(a, "id"), frf_text(b, "rank") + "\u{1f}" + frf_text(b, "id"))
       if ka < kb { -1 } else if ka > kb { 1 } else { 0 }
