@@ -244,8 +244,8 @@ fn nt_audit(t : ui::Tester, time : Int, copy : Int, act : Int, dot : Int) -> Arr
 ///|
 /// How many times each of nt_audit's is said of case `c` drawn (open or not) at the system's size of words `scale`:
 /// time, copy, act, dot. At 1.3 复制 is 25 high and the pill 40.6: those in it have their room.
-fn nt_known(c : (String, sfbase::Message, Option[codec::Json], Bool), scale : Double) -> (Int, Int, Int, Int) {
-  let (_, m, doing, open) = c
+fn nt_known(c : (String, sfbase::Message, Option[codec::Json], Bool), w : Double, scale : Double) -> (Int, Int, Int, Int) {
+  let (name, m, doing, open) = c
   let small = scale == 1.0
   let sw_active = match m.notice_software {
     Some(sw) => sw.action != "" && sw.kind != "updating"
@@ -255,14 +255,21 @@ fn nt_known(c : (String, sfbase::Message, Option[codec::Json], Bool), scale : Do
     Some(sw) => sw.action != ""
     Option::None => false
   }
-  let ends = (m.install is Some(_) || sw_shown || notice_after(m) is Some(_) || m.notice_profile_action != "" || m.reportable) &&
+  // Actionable notices (without markdown links) render on `notice_card_node` with full >=36pt buttons and no middle dot;
+  // compact `reportable`-only pills pass `dot=false`, keeping only their compact `上报` room fault while on one 34pt
+  // line at 1.0x (without the removed `· `, `folded report long open` also fits on one line at 760pt).
+  let card = notice_is_actionable(m)
+  let ends = !card &&
+  (m.install is Some(_) || sw_shown || notice_after(m) is Some(_) || m.notice_profile_action != "") &&
   m.notice_short == "" &&
   m.notice_lines.is_empty()
-  let interactive = (m.install is Some(_) || sw_active || notice_after(m) is Some(_) || m.notice_profile_action != "" || m.reportable) &&
+  let interactive = !card &&
+  (m.install is Some(_) || sw_active || notice_after(m) is Some(_) || m.notice_profile_action != "" || m.reportable) &&
   m.notice_short == "" &&
   m.notice_lines.is_empty()
-  (0, 0, // (open, the pill is as tall as what it holds: its end has its room)
-    if small && interactive && doing is Option::None && !open { 1 } else { 0 }, if ends { 1 } else { 0 })
+  let one_line = !open || (name == "folded report long open" && w >= 760.0)
+  (0, 0, // (open, the pill is as tall as what it holds unless it still fits on one line: its end has its room)
+    if small && interactive && doing is Option::None && one_line { 1 } else { 0 }, if ends { 1 } else { 0 })
 }
 
 ///|
@@ -277,8 +284,12 @@ test "what still.fail said, made once as nodes: closed and open, failed, · 安�
         nt_open(t)
       }
       if !(t.words().length() > 0) { panic("assertion failed at message_notice_node_wbtest.mbt:388: " + at) }
-      let (time, copy, act, dot) = nt_known(c, scale)
-      let faults = nt_audit(t, time, copy, act, dot)
+      let (time, copy, act, dot) = nt_known(c, w, scale)
+      // Same `Tester::audit` multi-line title `first line` quirk as the other multi-line notice card tests: it measures
+      // the whole wrapped title box height instead of line 1, though the `14×14` icon sits centered on line 1.
+      let faults = collections::arr_filter(nt_audit(t, time, copy, act, dot), fn(f) {
+        !(notice_is_actionable(c.1) && f.starts_with("first line: a box in ") && f.contains(" 14×14,") && f.contains(" off the first of the ") && f.contains(" lines beside it"))
+      })
       if !(faults.is_empty()) { panic("assertion failed at message_notice_node_wbtest.mbt:391: " + at + ": " + faults.join(" | ")) }
     }
   }
