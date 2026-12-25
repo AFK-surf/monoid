@@ -437,12 +437,55 @@ test "actorWatch names each part of the aux_events step, and what the accounts' 
   debug_assert(watch.rounds.load() == rounds, "none of it restarts the stall's clock")
 }
 
+test "actorWatch names each part of the round's timers, under the name the step had" {
+  let watch = ActorWatch::new()
+  watch.at(STEP_ROUND)
+  let rounds = watch.rounds.load()
+  watch.at_sub(SUB_TIMERS)
+  let named = fn() -> String {
+    let fields = base_codec::json_obj(watch_fields(STEP_ROUND, "", 10000L, "", sub_step=watch.sub_step.load(), phase=watch.phase.load()))
+    station_common::json_str_field(fields, "subStep").unwrap_or("")
+  }
+  debug_assert(named() == "timers", named())
+  let parts = [
+    (PHASE_TIMERS_BACKGROUND, "timers:background"),
+    (PHASE_TIMERS_WARM, "timers:warm"),
+    (PHASE_TIMERS_REMOTE, "timers:remote"),
+    (PHASE_TIMERS_JOBS, "timers:jobs"),
+    (PHASE_TIMERS_SCHEDULES, "timers:schedules"),
+    (PHASE_TIMERS_AUTO, "timers:auto"),
+    (PHASE_TIMERS_SIGNINS, "timers:signins"),
+    (PHASE_TIMERS_CARDS, "timers:cards"),
+    (PHASE_TIMERS_PROFILES, "timers:profiles"),
+    (PHASE_TIMERS_OWED, "timers:owed"),
+    (PHASE_TIMERS_IDLE, "timers:idle_servers"),
+    (PHASE_TIMERS_WAITS, "timers:waits"),
+    (PHASE_TIMERS_ONCE, "timers:kept_sends"),
+    (PHASE_TIMERS_CALLS, "timers:held_calls"),
+    (PHASE_TIMERS_LIVE, "timers:live"),
+    (PHASE_TIMERS_MOVES, "timers:moves"),
+    (PHASE_TIMERS_BORROWED, "timers:borrowed"),
+    (PHASE_TIMERS_LINKS, "timers:links"),
+    (PHASE_TIMERS_DEADLINES, "timers:deadlines"),
+    (PHASE_TIMERS_HUB, "timers:hub_actions"),
+    (PHASE_TIMERS_HANDOFF, "timers:handoff"),
+  ]
+  for part in parts {
+    watch.at_phase(part.0)
+    debug_assert(named() == part.1, named())
+    debug_assert(watch.source() == "timers", "an overview made there is counted under one source")
+  }
+  debug_assert(watch.rounds.load() == rounds, "none of it restarts the stall's clock")
+  watch.at(STEP_WAITING)
+  debug_assert(watch.phase.load() == 0, "cleared as the wait begins")
+}
+
 test "every phase has a name of its own" {
   let seen : Map[String, Bool] = Map::new()
-  for p in 1..=PHASE_SUMMARY_WORKSPACES {
+  for p in 1..=PHASE_TIMERS_HANDOFF {
     let name = phase_name(p)
     debug_assert(name != "" && !seen.contains(name), "phase " + p.to_string() + ": " + name)
     seen.set(name, true)
   }
-  debug_assert(phase_name(0) == "" && phase_name(PHASE_SUMMARY_WORKSPACES + 1) == "", "none past the last")
+  debug_assert(phase_name(0) == "" && phase_name(PHASE_TIMERS_HANDOFF + 1) == "", "none past the last")
 }

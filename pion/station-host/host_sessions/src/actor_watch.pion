@@ -102,7 +102,8 @@ let SUB_START_WAITS : Int = 68
 let SUB_START_INBOX : Int = 69
 let SUB_START_WORKERS : Int = 70
 
-// The parts of a long call made from several steps (an overview told, the accounts' round, what the share actor sent, the accounts' summary).
+// The parts of a long call made from several steps (an overview told, the accounts' round, what the share actor sent, the accounts' summary, the
+// round's timers).
 let PHASE_PUBLISH_FLUSH : Int = 1
 let PHASE_PUBLISH_FILES : Int = 2
 let PHASE_PUBLISH_STORE : Int = 3
@@ -122,6 +123,27 @@ let PHASE_BORROW_REPLAY : Int = 16
 let PHASE_SUMMARY_CONFIG : Int = 17
 let PHASE_SUMMARY_ACCOUNTS : Int = 18
 let PHASE_SUMMARY_WORKSPACES : Int = 19
+let PHASE_TIMERS_BACKGROUND : Int = 20
+let PHASE_TIMERS_WARM : Int = 21
+let PHASE_TIMERS_REMOTE : Int = 22
+let PHASE_TIMERS_JOBS : Int = 23
+let PHASE_TIMERS_SCHEDULES : Int = 24
+let PHASE_TIMERS_AUTO : Int = 25
+let PHASE_TIMERS_SIGNINS : Int = 26
+let PHASE_TIMERS_CARDS : Int = 27
+let PHASE_TIMERS_PROFILES : Int = 28
+let PHASE_TIMERS_OWED : Int = 29
+let PHASE_TIMERS_IDLE : Int = 30
+let PHASE_TIMERS_WAITS : Int = 31
+let PHASE_TIMERS_ONCE : Int = 32
+let PHASE_TIMERS_CALLS : Int = 33
+let PHASE_TIMERS_LIVE : Int = 34
+let PHASE_TIMERS_MOVES : Int = 35
+let PHASE_TIMERS_BORROWED : Int = 36
+let PHASE_TIMERS_LINKS : Int = 37
+let PHASE_TIMERS_DEADLINES : Int = 38
+let PHASE_TIMERS_HUB : Int = 39
+let PHASE_TIMERS_HANDOFF : Int = 40
 
 let STALL_MS : Int64 = 10000L
 // Once the station is ready, an actor still on one step this long ends the process, the launcher starting the next
@@ -251,6 +273,27 @@ fn phase_name(phase : Int) -> String {
   else if phase == PHASE_SUMMARY_CONFIG { "config" }
   else if phase == PHASE_SUMMARY_ACCOUNTS { "accounts" }
   else if phase == PHASE_SUMMARY_WORKSPACES { "workspaces" }
+  else if phase == PHASE_TIMERS_BACKGROUND { "background" }
+  else if phase == PHASE_TIMERS_WARM { "warm" }
+  else if phase == PHASE_TIMERS_REMOTE { "remote" }
+  else if phase == PHASE_TIMERS_JOBS { "jobs" }
+  else if phase == PHASE_TIMERS_SCHEDULES { "schedules" }
+  else if phase == PHASE_TIMERS_AUTO { "auto" }
+  else if phase == PHASE_TIMERS_SIGNINS { "signins" }
+  else if phase == PHASE_TIMERS_CARDS { "cards" }
+  else if phase == PHASE_TIMERS_PROFILES { "profiles" }
+  else if phase == PHASE_TIMERS_OWED { "owed" }
+  else if phase == PHASE_TIMERS_IDLE { "idle_servers" }
+  else if phase == PHASE_TIMERS_WAITS { "waits" }
+  else if phase == PHASE_TIMERS_ONCE { "kept_sends" }
+  else if phase == PHASE_TIMERS_CALLS { "held_calls" }
+  else if phase == PHASE_TIMERS_LIVE { "live" }
+  else if phase == PHASE_TIMERS_MOVES { "moves" }
+  else if phase == PHASE_TIMERS_BORROWED { "borrowed" }
+  else if phase == PHASE_TIMERS_LINKS { "links" }
+  else if phase == PHASE_TIMERS_DEADLINES { "deadlines" }
+  else if phase == PHASE_TIMERS_HUB { "hub_actions" }
+  else if phase == PHASE_TIMERS_HANDOFF { "handoff" }
   else { "" }
 }
 
