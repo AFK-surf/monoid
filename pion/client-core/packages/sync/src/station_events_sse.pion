@@ -1371,7 +1371,9 @@ fn StationEvents::finish_overview_read(self : StationEvents, fs : Array[(String,
       }
       let was_refused = self.overview_refused.is_some()
       self.readings_batch_ended(true)
-      self.tell_readings(n > 0 || was_refused, updates=overview_updates_told(fs))
+      // (told once: with the overview written or read again after a refusal, else as held alone)
+      let updates = if n > 0 || self.rd.told_updates { overview_updates_told(fs) } else { [] }
+      self.tell_readings(n > 0 || was_refused, updates~)
       self.overview_refused = None
       if was_refused {
         self.burst_overview_delta = None
@@ -1394,9 +1396,8 @@ fn StationEvents::finish_overview_read(self : StationEvents, fs : Array[(String,
       }
       if was_refused { self.outbox.tell(overview_changed(self.station)) }
       if n > 0 || was_refused {
-        let batch_updates = if n > 0 { overview_updates_told(fs) } else { [] }
         let cb = self.on_overview_written
-        cb(self.station, changed, batch_updates)
+        cb(self.station, changed, updates)
       }
       self.burst_overview_delta = None
       match applied {

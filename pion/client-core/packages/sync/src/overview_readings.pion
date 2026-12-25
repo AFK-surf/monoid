@@ -1100,11 +1100,9 @@ fn counts_moved(was : Option[base_codec::Json], now : Option[base_codec::Json]) 
 
 /// After a batch: where it moved the readings held, `on_overview_readings` (`ClientCore::overview_readings_changed`),
 /// but where they were last written into its overview whole, which says all of it again.
-/// `updates`: what the batch told of its software, for what waits on it where nothing else of it was written.
+/// `updates`: each list of its software told that moved it, for what waits on it where nothing of its overview was
+/// written: told however its readings ended (a batch may take an update from its start to its end, moving nothing).
 fn StationEvents::tell_readings(self : StationEvents, written : Bool, updates : Array[base_codec::Json] = []) -> Unit {
-  if self.rd.told == 0 {
-    return
-  }
   let told = self.rd.told
   let counts = self.rd.told_counts
   let connects = self.rd.told_connects
@@ -1117,8 +1115,11 @@ fn StationEvents::tell_readings(self : StationEvents, written : Bool, updates : 
   self.rd.told_updates = false
   self.rd.told_profiles = false
   self.rd.told_other = false
-  if !written && updates_moved && updates.length() > 0 {
+  if !written && updates.length() > 0 {
     (self.rd.on_updates_held)(self.station, updates)
+  }
+  if told == 0 {
+    return
   }
   if told == 2 || !written {
     if !profiles || other {

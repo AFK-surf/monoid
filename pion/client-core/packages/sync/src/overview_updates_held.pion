@@ -15,6 +15,7 @@ import "base_codec"
 import "present"
 import "protocol"
 import "sql"
+import "store"
 
 /// Whether the station's own item `item` says a state that passes: under way, or what it did.
 fn updates_item_passing(item : base_codec::Json) -> Bool {
@@ -159,8 +160,28 @@ fn StationEvents::updates_unchanged(self : StationEvents) -> Unit {
   self.readings_batch_begun()
   if self.rd.held.hold_updates(self.db.id, self.station, None) { self.rd.told = 2 }
   self.readings_batch_ended(true)
-  let updates = match self.rd.kept { Some((_, _, fs)) => overview_updates_told(fs); None => [] }
-  self.tell_readings(false, updates~)
+  self.tell_readings(false, updates=self.overview_updates_kept())
+}
+
+/// The software `station`'s overview row says now: of what is kept parsed of it only where that is still the row
+/// (its software may be written apart, its profiles not read yet), else of the row read again.
+fn StationEvents::overview_updates_kept(self : StationEvents) -> Array[base_codec::Json] {
+  let gen = store::station_overview_row_gen_sync(self.db, self.station)
+  match self.rd.kept {
+    Some((id, at, fs)) if id == self.db.id && at == gen => return overview_updates_told(fs)
+    _ => ()
+  }
+  let base = match self.rd.kept_base {
+    Some((id, at, base)) if id == self.db.id && at == gen => Some(base)
+    _ => match store::get_station_overview_base(self.db, self.station) {
+      sql::SqlResult::Ok(read) => read
+      sql::SqlResult::Err(_) => None
+    }
+  }
+  match base {
+    Some(b) => match b.fields { Some(fs) => overview_updates_told(fs); None => [] }
+    None => []
+  }
 }
 
 /// The software an overview's fields say, as a batch tells it.

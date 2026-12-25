@@ -188,3 +188,96 @@ test "overview updates held: software.update of the station is let go of by its 
   ch_must(present::cj_text(pbg_item(core, "station"), "done") == Some("0.2.0"), "done shown")
   core.stop()
 }
+
+test "overview updates held: a run begun and over in one batch, its row unmoved, lets go of software.update whose answer comes after" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pbg_core(rt, st1, "")
+  let step = fn(state : String) -> wire::Event {
+    { id: None, name: "overview-patch", data: "{\"set\":{\"updates\":" + base_codec::json_stringify(ouh_updates("0.1.0", "0.2.0", state)) + "}}" }
+  }
+  let batch = fn(events : Array[wire::Event]) -> Unit {
+    match core.events.apply_sse_batch(events) {
+      sql::SqlResult::Err(e) => panic("overview updates held: batch: " + e.to_string())
+      _ => ()
+    }
+    let _ = rt.run_ready()
+  }
+  batch([step("idle")])
+  let _ = pmx_call(core, 1, "software.update", "\"id\":\"station\"")
+  ch_must(core.puts_shown(), "shown under way from the press")
+  // (nothing held before this batch nor after it: only what it told in between says the run is over)
+  batch([step("updating"), step("idle")])
+  st1.answer("POST", "/updates", 200, "[{\"id\":\"station\",\"name\":\"still.fail\",\"state\":\"updating\"}]")
+  let _ = rt.run_ready()
+  ch_must(present::cj_text(pbg_item(core, "station"), "state") == Some("idle"), "over, as its stream said last: " + base_codec::json_stringify(pbg_item(core, "station")))
+  ch_must(!core.puts_shown(), "let go of")
+  core.stop()
+}
+
+/// What `core`'s events tell of steps held (`on_updates_held`), as they come.
+fn ouh_told(core : ClientCore) -> Array[base_codec::Json] {
+  let told : Array[base_codec::Json] = []
+  core.events.rd.on_updates_held = fn(_st : String, updates : Array[base_codec::Json]) -> Unit { for u in updates { told.push(u) } }
+  told
+}
+
+test "overview updates held: a read unchanged tells the software of the row as it stands, whatever of it is kept parsed" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let idle = ouh_updates("0.1.0", "0.2.0", "idle")
+  let updating = ouh_updates("0.1.0", "0.2.0", "updating")
+  let unchanged = fn(core : ClientCore, row : base_codec::Json, why : String) -> Unit {
+    let told = ouh_told(core)
+    core.events.updates_unchanged()
+    or_must(told.length() == 1 && protocol::json_equal(told[0], row), why + ": told " + base_codec::json_stringify(base_codec::json_arr(told)))
+    ouh_shows(core, row, why)
+  }
+  let first = ouh_core(rt, sh, "ouh-unchanged-cold")
+  or_upd_patch_on(first, idle)
+  // Opened again: a patch of its software alone reads the row without its profiles.
+  let core = ocs_reopen(rt, sh, "ouh-unchanged-cold", first)
+  or_upd_patch_on(core, updating)
+  or_must(core.events.rd.kept.is_none() && core.events.rd.kept_base.is_some(), "the row kept without its profiles")
+  unchanged(core, idle, "of the row without its profiles")
+  // Nothing of it kept parsed.
+  or_upd_patch_on(core, updating)
+  core.events.rd.let_go_kept()
+  unchanged(core, idle, "of the row read again")
+  // Kept parsed, then the row written past it.
+  ouh_read(core, idle, "etag-idle")
+  or_upd_patch_on(core, updating)
+  or_must(core.events.rd.kept.is_some(), "the row kept whole")
+  let newer = ouh_updates("0.1.0", "0.3.0", "idle")
+  let _ = pcb_ok(core.db.run(sql_station_overview_upsert(), params=[base_codec::json_str(OR_ST), base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(ouh_fields(newer))))]))
+  unchanged(core, newer, "of the row written since")
+  sh.dispose()
+}
+
+test "overview updates held: a read that comes after one refused tells a state held once, its row unmoved" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = ouh_core(rt, sh, "ouh-refused")
+  let idle = ouh_updates("0.1.0", "0.2.0", "idle")
+  let updating = ouh_updates("0.1.0", "0.2.0", "updating")
+  ouh_read(core, idle, "etag-1")
+  let held = ouh_told(core)
+  let written : Array[Array[base_codec::Json]] = []
+  core.events.on_overview_written = fn(_st : String, _cols : Array[String], updates : Array[base_codec::Json]) -> Unit { written.push(updates) }
+  core.events.overview_refused = Some((503, "".to_bytes()))
+  let at = sh.ran.length()
+  ouh_read(core, updating, "etag-2")
+  or_must(oph_station_writes(sh, at) == 0, "its row unmoved")
+  or_must(written.length() == 1 && written[0].length() == 1 && protocol::json_equal(written[0][0], updating), "told as it is read again: " + written.length().to_string())
+  or_must(held.length() == 0, "told once")
+  // Read again the same, then over: each told once, by what is held alone.
+  ouh_read(core, updating, "etag-3")
+  or_must(held.length() == 0, "nothing moved, nothing told")
+  ouh_read(core, idle, "etag-4")
+  or_must(held.length() == 1 && protocol::json_equal(held[0], idle) && written.length() == 1, "over: told once")
+  // Refused again, nothing of its software moved: the pages alone are told.
+  core.events.overview_refused = Some((503, "".to_bytes()))
+  ouh_read(core, idle, "etag-5")
+  or_must(written.length() == 2 && written[1].length() == 0 && held.length() == 1, "nothing of its software told")
+  sh.dispose()
+}
