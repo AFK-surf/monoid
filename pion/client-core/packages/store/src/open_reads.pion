@@ -1062,3 +1062,87 @@ fn preserve_projections(
     }
   }
 }
+
+let SESSIONS_LISTED : String = "SELECT key, summary FROM session WHERE station = ? AND listed = 1 ORDER BY ord"
+/// The most a station's listed rows may hold, in UTF-16 units, to be kept: a longer list is read again each time.
+let SESSIONS_LISTED_KEPT : Int = 2000000
+
+/// The rows of the sessions one station lists as the database holds them, kept while `session` is as it was read: a
+/// link opening again offers them (`POST /changed/sessions`) and the pages listing them read them in the same moment.
+pub struct SessionsListed {
+  rows : DbKeyedCache[Array[(String, Option[String])]]
+}
+
+pub fn SessionsListed::new() -> SessionsListed {
+  SessionsListed::{ rows: DbKeyedCache::new(["session"], max_entries=1) }
+}
+
+pub fn SessionsListed::clear(self : SessionsListed) -> Unit {
+  self.rows.clear()
+}
+
+fn SessionsListed::held(self : SessionsListed, db : sql::Sql, st : String) -> sql::SqlResult[Array[(String, Option[String])]] {
+  let trusted = self.rows.settle(db)
+  if trusted {
+    match self.rows.get(st) {
+      Some(rows) => return sql::SqlResult::Ok(rows)
+      None => ()
+    }
+  }
+  let rows : Array[(String, Option[String])] = []
+  let mut held = 0
+  match db.query_each(SESSIONS_LISTED, [sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> Bool {
+    let text = r.col_opt_text(1)
+    held += text.unwrap_or("").length()
+    rows.push((r.col_text(0), text))
+    true
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
+  if trusted && held <= SESSIONS_LISTED_KEPT && self.rows.is_current(db) { self.rows.put(st, rows) }
+  sql::SqlResult::Ok(rows)
+}
+
+/// Each session its station lists by its key, in its order, with its summary's text as it is now, and the text its row
+/// holds under it where the one now is held in memory alone.
+pub fn SessionsListed::texts(self : SessionsListed, db : sql::Sql, st : String) -> sql::SqlResult[Array[(String, String, Option[String])]] {
+  let rows = match self.held(db, st) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  let out : Array[(String, String, Option[String])] = []
+  let vol = session_volatile_map(db)
+  for held in rows {
+    let (key, text) = held
+    let row = text.unwrap_or("")
+    match session_volatile_lookup(vol, st, key) {
+      Some(now) => out.push((key, now, Some(row)))
+      None => out.push((key, row, None))
+    }
+  }
+  sql::SqlResult::Ok(out)
+}
+
+/// The sessions its station lists, in its order (the `sessions` list).
+pub fn SessionsListed::list(self : SessionsListed, db : sql::Sql, st : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  let vol = session_volatile_map(db)
+  match self.held(db, st) {
+    sql::SqlResult::Ok(rows) => {
+      for held in rows {
+        match parsed_opt(session_volatile_in(vol, st, held.0, held.1)) {
+          Some(v) => out.push(v)
+          None => ()
+        }
+      }
+    }
+    sql::SqlResult::Err(_) => ()
+  }
+  out
+}
+
+/// The sessions its station lists, in its order, read of the database with nothing kept.
+pub fn sessions_listed(db : sql::Sql, st : String) -> Array[base_codec::Json] {
+  SessionsListed::new().list(db, st)
+}
