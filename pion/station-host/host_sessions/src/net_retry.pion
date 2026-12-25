@@ -50,18 +50,6 @@ fn clear_silent_wait(owner : TurnOwner, key : String) -> Unit {
   owner.retries.set_silent_waiting(key, false)
 }
 
-fn snapshot_silent_retries(owner : TurnOwner) -> Map[String, Int] {
-  owner.retries.handover_snapshot().silent_retries
-}
-
-fn snapshot_net_retries(owner : TurnOwner) -> Map[String, Int] {
-  owner.retries.handover_snapshot().net_retries
-}
-
-fn snapshot_silent_waiting(owner : TurnOwner) -> Map[String, Bool] {
-  owner.retries.handover_snapshot().silent_waiting
-}
-
 fn net_words(w_opt : Option[World], data : String, key : String, args~ : Array[(String, String)] = []) -> String {
   match w_opt {
     Some(w) => host_upkeep::config_lang(w, data).tr(key, args)
