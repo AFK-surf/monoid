@@ -241,7 +241,7 @@ test "override-replace parity: Updates::to_update_to_state holds override, gates
       replaced_at: 1700000000000L,
       note: Some("testing fix"),
     }),
-    items: Map::new(),
+    items: Map::new(), known: no_updates_known(), held_asks: [],
     kinds: ["station"],
     checked_at: None,
     last_check: None,

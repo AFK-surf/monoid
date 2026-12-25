@@ -1,0 +1,275 @@
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "station_cli"
+import "station_common"
+import "station_sys"
+
+// The pages over a restart: what the process before read stays until this one has read it, and is only shown.
+
+fn known_root(w : World, build : String) -> String {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-updates-known-" + station_sys::random_hex(8).unwrap_or("0000")
+  debug_assert(station_sys::mkdir_p(root + "/run") && station_sys::mkdir_p(root + "/app"), "make the directories")
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", "{\"updateChannel\":\"beta\"}".to_bytes()), "write config")
+  known_build(root, build)
+  root
+}
+
+fn known_build(root : String, build : String) -> Unit {
+  debug_assert(station_sys::write_file_atomic(root + "/app/BUILD", build.to_bytes()), "write BUILD")
+}
+
+fn known_start(w : World, root : String) -> Updates {
+  let u = Updates::new(w, root, root + "/app", host_upkeep::UpdatesDoor::new(), host_runtime::CancelToken::new(), host_upkeep::MachineLogins::new())
+  // (as an installed station's: the note of one in no cloud would hide its release)
+  u.items["station"].note = None
+  u.last_setting = u.setting(w)
+  u
+}
+
+fn known_seen(version : String, latest : String) -> Seen {
+  let how = How::{ program: "npm", args: ["install"].to_imm(), node: None, no_update: None }
+  Seen::{ installed: true, version: Some(version), latest: Some(latest), how: Some(how), uninstall: Some(how), unremovable: None, at: Some("/usr/local/bin/x"), repairable: false, unusable: false, note: None }
+}
+
+fn known_missing() -> Seen {
+  Seen::{ installed: false, version: None, latest: None, how: None, uninstall: None, unremovable: None, at: None, repairable: false, unusable: false, note: Some(host_upkeep::Said::key("station.updates.fxOther", [("path", "/opt/fx")])) }
+}
+
+/// A check of everything ended: Claude Code and mar there, fx another program, the rest not installed.
+fn known_check(w : World, s : Scope, u : Updates, claude : Option[Seen], latest : Option[String]) -> Unit {
+  u.checking = true
+  u.checking_runtimes = true
+  let st = empty_item()
+  st.installed = true
+  st.version = u.items["station"].version
+  st.latest = latest
+  st.channel = Some("beta")
+  if latest is Some(_) { u.known.release = None }
+  u.apply_read("station", st)
+  for kind in u.kinds {
+    if kind == "station" { continue }
+    let seen = if kind == "claude" { claude.unwrap_or(known_missing()) } else { known_missing() }
+    u.worked(w, s, Work::RuntimeRead(kind, 0, seen))
+  }
+  u.worked(w, s, Work::MarRead(Some("0.3.1")))
+  u.worked(w, s, Work::Checked)
+}
+
+fn known_view(w : World, u : Updates) -> Array[base_codec::Json] {
+  match u.door.view(w, u.data, "en") { Arr(lines) => lines; _ => panic("lines") }
+}
+
+fn known_line(w : World, u : Updates, id : String) -> String {
+  for l in known_view(w, u) { if station_common::json_str_field(l, "id") == Some(id) { return base_codec::json_stringify(l) } }
+  "none"
+}
+
+fn known_end(u : Updates) -> Unit { u.door.stop() }
+
+fn known_clean(root : String) -> Unit { let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root) }
+
+test "after a restart the pages keep each runtime as last read, the station's own version as it is now" (w : World) {
+  let root = known_root(w, "100")
+  scope(w, fn(s : Scope) {
+    let a = known_start(w, root)
+    known_check(w, s, a, Some(known_seen("2.0.1", "2.0.3")), Some("0.1.101"))
+    known_build(root, "101")
+    let b = known_start(w, root)
+    b.changed(w)
+    let before = known_view(w, a)
+    let after = known_view(w, b)
+    debug_assert(before.length() == after.length() && after.length() > 5, "as many lines")
+    for i in 1..<before.length() { debug_assert(base_codec::json_stringify(before[i]) == base_codec::json_stringify(after[i]), base_codec::json_stringify(before[i]) + " then " + base_codec::json_stringify(after[i])) }
+    debug_assert(known_line(w, b, "mar").contains("0.3.1"), "mar too")
+    let st = known_line(w, b, "station")
+    debug_assert(st.contains("\"version\":\"0.1.101\",\"latest\":\"0.1.101\",\"newer\":false"), st)
+    known_check(w, s, b, Some(known_seen("2.0.1", "2.0.3")), Some("0.1.101"))
+    debug_assert(b.known.runtimes.length() == 0 && b.known.release is None, "this process's own now")
+    let read = known_line(w, b, "claude")
+    debug_assert(read.contains("\"version\":\"2.0.1\",\"latest\":\"2.0.3\",\"newer\":true") && read.contains("\"uninstallable\":true"), read)
+    known_end(a)
+    known_end(b)
+  })
+  known_clean(root)
+}
+
+test "a runtime that went while the station was down goes from the pages as it is read" (w : World) {
+  let root = known_root(w, "100")
+  scope(w, fn(s : Scope) {
+    let a = known_start(w, root)
+    known_check(w, s, a, Some(known_seen("2.0.1", "2.0.1")), Some("0.1.100"))
+    let b = known_start(w, root)
+    b.changed(w)
+    debug_assert(known_line(w, b, "claude").contains("\"installed\":true"), "there until read")
+    known_check(w, s, b, None, Some("0.1.100"))
+    debug_assert(known_line(w, b, "claude").contains("\"installed\":false"), "gone once read")
+    let c = known_start(w, root)
+    c.changed(w)
+    debug_assert(known_line(w, c, "claude").contains("\"installed\":false"), "and for the next process")
+    known_end(a)
+    known_end(b)
+    known_end(c)
+  })
+  known_clean(root)
+}
+
+test "what is done goes by what this process read: a bootstrap sees nothing checked, an update waits for the reading" (w : World) {
+  let root = known_root(w, "100")
+  scope(w, fn(s : Scope) {
+    let a = known_start(w, root)
+    known_check(w, s, a, Some(known_seen("2.0.1", "2.0.3")), Some("0.1.100"))
+    let b = known_start(w, root)
+    b.changed(w)
+    for l in b.door.lines_snapshot() { debug_assert(l.checked_at is None && (l.id == "station" || !l.installed), l.id + " not read yet") }
+    let reply : Channel[Result[Unit, (Int, String, Option[String])]] = Channel::new(1)
+    b.asked(w, s, host_upkeep::UpdatesAsk::UninstallOne("claude", "en", reply))
+    debug_assert(reply.try_recv().is_err() && b.held_asks.length() == 1, "held, not refused")
+    // (gone meanwhile: the answer is of what is there now)
+    known_check(w, s, b, None, Some("0.1.100"))
+    debug_assert(b.held_asks.length() == 0 && reply.try_recv() is Ok(Some(Err((400, _, _)))), "answered once read")
+    let late : Channel[Result[Unit, (Int, String, Option[String])]] = Channel::new(1)
+    let c = known_start(w, root)
+    c.known.runtimes.set("claude", known_of(c.lines(w)[0]))
+    c.asked(w, s, host_upkeep::UpdatesAsk::UpdateOne("claude", None, false, "en", late))
+    c.refuse_held()
+    debug_assert(late.try_recv() is Ok(Some(Err((503, _, _)))), "refused as the station stops")
+    known_end(a)
+    known_end(b)
+    known_end(c)
+  })
+  known_clean(root)
+}
+
+test "how an update goes or failed is not kept, nor a file that does not read" (w : World) {
+  let root = known_root(w, "100")
+  scope(w, fn(s : Scope) {
+    let a = known_start(w, root)
+    known_check(w, s, a, Some(known_seen("2.0.1", "2.0.3")), Some("0.1.101"))
+    let kept = fs_read(w, root + UPDATES_KNOWN_FILE).unwrap_or("")
+    a.set(w, "claude", fn(i : Item) -> Unit { i.updating = Some(5L); i.progress = Some(host_upkeep::Said::Text("half")); i.percent = Some(50) })
+    a.set(w, "claude", fn(i : Item) -> Unit { i.updating = None; i.failed = Some(host_upkeep::Said::Text("npm failed")) })
+    a.set(w, "station", fn(i : Item) -> Unit { i.updating = Some(5L); i.step = Some("download") })
+    debug_assert(kept != "" && fs_read(w, root + UPDATES_KNOWN_FILE).unwrap_or("") == kept, "nothing written for how it goes")
+    let b = known_start(w, root)
+    b.changed(w)
+    let line = known_line(w, b, "claude")
+    debug_assert(line.contains("\"state\":\"idle\"") && !line.contains("npm failed") && line.contains("2.0.1"), line)
+    // One this process installs is as it says.
+    b.known.read("claude")
+    b.set(w, "claude", fn(i : Item) -> Unit { i.failed = Some(host_upkeep::Said::Text("npm failed")) })
+    debug_assert(known_line(w, b, "claude").contains("npm failed"), "a failure of its own is shown")
+    known_end(a)
+    known_end(b)
+    for text in ["", "{", "[]", "{\"runtimes\":[1],\"station\":{\"channel\":3},\"checkedAt\":-1}"] {
+      debug_assert(station_sys::write_file_atomic(root + UPDATES_KNOWN_FILE, text.to_bytes()), "write")
+      let c = known_start(w, root)
+      c.changed(w)
+      debug_assert(known_line(w, c, "claude").contains("\"installed\":false") && !known_line(w, c, "claude").contains("checkedAt"), "nothing known of " + text)
+      known_end(c)
+    }
+  })
+  known_clean(root)
+}
+
+test "the release last known stays while an update taken up is followed, which leaves the feed's reading unused" (w : World) {
+  let root = known_root(w, "100")
+  scope(w, fn(s : Scope) {
+    let a = known_start(w, root)
+    known_check(w, s, a, None, Some("0.1.101"))
+    let b = known_start(w, root)
+    b.set(w, "station", fn(i : Item) -> Unit { i.updating = Some(5L) })
+    b.apply_station_read(w, StationSeen::{ version: Some("0.1.100"), note: None, channel: "beta", feed: StationFeed::Text("{}"), included: None })
+    b.changed(w)
+    debug_assert(known_line(w, b, "station").contains("\"latest\":\"0.1.101\""), known_line(w, b, "station"))
+    b.set(w, "station", fn(i : Item) -> Unit { i.updating = None })
+    b.apply_station_read(w, StationSeen::{ version: Some("0.1.100"), note: None, channel: "beta", feed: StationFeed::Text("{}"), included: None })
+    b.changed(w)
+    debug_assert(!known_line(w, b, "station").contains("latest"), "a feed that does not verify offers none")
+    known_end(a)
+    known_end(b)
+  })
+  known_clean(root)
+}
+
+test "the release last known stays while the feed does not answer, never on another channel" (w : World) {
+  let root = known_root(w, "100")
+  scope(w, fn(s : Scope) {
+    let a = known_start(w, root)
+    known_check(w, s, a, None, Some("0.1.103"))
+    a.known.release = Some(KnownRelease::{ channel: "beta", latest: "0.1.103", earlier: ["0.1.102", "0.1.100", "0.1.99"].to_imm() })
+    a.items["station"].channel = None
+    a.changed(w)
+    let b = known_start(w, root)
+    b.changed(w)
+    let st = known_line(w, b, "station")
+    debug_assert(st.contains("\"latest\":\"0.1.103\",\"newer\":true,\"downgrade\":false,\"earlier\":[\"0.1.99\"]"), st)
+    b.apply_station_read(w, StationSeen::{ version: Some("0.1.100"), note: None, channel: "beta", feed: StationFeed::Failed, included: None })
+    b.changed(w)
+    debug_assert(known_line(w, b, "station") == st, known_line(w, b, "station"))
+    debug_assert(b.to_update_to_state("beta", true, None, 1000L) is None, "never what it updates itself to")
+    debug_assert(station_sys::write_file_atomic(root + "/config.json", "{\"updateChannel\":\"stable\"}".to_bytes()), "another channel")
+    b.changed(w)
+    debug_assert(!known_line(w, b, "station").contains("latest"), known_line(w, b, "station"))
+    known_end(a)
+    known_end(b)
+  })
+  known_clean(root)
+}
+
+/// What the overview is told of `updates` while the station updates itself: each view in turn, the old process's then
+/// the next one's.
+fn known_cycle(w : World, keep : Bool) -> Array[String] {
+  let root = known_root(w, "100")
+  let told : Array[String] = []
+  let note = fn(u : Updates) -> Unit {
+    let v = base_codec::json_stringify(base_codec::json_arr(known_view(w, u)))
+    if told.length() == 0 || told[told.length() - 1] != v { told.push(v) }
+  }
+  scope(w, fn(s : Scope) {
+    let a = known_start(w, root)
+    known_check(w, s, a, Some(known_seen("2.0.1", "2.0.3")), Some("0.1.100"))
+    note(a)
+    // (what was there before it began is no write)
+    a.set(w, "station", fn(i : Item) -> Unit { i.latest = Some("0.1.101") })
+    note(a)
+    a.set(w, "station", fn(i : Item) -> Unit { i.updating = Some(5L) })
+    note(a)
+    known_end(a)
+    known_build(root, "101")
+    let started = update_started_json(clock_now_ms(w), Some("0.1.100"), None, to=Some("0.1.101"))
+    debug_assert(station_sys::write_file_atomic(root + "/run/update.started", base_codec::json_stringify(started).to_bytes()), "write start")
+    if !keep { let _ = station_sys::unlink(root + UPDATES_KNOWN_FILE) }
+    let b = known_start(w, root)
+    if !keep { b.changed(w); note(b) }
+    b.follow_started(w)
+    note(b)
+    debug_assert(station_sys::write_file_atomic(root + "/run/update.exit", "0".to_bytes()), "write exit")
+    b.look_follow(w)
+    note(b)
+    known_check(w, s, b, Some(known_seen("2.0.1", "2.0.3")), Some("0.1.101"))
+    note(b)
+    b.set(w, "station", fn(i : Item) -> Unit { i.done = None })
+    note(b)
+    known_end(b)
+  })
+  known_clean(root)
+  told
+}
+
+test "a release shows no runtime gone and back" (w : World) {
+  let now = known_cycle(w, true)
+  let was = known_cycle(w, false)
+  for v in now { debug_assert(v.contains("\"version\":\"2.0.1\",\"latest\":\"2.0.3\""), v) }
+  let mut blank = 0
+  for v in was { if !v.contains("\"version\":\"2.0.1\"") { blank += 1 } }
+  debug_assert(blank == 3, "with nothing kept each restart shows them gone: " + blank.to_string())
+  debug_assert(was.length() == 8 && now.length() == 7, was.length().to_string() + " then " + now.length().to_string())
+  match env_get(w, "UPDATES_CYCLE_OUT") {
+    Some(dir) if dir != "" => {
+      for part in [("was", was), ("now", now)] { for i in 0..<part.1.length() { let _ = station_sys::write_file_atomic(dir + "/" + part.0 + "-" + i.to_string() + ".json", part.1[i].to_bytes()) } }
+    }
+    _ => ()
+  }
+}

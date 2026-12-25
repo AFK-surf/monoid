@@ -211,8 +211,9 @@ pub struct UpdatesDoor {
   // closure): `recv` says it once as `Woken`. Its bell is also rung after each ask is put in `input`, so `recv` waits
   // on the bell alone.
   wake_bell : host_runtime::WakeBell
-  // Wakes the actor's loop (its own messages come through `input` too).
+  // As this process read them, and as the pages are shown them (what it has not read yet as last known).
   lines : Mutex[Array[SoftwareLine]]
+  shown_lines : Mutex[Array[SoftwareLine]]
   stopped : AtomicInt
   // Listener id registered with host_runtime::on_update_holds_cleared (station/src/updates/holds.ts).
   hold_listener : Int
@@ -236,7 +237,7 @@ pub fn UpdatesDoor::new() -> UpdatesDoor {
   let wake_bell = host_runtime::WakeBell::new()
   let hold_listener = host_runtime::on_update_holds_cleared(wake_bell)
   let config_listener = on_config_written(wake_bell)
-  UpdatesDoor::{ input: input, slots: slots, wake_bell: wake_bell, lines: Mutex::new([]), stopped: stopped, hold_listener: hold_listener, config_listener: config_listener, shown: AtomicInt::new(0), told: AtomicInt::new(0), changes: Channel::new(1), runtime_changed: host_runtime::BoundedChan::new(64) }
+  UpdatesDoor::{ input: input, slots: slots, wake_bell: wake_bell, lines: Mutex::new([]), shown_lines: Mutex::new([]), stopped: stopped, hold_listener: hold_listener, config_listener: config_listener, shown: AtomicInt::new(0), told: AtomicInt::new(0), changes: Channel::new(1), runtime_changed: host_runtime::BoundedChan::new(64) }
 }
 
 /// Whether any automatic-update hold (vault command or active CLI login) is currently held.
@@ -249,13 +250,13 @@ pub fn UpdatesDoor::is_held(self : UpdatesDoor) -> Bool {
 pub fn UpdatesDoor::view(self : UpdatesDoor, w : World, data : String, lang : String) -> base_codec::Json {
   let words = config_lang(w, data).in_lang(lang)
   let out : Array[base_codec::Json] = []
-  self.lines.with_lock(fn(lines) {
+  self.shown_lines.with_lock(fn(lines) {
     for l in lines { out.push(l.json(words)) }
   })
   base_codec::json_arr(out)
 }
 
-/// Snapshot of the current software lines without requiring a World/language lookup.
+/// The lines as this process read them, never as last known by the one before: what a bootstrap decides by.
 pub fn UpdatesDoor::lines_snapshot(self : UpdatesDoor) -> Array[SoftwareLine] {
   let out : Array[SoftwareLine] = []
   self.lines.with_lock(fn(lines) {
@@ -264,12 +265,18 @@ pub fn UpdatesDoor::lines_snapshot(self : UpdatesDoor) -> Array[SoftwareLine] {
   out
 }
 
-/// The actor's: the lines as they are now, and the overview told once.
-pub fn UpdatesDoor::show(self : UpdatesDoor, lines : Array[SoftwareLine]) -> Unit {
-  let changed = self.lines.with_lock(fn(held) -> Bool {
-    if self.shown.load() != 0 && software_lines_same(held, lines) { return false }
+/// The actor's: the lines as they are now, and the overview told once where what the pages show (`shown`, `lines`
+/// where none is given) changed.
+pub fn UpdatesDoor::show(self : UpdatesDoor, lines : Array[SoftwareLine], shown~ : Option[Array[SoftwareLine]] = None) -> Unit {
+  let shown = match shown { Some(s) => s; None => lines }
+  self.lines.with_lock(fn(held) {
     held.clear()
     for l in lines { held.push(l) }
+  })
+  let changed = self.shown_lines.with_lock(fn(held) -> Bool {
+    if self.shown.load() != 0 && software_lines_same(held, shown) { return false }
+    held.clear()
+    for l in shown { held.push(l) }
     self.shown.store(1)
     true
   })

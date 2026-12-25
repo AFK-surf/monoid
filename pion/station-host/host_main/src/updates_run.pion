@@ -45,7 +45,7 @@ fn Updates::new(w : World, data : String, app : String, door : host_upkeep::Upda
   }
   let u = Updates::{
     data: data, app: app, station_only: station_only, door: door, stop: stop, works: Works::{ done: Mutex::new([]) }, trusted: trusted_keys(w), release: release, installed: installed,
-    override_meta: read_override(w, app), items: items, kinds: kinds, checked_at: None, last_check: None, checking: false, checking_runtimes: false, startup_shell_keep: true, again: false, again_runtimes: false, station_check_due: false,
+    override_meta: read_override(w, app), items: items, known: read_updates_known(w, data), held_asks: [], kinds: kinds, checked_at: None, last_check: None, checking: false, checking_runtimes: false, startup_shell_keep: true, again: false, again_runtimes: false, station_check_due: false,
     waiters: [], waiters_again: [], planning: None, latest_release: None, latest_included: None, tried: None, backoff: read_update_backoff(w, data), retry_due: None,
     retried: None, retry_at: -1L, retry_wait: 120000L, next_look: 0L, following: None, following_run: None, follow_at: -1L, done_until: -1L, until_at: -1L, last_setting: "", running: 0,
     logins: logins,
@@ -85,9 +85,10 @@ fn station_common_channel(cfg : base_codec::Json) -> Option[String] {
 fn run_updates(w : World, s : Scope, data : String, app : String, door : host_upkeep::UpdatesDoor, stop : host_runtime::CancelToken, logins : host_upkeep::MachineLogins, station_only~ : Bool = false) -> Unit {
   let u = Updates::new(w, data, app, door, stop, logins, station_only=station_only)
   u.last_setting = u.setting(w)
-  u.changed(w)
-  let _ = u.reconcile_override_wait(w)
+  // (an update that restarted the station taken up first: shown at once as still going on, never as over in between)
   u.follow_started(w)
+  let _ = u.reconcile_override_wait(w)
+  u.changed(w)
   u.next_look = clock_now_ms(w)
   u.arm_until(w)
   while true {
@@ -111,6 +112,7 @@ fn run_updates(w : World, s : Scope, data : String, app : String, door : host_up
     if let Some(tok) = u.runtime_cancels.get(k) { host_runtime::cancel(tok) }
   }
   u.runtime_cancels.clear()
+  u.refuse_held()
   for c in u.waiters { let _ = c.send(Err((503, "station stopping", None))) }
   for c in u.waiters_again { let _ = c.send(Err((503, "station stopping", None))) }
   match u.planning { Some(c) => { let _ = c.send(Err((503, "station stopping", None))) }; None => () }
@@ -324,6 +326,8 @@ fn Updates::apply_station_read(self : Updates, w : World, seen : StationSeen) ->
   self.latest_release = release
   self.latest_included = included
   self.apply_read("station", read)
+  // (what was last known of the release stays shown where the feed did not answer, or an update followed left it unread)
+  if !(seen.feed is Failed) && self.items.get("station").unwrap_or(empty_item()).channel is Some(_) { self.known.release = None }
 }
 
 /// What a worker came to, applied.
@@ -354,6 +358,7 @@ fn Updates::worked(self : Updates, w : World, s : Scope, work : Work) -> Unit {
       item.installed = version is Some(_)
       item.version = version
       self.items.set("mar", item)
+      self.known.read("mar")
       if !self.checking { self.changed(w) }
     }
     RuntimeRead(kind, gen, seen) => {
@@ -366,12 +371,15 @@ fn Updates::worked(self : Updates, w : World, s : Scope, work : Work) -> Unit {
       }
     }
     Checked => {
+      let read_runtimes = self.checking_runtimes
       let again = self.end_check(clock_now_ms(w))
+      if read_runtimes { self.known.runtimes.clear() }
       self.changed(w)
       self.resume_auto(w)
       self.auto_update(w, s, "a newer release out")
       for r in self.waiters { let _ = r.send(Ok(())) }
       self.waiters.clear()
+      if read_runtimes { self.take_held(w, s) }
       self.schedule(w)
       match again {
         Some(runtimes) => {
@@ -431,6 +439,7 @@ fn Updates::apply_runtime_read(self : Updates, kind : String, gen : Int, read : 
 /// `applyRead`: one updating keeps what it was until done (but one not yet read is read).
 fn Updates::apply_read(self : Updates, kind : String, read : Item) -> Unit {
   let item = match self.items.get(kind) { Some(i) => i; None => return }
+  self.known.read(kind)
   if item.updating is None {
     read.failed = item.failed
     read.done = item.done
