@@ -275,8 +275,9 @@ fn seal_commit_pass(
       Ok(SealCommitOutcome::SealCommitted(receipts, stager.took, unused))
     }
     Err(e) => {
-      if cat.unpublished.is_some() {
-        let _ = cat.discard_unpublished()
+      if let Some(pages) = cat.unpublished {
+        for p in pages { carry.track_path(p) }
+        cat.unpublished = None
         Err(e)
       } else {
         Err(SEAL_COMMIT_UNCERTAIN + e)
