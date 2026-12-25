@@ -42,6 +42,9 @@ test "a scene answers frames of its drawing buffer" {
         Ok(_) => ()
       }
       recap_check(s.compiled_for == s.post.r.samples, "the first frame made the pipelines for the post's samples")
+      recap_check(s.post.r.depth_texture is None, "unused depth resolve texture is omitted")
+      recap_check(s.post.scene.children.length() == 2, "snow draws inside the final post pass scene")
+      recap_check(s.snow.mesh.visible, "snow visibility is restored after post passes")
       let px = match s.read_rgba() {
         Ok(px) => px
         Err(e) => panic("read_rgba: " + e)
