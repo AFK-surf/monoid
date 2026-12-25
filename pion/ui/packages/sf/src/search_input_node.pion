@@ -46,7 +46,7 @@ fn search_clear_node(parent : view::View, label : () -> String, clear : () -> Un
       .lines_up(.Is(Some(.Middle)), loc="src/controls/search_input_node.pion@ui")
       .lies_along(.Is(.Middle), loc="src/controls/search_input_node.pion@ui")
       .radius(.Is(search_clear_dot / 2.0), loc="src/controls/search_input_node.pion@ui")
-      .ground(.By(fn() { if hovered_in_node(k) { theme().p.muted } else { theme().p.subtle } }), loc="src/controls/search_input_node.pion@ui")
+      .ground(.By(fn() { if hovered_in_node(k) || k.pressed() { theme().p.muted } else { theme().p.subtle } }), loc="src/controls/search_input_node.pion@ui")
       |> ignore
       icon_node(dot, "close", search_clear_cross, .By(fn() { theme().p.bg }), loc="src/controls/search_input_node.pion@ui") |> ignore
     }, loc="src/controls/search_input_node.pion@ui")

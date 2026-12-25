@@ -283,11 +283,12 @@ fn settings_rows_of(core : settings::Core, here : settings::Here, bars~ : Bool, 
   more.push(settings_row(.KeptFiles, "files", "folder", sf::t("android-settings.files.title"), value=kept, words=settings_words_files))
   let exp = settings::experimental_items_from(prefs)
   let exp_on = collections::arr_filter(exp, fn(i) { i.1 }).length()
-  more.push(settings_row(.Experimental, "experimental", "sparks", sf::t("web-pages.experimental.title"), value=if exp_on > 0 {
+  // (none where the core says this channel tries nothing out: its page would be an empty card)
+  if !exp.is_empty() || settings::field(prefs, "experimentalItems") is None { more.push(settings_row(.Experimental, "experimental", "sparks", sf::t("web-pages.experimental.title"), value=if exp_on > 0 {
     sf::t("web-pages.experimental.enabledCount", args=[("n", exp_on.to_string())])
   } else {
     ""
-  }, words=settings_words_experimental))
+  }, words=settings_words_experimental)) }
   let v = (core.version_now)()
   more.push(settings_row(.About, "about", "info", sf::t("web-pages.settings.nav.about"), value=if v.ready != "" {
     sf::t("android-settings.version.update", args=[("version", v.ready)])
@@ -413,8 +414,14 @@ pub fn settings_row_of(r : settings::Route) -> settings::Route {
 // moved to 00_init_order.pion: settings_search_active
 
 ///|
+/// What the field looks for: its words with no room about them, in small letters; `""`, nothing looked for.
+fn settings_search_query() -> String {
+  utf16::to_lower(utf16::trim(settings_search_field.text(), chars=" \t\n\r\u{3000}"))
+}
+
+///|
 pub fn settings_search_shown() -> Bool {
-  settings_search_open.get() || settings_search_field.text() != ""
+  settings_search_open.get() || settings_search_query() != ""
 }
 
 ///|
@@ -953,7 +960,7 @@ fn settings_found(parts : Array[SettingsPart], core : settings::Core, here : set
 /// the one result alone that opens that page. What it finds now, its rows in its order, given back (for the
 /// search's keys: read as they are pressed).
 pub fn settings_side_rows_node(v : view::View, core : settings::Core, here : () -> settings::Here, lit : () -> Option[settings::Route], open : (settings::Route) -> Unit, at : sf::ListAt, railed~ : () -> Array[String]) -> () -> Array[SettingsRow] {
-  let query = fn() { utf16::to_lower(utf16::trim(settings_search_field.text(), chars=" \t\n\r\u{3000}")) }
+  let query = settings_search_query
   // (no bottom bar setting beside a sidebar, including iPhone Duo which uses the fixed default native tabs; what is
   // kept asked of the core as it is asked to be read again, as the page's list asks it)
   let parts = settings_parts_held(v, fn() { settings_found(settings_scoped(settings_rows_of(core, here(), bars=false, kept=settings::kept_told()), sfbase::local_space_is(here().workspace), settings_scope_of(lit()), railed(), query() != ""), core, here(), query(), true) })
@@ -1384,7 +1391,7 @@ fn settings_parts_held(v : view::View, read : () -> Array[SettingsPart]) -> sign
 pub fn settings_home_node(v : view::View, core : settings::Core, here : () -> settings::Here, open : (settings::Route) -> Unit, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, bars~ : () -> Bool, stint~ : () -> Int) -> Unit {
   // (the bottom bar's row where the shell says the window has the bar, as that changes; what is kept asked of the core as
   // it is asked to be read again, not as the list is worked out)
-  let query = fn() { utf16::to_lower(utf16::trim(settings_search_field.text(), chars=" \t\n\r\u{3000}")) }
+  let query = settings_search_query
   // (worked out again as what it reads changes, what reads it told only where its rows come out otherwise: a change of
   // a topic it reads that its rows do not say wakes nothing under it)
   let parts = settings_parts_held(v, fn() { settings_found(settings_scoped(settings_rows_of(core, here(), bars=bars(), kept=settings::kept_told()), sfbase::local_space_is(here().workspace), settings_home_scope.get(), [], query() != ""), core, here(), query(), false) })

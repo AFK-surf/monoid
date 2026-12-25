@@ -890,9 +890,16 @@ pub fn members_node(v : view::View, core : settings::Core, here : () -> settings
   // (one computed for what each of their blocks reads)
   let parts = signals::computed(fn(_) {
     let all = ws_people(view(), manager())
-    (collections::arr_filter(all, fn(p) { p.0.starts_with("m/") }), collections::arr_filter(all, fn(p) { !p.0.starts_with("m/") }))
+    let inside = collections::arr_filter(all, fn(p) { p.0.starts_with("m/") })
+    let coming = collections::arr_filter(all, fn(p) { !p.0.starts_with("m/") })
+    // (each by who they are, with where they stand on their part's card: what every row reads, found at once)
+    let at : collections::OrderedMap[String, (sf::CardPiece, codec::Json)] = collections::ordered_map_new()
+    for some in [inside, coming] {
+      for i, p in some { at.set(p.0, (sf::card_piece_of(i, some.length()), p.1)) }
+    }
+    (inside, coming, at)
   }, loc="src/sfpages/workspace_page.pion@stillfail")
-  let part = fn(inside : Bool) { let (joined, coming) = parts.get(); if inside { joined } else { coming } }
+  let part = fn(inside : Bool) { let (joined, coming, _) = parts.get(); if inside { joined } else { coming } }
   sf::page_node(v, fn() { sf::t("android-settings.members.title") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, actions=fn(a) {
     a.show(fn() { manager() && (!ws_org(view()) || ws_org_allows(view(), "allow_guests")) }, fn(s) {
       sf::button_opens_node(s, fn() { sf::t("web-pages.settings.members.add") }, fn(k) {
@@ -935,8 +942,10 @@ pub fn members_node(v : view::View, core : settings::Core, here : () -> settings
     let who = utf16::exact_view(key, start=2)
     let last : signals::Ref[Option[(sf::CardPiece, codec::Json)]] = signals::ref_new(Option::None)
     let now = fn() {
-      let all = part(who.starts_with("m/"))
-      for i, p in all { if p.0 == who { last.v = Some((sf::card_piece_of(i, all.length()), p.1)) } }
+      match collections::ordered_map_get_mapkey(parts.get().2, who) {
+        Some(p) => last.v = Some(p)
+        Option::None => ()
+      }
       last.v
     }
     b.grow(.Is(1.0), loc="src/sfpages/workspace_page.pion@stillfail") |> ignore

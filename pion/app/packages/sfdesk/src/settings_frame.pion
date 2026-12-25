@@ -247,6 +247,9 @@ fn settings_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       sf::style_node(k, fn() { sf::side_list().then(if sf::native_on() { settings_search_native_band() } else { settings_search_band() }) }, loc="src/sfdesk/settings_frame.pion@stillfail")
       sfpages::settings_search_node(k, at=list_at, page=false, focus_on_open=comma, results=fn() { (found.v)() }, choose=fn(r) { sfpages::settings_search_chose(r, open) }, steps=true)
     }
+    // (the places the rail beside the list has; none where the system's bar stands for the rail (iPhone Duo): it marks no
+    // place but Station, so the list keeps every row and what is wrong with each)
+    let railed = fn() { if sf::native_on() { [] } else { rail_items(src, w.id) } }
     // (this device's own space has one person and no scopes: settings_scoped's `own`)
     let scoped = signals::untracked(fn() { !sfbase::local_space_is(w.id) })
     if comma {
@@ -258,7 +261,7 @@ fn settings_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
     // (the scope stands where the search's field comes: one takes the other's place, as tall, so the list under them does not move)
     q.show(fn() { !sfpages::settings_search_shown() && !sfbase::local_space_is(w.id) }, at_once=true, fn(k) {
       sf::style_node(k, fn() { sf::side_list().then(settings_search_band()).then(ui::style(h=.Fixed(sf::theme().chat_list.band_h + ui::Space::px(.S2)), pb=sf::room_of(0.0))) }, loc="src/sfdesk/settings_frame.pion@stillfail")
-      sf::seg_fill_node(k, sfpages::settings_scopes, fn() { sfpages::settings_scope_at(sfpages::settings_scope_of(lit())) }, fn(i) { open(sfpages::settings_scope_last(i)) }, said=sf::t("web-pages.settings.scope.label"), on_side=true, loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
+      sf::seg_fill_node(k, sfpages::settings_scopes, fn() { sfpages::settings_scope_at(sfpages::settings_scope_of(lit())) }, fn(i) { open(sfpages::settings_scope_last(core, signals::untracked(here), i, signals::untracked(railed))) }, said=sf::t("web-pages.settings.scope.label"), on_side=true, loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
     }, loc="src/sfdesk/settings_frame.pion@stillfail")
     // the list under the band (side_scroll's): the rows keep their inset; the scroll track belongs to the whole sidebar.
     // What scrolls, and takes the hand, starts at the rail's edge: the sidebar's first 8 reach over the rail's empty
@@ -275,7 +278,7 @@ fn settings_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
             back.margin(.Is((-side_into_rail, 0.0, 0.0, 0.0)), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
             back.box(fn(rows) {
               sf::style_node(rows, fn() { sf::theme().chat_list.side_list.then(ui::style(h=.Hug, pb=sf::room_of(side_foot_inset(at().bar)))) }, loc="src/sfdesk/settings_frame.pion@stillfail")
-              found.v = sfpages::settings_side_rows_node(rows, core, here, lit, open, list_at, railed=fn() { rail_items(src, w.id) })
+              found.v = sfpages::settings_side_rows_node(rows, core, here, lit, open, list_at, railed=railed)
               // (the room under its last)
               rows.box(fn(foot) { foot.height(.Is(Some(sf::list_foot_in(sf::ListAt::Side))), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore }, loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
             }, loc="src/sfdesk/settings_frame.pion@stillfail")

@@ -126,9 +126,23 @@ fn settings_scope_left(route : settings::Route) -> Unit {
 }
 
 ///|
-/// The page scope `i` (settings_scopes' order) opens: the one it was last left on, else its first.
-pub fn settings_scope_last(i : Int) -> settings::Route {
-  if i == 0 { settings_mine_left.untracked().unwrap_or(.Me) } else { settings_theirs_left.untracked().unwrap_or(.Workspace) }
+/// The page scope `i` (settings_scopes' order) opens: the one it was last left on, else its first; the first too where the
+/// list has no row of the one left: another workspace's in view now (its org hides that page, or it has none), or a
+/// place the rail has (`railed`) come to by a search.
+pub fn settings_scope_last(core : settings::Core, here : settings::Here, i : Int, railed : Array[String]) -> settings::Route {
+  signals::untracked(fn() {
+    let (side, left) = if i == 0 { (SettingsScope::Mine, settings_mine_left.get()) } else { (SettingsScope::Theirs, settings_theirs_left.get()) }
+    settings_scope_open(settings_scoped(settings_rows_of(core, here, bars=false, kept=""), false, side, railed, false), side, left)
+  })
+}
+
+///|
+/// Of the list `parts` of scope `side`, the page to open: the one `left` where it is there, else the scope's first.
+fn settings_scope_open(parts : Array[SettingsPart], side : SettingsScope, left : Option[settings::Route]) -> settings::Route {
+  match left {
+    Some(route) if collections::arr_iter(parts).any(fn(p) { collections::arr_iter(p.rows).any(fn(r) { r.route == route }) }) => route
+    _ => match side { .Mine => .Me, .Theirs => .Workspace }
+  }
 }
 
 ///|
