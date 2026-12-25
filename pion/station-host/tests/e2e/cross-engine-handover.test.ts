@@ -740,7 +740,7 @@ test("real new launcher with config.json engine=moonbit and full release layout 
     await twins.launch(s);
 
     // Verify the new launcher logged retirement and started the release's station (Node here)
-    assert.match(s.said, /the station engine "moonbit" is retired; starting Pion/);
+    assert.match(s.said, /the setting that picks the station engine "moonbit" no longer does anything; starting Pion/);
     const firstPid = s.takenOver()[0]!;
     assert.ok(commandOf(firstPid).includes("main.js"), `new launcher should start the release's station: ${commandOf(firstPid)}`);
     const ports0 = readJson(join(data, "run", "ports.json")) as { admin: number };

@@ -209,6 +209,11 @@ impl Station {
         self.ports().1
     }
 
+    /// What station.json says once it is another start's than `first`.
+    fn up_after(&self, first: &Value) -> Value {
+        until("station.json of a new start", || self.station_json().filter(|s| s != first))
+    }
+
     /// Waits for the station to be up: station.json written.
     fn up(&mut self) -> Value {
         let up = until("station.json or an exit", || match self.station_json() {
@@ -682,7 +687,7 @@ fn a_station_that_ends_on_a_release_with_another_launcher_is_started_by_that_one
     assert!(old > 1);
     // SAFETY: a signal to the stand-in this test's launcher started.
     assert_eq!(unsafe { libc::kill(old, libc::SIGKILL) }, 0);
-    let again = until("station.json of a new start", || station.station_json().filter(|s| *s != first));
+    let again = station.up_after(&first);
     assert_eq!(again["pid"], station.pid(), "the same process");
     assert_eq!(std::fs::read_to_string(&ran).unwrap(), station.run_args().join(" ") + "\n");
     assert_eq!(station.started().len(), 2, "{:?}", station.log());
@@ -697,7 +702,7 @@ fn a_station_that_ends_on_a_release_with_another_launcher_is_started_by_that_one
 fn an_idle_launcher_gives_a_release_without_a_pion_to_its_own_launcher() {
     let mut station = Station::new_no_node("giveidle");
     station.start("heal_backoff=3600000,heal_retry=3600000,heal_retry_max=3600000");
-    until("no engine to run", || station.file("launcher-events.jsonl").filter(|e| e.contains("engine_self_heal_waiting")));
+    waits_to_heal(&station, 1);
     let ran = station.dir.join("ran");
     release_launcher(&station, &format!("[ \"$1\" = handoff-version ] || echo \"$@\" >> '{}'\nexit 0\n", ran.display()));
     station.signal(libc::SIGUSR2);
@@ -799,7 +804,7 @@ fn not_taken_over(name: &str, take: &str, why: &str) {
     until("the old Node told to hand over", || station.said(old, "got handover").then_some(()));
     until("the new Node ended", || (!alive(new)).then_some(()));
     assert_eq!(station.station_json().unwrap(), first, "not said handed over");
-    let again = until("station.json of a new start", || station.station_json().filter(|s| *s != first));
+    let again = station.up_after(&first);
     assert_eq!(again["version"], "0.1.0");
     let node = *station.started().last().unwrap();
     assert!(node != new && node != old);
