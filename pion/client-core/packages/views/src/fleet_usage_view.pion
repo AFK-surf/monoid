@@ -535,9 +535,9 @@ fn fleet_date_clock_fuv(ms : Int64, utc_offset_min : Int, lang : String) -> Stri
   i18n::tr(lang, "core-logic.format.date_time", [("date", format_month_day(month, day, lang)), ("time", two(h) + ":" + two(m))])
 }
 
-/// Indexed `chat` query for running chats on `station` (`chat-reads.ts` `atWork` running arm; `chat_listed` covering index, zero row limit).
+/// Indexed `chat` query for running chats on `station` (`chat-reads.ts` `atWork` running arm; `chat_at_work`, whose predicate `state = 'run'` alone matches, zero row limit).
 pub fn sql_fleet_running() -> String {
-  "SELECT c.id, c.session FROM chat AS c INDEXED BY chat_listed WHERE c.station = ?1 AND c.archived = 0 AND c.state IS 'run'"
+  "SELECT c.id, c.session FROM chat AS c INDEXED BY chat_at_work WHERE c.station = ?1 AND c.archived = 0 AND c.state = 'run'"
 }
 
 /// Indexed `chat` existence probe for whether any chat on `station` was active in `[from, to)` (`chat-reads.ts` `atWork` today arm; `chat_station_active` when ready).

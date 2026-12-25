@@ -77,11 +77,11 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
       let q = sh.ran[i]
       if q.contains("FROM chat_counts") { counted = true }
       if !scan {
-        cor_must(!q.contains("INDEXED BY chat_listed"), "small batches use point reads")
+        cor_must(!q.contains("INDEXED BY chat_listed_id"), "small batches use point reads")
         if q.contains("INDEXED BY chat_named_id") && q.contains("INDEXED BY chat_session") && q.contains("json_each(s.value)") { filtered = true }
       } else {
         cor_must(!q.contains("INDEXED BY chat_session"), "large batches avoid archived sessions")
-        if q.contains("INDEXED BY chat_listed") && q.contains("c.session <> c.id") && q.contains("MATERIALIZED") { filtered = true }
+        if q.contains("INDEXED BY chat_listed_id") && q.contains("c.session <> c.id") && q.contains("MATERIALIZED") { filtered = true }
       }
     }
     cor_must(counted == (n >= 32), "small batches consult no counts")
@@ -117,7 +117,7 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
   cor_must(cold_mixed.id != reader.id, "cold mixed uses a separate connection")
   cor_must(sh.ran.length() - cold_start == 2, "cold mixed active summary uses 1 SQL and the counts: " + (sh.ran.length() - cold_start).to_string())
   let cold_sql = sh.ran[cold_start + 1]
-  cor_must(cold_sql.contains("INDEXED BY chat_listed") && cold_sql.contains("c.session <> c.id") && cold_sql.contains("MATERIALIZED") && !cold_sql.contains("INDEXED BY chat_session"), "cold mixed uses listed materialized scan")
+  cor_must(cold_sql.contains("INDEXED BY chat_listed_id") && cold_sql.contains("c.session <> c.id") && cold_sql.contains("MATERIALIZED") && !cold_sql.contains("INDEXED BY chat_session"), "cold mixed uses listed materialized scan")
   cor_must(cold_misses > 0L && cold_misses <= 60L, "cold mixed 500 page misses: " + cold_misses.to_string())
   let cold_expected = cor_ok(store::chat_named_many(cold_mixed, mixed_500, false))
   cor_must(cold_rows.length() == 5, "cold mixed five active pairs")
@@ -219,7 +219,7 @@ test "chat_opened_summary avoids cold archive pages after listing active chats" 
   cor_ok(db.exec("COMMIT"))
   db.close()
   let reader = cor_ok(store::open_account_db(sh.sh, "summary")).db
-  cor_must(ur_count(reader, "SELECT count(*) FROM chat INDEXED BY chat_listed WHERE station='ws/a' AND archived=0") == 1500, "warm the listed index")
+  cor_must(ur_count(reader, "SELECT count(*) FROM chat INDEXED BY chat_listed_id WHERE station='ws/a' AND archived=0") == 1500, "warm the listed index")
   let file = match sh.db_of(reader.id) { Some(d) => d; None => panic("missing reader") }
   let start = sh.ran.length()
   let before = file.cache_misses()

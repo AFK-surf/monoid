@@ -83,7 +83,7 @@ fn known_chat_plan_gaps(partial_sort : String) -> Array[(String, String)] {
     ("chat_filter.pion:SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL T #a055e5", partial_sort),
     ("chat_filter.pion:SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL T #29574d", partial_sort),
     ("chat_filter.pion:SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL T #0de0d8", partial_sort),
-    ("chat_filter.pion:SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL T #6bfdd0", partial_sort + "; " + partial_sort),
+    ("chat_filter.pion:SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL T #2d24c3", partial_sort + "; " + partial_sort),
     ("chat_filter.pion:SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL T #263ddb", partial_sort + "; " + partial_sort),
     ("chat_list.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #ed50e4", partial_sort),
     ("chat_list.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #fb9de7", partial_sort),
@@ -440,7 +440,7 @@ fn t_bad_of_self(_g : PerfGate, _world : World) -> Result[Unit, String] {
   for version in ["3.46.0", "3.46.1", "3.53.4"] {
     ensure_eq_str(partial_sort_detail(version)?, "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY", "SQLite " + version + " partial sort")?
   }
-  let plans = ["SCAN said USING INDEX said_at", "SCAN c USING COVERING INDEX chat_listed"]
+  let plans = ["SCAN said USING INDEX said_at", "SCAN c USING COVERING INDEX chat_group"]
   ensure_same_list(bad_of([plans[0], plans[1], "SEARCH said USING INDEX said_at (at>?)"]), plans, "badOf")?
   ensure(reads_chat("SELECT id FROM chat AS c", plans), "readsChat sees an alias of chat")?
   ensure_same_list(bad_of(["CO-ROUTINE opened_path", "SCAN opened_path", "SCAN moved", "SCAN opened_path"]), ["SCAN moved"], "badOf of a co-routine")

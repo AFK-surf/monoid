@@ -558,13 +558,13 @@ pub fn chat_named_many(
   read_named_many(db, targets, archived_records, columns_only, false, opened_meta, archived_agents~)
 }
 
-/// Read only the running range of each station in the covering list index.
+/// Read only the running range of each station in the index of chats at work.
 pub fn sql_chat_running_listed() -> String {
-  "SELECT c.station, c.id FROM json_each(?1) AS s CROSS JOIN chat AS c INDEXED BY chat_listed WHERE c.station = s.value AND c.archived = 0 AND c.state = 'run' LIMIT ?2"
+  "SELECT c.station, c.id FROM json_each(?1) AS s CROSS JOIN chat AS c INDEXED BY chat_at_work WHERE c.station = s.value AND c.archived = 0 AND c.state = 'run' LIMIT ?2"
 }
 
 fn chat_running_listed_ready(db : sql::Sql) -> Bool {
-  db.verified_tables.contains("chat_creator") && !db.indexes_later.contains("chat_listed")
+  db.verified_tables.contains("chat_creator") && !db.indexes_later.contains("chat_at_work")
 }
 
 /// Which of the listed chats `targets` names (`[station, id]` pairs) have their agent at work now (`state` 'run'), each
@@ -1146,14 +1146,6 @@ fn chat_summary_plain_ready(db : sql::Sql) -> Bool {
   db.verified_tables.contains("chat_summary_plain") && !db.indexes_later.contains("chat_summary_plain")
 }
 
-/// A scanned child's `ord`, which `chat_listed` lacks: taken from an index, so that no row is read for it alone. Without
-/// `chat_summary_plain` each row is read for its record anyway.
-fn summary_ord_sql(db : sql::Sql) -> String {
-  if chat_summary_plain_ready(db) && !db.indexes_later.contains("chat_named_id") {
-    "(SELECT o.ord FROM chat AS o INDEXED BY chat_named_id WHERE o.station = c.station AND o.archived = 0 AND o.id = c.id)"
-  } else { "c.ord" }
-}
-
 /// A child's record, or NULL where its summary needs none. The index answers without the row's overflow pages. What it
 /// lacks (a chat not led, or one to read) is tested on the row itself, so the answer is the same without it.
 fn summary_record_sql(db : sql::Sql) -> String {
@@ -1164,7 +1156,7 @@ fn summary_record_sql(db : sql::Sql) -> String {
 }
 
 fn listed_query_spec(db : sql::Sql, unique : Array[(String, String)], with_summary : Bool) -> sql::SqlResult[(String, Array[sql::SqlParam], Bool)] {
-  if unique.length() >= 32 && chat_running_listed_ready(db) {
+  if unique.length() >= 32 && db.verified_tables.contains("chat_creator") && !db.indexes_later.contains("chat_listed_id") {
     let seen : Map[String, Bool] = Map::new()
     let stations : Array[base_codec::Json] = []
     for t in unique {
@@ -1191,8 +1183,8 @@ fn listed_query_spec(db : sql::Sql, unique : Array[(String, String)], with_summa
         distinct.set(t.1, true)
         names.push(base_codec::json_str(t.1))
       }
-      let cols = if with_summary { "c.station, c.id, c.session, " + summary_ord_sql(db) + ", " + summary_record_sql(db) } else { "c.station, c.id, c.session" }
-      let stmt = "WITH wanted(v) AS MATERIALIZED (SELECT value FROM json_each(?2)) SELECT " + cols + " FROM json_each(?1) AS s CROSS JOIN chat AS c INDEXED BY chat_listed WHERE c.station = s.value AND c.archived = 0 AND (c.id IN (SELECT v FROM wanted) OR (c.session <> c.id AND c.session IN (SELECT v FROM wanted)))"
+      let cols = if with_summary { "c.station, c.id, c.session, c.ord, " + summary_record_sql(db) } else { "c.station, c.id, c.session" }
+      let stmt = "WITH wanted(v) AS MATERIALIZED (SELECT value FROM json_each(?2)) SELECT " + cols + " FROM json_each(?1) AS s CROSS JOIN chat AS c INDEXED BY chat_listed_id WHERE c.station = s.value AND c.archived = 0 AND (c.id IN (SELECT v FROM wanted) OR (c.session <> c.id AND c.session IN (SELECT v FROM wanted)))"
       return sql::SqlResult::Ok((stmt, [sql::SqlParam::Text(station_keys), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(names)))], true))
     }
   }
