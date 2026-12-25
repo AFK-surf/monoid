@@ -1,0 +1,458 @@
+// Tests for `pack_handoff_chat_row_batches` and batched `session.handoff.chat.rows` staging in
+// `execute_native_chat_handoff_with`.
+import "base_codec"
+import "sql_db"
+import "station_jobs"
+import "station_sys"
+
+fn cshp_repeat(ch : String, count : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<count {
+    sb.write_string(ch)
+  }
+  sb.to_string()
+}
+
+fn cshp_chunk(table : String, rows : Array[base_codec::Json]) -> base_codec::Json {
+  base_codec::json_obj([
+    ("table", base_codec::json_str(table)),
+    ("rows", base_codec::json_arr(rows)),
+  ])
+}
+
+fn cshp_batch_row_count(batch : base_codec::Json) -> Int {
+  let mut total = 0
+  for tb in values(batch) {
+    total = total + values(prop(tb, "rows")).length()
+  }
+  total
+}
+
+fn cshp_batch_table_names(batch : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  for tb in values(batch) {
+    out.push(field(tb, "table"))
+  }
+  out
+}
+
+fn cshp_row_with_exact_bytes(id : Int, target_bytes : Int) -> base_codec::Json {
+  let base_row = base_codec::json_obj([
+    ("id", base_codec::json_int(id)),
+    ("text", base_codec::json_str("")),
+  ])
+  let base_len = base_codec::json_stringify(base_row).to_bytes().length()
+  let pad = if target_bytes > base_len { target_bytes - base_len } else { 0 }
+  base_codec::json_obj([
+    ("id", base_codec::json_int(id)),
+    ("text", base_codec::json_str(cshp_repeat("x", pad))),
+  ])
+}
+
+test "pack_handoff_chat_row_batches: 514-row real incident shape packs 9 chunks into 2 batches end-to-end" (w : World) {
+  station_sys::set_world(w)
+  let dir_a = csh_chat_dir("pack-real-a")
+  let dir_b = csh_chat_dir("pack-real-b")
+  csh_write_config(dir_a, true)
+  csh_write_config(dir_b, true)
+  let db_a = csh_chat_db(dir_a)
+  let db_b = csh_chat_db(dir_b)
+  csh_chat_seed_profile_ok(db_a)
+  csh_chat_seed_profile_ok(db_b)
+  let owner_b = csh_chat_owner(dir_b)
+  let key = "chat:c-pack-real"
+  let ws_dir = dir_a + "/sessions/chat/" + key + "/workspace"
+  let _ = station_sys::mkdir_p(ws_dir + "/uploads")
+  debug_assert(
+    db_a.run(
+      "INSERT INTO sessions(key, connect, scope, title, created_by, runtime, profile, profile_pinned, model, workspace, token, created_at, last_active_at, ws) VALUES(?1,'chat','thread','Pack Chat','lin@example.com','claude','prof-1',0,'claude-sonnet-4-6',?2,?3,1000,1000,'ws-1')",
+      [base_codec::json_str(key), base_codec::json_str(ws_dir), base_codec::json_str("tok-" + key)],
+    ).is_ok(),
+    "insert session",
+  )
+  let tid_a = match station_store::open_thread_of(db_a, "CHAT", "t-" + key, Some("Pack Chat"), Some("lin@example.com"), 1000L, key) {
+    Ok(id) => id
+    Err(e) => panic(e.message)
+  }
+  debug_assert(
+    db_a.run(
+      "INSERT INTO thread_sessions(thread, session, connect, joined_at, left_at) VALUES(?1,?2,'chat',1000,NULL)",
+      [sql_db::int64_to_json(tid_a), base_codec::json_str(key)],
+    ).is_ok(),
+    "insert thread_sessions",
+  )
+  // Seed the exact 514-row shape: entries 266 (~313 KiB), letters 235 (~741 KiB),
+  // closed_cards 3, reads 2, thread_mentions 1, dismissed 1, session_creators 1, opened_chats 5 (parent).
+  let entry_pad = cshp_repeat("e", 900)
+  let letter_pad = cshp_repeat("l", 3040)
+  let seed = db_a.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 1..<267 {
+      let _ = t.run(
+        "INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1,?2,'message',?3,'person','lin@example.com',?4,?5)",
+        [
+          sql_db::int64_to_json(tid_a), base_codec::json_int(i),
+          base_codec::json_str("m-" + i.to_string()),
+          base_codec::json_str(i.to_string() + ":" + entry_pad),
+          base_codec::json_int(1000 + i),
+        ],
+      )?
+    }
+    for i in 1..<236 {
+      let _ = t.run(
+        "INSERT INTO letters(thread, n, ts, author_kind, author, text, attachments, at, letter) VALUES(?1,?2,?3,'agent','peer/sender',?4,NULL,?5,?6)",
+        [
+          sql_db::int64_to_json(tid_a), base_codec::json_int(i),
+          base_codec::json_str("l-" + i.to_string()),
+          base_codec::json_str(i.to_string() + ":" + letter_pad),
+          base_codec::json_int(2000 + i),
+          base_codec::json_str("{\"way\":\"in\",\"title\":\"Sender\"}"),
+        ],
+      )?
+    }
+    for i in 1..<4 {
+      let _ = t.run(
+        "INSERT INTO closed_cards(thread, n, viewer, at) VALUES(?1,?2,'lin@example.com',?3)",
+        [sql_db::int64_to_json(tid_a), base_codec::json_int(i), base_codec::json_int(3000 + i)],
+      )?
+    }
+    let _ = t.run(
+      "INSERT INTO reads(viewer, thread, n, at) VALUES('lin@example.com',?1,266,4001),('bob@example.com',?1,100,4002)",
+      [sql_db::int64_to_json(tid_a)],
+    )?
+    let _ = t.run(
+      "INSERT INTO thread_mentions(viewer, thread, n, at) VALUES('lin@example.com',?1,12,4100)",
+      [sql_db::int64_to_json(tid_a)],
+    )?
+    let _ = t.run(
+      "INSERT INTO dismissed(viewer, thread, n, at) VALUES('lin@example.com',?1,5,4200)",
+      [sql_db::int64_to_json(tid_a)],
+    )?
+    let _ = t.run(
+      "INSERT INTO session_creators(session_key, email_lower, sub, initial_folder) VALUES(?1,'lin@example.com','sub-lin','inbox')",
+      [base_codec::json_str(key)],
+    )?
+    for i in 1..<6 {
+      let child_k = "chat:c-child-" + i.to_string()
+      let _ = t.run(
+        "INSERT INTO opened_chats(child_station, child, parent_station, parent, key, title, link, state, created_at, opener_title, led) VALUES('st-child',?1,'',?2,?1,'Child Chat','https://still.fail/o/ws-1/st-child/c','open',?3,'Pack Chat',1)",
+        [base_codec::json_str(child_k), base_codec::json_str(key), base_codec::json_int(5000 + i)],
+      )?
+    }
+    Ok(())
+  })
+  debug_assert(seed.is_ok(), "seed 514-row incident shape")
+
+  let (exported_pages, _, _) = match handoff_chat_export_pages_ro_full(dir_a, key, tid_a) {
+    Ok(p) => p
+    Err(e) => panic("export failed: " + e)
+  }
+  debug_assert(
+    exported_pages.length() == 9,
+    "pre-packing export should be 9 single-table chunks (entries, 2 letters, 6 small), got " + exported_pages.length().to_string(),
+  )
+
+  let cloud_b = base_codec::json_obj([
+    ("station", base_codec::json_str("station-b")),
+    ("origin", base_codec::json_str("https://still.fail")),
+    ("workspace", base_codec::json_str("ws-1")),
+  ])
+  let job = csh_chat_make_job(dir_a, db_a, key, tid_a, [("station-b", "Station B")], 60000L)
+  let mut rows_rpcs = 0
+  let page_keys : Array[String] = []
+  let batch_sizes : Array[Int] = []
+  let batch_row_counts : Array[Int] = []
+  let seen_order : Array[String] = []
+  let outcome = execute_native_chat_handoff_with(job, fn(_dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+    let m = field(req, "method")
+    if m == CONNECT_DESCRIBE_METHOD {
+      return Ok(base_codec::json_obj([
+        ("sessionHandoff", base_codec::json_bool(true)),
+        ("sessionChatHandoff", base_codec::json_bool(true)),
+        ("threadMentions", base_codec::json_bool(true)),
+        (HANDOFF_CHAT_OPENED_FLAG, base_codec::json_bool(true)),
+        (HANDOFF_CHAT_LETTERS_FLAG, base_codec::json_bool(true)),
+        ("scheduling", base_codec::json_obj([("accountSummary", base_codec::json_arr([
+          base_codec::json_obj([
+            ("runtime", base_codec::json_str("claude")),
+            ("usable", base_codec::json_bool(true)),
+            ("maxSessions", base_codec::json_int(4)),
+            ("activeSessions", base_codec::json_int(0)),
+          ]),
+        ]))])),
+      ]))
+    }
+    if m == HANDOFF_CHAT_PREPARE {
+      return handoff_handle_chat_prepare(Some(w), db_b, owner_b, dir_b, cloud_b, "station-b", "Station B", "station-a", "ws-1", req, 60000L)
+    }
+    if m == HANDOFF_CHAT_ROWS {
+      rows_rpcs = rows_rpcs + 1
+      page_keys.push(field(req, "page"))
+      let tbs = prop(req, "tables")
+      let bytes = base_codec::json_stringify(tbs).to_bytes().length()
+      batch_sizes.push(bytes)
+      batch_row_counts.push(cshp_batch_row_count(tbs))
+      let mut prev_t = ""
+      for tb in values(tbs) {
+        let tn = field(tb, "table")
+        debug_assert(tn != prev_t, "adjacent rows of same table must be merged within a batch: " + tn)
+        prev_t = tn
+        seen_order.push(tn)
+      }
+      return handoff_handle_chat_rows(db_b, owner_b, dir_b, "station-a", "ws-1", req, 60000L)
+    }
+    Err("unexpected method " + m)
+  })
+  debug_assert(outcome.ok, "batched handoff should succeed: " + outcome.error)
+  debug_assert(rows_rpcs == 2, "expected 2 session.handoff.chat.rows RPCs (9 -> 2), got " + rows_rpcs.to_string())
+  debug_assert(page_keys[0] == outcome.handoff_id + "-0" && page_keys[1] == outcome.handoff_id + "-1", "page idempotency keys")
+  debug_assert(batch_sizes[0] <= HANDOFF_CHAT_PAGE_MAX_BYTES && batch_sizes[1] <= HANDOFF_CHAT_PAGE_MAX_BYTES, "batch byte limits")
+  debug_assert(batch_row_counts[0] <= HANDOFF_CHAT_PAGE_LIMIT && batch_row_counts[1] <= HANDOFF_CHAT_PAGE_LIMIT, "batch row limits")
+  debug_assert(batch_row_counts[0] + batch_row_counts[1] == 514, "all 514 rows sent")
+  // Batch 0 starts with entries then letters; batch 1 continues letters then the 6 small tables in order.
+  debug_assert(
+    seen_order.length() == 9 &&
+    seen_order[0] == "entries" &&
+    seen_order[1] == "letters" &&
+    seen_order[2] == "letters" &&
+    seen_order[3] == "closed_cards" &&
+    seen_order[4] == "reads" &&
+    seen_order[5] == "thread_mentions" &&
+    seen_order[6] == "dismissed" &&
+    seen_order[7] == "session_creators" &&
+    seen_order[8] == "opened_chats",
+    "table order preserved and adjacent letters merged",
+  )
+
+  // Verify every single one of the 514 rows landed intact and in order on target B.
+  let tb_id = outcome.thread_b
+  let count_of = fn(sql : String, p : base_codec::Json) -> Int64 {
+    match db_b.first(sql, [p]) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
+  }
+  debug_assert(count_of("SELECT COUNT(*) AS c FROM entries WHERE thread=?1", sql_db::int64_to_json(tb_id)) == 266L, "266 entries")
+  debug_assert(count_of("SELECT COUNT(*) AS c FROM letters WHERE thread=?1", sql_db::int64_to_json(tb_id)) == 235L, "235 letters")
+  debug_assert(count_of("SELECT COUNT(*) AS c FROM closed_cards WHERE thread=?1", sql_db::int64_to_json(tb_id)) == 3L, "3 closed_cards")
+  debug_assert(count_of("SELECT COUNT(*) AS c FROM reads WHERE thread=?1", sql_db::int64_to_json(tb_id)) == 2L, "2 reads")
+  debug_assert(count_of("SELECT COUNT(*) AS c FROM thread_mentions WHERE thread=?1", sql_db::int64_to_json(tb_id)) == 1L, "1 thread_mentions")
+  debug_assert(count_of("SELECT COUNT(*) AS c FROM dismissed WHERE thread=?1", sql_db::int64_to_json(tb_id)) == 1L, "1 dismissed")
+  debug_assert(count_of("SELECT COUNT(*) AS c FROM session_creators WHERE session_key=?1", base_codec::json_str(key)) == 1L, "1 session_creators")
+  debug_assert(count_of("SELECT COUNT(*) AS c FROM opened_chats WHERE parent=?1", base_codec::json_str(key)) == 5L, "5 opened_chats")
+  // Verify min/max sequence and payload integrity.
+  let e_first = match db_b.first("SELECT n, text FROM entries WHERE thread=?1 ORDER BY n ASC LIMIT 1", [sql_db::int64_to_json(tb_id)]) {
+    Ok(Some(r)) => (int_column(r, "n"), text_column(r, "text"))
+    _ => panic("missing first entry")
+  }
+  let e_last = match db_b.first("SELECT n, text FROM entries WHERE thread=?1 ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(tb_id)]) {
+    Ok(Some(r)) => (int_column(r, "n"), text_column(r, "text"))
+    _ => panic("missing last entry")
+  }
+  let l_first = match db_b.first("SELECT n, text FROM letters WHERE thread=?1 ORDER BY n ASC LIMIT 1", [sql_db::int64_to_json(tb_id)]) {
+    Ok(Some(r)) => (int_column(r, "n"), text_column(r, "text"))
+    _ => panic("missing first letter")
+  }
+  let l_last = match db_b.first("SELECT n, text FROM letters WHERE thread=?1 ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(tb_id)]) {
+    Ok(Some(r)) => (int_column(r, "n"), text_column(r, "text"))
+    _ => panic("missing last letter")
+  }
+  debug_assert(e_first.0 == 1L && e_first.1 == "1:" + entry_pad, "first entry exact")
+  debug_assert(e_last.0 == 266L && e_last.1 == "266:" + entry_pad, "last entry exact")
+  debug_assert(l_first.0 == 1L && l_first.1 == "1:" + letter_pad, "first letter exact")
+  debug_assert(l_last.0 == 235L && l_last.1 == "235:" + letter_pad, "last letter exact")
+
+  db_a.close()
+  db_b.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_a)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_b)
+}
+
+test "pack_handoff_chat_row_batches: capability filtering skips unsupported tables before packing" (w : World) {
+  station_sys::set_world(w)
+  let row = base_codec::json_obj([("n", base_codec::json_int(1))])
+  let pages = [
+    cshp_chunk("entries", [row]),
+    cshp_chunk("thread_mentions", [row]),
+    cshp_chunk("opened_chats", [row]),
+    cshp_chunk("session_creators", [row]),
+    cshp_chunk("shown_chats", [row]),
+    cshp_chunk("deliveries", [row]),
+    cshp_chunk("letters", [row]),
+    cshp_chunk("letter_deliveries", [row]),
+  ]
+  let all_off = pack_handoff_chat_row_batches(pages, target_has_mentions=false, target_has_opened=false, target_has_letters=false)
+  debug_assert(all_off.length() == 1, "all filtered tables dropped into 1 batch")
+  let names = cshp_batch_table_names(all_off[0])
+  debug_assert(names.length() == 3 && names[0] == "entries" && names[1] == "deliveries" && names[2] == "letters", "order entries -> deliveries -> letters preserved")
+
+  let only_no_mentions = pack_handoff_chat_row_batches(pages, target_has_mentions=false, target_has_opened=true, target_has_letters=true)
+  debug_assert(only_no_mentions.length() == 1 && !cshp_batch_table_names(only_no_mentions[0]).contains("thread_mentions"), "only thread_mentions filtered")
+
+  let only_no_opened = pack_handoff_chat_row_batches(pages, target_has_mentions=true, target_has_opened=false, target_has_letters=true)
+  let no_opened_names = cshp_batch_table_names(only_no_opened[0])
+  debug_assert(!no_opened_names.contains("opened_chats") && !no_opened_names.contains("session_creators") && !no_opened_names.contains("shown_chats"), "all opened tables filtered")
+
+  let only_no_letters = pack_handoff_chat_row_batches(pages, target_has_mentions=true, target_has_opened=true, target_has_letters=false)
+  debug_assert(!cshp_batch_table_names(only_no_letters[0]).contains("letter_deliveries"), "only letter_deliveries filtered")
+
+  // End-to-end check inspecting `req.tables` (not `req.params`) when target lacks all three flags.
+  let dir_a = csh_chat_dir("pack-cap-a")
+  let dir_b = csh_chat_dir("pack-cap-b")
+  csh_write_config(dir_a, true)
+  csh_write_config(dir_b, true)
+  let db_a = csl_db(dir_a)
+  let db_b = csl_db(dir_b)
+  csh_chat_seed_profile_ok(db_a)
+  csh_chat_seed_profile_ok(db_b)
+  let owner_b = csh_chat_owner(dir_b)
+  let key = "chat:c-pack-cap"
+  let tid_a = csh_chat_seed_native(db_a, dir_a, key, "ws-1", 2)
+  let _ = db_a.run("INSERT INTO thread_mentions(viewer,thread,n,at) VALUES('lin@example.com',?1,1,1000)", [sql_db::int64_to_json(tid_a)])
+  let _ = db_a.run("INSERT INTO shown_chats(viewer,thread) VALUES('lin@example.com',?1)", [sql_db::int64_to_json(tid_a)])
+  let _ = db_a.run("INSERT INTO session_creators(session_key,email_lower,sub,initial_folder) VALUES(?1,'lin@example.com','sub-lin',NULL)", [base_codec::json_str(key)])
+  let _ = db_a.run("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,link,state,created_at,opener_title,led) VALUES('st-c','chat:c-sub','',?1,'chat:c-sub','Sub','https://still.fail/s','open',1000,'Main',1)", [base_codec::json_str(key)])
+  csl_seed_letter(db_a, tid_a, 1L, "in", 2000L, "hello")
+  let _ = db_a.run("INSERT INTO letter_deliveries(thread,n,session,delivered_at) VALUES(?1,1,?2,NULL)", [sql_db::int64_to_json(tid_a), base_codec::json_str(key)])
+  let cloud_b = base_codec::json_obj([("station", base_codec::json_str("station-b")), ("origin", base_codec::json_str("https://still.fail")), ("workspace", base_codec::json_str("ws-1"))])
+  let job = csh_chat_make_job(dir_a, db_a, key, tid_a, [("station-b", "Old")], 61000L)
+  let mut rows_rpcs = 0
+  let mut saw_forbidden = false
+  let outcome = execute_native_chat_handoff_with(job, fn(_dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+    let m = field(req, "method")
+    if m == CONNECT_DESCRIBE_METHOD {
+      return Ok(base_codec::json_obj([
+        ("sessionHandoff", base_codec::json_bool(true)),
+        ("sessionChatHandoff", base_codec::json_bool(true)),
+        ("scheduling", base_codec::json_obj([("accountSummary", base_codec::json_arr([
+          base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("usable", base_codec::json_bool(true)), ("maxSessions", base_codec::json_int(4)), ("activeSessions", base_codec::json_int(0))]),
+        ]))])),
+      ]))
+    }
+    if m == HANDOFF_CHAT_PREPARE {
+      return handoff_handle_chat_prepare(Some(w), db_b, owner_b, dir_b, cloud_b, "station-b", "Old", "station-a", "ws-1", req, 61000L)
+    }
+    if m == HANDOFF_CHAT_ROWS {
+      rows_rpcs = rows_rpcs + 1
+      for tb in values(prop(req, "tables")) {
+        let tn = field(tb, "table")
+        if tn == "thread_mentions" || HANDOFF_CHAT_OPENED_TABLES.contains(tn) || tn == "letter_deliveries" {
+          saw_forbidden = true
+        }
+      }
+      return handoff_handle_chat_rows(db_b, owner_b, dir_b, "station-a", "ws-1", req, 61000L)
+    }
+    Err("unexpected " + m)
+  })
+  debug_assert(outcome.ok, "handoff without optional flags ok: " + outcome.error)
+  debug_assert(rows_rpcs == 1, "remaining tables pack into 1 RPC, got " + rows_rpcs.to_string())
+  debug_assert(!saw_forbidden, "must not send unsupported tables when capability flags are absent")
+  db_a.close()
+  db_b.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_a)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_b)
+}
+
+test "pack_handoff_chat_row_batches: row limit 500 splits across tables and merges adjacent same-table chunks" (_w : World) {
+  let e_rows : Array[base_codec::Json] = []
+  for i in 0..<300 {
+    e_rows.push(base_codec::json_obj([("n", base_codec::json_int(i))]))
+  }
+  let l_rows : Array[base_codec::Json] = []
+  for i in 0..<201 {
+    l_rows.push(base_codec::json_obj([("n", base_codec::json_int(i))]))
+  }
+  let batches = pack_handoff_chat_row_batches([cshp_chunk("entries", e_rows), cshp_chunk("letters", l_rows)])
+  debug_assert(batches.length() == 2, "501 rows must split into 2 batches")
+  debug_assert(cshp_batch_row_count(batches[0]) == HANDOFF_CHAT_PAGE_LIMIT, "first batch must have exactly 500 rows")
+  debug_assert(cshp_batch_row_count(batches[1]) == 1, "second batch must have 1 row")
+  let b0_tables = values(batches[0])
+  debug_assert(b0_tables.length() == 2, "batch 0 has entries + letters")
+  debug_assert(field(b0_tables[0], "table") == "entries" && values(prop(b0_tables[0], "rows")).length() == 300, "300 entries")
+  debug_assert(field(b0_tables[1], "table") == "letters" && values(prop(b0_tables[1], "rows")).length() == 200, "200 letters")
+  let b1_tables = values(batches[1])
+  debug_assert(b1_tables.length() == 1 && field(b1_tables[0], "table") == "letters" && values(prop(b1_tables[0], "rows")).length() == 1, "1 trailing letter")
+
+  // Two consecutive chunks for `opened_chats` (child + parent exports) merge into one object.
+  let merged = pack_handoff_chat_row_batches([
+    cshp_chunk("opened_chats", [base_codec::json_obj([("child", base_codec::json_str("c1"))])]),
+    cshp_chunk("opened_chats", [base_codec::json_obj([("child", base_codec::json_str("c2"))])]),
+  ])
+  debug_assert(merged.length() == 1, "merged into 1 batch")
+  let mt = values(merged[0])
+  debug_assert(mt.length() == 1 && field(mt[0], "table") == "opened_chats" && values(prop(mt[0], "rows")).length() == 2, "adjacent opened_chats merged")
+}
+
+test "pack_handoff_chat_row_batches: byte limit 700 KiB accounts for wrapper, comma, and UTF-8 escaping" (_w : World) {
+  let empty_entries_wrap = base_codec::json_stringify(cshp_chunk("entries", [])).to_bytes().length()
+  let empty_letters_wrap = base_codec::json_stringify(cshp_chunk("letters", [])).to_bytes().length()
+  // Choose r1 + r2 so `[{"table":"entries","rows":[r1]},{"table":"letters","rows":[r2]}]` is EXACTLY 700 KiB,
+  // while raw row bytes alone are strictly smaller than 700 KiB.
+  let half = 350 * 1024
+  let r1 = cshp_row_with_exact_bytes(1, half)
+  let r2_exact_len = HANDOFF_CHAT_PAGE_MAX_BYTES - (2 + empty_entries_wrap + half + 1 + empty_letters_wrap)
+  let r2_fit = cshp_row_with_exact_bytes(2, r2_exact_len)
+  let r2_over = cshp_row_with_exact_bytes(2, r2_exact_len + 1)
+  debug_assert(half + r2_exact_len + 1 < HANDOFF_CHAT_PAGE_MAX_BYTES, "raw row bytes alone fit under 700 KiB")
+
+  let fit = pack_handoff_chat_row_batches([cshp_chunk("entries", [r1]), cshp_chunk("letters", [r2_fit])])
+  debug_assert(fit.length() == 1, "exact 700 KiB serialized tables stays in 1 batch")
+  debug_assert(base_codec::json_stringify(fit[0]).to_bytes().length() == HANDOFF_CHAT_PAGE_MAX_BYTES, "exact byte match at 700 KiB")
+
+  let over = pack_handoff_chat_row_batches([cshp_chunk("entries", [r1]), cshp_chunk("letters", [r2_over])])
+  debug_assert(over.length() == 2, "700 KiB + 1 byte including wrappers must split into 2 batches")
+  debug_assert(base_codec::json_stringify(over[0]).to_bytes().length() <= HANDOFF_CHAT_PAGE_MAX_BYTES, "batch 0 within byte limit")
+  debug_assert(base_codec::json_stringify(over[1]).to_bytes().length() <= HANDOFF_CHAT_PAGE_MAX_BYTES, "batch 1 within byte limit")
+
+  // Multibyte UTF-8 + escaped quotes/newlines must match incremental accounting.
+  let tricky = base_codec::json_obj([
+    ("id", base_codec::json_int(1)),
+    ("text", base_codec::json_str("中文\"换行\n😀\t\\" + cshp_repeat("界", 120))),
+  ])
+  let tricky_batches = pack_handoff_chat_row_batches([
+    cshp_chunk("entries", [tricky, tricky]),
+    cshp_chunk("letters", [tricky]),
+  ])
+  debug_assert(tricky_batches.length() == 1, "tricky utf8 fits in 1 batch")
+  debug_assert(cshp_batch_row_count(tricky_batches[0]) == 3, "all 3 tricky rows kept")
+  debug_assert(base_codec::json_stringify(tricky_batches[0]).to_bytes().length() <= HANDOFF_CHAT_PAGE_MAX_BYTES, "tricky utf8 within limit")
+}
+
+test "pack_handoff_chat_row_batches: single row > 700 KiB and < 1 MiB goes alone without dropping or looping" (_w : World) {
+  let small_before = cshp_row_with_exact_bytes(1, 128)
+  let big_750k = cshp_row_with_exact_bytes(2, 750 * 1024)
+  let big_760k = cshp_row_with_exact_bytes(3, 760 * 1024)
+  let small_after = cshp_row_with_exact_bytes(4, 128)
+  let batches = pack_handoff_chat_row_batches([
+    cshp_chunk("entries", [small_before, big_750k, big_760k, small_after]),
+  ])
+  debug_assert(batches.length() == 4, "expected 4 batches: small, big1, big2, small; got " + batches.length().to_string())
+  debug_assert(cshp_batch_row_count(batches[0]) == 1, "batch 0 has small_before")
+  debug_assert(cshp_batch_row_count(batches[1]) == 1, "batch 1 has big_750k alone")
+  debug_assert(cshp_batch_row_count(batches[2]) == 1, "batch 2 has big_760k alone")
+  debug_assert(cshp_batch_row_count(batches[3]) == 1, "batch 3 has small_after")
+  debug_assert(base_codec::json_stringify(batches[1]).to_bytes().length() > HANDOFF_CHAT_PAGE_MAX_BYTES, "big_750k kept intact")
+  debug_assert(base_codec::json_stringify(batches[1]).to_bytes().length() < HANDOFF_CHAT_ROW_MAX_BYTES, "big_750k < 1 MiB")
+  let ids : Array[Int64] = []
+  for b in batches {
+    for tb in values(b) {
+      for r in values(prop(tb, "rows")) {
+        ids.push(handoff_json_i64(r, "id", 0L))
+      }
+    }
+  }
+  debug_assert(ids.length() == 4 && ids[0] == 1L && ids[1] == 2L && ids[2] == 3L && ids[3] == 4L, "all rows preserved in order")
+}
+
+test "pack_handoff_chat_row_batches: empty or all-filtered input emits zero batches" (w : World) {
+  station_sys::set_world(w)
+  debug_assert(pack_handoff_chat_row_batches([]).length() == 0, "empty pages -> 0 batches")
+  debug_assert(pack_handoff_chat_row_batches([cshp_chunk("entries", []), cshp_chunk("letters", [])]).length() == 0, "empty rows -> 0 batches")
+  let only_optional = [
+    cshp_chunk("thread_mentions", [base_codec::json_obj([("n", base_codec::json_int(1))])]),
+    cshp_chunk("opened_chats", [base_codec::json_obj([("child", base_codec::json_str("c1"))])]),
+    cshp_chunk("session_creators", [base_codec::json_obj([("session_key", base_codec::json_str("k1"))])]),
+    cshp_chunk("shown_chats", [base_codec::json_obj([("viewer", base_codec::json_str("v1"))])]),
+    cshp_chunk("letter_deliveries", [base_codec::json_obj([("n", base_codec::json_int(1))])]),
+  ]
+  debug_assert(
+    pack_handoff_chat_row_batches(only_optional, target_has_mentions=false, target_has_opened=false, target_has_letters=false).length() == 0,
+    "all filtered out -> 0 batches",
+  )
+}
