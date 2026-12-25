@@ -13,11 +13,13 @@ import "view"
 /// mouse), as each changes. `on`, `turn`: what it is now, told what it is to be as it is pressed (its box or the row
 /// past it); none of it pressed while `disabled`. Its box read out a checkbox named `label`, on or off. `card_words`:
 /// in a card's foot tray (ask_tray_node), its box's left edge aligned with the card's text column (`card_pad`).
+/// `note_warn`: render `note` in warning ink (`lacking`).
 
-pub fn check_row_node(parent : view::View, label : () -> String, on : () -> Bool, turn : (Bool) -> Unit, note? : () -> String, disabled? : () -> Bool, lead? : (view::View) -> Unit, card_words? : Bool, loc~ : String = "") -> Unit {
+pub fn check_row_node(parent : view::View, label : () -> String, on : () -> Bool, turn : (Bool) -> Unit, note? : () -> String, disabled? : () -> Bool, lead? : (view::View) -> Unit, card_words? : Bool, note_warn? : Bool, loc~ : String = "") -> Unit {
   let note = match note { Some(x) => x, None => fn() { "" } }
   let disabled = match disabled { Some(x) => x, None => fn() { false } }
   let card_words = match card_words { Some(x) => x, None => false }
+  let note_warn = match note_warn { Some(x) => x, None => false }
 
   parent.box(made_for=loc, fn(r) {
     style_node(r, fn() {
@@ -25,6 +27,8 @@ pub fn check_row_node(parent : view::View, label : () -> String, on : () -> Bool
       if card_words {
         let x = if comma_look_set.untracked() { 8.0 } else { card_foot_words_in(button_height()) }
         base.then(ui::style(pl=room(x), pr=room(x), radius=look_radius(small_radius)))
+      } else if parent.lent(panel_in_lent) is Some(p) && !p.small {
+        base.then(ui::style(radius=rounded(look_corner(look_concentric(dialog_card_corner, corner_inset)))))
       } else {
         base
       }
@@ -71,7 +75,7 @@ pub fn check_row_node(parent : view::View, label : () -> String, on : () -> Bool
     r.box(fn(words) {
       style_node(words, fn() { switch_row_words() }, in_row=true, loc="src/controls/check_row_node.pion@ui")
       words_node(words, label, fn() { theme().rows.title }, loc="src/controls/check_row_node.pion@ui") |> ignore
-      words.show(fn() { note() != "" }, fn(n) { styled_words(n, note, fn() { theme().rows.note }) |> ignore }, loc="src/controls/check_row_node.pion@ui")
+      words.show(fn() { note() != "" }, fn(n) { styled_words(n, note, fn() { if note_warn { theme().rows.note.then(lacking) } else { theme().rows.note } }) |> ignore }, loc="src/controls/check_row_node.pion@ui")
     }, loc="src/controls/check_row_node.pion@ui")
     |> ignore
   }, loc="src/controls/check_row_node.pion@ui")
