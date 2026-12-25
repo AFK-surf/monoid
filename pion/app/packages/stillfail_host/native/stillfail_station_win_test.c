@@ -44,6 +44,9 @@ static void profile(void) {
   _snwprintf(v, MAX_PATH * 2, L"%ls\\Roaming", home);
   CreateDirectoryW(v, NULL);
   _wputenv_s(L"APPDATA", v);
+  _snwprintf(v, MAX_PATH * 2, L"%ls\\Local", home);
+  CreateDirectoryW(v, NULL);
+  _wputenv_s(L"LOCALAPPDATA", v);
 }
 
 // a directory of the profile's, with those above it
@@ -105,8 +108,19 @@ int main(void) {
   is("a station a monoid app made in .stillfail before", L".stillfail", L"still.fail station");
   dir(L".monoid\\app");
   is("the same beside a .monoid the install command made", L".stillfail", L"still.fail station");
+  dir(L".stillfail\\app");
+  is("the same once the app installed it", L".stillfail", L"still.fail station");
   dir(L"Roaming\\still.fail");
   is("a .stillfail that is still.fail's app's, beside .monoid", L".monoid", L"monoid station");
+
+  static const WCHAR *const others[] = {L"Roaming\\youdid.wtf", L"Local\\fail.still.mbui"};
+  for (int i = 0; i < 2; i++) {
+    profile();
+    dir(L".stillfail\\bundled\\1");
+    dir(L".monoid\\app");
+    dir(others[i]);
+    is(i ? "the preview's .stillfail, beside .monoid" : "the beta's .stillfail, beside .monoid", L".monoid", L"monoid station");
+  }
 
   profile();
   dir(L".stillfail\\bundled\\1");

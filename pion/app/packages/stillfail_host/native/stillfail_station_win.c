@@ -229,14 +229,14 @@ static int local_has(const WCHAR *dir, const WCHAR *leaf) {
   return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
 }
 
-// Whether ~\.stillfail's station is one a monoid app made and runs itself: monoid's Windows apps took themselves for
-// still.fail's until they read their product where it is (mb_win_env), and nothing else starts what they made there.
-// Run by an app (`bundled`), not put there by the installer nor taken away, on a machine where no still.fail app keeps
-// its data.
+// Whether ~\.stillfail's station is one a monoid app made: monoid's Windows apps took themselves for still.fail's until
+// they read their product where it is (mb_win_env). An app ran it (`bundled`, which stays once the app installs it: the
+// answer is the same before and after), it was not taken away, and no app of still.fail's keeps its data on this machine.
 static int local_legacy_is_ours(const WCHAR *legacy) {
-  if (!local_has(legacy, L"bundled") || local_has(legacy, L"app") || local_has(legacy, L"uninstalled")) return 0;
-  const WCHAR *roaming = _wgetenv(L"APPDATA");
-  if (!roaming || !*roaming || local_has(roaming, L"youdid.wtf")) return 0;
+  if (!local_has(legacy, L"bundled") || local_has(legacy, L"uninstalled")) return 0;
+  const WCHAR *roaming = _wgetenv(L"APPDATA"), *local = _wgetenv(L"LOCALAPPDATA");
+  if (!roaming || !*roaming || !local || !*local) return 0;
+  if (local_has(roaming, L"youdid.wtf") || local_has(local, L"fail.still.mbui")) return 0;
   return !local_has(roaming, L"still.fail");  // brand: the other product's data
 }
 
