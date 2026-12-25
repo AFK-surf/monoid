@@ -3630,6 +3630,10 @@ let fp_v8_adv_summary : ui::TextStyle = ui::text_style(size=.Meta, color=.Subtle
 // origin: history_steps_node.mbt:30:1:32:32
 let steps_foot_room : Double = 40.0
 
+/// Told by what the history's list holds as it begins to open or shut, how much taller (or shorter) it still makes the
+/// list, and whether it is still on its way.
+let steps_unfolds_lent : view::Lent[(Double, () -> Bool) -> Unit] = view::Lent::new()
+
 // origin: history_steps_node.mbt:465:1:30:30
 let steps_hour_ms : Double = 3_600_000.0
 
@@ -5751,6 +5755,9 @@ let triple_drop_runtime : Int = 5
 
 // origin: model_triple.mbt:3340:1:31:31
 let triple_drop_speed : Int = 6
+
+/// How tall a model's control is (triple_style's h=S7).
+let cd_control_tall : Double = 28.0
 
 // origin: model_triple.mbt:3347:1:32:32
 fn triple_style() -> ui::Style {
@@ -18427,6 +18434,7 @@ let finder : Finder = Finder::{
   late_generation: 0,
   flush_batch: fn() { },
   enter_ready: fn() { true },
+  asked_at: Option::None,
   open_gen: signals::signal(0),
   pending_reset: Option::None,
   pointer_lock: false,

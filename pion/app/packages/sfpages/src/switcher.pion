@@ -207,6 +207,8 @@ struct Finder {
   mut late_generation : Int
   mut flush_batch : () -> Unit
   mut enter_ready : () -> Bool
+  // (when the filter was pressed whose reading takes the old results' place, its wait counted from then)
+  mut asked_at : Option[Double]
   mut pending_reset : Option[SearchFilterKey]
   mut pointer_lock : Bool
   mut pointer : (Double, Double)
@@ -1216,6 +1218,17 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
       None => false
     }
   }
+  // Another filter on the same words: the results it was pressed over stay whole till its own are found, never sorted
+  // through first and changed again (the actions are at hand, never waited for). Not found within later_ms, the
+  // reading is said in their place.
+  let switch_cancel : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let switch_key : signals::Ref[Option[(Int, SearchFilterKey)]] = signals::ref_new(None)
+  let switch_over = fn() {
+    (switch_cancel.v)()
+    switch_cancel.v = fn() { }
+    switch_key.v = None
+    finder.asked_at = None
+  }
   finder.flush_batch = fn() {
     if finder.released.untracked() { return }
     match batch_pending.v {
@@ -1226,6 +1239,8 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
   finder.enter_ready = fn() {
     if finder.released.untracked() { return false }
     match batch_pending.v {
+      // The rows still shown are those the filter was changed over: Enter means the new filter's, not found yet.
+      None if previous.v is Some(shown) && shown != signals::untracked(filter) => false
       None if last_ready.v => true
       None if collections::arr_get(finder.picks.untracked(),finder.chosen.untracked()) is Some(i) && finder.lines.untracked()[i] is FindLine::Operator(_,_,_) => true
       // The deadline can pass while only the old chats are available.
@@ -1260,8 +1275,22 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
   }, fn(rendered) {
     let (gen, key, ready, cmds_done, local_done, ls) = match rendered {
       Some(value) => value
-      None => { cancel(); clear_late(); return }
+      None => { cancel(); switch_over(); clear_late(); return }
     }
+    if ready || (switch_key.v is Some(held) && held != (gen, key)) { switch_over() }
+    if !ready && key.kind != "command" && switch_key.v is None && previous_gen.v == gen && !finder.lines.untracked().is_empty() &&
+    previous.v is Some(before) && before != key && before.query == key.query && key.query != "" {
+      cancel()
+      clear_late()
+      switch_key.v = Some((gen, key))
+      let asked_at = v.cause_at()
+      switch_cancel.v = v.at_moment(asked_at + sf::later_ms, fn() {
+        if finder.released.untracked() || finder.open_gen.untracked() != gen || switch_key.v != Some((gen, key)) { return }
+        finder.asked_at = Some(asked_at)
+        flush(gen, key, false, [FindLine::Wait(sf::t("common.reading"), false)])
+      }, loc="src/sfpages/switcher.pion@stillfail")
+    }
+    if switch_key.v is Some(_) { return }
     if previous_gen.v != gen || previous.v != Some(key) {
       clear_late()
       last_committed_limit.v = finder.kept_of.2
@@ -1615,11 +1644,12 @@ fn quiet_line_node(b : view::View, first : FindLine, line : () -> Option[(FindLi
       }
       .Wait(_, false) => {
         sf::style_node(q, fn() { f().wait.then(inset()) }, loc="src/sfpages/switcher.pion@stillfail")
-        let since = q.cause_at()
+        let since = finder.asked_at.unwrap_or(q.cause_at())
         let ready = sf::waited_past_node(q, fn() { since }, sf::later_ms)
         q.box(fn(line) {
           sf::style_node(line, fn() { ui::style(row=true, gap=.S3) }, loc="src/sfpages/switcher.pion@stillfail")
           line.alpha(.By(fn() { if ready() { 1.0 } else { 0.0 } }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+          line.says(.By(fn() { Some(view::said(.Status, label=words())) }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
           line.box(fn(mark) {
             sf::style_node(mark, fn() { ui::style(w=.S5, h=.S5, align=.ACenter, justify=.JCenter) }, in_row=true, loc="src/sfpages/switcher.pion@stillfail")
             sf::spinner_node(mark, size=12.0, loc="src/sfpages/switcher.pion@stillfail") |> ignore

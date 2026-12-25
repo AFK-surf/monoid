@@ -255,7 +255,10 @@ fn hub_model_row_for(p : view::View, src : sfbase::Source, core : settings::Core
     match at {
       2 => sf::link_row_node(q, title, fn() { () }, note=fn() { state().1 }, goes=false, chevron=false, control=control, loc="src/sfpages/hub_connect.pion@stillfail")
       3 => sf::link_row_node(q, title, fn() { () }, note=fallback_note, trouble=fn() { state().1 }, goes=false, chevron=false, loc="src/sfpages/hub_connect.pion@stillfail")
-      _ => sf::said_row_node(q, title, control, loc="src/sfpages/hub_connect.pion@stillfail")
+      _ => sf::said_row_node(q, title, fn(e) {
+        cd_control_room(e)
+        control(e)
+      }, loc="src/sfpages/hub_connect.pion@stillfail")
     }
   }, loc="src/sfpages/hub_connect.pion@stillfail")
 }

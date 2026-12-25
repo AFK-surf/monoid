@@ -1332,10 +1332,6 @@ let still_anims : Array[String] = ["composer/hint", "layout composer/box", "chat
 
 // origin: switches_known_wbtest.mbt:8:1:41:60
 let switches_known : collections::OrderedMap[String, Int] = collections::ordered_map_from_array([
-  // (大屏's sidebar's 筛选会话 to 我参与的: its rows go with what else these screens still count, mended apart)
-  ("大屏 home-sheet: opener 「筛选会话：全部」 › 「我参与的」", 2),
-  ("大屏 search-jobs: opener 「筛选会话：全部」 › 「我参与的」", 2),
-  ("大屏 search-results: opener 「筛选会话：全部」 › 「我参与的」", 2),
   // (小屏 webdemo's 筛选会话 to 我参与的: the menu gone, the pointer left still where its choice was comes to rest over
   // Home's search key beside the filter, which lights as pointed at)
   ("小屏 webdemo: opener 「筛选会话：全部」 › 「我参与的」", 2),
@@ -1377,6 +1373,13 @@ let switch_heard : Array[Int] = []
 
 // origin: switches_still_wbtest.mbt:51:1:33:33
 let switch_asked : Array[Int] = []
+
+/// The topic each subscription asked of the made-up core is of, its params with it, by the subscription's id
+/// (switch_heard_of), since the screen was opened.
+let switch_topics : collections::OrderedMap[Int, String] = collections::ordered_map_new()
+
+/// The subscription each topic was first told by since the screen was opened: one told by a later one was in hand.
+let switch_told_by : collections::OrderedMap[String, Int] = collections::ordered_map_new()
 
 // origin: switches_still_wbtest.mbt:133:1:38:38
 let switches_modes : Array[String] = collections::arr_concat(collections::arr_filter(corner_modes, fn(m) { !switches_share_left(m) }), ["settings-new-profile-stations"])
