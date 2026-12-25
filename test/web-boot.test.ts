@@ -1308,7 +1308,9 @@ async function bootOverlay(t: TestContext, sizes?: Record<string, number>) {
   const api = await import("../web/src/app/boot.ts");
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
   const body = new BootElement(), root = new BootElement(), mark = new BootElement();
-  const ime = { hidden: false };
+  const appHtml = readFileSync(new URL("../web/app.html", import.meta.url), "utf8");
+  const ime = { hidden: /<textarea[^>]*id="ime"[^>]*\bhidden\b/.test(appHtml) };
+  const frames: (() => void)[] = [];
   mark.className = "mark";
   body.append(root);
   root.append(mark);
@@ -1327,6 +1329,7 @@ async function bootOverlay(t: TestContext, sizes?: Record<string, number>) {
       visibilityState: "visible",
     },
     window: { setTimeout: setTimer },
+    requestAnimationFrame: (cb: () => void) => frames.push(cb),
     navigator: { language: "en" },
     location: { hostname: "app.still.fail" },
     getComputedStyle: () => ({ opacity: "1" }),
@@ -1352,20 +1355,48 @@ async function bootOverlay(t: TestContext, sizes?: Record<string, number>) {
     assert.ok(active?.onmessage);
     active.onmessage({ data });
   };
-  return { ...api, root, mark, ime, progress, track, label, value, tick, broadcast, setTimer };
+  return { ...api, root, mark, ime, frames, progress, track, label, value, tick, broadcast, setTimer };
 }
 
 test("web boot keeps the invisible IME field out of focus on the handoff, reload and guide pages", async (t) => {
   const page = await bootOverlay(t);
+  assert.equal(page.ime.hidden, true, "the field starts hidden before any script runs");
   page.bootHide();
   assert.equal(page.ime.hidden, true, "Tab should reach the handoff button");
   page.bootShow();
-  assert.equal(page.ime.hidden, false, "continuing in the browser needs the input field again");
+  assert.equal(page.ime.hidden, true, "continuing in the browser still has to load the app");
+  page.bootWaits();
+  page.bootGoesWithFirstFrame(undefined);
+  assert.equal(page.ime.hidden, false, "hosts without a presentation callback can use the field");
   page.bootFailed();
   assert.equal(page.ime.hidden, true, "Tab should reach Reload");
-  page.bootShow();
   page.bootGone();
   assert.equal(page.ime.hidden, true, "Tab should reach the guide's controls");
+});
+
+test("web boot keeps the IME hidden across slow reloads until the first frame replaces the splash", async (t) => {
+  const page = await bootOverlay(t);
+  page.bootShow();
+  page.bootWaits();
+  page.tick(15_000);
+  assert.ok(page.root.querySelector(".again"));
+  assert.equal(page.ime.hidden, true, "Tab should reach Reload on a slow download");
+
+  page.bootProgress(1, 100, "app");
+  assert.equal(page.root.querySelector(".again"), null);
+  assert.equal(page.ime.hidden, true, "progress alone does not make the app interactive");
+  page.tick(15_000);
+  assert.ok(page.root.querySelector(".again"));
+  assert.equal(page.ime.hidden, true, "a second stall must still leave Reload first");
+
+  const host = { present() {} };
+  page.bootGoesWithFirstFrame(host);
+  host.present();
+  page.frames.shift()!();
+  assert.equal(page.ime.hidden, true, "the splash is still fading");
+  page.tick(160);
+  assert.equal(document.getElementById("boot"), null);
+  assert.equal(page.ime.hidden, false, "the app can accept text after the splash is gone");
 });
 
 const wasmSizes = { "stillfail_web.wasm": 600, "core.wasm": 400 };

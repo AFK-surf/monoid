@@ -33,7 +33,7 @@ const channels: Partial<Record<BootChannel, ChannelProgress>> = {};
 const boot = (): HTMLElement | null => document.getElementById("boot");
 
 // The canvas's input field is transparent but still takes Tab and appears as a text box to screen readers.
-// Keep it out of the way on pages shown in place of the app.
+// It starts hidden in app.html and only becomes available when the app replaces the splash.
 function hideIme(hidden: boolean): void {
   const ime = document.getElementById("ime");
   if (ime) ime.hidden = hidden;
@@ -384,6 +384,7 @@ export function bootIsTerminal(): boolean {
 }
 
 function ensureBootElement(): HTMLElement | null {
+  hideIme(true);
   let b = boot();
   if (!b && typeof document !== "undefined" && document.body && typeof document.createElement === "function") {
     b = document.createElement("div");
@@ -424,7 +425,6 @@ export function bootFailed(opts?: { force?: boolean }): void {
   clearWait();
   terminalFailed = true;
   ensureBootElement();
-  hideIme(true);
   offerReload(true);
 }
 
@@ -439,7 +439,6 @@ export function bootHide(): void {
 
 /** Back in sight, as the app is loaded after all. */
 export function bootShow(): void {
-  hideIme(false);
   const b = boot();
   if (b) b.hidden = false;
 }
@@ -630,6 +629,7 @@ export function bootGoesWithFirstFrame(host: Presents | undefined, onPresented?:
   let unsub: (() => void) | null = null;
   let rafScheduled = false;
   const finish = () => {
+    hideIme(false);
     unsub?.();
     unsub = null;
   };
@@ -660,7 +660,9 @@ export function bootGoesWithFirstFrame(host: Presents | undefined, onPresented?:
     return;
   }
   if (!host || typeof host.present !== "function") {
+    if (bootIsTerminal()) return;
     removeBoot();
+    finish();
     return;
   }
   const present = host.present;
