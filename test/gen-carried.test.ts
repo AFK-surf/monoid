@@ -593,8 +593,17 @@ test("a carried file goes without its indents, blank lines and comments on lines
     'const a = "/* kept */"; // kept\nb(`//${a}`)',
   );
   assert.equal(slim("a.css", "/* top */\n.a {\n  color: red; /* kept */\n}\n"), ".a {\ncolor: red; /* kept */\n}");
-  assert.throws(() => slim("a.js", "const a = `one\n  two`;"), /a\.js:1: a string over more than one line/);
-  assert.throws(() => slim("a.js", 'const a = "one\\\n  two";'), /a\.js:1: a string over more than one line/);
-  assert.throws(() => slim("a.js", "/* one */ b();"), /a\.js:1: code after a comment/);
-  assert.throws(() => slim("a.js", "/* one"), /a comment not closed/);
+  assert.equal(slim("a.js", "  a(`x ${`y`} z`, '`', \"it's\"); // it's `one\n  b();"), "a(`x ${`y`} z`, '`', \"it's\"); // it's `one\nb();");
+  assert.equal(slim("a.js", "  a.replace(/[\"/]`/g, 1 / 2) / 3;"), "a.replace(/[\"/]`/g, 1 / 2) / 3;");
+  for (const [text, why] of [
+    ["const a = `one\n  two`;", /a\.js:1: a string not closed/],
+    ["const s = `\\`\n  // kept\n  two\n\\``;", /a\.js:1: a string not closed/],
+    ['const a = "`", s = `\n  // kept\n`, b = "`";', /a\.js:1: a string not closed/],
+    ['const a = "one\\\n  two";', /a\.js:1: a string not closed/],
+    ["const x = 1; /* one\n/* two\n*/\nconst y = 2;", /a\.js:1: a comment not closed/],
+    ["a(/`/, `\n  // kept\n`);", /a\.js:1: a string not closed/],
+    ["/* one */ b();", /a\.js:1: code after a comment/],
+    ["/* one", /a comment not closed/],
+  ] as const) assert.throws(() => slim("a.js", text), why, text);
+  assert.throws(() => slim("a.css", ".a { color: red; /* one\n/* two\n*/\n}"), /a\.css:1: a comment not closed/);
 });

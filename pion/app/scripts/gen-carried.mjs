@@ -293,8 +293,8 @@ export function strings(src) {
 }
 
 // A script's or stylesheet's text (`rel`) without its indents, its blank lines and the comments that stand on lines of
-// their own. Every other line stays a line, so nothing it does changes. A string that goes over a line's end would hold
-// some of these as its text: refused, never guessed at.
+// their own. Every other line stays a line, so nothing it does changes. A string or a comment that begins after code and
+// goes over the line's end would hold some of these as its own: refused, never guessed at.
 export function slim(rel, text) {
   const js = rel.endsWith(".js");
   const out = [];
@@ -308,13 +308,43 @@ export function slim(rel, text) {
       return;
     }
     if (l === "" || (js && l.startsWith("//"))) return;
-    if (l.endsWith("\\") || (js && (l.split("`").length - 1) % 2 === 1)) {
-      throw new Error(`${rel}:${i + 1}: a string over more than one line, which cannot be carried without its indents: write it in one line`);
-    }
+    const open = openAtEnd(l, js);
+    if (open) throw new Error(`${rel}:${i + 1}: ${open} not closed on its line, which cannot be carried without its indents: write it in one line`);
     out.push(l);
   });
   if (inside) throw new Error(`${rel}: a comment not closed`);
   return out.join("\n");
+}
+// what a line of code (`l`) leaves open at its end ("" nothing). A `/` where a value may begin (after no word, number or
+// closing bracket, or after `return`) begins a pattern, whose quotes are its own.
+function openAtEnd(l, js) {
+  for (let i = 0; i < l.length; i++) {
+    const c = l[i];
+    if (js && c === "/" && l[i + 1] === "/") return "";
+    if (c === "/" && l[i + 1] === "*") {
+      const end = l.indexOf("*/", i + 2);
+      if (end < 0) return "a comment";
+      i = end + 1;
+    } else if (js && c === "/" && /(^|[^\w$)\]}"'`\s]|\breturn)\s*$/.test(l.slice(0, i))) {
+      let set = false, k = i + 1;
+      for (; k < l.length && (set || l[k] !== "/"); k++) {
+        if (l[k] === "\\") k++;
+        else if (l[k] === "[") set = true;
+        else if (l[k] === "]") set = false;
+      }
+      if (k >= l.length) return "a pattern";
+      i = k;
+    } else if (c === '"' || c === "'" || (js && c === "`")) {
+      let k = i + 1;
+      while (k < l.length && l[k] !== c) k += l[k] === "\\" ? 2 : 1;
+      if (k >= l.length) return "a string";
+      i = k;
+    } else if (c === "\\") {
+      if (i + 1 === l.length) return "a line";
+      i++;
+    }
+  }
+  return "";
 }
 
 // `shared`: what a caller that runs this on several copies keeps between them, each filled as it is first read. Good only
