@@ -27,10 +27,13 @@ struct CommaProvider {
   streams : Map[String, CommaWatchedStream]
   opening : Map[String, Bool]
   credentials : Map[String, effect::Deferred[effect::Exit[sync::MemberCredential]]]
+  /// The credentials given while the one before under their storage key is still to be deleted, written once it is
+  /// (`comma_keep_owed`): a deletion never takes away a newer one.
+  owed : Map[String, CommaOwed]
 }
 
 fn CommaProvider::new(options : CommaOptions) -> CommaProvider {
-  CommaProvider::{ options: options, initializing: true, identifying: false, reading_me: false, account_loaded: false, identify_again: false, generation: 1L, me: None, reread: None, retry: 0, signouts: [], streams: Map::new(), opening: Map::new(), credentials: Map::new() }
+  CommaProvider::{ options: options, initializing: true, identifying: false, reading_me: false, account_loaded: false, identify_again: false, generation: 1L, me: None, reread: None, retry: 0, signouts: [], streams: Map::new(), opening: Map::new(), credentials: Map::new(), owed: Map::new() }
 }
 
 fn CommaProvider::stop(self : CommaProvider) -> Unit {
@@ -47,6 +50,7 @@ fn CommaProvider::stop(self : CommaProvider) -> Unit {
     }
   }
   self.opening.clear()
+  self.owed.clear()
   self.me = None
   for key in self.credentials.keys() {
     comma_finish_credential(self, key, effect::Exit::Interrupted)

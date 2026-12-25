@@ -13,6 +13,7 @@ pub fn AccountRefreshCoordinator::update_profile_k(
   name : Option[String],
   current : () -> Bool,
   k : (Option[views::StoredAccount]) -> Unit,
+  email : Option[String] = None,
 ) -> Unit {
   self.lock.with_permit_k(fn(done : (effect::Exit[Option[views::StoredAccount]]) -> Unit) -> Unit {
     (host.read_accounts_k)(fn(read : HostStorageRead) -> Unit {
@@ -34,11 +35,12 @@ pub fn AccountRefreshCoordinator::update_profile_k(
       let before = accounts[index]
       let next_picture = picture.unwrap_or(before.picture)
       let next_name = name.unwrap_or(before.name)
-      if next_picture == before.picture && next_name == before.name {
+      let next_email = match email { Some(e) if !same_email(e, before.email) => e; _ => before.email }
+      if next_picture == before.picture && next_name == before.name && next_email == before.email {
         done(effect::Exit::Succeeded(None))
         return
       }
-      let next = views::StoredAccount::{ ..before, picture: next_picture, name: next_name }
+      let next = views::StoredAccount::{ ..before, picture: next_picture, name: next_name, email: next_email }
       accounts[index] = next
       let encoded = serialize_stored_accounts(accounts, sessions=Some(sessions))
       self.write_disk_k(host.write_accounts_k, encoded, fn(wrote : Result[Unit, String]) -> Unit {

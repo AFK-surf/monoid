@@ -47,14 +47,19 @@ fn overview_tag_readings(readings : Array[(String, base_codec::Json)]) -> Array[
   out
 }
 
-/// `station` told its whole overview this run, whatever of it was written.
-fn OverviewReadings::heard_whole(self : OverviewReadings, db_id : Int, station : String) -> Unit {
+/// `station` told its whole overview this run, whatever of it was written, to `email`.
+fn OverviewReadings::heard_whole(self : OverviewReadings, db_id : Int, station : String, email : String) -> Unit {
   self.sync_db(db_id)
-  self.whole_heard.set(station, true)
+  self.whole_heard.set(station, email)
 }
 
-fn OverviewReadings::whole_heard_of(self : OverviewReadings, db_id : Int, station : String) -> Bool {
-  self.db_id == db_id && self.whole_heard.contains(station)
+/// The email `station` told its whole overview last this run.
+fn OverviewReadings::whole_heard_as(self : OverviewReadings, db_id : Int, station : String) -> Option[String] {
+  if self.db_id == db_id { self.whole_heard.get(station) } else { None }
+}
+
+fn OverviewReadings::whole_heard_of(self : OverviewReadings, db_id : Int, station : String, email : String) -> Bool {
+  match self.whole_heard_as(db_id, station) { Some(e) => same_email(e, email); None => false }
 }
 
 /// The overview just written or held was read under `tag`.

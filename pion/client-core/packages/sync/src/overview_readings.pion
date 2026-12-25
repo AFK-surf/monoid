@@ -45,7 +45,7 @@ pub struct OverviewReadings {
   profile_diffs : Map[String, Int]
   /// The tag each station's overview was last read under, and which had it whole this run (`overview_tag.pion`).
   tags : Map[String, OverviewTagHeld]
-  whole_heard : Map[String, Bool]
+  whole_heard : Map[String, String]
 }
 
 pub fn OverviewReadings::new() -> OverviewReadings {

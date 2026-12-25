@@ -392,6 +392,10 @@ pub struct MembershipAuthority {
   quarantined_bare_stations : Map[String, Bool]
   mut bindings_encoded_cache : Option[String]
   cred_epoch : Map[String, Int64]
+  /// The account's email changed and no workspace's credential was replaced for it yet (`ClientCore::set_viewer`).
+  mut email_moved : Bool
+  /// Each change of the account's email this run, the first first (`station_events_viewer.pion`).
+  email_moves : Array[EmailMove]
   static_creds : Map[String, (String, Int64)]
   ws_roles : Map[String, String]
   /// Workspaces whose operator made every chat list show only the viewer's own chats (cloud `ui_config`
@@ -436,6 +440,8 @@ pub fn MembershipAuthority::new(account_sub : String = "") -> MembershipAuthorit
     quarantined_bare_stations: Map::new(),
     bindings_encoded_cache: None,
     cred_epoch: Map::new(),
+    email_moved: false,
+    email_moves: [],
     static_creds: Map::new(),
     ws_roles: Map::new(),
     ws_chats_mine_only: Map::new(),
@@ -475,6 +481,7 @@ pub fn MembershipAuthority::set_unauthenticated(self : MembershipAuthority, v : 
     self.mirror_pending_dirty = false
     self.static_creds.clear()
     self.pending_auth_confirm.clear()
+    self.forget_email_moves()
   }
 }
 
@@ -496,6 +503,7 @@ pub fn MembershipAuthority::reset_for_db_switch(self : MembershipAuthority) -> U
   self.quarantined_bare_stations.clear()
   self.bindings_encoded_cache = None
   self.cred_epoch.clear()
+  self.forget_email_moves()
   self.static_creds.clear()
   self.ws_roles.clear()
   self.ws_chats_mine_only.clear()

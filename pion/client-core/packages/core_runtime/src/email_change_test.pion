@@ -1,0 +1,112 @@
+// The account's email changed on another device: this one hears it in `/v1/me`, and asks its stations as the new one.
+
+fn emc_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("email change: " + msg) }
+}
+
+fn emc_me(email : String, role : String = "owner") -> String {
+  "{\"user\":{\"sub\":\"u-a\",\"email\":\"" + email + "\",\"name\":\"Alice\"},\"workspaces\":[{\"id\":\"" + IT_WS1 +
+  "\",\"name\":\"W0\",\"role\":\"" + role + "\",\"created_at\":1700000000,\"stations\":1,\"members\":1}],\"relay_urls\":[\"https://r1.example\"]}"
+}
+
+fn emc_session(h : Harness) -> RuntimeSession {
+  let sess = signed_in_session(h)
+  sess.core.set_viewer("alice@example.com", sub="u-a", role="owner")
+  read_me(h, sess)
+  rsm_answer_me(h, emc_me("alice@example.com"))
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  pr_answer_store_and_binds(h)
+  let _ = h.rt.run_ready()
+  emc_must(sess.core.viewer_marks.me == "alice@example.com", "the email before")
+  sess
+}
+
+test "email change: the email a live /v1/me tells is whom this device is" {
+  let h = Harness::new()
+  let sess = emc_session(h)
+  read_me(h, sess)
+  rsm_answer_me(h, emc_me("alice.new@example.com"))
+  let _ = h.rt.run_ready()
+  emc_must(sess.core.viewer_marks.me == "alice.new@example.com", "still " + sess.core.viewer_marks.me)
+}
+
+test "email change: the account kept on this device has the email a live /v1/me tells" {
+  let h = Harness::new()
+  let sess = emc_session(h)
+  read_me(h, sess)
+  rsm_answer_me(h, emc_me("alice.new@example.com"))
+  pr_answer_store_and_binds(h)
+  let _ = h.rt.run_ready()
+  emc_must(sess.accounts[0].email == "alice.new@example.com", "kept as " + sess.accounts[0].email)
+}
+
+test "email change: a live /v1/me with another email has the workspace's credential asked again" {
+  // (a role changed goes the same way, and does ask: what is held to here can be seen)
+  for by_role in [true, false] {
+    let h = Harness::new()
+    let sess = emc_session(h)
+    let epoch = sess.core.membership.cred_epoch_of(IT_WS1)
+    read_me(h, sess)
+    rsm_answer_me(h, if by_role { emc_me("alice@example.com", role="admin") } else { emc_me("alice.new@example.com") })
+    let _ = h.rt.run_ready()
+    emc_must(sess.core.membership.cred_epoch_of(IT_WS1) > epoch, (if by_role { "role" } else { "email" }) + ": the credential from before still stands")
+  }
+}
+
+test "email change: on Comma, a refresh of a workspace's credential lets go of the one kept" {
+  let r = CommaRig::new()
+  r.start()
+  let path = "/v1/comma/workspaces/ws1/station-credential"
+  let _ = r.credential()
+  let _ = r.answer(path, "{\"credential\":\"c1\",\"issued_at\":0,\"expires_at\":2592000,\"relay_urls\":[\"https://relay.comma.test\"]}")
+  comma_test_credential(r.credential(), "c1")
+  refresh_workspace_mesh_credentials(r.sess, "ws1")
+  r.storage()
+  let given = r.credential().length()
+  let asked = r.h.fetches_of(TEST_COMMA_ORIGIN + path)
+  stop_runtime_session(r.sess)
+  emc_must(given == 0 && asked == 1, "the credential kept is given again, asked " + asked.to_string() + " times")
+}
+
+test "email change: on Comma, a role changed is not asked with the credential of the role before" {
+  let r = CommaRig::new()
+  r.start()
+  let path = "/v1/comma/workspaces/ws1/station-credential"
+  let _ = r.credential()
+  let _ = r.answer(path, "{\"credential\":\"owner\",\"issued_at\":0,\"expires_at\":2592000,\"relay_urls\":[\"https://relay.comma.test\"]}")
+  comma_test_credential(r.credential(), "owner")
+  let _ = r.sess.core.membership.bump_cred_epoch("ws1")
+  refresh_workspace_mesh_credentials(r.sess, "ws1")
+  r.storage()
+  let given = r.credential().length()
+  let asked = r.h.fetches_of(TEST_COMMA_ORIGIN + path)
+  stop_runtime_session(r.sess)
+  emc_must(given == 0 && asked == 1, "the credential of the epoch before is given again, asked " + asked.to_string() + " times")
+}
+
+test "email change: an email changed while this device was offline is heard as /v1/events comes back, and goes the same way" {
+  let h = Harness::new()
+  let sess = emc_session(h)
+  b6c2e_events_connect(h, sess)
+  rsm_answer_me(h, emc_me("alice@example.com"))
+  pr_answer_store_and_binds(h)
+  let epoch = sess.core.membership.cred_epoch_of(IT_WS1)
+  // (the socket gone, the email changed elsewhere meanwhile, the socket opened again by its own backoff)
+  let next = rdp_take_op(h, "ws.next")
+  h.sh.answer(next.id, base_codec::json_obj([("end", base_codec::json_bool(true))]))
+  let _ = h.rt.run_ready()
+  emc_must(h.fetches_of(IT_ORIGIN + "/v1/me") == 0, "nothing asked while offline")
+  for _ in 0..<120 {
+    if hsr_holds_call(h, "ws.open", "") { break }
+    h.rt.advance(500)
+  }
+  let opened = rdp_take_op(h, "ws.open")
+  h.sh.answer(opened.id, base_codec::json_obj([("id", base_codec::json_int(124))]))
+  let _ = h.rt.run_ready()
+  emc_must(h.fetches_of(IT_ORIGIN + "/v1/me") == 1, "/v1/me is asked at once as the socket is back")
+  rsm_answer_me(h, emc_me("alice.new@example.com"))
+  let _ = h.rt.run_ready()
+  let asked_again = sess.core.membership.cred_epoch_of(IT_WS1) > epoch
+  emc_must(sess.core.viewer_marks.me == "alice.new@example.com" && asked_again,
+    "back online, still " + sess.core.viewer_marks.me + ", credential asked again: " + asked_again.to_string())
+}

@@ -1367,12 +1367,13 @@ fn StationEvents::apply_shared_delta_in_burst(
 
 /// Check whether local `shared_meta` baseline identity matches the current viewer (`sync.ts:3262-3267`).
 pub fn StationEvents::shared_baseline_identity_valid(self : StationEvents) -> Bool {
-  if self.viewer_email.length() == 0 {
+  let email = self.answered_as()
+  if email.length() == 0 {
     return false
   }
   match shared_viewer_row(self.db, "SELECT me, selves FROM shared_meta WHERE station = ?", self.station) {
     sql::SqlResult::Ok(Some(row)) => {
-      if row.me != self.viewer_email {
+      if !same_email(row.me, email) {
         return false
       }
       if !self.marks_pending {
@@ -1440,7 +1441,7 @@ pub fn StationEvents::apply_shared_changed_delta(
     None => changed_rows
   }
   let viewer = self.shared_viewer.unwrap_or(SharedViewer::{
-    me: self.viewer_email, selves: [], hidden_known: false, muted_known: false,
+    me: self.answered_as(), selves: [], hidden_known: false, muted_known: false,
   })
   let affected : Array[String] = []
   self.rows_told_clear()

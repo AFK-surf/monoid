@@ -1,0 +1,142 @@
+// Whom a station answers this device as: the email its member credential names, which is the viewer's of now only once a
+// credential given since the email changed is in use. A stream the Hub carries is served as the credential it was asked
+// with till it ends, one on a P2P link as the link's (the station ends it as that is renewed with another email or role).
+// So a stream is noted by its credential's epoch, and each change of the email by the epochs before it: changed twice, or
+// back, before a new credential is in use, what is said meanwhile is still known for whose it is.
+// What is kept of a station says the email it was said to (`shared_meta.me`): where that is another than the viewer's as a
+// stream opens with the new credential, it is read whole again, across a restart too, since what is said on a stream
+// opened before is kept under the email of that stream.
+
+/// Whether two emails are one person's address (letters' case aside, in ASCII alone).
+pub fn same_email(a : String, b : String) -> Bool {
+  a == b || (a.length() == b.length() && se_ascii_lower(a) == se_ascii_lower(b))
+}
+
+/// One change of the account's email (`MembershipAuthority.email_moves`): the one before, and for each workspace known then
+/// the epoch of its credential as it changed, the last that names it.
+struct EmailMove {
+  before : String
+  epochs : Map[String, Int64]
+}
+
+/// The account's email changed from `before`: the credential of each of `mounted` and of the workspaces known names it still.
+fn MembershipAuthority::note_email_moved(self : MembershipAuthority, before : String, mounted : Array[String]) -> Unit {
+  let epochs = self.cred_epoch.copy()
+  for ws in self.ws_roles.keys() { epochs.set(ws, self.cred_epoch_of(ws)) }
+  for ws in self.ws_stations.keys() { epochs.set(ws, self.cred_epoch_of(ws)) }
+  for ws in self.ws_bare_stations.keys() { epochs.set(ws, self.cred_epoch_of(ws)) }
+  for ws in mounted { epochs.set(ws, self.cred_epoch_of(ws)) }
+  self.email_moves.push(EmailMove::{ before, epochs })
+  self.email_moved = true
+}
+
+/// The email the credential of `ws` names that was given at `epoch`; none: the account's of now.
+fn MembershipAuthority::email_at(self : MembershipAuthority, ws : String, epoch : Int64) -> Option[String] {
+  for moved in self.email_moves {
+    match moved.epochs.get(ws) {
+      Some(last) if epoch <= last => return Some(moved.before)
+      _ => ()
+    }
+  }
+  None
+}
+
+/// No change of the email holds of what comes next: another account's, or this one signed in anew.
+fn MembershipAuthority::forget_email_moves(self : MembershipAuthority) -> Unit {
+  self.email_moved = false
+  self.email_moves.clear()
+}
+
+/// The viewer's email told: what the stream open says is said still to the one its credential names.
+fn StationEvents::viewer_email_moved(self : StationEvents, email : String) -> Unit {
+  let h = self.handoff
+  if self.viewer_email.length() > 0 && !same_email(self.viewer_email, email) {
+    if !self.is_running() {
+      h.opened_epoch = -1L
+    } else if h.opened_epoch < 0L {
+      h.opened_epoch = (h.cred_epoch)()
+    }
+  }
+  self.viewer_email = email
+}
+
+/// The email a credential given at `epoch` names (-1: none is in use yet, the viewer's).
+fn StationEvents::email_of_epoch(self : StationEvents, epoch : Int64) -> String {
+  if epoch < 0L { return self.viewer_email }
+  (self.handoff.email_at)(epoch).unwrap_or(self.viewer_email)
+}
+
+/// The email what the station says now is said to: the one of the credential its stream was opened with.
+fn StationEvents::answered_as(self : StationEvents) -> String {
+  self.email_of_epoch(self.handoff.opened_epoch)
+}
+
+/// The epoch of the credential a stream is served as: on a P2P link the one the link was admitted with last, else (on the
+/// Hub, or with no link known) `asked`, the one it was asked with.
+fn StationEvents::served_epoch(self : StationEvents, hub : Bool, asked : Int64) -> Int64 {
+  match self.serving_link_getter {
+    Some(g) if !hub => {
+      let (uid, admitted) = g()
+      if uid != 0 { admitted } else { asked }
+    }
+    _ => asked
+  }
+}
+
+/// The stream opened, on the Hub or on a P2P link.
+fn StationEvents::stream_opened_as(self : StationEvents, hub : Bool) -> Unit {
+  self.handoff.opened_epoch = self.served_epoch(hub, self.handoff.asked_epoch)
+}
+
+/// Whether what is kept of the station was said to another email than the viewer's, which the stream open now names: as
+/// what its marks and list were kept as says, else its overview (heard this run, or kept under a tag that says whom it was
+/// read for; an overview kept that says nobody is read again).
+fn StationEvents::kept_for_another(self : StationEvents) -> Bool {
+  if self.viewer_email.length() == 0 || !same_email(self.answered_as(), self.viewer_email) { return false }
+  let me = match self.shared_viewer {
+    Some(v) => v.me
+    None => match shared_viewer_row(self.db, "SELECT me, selves FROM shared_meta WHERE station = ?", self.station) {
+      sql::SqlResult::Ok(Some(row)) => row.me
+      _ => ""
+    }
+  }
+  if me.length() > 0 { return !same_email(me, self.viewer_email) }
+  match self.rd.held.whole_heard_as(self.db.id, self.station) {
+    Some(email) => return !same_email(email, self.viewer_email)
+    None => ()
+  }
+  match self.read_sync_tag("overview") {
+    Some((_, of)) => {
+      // (`overview_sync_scope`: its second part)
+      let parts = of.split("\u{0}")
+      parts.length() > 1 && !same_email(parts[1], self.viewer_email)
+    }
+    None => self.has_overview_doc()
+  }
+}
+
+/// Whether the credential the stream open is served as was replaced since: on the Hub by any newer (another email or role),
+/// till a stream is asked with it; on a P2P link by one of another email the link is admitted with now.
+fn StationEvents::credential_moved(self : StationEvents) -> Bool {
+  let h = self.handoff
+  if self.hub_live { return h.asked_epoch != (h.cred_epoch)() }
+  h.opened_epoch >= 0L && !same_email(self.answered_as(), self.email_of_epoch(self.served_epoch(false, h.opened_epoch)))
+}
+
+/// Whether a new stream that could not open was asked with the credential one would be asked with now: it is tried again
+/// after its backoff. One replaced since may well open, and is tried at once.
+fn StationEvents::tried_as_now(self : StationEvents) -> Bool {
+  self.handoff.tried_epoch == self.served_epoch(self.hub_live, (self.handoff.cred_epoch)())
+}
+
+/// The member credential of `ws` was replaced: each stream the Hub carries there is taken over by one opened with the new
+/// one, the one open going on till then (`StationEvents::reconcile_wants`).
+pub fn ClientCore::streams_follow_credential(self : ClientCore, ws : String) -> Unit {
+  if self.events.workspace == ws && self.events.credential_moved() { self.events.wants_moved(self.rt) }
+  for st in self.extra_events.keys() {
+    match self.extra_events.get(st) {
+      Some(ev) if ev.workspace == ws && ev.credential_moved() => ev.wants_moved(self.rt)
+      _ => ()
+    }
+  }
+}

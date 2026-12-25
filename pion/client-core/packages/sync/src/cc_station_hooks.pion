@@ -337,6 +337,8 @@ fn ClientCore::wire_station_hooks(
   sync.set_cred_epoch_getter(fn() -> Int64 {
     self.membership.cred_epoch_of(target_ws)
   })
+  events.handoff.cred_epoch = fn() -> Int64 { self.membership.cred_epoch_of(target_ws) }
+  events.handoff.email_at = fn(epoch : Int64) -> Option[String] { self.membership.email_at(target_ws, epoch) }
   sync.set_required_cred_epoch_getter(fn() -> Option[Int64] {
     self.membership.required_cred_epoch_of(target_ws)
   })

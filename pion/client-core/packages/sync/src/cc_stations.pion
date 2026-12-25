@@ -623,6 +623,12 @@ pub fn ClientCore::on_station_admitted_cred_epoch(
       }
       None => ()
     }
+    // (its stream opened before the link was renewed with another email: what it told, and what was read on it, was said
+    // to the one before, so another takes it over, which reads the station again)
+    match self.station_events(station) {
+      Some(ev) if ev.credential_moved() => ev.wants_moved(self.rt)
+      _ => ()
+    }
   }
   let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
   match self.membership.required_cred_epoch_of(ws) {
