@@ -518,7 +518,7 @@ fn sample_kept(j : base_codec::Json, keys : Array[String]) -> Array[(String,base
 fn SchedShadow::sample_request(self : SchedShadow, request : base_codec::Json) -> base_codec::Json {
   let out = sample_kept(self.renamed(request,["requester","key","currentAccountId"]),["kind","key","source","connectId","presetId","project","channel","requester","runtime","model","speed","taskClass","currentAccountId"])
   match prop(request,"require") { Obj(_) => out.push(("require",base_codec::json_obj(sample_kept(prop(request,"require"),["os","arch","gpu","cpus","minMemGiB","minDiskGiB","labels","screen"])))); _ => () }
-  match prop(request,"prefer") { Obj(_) => out.push(("prefer",base_codec::json_obj(sample_kept(self.renamed(prop(request,"prefer"),["cacheRepo"]),["stickyStation","cacheRepo"])))); _ => () }
+  match prop(request,"prefer") { Obj(_) => out.push(("prefer",base_codec::json_obj(sample_kept(self.renamed(prop(request,"prefer"),["cacheRepo"]),["stickyStation","avoidStation","stationOrder","cacheRepo"])))); _ => () }
   base_codec::json_obj(out)
 }
 

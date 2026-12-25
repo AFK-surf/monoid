@@ -230,7 +230,7 @@ test "connect_put validates bind.effort against profile_status modelEfforts and 
 // ── 4. workspace.ts outbound connect.event cross-station forwarding ────────────────────────────────────────────
 
 test "outbound connect.event routing handles gone stations, away dedupe, may_have_taken, and load ranking" {
-  // 4a. Existing route decisions (workspace.ts:1058-1079)
+  // 4a. Existing route decisions (workspace.ts:1355-1383)
   debug_assert(decide_existing_route_action("", "st-a", ["st-a", "st-b"], true, true) is KeepLocal, "empty target stays local")
   debug_assert(decide_existing_route_action("st-a", "st-a", ["st-a", "st-b"], true, true) is KeepLocal, "self target stays local")
   debug_assert(decide_existing_route_action("st-b", "st-a", ["st-a", "st-b"], true, false) is Forward(_), "present peer forwards")
@@ -248,7 +248,7 @@ test "outbound connect.event routing handles gone stations, away dedupe, may_hav
   away_told_clear(k)
   debug_assert(away_told_should_post(k, false), "re-arms after clear")
 
-  // 4d. Load-balanced ranking (shared/station-busy.ts + workspace.ts:1131-1163)
+  // 4d. Load-balanced ranking (shared/station-busy.ts + workspace.ts:1449-1495)
   let d_tasks = acp_json("{\"mode\":\"tasks\",\"sessions\":true,\"acceptAutoChats\":true}")
   debug_assert(parse_station_load_candidate("st-t", 0, d_tasks, true) is None, "tasks-only excluded")
   let d_noauto = acp_json("{\"mode\":\"full\",\"sessions\":true,\"acceptAutoChats\":false,\"load\":{}}")

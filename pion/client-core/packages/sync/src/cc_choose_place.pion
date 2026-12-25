@@ -327,7 +327,24 @@ fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station
     None => present::cj_text(present::cj_at(preview, "presetCopy"), "id")
   }
   match preset { Some(p) => fields.push(("presetId", base_codec::json_str(p))); None => () }
-  match self.choose.auto_recent.get(scope_ws) { Some(s) => fields.push(("stickyStation", base_codec::json_str(s))); None => () }
+  match self.choose.auto_shown.get(scope_ws) {
+    Some(s) => {
+      let bare = present::choose_station_id(s)
+      if bare.length() > 0 { fields.push(("stickyStation", base_codec::json_str(bare))) }
+    }
+    None => ()
+  }
+  match self.choose_last_recent(scope_ws) {
+    Some(s) => {
+      let bare = present::choose_station_id(s)
+      if bare.length() > 0 { fields.push(("avoidStation", base_codec::json_str(bare))) }
+    }
+    None => ()
+  }
+  let station_order = self.choose_station_order(scope_ws)
+  if station_order.length() > 0 {
+    fields.push(("stationOrder", present::ch_str_arr(station_order)))
+  }
   let gen = self.auth.workspace_auth_gen(scope_ws)
   let failed = fn(error : String) -> protocol::CoreError { invalid_params(i18n::tr(lang, "core-logic.choose.error.place_failed", [("error", error)])) }
   let unread = fn() -> protocol::CoreError { failed(i18n::tr(lang, "core-logic.choose.error.place_unread")) }
