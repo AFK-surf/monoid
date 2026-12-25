@@ -7,7 +7,7 @@ import "sql"
 
 /// The letters' log (`ensureLetters`): made where missing at every open.
 pub fn sql_ensure_letters() -> String {
-  "CREATE TABLE IF NOT EXISTS letter (station TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, thread, n)) WITHOUT ROWID"
+  "CREATE TABLE IF NOT EXISTS letter (station TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, thread, n))"
 }
 
 /// Each row of `q` as its number and JSON text, in order.
@@ -34,7 +34,6 @@ pub fn ensure_letters(db : sql::Sql) -> sql::SqlResult[Unit] {
 pub fn log_numbers() -> Array[(String, String)] {
   let out : Array[(String, String)] = []
   out.push(("entry_n", "CREATE INDEX IF NOT EXISTS entry_n ON entry (station, thread, n)"))
-  out.push(("letter_n", "CREATE INDEX IF NOT EXISTS letter_n ON letter (station, thread, n)"))
   out.push(("transcript_n", "CREATE INDEX IF NOT EXISTS transcript_n ON transcript (station, session, i)"))
   out
 }
@@ -76,7 +75,7 @@ pub fn ensure_log_numbers_on_open(db : sql::Sql, names : Map[String, Bool]) -> s
 }
 
 /// Creates or upgrades at most one deferred large-table index starting at `from` (background step after open):
-/// `LOG_NUMBERS` (`entry_n`, `letter_n`, `transcript_n`), then `entry_edit`, `entry_person`, `said_station_at`, `said_at`, and
+/// `LOG_NUMBERS` (`entry_n`, `transcript_n`), then `entry_edit`, `entry_person`, `said_station_at`, `said_at`, and
 /// `slack_said_at`. Returns the next slot to check, or `None` once all slots are checked/done.
 pub fn ensure_log_number_step(db : sql::Sql, from : Int) -> Option[Int] {
   let made = log_numbers()
