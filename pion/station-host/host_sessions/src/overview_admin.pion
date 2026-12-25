@@ -292,6 +292,9 @@ fn build_overview_fields(
   let console_only = is_console_only_mode(owner.borrow.share)
   let machine_arr = if console_only { [] } else { match batch { Some(b) => b.machines; None => match machine_logins { Some(ml) => ml.overview_json(w); None => [] } } }
   let profiles_arr = visible_profile_logins(profiles_view(w, db, data, owner.borrow.share, viewer, machine_logins=machine_arr, batch=batch, mar_available=mar.is_some()), profile_logins, viewer)
+  let accounts = profiles_key(viewer, mar.is_some(), console_only)
+  if let Some(b) = batch { b.table = if shows_profile_login(profile_logins, viewer) { None } else { Some(b.table_of(accounts, profiles_arr)) } }
+  let (model_makers, context_caps) = batch_model_facts(data, profiles_arr, accounts, batch)
   let directory = batch_directory(w, data, ws_id, field(cloud, "station"), batch)
   let active_keys = owner.active.keys()
   let warm_keys = owner.warm.keys()
@@ -372,11 +375,8 @@ fn build_overview_fields(
     ("profileModelPolicy", base_codec::json_bool(true)),
     ("profileWithheld", base_codec::json_bool(true)),
     ("agentEnv", agent_env_view(cfg)),
-    ("modelMakers", match batch_cold_catalog_models(data, batch) { Some(models) => catalog_model_makers_from(models, profiles_arr, index=batch_catalog_index(models, batch)); None => base_codec::json_obj([]) }),
-    ("contextCaps", {
-      let models = batch_catalog_models(data, batch)
-      catalog_context_caps_from(models, profiles_arr, index=match models { Some(all) => batch_catalog_index(all, batch); None => None })
-    }),
+    ("modelMakers", model_makers),
+    ("contextCaps", context_caps),
     // (how a session whose prompt cache is over goes on, whether its log goes to the cloud, the mesh's congestion
     // control: config.json, as routes/context.ts, routes/diagnostics.ts and mesh/settings.ts read it)
     ("context", base_codec::json_obj([
@@ -477,6 +477,9 @@ fn overview_batch(
     catalog_models: None,
     catalog_index: None,
     copies: Map::new(),
+    model_facts: Map::new(),
+    tables: Map::new(),
+    table: None,
   }
 }
 
@@ -498,29 +501,38 @@ fn publish_overview(
   let began = clock_monotonic_us()
   let publish_overview_once = fn() -> Bool {
     let (from, cpu_from) = (clock_monotonic_us() / 1000L, sql_db::thread_cpu_ns() / 1000000L)
+    let spent = match member_events { Some(me) => me.overviews.segments; None => OverviewSegments::new() }
+    spent.begin()
     phase(PHASE_PUBLISH_FILES)
     refresh_connect_bots(owner, data, connects)
+    spent.mark("bots")
     let loaded = disk_json(w, data + "/config.json")
     let mut cfg = match loaded { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
     let emails = ProfileEmails::new(match member_events { Some(me) => me.overviews.emails; None => Map::new() })
+    spent.mark("config")
     if upgrade_default_profile_names(w, data, cfg, owner.borrow.share, emails=Some(emails)) {
       match disk_json(w, data + "/config.json") {
         Ok(Obj(fs)) => cfg = base_codec::json_obj(fs)
         _ => ()
       }
     }
+    spent.mark("names")
     phase(PHASE_PUBLISH_STORE)
     owner.borrow.drain_placed_statuses(w, db, owner=Some(owner))
+    spent.mark("placed")
     let batch = overview_batch(w, db, data, cfg, machine_logins, Map::new(), emails=Some(emails), phase~)
+    spent.mark("shared")
     phase(PHASE_PUBLISH_BUILD)
     let ov = match build_overview_json(w, db, data, None, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, elevation=elevation, batch=Some(batch)) {
       Ready(j) => j
       NotReady | Err(_) => return false
     }
-    let payload = base_codec::json_stringify(ov)
+    spent.mark("own_view")
+    let payload = overview_text(ov, batch.table)
     // Publish only to the local-admin SessionEvents stream so the numbered Admin
     // event history (`ready`/`health`, verified by tests/events.mjs) keeps exact IDs.
     let sent = events.try_send(host_http::Publication::{ name: "overview", data: payload })
+    spent.mark("own_text")
     phase(PHASE_PUBLISH_MEMBERS)
     match member_events {
       Some(me) => {
@@ -529,18 +541,25 @@ fn publish_overview(
         me.tell_overview(payload)
         let made = me.overviews.cost
         made.begin(me.clients.length())
+        spent.mark("own_told")
         me.tell_member_overviews(fn(v : host_mesh::Viewer) -> Option[String] {
           let from = clock_monotonic_us()
+          spent.mark("told")
           let view = match build_overview_json(w, db, data, Some(v.workspace), connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, viewer=Some(v), elevation=elevation, batch=Some(batch)) {
-            Ready(mov) => Some(base_codec::json_stringify(mov))
+            Ready(mov) => { spent.mark("views"); Some(overview_text(mov, batch.table)) }
             NotReady | Err(_) => None
           }
           made.view((clock_monotonic_us() - from) / 1000L)
+          spent.mark("texts")
           view
         }, now=Some(owner.wall_ms(w)))
+        spent.mark("told")
         let now = clock_monotonic_us() / 1000L
         match me.overviews.sources.told((me.overviews.source)(), now, now - from, sql_db::thread_cpu_ns() / 1000000L - cpu_from) {
-          Some(fields) => host_upkeep::station_log_info(w, "sessions", "overview publications by source", fields)
+          Some(fields) => {
+            fields.push(("segments", spent.take()))
+            host_upkeep::station_log_info(w, "sessions", "overview publications by source", fields)
+          }
           None => ()
         }
       }

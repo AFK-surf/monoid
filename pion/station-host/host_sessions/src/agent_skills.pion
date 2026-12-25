@@ -1,5 +1,6 @@
 import "crypto"
 import "host_native"
+import "host_runtime"
 // Workspace, station builtin, and deployment skills synchronization (1:1 with
 // `station/src/sessions/agent-home.ts`: `siteSkills`, `writeBuiltinSkills`,
 // `linkSiteSkills`, `unlinkAgentHome`, and `sessionSkills`).
@@ -380,19 +381,25 @@ struct AgentSkillsSyncState {
 
 struct AgentSkillsSyncer {
   state : Mutex[AgentSkillsSyncState]
+  // The profile homes whose transcripts are linked to the shared place: those of a new profile are linked here too.
+  homes : host_upkeep::LinkedHomes
 }
 
 struct AgentSkillsSyncJob {
+  // Either ends a move of transcripts under way: what is not done is done at the next start.
+  leaving : host_runtime::CancelToken
+  stopping : host_runtime::CancelToken
   syncer : AgentSkillsSyncer
   data : String
   assets : String
   app : String
 }
 
-fn AgentSkillsSyncer::new() -> AgentSkillsSyncer {
+fn AgentSkillsSyncer::new(homes~ : host_upkeep::LinkedHomes = host_upkeep::LinkedHomes::new()) -> AgentSkillsSyncer {
   let g = host_upkeep::config_generation()
   AgentSkillsSyncer::{
     state: Mutex::new(AgentSkillsSyncState::{ desired_gen: g, done_gen: g, inflight: false }),
+    homes: homes,
   }
 }
 
@@ -405,7 +412,7 @@ fn AgentSkillsSyncer::maybe_sync(self : AgentSkillsSyncer, waits : WaitPool, dat
     should_dispatch
   })
   if !should_dispatch { return false }
-  let job = AgentSkillsSyncJob::{ syncer: self, data: data, assets: assets, app: app }
+  let job = AgentSkillsSyncJob::{ leaving: waits.leaving, stopping: waits.stop_tok, syncer: self, data: data, assets: assets, app: app }
   if waits.submit(Job::SyncAgentSkills(job)) {
     true
   } else {
@@ -428,6 +435,7 @@ fn AgentSkillsSyncJob::run(self : AgentSkillsSyncJob, w : World) -> Unit {
       let target = st.desired_gen
       target
     })
+    self.syncer.homes.link(self.data, host_native::station_text(w, self.data + "/config.json").unwrap_or(""), fn(said : String) -> Unit { io_eprintln(w, said) }, stopped=fn() -> Bool { host_runtime::cancelled(self.leaving) || host_runtime::cancelled(self.stopping) })
     sync_agent_home_skills(w, self.data, self.assets, app=self.app)
     let finished = self.syncer.state.with_lock(fn(st2) {
       if target > st2.done_gen { st2.done_gen = target }

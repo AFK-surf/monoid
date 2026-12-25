@@ -867,8 +867,7 @@ fn comma_post_message(
   stop : host_runtime::CancelToken = host_runtime::CancelToken::new(),
 ) -> Result[String, String] {
   let home_ws = home_workspace(w, data).unwrap_or("")
-  let store = host_connects::CommaTasksStore::load_strict(w, data + "/comma-tasks.json")?
-  let rec = match store.by_thread(connect_id, thread_ts) {
+  let rec = match host_connects::comma_task_by_thread(data + "/comma-tasks.json", connect_id, thread_ts)? {
     Some(r) => r
     None => return Err("unknown comma task for thread " + thread_ts)
   }
@@ -971,13 +970,10 @@ fn comma_stands_at(
   let tts = text_column(row, "thread_ts")
   let sws = text_column(row, "sws")
   let eff_ws = if sws != "" { sws } else { home_workspace(w, data).unwrap_or("") }
-  let store = match host_connects::CommaTasksStore::load_strict(w, data + "/comma-tasks.json") {
-    Ok(st) => st
+  let rec = match host_connects::comma_task_by_thread(data + "/comma-tasks.json", connect_id, tts) {
+    Ok(Some(r)) if !r.left => r
+    Ok(_) => return
     Err(e) => { io_eprintln(w, "comma standsAt load error: " + e); return }
-  }
-  let rec = match store.by_thread(connect_id, tts) {
-    Some(r) if !r.left => r
-    _ => return
   }
   let words = if need_text.trim() != "" {
     need_text.trim()

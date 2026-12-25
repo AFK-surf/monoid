@@ -560,7 +560,8 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
   }
   let made : Map[String,Option[String]] = Map::new()
   let views : Map[String, Option[String]] = Map::new()
-  let changes : Map[String, Map[String, OverviewChange]] = Map::new()
+  let view_of : Map[String, String] = Map::new()
+  let compare = OverviewCompare::new(now)
   let key_rows : Map[String, Bool] = Map::new()
   let key_table : Map[String, Bool] = Map::new()
   for token in self.clients.keys() {
@@ -570,6 +571,7 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
       let view = member_overview_projection(c.ask.viewer, c.lang)
       if !views.contains(view) { views.set(view, of(c.ask.viewer)) }
       made.set(key, views[view])
+      view_of.set(key, view)
     }
     if c.profile_patch { key_rows.set(key, true) } else { key_table.set(key, true) }
   }
@@ -579,13 +581,13 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
     let key = overview_key(c.ask.viewer,c.lang)
     match made[key] {
       Some(payload) => match self.told_overviews.get(key) {
-        Some(before) if before == payload || overview_change(changes, before, payload, now).equal => ()
+        Some(before) if before == payload || compare.change(view_of[key], before, payload).equal => ()
         Some(before) => {
           // A `profilePatch` stream is told only rows, whatever else its device has open (events.ts
           // `emitOverviewBatch`). Beside another kind of stream, every stream of the device takes the raw profile
           // stamps that moved too (a row stream as those rows), so all hold the same bytes.
           let mixed = key_rows.contains(key) && key_table.contains(key)
-          let change = overview_change(changes, before, payload, now)
+          let change = compare.change(view_of[key], before, payload)
           match change.patch(c.profile_patch, mixed) {
             Some((patch_json, applied)) => {
               let frame = project_sse_piece(c.compat, with_id(key, "event: overview-patch\ndata: " + patch_json + "\n\n", Some(patch_json), !mixed || c.profile_patch))

@@ -1141,3 +1141,125 @@ test "D276: a request given up as its stream is refused closed is ended, never l
   if !two { panic("request 2 given up must be answered at once") }
   debug_assert(zz_front_id(h.front, "connect") < 0L, "nothing dialed for a request given up")
 }
+
+test "zz12e: a request failed while an older probe is out is told by a probe asked after it failed, so STOPPING told a moment later still counts" (w : World) {
+  station_sys::set_world(w)
+  let h = pp_make("zz12e-older-probe"); let p = h.plane; let rq = ReplyQueue::new(8)
+  zz_ask(p, rq, 1L, 1000L)
+  let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 1L), "", "{\"id\":515}"), 1000L, PP_SECS)
+  zz_to_read(p, 1L, 615L, 1000L)
+  let pc = match p.net.pool.conns.get(pool_key("w1", PP_PEER, false)) { Some(v) => v; None => panic("pc") }
+  // The next process dials here: the kept connection is asked whether its other end is there, which it still is.
+  p.pool_peer_arrived(PP_PEER, 957L)
+  let older = pc.check_call_id
+  debug_assert(older != 0L, "asked as the next process arrived")
+  // The process before closes: the stream is told first, then the older probe's answer, then the close.
+  let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 1L), "connection lost", ""), 1005L, PP_SECS)
+  let _ = p.dispatch_endpoint_done(zz_done(older, "", "true"), 1006L, PP_SECS)
+  match rq.try_recv() {
+    Ok(Some(r)) => match r.result { Err(e) => panic("told by the older probe: " + e); Ok(_) => panic("ok?") }
+    _ => ()
+  }
+  debug_assert(pc.check_call_id != 0L && pc.check_call_id != older, "asked again after it failed")
+  let _ = p.dispatch_endpoint_done(zz_done(pc.closed_call_id, "", "{\"kind\":\"application\",\"reason\":\"station stopping\"}"), 1010L, PP_SECS)
+  match rq.try_recv() {
+    Ok(Some(r)) => debug_assert(r.stopping && r.stopped && r.unreached, "told as its process stopping")
+    _ => panic("expected the STOPPING reply")
+  }
+}
+
+// The body of an answer to the request `token`, read to its end.
+fn zz_answered(p : Plane, token : Int64, now : Int64) -> Unit {
+  let _ = p.dispatch_endpoint_done(host_shim::ShellDone::{ id: pp_active_call_for_token(p, token), error: "", json: "", bytes: Some("{\"result\":{\"ok\":1}}\n".to_bytes()) }, now, PP_SECS)
+}
+
+test "zz12f: a request held by a probe is not sent on its connection by a \"there\" from before another request failed: it goes to the next process once the connection closes" (w : World) {
+  station_sys::set_world(w)
+  let h = pp_make("zz12f-older-held"); let p = h.plane; let rq = ReplyQueue::new(8)
+  zz_ask(p, rq, 1L, 1000L)
+  let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 1L), "", "{\"id\":516}"), 1000L, PP_SECS)
+  zz_to_read(p, 1L, 616L, 1000L)
+  let pc = match p.net.pool.conns.get(pool_key("w1", PP_PEER, false)) { Some(v) => v; None => panic("pc") }
+  p.pool_peer_arrived(PP_PEER, 957L)
+  let older = pc.check_call_id
+  let opened = pp_count_op(h.front, "openBi")
+  let dialed = pp_count_op(h.front, "connect")
+  let heard = pc.last_heard
+  zz_ask(p, rq, 2L, 1002L)
+  let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 1L), "connection lost", ""), 1005L, PP_SECS)
+  let _ = p.dispatch_endpoint_done(zz_done(older, "", "true"), 1006L, PP_SECS)
+  if pp_count_op(h.front, "openBi") != opened { panic("request 2 sent on the connection that is stopping") }
+  if pc.pending_probe.length() != 1 || pc.last_heard != heard { panic("request 2 still held, nothing taken as heard") }
+  if pc.check_call_id == 0L || pc.check_call_id == older { panic("asked again") }
+  let _ = p.dispatch_endpoint_done(zz_done(pc.closed_call_id, "", "{\"kind\":\"application\",\"reason\":\"station stopping\"}"), 1010L, PP_SECS)
+  match rq.try_recv() {
+    Ok(Some(r)) => if r.token != 1L || !r.stopping { panic("request 1 told as its process stopping") }
+    _ => panic("expected request 1's STOPPING reply")
+  }
+  if pp_count_op(h.front, "connect") != dialed + 1 { panic("request 2 dials the next process") }
+  let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 2L), "", "{\"id\":517}"), 1020L, PP_SECS)
+  zz_to_read(p, 2L, 617L, 1020L)
+  zz_answered(p, 2L, 1030L)
+  let said = zz_replied(rq)
+  if said != "ok 2" { panic("request 2 answered by the next process: " + said) }
+}
+
+test "zz12g: the next process dialing here while an older probe is out has the connection asked again" (w : World) {
+  station_sys::set_world(w)
+  let h = pp_make("zz12g-older-arrived"); let p = h.plane; let rq = ReplyQueue::new(8)
+  zz_ask(p, rq, 1L, 1000L)
+  let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 1L), "", "{\"id\":518}"), 1000L, PP_SECS)
+  zz_to_read(p, 1L, 618L, 1000L)
+  zz_answered(p, 1L, 1001L)
+  if zz_replied(rq) != "ok 1" { panic("setup") }
+  let pc = match p.net.pool.conns.get(pool_key("w1", PP_PEER, false)) { Some(v) => v; None => panic("pc") }
+  p.pool_start_probe(pc)
+  let older = pc.check_call_id
+  p.pool_peer_arrived(PP_PEER, 958L)
+  if pc.check_call_id != older { panic("one ask at a time") }
+  let opened = pp_count_op(h.front, "openBi")
+  let dialed = pp_count_op(h.front, "connect")
+  zz_ask(p, rq, 2L, 1002L)
+  let _ = p.dispatch_endpoint_done(zz_done(older, "", "true"), 1003L, PP_SECS)
+  let again = pc.check_call_id
+  if again == 0L || again == older { panic("asked again") }
+  if pp_count_op(h.front, "openBi") != opened { panic("nothing sent on it meanwhile") }
+  let _ = p.dispatch_endpoint_done(zz_done(again, "", "false"), 1100L, PP_SECS)
+  if pp_count_op(h.front, "connect") != dialed + 1 { panic("request 2 dials the next process") }
+}
+
+test "zz12h: requests failing one after another hold a new one only as long as there are any in flight, each told by its own 3 s" (w : World) {
+  station_sys::set_world(w)
+  let h = pp_make("zz12h-older-bounded"); let p = h.plane; let rq = ReplyQueue::new(8)
+  zz_ask(p, rq, 1L, 1000L)
+  let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 1L), "", "{\"id\":519}"), 1000L, PP_SECS)
+  zz_to_read(p, 1L, 621L, 1000L)
+  for n in 2..<4 {
+    zz_ask(p, rq, n.to_int64(), 1000L)
+    zz_to_read(p, n.to_int64(), 620L + n.to_int64(), 1000L)
+  }
+  let pc = match p.net.pool.conns.get(pool_key("w1", PP_PEER, false)) { Some(v) => v; None => panic("pc") }
+  p.pool_peer_arrived(PP_PEER, 959L)
+  zz_ask(p, rq, 4L, 1001L)
+  let opened = pp_count_op(h.front, "openBi")
+  // Each probe is overtaken by one more failure, 2 s apart.
+  for n in 1..<4 {
+    let now = 1000L + 2000L * n.to_int64()
+    let probe = pc.check_call_id
+    let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, n.to_int64()), "connection lost", ""), now, PP_SECS)
+    let _ = p.dispatch_endpoint_done(zz_done(probe, "", "true"), now + 1L, PP_SECS)
+    if pc.check_call_id == 0L || pc.check_call_id == probe { panic("asked again after failure " + n.to_string()) }
+    if pp_count_op(h.front, "openBi") != opened { panic("request 4 held") }
+    p.pool_tick(now + 2L)
+  }
+  // (failed at 3000: told by its own deadline, 6000, though the connection was asked again twice since)
+  let first = zz_replied(rq)
+  if first != "err 1 connection lost" { panic("request 1 told in its own time: " + first) }
+  if zz_replied(rq) != "none" { panic("requests 2 and 3 wait yet") }
+  // None left in flight: the next answer stands, and request 4 goes.
+  let _ = p.dispatch_endpoint_done(zz_done(pc.check_call_id, "", "true"), 7010L, PP_SECS)
+  if pc.check_call_id != 0L { panic("asked no more") }
+  let two = zz_replied(rq); let three = zz_replied(rq)
+  if two != "err 2 connection lost" || three != "err 3 connection lost" { panic("requests 2 and 3 told: " + two + " / " + three) }
+  if pp_count_op(h.front, "openBi") != opened + 1 { panic("request 4 sent") }
+}

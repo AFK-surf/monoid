@@ -664,13 +664,14 @@ fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : 
   let mut first_sweep = true
   // (the first pass over every session failed: the next pass is over every one again)
   let mut all_again = false
-  let mut trimmed_idle = true
+  // (its opening read the schema: let go of should no work come)
+  let mut trimmed_idle = false
   while !host_runtime::cancelled(stop) {
     let (got, idle) = host_runtime::recv_trim_idle(
       trimmed_idle,
       fn() -> Option[Bool] { self.wake.recv() },
       fn(ms : Int64) -> Result[Option[Bool], Unit] { match timed_wake { Some(f) => f(ms); None => self.wake.recv_timeout(ms) } },
-      on_idle=fn() -> Unit { held.clear(); db.release_memory() },
+      on_idle=fn() -> Unit { held.clear(); db.rest() },
     )
     trimmed_idle = idle
     if got.is_none() || host_runtime::cancelled(stop) { break }

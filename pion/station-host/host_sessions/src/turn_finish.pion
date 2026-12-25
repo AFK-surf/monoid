@@ -109,6 +109,10 @@ fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : Str
 }
 
 fn finish_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String], now_ms : Int64, ran : Bool = false, comma_bridge : Option[host_connects::CommaBridge] = None, group_bridge : Option[host_connects::GroupBridge] = None, data : String = "", s_opt : Option[Scope] = None, keep_running : Bool = false, quiet~ : Bool = false, opener : Option[(String,String,String,String) -> Unit] = None, remote_live : Option[(String,String,String,String,String,Option[String],Option[String]) -> Unit] = None, fail_kind : TurnFailKind = TurnFailKind::Other, slack_live : Option[(String,String,String,String,SlackLiveAction) -> Unit] = None, owner : Option[TurnOwner] = None, lengths~ : Option[TranscriptLengthsGatherer] = None, said~ : Option[(String, station_store::EntryNotice)] = None) -> Result[Unit,String] {
+  match (error, w_opt, owner) {
+    (Some(e_said), Some(w), Some(o)) if e_said == TURN_CUT_OFF => { end_cut_off(w, e, db, o, key, turn); return Ok(()) }
+    _ => ()
+  }
   let words = match w_opt {
     Some(w) if data != "" => Some(host_upkeep::config_lang(w, data))
     _ => None

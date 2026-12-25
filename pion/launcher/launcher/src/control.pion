@@ -13,16 +13,20 @@ fn abandon_reason(a : Child, why : String) -> String {
   if a.start_phase != "" { "ready_timeout_" + a.start_phase } else { "ready_timeout" }
 }
 
+// The new station `a` did not take over: said in run/handoff-failed, for the installer that put its release in place to
+// put the one before back. Where the one before has gone already (`a.handed`), the next start waits for that.
+fn not_taken_over(w : World, s : State, a : Child, t : Int64, why : String) -> Unit {
+  failure(w, s, why)
+  if a.handed { s.rollback_at = t + s.times.rollback }
+}
+
 fn abandon(w : World, s : State, a : Child, t : Int64, why : String) -> Unit {
   if a.ending { return }
   a.ending = true
   a.killed = true
   a.reason = abandon_reason(a, why)
   a.by = t + s.times.kill_grace
-  if why != "" && (a.handed || s.next.id == a.id) {
-    failure(w, s, why)
-    if a.handed { s.rollback_at = t + s.times.rollback }
-  }
+  if why != "" && (a.handed || s.next.id == a.id) { not_taken_over(w, s, a, t, why) }
   let _ = terminate(a.id, 1)
 }
 

@@ -10,6 +10,10 @@
   `Out`, never what it made of a half-read snapshot. Never arm a budget by hand (`sqlite_ffi::Db::budget_arm`).
 - A connection stopped on a word (`Db::stop_on`) is looked at by the same handler as a budget, armed or not: arming and
   letting go of a budget never drops it, nor the busy timeout it read.
+- A long-lived connection its thread may leave idle is let rest there (`Db::rest`; `host_runtime::recv_rest_idle`,
+  `recv_trim_idle`'s `on_idle`), on that thread, after `IDLE_TRIM_WAIT_MS`: each keeps a parsed schema of its own, about
+  4 MiB, nearly all of it triggers. Not the sessions actor's writer, nor one read every few seconds: the next statement
+  reads the schema again (tens of ms).
 - Every statement is measured into `sqlite_ffi`'s meter by its fingerprint (literals and parameters made `?`): never
   put a value it was given in what the meter says.
 - Ask what `sqlite_master` holds through `Db::has_schema`/`sqlite_master_sql` (`schema.pion`): kept by the connection

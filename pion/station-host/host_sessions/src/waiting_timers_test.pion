@@ -256,7 +256,7 @@ test "keep_usage attributes quota to active turn profile even after sessions.pro
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "P1-R2: resolve_due_refill resumes elapsed single-profile rate_limit with GO_ON_AFTER_SPENT and anchors recent ended_at to ended_at + SPENT_FOR_MS" (w : World) {
+test "P1-R2: resolve_due_refill resumes elapsed single-profile rate_limit with GO_ON_AFTER_REFILL and anchors recent ended_at to ended_at + SPENT_FOR_MS" (w : World) {
   station_sys::set_world(w)
   let data = scratch("wt-refill-r2")
   let db = wt_setup_db(data)
@@ -296,7 +296,7 @@ test "P1-R2: resolve_due_refill resumes elapsed single-profile rate_limit with G
   match resolve_due_refill(db, cfg, owner, "chat:refill_due", srow1, last1, now_ms, now_mono) {
     Some((kind, body)) => {
       debug_assert(kind == "resume", "expected resume turn kind, got " + kind)
-      debug_assert(body == station_drivers::GO_ON_AFTER_SPENT, "expected GO_ON_AFTER_SPENT body")
+      debug_assert(body == station_drivers::GO_ON_AFTER_REFILL, "expected GO_ON_AFTER_REFILL body")
     }
     None => panic("elapsed single-profile rate_limit must resume immediately instead of re-arming")
   }
@@ -406,7 +406,7 @@ test "an allowance read with room again wakes a waiting chat, no sooner than its
   let srow = ma_row(db, "SELECT * FROM sessions WHERE key='s-wait'")
   let last = ma_row(db, "SELECT * FROM turns WHERE id='t-wait'")
   let judged = resolve_due_refill(db, cfg, owner, "s-wait", srow, last, now + 60_000L, mono + 60_000L)
-  debug_assert(judged == Some(("resume", station_drivers::GO_ON_AFTER_SPENT)), "due, it goes on instead of waiting for the time expected before")
+  debug_assert(judged == Some(("resume", station_drivers::GO_ON_AFTER_REFILL)), "due, it goes on instead of waiting for the time expected before")
 
   // Another account it may move to, long after: at once. One it is pinned away from: not at all.
   mad_seed_quota(db, "cc1", 100, now + 7_200_000L, now + 90_000L)
