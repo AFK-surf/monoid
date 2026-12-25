@@ -14,6 +14,7 @@ and `ci_core_reach.join` takes them. With `--no-run` there is no test to run bes
 """
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import re
@@ -109,6 +110,15 @@ def _stop(runs: list[Run]) -> None:
         run.signal(signal.SIGKILL)
 
 
+def _tally(joined: bytes, said: list[str], baseline: Path) -> str:
+    """How many tests ran, and how many the baseline spared, by whose run where it says (`ci_core_reach.py take-pr`)."""
+    ran = sum(int(n) for out in said for n in re.findall(r"^test result: ok\. ([0-9]+) passed; 0 failed$", out, re.M))
+    held = sum(len(package.get("tests", [])) for package in json.loads(joined)["packages"])
+    run = baseline.with_name("run")
+    by = f"the pull request's own run {run.read_text().strip()}" if run.is_file() else "an earlier run"
+    return f"client-core tests: {ran} run, {max(0, held - ran)} not run again, as they passed in {by}"
+
+
 def test(pionc: str, args: list[str], reach_out: Path | None, tmp: Path) -> int:
     env = {**os.environ, "PION_CAS_TRACE": "1"}
     baseline = _take(args, "--affected-from")
@@ -159,6 +169,8 @@ def test(pionc: str, args: list[str], reach_out: Path | None, tmp: Path) -> int:
             part = reach_out.with_suffix(".part")
             part.write_bytes(joined)
             os.replace(part, reach_out)
+            if baseline is not None:
+                print(_tally(joined, [run.output() for run in runs], Path(baseline)), flush=True)
     return 0
 
 

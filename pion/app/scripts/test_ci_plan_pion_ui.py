@@ -13,10 +13,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ci_core_reach  # noqa: E402
 from ci_plan_pion_ui import (
     ALL_KEYS,
     ALL_TRIGGER_EXACT,
@@ -5530,7 +5532,8 @@ class PlanLaneGatesTest(unittest.TestCase):
             os.makedirs(reach_dir, exist_ok=True)
             reach_file = os.path.join(reach_dir, "reach.json")
             cases = [
-                ("pull_request", "refs/pull/1/merge", True, True, False, False),
+                ("pull_request", "refs/pull/1/merge", True, True, True, False),
+                ("pull_request", "refs/pull/1/merge", False, False, True, False),
                 ("merge_group", "refs/heads/gh-readonly-queue/main/pr-1", True, True, True, False),
                 ("merge_group", "refs/heads/gh-readonly-queue/main/pr-1", False, False, True, False),
                 ("push", "refs/heads/main", True, True, True, True),
@@ -5634,6 +5637,112 @@ class PlanLaneGatesTest(unittest.TestCase):
                     else:
                         base = {"queue": os.path.join(rtmp, "queue-reach.json"), "main": os.path.join(cached, "reach.json")}
                         self.assertEqual(re.findall(r"--affected-from (\S+)", p.stdout), [base[want]] if want in base else [])
+
+            # The queue's run takes the pull request's own snapshot before any other, waits for it while it is being taken,
+            # and does without it where it is not there whole. No other event reads one.
+            for n, (ev, ref, left, want) in enumerate([
+                (*mg, "whole", "pr"), (*mg, "coming", "pr"), (*mg, "empty", "queue"), (*mg, "none", "queue"),
+                (*pr, "whole", "queue"), (*main, "whole", "queue"),
+                ("schedule", "refs/heads/main", "whole", "all"), ("workflow_dispatch", "refs/heads/main", "whole", "all"),
+            ]):
+                with self.subTest(event=ev, left=left):
+                    rtmp = os.path.join(tmp, f"own-{n}")
+                    own = os.path.join(rtmp, "pr-reach")
+                    os.makedirs(rtmp)
+                    for name, text in (("queue-reach.json", "queue"), ("queue-reach.commits", f"{head}\n"), ("pr-reach.log", "SAID\n")):
+                        with open(os.path.join(rtmp, name), "w", encoding="utf-8") as rf:
+                            rf.write(text)
+                    taking = None
+                    if left == "coming":
+                        taking = subprocess.Popen(["bash", "-c", 'read -r _; mkdir "$0.part"; echo x > "$0.part/reach.json"; mv "$0.part" "$0"', own],
+                                                  stdin=subprocess.PIPE)
+                        with open(os.path.join(rtmp, "pr-reach.pid"), "w", encoding="utf-8") as rf:
+                            rf.write(str(taking.pid))
+                    elif left != "none":
+                        os.makedirs(own)
+                        with open(os.path.join(own, "reach.json"), "w", encoding="utf-8") as rf:
+                            rf.write("x" if left == "whole" else "")
+                    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.path.join(tmp, "own-home"), "RUNNER_TEMP": rtmp,
+                           "GITHUB_EVENT_NAME": ev, "GITHUB_REF": ref, "QUEUE_SHA": "", "MAIN_PLANNED": "true"}
+                    # (the taking goes on only once the block begins to wait for it)
+                    waits = 'timeout() { echo go >&9; command timeout 30 "${@:2}"; }\n'
+                    if taking:
+                        # (reaped as it ends: `tail` takes a dead child nobody waited for as running)
+                        reaped = threading.Thread(target=taking.wait)
+                        reaped.start()
+                        p = subprocess.run(["bash", "-c", waits + harness], env=env, text=True, capture_output=True, check=True,
+                                           close_fds=False, preexec_fn=lambda: os.dup2(taking.stdin.fileno(), 9))
+                        taking.stdin.close()
+                        reaped.join()
+                    else:
+                        p = subprocess.run(["bash", "-c", harness], env=env, text=True, capture_output=True, check=True)
+                    base = {"queue": os.path.join(rtmp, "queue-reach.json"), "pr": os.path.join(own, "reach.json")}
+                    self.assertEqual(re.findall(r"--affected-from (\S+)", p.stdout), [base[want]] if want in base else [], p.stdout)
+                    self.assertEqual("SAID" in p.stdout, ev == "merge_group", p.stdout)
+                    self.assertIn("--write-reach", p.stdout)
+
+        # What is told of the sources is all that the job copies for the tests, and what sets them up and runs them.
+        copied = [f"pion/{name}" for name in re.search(r"cp -a pion/\{([^}]*)\} \"\$test_root/pion/\"", job).group(1).split(",")]
+        copied += re.findall(r"cp -a ([^\s{]+) \"\$test_root/", job)
+        self.assertEqual(job.count("cp -a "), 2)
+        read = {".github/workflows/pion-ui.yml", ".node-version", *copied, *(path for path in re.findall(r"uses: \./(\S+)", job)),
+                *re.findall(r"(?<![\w/$])scripts/[\w-]+\.sh", _code_of(job)), "pion/app/TOOLCHAIN", "pion/app/TOOLCHAIN_SEED",
+                *(["pion/app/scripts"] if "pion/app/scripts/" in _code_of(job) else [])}
+        self.assertIn("pion/client-core", read)
+        self.assertEqual(set(ci_core_reach.SOURCES), read)
+
+        # A pull request leaves its snapshot with its inputs, only where its tests passed the first time and it is no
+        # fork's; the job of the queue alone asks for one.
+        def step(name):
+            return re.search(rf"^      - name: {re.escape(name)}.*?(?=^      - |\Z)", job, re.DOTALL | re.MULTILINE).group(0)
+
+        keep = step("Keep the client-core reach snapshot for the queue's run of this pull request")
+        self.assertEqual(re.search(r"^        if: (.*)$", keep, re.MULTILINE).group(1).split(" && "), [
+            "github.event_name == 'pull_request'", "github.event.pull_request.head.repo.full_name == github.repository",
+            "!startsWith(github.head_ref, 'fork-pr-')", "steps.test.outcome == 'success'",
+            "steps.test.outputs.keep_record == 'true'", "github.run_attempt == 1"])
+        for want in ("uses: actions/upload-artifact@v7", "continue-on-error: true", "name: client-core-pr-reach\n", "/pr-record/\n"):
+            self.assertIn(want, keep)
+        kept = re.search(r"^          (if \{ \[ \"\$GITHUB_EVENT_NAME\" = merge_group \].*?^          fi)$", job, re.DOTALL | re.MULTILINE).group(1)
+        tell = re.search(r"^        run: \|\n(.*)", step("Tell what the client core's tests depend on"), re.DOTALL | re.MULTILINE).group(1)
+        tell = re.sub(r"^      #.*\n", "", tell, flags=re.MULTILINE)
+        with tempfile.TemporaryDirectory() as tmp:
+            for n, (ev, rc, left, files, want) in enumerate([
+                ("pull_request", 0, 60, "reach inputs", {"keep_reach", "keep_record"}), ("pull_request", 0, 60, "reach", {"keep_reach"}),
+                ("pull_request", 0, 60, "inputs", set()), ("pull_request", 1, 60, "reach inputs", set()),
+                ("pull_request", 0, 7, "reach inputs", set()), ("merge_group", 0, 60, "reach inputs", {"keep_reach"}),
+                ("push", 0, 60, "reach inputs", set()),
+            ]):
+                with self.subTest(event=ev, rc=rc, left=left, files=files):
+                    rtmp = os.path.join(tmp, str(n))
+                    os.makedirs(rtmp)
+                    for name in files.split():
+                        with open(os.path.join(rtmp, f"client-core-{name}.json"), "w", encoding="utf-8") as rf:
+                            rf.write(name)
+                    out = os.path.join(rtmp, "out")
+                    open(out, "w").close()
+                    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "RUNNER_TEMP": rtmp, "GITHUB_EVENT_NAME": ev, "GITHUB_OUTPUT": out,
+                           "RC": str(rc), "JOB_END": str(1000 + left), "T2": "1000"}
+                    subprocess.run(["bash", "-euo", "pipefail", "-c", kept], env=env, check=True)
+                    with open(out, encoding="utf-8") as rf:
+                        self.assertEqual({line.removesuffix("=true\n") for line in rf}, want)
+                    record = os.path.join(rtmp, "pr-record")
+                    self.assertEqual(sorted(os.listdir(record)) if os.path.isdir(record) else [],
+                                     ["inputs.json", "reach.json"] if "keep_record" in want else [])
+            for ev in ("pull_request", "merge_group"):
+                with self.subTest(tell=ev):
+                    rtmp = os.path.join(tmp, ev)
+                    os.makedirs(os.path.join(rtmp, "bin"))
+                    for name, text in (("python3", 'echo "$*" >> "$RUNNER_TEMP/asked"'), ("nohup", "shift 8; exec \"$@\"")):
+                        path = os.path.join(rtmp, "bin", name)
+                        with open(path, "w", encoding="utf-8") as rf:
+                            rf.write(f"#!/bin/sh\n{text}\n")
+                        os.chmod(path, 0o755)
+                    env = {"PATH": os.path.join(rtmp, "bin") + ":" + os.environ.get("PATH", "/usr/bin:/bin"), "RUNNER_TEMP": rtmp, "GITHUB_EVENT_NAME": ev}
+                    subprocess.run(["bash", "-euo", "pipefail", "-c", tell + "\nwait\n"], env=env, check=True)
+                    with open(os.path.join(rtmp, "asked"), encoding="utf-8") as rf:
+                        asked = [re.search(r"ci_core_reach\.py (\S+)", line).group(1) for line in rf]
+                    self.assertEqual(asked, ["inputs", "take-pr"] if ev == "merge_group" else ["inputs"])
 
         # pack-ci skips --used-since when an incremental main push ran.
         m_used = re.search(
