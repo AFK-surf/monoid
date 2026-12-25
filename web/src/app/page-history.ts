@@ -81,7 +81,12 @@ export class PageHistory {
   #put(path: string): void {
     const state = this.#port.state();
     if (this.#port.here() === path && numberOf(state) === this.#at) return;
-    this.#port.replace({ ...(typeof state === "object" && state !== null ? state : {}), sf: this.#at }, path);
+    const base = typeof state === "object" && state !== null && !Array.isArray(state) ? state : {};
+    try {
+      this.#port.replace({ ...base, sf: this.#at }, path);
+    } catch {
+      // Browser refused replaceState (for example rate-limited): keep draining and let the next update put it right.
+    }
   }
 
   /** The app says where it is. */
@@ -97,18 +102,32 @@ export class PageHistory {
   #placeNow(place: Place): void {
     if (place.kind === "go" && place.by !== 0) {
       // The browser may resolve another history.go against the same entry until this one lands.
-      this.#port.go(place.by);
+      // Arm the expected landing before calling history.go so a synchronous popstate matches it cleanly.
       const timer = setTimeout(() => {
         // A traversal the browser ignores, for example past the end, never sends popstate.
         this.#landing = null;
         this.#drain();
       }, LANDING_TIMEOUT_MS);
-      this.#landing = { at: this.#at + place.by, path: place.path, timer };
+      const landing = { at: this.#at + place.by, path: place.path, timer };
+      this.#landing = landing;
+      try {
+        this.#port.go(place.by);
+      } catch {
+        if (this.#landing === landing) {
+          clearTimeout(timer);
+          this.#landing = null;
+        }
+      }
       return;
     }
     if (place.kind === "push") {
-      this.#at += 1;
-      this.#port.push({ sf: this.#at }, place.path);
+      const next = this.#at + 1;
+      try {
+        this.#port.push({ sf: next }, place.path);
+        this.#at = next;
+      } catch {
+        // Browser refused pushState (for example rate-limited): keep #at aligned with the actual current entry.
+      }
       return;
     }
     this.#put(place.path);
