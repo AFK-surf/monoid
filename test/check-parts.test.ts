@@ -449,6 +449,8 @@ test("the Linux probe rejects unmarked steps and each independent parser gate", 
   const path = "station/test/foo.test.ts";
   assert.equal(probe(path, true), "inline");
   assert.equal(probe(path, false), "linux");
+  assert.equal(probe("pion/client-core/packages/sync/src/baz_test.pion", false), "inline");
+  assert.equal(probe("pion/station-host/host_sessions/src/foo_test.pion", true), "inline");
   assert.equal(probe("pion/client-core/scripts/gen-pc-scale-fixture.mjs", true), "linux");
   assert.equal(probe("scripts/station-slice.sh", true), "linux");
   const marker = 'step --inline "AGENTS.md paths and sizes"';
@@ -510,6 +512,37 @@ test("plan and base together run each shared guard once", () => {
     assert.equal(combined.length, 10);
     assert.equal(new Set(combined).size, 10);
     assert.deepEqual(calls(run("ts", "false")), expected);
+
+    // Mixed change including pion *_test.pion: plan runs the inline pion-unit guard, check-base runs the main guard.
+    const pionInline = check.slice(check.indexOf("  parser_gates\n"), check.indexOf("  # The share card's looks' files"));
+    const mixedScript = [
+      check.match(/^touches\(\).*$/m)![0], check.match(/^touches_but\(\).*$/m)![0], check.match(/^part\(\).*$/m)![0],
+      'mode=full range=HEAD~1..HEAD tmp=$1 tests_ran=0 changed=$2',
+      'parsed() { echo "$1"; }', 'step() { echo "$2"; }',
+      gates, "if part ts; then\n" + pionInline + "\nfi", station,
+    ].join("\n");
+    const runMixed = (
+      parts: string, base: string, noPrep: string, withoutPionUnit = "",
+      changedFiles = "station/test/foo.test.ts\npion/station-host/host_sessions/src/foo_test.pion",
+    ) =>
+      calls(execFileSync("sh", ["-ec", mixedScript, "sh", dir, changedFiles], {
+        encoding: "utf8", env: { ...process.env, STILLFAIL_CHECK_PART: parts, STILLFAIL_CHECK_LINUX_RUNS: "0",
+          STILLFAIL_NO_PREP: noPrep, STILLFAIL_CHECK_BASE_RUNS: base,
+          STILLFAIL_TEST_SLEEPS_WITHOUT_PION_UNIT: withoutPionUnit },
+      }));
+    assert.deepEqual(runMixed("ts", "true", "1"), ["the tests' real waits only fall (pion unit tests)"]);
+    assert.deepEqual(runMixed("station core cloud-tests", "", "", "1"), ["the tests' real waits only fall (scripts/test-sleeps.allow.json)"]);
+    // Editing allow.json/test-sleeps.ts with check-base delegation must still run --only-pion-unit inline in plan.
+    const allowChange = "station/src/cli.ts\nscripts/test-sleeps.allow.json";
+    assert.deepEqual(runMixed("ts", "true", "1", "", allowChange), ["the tests' real waits only fall (pion unit tests)"]);
+    assert.ok(runMixed("station core cloud-tests", "", "", "1", allowChange).includes("the tests' real waits only fall (scripts/test-sleeps.allow.json)"));
+    // Direct check-linux (no delegation, full checkout) runs only the full guard once.
+    assert.deepEqual(runMixed("ts", "false", ""), ["the tests' real waits only fall (scripts/test-sleeps.allow.json)"]);
+    // Direct pion-unit-only change runs only the inline guard.
+    assert.deepEqual(
+      runMixed("ts", "false", "1", "", "pion/app/packages/sfpages/src/bar_test.pion"),
+      ["the tests' real waits only fall (pion unit tests)"],
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
