@@ -8,7 +8,7 @@
 # - A trial (the default) ends in `trial`: the result, encrypted to the one-time public key it was started with. It
 #   releases and deploys nothing. Only `release` may write releases, and only when the run is not a trial.
 #
-# The downloads people use are served by the monoid.link Worker (deploy-link.yml), not from the GitHub release.
+# The downloads people use are served from this GitHub release (tag monoid-link-cli-v<version>, prerelease, not latest).
 name: release-link-cli
 
 on:
@@ -415,7 +415,71 @@ jobs:
             exit 1
           fi
           cd "$RUNNER_TEMP/cli"
+          notes="$RUNNER_TEMP/release-notes.md"
+          cat <<'NOTES_EOF' > "$notes.tmpl"
+          The `monoid-link` command line (version `__VERSION__`) for macOS 14+ and Linux (glibc 2.28+), MIT License.
+
+          **Windows is not supported yet.**
+
+          Release assets:
+          - `monoid-link-darwin-arm64` (macOS, Apple Silicon)
+          - `monoid-link-darwin-x64` (macOS, Intel)
+          - `monoid-link-linux-arm64` (Linux, arm64, glibc 2.28+)
+          - `monoid-link-linux-x64` (Linux, x64, glibc 2.28+)
+          - `SHA256SUMS` (SHA-256 checksums for all files)
+          - `THIRD_PARTY_NOTICES.txt` (licenses and notices)
+
+          ### Install (single self-contained command)
+
+          Run this entire block at once. It detects your platform, downloads the binary and `SHA256SUMS` into a temporary directory, verifies the SHA-256 checksum before installing, installs to `$HOME/.local/bin/monoid-link`, and checks the version by full path:
+
+          ```sh
+          sh -eu <<'INSTALL_EOF'
+          OS="$(uname -s)"
+          ARCH="$(uname -m)"
+          case "$OS-$ARCH" in
+            Darwin-arm64) FILE="monoid-link-darwin-arm64" ;;
+            Darwin-x86_64) FILE="monoid-link-darwin-x64" ;;
+            Linux-aarch64|Linux-arm64) FILE="monoid-link-linux-arm64" ;;
+            Linux-x86_64|Linux-amd64) FILE="monoid-link-linux-x64" ;;
+            *)
+              echo "Unsupported platform: $OS $ARCH (supported: macOS 14+ arm64/x64, Linux glibc 2.28+ arm64/x64; Windows is not supported yet)" >&2
+              exit 1
+              ;;
+          esac
+          BASE="https://github.com/AFK-surf/monoid/releases/download/__TAG__"
+          TMP="$(mktemp -d)"
+          trap 'rm -rf "$TMP"' EXIT HUP INT TERM
+          curl -fsSL "$BASE/$FILE" -o "$TMP/$FILE"
+          curl -fsSL "$BASE/SHA256SUMS" -o "$TMP/SHA256SUMS"
+          EXPECTED="$(awk -v f="$FILE" '{ sub(/\r$/, ""); if ($2 == f) print $1 }' "$TMP/SHA256SUMS")"
+          if [ -z "$EXPECTED" ] || [ "$(printf '%s\n' "$EXPECTED" | wc -l | tr -d ' ')" != "1" ]; then
+            echo "Missing or ambiguous checksum for $FILE in SHA256SUMS" >&2
+            exit 1
+          fi
+          if command -v sha256sum >/dev/null 2>&1; then
+            ACTUAL="$(sha256sum "$TMP/$FILE" | awk '{print $1}')"
+          elif command -v shasum >/dev/null 2>&1; then
+            ACTUAL="$(shasum -a 256 "$TMP/$FILE" | awk '{print $1}')"
+          else
+            echo "Need sha256sum or shasum to verify $FILE" >&2
+            exit 1
+          fi
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "Checksum mismatch for $FILE: expected $EXPECTED, got $ACTUAL" >&2
+            exit 1
+          fi
+          DEST="$HOME/.local/bin"
+          mkdir -p "$DEST"
+          install -m 755 "$TMP/$FILE" "$DEST/monoid-link"
+          "$HOME/.local/bin/monoid-link" --version
+          INSTALL_EOF
+          ```
+
+          If `monoid-link` is not on your `PATH`, use the full path `"$HOME/.local/bin/monoid-link"` for all subsequent commands (for example `"$HOME/.local/bin/monoid-link" room join ...`), or add `$HOME/.local/bin` to your shell `PATH`.
+          NOTES_EOF
+          sed -e "s/__VERSION__/$VERSION/g" -e "s/__TAG__/$tag/g" "$notes.tmpl" > "$notes"
           gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
             --title "monoid-link command line $VERSION" \
-            --notes "The monoid-link command line for macOS 14 or later and Linux (glibc 2.28 or later), MIT License. SHA256SUMS lists the checksums." \
+            --notes-file "$notes" \
             monoid-link-* SHA256SUMS THIRD_PARTY_NOTICES.txt
