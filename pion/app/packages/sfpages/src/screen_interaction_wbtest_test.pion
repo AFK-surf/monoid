@@ -439,3 +439,320 @@ test "全屏 sideways, 左键 floating held: read out pressed while held, let go
   if !(pressed_of(r, left) == Some(false)) { panic("assert_eq failed at screen_interaction_wbtest.mbt:432") }
   screen_done(r.t)
 }
+
+///|
+/// A simulator or Android screen live on a phone, driven directly (no trackpad).
+fn simulator_touch_live(r : ScreenRig) -> Unit {
+  r.state("live", others=[], more=({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("simulator"))]; collections::ordered_map_from_array(pairs) }))
+  r.config()
+  r.frame(1000.0)
+  r.t.run_for(screen_double_tap_ms)
+}
+
+///|
+/// Pointer events since input `from`: each (kind, buttons, x, y).
+fn ScreenRig::ptr_xy_since(self : ScreenRig, from : Int) -> Array[(String, Int, Double, Double)] {
+  let ins = self.inputs()
+  let out : Array[(String, Int, Double, Double)] = []
+  for i in from..<ins.length() {
+    let j = ins[i]
+    if settings::text(Some(j), "t") == "pointer" {
+      out.push((kind_of_input(j), settings::number(Some(j), "buttons").to_int(), settings::number(Some(j), "x"), settings::number(Some(j), "y")))
+    }
+  }
+  out
+}
+
+///|
+/// Key events since input `from`: each (kind, key).
+fn ScreenRig::key_names_since(self : ScreenRig, from : Int) -> Array[(String, String)] {
+  let ins = self.inputs()
+  let out : Array[(String, String)] = []
+  for i in from..<ins.length() {
+    let j = ins[i]
+    if settings::text(Some(j), "t") == "key" {
+      out.push((kind_of_input(j), settings::text(Some(j), "key")))
+    }
+  }
+  out
+}
+
+///|
+/// Type and kind pairs for every input since `from`: (t, kind, buttons_or_key).
+fn ScreenRig::events_since(self : ScreenRig, from : Int) -> Array[(String, String, Int)] {
+  let ins = self.inputs()
+  let out : Array[(String, String, Int)] = []
+  for i in from..<ins.length() {
+    let j = ins[i]
+    out.push((settings::text(Some(j), "t"), kind_of_input(j), settings::number(Some(j), "buttons").to_int()))
+  }
+  out
+}
+
+///|
+test "simulator and android direct touch: hold in place sends primary down with TextHandleMove (no LongPress), stays still, releases at down coords, and pairs modifiers" {
+  for sid in ["simulator:ios-1", "android:emu-5554"] {
+    let r = screen_rig(screen=sid)
+    simulator_touch_live(r)
+    let (px, py) = r.at(0.5, 0.5)
+    let from = r.inputs().length()
+    r.t.press_at(px, py)
+    r.t.run_for(screen_hold_ms)
+    let held = r.ptr_xy_since(from)
+    if !(held.length() == 1 && held[0].0 == "down" && held[0].1 == btn_primary) { panic(sid + " hold presses while down: \{held.length()}") }
+    if !(r.t.haptics().contains(ui::Haptic::TextHandleMove)) { panic(sid + " no TextHandleMove haptic") }
+    if r.t.haptics().contains(ui::LongPress) { panic(sid + " unexpected LongPress haptic") }
+    r.t.run_for(200.0)
+    if !(r.ptr_xy_since(from).length() == 1) { panic(sid + " unexpected event while still holding") }
+    r.t.release(px, py)
+    let done = r.ptr_xy_since(from)
+    if !(done.length() == 2 && done[1].0 == "up" && done[1].1 == btn_primary) { panic(sid + " hold release presses mismatch: \{done.length()}") }
+    if !(done[0].2 == done[1].2 && done[0].3 == done[1].3) { panic(sid + " release coords differed from down") }
+    if collections::arr_iter(done).any(fn(p) { p.1 == btn_secondary }) { panic(sid + " sent secondary button") }
+    screen_done(r.t)
+  }
+
+  // With mod_shift: key down -> pointer down -> pointer up -> key up
+  let r = screen_rig(screen="simulator:ios-1")
+  simulator_touch_live(r)
+  r.ui().held.press(mod_shift)
+  let (px, py) = r.at(0.5, 0.5)
+  let from = r.inputs().length()
+  r.t.press_at(px, py)
+  r.t.run_for(screen_hold_ms)
+  r.t.release(px, py)
+  let evs = r.events_since(from)
+  if !(evs == [("key", "down", 0), ("pointer", "down", btn_primary), ("pointer", "up", btn_primary), ("key", "up", 0)]) {
+    panic("modifier pairing order mismatch: \{evs.length()}")
+  }
+  if !(r.key_names_since(from) == [("down", "Shift"), ("up", "Shift")]) { panic("Shift key mismatch") }
+  screen_done(r.t)
+}
+
+///|
+test "simulator and android direct touch: hold deadzone suppresses jitter moves and edge pan until sliding past slop" {
+  // 1. Pre-trigger drift 10 px (< slop), trigger down, post-trigger jitter +1 px and +6 px: zero move, up == down coords
+  let r = screen_rig(screen="android:emu-5554")
+  simulator_touch_live(r)
+  let (px, py) = r.at(0.4, 0.5)
+  let from = r.inputs().length()
+  r.t.press_at(px, py)
+  r.t.move_to(px + 10.0, py)
+  r.t.run_for(screen_hold_ms)
+  let at_down = r.ptr_xy_since(from)
+  if !(at_down.length() == 1 && at_down[0].0 == "down" && at_down[0].1 == btn_primary) { panic("pre-drift hold did not press primary") }
+  r.t.move_to(px + 11.0, py)
+  r.t.move_to(px + 16.0, py)
+  if !(r.ptr_xy_since(from).length() == 1) { panic("micro-jitter after hold sent move") }
+  r.t.release(px + 16.0, py)
+  let done = r.ptr_xy_since(from)
+  if !(done.length() == 2 && done[1].0 == "up" && done[1].1 == btn_primary) { panic("deadzone release mismatch") }
+  if !(done[0].2 == done[1].2 && done[0].3 == done[1].3) { panic("deadzone release coords drifted from down") }
+  screen_done(r.t)
+
+  // 2. Zoomed 4x near right edge (15 px in): hold + 1 px jitter + 500 ms -> no edge pan, no move; then slide past slop -> moves and releases at new pos
+  let r = screen_rig(screen="simulator:ios-1")
+  simulator_touch_live(r)
+  let u = r.ui()
+  let (sx, sy) = u.stage_xy()
+  let (bw, bh) = (u.box_w.get(), u.box_h.get())
+  u.zoom.zoom_to(u.zoom.fit() * 4.0, bw / 2.0, bh / 2.0, false, at=r.t.ctx().moment())
+  r.t.draw()
+  let ex = sx + bw - 15.0
+  let ey = sy + bh / 2.0
+  let from = r.inputs().length()
+  r.t.press_at(ex, ey)
+  r.t.run_for(screen_hold_ms)
+  let shown_was = u.shown_at(r.t.time())
+  r.t.move_to(ex - 1.0, ey)
+  r.t.run_for(500.0)
+  if u.edge_pan.on { panic("edge pan started on jitter inside deadzone") }
+  if !(u.shown_at(r.t.time()) == shown_was) { panic("picture panned on jitter inside deadzone") }
+  if !(r.ptr_xy_since(from).length() == 1) { panic("edge jitter sent move") }
+  // Slide past screen_direct_slop (-60 px)
+  r.t.move_to(ex - 60.0, ey)
+  r.t.release(ex - 60.0, ey)
+  let dragged = r.ptr_xy_since(from)
+  if !(dragged.length() >= 3 && dragged[0].0 == "down" && dragged[dragged.length() - 1].0 == "up") { panic("drag after deadzone mismatch") }
+  if !(collections::arr_iter(dragged).filter(fn(p) { p.0 == "move" && p.1 == btn_primary }).count() >= 1) { panic("drag after deadzone sent no primary move") }
+  if !(dragged[dragged.length() - 1].2 < dragged[0].2) { panic("drag after deadzone did not displace x") }
+  screen_done(r.t)
+}
+
+///|
+test "simulator and android direct touch: DragIs::Off and second finger cleanly release primary and modifiers in both hold deadzone and active drag" {
+  for dragged in [false, true] {
+    let tag = if dragged { "mode1" } else { "mode7" }
+    // System cancel (DragIs::Off)
+    let r = screen_rig(screen="simulator:ios-1")
+    simulator_touch_live(r)
+    r.ui().held.press(mod_shift)
+    let (px, py) = r.at(0.5, 0.5)
+    let from = r.inputs().length()
+    r.t.press_at(px, py)
+    r.t.run_for(screen_hold_ms)
+    let end_x = if dragged { px + 40.0 } else { px }
+    if dragged {
+      r.t.move_to(end_x, py)
+    }
+    r.t.touch(3, end_x, py)
+    r.t.draw()
+    let ps = r.ptr_xy_since(from)
+    if !(ps[0].0 == "down" && ps[ps.length() - 1].0 == "up" && ps[ps.length() - 1].1 == btn_primary) { panic(tag + " cancel did not release primary") }
+    if !dragged && !(ps[0].2 == ps[ps.length() - 1].2 && ps[0].3 == ps[ps.length() - 1].3) { panic(tag + " cancel coords differed from down") }
+    if !(r.key_names_since(from) == [("down", "Shift"), ("up", "Shift")]) { panic(tag + " cancel did not pair Shift") }
+    screen_done(r.t)
+
+    // Second finger down
+    let r = screen_rig(screen="android:emu-5554")
+    simulator_touch_live(r)
+    r.ui().held.press(mod_shift)
+    let (ax, ay) = r.at(0.4, 0.5)
+    let (bx, by) = r.at(0.6, 0.5)
+    let from = r.inputs().length()
+    r.t.press_at(ax, ay)
+    r.t.run_for(screen_hold_ms)
+    let cur_x = if dragged { ax + 40.0 } else { ax }
+    if dragged {
+      r.t.move_to(cur_x, ay)
+    }
+    r.t.touch(4, bx, by)
+    r.t.draw()
+    let ps = r.ptr_xy_since(from)
+    if !(ps[0].0 == "down" && ps[ps.length() - 1].0 == "up" && ps[ps.length() - 1].1 == btn_primary) { panic(tag + " second finger did not release primary") }
+    if !dragged && !(ps[0].2 == ps[ps.length() - 1].2 && ps[0].3 == ps[ps.length() - 1].3) { panic(tag + " second finger coords differed from down") }
+    if !(r.key_names_since(from) == [("down", "Shift"), ("up", "Shift")]) { panic(tag + " second finger did not pair Shift") }
+    r.t.touch(6, bx, by)
+    r.t.release(cur_x, ay)
+    if !(r.ptr_xy_since(from).length() == ps.length()) { panic(tag + " extra pointer event after second finger release") }
+    screen_done(r.t)
+  }
+}
+
+///|
+test "simulator and android direct touch: hold in letterbox sends no input and triggers no haptic" {
+  let r = screen_rig(screen="simulator:ios-1")
+  simulator_touch_live(r)
+  let shown = r.ui().shown(r.t.ctx())
+  let (sx, sy) = r.ui().stage_xy()
+  let outside_y = sy + sf::dmax(4.0, shown.y / 2.0)
+  if !(outside_y < sy + shown.y) { panic("expected top letterbox band") }
+  let from = r.inputs().length()
+  r.t.press_at(sx + shown.x + shown.w / 2.0, outside_y)
+  r.t.run_for(screen_hold_ms + 50.0)
+  r.t.release(sx + shown.x + shown.w / 2.0, outside_y)
+  if !(r.ptr_xy_since(from).length() == 0) { panic("letterbox hold sent pointer input") }
+  if !r.t.haptics().is_empty() { panic("letterbox hold triggered haptic") }
+  screen_done(r.t)
+}
+
+///|
+test "losing control before hold fires cancels gesture cleanly even if control returns before lift (direct and trackpad)" {
+  // 1. Simulator direct touch, control lost and NOT restored: no haptics, no ripple, modifier kept, no input
+  let r = screen_rig(screen="simulator:ios-1")
+  simulator_touch_live(r)
+  r.ui().held.press(mod_shift)
+  let (px, py) = r.at(0.5, 0.5)
+  let from = r.inputs().length()
+  r.t.press_at(px, py)
+  r.t.run_for(screen_hold_ms / 2.0)
+  r.state("live", control=false, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("simulator"))]))
+  r.t.run_for(screen_hold_ms)
+  r.t.release(px, py)
+  if !(r.inputs().length() == from) { panic("lost control before hold sent input") }
+  if !r.t.haptics().is_empty() { panic("lost control before hold triggered haptic") }
+  if !(r.ui().ripple.untracked() is Option::None) { panic("lost control before hold triggered ripple") }
+  if r.ui().gesture.mods_down { panic("lost control before hold left mods_down true") }
+  screen_done(r.t)
+
+  // 2. Simulator direct touch, control lost before hold and restored before release (still, and after dragging past slop)
+  for drag_while_lost in [false, true] {
+    let r = screen_rig(screen="simulator:ios-1")
+    simulator_touch_live(r)
+    let (px, py) = r.at(0.5, 0.5)
+    let from = r.inputs().length()
+    r.t.press_at(px, py)
+    r.t.run_for(screen_hold_ms / 2.0)
+    r.state("live", control=false, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("simulator"))]))
+    let end_x = if drag_while_lost { px + 40.0 } else { px }
+    if drag_while_lost {
+      r.t.move_to(end_x, py)
+    }
+    r.state("live", control=true, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("simulator"))]))
+    // Press a fresh modifier after control returns: releasing the old cancelled finger must not consume it
+    r.ui().held.press(mod_shift)
+    r.t.run_for(screen_hold_ms)
+    r.t.release(end_x, py)
+    if !(r.inputs().length() == from) { panic("restored control after pre-hold loss sent orphan input") }
+    if !r.t.haptics().is_empty() { panic("restored control after pre-hold loss triggered haptic") }
+    if !r.ui().held.holds(mod_shift) { panic("restored control after pre-hold loss consumed fresh modifier") }
+    screen_done(r.t)
+  }
+
+  // 3. Desktop trackpad, control lost before hold and restored before release: zero clicks, zero orphan input
+  let r = screen_rig()
+  desktop_live(r)
+  r.t.run_for(screen_double_tap_ms)
+  let (px, py) = r.at(0.5, 0.5)
+  let from = r.inputs().length()
+  r.t.press_at(px, py)
+  r.t.run_for(screen_hold_ms / 2.0)
+  r.state("live", control=false, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  r.state("live", control=true, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  r.t.run_for(screen_hold_ms)
+  r.t.release(px, py)
+  if !(r.inputs().length() == from) { panic("trackpad restored control after pre-hold loss sent orphan input") }
+  if !r.t.haptics().is_empty() { panic("trackpad restored control after pre-hold loss triggered haptic") }
+  screen_done(r.t)
+}
+
+///|
+test "losing control during simulator hold and restoring control before lift emits no orphan move, up, or key up" {
+  for dragged in [false, true] {
+    let tag = if dragged { "mode1" } else { "mode7" }
+    let r = screen_rig(screen="simulator:ios-1")
+    simulator_touch_live(r)
+    r.ui().held.press(mod_shift)
+    let (px, py) = r.at(0.5, 0.5)
+    let from = r.inputs().length()
+    r.t.press_at(px, py)
+    r.t.run_for(screen_hold_ms)
+    if dragged {
+      r.t.move_to(px + 40.0, py)
+    }
+    let at_loss = r.inputs().length()
+    r.state("live", control=false, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("simulator"))]))
+    if r.ui().gesture.mode != 4 { panic(tag + " lost control during hold did not set mode=4") }
+    if r.ui().gesture.mods_down { panic(tag + " lost control during hold left mods_down true") }
+    r.state("live", control=true, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("simulator"))]))
+    r.t.move_to(px + 80.0, py)
+    r.t.release(px + 80.0, py)
+    if !(r.inputs().length() == at_loss) { panic(tag + " restored control sent orphan input") }
+    let ptrs = r.ptr_xy_since(from)
+    if !(ptrs[0].0 == "down" && ptrs[0].1 == btn_primary) { panic(tag + " initial down missing") }
+    if !(r.key_names_since(from) == [("down", "Shift")]) { panic(tag + " lost control changed key events") }
+    screen_done(r.t)
+  }
+}
+
+///|
+test "regression: simulator short tap stays primary tap and desktop direct touch hold stays secondary right-click" {
+  let r = screen_rig(screen="simulator:ios-1")
+  simulator_touch_live(r)
+  let from = r.inputs().length()
+  r.tap_at(0.5, 0.5)
+  if !(presses_of(r.pointer_since(from)) == [("down", btn_primary), ("up", btn_primary)]) { panic("simulator short tap broken") }
+  screen_done(r.t)
+
+  let r = screen_rig(touch="direct")
+  desktop_live(r)
+  r.t.run_for(screen_double_tap_ms)
+  let (px, py) = r.at(0.5, 0.5)
+  let from = r.inputs().length()
+  r.t.press_at(px, py)
+  r.t.run_for(screen_hold_ms)
+  r.t.release(px, py)
+  if !(presses_of(r.pointer_since(from)) == [("down", btn_secondary), ("up", btn_secondary)]) { panic("desktop direct hold regression") }
+  if !(r.t.haptics().contains(ui::LongPress)) { panic("desktop direct hold missing LongPress haptic") }
+  screen_done(r.t)
+}

@@ -672,3 +672,40 @@ test "控制中心's rows, upright in a sheet and on its side in a panel: their 
     }
   }
 }
+
+///|
+test "手势说明 for simulator and Android direct touch, upright and sideways, in all five languages: shows touchHold and omits holdMenu, directHold, leftLock, and minimap" {
+  for sid in ["simulator:ios-1", "android:emu-5554"] {
+    for pose in [(390.0, 844.0), (844.0, 390.0)] {
+      for lang in ["zh", "en", "zh-TW", "ja", "ko"] {
+        let (w, h) = pose
+        let at = "\{sid} \{w}×\{h} \{lang}"
+        let r = screen_rig(w=w, h=h, screen=sid)
+        sf::set_language(Some(lang))
+        r.state("live", others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("simulator"))]))
+        r.config()
+        r.frame(1000.0)
+        open_gestures(r)
+        for k in ["directTap", "touchHold", "directDrag", "pinch", "doubleTap", "keyboard", "mods"] {
+          if r.t.find(tr("web-pages.screen.gestures." + k + ".title")) is Option::None { panic("missing " + k + " at " + at) }
+          if r.t.find(tr("web-pages.screen.gestures." + k + ".note")) is Option::None { panic("missing " + k + " note at " + at) }
+        }
+        if r.t.find(tr("web-pages.screen.gestures.zoom")) is Option::None { panic("missing zoom group at " + at) }
+        if r.t.find(tr("web-pages.screen.gestures.keys")) is Option::None { panic("missing keys group at " + at) }
+        if r.labelled(tr("web-pages.screen.holdMenu")) is Some(_) { panic("holdMenu shown for simulator at " + at) }
+        for k in ["directHold", "leftLock", "holdMenu", "minimap"] {
+          if r.t.find(tr("web-pages.screen.gestures." + k + ".note")) is Some(_) { panic("unexpected " + k + " at " + at) }
+        }
+        { let f = r.t.squeeze_faults(); if f != [] { panic(at + " squeeze: " + f.join("; ")) } }
+        { let f = r.t.words_over_now(); if f != [] { panic(at + " words over: " + f.join("; ")) } }
+        { let f = r.t.fixed_outgrown(); if f != [] { panic(at + " outgrown: " + f.join("; ")) } }
+        { let f = r.t.corner_faults(); if f != [] { panic(at + " corners: " + f.join("; ")) } }
+        { let f = r.t.audit(); if f != [] { panic(at + " audit: " + f.length().to_string()) } }
+        shut(r)
+        { if r.t.find(tr("web-pages.screen.quick")) is Some(_) { shut(r) } }
+        screen_done(r.t)
+      }
+    }
+  }
+  sf::set_language(Option::None)
+}
