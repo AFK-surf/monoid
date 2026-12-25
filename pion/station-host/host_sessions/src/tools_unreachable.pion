@@ -62,6 +62,9 @@ fn mcp_note_method_heard(owner : TurnOwner, session : String, method : String) -
   if method == "tools/list" || method == "tools/call" {
     owner.failover.tools.note_mcp_heard(session)
   }
+  if method == "tools/call" {
+    ledger_note_mcp_tool_call(owner, session)
+  }
 }
 
 fn ToolsReachState::heard_of(self : ToolsReachState, session : String) -> Int {
