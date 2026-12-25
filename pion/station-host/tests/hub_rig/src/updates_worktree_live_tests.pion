@@ -74,7 +74,43 @@ fn suite_updates_cancel_and_registry_live(w : World) -> Unit {
         }
         Err(e) => panic("accept req4(agy): " + e)
       }
-      // Request 5: hold connection open after accepting so caller can cancel production `latest_of` mid-flight.
+      // Request 5: 200 empty JSON object (no version field) for codex -> Ok(None).
+      match host_native::sock_accept(listener, srv_wake, 10000) {
+        Ok(c3c) => {
+          let req = match host_native::sock_read(c3c, srv_wake, 5000) { Ok(b) => b.to_string(); Err(_) => "" }
+          rig_assert(req.contains("/@openai/codex/latest"), "server observed real /@openai/codex/latest GET for empty json")
+          let body = "{}"
+          let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.length().to_string() + "\r\nConnection: close\r\n\r\n" + body
+          let _ = host_native::sock_write(c3c, resp.to_bytes(), srv_wake, 5000)
+          host_native::sock_close(c3c)
+        }
+        Err(e) => panic("accept req5(empty): " + e)
+      }
+      // Request 6: 200 non-JSON body (captive portal / truncated) for codex -> Err("codex").
+      match host_native::sock_accept(listener, srv_wake, 10000) {
+        Ok(c3d) => {
+          let req = match host_native::sock_read(c3d, srv_wake, 5000) { Ok(b) => b.to_string(); Err(_) => "" }
+          rig_assert(req.contains("/@openai/codex/latest"), "server observed real /@openai/codex/latest GET for non-json")
+          let body = "<html>portal</html>"
+          let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: " + body.length().to_string() + "\r\nConnection: close\r\n\r\n" + body
+          let _ = host_native::sock_write(c3d, resp.to_bytes(), srv_wake, 5000)
+          host_native::sock_close(c3d)
+        }
+        Err(e) => panic("accept req6(non-json codex): " + e)
+      }
+      // Request 7: 200 non-JSON body for agy -> Err("agy").
+      match host_native::sock_accept(listener, srv_wake, 10000) {
+        Ok(c3e) => {
+          let req = match host_native::sock_read(c3e, srv_wake, 5000) { Ok(b) => b.to_string(); Err(_) => "" }
+          rig_assert(req.contains("/darwin_arm64.json"), "server observed real /darwin_arm64.json GET for non-json")
+          let body = "{\"version\":"
+          let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.length().to_string() + "\r\nConnection: close\r\n\r\n" + body
+          let _ = host_native::sock_write(c3e, resp.to_bytes(), srv_wake, 5000)
+          host_native::sock_close(c3e)
+        }
+        Err(e) => panic("accept req7(non-json agy): " + e)
+      }
+      // Request 8: hold connection open after accepting so caller can cancel production `latest_of` mid-flight.
       // Always notify `accepted` even on accept error so the caller never deadlocks.
       match host_native::sock_accept(listener, srv_wake, 10000) {
         Ok(c4) => {
@@ -87,33 +123,39 @@ fn suite_updates_cancel_and_registry_live(w : World) -> Unit {
       }
     })
 
-    // Production `host_connects::latest_of` probes loopback registry (200 -> Some, 500 -> None, 404 -> None).
+    // Production `host_connects::latest_of` probes loopback registry (200 -> Ok(Some/None), 500/404/bad JSON -> Err).
     let reg = Some("http://127.0.0.1:" + port.to_string() + "/")
     let req_stop = host_runtime::CancelToken::new()
     let got_codex = host_connects::latest_of(w, req_stop, "codex", reg)
-    rig_assert(got_codex == Some("0.55.0"), "production latest_of parsed 0.55.0 from live loopback registry")
+    rig_assert(got_codex == Ok(Some("0.55.0")), "production latest_of parsed 0.55.0 from live loopback registry")
     let got_claude = host_connects::latest_of(w, req_stop, "claude", reg)
-    rig_assert(got_claude is None, "production latest_of returns None on HTTP 500")
+    rig_assert(got_claude == Err("claude"), "production latest_of returns Err on HTTP 500")
     let got_pi = host_connects::latest_of(w, req_stop, "pi", reg)
-    rig_assert(got_pi is None, "production latest_of returns None on HTTP 404")
+    rig_assert(got_pi == Err("pi"), "production latest_of returns Err on HTTP 404")
     let got_agy = host_connects::latest_agy(w, req_stop, Some("darwin_arm64"), reg)
-    rig_assert(got_agy == Some("1.5.27"), "production latest_agy parsed 1.5.27 from live loopback manifest")
+    rig_assert(got_agy == Ok(Some("1.5.27")), "production latest_agy parsed 1.5.27 from live loopback manifest")
+    let got_codex_empty = host_connects::latest_of(w, req_stop, "codex", reg)
+    rig_assert(got_codex_empty == Ok(None), "production latest_of returns Ok(None) on HTTP 200 {}")
+    let got_codex_bad = host_connects::latest_of(w, req_stop, "codex", reg)
+    rig_assert(got_codex_bad == Err("codex"), "production latest_of returns Err on HTTP 200 non-JSON")
+    let got_agy_bad = host_connects::latest_agy(w, req_stop, Some("darwin_arm64"), reg)
+    rig_assert(got_agy_bad == Err("agy"), "production latest_agy returns Err on HTTP 200 truncated JSON")
     let got_agy_none = host_connects::latest_agy(w, req_stop, None, reg)
-    rig_assert(got_agy_none is None, "production latest_agy returns None when build is None")
+    rig_assert(got_agy_none == Ok(None), "production latest_agy returns Ok(None) when build is None")
 
-    // Mid-flight cancellation through production `host_connects::latest_of`: wait until server accepts req4, then cancel!
+    // Mid-flight cancellation through production `host_connects::latest_of`: wait until server accepts req8, then cancel!
     let cancel_tok = host_runtime::CancelToken::new()
     let cancel_done : Channel[Bool] = Channel::new(1)
     let t0 = clock_monotonic_us()
     spawn(s, fn() -> Unit {
       let res = host_connects::latest_of(w, cancel_tok, "dsh", reg)
-      let _ = cancel_done.send(res is None)
+      let _ = cancel_done.send(res == Err("dsh"))
     })
     let _ = accepted.recv()
     host_runtime::cancel(cancel_tok)
     match cancel_done.recv() {
       Some(true) => ()
-      Some(false) => panic("expected cancelled latest_of to return None")
+      Some(false) => panic("expected cancelled latest_of to return Err(\"dsh\")")
       None => panic("cancel_done closed unexpectedly")
     }
     let elapsed_ms = (clock_monotonic_us() - t0) / 1000L

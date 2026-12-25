@@ -74,7 +74,7 @@ fn Updates::old_codex_step(self : Updates, w : World, s : Scope) -> Unit {
 
 fn Updates::old_codex_read(self : Updates, w : World, s : Scope, gen : Int, seen : Seen) -> Unit {
   if self.items.get("codex").unwrap_or(empty_item()).updating is Some(_) { self.old_codex.at = OldCodexAt::Updating; return }
-  self.apply_runtime_read("codex", gen, item_of(seen))
+  self.apply_runtime_read("codex", gen, self.seen_item("codex", seen))
   self.changed(w)
   let words = config_lang(w, self.data)
   let item = self.items.get("codex").unwrap_or(empty_item())

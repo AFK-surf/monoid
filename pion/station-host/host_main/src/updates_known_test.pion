@@ -30,11 +30,11 @@ fn known_start(w : World, root : String) -> Updates {
 
 fn known_seen(version : String, latest : String) -> Seen {
   let how = How::{ program: "npm", args: ["install"].to_imm(), node: None, no_update: None }
-  Seen::{ installed: true, version: Some(version), latest: Some(latest), how: Some(how), uninstall: Some(how), unremovable: None, at: Some("/usr/local/bin/x"), repairable: false, unusable: false, note: None }
+  Seen::{ installed: true, version: Some(version), latest: Some(latest), latest_unread: false, how: Some(how), uninstall: Some(how), unremovable: None, at: Some("/usr/local/bin/x"), repairable: false, unusable: false, note: None }
 }
 
 fn known_missing() -> Seen {
-  Seen::{ installed: false, version: None, latest: None, how: None, uninstall: None, unremovable: None, at: None, repairable: false, unusable: false, note: Some(host_upkeep::Said::key("station.updates.fxOther", [("path", "/opt/fx")])) }
+  Seen::{ installed: false, version: None, latest: None, latest_unread: false, how: None, uninstall: None, unremovable: None, at: None, repairable: false, unusable: false, note: Some(host_upkeep::Said::key("station.updates.fxOther", [("path", "/opt/fx")])) }
 }
 
 /// A check of everything ended: Claude Code and mar there, fx another program, the rest not installed.

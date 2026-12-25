@@ -17,6 +17,8 @@ import "station_sys"
 // (`UpdatesDoor::wake`). Pages see the lines through host_upkeep's `UpdatesDoor`.
 
 let EVERY_MS : Int64 = 21600000L
+// How long the first reading waits to be tried again after it failed, and a reading in which a runtime's latest
+// version was not read (doubled each time it is not again, at most EVERY_MS).
 let FIRST_RETRY_MS : Int64 = 60000L
 let RUNTIME_LIMIT_MS : Int64 = 600000L
 // How long nothing is heard of the station's installer before it is given up on, and the most one is followed however
@@ -96,6 +98,8 @@ struct Seen {
   installed : Bool
   version : Option[String]
   latest : Option[String]
+  // Its latest version not read (the registry not reached): the one read before is kept (`seen_item`).
+  latest_unread : Bool
   how : Option[How]
   uninstall : Option[How]
   unremovable : Option[host_upkeep::Said]
@@ -190,6 +194,10 @@ struct Updates {
   kinds : Array[String]
   mut checked_at : Option[Int64]
   mut last_check : Option[Int64]
+  // A runtime's latest version not read in the reading under way, and how long after the last reading the next is due
+  // for that (0: all were read, the next EVERY_MS after).
+  mut unread : Bool
+  mut read_retry : Int64
   mut checking : Bool
   // Whether the check under way reads the runtimes too (a release out, a setting changed, an update's end: the
   // station's feed alone).

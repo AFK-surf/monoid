@@ -369,8 +369,9 @@ fn read_runtime(w : World, stop : host_runtime::CancelToken, logins : host_upkee
     let version = host_upkeep::sdk_version_of(w, data, kind, kind_package(kind))
     let update = npm_install(path, own, ["install", "-g", "--prefix", prefix, kind_package(kind) + "@latest"], kind_name(kind))
     let removal = if version is Some(_) { Some(npm_install(path, own, ["uninstall", "-g", "--prefix", prefix, kind_package(kind)], kind_name(kind))) } else { None }
+    let latest = latest_of(w, stop, kind)
     return Seen::{
-      installed: version is Some(_), version: version, latest: latest_of(w, stop, kind), how: plan_how(update),
+      installed: version is Some(_), version: version, latest: latest.unwrap_or(None), latest_unread: latest is Err(_), how: plan_how(update),
       uninstall: match removal { Some(r) => plan_how(r); None => None }, unremovable: match removal { Some(r) => plan_why(r); None => None },
       at: None, repairable: false, unusable: false, note: plan_why(update),
     }
@@ -382,7 +383,7 @@ fn read_runtime(w : World, stop : host_runtime::CancelToken, logins : host_upkee
       let status = How::{ program: f.on_path, args: ["status", "--json"].to_imm(), node: None, no_update: None }
       let (_, out, _) = run_lines(w, stop, status, path, station_drivers::fx_probe_env(), 20000L, fn(_line : String) -> Unit { () })
       if !station_drivers::is_vercel_fx(out) {
-        return Seen::{ installed: false, version: None, latest: None, how: None, uninstall: None, unremovable: None, at: Some(f.on_path), repairable: false, unusable: false, note: Some(said("station.updates.fxOther", [("path", f.on_path)])) }
+        return Seen::{ installed: false, version: None, latest: None, latest_unread: false, how: None, uninstall: None, unremovable: None, at: Some(f.on_path), repairable: false, unusable: false, note: Some(said("station.updates.fxOther", [("path", f.on_path)])) }
       }
     }
     _ => ()
@@ -410,19 +411,19 @@ fn read_runtime(w : World, stop : host_runtime::CancelToken, logins : host_upkee
   let unremovable = match removal { Some(r) => plan_why(r); None => None }
   let at = match found { Some(f) => Some(f.on_path); None => None }
   if kind == "hermes" {
-    return Seen::{ installed: found is Some(_), version: version, latest: None, how: None, uninstall: uninstall, unremovable: unremovable, at: at, repairable: false, unusable: false, note: Some(said("station.updates.hermesExternal", [])) }
+    return Seen::{ installed: found is Some(_), version: version, latest: None, latest_unread: false, how: None, uninstall: uninstall, unremovable: unremovable, at: at, repairable: false, unusable: false, note: Some(said("station.updates.hermesExternal", [])) }
   }
   let latest = if kind == "agy" {
     host_connects::latest_agy(w, stop, agy_host_build(), None)
   } else if kind == "fx" {
     // (its latest asked only of one installed: an update is what it is for)
-    if found is Some(_) { host_connects::latest_fx(w, stop) } else { None }
+    if found is Some(_) { host_connects::latest_fx(w, stop) } else { Ok(None) }
   } else if kind == "vibe" {
-    if found is Some(_) { host_connects::latest_vibe(w, stop) } else { None }
+    if found is Some(_) { host_connects::latest_vibe(w, stop) } else { Ok(None) }
   } else if kind != "kiro" {
     latest_of(w, stop, kind)
   } else {
-    None
+    Ok(None)
   }
   let (how, note) = match missing_host {
     Some(helper) => codex_missing_said(helper, repairable)
@@ -431,7 +432,7 @@ fn read_runtime(w : World, stop : host_runtime::CancelToken, logins : host_upkee
       (plan_how(plan), plan_why(plan))
     }
   }
-  Seen::{ installed: found is Some(_), version: version, latest: latest, how: how, uninstall: uninstall, unremovable: unremovable, at: at, repairable: repairable, unusable: missing_host is Some(_), note: note }
+  Seen::{ installed: found is Some(_), version: version, latest: latest.unwrap_or(None), latest_unread: latest is Err(_), how: how, uninstall: uninstall, unremovable: unremovable, at: at, repairable: repairable, unusable: missing_host is Some(_), note: note }
 }
 
 /// What `kind` is turned into a line of words for a page, when it cannot be removed (`uninstall`'s refusal).
@@ -720,7 +721,7 @@ fn Updates::runtime_ended(self : Updates, w : World, s : Scope, kind : String, g
   if self.runtime_gen.get(kind).unwrap_or(0) != gen { return }
   let _ = self.runtime_cancels.remove(kind)
   self.bump_runtime_gen(kind)
-  let r = match read { Some(x) => item_of(x); None => { self.set(w, kind, fn(i : Item) -> Unit { i.updating = None; i.progress = None; i.percent = None; i.failed = failed }); return } }
+  let r = match read { Some(x) => self.seen_item(kind, x); None => { self.set(w, kind, fn(i : Item) -> Unit { i.updating = None; i.progress = None; i.percent = None; i.failed = failed }); return } }
   let mut why = failed
   if why is None {
     if removal {

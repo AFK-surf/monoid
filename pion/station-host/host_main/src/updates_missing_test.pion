@@ -1,5 +1,5 @@
 fn missing_seen(installed : Bool) -> Seen {
-  Seen::{ installed, version: None, latest: None, how: None, uninstall: None, unremovable: None, at: None, repairable: false, unusable: false, note: None }
+  Seen::{ installed, version: None, latest: None, latest_unread: false, how: None, uninstall: None, unremovable: None, at: None, repairable: false, unusable: false, note: None }
 }
 
 test "runtime missing: only probe installed idle runtimes, reject stale probes, report install and replacement" (w : World) {

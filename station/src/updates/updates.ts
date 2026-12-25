@@ -329,7 +329,8 @@ function stationNote(app: string, real: string | null, installed: string | null,
   return note === null && origin === null ? { key: "station.updates.notJoined" } : note;
 }
 
-/// How long the first reading waits to be tried again after it failed (a later one waits `every`).
+/// How long the first reading waits to be tried again after it failed, and a reading in which a runtime's latest
+/// version could not be read (doubled each time it fails again, at most `every`); one that read them all waits `every`.
 const FIRST_RETRY_MS = 60_000;
 /// How often a download's progress is told at most: every `changed` reaches `events.overviewChanged`, which sends each
 /// connected stream its whole overview again, so a download told at every percent sent a hundred overviews to every
@@ -392,6 +393,10 @@ export class Updates {
   private retried: string | null = null;
   private retrySerial = 0;
   private lastCheck: number | null = null;
+  /// The runtimes whose latest version their last reading could not read (the registry not reached): they keep the one
+  /// read before, and the next reading comes after `retryIn`, not `every`.
+  private latestUnread = new Set<Kind>();
+  private retryIn: number | null = null;
   private running: () => number;
   private runningOn: (kind: RuntimeKind) => number;
   private runtimeChanged: (kind: RuntimeKind, installed: boolean, replaced: boolean) => void;
@@ -588,7 +593,7 @@ export class Updates {
     if (this.closed || !this.started) return;
     if (this.tick) void Effect.runFork(Fiber.interrupt(this.tick));
     // Not read yet (the first reading failed): tried again within a minute, not hours later.
-    const every = this.checkedAt === null ? Math.min(FIRST_RETRY_MS, this.timing.every) : this.timing.every;
+    const every = this.checkedAt === null ? Math.min(FIRST_RETRY_MS, this.timing.every) : (this.retryIn ?? this.timing.every);
     const now = this.fibers.now();
     let due = this.lastCheck === null ? 0 : Math.max(0, this.lastCheck + every - now);
     // An observation window's end (`until`) is looked at as it comes, not at the next reading hours later.
@@ -600,7 +605,7 @@ export class Updates {
   private async look() {
     this.tick = null;
     try {
-      const every = this.timing.every;
+      const every = this.retryIn ?? this.timing.every;
       // Check both sources when due, even if the channel is unknown. An early look needs only the missing feed.
       if (this.checking) await this.checking;
       else if (this.lastCheck === null || this.checkedAt === null || this.fibers.now() - this.lastCheck >= every) await this.check();
@@ -796,6 +801,8 @@ export class Updates {
     // Only a reading of the runtimes (or of a station with none) is the one `every` counts from: the station's feed
     // read alone, as often as releases come out, would put the runtimes' next reading off for good.
     if (withRuntimes || this.kinds.length === 0) {
+      // A latest version not read (a slow or broken network): read again soon, backing off while it stays so.
+      this.retryIn = withRuntimes && this.kinds.some((kind) => this.latestUnread.has(kind)) ? Math.min(this.timing.every, this.retryIn === null ? FIRST_RETRY_MS : this.retryIn * 2) : null;
       this.checkedAt = this.fibers.now();
       this.lastCheck = this.fibers.now();
     }
@@ -879,6 +886,7 @@ export class Updates {
   }
 
   private async readRuntime(kind: Kind): Promise<Item> {
+    this.latestUnread.delete(kind);
     if (kind === "cursor") return this.readSdk("cursor", cursorPrefix(this.data), await cursorVersionSoon(this.data));
     if (kind === "copilot") return this.readSdk("copilot", copilotPrefix(this.data), await copilotVersionSoon(this.data));
     const env = await withShellCommand(kindCommand(kind), this.env);
@@ -909,7 +917,7 @@ export class Updates {
           latest = typeof said?.version === "string" && said.version !== "" ? said.version : null;
         }
       } catch (e) {
-        log.warn("updates", "the runtime's latest version not read", { runtime: kind, error: (e as Error).message });
+        latest = this.unread(kind, e);
       }
       const how = found ? await howToUpdateSoon(kind, found, env) : await howToInstallSoon(kind, this.env);
       return { ...empty(), ...removed, installed: found !== null, version, latest, how: how instanceof Unable ? null : how, note: how instanceof Unable ? { key: how.key, args: how.args } : null };
@@ -925,7 +933,7 @@ export class Updates {
           const response = await fetch(this.fxLatest, { headers: UA, signal: AbortSignal.timeout(15_000) });
           if (response.ok) latest = versionIn(await response.text());
         } catch (e) {
-          log.warn("updates", "the runtime's latest version not read", { runtime: kind, error: (e as Error).message });
+          latest = this.unread(kind, e);
         }
       }
       const how = found ? await howToUpdateSoon(kind, found, env) : await howToInstallSoon(kind, this.env);
@@ -940,7 +948,7 @@ export class Updates {
             if (typeof body?.info?.version === "string") latest = versionIn(body.info.version);
           }
         } catch (e) {
-          log.warn("updates", "the runtime's latest version not read", { runtime: kind, error: (e as Error).message });
+          latest = this.unread(kind, e);
         }
       }
       const how = found ? await howToUpdateSoon(kind, found, env) : await howToInstallSoon(kind, this.env);
@@ -956,7 +964,7 @@ export class Updates {
       const said = await fetchJson(kind === "devin" ? this.devinManifest : `${this.registry}/${kindPackage(kind)}/latest`);
       latest = typeof said?.version === "string" ? said.version : null;
     } catch (e) {
-      log.warn("updates", "the runtime's latest version not read", { runtime: kind, error: (e as Error).message });
+      latest = this.unread(kind, e);
     }
     const missing = kind === "codex" && found && version !== null ? await this.codexHostProbe(found, env) : null;
     const npmEnv = missing ? await withShellCommand("npm", env) : env;
@@ -976,6 +984,13 @@ export class Updates {
     };
   }
 
+  /// A runtime's latest version not read (`e`): the one read before kept, and the reading tried again soon (`read`).
+  private unread(kind: Kind, e: unknown): string | null {
+    log.warn("updates", "the runtime's latest version not read", { runtime: kind, error: (e as Error).message });
+    this.latestUnread.add(kind);
+    return this.items[kind].latest;
+  }
+
   /// The Node npm is installed with where the machine has none: the version the station runs on (its release's
   /// NODE_VERSION, read once: the release is the process's own).
   private async ownNodeSoon(): Promise<OwnNode | null> {
@@ -991,7 +1006,7 @@ export class Updates {
       const said = await fetchJson(`${this.registry}/${kindPackage(kind)}/latest`);
       latest = typeof said?.version === "string" ? said.version : null;
     } catch (e) {
-      log.warn("updates", "the runtime's latest version not read", { runtime: kind, error: (e as Error).message });
+      latest = this.unread(kind, e);
     }
     const how = await npmInstallSoon(this.env, await this.ownNodeSoon(), ["install", "-g", "--prefix", prefix, `${kindPackage(kind)}@latest`], kindName(kind));
     // Removed by the same npm from the same prefix.
