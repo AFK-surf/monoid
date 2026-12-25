@@ -153,14 +153,14 @@ test "profile item covering: query plans use COVERING INDEX profile_item_key and
   pic_must(held_plan.contains("USING COVERING INDEX profile_item_key (key=? AND address=?)"), "held covering plan: " + held_plan)
   pic_must(held_plan.contains("SEARCH sp USING PRIMARY KEY (address=? AND ord<?)"), "held lower bound seek: " + held_plan)
   pic_must(held_plan.contains("SEARCH sp USING PRIMARY KEY (address=? AND ord>?)"), "held upper bound seek: " + held_plan)
-  pic_must(held_plan.contains("SEARCH sp USING PRIMARY KEY (address=? AND ord=?)"), "held last-slot PK seek: " + held_plan)
+  pic_must(held_plan.contains("SEARCH sp USING PRIMARY KEY (address=? AND ord=?)") || held_plan.contains("SEARCH sp EXISTS USING PRIMARY KEY (address=? AND ord=?)"), "held last-slot PK seek: " + held_plan)
   pic_must(!held_plan.contains("USE TEMP B-TREE"), "held no temp B-tree: " + held_plan)
 
   let cold_plan = pic_plan(db, ITEMS_MADE_COLD_SQL, [base_codec::json_str(key), base_codec::json_str("[\"ws/a\"]")])
   pic_must(cold_plan.contains("USING INDEX profile_item_key (key=? AND address=?)"), "cold index plan: " + cold_plan)
   pic_must(cold_plan.contains("SEARCH sp USING PRIMARY KEY (address=? AND ord<?)"), "cold lower bound seek: " + cold_plan)
   pic_must(cold_plan.contains("SEARCH sp USING PRIMARY KEY (address=? AND ord>?)"), "cold upper bound seek: " + cold_plan)
-  pic_must(cold_plan.contains("SEARCH sp USING PRIMARY KEY (address=? AND ord=?)"), "cold last-slot PK seek: " + cold_plan)
+  pic_must(cold_plan.contains("SEARCH sp USING PRIMARY KEY (address=? AND ord=?)") || cold_plan.contains("SEARCH sp EXISTS USING PRIMARY KEY (address=? AND ord=?)"), "cold last-slot PK seek: " + cold_plan)
   pic_must(!cold_plan.contains("USE TEMP B-TREE"), "cold no temp B-tree: " + cold_plan)
 
   let pi_pk_plan = pic_plan(
