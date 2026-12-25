@@ -79,7 +79,7 @@ fn gone_on(
   lists : Lists,
 ) -> Bool {
   let runs = fn(h : station_replica::Head) -> Bool { h.transcript_manifest is Some(_) || h.transcript_files is Some(_) }
-  if th.to <= mh.to || (th.partial && !mh.partial) || !goes_on_from(th, mh) { return false }
+  if th.to <= mh.to || th.partial || !goes_on_from(th, mh) { return false }
   if (mh.light_files is Some(_) && th.light_files is None) || (runs(mh) && !runs(th)) { return false }
   let there = match theirs.gens.get(th.gen) { Some((_, names)) => names; None => return false }
   if !written_apart(mh, th, lists) && !by.all_in(mh.batches, there) { return false }
@@ -107,7 +107,8 @@ fn held_apart(
     let th = match theirs.gens.get(g.gen) { Some((tg, _)) => match tg.head { Some(h) => h; None => continue }; None => continue }
     if th.to < mh.to { continue }
     if th.to > mh.to {
-      if (th.partial && !mh.partial) || !goes_on_from(th, mh) { return true }
+      // (sent now, it would lie there unnamed for a day, and that one's writing anew not be done till then)
+      if lists is Owing(true) || (th.partial && !mh.partial) || !goes_on_from(th, mh) { return true }
       continue
     }
     if station_replica::same_batches(mh.batches, th.batches) { continue }

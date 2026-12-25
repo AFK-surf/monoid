@@ -177,10 +177,10 @@ fn holds_all_kept(mine : station_replica::Held, theirs : station_replica::Held) 
 }
 
 // Whether every generation of the copy here went on there (`gone_on`): none of its files is looked for there then. Only
-// where chats were deleted: a file its station let go is sent again and again only to one that takes it out again.
+// where both were written anew: a file its station let go is sent again and again only to one that takes it out again.
 fn all_gone_on(mine : station_replica::Held, theirs_tf : (station_replica::Head) -> Option[Map[String, Int64]], theirs : HeldNames, by : Comparing, lists : Lists) -> Bool {
   if mine.has_unverified_head { return false }
-  match lists { Done => (); Owing(_) => (); _ => return false }
+  if !(lists is Done) { return false }
   for g in mine.gens {
     let on = match (g.head, theirs.gens.get(g.gen)) { (Some(mh), Some((tg, _))) => match tg.head { Some(th) => gone_on(mh, th, theirs_tf, theirs, by, lists); None => false }; _ => false }
     if !on { return false }
@@ -615,9 +615,10 @@ fn Copies::hand_over_origin(
       let (ok, uploaded, failed) = match shared {
         Err(f) => (false, false, Some(f))
         Ok(_) => match hand_over_one_kept_track(root, ws, origin, mine, peer_ask, stopped=stopped, lists=lists) {
-          (true, true, _) => match self.handle.deleted_shared(root, ws, origin, peer_ask) {
-            Ok(now_said) => (!(now_said is Wait), true, None)
-            Err(f) => (false, true, Some(f))
+          // (one that kept no copy when it was told, and has one now, was told nothing)
+          (true, sent, _) if sent || lists is Owing(false) => match self.handle.deleted_shared(root, ws, origin, peer_ask) {
+            Ok(now_said) => (!(now_said is Wait) && !(now_said is Owing(false)), sent, None)
+            Err(f) => (false, sent, Some(f))
           }
           other => other
         }

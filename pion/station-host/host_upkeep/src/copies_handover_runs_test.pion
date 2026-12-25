@@ -89,14 +89,18 @@ test "a head further on holds the copy whatever this one names besides once chat
   debug_assert(holds(held(on, [])), "let go by its station since")
   // (its files and thumbnails gone there, all its batches there)
   let near = station_replica::Head::{ ..on, batches: old.batches }
-  debug_assert(given(held(near, []), Lists::Owing(true)) && given(held(near, []), Lists::Owing(false)), "let go, one of them not written anew yet")
+  debug_assert(given(held(near, []), Lists::Done), "let go")
+  debug_assert(!given(held(near, []), Lists::Owing(true)) && !given(held(near, []), Lists::Owing(false)), "not while one of them is not written anew yet")
   debug_assert(!given(held(near, []), Lists::Clean), "nothing was ever deleted: a file not there keeps this one")
   debug_assert(!given(held(near, []), Lists::Before), "one from before the lists: the same")
-  debug_assert(!given(held(on, []), Lists::Owing(false)), "its batches are looked for where not both were written anew")
-  debug_assert(!given(held(station_replica::Head::{ ..near, partial: true }, []), Lists::Owing(false)), "those there, itself not whole")
-  debug_assert(!given(held(station_replica::Head::{ ..near, runs: hrt_head(12L, [("aaaaaaaa", 1L)]).runs }, []), Lists::Owing(false)), "those there, of another run")
+  let part = station_replica::Head::{ ..old, partial: true }
+  let part_given = fn(there : station_replica::Head) -> Bool { holds_all_kept_with(held(part, [file, more, run]), Comparing::new().held(held(there, [])), inline_transcripts, inline_transcripts, lists=Lists::Done) }
+  debug_assert(part_given(near) && !part_given(on), "one not whole here goes for a whole one that has its batches")
+  debug_assert(!part_given(station_replica::Head::{ ..near, partial: true }), "neither whole: the files here are looked for")
+  debug_assert(!given(held(station_replica::Head::{ ..near, partial: true }, []), Lists::Done), "those there, itself not whole")
+  debug_assert(!given(held(station_replica::Head::{ ..near, runs: hrt_head(12L, [("aaaaaaaa", 1L)]).runs }, []), Lists::Done), "those there, of another run")
   let none = Comparing::new()
-  let went = fn(mine : station_replica::Held) -> Bool { all_gone_on(mine, inline_transcripts, none.held(held(near, [])), none, Lists::Owing(false)) }
+  let went = fn(mine : station_replica::Held) -> Bool { all_gone_on(mine, inline_transcripts, none.held(held(near, [])), none, Lists::Done) }
   debug_assert(went(held(old, [file, more, run])), "gone on there")
   debug_assert(!went(station_replica::Held::{ ..held(old, [file, more, run]), has_unverified_head: true }), "a head here that does not read")
   debug_assert(!holds(held(station_replica::Head::{ ..on, files: of([file]) }, [])), "a file it names is not there")
