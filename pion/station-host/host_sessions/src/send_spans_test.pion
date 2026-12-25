@@ -292,3 +292,23 @@ test "a sent message is followed through the store and the queue of a full accou
   }
   engine.close()
 }
+
+test "a message that waited for a lent login tells its renewal, found lent in a later look at the queue" (w : World) {
+  bpr_run(w, "send-span-lent", ["s1"], fn(s, engine, db, owner, _) {
+    let clock = [2000L]
+    let _ = spans_heard(owner, engine, clock)
+    let sends = owner.failover.spans.sends
+    sends.took()
+    debug_assert(post_member_message_with_cc(w, db, owner, open_member_events(owner.data, db, None), send_ask(1990L, thread="1"), "1", "lin@example.com").status == 200, "kept")
+    owner.borrow.slot_ready.set("s1", (BPR_PROFILE, Ok("{}")))
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok() && bpr_asks(owner) == 1, "its login asked for")
+    debug_assert(sends.waiting.length() == 1 && sends.waiting[0].why == "login", "waits for it")
+    clock[0] = 7000L
+    owner.borrow.lent_waited.set(bpr_loan(), 4200L)
+    bpr_answered(w, s, engine, db, owner, Ok(""))
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok() && sends.waiting.length() == 1, "given to its turn")
+    let span = sends.waiting[0]
+    debug_assert(span.turn != "" && span.holds.get("login") == Some(5000L), "waited for the login alone")
+    debug_assert(span.renewed == 4200L, "its host's renewal said: " + span.renewed.to_string())
+  })
+}

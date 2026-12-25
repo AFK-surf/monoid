@@ -139,7 +139,7 @@ fn SendSpans::held(self : SendSpans, key : String, why : String) -> Unit {
 // The login the messages for session `key` waited for is here, its host having waited `renewed` ms to renew it.
 fn SendSpans::lent(self : SendSpans, key : String, renewed : Option[Int64]) -> Unit {
   for s in self.waiting {
-    if s.turn == "" && s.why == "login" && s.targets.contains(key) { s.renewed = renewed.unwrap_or(-1L) }
+    if s.turn == "" && (s.why == "login" || s.holds.contains("login")) && s.targets.contains(key) { s.renewed = renewed.unwrap_or(-1L) }
   }
 }
 
