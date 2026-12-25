@@ -5,6 +5,7 @@
 // them.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "sqlite_shell"
 import "views"
@@ -124,7 +125,7 @@ test "4H-16a connects: the scope's connects of each station's overview, the view
   let core = bc_core(rt, st1)
   let all = bc_topic(core, 1, "{\"topic\":\"connects\",\"scope\":\"" + CH_WS + "\"}")
   ch_must(all.contains("\"id\":\"c1\"") && all.contains("\"id\":\"c2\""), "both: " + all)
-  ch_must(all.contains("\"display\":\"你\"") && all.contains("\"noProfile\":false"), "the viewer's own said as such: " + all)
+  ch_must(all.contains("\"mine\":true") && all.contains("\"noProfile\":false"), "the viewer's own said as such: " + all)
   let mine = bc_topic(core, 2, "{\"topic\":\"connects\",\"scope\":\"" + CH_WS + "\",\"mine\":true}")
   ch_must(mine.contains("\"id\":\"c1\"") && !mine.contains("\"id\":\"c2\""), "the viewer's alone: " + mine)
   // confirmed again: waiting; revoked: refused
@@ -142,12 +143,12 @@ test "4H-16a connects: a station whose overview was refused said failing in word
 }
 
 fn present_connects_failing() -> String {
-  let c = present::PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
-  bc_s(present::connects_view([
+  let view = present::connects_view([
     present::ConnectsStation::{ station: "ws/a", name: "Maple", online: false, overview: None, refused: None },
     present::ConnectsStation::{ station: "ws/b", name: "Elm", online: true, overview: None, refused: Some("gone") },
     present::ConnectsStation::{ station: "ws/c", name: "Oak", online: true, overview: None, refused: None },
-  ], None, views::Members::none(), false, c))
+  ], None, views::Members::none(), false, "zh")
+  core_bus::view_text(core_bus::TypedView::Connects(view)).1
 }
 
 test "4H-16a client reports: errors and metrics said as their spans, once a minute a line, a fault's category alone; none once off" {

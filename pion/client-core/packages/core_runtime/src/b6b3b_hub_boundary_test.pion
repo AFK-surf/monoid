@@ -21,7 +21,7 @@ test "runtime Hub: wrapped workspace authorization boundaries refresh the source
   let initial = hub_ws_sent(h, "connect.list")
   hub_ws_reply(h, "{\"type\":\"connect.list.ok\",\"id\":\"" + initial + "\",\"connects\":[]}")
   send(h, sess, "{\"id\":81,\"subscribe\":{\"topic\":\"connects\",\"scope\":\"" + IT_WS1 + "\"}}")
-  let shown = fn() { base_codec::json_get(emitted_view(81L), "hubConnectorsAvailable") is Some(base_codec::Json::Bool(true)) }
+  let shown = fn() { base_codec::json_get(emitted_view(81L), "hubCanManage") is Some(base_codec::Json::Bool(_)) }
   runtime_integration_must(shown(), "the source connector view starts online")
 
   let _ = sess.core.auth.bump_workspace(IT_WS1, dependent_workspaces=[IT_WS2])

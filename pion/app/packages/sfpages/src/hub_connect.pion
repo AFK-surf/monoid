@@ -210,7 +210,7 @@ fn hub_routing_label(core : settings::Core, here : settings::Here, item : Option
   let names : Array[String] = []
   match v.allowlist {
     Some(list) => {
-      for s in list {
+      for s in list.items {
         names.push(cd_station_name(core, here, s))
       }
     }
@@ -301,7 +301,7 @@ fn hub_auto_tiers_node(b : view::View, src : sfbase::Source, core : settings::Co
         Some(v) =>
         match v.auto {
           Some(a) => {
-            for m in a.models {
+            for m in a.models.items {
               let model = m.id
               items.push(Some(sf::menu_item_of(m.name, chosen=model == now, fn() {
                 if model != now {
@@ -550,7 +550,7 @@ fn hub_routing_dialog(core : settings::Core, here : settings::Here, item : Optio
     Some(v) =>
     match v.allowlist {
       Some(list) => {
-        for s in list {
+        for s in list.items {
           init_picked.push(s)
         }
       }

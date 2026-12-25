@@ -3,6 +3,7 @@
 // admin can take one over to a station up (`connect.takeover`), and the stations a connect may go to.
 
 import "base_codec"
+import "core_bus"
 
 /// A station of the scope as these rules read it (`DirectoryStation`): `full` where it runs connects (neither
 /// `tasks` nor a rig).
@@ -187,11 +188,11 @@ pub fn offline_connects(stations : Array[DirectoryStation], parts : Array[Direct
 
 /// `targetsOf`: the full stations up a connect may go to, but `except` (an address or an id; "" for none), as
 /// `ConnectTarget`s.
-pub fn directory_targets(stations : Array[DirectoryStation], except : String) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
+pub fn directory_targets(stations : Array[DirectoryStation], except : String) -> Array[core_bus::TypedConnectTarget] {
+  let out : Array[core_bus::TypedConnectTarget] = []
   for s in stations {
     if s.online && s.full && s.address != except && s.id != except {
-      out.push(base_codec::json_obj([("station", base_codec::json_str(s.address)), ("stationName", base_codec::json_str(s.name))]))
+      out.push(core_bus::TypedConnectTarget::{ station: s.address, station_name: s.name })
     }
   }
   out
@@ -216,33 +217,28 @@ pub fn directory_stations(stations : Array[(String, String, String, Bool)], ws_s
 
 /// `connectOfClaim`: a connect of the directory as its row and page show it (Connect): what the directory says, its
 /// connection offline; its runtime is not known, so nothing is said of it.
-pub fn directory_connect_of(claim : DirectoryClaim, lang : String) -> base_codec::Json {
+pub fn directory_connect_of(claim : DirectoryClaim, lang : String) -> core_bus::TypedConnect {
   let feishu = claim.kind == "feishu" || claim.kind == "lark"
-  let fields : Array[(String, base_codec::Json)] = [
-    ("id", base_codec::json_str(directory_holder_local(claim))),
-    ("name", base_codec::json_str(claim.name)),
-    ("kind", base_codec::json_str(if feishu { "feishu" } else { claim.kind })),
-    ("mode", base_codec::json_str(claim.mode)),
-    ("team", cj_opt_str(claim.team)),
-    ("botImage", cj_opt_str(claim.bot_image)),
-    ("enabled", base_codec::json_bool(true)),
-    ("requireMention", base_codec::json_bool(true)),
-    ("bind", base_codec::json_obj([("runtime", base_codec::json_str("claude"))])),
-    ("slack", base_codec::json_obj([("appToken", base_codec::json_str("")), ("botToken", base_codec::json_str(""))])),
-  ]
-  if feishu {
-    fields.push(("feishu", base_codec::json_obj([
-      ("appId", base_codec::json_str("")),
-      ("appSecret", base_codec::json_str("")),
-      ("domain", base_codec::json_str(if claim.kind == "lark" { "lark" } else { "feishu" })),
-      ("threads", base_codec::json_bool(false)),
-      ("directThreads", base_codec::json_bool(false)),
-    ])))
+  core_bus::TypedConnect::{
+    ..connect_worded(core_bus::TypedConnect::{
+      ..core_bus::TypedConnect::none(),
+      id: directory_holder_local(claim),
+      name: claim.name,
+      kind: if feishu { "feishu" } else { claim.kind },
+      mode: claim.mode,
+      team: claim.team,
+      bot_image: claim.bot_image,
+      feishu: if feishu { Some(connect_feishu_of(claim.kind, false, false)) } else { None },
+      connection: Some(core_bus::TypedConnectState::{ state: "offline", last_error: None, workspace: None, error: None }),
+    }, lang),
+    runtime_text: "",
+    run_text: "",
   }
-  fields.push(("connection", base_codec::json_obj([("state", base_codec::json_str("offline"))])))
-  fields.push(("sessions", base_codec::json_int(0)))
-  let shown = present_connect(base_codec::json_obj(fields), lang)
-  cj_with(cj_with(shown, "runtimeText", base_codec::json_str("")), "runText", base_codec::json_str(""))
+}
+
+/// The app of a Feishu (`feishu`) or Lark (`lark`) connect whose keys are not said.
+pub fn connect_feishu_of(domain : String, threads : Bool, direct_threads : Bool) -> core_bus::TypedFeishuApp {
+  core_bus::TypedFeishuApp::{ app_id: "", app_secret: "", domain, threads: Some(threads), direct_threads: Some(direct_threads), console: None }
 }
 
 /// `offlineOf`: the down station's connect a page names, by the id its holder names it, else by `<id>@<origin>`, never

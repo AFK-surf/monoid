@@ -263,11 +263,8 @@ pub fn scheduling_offered(stations : Array[codec::Json]) -> Bool {
 fn sched_connect_name_of(cv : Option[core_bus::TypedConnectsView], id : String) -> String {
   match cv {
     Some(view) => {
-      for row in view.items {
-        match row.connect {
-          Some(c) if c.id == id => return if c.name != "" { c.name } else { id }
-          _ => ()
-        }
+      for row in view.items.items {
+        if row.connect.id == id { return if row.connect.name != "" { row.connect.name } else { id } }
       }
       id
     }
@@ -431,7 +428,7 @@ pub fn scheduling_page_node(v : view::View, core : settings::Core, here : () -> 
   let read = fn() { sched_of(here().workspace) }
   let connects_now = signals::computed(fn(_) {
     sfbase::connects_view_of((core.topic)("connects", collections::ordered_map_from_array([("scope", settings::str(here().workspace)), ("mine", codec::Json::False)])).get().value)
-  }, same=sfbase::opt_connects_same, loc="src/sfpages/scheduling_page.pion@stillfail")
+  }, same=sfbase::same_held, loc="src/sfpages/scheduling_page.pion@stillfail")
   let connects = fn() { connects_now.get() }
   let mode = fn() { sched_mode(read()) }
   let policy = fn() { sched_shown_policy(read()) }

@@ -278,7 +278,7 @@ fn budget_watch_viewer(g : Budgets,world : World) -> Result[Unit,String] {
   Ok(())
 }
 
-/// a connect links each session to its newest listed thread, including Slack threads
+/// a connect's page shows its session, whose newest listed thread is found, Slack threads included
 fn budget_listed_thread(g : Budgets,world : World) -> Result[Unit,String] {
   let d = g.list(1,10)?
   let connect = jobj([("id", js("slack-link")),("kind", js("slack")),("name", js("Team bot")),("enabled", jb(true)),("mode", js("multi-session")),("requireMention", jb(true)),("bind", jobj([("runtime", js("claude"))])),("connection", jobj([("state", js("connected"))])),("sessions", ji(1)),("session", js("joined")),("slack", jobj([("botToken", js("")),("appToken", js(""))]))])
@@ -291,7 +291,8 @@ fn budget_listed_thread(g : Budgets,world : World) -> Result[Unit,String] {
   let _ = d.publish("overview",jobj([("id", js("maple")),("name", js("Maple")),("connects", jarr([connect]))]),station=BA_ST)?
   let ok = d.sub(91,jobj([("topic", js("connect")),("scope", js("ws")),("station", js(BA_ST)),("id", ba_prop(connect,"id"))]))?
   ensure(ba_truth(ba_prop(ok,"value")),"ok.value")?
-  ba_eq(ba_optional(ba_at(ba_prop(ba_prop(ok,"value"),"sessions"),0),"chat"),ji(102),"ok.value.sessions[0]?.chat")?
-  ba_eq(ba_optional(ba_optional(ba_prop(ok,"value"),"bound"),"chat"),ji(102),"ok.value?.bound?.chat")?
+  ba_eq(ba_optional(ba_at(ba_prop(ba_prop(ok,"value"),"sessions"),0),"key"),js("joined"),"ok.value.sessions[0]?.key")?
+  ba_eq(ba_optional(ba_optional(ba_prop(ok,"value"),"bound"),"key"),js("joined"),"ok.value?.bound?.key")?
+  ensure(store::listed_thread_for_session(d.db,BA_ST,"joined") == Some(102),"its newest listed thread")?
   Ok(())
 }

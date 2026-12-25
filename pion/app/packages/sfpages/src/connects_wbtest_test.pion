@@ -342,7 +342,7 @@ fn edges_at(t : ui::Tester, x : Double, y : Double) -> String {
 
 ///|
 fn cn_compact_item(station : String, station_name : String, id : String, name : String, presence : String, status : String, sessions : Int) -> codec::Json {
-  codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("stationName", codec::Json::String(station_name)), ("connect", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id)), ("name", codec::Json::String(name)), ("team", codec::Json::String("Acme")), ("kind", codec::Json::String("slack")), ("mode", codec::Json::String("multi-session")), ("presence", codec::Json::String(presence)), ("statusText", codec::Json::String(status)), ("sessions", codec::Json::Number(sessions.to_double(), Option::None)), ("runtimeText", codec::Json::String("Claude Code")), ("modelName", codec::Json::String("Opus 5.5")), ("bind", codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("claude")), ("model", codec::Json::String("claude-opus-5-5"))]))), ("modeShort", codec::Json::String("多会话")), ("modeText", codec::Json::String("每个 thread 一个会话"))])))]))
+  codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("stationName", codec::Json::String(station_name)), ("connect", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id)), ("name", codec::Json::String(name)), ("team", codec::Json::String("Acme")), ("kind", codec::Json::String("slack")), ("mode", codec::Json::String("multi-session")), ("presence", codec::Json::String(presence)), ("statusText", codec::Json::String(status)), ("sessions", codec::Json::Number(sessions.to_double(), Option::None)), ("runtimeText", codec::Json::String("Claude Code")), ("placeText", codec::Json::String("Acme")), ("modelName", codec::Json::String("Opus 5.5")), ("bind", codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("claude")), ("model", codec::Json::String("claude-opus-5-5"))]))), ("modeShort", codec::Json::String("多会话")), ("modeText", codec::Json::String("每个 thread 一个会话"))])))]))
 }
 
 ///|
@@ -358,7 +358,7 @@ fn cn_compact_tester(items : Array[codec::Json], w~ : Double, h~ : Double, platf
   let stations : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/s1")), ("id", codec::Json::String("s1")), ("name", codec::Json::String("Willow")), ("online", codec::Json::True)])), codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/s2")), ("id", codec::Json::String("s2")), ("name", codec::Json::String("Maple")), ("online", codec::Json::True)]))]
   let src = sfbase::made_source(topic=fn(name, _) {
     match name {
-      "connects" => Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(items)), ("slackApps", codec::Json::Array([])), ("wait", codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::False), ("failing", codec::Json::Array([]))]))), ("noProfile", codec::Json::False)])))
+      "connects" => Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(items)), ("slackApps", codec::Json::Array([])), ("wait", codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)]))), ("noProfile", codec::Json::False)])))
       "stations" => Some(codec::Json::Array(stations))
       _ => Option::None
     }
@@ -483,8 +483,8 @@ test "connects_node: unified card hairlines fade smoothly on mouse hover and tou
 
 ///|
 test "connects_node: 390pt narrow row keeps primary name untruncated before truncating long team" {
-  let cft_item : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/s1")), ("stationName", codec::Json::String("Willow")), ("connect", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("c-cft")), ("kind", codec::Json::String("comma")), ("name", codec::Json::String("Comma for Teams")), ("team", codec::Json::String("Acme Org / Core Swarm")), ("presence", codec::Json::String("online")), ("statusText", codec::Json::String("在线")), ("sessions", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("runtimeText", codec::Json::String("Claude Code")), ("modelName", codec::Json::String("Opus 5.5")), ("bind", codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("claude")), ("model", codec::Json::String("claude-opus-5-5"))]))), ("modeShort", codec::Json::String("多会话")), ("modeText", codec::Json::String("每个 thread 一个会话"))])))]))
-  let avatar_long : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/s1")), ("stationName", codec::Json::String("Willow")), ("connect", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("c-avatar-long")), ("kind", codec::Json::String("slack")), ("botImage", codec::Json::String("https://app.still.fail/avatars/backend.webp")), ("name", codec::Json::String("Super-Long-Deployment-Monitor-Bot")), ("team", codec::Json::String("Acme Engineering Workspace")), ("presence", codec::Json::String("online")), ("statusText", codec::Json::String("在线")), ("sessions", codec::Json::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None)), ("runtimeText", codec::Json::String("Claude Code")), ("modelName", codec::Json::String("Opus 5.5")), ("bind", codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("claude")), ("model", codec::Json::String("claude-opus-5-5"))]))), ("modeShort", codec::Json::String("多会话")), ("modeText", codec::Json::String("每个 thread 一个会话"))])))]))
+  let cft_item : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/s1")), ("stationName", codec::Json::String("Willow")), ("connect", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("c-cft")), ("mode", codec::Json::String("multi-session")), ("kind", codec::Json::String("comma")), ("name", codec::Json::String("Comma for Teams")), ("team", codec::Json::String("Acme Org / Core Swarm")), ("presence", codec::Json::String("online")), ("statusText", codec::Json::String("在线")), ("sessions", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("runtimeText", codec::Json::String("Claude Code")), ("placeText", codec::Json::String("Acme")), ("modelName", codec::Json::String("Opus 5.5")), ("bind", codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("claude")), ("model", codec::Json::String("claude-opus-5-5"))]))), ("modeShort", codec::Json::String("多会话")), ("modeText", codec::Json::String("每个 thread 一个会话"))])))]))
+  let avatar_long : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/s1")), ("stationName", codec::Json::String("Willow")), ("connect", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("c-avatar-long")), ("mode", codec::Json::String("multi-session")), ("kind", codec::Json::String("slack")), ("botImage", codec::Json::String("https://app.still.fail/avatars/backend.webp")), ("name", codec::Json::String("Super-Long-Deployment-Monitor-Bot")), ("team", codec::Json::String("Acme Engineering Workspace")), ("presence", codec::Json::String("online")), ("statusText", codec::Json::String("在线")), ("sessions", codec::Json::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None)), ("runtimeText", codec::Json::String("Claude Code")), ("placeText", codec::Json::String("Acme")), ("modelName", codec::Json::String("Opus 5.5")), ("bind", codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("claude")), ("model", codec::Json::String("claude-opus-5-5"))]))), ("modeShort", codec::Json::String("多会话")), ("modeText", codec::Json::String("每个 thread 一个会话"))])))]))
   let t = cn_compact_tester([cft_item], w=390.0, h=844.0, platform=2)
   if !(t.audit() == []) { panic("assert_eq failed at connects_wbtest.mbt:572: 390pt CFT row audit failed") }
   let words = collections::arr_map(t.words(), fn(w) { w.0 })
@@ -686,12 +686,12 @@ test "Once someone pairs, the used code goes and the status row says who" {
 }
 
 test "telegram_paired_name: the last account whose id was not there when the code was drawn, else none" {
-  let user = fn(id : String, name : String) { settings::obj([("id", settings::str(id)), ("name", settings::str(name))]) }
-  if telegram_paired_name([], []) != "" { panic("no one is paired") }
-  if telegram_paired_name([user("1", "@a")], []) != "@a" { panic("one account new since: its name") }
-  if telegram_paired_name([user("1", "@a")], ["1"]) != "" { panic("the same ids: none") }
-  if telegram_paired_name([user("1", "@a"), user("2", "@b"), user("3", "@c")], ["1"]) != "@c" { panic("two new: the last") }
-  if telegram_paired_name([user("1", "@a")], ["1", "9"]) != "" { panic("an account gone is no one paired") }
+  let named = fn(rows : Array[(String, String)], before : Array[String]) { telegram_paired_name(collections::arr_map(rows, fn(r) { core_bus::TypedTelegramUser::{ id: r.0, name: r.1, by: Option::None } }).take_imm(), before) }
+  if named([], []) != "" { panic("no one is paired") }
+  if named([("1", "@a")], []) != "@a" { panic("one account new since: its name") }
+  if named([("1", "@a")], ["1"]) != "" { panic("the same ids: none") }
+  if named([("1", "@a"), ("2", "@b"), ("3", "@c")], ["1"]) != "@c" { panic("two new: the last") }
+  if named([("1", "@a")], ["1", "9"]) != "" { panic("an account gone is no one paired") }
 }
 
 test "A connect page's pairing dialog has New code beside Done, which takes the place of a code whose time is gone" {
@@ -748,7 +748,7 @@ test "A new code after one expired counts down from its own time and expires aga
         // (the first code's time is gone already; each later one lasts ten minutes from when it is given)
         let code = "CODE" + asked.length().to_string()
         asked.push(code)
-        let ends = if asked.length() == 1 { -1.0 } else { collections::opt_map(clock.v, fn(c) { c.time() }).unwrap_or(0.0) + 600000.0 }
+        let ends = if asked.length() == 1 { -1.0 } else { collections::opt_map(clock.v, fn(c) { c.time() }).unwrap_or(0.0).floor() + 600000.0 }
         settings::fixture_telegram_pairing(code, ends)
         done(Ok(settings::obj([("connect", settings::str("k1")), ("code", settings::str(code)), ("link", settings::str("https://t.me/token_muncher_bot?start=" + code)), ("expiresAt", codec::Json::Number(ends, Option::None)), ("qr", tg_made_qr())])))
       } else {
@@ -1125,29 +1125,15 @@ test "hub model: a member sees what it runs, a redacted summary none of it" {
 
 test "connects and connect: real TypedView::Connects and TypedView::Connect render stripped scalar heads via chats_typed_lookup" {
   let cs_full = "{\"me\":{\"id\":\"a@example.com\",\"email\":\"a@example.com\"},\"items\":[{\"station\":\"ws1/st1\",\"stationName\":\"Mac Mini\",\"connect\":{\"id\":\"k1\",\"name\":\"Typed Slack Bot\",\"team\":\"Acme\",\"enabled\":true,\"kind\":\"slack\",\"mode\":\"multi-session\",\"requireMention\":true,\"bind\":{\"runtime\":\"claude\",\"model\":\"opus\"},\"sessions\":2,\"statusText\":\"Connected\",\"presence\":\"online\",\"modeText\":\"Multi session\",\"modeShort\":\"Multi\",\"runtimeText\":\"Claude\",\"runText\":\"Claude · Opus\",\"modelName\":\"Opus\",\"modeLabel\":\"Multi\",\"modeSentence\":\"One per channel\",\"placeText\":\"Acme\"}}],\"hubConnectorsAvailable\":true,\"hubCanManage\":true,\"wait\":{\"reading\":false,\"failing\":[],\"empty\":false},\"slackApps\":[],\"noProfile\":false}"
-  let cs_base = match base_codec::json_parse(cs_full) {
-    base_codec::JsonParseResult::Ok(j) => j
-    _ => panic("bad typed connects fixture")
-  }
-  let cs_snap = core_bus::typed_connects_from_base(cs_base)
-  let cs_head = match codec::parse_json("{\"hubConnectorsAvailable\":true,\"hubCanManage\":true,\"noProfile\":false}") {
-    Ok(v) => v
-    Err(_) => panic("bad connects head")
-  }
+  let cs_snap = core_bus::view_read("connects", cs_full)
+  let cs_head = codec::Json::String("view cs_head")
   let c_full = "{\"station\":\"ws1/st1\",\"stationName\":\"Mac Mini\",\"connect\":{\"id\":\"k1\",\"name\":\"Typed Detail Bot\",\"team\":\"Acme\",\"enabled\":true,\"kind\":\"comma\",\"mode\":\"multi-session\",\"requireMention\":true,\"bind\":{\"runtime\":\"claude\",\"model\":\"opus\"},\"workerBindOn\":false,\"sessions\":1,\"statusText\":\"Connected\",\"presence\":\"online\",\"modeText\":\"Multi session\",\"modeShort\":\"Multi\",\"runtimeText\":\"Claude\",\"runText\":\"Claude · Opus\",\"modelName\":\"Opus\",\"modeLabel\":\"Multi\",\"modeSentence\":\"One per task\",\"placeText\":\"Acme\"},\"runtimeChanges\":true,\"sessions\":[{\"key\":\"s1\",\"runtime\":\"claude\",\"process\":\"idle\",\"pending\":0,\"statusText\":\"Idle\",\"tone\":\"neutral\",\"titleText\":\"Typed Session Row\",\"agentText\":\"Claude\",\"runtimeText\":\"Claude\",\"efforts\":[],\"time\":{\"lastActiveAt\":{\"at\":1,\"ago\":\"2m\",\"full\":\"2m ago\",\"until\":\"\",\"past\":true}}}],\"running\":1,\"changes\":[]}"
-  let c_base = match base_codec::json_parse(c_full) {
-    base_codec::JsonParseResult::Ok(j) => j
-    _ => panic("bad typed connect fixture")
-  }
-  let c_snap = core_bus::typed_connect_from_base(c_base)
-  let c_head = match codec::parse_json("{\"station\":\"ws1/st1\",\"stationName\":\"Mac Mini\",\"runtimeChanges\":true,\"running\":1}") {
-    Ok(v) => v
-    Err(_) => panic("bad connect head")
-  }
+  let c_snap = core_bus::view_read("connect", c_full)
+  let c_head = codec::Json::String("view c_head")
   let was = sfbase::chats_typed_lookup.v
   sfbase::chats_typed_lookup.v = fn(v) {
-    if physical_equal(v, cs_head) { Some(core_bus::TypedView::Connects(cs_snap)) }
-    else if physical_equal(v, c_head) { Some(core_bus::TypedView::Connect(c_snap)) }
+    if physical_equal(v, cs_head) { cs_snap }
+    else if physical_equal(v, c_head) { c_snap }
     else { Option::None }
   }
   let t1 = setting_tester(.Connects(""), 1280.0, platform=0, over=fn(base) {
