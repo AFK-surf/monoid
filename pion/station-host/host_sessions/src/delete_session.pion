@@ -364,7 +364,7 @@ fn pack_session_history_in(
     return Ok(0)
   }
   let real_data = station_sys::realpath(data).unwrap_or(data)
-  let located = match host_upkeep::session_history_files(db, data, key, true) {
+  let located = match host_upkeep::session_history_files(db, data, key, true, t=t) {
     Ok(xs) if xs.length() > 0 => {
       let plain : Array[String] = []
       for p in xs {
@@ -380,6 +380,7 @@ fn pack_session_history_in(
       }
       Ok(plain)
     }
+    _ if host_runtime::cancelled(t) => return Ok(0)
     _ => pack_session_history_paths(db, data, key)
   }
   let paths = located?

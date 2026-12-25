@@ -1,0 +1,64 @@
+import "base_codec"
+import "host_upkeep"
+import "station_sys"
+
+// What a stop left of an emptying (`workspace.emptying`) is cleared only for an archived session, never in a room in use.
+test "expire_archived_workspaces leaves a room in use alone, though a tree of a stopped emptying is in it" (w : World) {
+  station_sys::set_world(w)
+  let base = cs_scratch("emptying-left")
+  let data = station_sys::realpath(base).unwrap_or(base)
+  debug_assert(station_sys::write_file_mode(data + "/config.json", "{}".to_bytes(), 420, false), "default policy")
+  let db = wt_setup_db(data)
+  let jobs = activity_test_jobs(data)
+  let owner = wt_test_owner(data)
+  let room = data + "/sessions/cl/first"
+  let ws = room + "/workspace"
+  let left = room + "/workspace.emptying"
+  debug_assert(station_sys::mkdir_p(ws + "/uploads") && station_sys::mkdir_p(left + "/uploads"), "room")
+  debug_assert(station_sys::write_file_mode(ws + "/uploads/kept.txt", "keep".to_bytes()), "upload")
+  debug_assert(db.run(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,archived_at) VALUES('first','cl','first','claude','cc',?1,'first',1,1,1)",
+    [base_codec::json_str(ws)],
+  ).is_ok(), "session")
+  let age = 7L * 86400000L
+  let emptied : Array[String] = []
+  let sweep = fn() -> Unit {
+    let _ = relieve_archived_workspaces_with(db, jobs, owner, data, 7.0, fn() -> Option[(Int64, Int64)] { Some((0L, 100000000L)) },
+      fn(_k : String, r : String) -> Bool { host_upkeep::holds_more(r) },
+      fn(k : String, r : String, _ws : String) -> Unit {
+        emptied.push(k)
+        debug_assert(host_upkeep::empty_workspace(w, owner.stop, data, r).is_ok(), "emptied")
+    })
+    debug_assert(!owner.rooms.has_active_leases(), "no lease left")
+  }
+  // one visit of it as the sweep makes it, of a session the sweep read as archived a moment before
+  let visit = fn() -> Bool {
+    visit_archive(db, owner.stop, data, "first", 1L, ws, true, fn() -> Option[(Int64, Int64)] { Some((0L, 100000000L)) },
+      fn(_k : String, r : String) -> Bool { host_upkeep::holds_more(r) },
+      fn(k : String, a : Int64, path : String, r : String) -> Option[ImmArray[String]] { lease_archive(db, jobs, owner, k, a, path, r) },
+      fn(k : String, r : String) -> Unit { owner.rooms.end(r); owner.rooms.end(k) },
+      fn(k : String, _r : String, _ws : String) -> Unit { emptied.push(k) }, age)
+  }
+  debug_assert(host_upkeep::holds_more(room), "the tree is work left")
+
+  // opened again by its person: no sweep takes it, nor a visit that began before
+  debug_assert(db.exec("UPDATE sessions SET archived_at=NULL WHERE key='first'").is_ok(), "opened")
+  sweep()
+  debug_assert(!visit() && emptied.length() == 0, "a session in use is not emptied")
+
+  // archived, its room held by other work (a restore, a move)
+  debug_assert(db.exec("UPDATE sessions SET archived_at=1 WHERE key='first'").is_ok(), "archived")
+  debug_assert(owner.rooms.start(room, true), "held")
+  debug_assert(!visit() && emptied.length() == 0, "a held room is not emptied")
+  owner.rooms.end(room)
+  debug_assert(station_sys::read_dir(left) is Some(_) && station_sys::lstat_raw(ws + "/uploads/kept.txt").is_some(), "nothing was touched")
+
+  // archived and free: cleared once, its upload kept
+  sweep()
+  debug_assert(emptied.join(",") == "first" && station_sys::lstat_raw(left).is_none(), "the tree goes")
+  debug_assert(station_sys::lstat_raw(ws + "/uploads/kept.txt").is_some(), "the upload stays")
+  sweep()
+  debug_assert(emptied.length() == 1, "and is not work any more")
+  db.close()
+  eab_rm_rf(base)
+}
