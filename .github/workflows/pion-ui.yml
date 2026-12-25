@@ -7307,10 +7307,11 @@ jobs:
           sqlite_env=()
           if [ -s "$sqlite_dir/libsqlite3.so.0" ]; then
             sqlite_env=("LD_LIBRARY_PATH=$sqlite_dir")
-            echo "The tests run on the apps' SQLite: $sqlite_dir"
           else
             echo "::warning title=client-core tests on the runner's SQLite::the apps' is in no cache yet: main's next plan saves it"
           fi
+          # (asked of the library the loader takes for them: Python's sqlite3 links the same libsqlite3.so.0)
+          echo "The tests run on SQLite $(env "${sqlite_env[@]}" python3 -c 'import sqlite3; print(sqlite3.sqlite_version)' || echo unknown)"
           (
             set -euo pipefail
             lane_begin core
