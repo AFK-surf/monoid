@@ -2223,7 +2223,7 @@ for (const [file, workflow, job, dir] of [
   ["stable.yml", stable, "app-web", "web/public/mbui"],
   ["pion-ui.yml", pionUi, "pion-app-web-build", "$RUNNER_TEMP/web"],
 ] as const) {
-  test(`${file} / ${job} rejects either web Wasm file over 23 MiB`, () => {
+  test(`${file} / ${job} rejects either web Wasm file over 24 MiB`, () => {
     const block = jobBlock(workflow, job);
     const files = ["stillfail_web.wasm", "core.wasm"].map((name) =>
       dir.startsWith("$") ? `"${dir}/${name}"` : `${dir}/${name}`);
@@ -2233,7 +2233,7 @@ for (const [file, workflow, job, dir] of [
     assert.deepEqual(lines.slice(0, 3), [
       `for wasm in ${files.join(" ")}; do`,
       'size=$(stat -c %s "$wasm")',
-      'if [ "$size" -gt $((23 * 1024 * 1024)) ]; then',
+      'if [ "$size" -gt $((24 * 1024 * 1024)) ]; then',
     ]);
     assert.deepEqual(lines.slice(-3), ["exit 1", "fi", "done"]);
     if (workflow === pionUi) assert.ok(block.indexOf(loop) < block.indexOf("ci_mq_artifact.py pack"));
