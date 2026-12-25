@@ -285,6 +285,7 @@ HOST_E2E_ONLY_EXACT = frozenset({
     "pion/station-host/tests/e2e/connect-peer-rpcs.test.ts",
     "pion/station-host/tests/e2e/connects-relay.test.ts",
     "pion/station-host/tests/e2e/connects-routes.test.ts",
+    "pion/station-host/tests/e2e/copies-deleted-chats.test.ts",
     "pion/station-host/tests/e2e/copies-handoff.test.ts",
     "pion/station-host/tests/e2e/copies-named-data.test.ts",
     "pion/station-host/tests/e2e/dirsync-legacy-v1.test.ts",
