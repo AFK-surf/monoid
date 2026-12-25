@@ -337,12 +337,15 @@ fn notice_clean_lines(title : String, lines : Array[String]) -> Array[String] {
 /// Whether a quota/limit card's `notice_detail` is a short human-readable reset note safe to display inline instead
 /// of folding behind `详情`.
 fn notice_inline_quota_note(m : sfbase::Message) -> Bool {
+  let d = m.notice_detail.trim()
   m.notice_icon == "quota" &&
-  m.notice_detail != "" &&
-  !m.notice_detail.contains("\n") &&
-  utf16::len(m.notice_detail) <= 160 &&
-  !m.notice_detail.contains("Error:") &&
-  !m.notice_detail.contains("req_")
+  d != "" &&
+  !d.starts_with("{") &&
+  !d.contains("\n") &&
+  utf16::len(d) <= 160 &&
+  !d.contains("Error:") &&
+  !d.contains("req_") &&
+  !d.contains("\"error\"")
 }
 
 ///|

@@ -581,6 +581,16 @@ test "equal notices keep their actions and stop at an elsewhere message or a cha
   let with_install = nv_set(input[1], "install", base_codec::json_obj([]))
   nc_must(fold_notices([input[0], with_install, short]).length() == 3, "an install or run change stays on its own")
   nc_must(fold_notices([input[0], problem(2, "额度已用完", "")]).length() == 2, "different errors stay apart")
+  let limit_msgs = [
+    nc_msg(1, "⚠️ 额度已用完", 1),
+    nc_msg(2, "⚠️ 额度已用完", 2),
+  ]
+  let limit_agent = nc_agent(nc_turn("failed", "limit: resets soon"))
+  let marked_limits = nc_messages(nc_chat(limit_msgs, limit_agent, "{}"))
+  let folded_limits = fold_notices(marked_limits)
+  nc_must(folded_limits.length() == 1, "two identical limit notices fold into one")
+  let fln = nc_notice(folded_limits[0])
+  nc_must(j_opt_int(fln, "count") == Some(2) && j_opt_int(fln, "lastSeq") == Some(2) && j_opt_str(fln, "icon") == Some("quota"), "folded limit notices keep trailing icon=quota: " + base_codec::json_stringify(fln))
 }
 
 test "is_chat_link, parse_md_ast, and drawn_words validate cloud hosts on /o/ links" {

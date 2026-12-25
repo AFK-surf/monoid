@@ -1112,6 +1112,8 @@ test "notice card keeps software settings clickable offline, preserves profile l
   tq.run_for(ui::move_most_ms)
   if tq.find("resets Nov 20 at 9am") is Option::None { panic("quota reset note must remain visible without expanding details") }
   if tq.query(.Button, label="详情") is Some(_) { panic("inline quota reset note should not render duplicate details toggle") }
+  let raw_json_quota = nt_msg(words="这个账号的 Fable 额度已用完", failed=true, icon="quota", detail="{\"error\":{\"type\":\"rate_limit_error\"}}", reassign=true)
+  if notice_inline_quota_note(raw_json_quota) { panic("JSON quota error detail must stay folded behind 详情") }
   let md_msg = nt_msg(words="请求 `foo` 失败", failed=true, again=true, count=3, last=12)
   let tm = nt_new(390.0, nt_src(Option::None, []), fn() { md_msg })
   tm.run_for(ui::move_most_ms)

@@ -681,6 +681,18 @@ pub fn fold_notices(messages : Array[base_codec::Json], after : Array[Int64] = [
       }
       k -= 1
     }
+    notice = nv_del(notice, "icon")
+    let mut ki = j - 1
+    while ki >= i {
+      match j_opt_str(notice_of_msg(messages[ki]), "icon") {
+        Some(ic) => if ic != "" {
+          notice = nv_set(notice, "icon", base_codec::json_str(ic))
+          break
+        }
+        None => ()
+      }
+      ki -= 1
+    }
     for mk in NOTICE_MARKS {
       notice = nv_del(notice, mk)
       let mut k2 = j - 1
