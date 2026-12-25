@@ -548,12 +548,13 @@ fn viewer_chats(
       _ => { let _ = pin_folders.remove(anchor) }
     }
   }
-  let slack = match readops_core::viewer_slack_users(db, email) {
+  let mine = known.accounts()?.viewer(viewer)
+  let slack = match readops_core::viewer_slack_users_as(db, mine) {
     Ok(v) => v
     Err(e) => return Err(readops_core::map_sql_err(e))
   }
   let own = Own::{
-    email: email,
+    email: mine,
     slack: slack,
     reads: reads,
     dismissed: dismissed,
@@ -582,7 +583,7 @@ pub fn viewer_chat_list(
   ask : base_codec::Json,
 ) -> Result[base_codec::Json, readops_core::ReadError] {
   let args = readops_core::json_val_or_null(ask, "args")
-  let known = readops_core::Known::of(client, data, sep, ask)
+  let known = readops_core::Known::of(db, client, data, sep, ask)
   let viewer = readops_core::json_val_or_null(args, "viewer")
   let words = readops_core::json_val_or_null(args, "words")
   let archived = match readops_core::json_val(args, "archived") {
@@ -689,7 +690,7 @@ pub fn viewer_chat_rows(
   ask : base_codec::Json,
 ) -> Result[base_codec::Json, readops_core::ReadError] {
   let args = readops_core::json_val_or_null(ask, "args")
-  let known = readops_core::Known::of(client, data, sep, ask)
+  let known = readops_core::Known::of(db, client, data, sep, ask)
   let sessions = match keys_arg(readops_core::json_val(args, "sessions")) {
     Some(xs) => xs
     None => []

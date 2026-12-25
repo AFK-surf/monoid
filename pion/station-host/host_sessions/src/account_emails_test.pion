@@ -8,11 +8,7 @@ import "station_sys"
 
 let AE_HOUR : Int64 = 3600000L
 
-fn ae_db() -> sql_db::Db {
-  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(db.exec(station_store::ACCOUNT_EMAILS_DDL).is_ok(), "the table")
-  db
-}
+fn ae_db() -> sql_db::Db { su_open_db(":memory:") }
 
 fn ae_lin() -> host_mesh::Viewer {
   host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "acct-lin", email: "Lin@Example.com ", name: "Lin", role: "member", workspace: "w1", home: true, device: "d1", lock_base: None, lock_proof: None }
@@ -98,7 +94,8 @@ test "an email kept with its time keeps it as the mesh names it with none" (w : 
 }
 
 test "a store that cannot be written is tried again" {
-  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(x) => panic(x.message) }
+  let db = ae_db()
+  debug_assert(db.exec("DROP TABLE account_emails").is_ok(), "no table")
   let e = AccountEmails::new()
   e.came(db, "", ae_lin(), 1000L)
   debug_assert(db.exec(station_store::ACCOUNT_EMAILS_DDL).is_ok(), "the table")

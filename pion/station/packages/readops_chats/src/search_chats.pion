@@ -367,6 +367,35 @@ fn search_row_of(r : Map[String, base_codec::Json]) -> SearchRow {
   }
 }
 
+// Who began the chats of `rows` and the sessions in them, and the home of each chat whose email says no more by itself
+// (`Accounts::unsure`), by its id: two statements at most.
+fn begun_of(db : sql_db::Db, rows : Array[SearchRow], members_of : Map[String, Array[SearchMember]]) -> Result[(readops_core::Begun, Map[String, base_codec::Json]), readops_core::ReadError] {
+  let accounts = match readops_core::accounts_of(db) { Ok(a) => a; Err(e) => return Err(readops_core::map_sql_err(e)) }
+  let homes : Map[String, base_codec::Json] = Map::new()
+  let ids : Array[base_codec::Json] = []
+  let sessions : Array[String] = []
+  for r in rows {
+    if accounts.unsure(readops_core::js_text(r.created_by)) { ids.push(r.id) }
+    match members_of.get(readops_core::id_key(r.id)) {
+      Some(ms) => { for m in ms { if accounts.unsure(readops_core::js_text(m.creator)) { sessions.push(readops_core::js_text(m.session)) } } }
+      None => ()
+    }
+  }
+  if ids.length() > 0 {
+    match db.all("SELECT t.id, t.home FROM json_each(?1) j CROSS JOIN threads t ON t.id = j.value", [readops_core::ids_json(ids)]) {
+      Ok(rs) => {
+        for r in rs {
+          let home = readops_core::field(r, "home")
+          homes.set(readops_core::id_key(readops_core::field(r, "id")), home)
+          match home { base_codec::Json::Str(h) => sessions.push(h); _ => () }
+        }
+      }
+      Err(e) => return Err(readops_core::map_sql_err(e))
+    }
+  }
+  Ok((accounts.begun(db, sessions)?, homes))
+}
+
 fn sql_rank(v : base_codec::Json) -> Int {
   match v {
     base_codec::Json::Null => 0
@@ -856,6 +885,8 @@ pub fn search_chat_list_at(
         } else {
           Map::new()
         }
+        // Whose the emails are, only for a search by who began a chat.
+        let begun = if filter_creator is Some(_) { Some(begun_of(sp_db, rows, members_of)?) } else { None }
         let nobody : Array[SearchMember] = []
         let candidates : Array[(SearchRow, Array[SearchMember])] = []
         for i in 0..<rows.length() {
@@ -916,11 +947,12 @@ pub fn search_chat_list_at(
           }
           match filter_creator {
             Some(want_creator) => {
-              let thread_creator = jscase::lower(readops_core::js_text(row.created_by))
+              let (by, homes) = match begun { Some(b) => b; None => continue }
+              let thread_creator = by.by(readops_core::js_text(row.created_by), row.created_at, readops_core::field(homes, readops_core::id_key(row.id)))
               let mut matches_creator = thread_creator != "" && thread_creator.contains(want_creator)
               if !matches_creator {
                 for j in 0..<members.length() {
-                  let c = jscase::lower(readops_core::js_text(members[j].creator))
+                  let c = by.by(readops_core::js_text(members[j].creator), base_codec::json_null(), members[j].session)
                   if c != "" && c.contains(want_creator) {
                     matches_creator = true
                     break

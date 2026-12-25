@@ -12,6 +12,7 @@ import type { ConfigFile } from "../../ops/config.ts";
 import { type Lang, productName, tr } from "../../ops/i18n.ts";
 import { log } from "../../ops/log.ts";
 import type { Hub } from "../../sessions/hub.ts";
+import { namesPlatformUser } from "../../store/account-marks.ts";
 import type { Store } from "../../store/store.ts";
 import type { EntryEdit } from "../../connects/connections.ts";
 import { type Input, Refused, connectEdits, connectSlug, field, get, idOf, input, isObject, ok, segment, str, text } from "./connects.ts";
@@ -541,7 +542,10 @@ export const routes = (deps: SlackRoutesDeps): Route[] => {
         method,
         pattern: /^\/*me\/+slack\/+([^/]+)\/*$/,
         handle: answer(async (r, [user]) => {
-          store.setSlackIdentity(idOf(r.viewer), segment(user!), method === "PUT");
+          const who = segment(user!);
+          // (an email, or a name marks are put by under, is no platform's user: bound, it would be told as the viewer's)
+          if (method === "PUT" && !namesPlatformUser(who)) throw new Refused(400, `not a platform user: ${who}`);
+          store.setSlackIdentity(idOf(r.viewer), who, method === "PUT");
           return ok(await overview(r));
         }),
       }),

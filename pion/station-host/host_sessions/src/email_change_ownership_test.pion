@@ -1,0 +1,206 @@
+import "base_codec"
+import "builders_core"
+import "host_mesh"
+import "host_native"
+import "host_shim"
+import "readops_chats"
+import "readops_core"
+import "sql_db"
+import "station_sys"
+
+// What the station says of an account's chats after its email changed, and to whoever gets the email next. Each comes as
+// a member does (`AccountEmails::came`), never by rows of `account_emails` written here.
+
+fn eco_came(e : AccountEmails, db : sql_db::Db, sub : String, email : String, at : Int64) -> Unit {
+  e.came(db, "", host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub, email, name: "Lin", role: "member", workspace: "w", home: true, device: "d", lock_base: None, lock_proof: None }, at)
+}
+
+fn eco_viewer(email : String, sub~ : String = "acct-1") -> base_codec::Json {
+  base_codec::json_obj([
+    ("sub", base_codec::json_str(sub)), ("email", base_codec::json_str(email)), ("name", base_codec::json_str("Lin")),
+    ("role", base_codec::json_str("member")), ("workspace", base_codec::json_str("w")), ("home", base_codec::json_bool(true)), ("device", base_codec::json_str("d")),
+  ])
+}
+
+fn eco_says(db : sql_db::Db, dir : String, tid : Int64, email : String, archived~ : Bool, sub~ : String = "acct-1") -> String {
+  let ask = su_ask([("viewer", eco_viewer(email, sub~)), ("archived", base_codec::json_bool(archived)), ("words", base_codec::json_obj([]))])
+  let rows = match readops_chats::viewer_chat_list(db, builders_core::ShellClient::new(), dir, "/", ask) { Ok(Arr(rs)) => rs; _ => panic("chats") }
+  let row = match su_find_thread(rows, tid) { Some(r) => r; None => return "not listed" }
+  let said : Array[String] = []
+  for k in ["mine", "unread", "hidden", "pinned"] { said.push(k + "=" + base_codec::json_stringify(readops_core::json_val_or_null(row, k))) }
+  said.join(" ")
+}
+
+test "an account's chats from before its email changed are its own under the new one" (w : World) {
+  host_shim::set_world(w)
+  let dir = lrm_tmp_dir("email-change-ownership")
+  let _ = station_sys::write_file_mode(dir + "/config.json", "{\"connects\":[]}".to_bytes(), 420, false)
+  if !host_native::acquire_shell(dir) { panic("acquire_shell") }
+  let db = su_open_db(":memory:")
+  let (old, new) = ("lin@example.test", "lin.new@example.test")
+  let emails = AccountEmails::new()
+  eco_came(emails, db, "acct-1", old, 1L)
+  let asked : Array[(String, Int64, Bool, String)] = []
+  let compare = fn(what : String, tid : Int64, archived : Bool) -> Unit {
+    let was = eco_says(db, dir, tid, old, archived~)
+    if !was.contains("mine=true") { panic(what + " is not its own to begin with: " + was) }
+    asked.push((what, tid, archived, was))
+  }
+  let id = sql_db::int64_to_json
+  let begun = fn(key : String, ts : String) -> Int64 {
+    let tid = su_open_chat(db, key, "chat", "CHAT", ts)
+    su_run(db, "UPDATE sessions SET created_by = ?1 WHERE key = ?2", [base_codec::json_str(old), base_codec::json_str(key)])
+    su_run(db, "UPDATE threads SET created_by = ?1 WHERE id = ?2", [base_codec::json_str(old), id(tid)])
+    su_run(db, "INSERT OR REPLACE INTO session_creators(session_key, email_lower, sub) VALUES(?1, ?2, 'acct-1')", [base_codec::json_str(key), base_codec::json_str(old)])
+    su_run(db, "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES(?1, 1, 'message', 'person', ?2, 'hello', 1), (?1, 2, 'message', 'agent', 's', 'hi', 2)", [id(tid), base_codec::json_str(old)])
+    tid
+  }
+  compare("a chat it began", begun("a", "1"), false)
+  let read = begun("b", "2")
+  su_run(db, "INSERT INTO reads(viewer, thread, n, at) VALUES(?1, ?2, 2, 3)", [base_codec::json_str(old), id(read)])
+  compare("one it read to the end", read, false)
+  let hid = begun("c", "3")
+  su_run(db, "INSERT INTO hidden_chats(viewer, thread) VALUES(?1, ?2)", [base_codec::json_str(old), id(hid)])
+  compare("one it hid", hid, false)
+  let put_away = begun("d", "4")
+  su_run(db, "UPDATE sessions SET archived_at = 5 WHERE key = 'd'", [])
+  su_run(db, "UPDATE threads SET home = 'd' WHERE id = ?1", [id(put_away)])
+  compare("one archived", put_away, true)
+  let slack = su_open_chat(db, "e", "chat", "CHAT", "5")
+  su_run(db, "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES(?1, 1, 'message', 'person', 'slack:T:U1', 'hi', 1)", [id(slack)])
+  su_run(db, "INSERT INTO identities(viewer, slack_user, at) VALUES(?1, 'U1', 1)", [base_codec::json_str(old)])
+  compare("one of its Slack user's", slack, false)
+  let pinned = begun("f", "6")
+  su_run(db, "INSERT INTO pins(viewer, session, at) VALUES(?1, 'f', 7)", [base_codec::json_str(old)])
+  compare("one it pinned", pinned, false)
+  let differ : Array[String] = []
+  eco_came(emails, db, "acct-1", new, 10L)
+  for a in asked {
+    let (what, tid, archived, was) = a
+    let now = eco_says(db, dir, tid, new, archived~)
+    if was != now { differ.push("\n  " + what + ": old email {" + was + "}, new email {" + now + "}") }
+  }
+  // The old email is another account's from now on.
+  eco_came(emails, db, "acct-2", old, 20L)
+  for a in asked {
+    let (what, tid, archived, was) = a
+    let next = eco_says(db, dir, tid, old, archived~, sub="acct-2")
+    if next.contains("mine=true") || next.contains("hidden=true") || (was.contains("pinned=7") && next.contains("pinned=7")) {
+      differ.push("\n  " + what + ": told to the next holder of the email as {" + next + "}")
+    }
+    let now = eco_says(db, dir, tid, new, archived~)
+    if was != now { differ.push("\n  " + what + ": once the email was another's, {" + was + "} is {" + now + "}") }
+  }
+  db.close()
+  if differ.length() > 0 { panic("an account's chats do not follow it:" + differ.join("")) }
+}
+
+// Who the station says wrote each entry of a chat, and the chat's creator and people.
+fn eco_names(db : sql_db::Db, dir : String, tid : Int64) -> String {
+  let known = readops_core::Known::of(db, builders_core::ShellClient::new(), dir, "/", su_ask([("viewer", eco_viewer("lin.new@example.test"))]))
+  let id = sql_db::int64_to_json(tid)
+  let said : Array[String] = []
+  let body = ai_read_json(db, dir, "entries", [("viewer", eco_viewer("lin.new@example.test")), ("thread", id), ("params", base_codec::json_arr([]))])
+  let rows = match body { Arr(rs) => rs; _ => match base_codec::json_get(body, "entries") { Some(Arr(rs)) => rs; _ => panic("entries: " + base_codec::json_stringify(body)) } }
+  for r in rows { said.push(str_of(r, "author").unwrap_or("-") + "=" + str_of(r, "authorName").unwrap_or("-")) }
+  let thread = match db.first("SELECT created_by, created_at, home FROM threads WHERE id=?1", [id]) { Ok(Some(t)) => t; _ => panic("thread") }
+  let creator = match known.creator_at(sql_db::row_val(thread, "created_by"), sql_db::row_val(thread, "created_at"), session=sql_db::row_val(thread, "home")) { Ok(c) => c; Err(_) => panic("creator") }
+  said.push("by " + str_of(creator, "id").unwrap_or("-") + "/" + str_of(creator, "email").unwrap_or("-") + "/" + str_of(creator, "name").unwrap_or("-"))
+  said.join(" ")
+}
+
+test "who wrote what with an email two accounts had is said by when each had it, and no row is written over" (w : World) {
+  host_shim::set_world(w)
+  let dir = lrm_tmp_dir("email-change-authors")
+  let _ = station_sys::write_file_mode(dir + "/config.json", "{\"connects\":[]}".to_bytes(), 420, false)
+  if !host_native::acquire_shell(dir) { panic("acquire_shell") }
+  let db = su_open_db(":memory:")
+  let hour = 3600000L
+  let (old, new) = ("lin@example.test", "lin.new@example.test")
+  let tid = su_open_chat(db, "a", "chat", "CHAT", "1")
+  su_run(db, "UPDATE threads SET created_by=?1,created_at=?2,home=NULL WHERE id=?3", [base_codec::json_str(old), sql_db::int64_to_json(5L * hour), sql_db::int64_to_json(tid)])
+  for e in [(1, hour), (2, 5L * hour), (3, 9L * hour)] {
+    su_run(db, "INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(?1,?2,'message','person',?3,'hi',?4)", [sql_db::int64_to_json(tid), base_codec::json_int(e.0), base_codec::json_str(old), sql_db::int64_to_json(e.1)])
+  }
+  let emails = AccountEmails::new()
+  let now = fn() -> String { eco_names(db, dir, tid) }
+  let raw = "lin@example.test=lin@example.test"
+  let before = now()
+  debug_assert(before == raw + " " + raw + " " + raw + " by lin@example.test/lin@example.test/lin@example.test", before)
+  eco_came(emails, db, "acct-1", old, hour)
+  debug_assert(now() == before, "nothing changed: " + now())
+  eco_came(emails, db, "acct-1", new, 2L * hour)
+  let mine = "lin.new@example.test=lin.new@example.test"
+  debug_assert(now() == mine + " " + mine + " " + mine + " by lin.new@example.test/lin.new@example.test/lin.new@example.test", now())
+  eco_came(emails, db, "acct-2", old, 9L * hour)
+  debug_assert(now() == mine + " unclaimed:lin@example.test=lin@example.test " + raw + " by unclaimed:lin@example.test/-/lin@example.test", now())
+  debug_assert(am_said(db, "SELECT DISTINCT author AS x FROM entries UNION SELECT created_by FROM threads") == old, "the rows are as they were written")
+  db.close()
+}
+
+test "an account whose email another took is neither who has it now nor who had it, till it comes with one of its own" (w : World) {
+  host_shim::set_world(w)
+  let dir = lrm_tmp_dir("email-change-taken")
+  let _ = station_sys::write_file_mode(dir + "/config.json", "{\"connects\":[]}".to_bytes(), 420, false)
+  if !host_native::acquire_shell(dir) { panic("acquire_shell") }
+  let db = su_open_db(":memory:")
+  let hour = 3600000L
+  let (old, new) = ("lin@example.test", "lin.new@example.test")
+  let begun = fn(key : String, sub : String, at : Int64) -> Int64 {
+    let tid = su_open_chat(db, key, "chat", "CHAT", key)
+    let (who, id) = (base_codec::json_str(old), sql_db::int64_to_json(tid))
+    su_run(db, "UPDATE sessions SET created_by=?1,created_at=?3 WHERE key=?2", [who, base_codec::json_str(key), sql_db::int64_to_json(at)])
+    su_run(db, "UPDATE threads SET created_by=?1,created_at=?3,home=?4 WHERE id=?2", [who, id, sql_db::int64_to_json(at), base_codec::json_str(key)])
+    if sub != "" { su_run(db, "INSERT OR REPLACE INTO session_creators(session_key,email_lower,sub) VALUES(?1,?2,?3)", [base_codec::json_str(key), who, base_codec::json_str(sub)]) }
+    su_run(db, "INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(?1,1,'message','person',?2,'hello',?3)", [id, who, sql_db::int64_to_json(at)])
+    tid
+  }
+  let lins = begun("a", "acct-1", hour)
+  let emails = AccountEmails::new()
+  eco_came(emails, db, "acct-1", old, hour)
+  let meis = begun("b", "acct-2", 10L * hour)
+  let nobodys = begun("c", "", 5L * hour)
+  eco_came(emails, db, "acct-2", old, 9L * hour)
+  let wrong : Array[String] = []
+  let mine = fn(what : String, tid : Int64, email : String, sub : String, should : Bool) -> Unit {
+    let got = eco_says(db, dir, tid, email, archived=false, sub~)
+    if got.contains("mine=true") != should { wrong.push("\n  " + what + ": {" + got + "}") }
+  }
+  mine("the first's chat, to the next with the email", lins, old, "acct-2", false)
+  mine("the next's chat, to the first on an old device", meis, old, "acct-1", false)
+  mine("the next's chat, to them", meis, old, "acct-2", true)
+  mine("nobody's chat, to the next", nobodys, old, "acct-2", false)
+  mine("nobody's chat, to the first", nobodys, old, "acct-1", false)
+  // The first's old device is seen long after: what is written with the email since is the next's still.
+  emails.came(db, "", host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "acct-2", email: old, name: "Mei", role: "member", workspace: "w", home: true, device: "d", lock_base: None, lock_proof: None }, 12L * hour, iat=9L * 3600L)
+  emails.came(db, "", host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "acct-1", email: old, name: "Lin", role: "member", workspace: "w", home: true, device: "d", lock_base: None, lock_proof: None }, 30L * hour, iat=3600L)
+  let later = begun("d", "", 31L * hour)
+  mine("one begun after the first's old device was seen, to the next", later, old, "acct-2", true)
+  mine("the same, to the first", later, old, "acct-1", false)
+  eco_came(emails, db, "acct-1", new, 40L * hour)
+  mine("the first's chat, with their new email", lins, new, "acct-1", true)
+  mine("the next's chat, to the first with their new email", meis, new, "acct-1", false)
+  // A search by who began a chat finds no one's by neither email, and what is an account's by its email of now alone.
+  let reads = [0]
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit { if sql.contains("session_creators") || sql.starts_with("SELECT created_at FROM sessions") { reads[0] += 1 } }))
+  let found = fn(who : String) -> String {
+    let body = ai_read_json(db, dir, "searchChatList", [("ws", base_codec::json_null()), ("home", base_codec::json_null()), ("limit", base_codec::json_int(20)), ("query", base_codec::json_str("")), ("createdBy", base_codec::json_str(who))])
+    let ids : Array[String] = []
+    for id in cl_extract_ids(prop(body, "threads")) { ids.push(id.to_string()) }
+    ids.sort()
+    ids.join(" ")
+  }
+  let should = fn(who : String, tids : Array[Int64]) -> Unit {
+    let ids : Array[String] = []
+    for t in tids { ids.push(t.to_string()) }
+    ids.sort()
+    let got = found(who)
+    if got != ids.join(" ") { wrong.push("\n  begun by " + who + ": found " + got + ", not " + ids.join(" ")) }
+  }
+  should(old, [meis, later])
+  should(new, [lins])
+  db.set_query_observer(None)
+  if reads[0] > 2 { wrong.push("\n  " + reads[0].to_string() + " reads of who began which, in two searches") }
+  db.close()
+  if wrong.length() > 0 { panic("whose is what:" + wrong.join("")) }
+}

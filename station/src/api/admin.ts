@@ -58,11 +58,12 @@ import { createHash } from "node:crypto";
 import { EVENT_HEADER, type Events, overviewProjectedTag } from "./events.ts";
 import { Host } from "./host.ts";
 import { AccountEmails } from "../store/account-emails.ts";
+import { EVERYONE } from "../store/account-marks.ts";
 import { seenDevicesOf } from "../cloud/state.ts";
 import { previewTarget, proxyPreview } from "../jobs/preview.ts";
 import type { Clock } from "effect";
-import { liveClock } from "../ops/fibers.ts";
-import { readOnly } from "../mesh/credential.ts";
+import { liveClock, wall } from "../ops/fibers.ts";
+import { credentialIssued, readOnly } from "../mesh/credential.ts";
 import { admit, deviceWrite, elsewhere, members, notHere, screenSeen, went } from "./seen.ts";
 import { tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
@@ -231,7 +232,7 @@ export class Admin {
     const config = deps.config ?? given?.config;
     const data = deps.data ?? config?.data;
     const cloud = deps.cloud ?? given?.cloud;
-    this.accountEmails = deps.store?.db === undefined ? null : new AccountEmails(deps.store.db, () => (cloud ? seenDevicesOf(cloud).accounts() : { rows: [] }));
+    this.accountEmails = deps.store?.db === undefined ? null : new AccountEmails(deps.store.db, () => (cloud ? seenDevicesOf(cloud).accounts() : { rows: [] }), () => cloud?.home() ?? "");
     const tools: Tools = {
       read: async (r, op, args) => {
         try {
@@ -359,7 +360,10 @@ export class Admin {
   /// their account by the email it comes with (store/account-emails.ts).
   saw(viewer: Request["viewer"]): void {
     if (viewer.name !== "") this.readers.names.set(viewer.email, viewer.name);
-    this.accountEmails?.came(viewer);
+    for (const who of this.accountEmails?.came(viewer, undefined, credentialIssued(viewer)) ?? []) {
+      if (who === EVERYONE) this.readers.accountsAt = wall.now();
+      this.deps.events?.rowsChanged(who === EVERYONE ? null : who);
+    }
   }
 
   async handle(r: Request): Promise<Answer> {

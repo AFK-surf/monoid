@@ -431,9 +431,7 @@ fn open_schema_db_detail(
       if !existing.contains("inbox_state") {
         let _ = db.exec(station_store::INBOX_STATE_DDL)
       }
-      if !existing.contains("account_emails") {
-        let _ = db.exec(station_store::ACCOUNT_EMAILS_DDL)
-      }
+      let _ = station_store::ensure_account_emails(db)
       if !existing.contains("sidebar_orders") {
         let _ = db.exec(station_store::SIDEBAR_ORDERS_DDL)
       }

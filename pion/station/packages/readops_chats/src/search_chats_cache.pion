@@ -1221,6 +1221,25 @@ fn corpus_matches_query(
   haystack.contains(query)
 }
 
+// Who began the chats and sessions of `corpus`: one statement at most, none while no email had two accounts.
+fn corpus_begun(db : sql_db::Db, corpus : SearchCorpusFile) -> Result[readops_core::Begun, readops_core::ReadError] {
+  let accounts = match readops_core::accounts_of(db) { Ok(a) => a; Err(e) => return Err(readops_core::map_sql_err(e)) }
+  let sessions : Array[String] = []
+  if accounts.shared() {
+    for tid in corpus.by_thread.keys() {
+      let t = corpus.by_thread[tid]
+      match (t.created_by_lo, t.home.to_json()) {
+        (Some(e), base_codec::Json::Str(h)) if accounts.unsure(e) => sessions.push(h)
+        _ => ()
+      }
+    }
+    for key in corpus.sessions_by_key.keys() {
+      match corpus.sessions_by_key[key].created_by_lo { Some(e) if accounts.unsure(e) => sessions.push(key); _ => () }
+    }
+  }
+  accounts.begun(db, sessions)
+}
+
 fn search_chat_list_cached(
   sp_db : sql_db::Db,
   path : String,
@@ -1255,6 +1274,7 @@ fn search_chat_list_cached(
   let hits : Array[SearchRow] = []
   let found_first : Map[String, base_codec::Json] = Map::new()
   let has_space = query != "" && query.contains(" ")
+  let begun = if filter_creator is Some(_) { Some(corpus_begun(sp_db, corpus)?) } else { None }
   for tid in corpus.by_thread.keys() {
     let t = corpus.by_thread[tid]
     if !corpus_matches_project(t, project_mode, filter_project) {
@@ -1289,10 +1309,10 @@ fn search_chat_list_cached(
       }
       None => ()
     }
-    match filter_creator {
-      Some(want_creator) => {
+    match (filter_creator, begun) {
+      (Some(want_creator), Some(begun)) => {
         let mut matches_creator = match t.created_by_lo {
-          Some(cl) => cl.contains(want_creator)
+          Some(cl) => begun.by(cl, t.created_at.to_json(), t.home.to_json()).contains(want_creator)
           None => false
         }
         if !matches_creator {
@@ -1300,7 +1320,7 @@ fn search_chat_list_cached(
             match corpus.sessions_by_key.get(m.session_key) {
               Some(s) =>
               match s.created_by_lo {
-                Some(cl) if cl.contains(want_creator) => {
+                Some(cl) if begun.by(cl, base_codec::json_null(), m.session.to_json()).contains(want_creator) => {
                   matches_creator = true
                   break
                 }
@@ -1314,7 +1334,7 @@ fn search_chat_list_cached(
           continue
         }
       }
-      None => ()
+      _ => ()
     }
     if query != "" {
       if !corpus_matches_query(t, members, corpus.sessions_by_key, query, has_space) {

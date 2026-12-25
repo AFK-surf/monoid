@@ -103,7 +103,7 @@ fn platform_user_bound(db : sql_db::Db, user : String, email : String) -> Bool {
 fn platform_email_unbound(db : sql_db::Db, data : String, email : String) -> Bool {
   let e = station_common::ascii_lower(email.trim())
   for user in station_store::platform_users_of(e) {
-    if !platform_user_bound(db, user, e) && !identity_optout_has(data, e, user) { return true }
+    if !platform_user_bound(db, user, e) && !identity_refused(db, data, e, user) { return true }
   }
   false
 }
