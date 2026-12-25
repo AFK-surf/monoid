@@ -2765,11 +2765,11 @@ jobs:
             echo "core_built=true" >> "$GITHUB_OUTPUT"
           fi
           T1="$(date +%s)"
-          # Keep 2 MiB below the Cloudflare Pages limit for each file.
+          # Keep 1 MiB below the Cloudflare Pages limit for each file (temporary headroom pending pion 112ad995 + wasm slimming).
           for wasm in "$RUNNER_TEMP/web/stillfail_web.wasm" "$RUNNER_TEMP/web/core.wasm"; do
             size=$(stat -c %s "$wasm")
-            if [ "$size" -gt $((23 * 1024 * 1024)) ]; then
-              echo "::error::$wasm ($size bytes) exceeds the 23 MiB budget. Cloudflare Pages limits each file to 25 MiB. (PION_WASM_OPT=${PION_WASM_OPT:-})"
+            if [ "$size" -gt $((24 * 1024 * 1024)) ]; then
+              echo "::error::$wasm ($size bytes) exceeds the 24 MiB budget. Cloudflare Pages limits each file to 25 MiB. (PION_WASM_OPT=${PION_WASM_OPT:-})"
               exit 1
             fi
           done
