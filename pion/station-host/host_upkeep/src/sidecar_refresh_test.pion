@@ -1,0 +1,250 @@
+// Real-SQLite tests for bringing the message search sidecar's candidates up to rows appended under a search
+// (`builders_search::refresh_sidecar_candidates_delta`, `search_docs.pion` `pin_snapshot_rev`): block order and
+// dedupe, edits with and without a target, attachment changes, both delta caps, an index built over no rows, and the
+// writes that must still fall back (an UPDATE of text, a tail DELETE, a trigger dropped, a VACUUM), each against a
+// scan with no sidecar.
+import "builders_core"
+import "builders_search"
+import "sql_db"
+import "station_sys"
+
+fn srf_must(ok : Bool, msg : String) -> Unit {
+  if !ok { panic(msg) }
+}
+
+fn srf_lookup(db : sql_db::Db, sc_db : sql_db::Db, fid : Option[String], words : String) -> builders_search::SidecarCandidates {
+  match builders_search::query_sidecar_candidates(db, sc_db, builders_search::terms(words), builders_search::read_sidecar_epoch, expected_main_file_id=fid) {
+    builders_search::SidecarLookup::Candidates(c) => c
+    builders_search::SidecarLookup::Fallback(r) => panic("expected candidates, got fallback " + r)
+  }
+}
+
+fn srf_refresh(
+  db : sql_db::Db,
+  c : builders_search::SidecarCandidates,
+  delta_cap~ : Int = builders_search::SIDECAR_DELTA_CAP,
+  att_delta_cap~ : Int = builders_search::SIDECAR_ATT_DELTA_CAP,
+) -> Option[Array[Int64]] {
+  match db.read_snapshot_err(
+    fn(e : sql_db::SqlError) -> String { e.message },
+    fn() -> Result[Option[Array[Int64]], String] {
+      builders_search::refresh_sidecar_candidates_delta(db, c, builders_search::read_sidecar_epoch, delta_cap~, att_delta_cap~)
+    },
+  ) {
+    Ok(v) => v
+    Err(e) => panic("refresh failed: " + e)
+  }
+}
+
+fn srf_blocks(c : builders_search::SidecarCandidates, thread : Int64) -> String {
+  match c.threads.get(thread) {
+    None => "none"
+    Some(builders_search::ThreadCandidate::AllBlocks) => "all"
+    Some(builders_search::ThreadCandidate::Blocks(bs)) => {
+      let parts : Array[String] = []
+      for b in bs { parts.push(b.to_string()) }
+      "[" + parts.join(",") + "]"
+    }
+  }
+}
+
+fn srf_touched(t : Option[Array[Int64]]) -> String {
+  match t {
+    None => "none"
+    Some(xs) => {
+      let parts : Array[String] = []
+      for x in xs { parts.push(x.to_string()) }
+      "[" + parts.join(",") + "]"
+    }
+  }
+}
+
+fn srf_store(tag : String) -> (String, String, sql_db::Db) {
+  let dir = sse_tmp(tag)
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(db)
+  for t in 1..<4 {
+    sse_add_thread(db, t.to_int64(), "s" + t.to_string(), "Thread " + t.to_string())
+  }
+  sse_add_entry(db, 1L, 1L, "message", None, "refreshneedle seed", "[]", 1L)
+  sse_add_entry(db, 2L, 1L, "message", None, "quiet two", "[]", 2L)
+  sse_add_entry(db, 3L, 1L, "message", None, "quiet three", "[]", 3L)
+  let _ = sse_build_sidecar(db, path)
+  (dir, path, db)
+}
+
+test "sidecar refresh: appended messages, edits and attachment changes merge in order, deduped, touched once" (w : World) {
+  station_sys::set_world(w)
+  let (dir, path, db) = srf_store("refresh-merge")
+  let rc = SearchReadConn::new()
+  let sc_db = match rc.acquire_sidecar(dir) { Some(d) => d; None => panic("acquire_sidecar") }
+  let fid = sql_db::file_id_of(path)
+  let c = srf_lookup(db, sc_db, fid, "refreshneedle")
+  srf_must(srf_blocks(c, 1L) == "[0]" && c.cand_threads == 1 && c.cand_blocks == 1 && c.delta_rows == 0, "seed candidates")
+  srf_must(srf_touched(srf_refresh(db, c)) == "[]", "nothing appended: nothing touched")
+
+  // A new thread's message, then rows of thread 1 falling in a block it has (deduped) and in new ones (kept sorted).
+  sse_add_entry(db, 2L, 70L, "message", None, "anything", "[]", 4L)
+  sse_add_entry(db, 1L, 2L, "message", None, "anything", "[]", 5L)
+  sse_add_entry(db, 1L, 200L, "message", None, "anything", "[]", 6L)
+  sse_add_entry(db, 1L, 130L, "message", None, "anything", "[]", 7L)
+  let t1 = srf_refresh(db, c)
+  srf_must(srf_touched(t1) == "[2,1]", "touched once each in order: " + srf_touched(t1))
+  srf_must(srf_blocks(c, 1L) == "[0,2,3]", "thread 1 blocks sorted and deduped: " + srf_blocks(c, 1L))
+  srf_must(srf_blocks(c, 2L) == "[1]", "thread 2 block: " + srf_blocks(c, 2L))
+  srf_must(c.cand_threads == 2 && c.cand_blocks == 4 && c.delta_rows == 4, "counts after messages: threads=" + c.cand_threads.to_string() + " blocks=" + c.cand_blocks.to_string() + " delta=" + c.delta_rows.to_string())
+  srf_must(srf_touched(srf_refresh(db, c)) == "[]", "rows taken once")
+
+  // An edit naming its target adds the target's block alone; one naming none makes its thread a whole candidate.
+  sse_add_entry(db, 2L, 300L, "edit", Some(5L), "refreshneedle edited", "[]", 8L)
+  sse_add_entry(db, 3L, 2L, "edit", None, "refreshneedle untargeted", "[]", 9L)
+  let t2 = srf_refresh(db, c)
+  srf_must(srf_touched(t2) == "[2,3]", "edits touched: " + srf_touched(t2))
+  srf_must(srf_blocks(c, 2L) == "[0,1]", "targeted edit block: " + srf_blocks(c, 2L))
+  srf_must(srf_blocks(c, 3L) == "all", "untargeted edit: " + srf_blocks(c, 3L))
+  srf_must(c.cand_threads == 3 && c.cand_blocks == 5 && c.all_block_threads == 1, "counts after edits")
+
+  // An attachment changed (no epoch bump) makes its thread a whole candidate through attachment_changes.
+  srf_must(db.run("UPDATE entries SET attachments = '[{\"name\":\"refreshneedle.pdf\"}]' WHERE thread = 2 AND n = 70", []).is_ok(), "attachments")
+  let t3 = srf_refresh(db, c)
+  srf_must(srf_touched(t3) == "[2]", "attachment touched: " + srf_touched(t3))
+  srf_must(srf_blocks(c, 2L) == "all" && c.cand_blocks == 3 && c.all_block_threads == 2, "attachment made thread 2 whole")
+  srf_must(c.delta_rows == 7, "six rows and one revision read: " + c.delta_rows.to_string())
+
+  // The UPDATE of a covered row's text moves the epoch: no refresh can make them exact.
+  srf_must(db.run("UPDATE entries SET text = 'refreshneedle rewritten' WHERE thread = 3 AND n = 1", []).is_ok(), "update text")
+  srf_must(srf_refresh(db, c) is None, "epoch moved: refused")
+
+  rc.close()
+  db.close()
+  sse_cleanup(dir)
+}
+
+test "sidecar refresh: both delta caps count what was read before, and a tail DELETE falls back" (w : World) {
+  station_sys::set_world(w)
+  let (dir, path, db) = srf_store("refresh-caps")
+  let rc = SearchReadConn::new()
+  let sc_db = match rc.acquire_sidecar(dir) { Some(d) => d; None => panic("acquire_sidecar") }
+  let fid = sql_db::file_id_of(path)
+  sse_add_entry(db, 2L, 2L, "message", None, "pre", "[]", 4L)
+  let c = srf_lookup(db, sc_db, fid, "refreshneedle")
+  srf_must(c.delta_rows == 1, "one delta row at lookup")
+  sse_add_entry(db, 2L, 3L, "message", None, "a", "[]", 5L)
+  sse_add_entry(db, 2L, 4L, "message", None, "b", "[]", 6L)
+  srf_must(srf_refresh(db, c, delta_cap=2) is None, "1 read before + 2 now > cap 2")
+  srf_must(srf_touched(srf_refresh(db, c, delta_cap=3)) == "[2]", "1 + 2 <= cap 3")
+  srf_must(c.delta_rows == 3, "cumulative entries delta")
+  srf_must(db.run("UPDATE entries SET attachments = '[{\"name\":\"y\"}]' WHERE thread = 3 AND n = 1", []).is_ok(), "att 1")
+  srf_must(db.run("UPDATE entries SET attachments = '[{\"name\":\"x\"}]' WHERE thread = 1 AND n = 1", []).is_ok(), "att 2")
+  srf_must(srf_refresh(db, c, att_delta_cap=1) is None, "two revisions > attachment cap 1")
+  srf_must(srf_touched(srf_refresh(db, c, att_delta_cap=2)) == "[3,1]", "two revisions within cap 2")
+
+  // A DELETE of a non-tail row changes nothing the candidates need; one of the tail row moves the epoch.
+  srf_must(db.run("DELETE FROM entries WHERE thread = 2 AND n = 2", []).is_ok(), "non-tail delete")
+  srf_must(srf_touched(srf_refresh(db, c)) == "[]", "non-tail delete keeps the candidates")
+  srf_must(db.run("DELETE FROM entries WHERE rowid = (SELECT MAX(rowid) FROM entries)", []).is_ok(), "tail delete")
+  srf_must(srf_refresh(db, c) is None, "tail delete refused")
+
+  rc.close()
+  db.close()
+  sse_cleanup(dir)
+}
+
+test "sidecar refresh: a dropped attachment trigger or a VACUUM after deletes moves the schema and falls back" (w : World) {
+  station_sys::set_world(w)
+  // Without its trigger an attachment changed would tell attachment_changes nothing: the schema moved refuses.
+  let (dir, path, db) = srf_store("refresh-trigger")
+  let rc = SearchReadConn::new()
+  let sc_db = match rc.acquire_sidecar(dir) { Some(d) => d; None => panic("acquire_sidecar") }
+  let c = srf_lookup(db, sc_db, sql_db::file_id_of(path), "refreshneedle")
+  srf_must(db.exec("DROP TRIGGER attachment_changes_entries").is_ok(), "drop trigger")
+  srf_must(db.run("UPDATE entries SET attachments = '[{\"name\":\"refreshneedle.pdf\"}]' WHERE thread = 2 AND n = 1", []).is_ok(), "attachments")
+  srf_must(srf_refresh(db, c) is None, "dropped trigger refused")
+  rc.close()
+  db.close()
+  sse_cleanup(dir)
+
+  // A VACUUM may give rowids at or below the covered one again to rows added after a delete.
+  let (dir2, path2, db2) = srf_store("refresh-vacuum")
+  let rc2 = SearchReadConn::new()
+  let sc_db2 = match rc2.acquire_sidecar(dir2) { Some(d) => d; None => panic("acquire_sidecar") }
+  let c2 = srf_lookup(db2, sc_db2, sql_db::file_id_of(path2), "refreshneedle")
+  srf_must(db2.run("DELETE FROM entries WHERE thread = 2 AND n = 1", []).is_ok(), "non-tail delete")
+  sse_add_entry(db2, 3L, 2L, "message", None, "refreshneedle late", "[]", 4L)
+  srf_must(db2.exec("VACUUM").is_ok(), "vacuum")
+  srf_must(srf_refresh(db2, c2) is None, "vacuum refused")
+  rc2.close()
+  db2.close()
+  sse_cleanup(dir2)
+}
+
+test "sidecar refresh: an index built over no rows takes the first rows appended, then the next" (w : World) {
+  station_sys::set_world(w)
+  let dir = sse_tmp("refresh-empty")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(db)
+  for t in 1..<3 {
+    sse_add_thread(db, t.to_int64(), "s" + t.to_string(), "Thread " + t.to_string())
+  }
+  let _ = sse_build_sidecar(db, path)
+  let rc = SearchReadConn::new()
+  let sc_db = match rc.acquire_sidecar(dir) { Some(d) => d; None => panic("acquire_sidecar") }
+  let c = srf_lookup(db, sc_db, sql_db::file_id_of(path), "refreshneedle")
+  srf_must(c.cand_threads == 0 && c.delta_rows == 0, "no candidates over no rows")
+  sse_add_entry(db, 1L, 1L, "message", None, "refreshneedle first", "[]", 1L)
+  let t1 = srf_refresh(db, c)
+  srf_must(srf_touched(t1) == "[1]" && srf_blocks(c, 1L) == "[0]", "first rows taken: " + srf_touched(t1) + " " + srf_blocks(c, 1L))
+  sse_add_entry(db, 2L, 70L, "message", None, "refreshneedle next", "[]", 2L)
+  let t2 = srf_refresh(db, c)
+  srf_must(srf_touched(t2) == "[2]" && srf_blocks(c, 2L) == "[1]", "watermark moved, next rows alone: " + srf_touched(t2))
+  srf_must(srf_touched(srf_refresh(db, c)) == "[]" && c.delta_rows == 2, "nothing again")
+  rc.close()
+  db.close()
+  sse_cleanup(dir)
+}
+
+test "sidecar refresh: during a search edits, attachments and new threads keep hit with exact parity; UPDATE text and tail DELETE fall back" (w : World) {
+  station_sys::set_world(w)
+  let cases = ["edit_target", "edit_null", "attachments", "new_thread", "update_text", "tail_delete"]
+  for mode in cases {
+    let dir = srt_tmp("rf-" + mode)
+    let path = dir + "/stillfail.db"
+    let db = match sql_db::Db::create(path, wait_ms=1000) { Ok(d) => d; Err(e) => panic(e.message) }
+    srt_seed_entries_fixture(db, path)
+    let fid = sql_db::file_id_of(path)
+    let rc = SearchReadConn::new()
+    let sc_db = rc.acquire_sidecar(dir)
+    let ext = match sql_db::Db::attach(path, wait_ms=1000) { Ok(d) => d; Err(e) => panic(e.message) }
+    let (status, got_keys, yields) = srt_entries_run(db, dir, sc_db, fid, ["message"], fn(y, cur_st) {
+      if y != 1 { return }
+      srf_must(cur_st == "hit", mode + ": hit before the write, got " + cur_st)
+      let sql = if mode == "edit_target" {
+        // An edit of thread 1's n=2 (a block already passed) makes it a hit.
+        "INSERT INTO entries(thread,n,kind,target,author_kind,author,text,attachments,at) VALUES(1,1201,'edit',2,'person','lin@example.com','revalentryneedle edited','[]',3001)"
+      } else if mode == "edit_null" {
+        "INSERT INTO entries(thread,n,kind,target,author_kind,author,text,attachments,at) VALUES(5,2,'edit',NULL,'person','lin@example.com','revalentryneedle untargeted','[]',3002)"
+      } else if mode == "attachments" {
+        "UPDATE entries SET attachments = '[{\"name\":\"revalentryneedle.pdf\"}]' WHERE thread = 140 AND n = 1"
+      } else if mode == "new_thread" {
+        "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(140,0,'message','person','lin@example.com','revalentryneedle late','[]',3003)"
+      } else if mode == "update_text" {
+        "UPDATE entries SET text = 'revalentryneedle rewritten' WHERE thread = 1 AND n = 3"
+      } else {
+        "DELETE FROM entries WHERE rowid = (SELECT MAX(rowid) FROM entries)"
+      }
+      srf_must(ext.run(sql, []).is_ok(), mode + ": write")
+    })
+    srf_must(yields >= 2, mode + ": expected >=2 yields")
+    let want = if mode == "update_text" || mode == "tail_delete" { "fallback:snapshot_changed" } else { "hit" }
+    srf_must(status == want, mode + ": expected " + want + ", got " + status)
+    srt_assert_unique_keys(got_keys, "refresh " + mode)
+    let (_, ref_keys, _) = srt_entries_run(db, dir, None, fid, ["message"], fn(_y, _s) { () })
+    srf_must(srt_sorted_keys(got_keys) == srt_sorted_keys(ref_keys), mode + ": parity mismatch: got=" + got_keys.join(",") + " want=" + ref_keys.join(","))
+    ext.close()
+    rc.close()
+    db.close()
+    srt_cleanup(dir)
+  }
+}

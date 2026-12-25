@@ -96,9 +96,55 @@ pub enum ReadStepResult {
 struct SidecarActiveState {
   candidates : SidecarCandidates
   mut snap_dv : Int64
-  snap_tc : Int64
+  mut snap_tc : Int64
   snap_epoch : Int64
-  reval_guard : Option[(Int, String, Int)]
+  // What proves `candidates` still exact with no read of the store (`sidecar_reval`): `search_entries_write_gen`, the
+  // `search_threads_write_gen` a window read may be kept by (-1: none), and the file's external write token.
+  mut reval_guard : Option[(Int, Int, String, Int)]
+}
+
+/// The shared write generations read before a read snapshot is taken, where no commit was under way.
+struct SidecarGens {
+  entries : Option[Int]
+  threads : Option[Int]
+}
+
+fn SidecarGens::before(was_auto : Bool) -> SidecarGens {
+  let ge = sql_db::search_entries_write_gen()
+  let gt = sql_db::search_threads_write_gen()
+  SidecarGens::{
+    entries: if was_auto && !sql_db::search_entries_committing() { Some(ge) } else { None },
+    threads: if !sql_db::search_threads_committing() { Some(gt) } else { None },
+  }
+}
+
+/// The guard `sidecar_reval` checks, taken inside the snapshot whose candidates it vouches for: none where a commit of
+/// `entries` or `attachment_changes` began since `before`, or no external token is known.
+fn reval_guard_after(db : sql_db::Db, before : SidecarGens) -> Option[(Int, Int, String, Int)] {
+  let ge = match before.entries {
+    Some(g) => g
+    None => return None
+  }
+  let ext = db.external_write_token()
+  if sql_db::search_entries_committing() || sql_db::search_entries_write_gen() != ge {
+    return None
+  }
+  let gt = match before.threads {
+    Some(g) if !sql_db::search_threads_committing() && sql_db::search_threads_write_gen() == g => g
+    _ => -1
+  }
+  match ext {
+    Some((fk, eg)) => Some((ge, gt, own_str(fk), eg))
+    None => None
+  }
+}
+
+/// How the sidecar's candidates stand in a read snapshot just taken (`pin_snapshot_rev`): held as they were, the
+/// window read before kept too where `Bool`; brought up to it, the threads written since named; or lost.
+enum SidecarPin {
+  Held(Int64, Int64, Bool)
+  Refreshed(Int64, Int64, Array[Int64])
+  Drifted
 }
 
 struct JobsSidecarActiveState {
@@ -773,51 +819,128 @@ pub fn ReadingStepper::jobs_sidecar_telemetry(self : ReadingStepper) -> (String,
   )
 }
 
-/// Proves `sc.candidates` remains exact under a newer `PRAGMA data_version` at unchanged `total_changes`:
-/// no in-process write touched `entries`/`threads`/`letters`/`thread_sessions`/`sessions`/`handed_over`/`closed_cards`,
+/// Proves `sc.candidates` remain exact under a newer `PRAGMA data_version` at unchanged `total_changes`: no in-process
+/// write touched `entries`/`attachment_changes` (all they are made of: sql_db `search_entries_write_gen`),
 /// `search_sidecar_epoch.epoch` matches `sc.snap_epoch`, and no external write (nor in-flight commit) touched the file.
-fn sidecar_reval_ok(tx : sql_db::Db, sc : SidecarActiveState) -> Bool {
-  let (g0, fk, eg) = match sc.reval_guard {
+/// `Some(window_ok)`: whether no table a search reads moved either (`search_threads_write_gen`), so a window read as
+/// the store was still holds; `None` when unproven.
+fn sidecar_reval(tx : sql_db::Db, sc : SidecarActiveState) -> Option[Bool] {
+  let (ge, gt, fk, eg) = match sc.reval_guard {
     Some(g) => g
-    None => return false
+    None => return None
   }
-  if sql_db::search_threads_committing() || sql_db::search_threads_write_gen() != g0 {
-    return false
+  if sql_db::search_entries_committing() || sql_db::search_entries_write_gen() != ge {
+    return None
   }
+  let threads_clean = gt >= 0 && !sql_db::search_threads_committing() && sql_db::search_threads_write_gen() == gt
   match read_sidecar_epoch(tx) {
     Ok(ep) if ep == sc.snap_epoch => ()
-    _ => return false
+    _ => return None
   }
   if !(tx.check_external_stamp(fk, eg) is sql_db::ExternalStampCheck::Unchanged) {
-    return false
+    return None
   }
-  !sql_db::search_threads_committing() && sql_db::search_threads_write_gen() == g0
+  if sql_db::search_entries_committing() || sql_db::search_entries_write_gen() != ge {
+    return None
+  }
+  Some(threads_clean && !sql_db::search_threads_committing() && sql_db::search_threads_write_gen() == gt)
 }
 
-/// Acquires the savepoint's read snapshot and checks whether it matches `sc`.
-/// Returns `Ok(Some((dv, tc)))` on match (or proven unrelated-table commit) so callers in the same read-only
-/// savepoint can reuse it, or `Ok(None)` on drift/error.
-fn pin_snapshot_rev(tx : sql_db::Db, sc : SidecarActiveState) -> Result[Option[(Int64, Int64)], String] {
+/// Acquires the savepoint's read snapshot and brings `sc` to it: unchanged or proven unrelated (`Held`), else
+/// `refresh_sidecar_candidates_delta` over what was appended since (`Refreshed`), else `Drifted`. `before`: the
+/// generations read before the snapshot was taken, for the guard a refresh takes again.
+fn pin_snapshot_rev(tx : sql_db::Db, sc : SidecarActiveState, before : SidecarGens) -> Result[SidecarPin, String] {
   match tx.each_row("SELECT 1 FROM entries LIMIT 1", [], fn(_c : sql_db::RowCursor) -> Unit { () }) {
     Ok(_) => ()
     Err(e) => return Err(e.message)
   }
-  match tx.data_version() {
-    Ok(v) => {
-      let tc = tx.total_changes()
-      if v == sc.snap_dv && tc == sc.snap_tc {
-        Ok(Some((v, tc)))
-      } else if tc == sc.snap_tc && sidecar_reval_ok(tx, sc) {
+  let v = match tx.data_version() {
+    Ok(v) => v
+    Err(_) => return Ok(SidecarPin::Drifted)
+  }
+  let tc = tx.total_changes()
+  if v == sc.snap_dv && tc == sc.snap_tc {
+    return Ok(SidecarPin::Held(v, tc, true))
+  }
+  if tc == sc.snap_tc {
+    match sidecar_reval(tx, sc) {
+      Some(window_ok) => {
         sc.snap_dv = v
-        Ok(Some((v, tc)))
-      } else {
-        Ok(None)
+        return Ok(SidecarPin::Held(v, tc, window_ok))
       }
+      None => ()
     }
-    Err(_) => Ok(None)
+  }
+  match refresh_sidecar_candidates_delta(tx, sc.candidates, read_sidecar_epoch) {
+    Ok(Some(touched)) => {
+      sc.snap_dv = v
+      sc.snap_tc = tc
+      sc.reval_guard = reval_guard_after(tx, before)
+      Ok(SidecarPin::Refreshed(v, tc, touched))
+    }
+    _ => Ok(SidecarPin::Drifted)
   }
 }
 
+/// What a pin taken after `prev_dv` (`pin_snapshot_rev`) changes for the walk. A window read as the store was stays
+/// kept through a store moved by no table a search reads. Once the candidates were brought up, no window read before
+/// holds (`window_revision`); where any thread was written, the threads not yet taken are read again with them, and
+/// the thread under way (`cur`) leaves its candidate blocks for a scan of all it holds up to its end where it was
+/// written (nothing of its blocks was added to the pages yet: `sidecar_buf`), its new rows in blocks it passed too. Drifted, the sidecar is dropped. Returns whether
+/// it is still in use.
+fn ReadingStepper::take_pin(self : ReadingStepper, prev_dv : Int64, pin : SidecarPin, cur : Option[ThreadMsgState]) -> Bool {
+  match pin {
+    SidecarPin::Held(v, tc, window_ok) => {
+      if v != prev_dv {
+        match self.window_revision {
+          Some((wv, wc)) if window_ok && wv == prev_dv && wc == tc => self.window_revision = Some((v, tc))
+          _ => self.window_revision = None
+        }
+      }
+      true
+    }
+    SidecarPin::Refreshed(_, _, touched) => {
+      match self.sidecar_state {
+        Some(sc) => {
+          self.idx_cand_threads = sc.candidates.cand_threads
+          self.idx_cand_blocks = sc.candidates.cand_blocks
+          self.idx_delta_rows = sc.candidates.delta_rows
+          if sc.candidates.delta_rows >= SIDECAR_DELTA_WAKE_ROWS {
+            self.idx_needs_build = true
+          }
+        }
+        None => ()
+      }
+      self.window_revision = None
+      if touched.length() > 0 {
+        self.win_page = -1
+        self.thread_win = Map::new()
+        match cur {
+          Some(st) if st.sidecar_blocks.is_some() => {
+            let grew = match exact_key(st.id) {
+              Some(t) => touched.contains(t)
+              None => true
+            }
+            if grew {
+              st.sidecar_blocks = None
+              st.sidecar_block_idx = 0
+              st.sidecar_buf.clear()
+            }
+          }
+          _ => ()
+        }
+      }
+      true
+    }
+    SidecarPin::Drifted => {
+      self.drop_sidecar_on_drift()
+      false
+    }
+  }
+}
+
+/// Whether the sidecar's candidates hold for the store as `dv`/`tc` (read just before) say, with no read past them
+/// where unchanged or proven unrelated (`sidecar_reval`).
 fn ReadingStepper::sidecar_fresh_with(
   self : ReadingStepper,
   db : sql_db::Db,
@@ -829,14 +952,16 @@ fn ReadingStepper::sidecar_fresh_with(
       Ok(v) => {
         if v == sc.snap_dv && tc == sc.snap_tc {
           true
-        } else if tc == sc.snap_tc && sidecar_reval_ok(db, sc) {
-          let old_dv = sc.snap_dv
-          sc.snap_dv = v
-          match self.window_revision {
-            Some((wv, wc)) if wv == old_dv && wc == tc => self.window_revision = Some((v, tc))
-            _ => ()
+        } else if tc == sc.snap_tc {
+          match sidecar_reval(db, sc) {
+            Some(window_ok) => {
+              let old_dv = sc.snap_dv
+              sc.snap_dv = v
+              let _ = self.take_pin(old_dv, SidecarPin::Held(v, tc, window_ok), None)
+              true
+            }
+            None => false
           }
-          true
         } else {
           false
         }
@@ -845,6 +970,35 @@ fn ReadingStepper::sidecar_fresh_with(
     }
     None => false
   }
+}
+
+/// Brings the sidecar's candidates up to the store as it is now, in a read savepoint of its own (`pin_snapshot_rev`,
+/// `take_pin` with the thread under way `cur`). False (the sidecar dropped) where they cannot be.
+fn ReadingStepper::refresh_sidecar(self : ReadingStepper, db : sql_db::Db, cur : Option[ThreadMsgState]) -> Bool {
+  let sc = match self.sidecar_state {
+    Some(s) => s
+    None => return false
+  }
+  let was_auto = db.autocommit()
+  let prev_dv = sc.snap_dv
+  let mut pin = SidecarPin::Drifted
+  match db.savepoint_swallow_err(
+    "search_sidecar_refresh",
+    fn(tx : sql_db::Db) -> Result[Unit, String] {
+      pin = pin_snapshot_rev(tx, sc, SidecarGens::before(was_auto))?
+      Ok(())
+    },
+    fn(e : sql_db::SqlError) -> String { e.message },
+  ) {
+    Ok(_) => ()
+    Err(_) => pin = SidecarPin::Drifted
+  }
+  self.take_pin(prev_dv, pin, cur)
+}
+
+/// Whether the sidecar is still in use for the store as it is now: held as it was, else brought up to it.
+fn ReadingStepper::sidecar_hold(self : ReadingStepper, db : sql_db::Db, cur : Option[ThreadMsgState]) -> Bool {
+  self.sidecar_fresh(db) || self.refresh_sidecar(db, cur)
 }
 
 fn ReadingStepper::sidecar_fresh(self : ReadingStepper, db : sql_db::Db) -> Bool {
@@ -871,9 +1025,7 @@ fn ReadingStepper::init_sidecar_candidates(self : ReadingStepper, db : sql_db::D
   if !self.wants("message") || !self.prefilter || self.legacy {
     return
   }
-  let was_auto = db.autocommit()
-  let g0 = sql_db::search_threads_write_gen()
-  let g0_clean = !sql_db::search_threads_committing()
+  let before = SidecarGens::before(db.autocommit())
   with_sidecar_candidates(
     db,
     sdb,
@@ -891,18 +1043,12 @@ fn ReadingStepper::init_sidecar_candidates(self : ReadingStepper, db : sql_db::D
           match db.data_version() {
             Ok(dv) => {
               let tc = db.total_changes()
-              let ext_token = db.external_write_token()
-              let g_ok = was_auto && g0_clean && !sql_db::search_threads_committing() && sql_db::search_threads_write_gen() == g0
-              let reval_guard = match (g_ok, ext_token) {
-                (true, Some((fk, eg))) => Some((g0, own_str(fk), eg))
-                _ => None
-              }
               self.sidecar_state = Some(SidecarActiveState::{
                 candidates: cands,
                 snap_dv: dv,
                 snap_tc: tc,
                 snap_epoch: cands.snap_epoch,
-                reval_guard,
+                reval_guard: reval_guard_after(db, before),
               })
               self.idx_status = "hit"
             }
@@ -1021,23 +1167,20 @@ fn ReadingStepper::step_thread_sidecar_blocks(
   let max_buf = 1024
   let max_i64 = 9223372036854775807L
   let end_bi = if st.sidecar_block_idx + 4 < bs.length() { st.sidecar_block_idx + 4 } else { bs.length() }
+  let was_auto = db.autocommit()
   db.savepoint_swallow_err(
     "search_sidecar_blocks",
     fn(tx : sql_db::Db) -> Result[Unit, String] {
       let prev_dv = sc.snap_dv
-      match pin_snapshot_rev(tx, sc)? {
-        Some((v, tc)) => {
-          if v != prev_dv {
-            match self.window_revision {
-              Some((wv, wc)) if wv == prev_dv && wc == tc => self.window_revision = Some((v, tc))
-              _ => ()
-            }
-          }
-        }
-        None => {
-          drifted = true
-          return Ok(())
-        }
+      let pin = pin_snapshot_rev(tx, sc, SidecarGens::before(was_auto))?
+      if !self.take_pin(prev_dv, pin, Some(st)) {
+        drifted = true
+        return Ok(())
+      }
+      if st.sidecar_blocks.is_none() {
+        // It was written since (`take_pin`): scanned whole below, nothing of its blocks added yet.
+        fallback_thread = true
+        return Ok(())
       }
       let mut bi = st.sidecar_block_idx
       while bi < end_bi {
@@ -1148,7 +1291,7 @@ fn ReadingStepper::step_thread_batch(
   match st.prefetched {
     Some(ms) => {
       st.prefetched = None
-      if !sidecar_checked_fresh && self.sidecar_state.is_some() && !self.sidecar_fresh(db) {
+      if !sidecar_checked_fresh && self.sidecar_state.is_some() && !self.sidecar_hold(db, Some(st)) {
         self.drop_sidecar_on_drift()
       }
       match self.window_revision {
@@ -1654,7 +1797,7 @@ fn ReadingStepper::step_one(
         return None
       }
       let checked_sc = self.win_used_sidecar
-      if checked_sc && !self.sidecar_fresh(db) {
+      if checked_sc && !self.sidecar_hold(db, None) {
         self.drop_sidecar_on_drift()
       }
       match self.take_thread(db, ids, idx) {
@@ -1741,7 +1884,7 @@ fn ReadingStepper::step_one(
         }
         None => ()
       }
-      if need_sc && (if rev_checked_sc { !sc_ok } else { !self.sidecar_fresh(db) }) {
+      if need_sc && !(if rev_checked_sc { sc_ok } else { self.sidecar_fresh(db) }) && !self.refresh_sidecar(db, Some(st)) {
         self.drop_sidecar_on_drift()
         st.sidecar_blocks = None
         st.sidecar_block_idx = 0
