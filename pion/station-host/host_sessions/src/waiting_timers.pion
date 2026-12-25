@@ -920,6 +920,7 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     Ok(p) => p
   }
   if (refill || borrowing) && held_for_retry_wait(db, owner, key) && can_give(db, owner, key) {
+    owner.release_slot(key)
     clear_failed_input(owner, key)
     let _ = owner.failover.restored_retry_waits.remove(key)
     let _ = owner.failover.allowance_reset_turns.remove(key)

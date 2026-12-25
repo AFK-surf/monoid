@@ -201,6 +201,7 @@ fn requeue_committed_batches(
   key : String,
   turn : String,
   batches : Array[CommittedInputBatch],
+  kept_batches~ : Option[Array[CommittedInputBatch]] = None,
 ) -> Result[(Int, Int, Int, Int), String] {
   if batches.length() == 0 { return Ok((0, 0, 0, 0)) }
   let k = base_codec::json_str(key)
@@ -265,7 +266,30 @@ fn requeue_committed_batches(
     let _ = job_runs::job_runs_unbind(job_runs::RunsDb::of(db), all_runs, turn)
   }
   let requeued_notices = owner.notices.restore_front(key, all_notices)
-  let requeued_frames = owner.cmft.unconfirm_turn_frames(key, turn, all_frames)
+  let (keep_frames, keep_unnamed) = match kept_batches {
+    Some(ks) if owner.cmft.turns.contains(key) => {
+      let kept_f : Array[CmftFrameToken] = []
+      let kept_keys : Map[String, Bool] = Map::new()
+      for b in ks {
+        for f in b.cmft_frames {
+          kept_f.push(f)
+          kept_keys.set(f.thread.to_string() + ":" + f.n.to_string(), true)
+        }
+      }
+      let mut has_unstaged = false
+      for b in ks {
+        for item in b.pending.deliveries {
+          match mark_confirmed_key(item) {
+            Some(mk) if !kept_keys.contains(mk) && cmft_delivery_is_inbound(db, key, item) => has_unstaged = true
+            _ => ()
+          }
+        }
+      }
+      (Some(kept_f), has_unstaged)
+    }
+    _ => (None, false)
+  }
+  let requeued_frames = owner.cmft.unconfirm_turn_frames(key, turn, all_frames, keep_frames~, keep_unnamed~)
   if restore_read_back { owner.read_back.set(key, true) }
   match pending_count {
     Some(n) => told_session_pending(owner, key, n, running=false)
@@ -455,7 +479,14 @@ fn requeue_steered_on_switch(db : sql_db::Db, owner : TurnOwner, key : String, t
   if l.batches.length() <= start_idx { return }
   let extra : Array[CommittedInputBatch] = []
   for i in start_idx..<l.batches.length() { extra.push(l.batches[i]) }
-  if requeue_committed_batches(db, owner, key, turn, extra).is_ok() {
+  let kept_batches : Option[Array[CommittedInputBatch]] = if start_idx > 0 {
+    let ks : Array[CommittedInputBatch] = []
+    for i in 0..<start_idx { ks.push(l.batches[i]) }
+    Some(ks)
+  } else {
+    None
+  }
+  if requeue_committed_batches(db, owner, key, turn, extra, kept_batches~).is_ok() {
     let keep : Array[CommittedInputBatch] = []
     for i in 0..<start_idx { keep.push(l.batches[i]) }
     l.batches.clear()

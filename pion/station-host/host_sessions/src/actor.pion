@@ -2798,10 +2798,11 @@ fn actor_handle_ended_with(
     }
     ledger_clear(owner, key, turn=turn)
   }
-  if !is_compact && error.is_some() && !gives_again {
+  if !is_compact && error.is_some() {
     match requeued_newest {
       Some(newest) if !(fail_kind is TurnFailKind::Unanswered) => fail_input(owner, key, newest)
-      _ => fail_unread(w_opt, db, owner, key, run, all=fail_kind is TurnFailKind::Unanswered)
+      _ if !gives_again => fail_unread(w_opt, db, owner, key, run, all=fail_kind is TurnFailKind::Unanswered)
+      _ => ()
     }
   }
   if error.is_some() {
