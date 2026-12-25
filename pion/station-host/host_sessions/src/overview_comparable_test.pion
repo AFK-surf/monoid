@@ -8,6 +8,14 @@ fn compute_overview_patch(before : String, after : String, profile_patch~ : Bool
   match compare_overview(before, after, now).patch(profile_patch, false) { Some((wire, _)) => Some(wire); None => None }
 }
 
+fn compare_overview(before : String, after : String, now : Option[Int64]) -> OverviewChange {
+  OverviewCompare::new(now).compare(OverviewDoc::read(before), OverviewDoc::read(after))
+}
+
+fn overviews_comparable_equal(before_json : String, after_json : String, now~ : Option[Int64] = None) -> Bool {
+  before_json == after_json || compare_overview(before_json, after_json, now).equal
+}
+
 let OC_GIB : Int64 = 1073741824L
 
 fn oc_overview(free : Int64, total : Int64, sessions~ : Int = 1, rss~ : Int = 100, machine~ : String = "m1", copies~ : String = "{\"to\":10,\"chats\":3,\"keepers\":[{\"id\":\"k\",\"to\":10,\"at\":600000}]}") -> String {
