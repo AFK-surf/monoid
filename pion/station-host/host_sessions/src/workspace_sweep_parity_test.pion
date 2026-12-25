@@ -436,7 +436,7 @@ test "measure_working production entry continues past failing workspace, warns o
     per_key_calls[0] = per_key_calls[0] + 1
     live_mem[0] && k == "s-mem"
   }
-  debug_assert(measure_working_with(dir, db, box, limits, 1000L, stop, running_in_mem, is_running_in_mem).is_ok(), "measure_working_with 1")
+  debug_assert(measure_working_with(dir, db, box, limits, fn() -> Int64 { 1000L }, stop, running_in_mem, is_running_in_mem).is_ok(), "measure_working_with 1")
   debug_assert(snapshot_calls[0] == 1, "snapshot called once per sweep, got " + snapshot_calls[0].to_string())
   debug_assert(per_key_calls[0] > 0, "per-key callback used for recheck")
   let warned : Array[String] = []
@@ -454,12 +454,12 @@ test "measure_working production entry continues past failing workspace, warns o
   debug_assert(warned == ["s-mem", "s-ok"], "expected s-mem and s-ok warned (not s-ext or s-personal): " + warned.join(","))
 
   // 2. Within 1h reminder window, persisted over-limit state suppresses duplicate notices.
-  debug_assert(measure_working_with(dir, db, box, limits, 2000L, stop, running_in_mem, is_running_in_mem).is_ok(), "measure_working_with 2")
+  debug_assert(measure_working_with(dir, db, box, limits, fn() -> Int64 { 2000L }, stop, running_in_mem, is_running_in_mem).is_ok(), "measure_working_with 2")
   debug_assert(box.receive() is None, "reminder window suppresses repeat notice")
 
   // 3. After >1h, once s-mem exits memory (live_mem=false), only s-ok is reminded; s-mem is NOT warned.
   live_mem[0] = false
-  debug_assert(measure_working_with(dir, db, box, limits, 4000000L, stop, running_in_mem, is_running_in_mem).is_ok(), "measure_working_with 3")
+  debug_assert(measure_working_with(dir, db, box, limits, fn() -> Int64 { 4000000L }, stop, running_in_mem, is_running_in_mem).is_ok(), "measure_working_with 3")
   let warned2 : Array[String] = []
   while true {
     match box.receive() {

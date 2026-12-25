@@ -856,5 +856,6 @@ fn patrol_rooms(w : World,data : String,box : host_runtime::Mailbox[Request],roo
     with_archived:fn(db : sql_db::Db, k : String,at : Int64,action : () -> Result[Unit,String]) -> Result[Bool,String] { with_room(db,cache,box,rooms,k,at,true,stop,action) },
     pack_history:fn(k : String,t : host_runtime::CancelToken) -> Result[Unit,String] { pack_session_history(w,data,k,t=t) }
   }
-  match host_upkeep::patrol_sessions(Some(w),stop,data,owner,fn() -> Option[Int64] { archive_policy_age(data) },fn(db : sql_db::Db,now : Int64) -> Result[Unit,String] { measure_working(w,data,db,box,limits,now,stop) },step_ms=step_ms,started=started,pack_control=rooms.pack_control) { Err(e) => io_eprintln(w,e); _ => () }
+  limits.resume_round(clock_now_ms(w))
+  match host_upkeep::patrol_sessions(Some(w),stop,data,owner,fn() -> Option[Int64] { archive_policy_age(data) },fn(db : sql_db::Db,_now : Int64) -> Result[Unit,String] { measure_working(w,data,db,box,limits,stop) },step_ms=step_ms,started=started,pack_control=rooms.pack_control) { Err(e) => io_eprintln(w,e); _ => () }
 }
