@@ -427,8 +427,9 @@ enum Files {
   static func spotlight(
     _ query: String, within dir: String, most: Int, finder: [String] = ["/usr/bin/mdfind"], limit: TimeInterval = 3
   ) -> [String] {
+    guard let program = finder.first else { return [] }
     let process = Process()
-    process.executableURL = URL(fileURLWithPath: finder[0])
+    process.executableURL = URL(fileURLWithPath: program)
     process.arguments = finder.dropFirst() + ["-0", "-onlyin", dir, query]
     let out = Pipe()
     process.standardOutput = out

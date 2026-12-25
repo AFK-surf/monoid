@@ -5,107 +5,137 @@ import Testing
 @testable import StillfailHelper
 
 /// `body` while the shared queue has no thread left: more work than it may have threads, ahead of whatever is given to
-/// it next, and all of it standing still until `body` is done.
-private func withTheSharedQueueHeld(_ body: () throws -> Void) rethrows {
-  let gate = DispatchSemaphore(value: 0)
-  for _ in 0..<512 {
-    DispatchQueue.global().async {
-      gate.wait()
-      gate.signal()
-    }
+/// it next, and all of it standing still until `body` is done. All of it is over when this returns.
+private func withTheSharedQueueHeld(_ body: () async -> Void) async {
+  let holds = 512, gate = DispatchSemaphore(value: 0), held = DispatchGroup()
+  for _ in 0..<holds { DispatchQueue.global().async(group: held) { gate.wait() } }
+  await body()
+  for _ in 0..<holds { gate.signal() }
+  await withCheckedContinuation { over in
+    held.notify(queue: DispatchQueue(label: "deadlines-tests.over")) { over.resume() }
   }
-  defer { gate.signal() }
-  try body()
 }
 
-/// Whether `signalled` is signalled long before anything here would end by itself.
-private func comes(_ signalled: DispatchSemaphore) -> Bool { signalled.wait(timeout: .now() + 10) == .success }
+/// Whether `signalled` is signalled long before anything here would end by itself. It is waited for in a thread of its
+/// own: Swift has one a core for all tasks, and the tests beside these need them.
+private func comes(_ signalled: DispatchSemaphore) async -> Bool {
+  await withCheckedContinuation { said in
+    Thread.detachNewThread { said.resume(returning: signalled.wait(timeout: .now() + 10) == .success) }
+  }
+}
 
 /// Whether `work` ends, in a thread of its own.
-private func ends(_ work: @escaping @Sendable () -> Void) -> Bool {
+private func ends(_ work: @escaping @Sendable () -> Void) async -> Bool {
   let ended = DispatchSemaphore(value: 0)
   Thread.detachNewThread {
     work()
     ended.signal()
   }
-  return comes(ended)
+  return await comes(ended)
+}
+
+/// Where a task runs apart from all others, so that it never waits for a thread they hold.
+@available(macOS 15.0, *)
+private final class Apart: TaskExecutor {
+  static let one = Apart()
+  private let queue = DispatchQueue(label: "deadlines-tests.task")
+
+  func enqueue(_ job: consuming ExecutorJob) {
+    let job = UnownedJob(job)
+    queue.async { job.runSynchronously(on: self.asUnownedTaskExecutor()) }
+  }
 }
 
 /// Whether `work` ends, in a task of its own.
-private func finishes(_ work: @escaping @Sendable () async -> Void) -> Bool {
+@available(macOS 15.0, *)
+private func finishes(_ work: @escaping @Sendable () async -> Void) async -> Bool {
   let ended = DispatchSemaphore(value: 0)
-  Task.detached {
+  Task.detached(executorPreference: Apart.one) {
     await work()
     ended.signal()
   }
-  return comes(ended)
+  return await comes(ended)
 }
 
-@Test
-func aLookAtTheGrantsEndsWhileTheSharedQueueIsHeld() {
-  withTheSharedQueueHeld {
-    #expect(ends { _ = Status.fresh(executable: "/bin/sleep", arguments: ["60"], deadline: 0.1) })
+/// One at a time: each holds the queue that the tests beside them use too.
+@Suite(.serialized)
+struct DeadlinesTests {
+  @Test
+  func aLookAtTheGrantsEndsWhileTheSharedQueueIsHeld() async {
+    await withTheSharedQueueHeld {
+      #expect(await ends { _ = Status.fresh(executable: "/bin/sleep", arguments: ["60"], deadline: 0.1) })
+    }
   }
-}
 
-@Test
-func anAgentDesktopCommandEndsWhileTheSharedQueueIsHeld() {
-  withTheSharedQueueHeld {
-    #expect(ends { _ = Ui.run(["60"], executable: URL(fileURLWithPath: "/bin/sleep"), limit: 0.1) })
+  @Test
+  func anAgentDesktopCommandEndsWhileTheSharedQueueIsHeld() async {
+    await withTheSharedQueueHeld {
+      #expect(await ends { _ = Ui.run(["60"], executable: URL(fileURLWithPath: "/bin/sleep"), limit: 0.1) })
+    }
   }
-}
 
-@Test
-func aFileSearchEndsWhileTheSharedQueueIsHeld() {
-  withTheSharedQueueHeld {
-    #expect(ends { _ = Files.spotlight("q", within: "/", most: 1, finder: ["/bin/sh", "-c", "exec sleep 60"], limit: 0.1) })
+  @Test
+  func aFileSearchEndsWhileTheSharedQueueIsHeld() async {
+    await withTheSharedQueueHeld {
+      #expect(await ends { _ = Files.spotlight("q", within: "/", most: 1, finder: ["/bin/sh", "-c", "exec sleep 60"], limit: 0.1) })
+    }
   }
-}
 
-@Test
-func aSimulatorsCommandIsGivenUpOnWhileTheSharedQueueIsHeld() {
-  withTheSharedQueueHeld {
-    #expect(finishes { _ = await SimulatorView.runOutput("/bin/sleep", ["60"], timeout: 0.1) })
+  @available(macOS 15.0, *)
+  @Test
+  func aSimulatorsCommandIsGivenUpOnWhileTheSharedQueueIsHeld() async {
+    await withTheSharedQueueHeld {
+      #expect(await finishes { _ = await SimulatorView.runOutput("/bin/sleep", ["60"], timeout: 0.1) })
+    }
   }
-}
 
-@Test
-func aSimulatorsPasteEndsWhileTheSharedQueueIsHeld() {
-  withTheSharedQueueHeld {
-    #expect(finishes { _ = await SimulatorView.piped("text", "/bin/sleep", ["60"], limit: 0.1) })
+  @available(macOS 15.0, *)
+  @Test
+  func aSimulatorsPasteEndsWhileTheSharedQueueIsHeld() async {
+    await withTheSharedQueueHeld {
+      #expect(await finishes { _ = await SimulatorView.piped("text", "/bin/sleep", ["60"], limit: 0.1) })
+    }
   }
-}
 
-@Test
-func aSimulatorsCommandThatOutlivesItsEndIsKilledWhileTheSharedQueueIsHeld() {
-  // The command keeps the FIFO open as long as it lives, so its end is the FIFO's.
-  let fifo = NSTemporaryDirectory() + "deadline-\(UUID().uuidString).fifo"
-  #expect(mkfifo(fifo, 0o600) == 0)
-  defer { unlink(fifo) }
-  let up = DispatchSemaphore(value: 0), gone = DispatchSemaphore(value: 0)
-  Thread.detachNewThread {
-    let fd = open(fifo, O_RDONLY)
-    var byte: UInt8 = 0
-    if read(fd, &byte, 1) == 1 { up.signal() }
-    while read(fd, &byte, 1) > 0 {}
-    close(fd)
-    gone.signal()
+  @available(macOS 15.0, *)
+  @Test
+  func aSimulatorsCommandThatOutlivesItsEndIsKilledWhileTheSharedQueueIsHeld() async {
+    // The command keeps the FIFO open as long as it lives, so its end is the FIFO's.
+    let fifo = NSTemporaryDirectory() + "deadline-\(UUID().uuidString).fifo"
+    #expect(mkfifo(fifo, 0o600) == 0)
+    defer { unlink(fifo) }
+    let up = DispatchSemaphore(value: 0), gone = DispatchSemaphore(value: 0)
+    Thread.detachNewThread {
+      let fd = open(fifo, O_RDONLY)
+      var byte: UInt8 = 0
+      if read(fd, &byte, 1) == 1 { up.signal() }
+      while read(fd, &byte, 1) > 0 {}
+      close(fd)
+      gone.signal()
+    }
+    await withTheSharedQueueHeld {
+      let script = "trap '' TERM; exec 3>\(fifo); echo up >&3; while :; do sleep 1 3>&-; done"
+      let command = Task.detached(executorPreference: Apart.one) {
+        await SimulatorView.runOutput("/bin/sh", ["-c", script], timeout: 60)
+      }
+      #expect(await comes(up))
+      command.cancel()
+      #expect(await comes(gone))
+    }
   }
-  withTheSharedQueueHeld {
-    let script = "trap '' TERM; exec 3>\(fifo); echo up >&3; while :; do sleep 1 3>&-; done"
-    let command = Task.detached { await SimulatorView.runOutput("/bin/sh", ["-c", script], timeout: 60) }
-    #expect(comes(up))
-    command.cancel()
-    #expect(comes(gone))
-  }
-}
 
-@Test
-func aHelperNotStartedAgainEndsWhileTheSharedQueueIsHeld() {
-  let ended = DispatchSemaphore(value: 0)
-  let daemon = Daemon(socketPath: NSTemporaryDirectory() + "deadline-\(UUID().uuidString).sock", token: "t")
-  withTheSharedQueueHeld {
-    daemon.after(0.1) { ended.signal() }
-    #expect(comes(ended))
+  @Test
+  func aHelperNotStartedAgainEndsWhileTheSharedQueueIsHeld() async {
+    let ended = DispatchSemaphore(value: 0)
+    let daemon = Daemon(socketPath: NSTemporaryDirectory() + "deadline-\(UUID().uuidString).sock", token: "t")
+    await withTheSharedQueueHeld {
+      daemon.after(0.1) { ended.signal() }
+      #expect(await comes(ended))
+    }
+  }
+
+  @Test
+  func aFileSearchWithNoFinderFindsNothing() {
+    #expect(Files.spotlight("q", within: "/", most: 1, finder: []) == [])
   }
 }
