@@ -91,7 +91,7 @@ fn ct_set(j : base_codec::Json, key : String, v : base_codec::Json) -> base_code
 fn ct_typed_from_base(j : base_codec::Json, memo : Map[String, (base_codec::Json, core_bus::TypedChatItem)]) -> core_bus::TypedChatsView {
   let read_item = fn(raw : base_codec::Json) -> core_bus::TypedChatItem {
     let key = match base_codec::json_get(raw, "station") { Some(base_codec::Json::Str(s)) => s; _ => "" } + "\u{1}" +
-      match base_codec::json_get(raw, "id") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    match base_codec::json_get(raw, "id") { Some(base_codec::Json::Str(s)) => s; _ => "" }
     match memo.get(key) {
       Some((was, item)) if physical_equal(was, raw) => item
       _ => {
