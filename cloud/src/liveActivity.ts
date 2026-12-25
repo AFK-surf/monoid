@@ -18,6 +18,8 @@ interface Selection extends LiveRow {
   tag: string;
   agents?: Record<string, AgentState>;
   at: number;
+  /** True while this row's current phase came from a Station push rather than a newer phone registration. */
+  pushed?: boolean;
 }
 export interface LiveRegistration {
   group: string;
@@ -135,8 +137,10 @@ export function saveActivity(db: DirectoryDb, sub: string, sid: string, reg: Liv
       const previous = old.rows.find((r) => r.id === row.id && r.number === row.number);
       if (!previous) return row.number > old.highWater;
       if (previous.tag !== row.tag) return true; // a local key moved to a new Station
-      if (previous.at > reg.revision || (row.since > 0 && row.since < previous.since && previous.at > old.revision)) {
+      const fromStation = previous.pushed === true || previous.at > old.revision;
+      if (previous.at > reg.revision || (row.since > 0 && row.since < previous.since && fromStation)) {
         Object.assign(row, previous);
+        if (fromStation) row.pushed = true;
       } else if (previous.phase === row.phase) {
         row.at = previous.at;
         // A token can rotate without a new reading. Some agents may have finished
@@ -209,6 +213,7 @@ export function activityPushes(db: DirectoryDb, station: string, workspace: stri
       if (phase !== "running" || row.phase !== "unavailable") urgent = true;
       row.phase = phase;
       row.since = change.at;
+      row.pushed = true;
       changed = true;
     }
     if (!changed) {
