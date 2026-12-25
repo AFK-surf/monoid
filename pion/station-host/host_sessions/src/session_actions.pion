@@ -843,7 +843,7 @@ fn reassign_session(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     Err(err) => return Err((500,err.message))
   }
   if owner.active.contains(key) || has_suspended_turn(owner, key) || owner.rooms.held(key) { return Ok(()) }
-  if owner.failover.cap_queue.is_queued(key) || has_pending_delivery(db,key) {
+  if owner.failover.cap_queue.is_queued(key) || can_give(db, owner, key) {
     if request_cap_choice(db, owner, srow, key, thread, seq) {
       match deliver_pending(w, s, e, db, owner) { Err(err) => return Err((500, err)); Ok(_) => () }
     }

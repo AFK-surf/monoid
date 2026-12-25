@@ -21,6 +21,29 @@ fn InputBatch::notices_alone(self : InputBatch, row : Map[String,base_codec::Jso
   InputBatch::{session:row,deliveries:[],messages:messages,trigger:base_codec::json_null(),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:self.notices_upto,hinted:Map::new(),human_texts:[],human_at:0L,commands:[],unresolved_remote_users:[]}
 }
 
+// Whether nothing of `batch` may be given now: all of it is held so, any notice in it held with it and none come since.
+// (While that turn may be at work nothing starts by itself beside it: what waits is counted then, as ever.)
+fn only_held(owner : TurnOwner, key : String, batch : InputBatch) -> Bool {
+  match owner.failover.held_said.get(key) {
+    Some(said) if said == batch.newest_said() && !owner.failover.strays.contains(key) => ()
+    _ => return false
+  }
+  batch.notices_upto == 0L || (owner.failed_input.get(key) == Some(batch.newest()) && !owner.failover.held_late.contains(key))
+}
+
+// Whether anything `key` waits for can be given now. What decides whether a turn goes on by itself (a wait that is
+// over, a retry, another account) asks this, never `has_pending_delivery`: that says yes to what is held, for which no
+// turn starts, and its own turn would be given up for nothing.
+fn can_give(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
+  if !has_pending_delivery(db, key, notices=Some(owner.notices)) { return false }
+  if !owner.failover.held_said.contains(key) { return true }
+  match pending_batches(db, owner.notices) {
+    Ok(batches) => { for b in batches { if text_column(b.session, "key") == key { return !only_held(owner, key, b) } } }
+    Err(_) => ()
+  }
+  true
+}
+
 // What of `batch` may be given now, with its session's row: all of it where nothing is held so, else its notices. None:
 // nothing.
 fn past_held_said(db : sql_db::Db, owner : TurnOwner, key : String, batch : InputBatch, row : Map[String,base_codec::Json]) -> Option[(InputBatch, Map[String,base_codec::Json])] {
@@ -31,16 +54,14 @@ fn past_held_said(db : sql_db::Db, owner : TurnOwner, key : String, batch : Inpu
     // (its turn may be at work still: its notices are held too, `deliver_pending_with`)
     _ => if owner.failover.strays.contains(key) { return Some((batch, row)) }
   }
-  let session = match db.first("SELECT s.* FROM sessions s WHERE s.key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => return None }
-  let notices = batch.notices_alone(session)
-  let whole = batch.newest()
-  let failed = owner.failed_input.get(key)
-  // (held with it and none come since, or failed as they were given alone)
-  let waits = (failed == Some(whole) && !owner.failover.held_late.contains(key)) || failed == Some(notices.newest())
-  if notices.notices_upto == 0L || waits {
-    if failed.is_none() && !owner.active.contains(key) { hold_unanswered(owner, key, whole) }
+  if only_held(owner, key, batch) {
+    if owner.failed_input.get(key).is_none() && !owner.active.contains(key) { hold_unanswered(owner, key, batch.newest()) }
     return None
   }
+  let session = match db.first("SELECT s.* FROM sessions s WHERE s.key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => return None }
+  let notices = batch.notices_alone(session)
+  // (failed as they were given alone: left to what tries that again)
+  if owner.failed_input.get(key) == Some(notices.newest()) { return None }
   clear_failed_input(owner, key)
   Some((notices, session))
 }

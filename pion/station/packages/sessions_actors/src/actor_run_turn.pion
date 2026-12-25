@@ -2280,7 +2280,7 @@ pub fn ActorsGen::warm_waited_on_k(
             effect::Exit::Failed(err) => k(effect::Exit::Failed(err))
             effect::Exit::Succeeded(true) => k(effect::Exit::Succeeded(false))
             effect::Exit::Succeeded(false) => {
-              self.has_pending_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
+              self.can_give_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
                 match ex_hp {
                   effect::Exit::Interrupted => k(effect::Exit::Interrupted)
                   effect::Exit::Failed(err) => k(effect::Exit::Failed(err))
@@ -4007,7 +4007,7 @@ pub fn ActorsGen::wake_queued_k(
                           self.start_kept_retry_k(a, r, finish)
                           return
                         }
-                        self.has_pending_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
+                        self.can_give_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
                           match ex_hp {
                             effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
                             effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
@@ -4160,7 +4160,7 @@ fn ActorsGen::resume_cap_k(
                     tk(effect::Exit::Succeeded(()))
                   }
                   effect::Exit::Succeeded(false) => {
-                    self.has_pending_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
+                    self.can_give_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
                       match ex_hp {
                         effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
                         effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
@@ -4752,7 +4752,7 @@ pub fn ActorsGen::fire_refill_k(
                 }
                 a.refill = None
                 self.log(a, "info", "its allowance should have refilled; going on")
-                self.has_pending_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
+                self.can_give_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
                   match ex_hp {
                     effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
                     effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
@@ -6977,7 +6977,7 @@ fn ActorsGen::on_turn_ended_notices_k(
                                       ])
                                       a.refill = None
                                       a.refill_failures = 0
-                                      self.has_pending_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
+                                      self.can_give_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
                                         match ex_hp {
                                           effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
                                           effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
@@ -7568,7 +7568,7 @@ fn ActorsGen::on_turn_ended_finalize_k(
                 }
                 // (held: nothing of what waits to be handed is started in its old context)
                 let pending_k = fn(pk : (effect::Exit[Bool]) -> Unit) -> Unit {
-                  if hold_next { pk(effect::Exit::Succeeded(false)) } else { self.has_pending_k(a, pk) }
+                  if hold_next { pk(effect::Exit::Succeeded(false)) } else { self.can_give_k(a, pk) }
                 }
                 pending_k(fn(ex_hp : effect::Exit[Bool]) -> Unit {
                   match ex_hp {

@@ -437,7 +437,7 @@ fn after_session_configured_with(
           for gk in rel_keys {
             owner.rooms.end_stopped(gk)
             if !owner.rooms.held(gk) {
-              if has_pending_delivery(db, gk, notices=Some(owner.notices)) {
+              if can_give(db, owner, gk) {
                 if gk == key { released_delivered_self = true }
                 match on_deliver { Some(f) => f(gk); None => () }
               } else {
@@ -472,7 +472,7 @@ fn after_session_configured_with(
     for item in borrow_items(owner, BORROW_AUTO_RESUME_QUEUE) {
       if item.key == key {
         borrow_forget(owner, key)
-        if has_pending_delivery(db, key, notices=Some(owner.notices)) && on_deliver is Some(deliver) {
+        if can_give(db, owner, key) && on_deliver is Some(deliver) {
           deliver(key)
           return
         }
@@ -499,7 +499,7 @@ fn after_session_configured_with(
     station_drivers::GO_ON_AFTER_SPENT
   }
   let words = with_unread_words(words, detail.ends_with(WORDS_UNREAD))
-  if has_pending_delivery(db, key, notices=Some(owner.notices)) {
+  if can_give(db, owner, key) {
     cancel_waiting(owner, key)
     net_forget(owner, key)
     let _ = owner.failover.refill_failures.remove(key)
