@@ -46,15 +46,21 @@ fn inbox_sys_identity(item : base_codec::Json) -> String {
 /// written yet, taken out, seen, answering or running out (`handled_db`), so none of it reaches another account.
 fn ClientCore::inbox_handled_bind(self : ClientCore) -> Unit {
   if self.inbox_memo.handled_db != self.db.id {
-    self.inbox_memo_reset_account()
+    if self.inbox_memo.handled_db != -1 {
+      self.inbox_memo_reset_account()
+    }
     self.inbox_memo.handled_db = self.db.id
   }
 }
 
-/// Everything held in memory of system items handled let go of (the account let go of or another mounted).
+/// Everything held in memory of inbox caches and handled system items let go of (the account let go of or another mounted).
 pub fn ClientCore::inbox_memo_reset_account(self : ClientCore) -> Unit {
   let m = self.inbox_memo
   m.records.clear()
+  m.shown.clear()
+  m.marks.clear()
+  m.roots.clear()
+  m.kept.clear()
   m.handled.clear()
   m.handled_gone.clear()
   m.handled_pending.clear()
@@ -65,6 +71,65 @@ pub fn ClientCore::inbox_memo_reset_account(self : ClientCore) -> Unit {
   m.sys_primary = ""
   m.handled_db = -1
   m.removed_assigned.clear()
+}
+
+/// Purge all inbox memo caches and pending handled system writes belonging to dropped workspace `ws`.
+fn ClientCore::inbox_memo_drop_workspace(self : ClientCore, ws : String) -> Unit {
+  let m = self.inbox_memo
+  m.records.remove(ws)
+  m.shown.remove(ws)
+  m.kept.remove(ws)
+  m.roots.clear()
+  m.handled.remove(ws)
+  m.handled_pending.remove(ws)
+  let ws_sep = ws + "\u{1}"
+  for k in m.marks.keys() {
+    if k.starts_with(ws_sep) { m.marks.remove(k) }
+  }
+  for k in m.handled_gone.keys() {
+    if k.starts_with(ws_sep) { m.handled_gone.remove(k) }
+  }
+  for k in m.removed_assigned.keys() {
+    if k.starts_with(ws_sep) { m.removed_assigned.remove(k) }
+  }
+  match m.sys_seen.get(ws) {
+    Some((_, items)) => {
+      for it in items {
+        let dk = im_str(it, "dismissKey")
+        if dk.length() > 0 { m.sys_until.remove(dk) }
+      }
+      m.sys_seen.remove(ws)
+    }
+    None => ()
+  }
+  for id in m.sys_settling.keys() {
+    match m.sys_settling.get(id) {
+      Some((w, it)) if w == ws => {
+        let dk = im_str(it, "dismissKey")
+        if dk.length() > 0 { m.sys_until.remove(dk) }
+        m.sys_settling.remove(id)
+      }
+      _ => ()
+    }
+  }
+  let lp_pref = "lock_pair:" + ws + ":"
+  let lpend_pref = "lock_pending:" + ws + ":"
+  let va_pref = "vault_ask:" + ws + ":"
+  for k in m.sys_until.keys() {
+    if k.starts_with(lp_pref) || k.starts_with(lpend_pref) || k.starts_with(va_pref) {
+      m.sys_until.remove(k)
+    }
+  }
+  if m.sys_joined.length() > 0 {
+    let kept : Array[String] = []
+    for w in m.sys_joined {
+      if w != ws { kept.push(w) }
+    }
+    m.sys_joined = kept
+  }
+  if m.sys_primary == ws {
+    m.sys_primary = ""
+  }
 }
 
 /// The entries kept handled in `ws` for the person: those written, then those handled not written yet (`handled_pending`),
