@@ -55,7 +55,7 @@ pub fn sql_job_close_anew() -> String {
 
 /// A job of station `station` over now, its row written anew in burst `b` and counted (`#close`).
 pub fn job_close_in_burst(b : sql::Burst, count : ClosedJobsCount, station : String, id : String) -> sql::SqlResult[Unit] {
-  match b.run_typed(sql_job_close_anew(), params=[sql::SqlParam::Text(station), sql::SqlParam::Text(id)]) {
+  match job_row_end(b, station, id, sql_job_close_anew()) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
       count.wrote(1)
@@ -143,6 +143,7 @@ pub fn prune_found(db : sql::Sql, found : Array[ClosedFound], spared : (String, 
       gone.push(r.rowid)
     }
   }
+  let g = JobGens::of(db)
   let res = if gone.length() == 1 {
     db.run_typed("DELETE FROM job WHERE rowid = ?", params=[sql::SqlParam::Int64(gone[0])])
   } else if gone.length() > 1 {
@@ -159,7 +160,11 @@ pub fn prune_found(db : sql::Sql, found : Array[ClosedFound], spared : (String, 
   }
   match res {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(found[found.length() - 1].rowid)
+    sql::SqlResult::Ok(_) => {
+      // (jobs over alone: no session's jobs are read of them)
+      g.wrote(db, "", "", if gone.length() > 0 { 1L } else { 0L })
+      sql::SqlResult::Ok(found[found.length() - 1].rowid)
+    }
   }
 }
 
@@ -255,6 +260,11 @@ pub fn job_put_shown(db : sql::Sql, count : ClosedJobsCount, station : String, j
     }
     let ord = if held.length() > 0 { held[0].0 } else { sql::SqlParam::Int(0) }
     let chat = if held.length() > 0 { held[0].2 } else { sql::SqlParam::Null }
+    let key = match job_row_leaving(b, station, id) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(k) => k
+    }
+    let g = JobGens::of(b.db)
     match b.run_typed("INSERT OR REPLACE INTO job (station, id, session, open, ord, chat, json) VALUES (?, ?, ?, 0, ?, ?, ?)", params=[
       sql::SqlParam::Text(station),
       sql::SqlParam::Text(id),
@@ -264,7 +274,10 @@ pub fn job_put_shown(db : sql::Sql, count : ClosedJobsCount, station : String, j
       sql::SqlParam::Text(json),
     ]) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(true)
+      sql::SqlResult::Ok(_) => {
+        g.wrote(b.db, station, key, 1L)
+        sql::SqlResult::Ok(true)
+      }
     }
   })
   match res {

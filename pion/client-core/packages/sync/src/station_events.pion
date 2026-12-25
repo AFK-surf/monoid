@@ -293,12 +293,6 @@ pub fn sql_session_upsert() -> String {
   sql_session_put(SESSION_SET)
 }
 
-/// A job's row put anew (a new `rowid`, the latest kept: `jobs.ts` `#putJobRow`) only where the row held differs in
-/// any column; one said again as it is held writes nothing and keeps its `rowid`.
-pub fn sql_job_upsert() -> String {
-  "INSERT OR REPLACE INTO job (station, id, session, open, ord, chat, json) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE NOT EXISTS (SELECT 1 FROM job WHERE station = ?1 AND id = ?2 AND session IS ?3 AND open IS ?4 AND ord IS ?5 AND chat IS ?6 AND json IS ?7)"
-}
-
 pub fn sql_station_overview_upsert() -> String {
   "INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, NULL) ON CONFLICT (address, kind) DO UPDATE SET json = excluded.json, confirmed = coalesce(excluded.confirmed, confirmed) WHERE station.json IS NOT excluded.json"
 }

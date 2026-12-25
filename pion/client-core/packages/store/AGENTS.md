@@ -148,6 +148,17 @@ The account's SQLite: what is read of it, what is kept beside a record, and what
   another's burst; only a step bounded by its size whose writes are those a page makes the same way (`md.upgrade`)
   writes into the burst, one item at a time.
 
+## An open job's text is kept once
+
+- An open job's text stands in its `job` row, written in place; its `session_job` slot leaves it there with one space
+  after its JSON (`job_open_text.pion`). A job with runs is some 5 KB said again at each step: kept twice, each wrote 13
+  pages. Read a slot's text only through `sj_text`, never `session_job.json` alone, and key what is held of it by the
+  `job` table's generation too.
+- Whatever closes, deletes or moves an open `job` row goes through that file (`job_put_in_burst`, `job_row_end`,
+  `job_out_in_burst`): the slot takes its text back in the same transaction, or the session shows an old one for good.
+  A slot is written while its row holds the text only as its own columns move (`session_job_meta` is made of it).
+- An app from before writes slots whole, so a slot without the space is the newer word and no row is read over it.
+
 ## Jobs over are kept few
 
 - Keep at most `CLOSED_JOBS_KEPT` closed jobs per account database (`jobs_kept.pion`), the latest by `rowid`, never one
