@@ -14,7 +14,9 @@ struct StationFeatureSpec {
 // which this host alone serves, so an app skips stations that have none, and `lightMove`: POST /move heeds `files`
 // "without", which any other station would take for a move of the files. `chatModelHandoff`: `POST
 // /sessions/:key/handoff` takes `settings` (`switch_station.pion`); one from before would move the chat and drop them.
-let GRADUATED_SAID : ImmArray[String] = ["terminal", "projects", "folders", "stationMove", "scheduling", "schedulingPropose", "plugins", "memberMentions", "mergedEntry", "lightMove", "chatModelHandoff"]
+// `authActions`: `session.retry` and `session.reassign` accept `auth:` failures (`turns.pion`, `session_actions.pion`);
+// older stations return 409 or silently no-op, so clients mark those notice actions only where this is listed.
+let GRADUATED_SAID : ImmArray[String] = ["terminal", "projects", "folders", "stationMove", "scheduling", "schedulingPropose", "plugins", "memberMentions", "mergedEntry", "lightMove", "chatModelHandoff", "authActions"]
 
 fn default_station_feature_registry() -> Array[StationFeatureSpec] {
   [

@@ -463,8 +463,9 @@ fn handle_open_failure_failover(
   on_start~ : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]] = None,
   prior_tried~ : Array[String] = [],
   fail_kind~ : TurnFailKind = TurnFailKind::Other,
+  unsupported_from~ : Option[String] = None,
 ) -> Bool {
-  !(handle_open_failure_failover_outcome(w_opt, s_opt, engine, db, owner, row, key, turn, prompt, err, pending, tid_live, trigger_ts, now_ms, on_start~, prior_tried~, fail_kind~) is OpenFailoverOutcome::NotHandled)
+  !(handle_open_failure_failover_outcome(w_opt, s_opt, engine, db, owner, row, key, turn, prompt, err, pending, tid_live, trigger_ts, now_ms, on_start~, prior_tried~, fail_kind~, unsupported_from~) is OpenFailoverOutcome::NotHandled)
 }
 
 fn handle_open_failure_failover_outcome(
@@ -485,6 +486,7 @@ fn handle_open_failure_failover_outcome(
   on_start~ : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]] = None,
   prior_tried~ : Array[String] = [],
   fail_kind~ : TurnFailKind = TurnFailKind::Other,
+  unsupported_from~ : Option[String] = None,
 ) -> OpenFailoverOutcome {
   if fail_kind is TurnFailKind::RuntimeMissing(_) { return OpenFailoverOutcome::NotHandled }
   let prof_id = text_column(row, "profile")
@@ -514,7 +516,7 @@ fn handle_open_failure_failover_outcome(
             } else {
               updated
             }
-            let launch = PendingFailover::{ row: launch_row, turn, prompt, tried, pending, thread_id: tid_live, trigger_ts, on_start, unsupported_from: None }
+            let launch = PendingFailover::{ row: launch_row, turn, prompt, tried, pending, thread_id: tid_live, trigger_ts, on_start, unsupported_from }
             return if begin_failover(w_opt, s_opt, engine, db, owner, key, launch, now_ms) { OpenFailoverOutcome::Launched } else { OpenFailoverOutcome::NotHandled }
           }
           None => {
@@ -546,7 +548,7 @@ fn handle_open_failure_failover_outcome(
   }
   if is_share_not_lent_error(err) {
     let updated = match switch_unlent_profile(w_opt, db, owner, row, key, err, tried, now_ms) { Some(r) => r; None => return OpenFailoverOutcome::NotHandled }
-    let launch = PendingFailover::{ row: updated, turn, prompt, tried, pending, thread_id: tid_live, trigger_ts, on_start, unsupported_from: None }
+    let launch = PendingFailover::{ row: updated, turn, prompt, tried, pending, thread_id: tid_live, trigger_ts, on_start, unsupported_from }
     return if begin_failover(w_opt, s_opt, engine, db, owner, key, launch, now_ms) { OpenFailoverOutcome::Launched } else { OpenFailoverOutcome::NotHandled }
   }
   if is_open_auth_error(err) {
@@ -572,7 +574,7 @@ fn handle_open_failure_failover_outcome(
       direct_ack: 0,
       compact: false,
     }
-    let ok = handle_auth_failure_ended(w_opt, s_opt, engine, db, owner, key, synth_run, err, now_ms, on_start, TurnFailKind::Auth)
+    let ok = handle_auth_failure_ended(w_opt, s_opt, engine, db, owner, key, synth_run, err, now_ms, on_start, TurnFailKind::Auth, unsupported_from~)
     if !has_auth_recheck_waiter(owner, key) {
       dummy_box.stop()
       match w_opt { Some(w) => dummy_box.release(w); None => () }
