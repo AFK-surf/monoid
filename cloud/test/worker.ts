@@ -1573,6 +1573,10 @@ export class Account extends ProductionAccount {
   sweepSessions() {
     return this.alarm();
   }
+  /** When the Account's alarm is set to go off (ms), or null. */
+  alarmAt() {
+    return this.ctx.storage.getAlarm();
+  }
   /** Moves the session's last rotation `seconds` into the past (past its retry window, say). */
   age(id: string, seconds: number) {
     const account = this.ctx.storage.kv.get<any>("account");
