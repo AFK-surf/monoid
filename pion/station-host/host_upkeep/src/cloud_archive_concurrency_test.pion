@@ -150,6 +150,7 @@ test "parity(cloud-archive): CancelToken aborts upkeep immediately, on_evicted n
     check_most: CLOUD_CHECK_MOST,
     seal_most: CLOUD_SEAL_MOST,
     seal_wait_ms: CLOUD_SEAL_WAIT_MS,
+    seal_step_ms: CLOUD_SEAL_STEP_MS,
     evict_most: CLOUD_EVICT_MOST,
     evict_every_ms: CLOUD_EVICT_EVERY_MS,
     disk_low: fn() -> Bool { false },
