@@ -153,7 +153,7 @@ test("pion unit *_test.pion files are in scope and checked inline via check.sh w
   }
   assert.equal(mainTrigger.test("pion/station-host/tests/e2e/c.test.ts"), true);
   assert.equal(mainTrigger.test("client/shell/src/tests.rs"), true);
-  assert.match(checkSh, /step --inline "the tests' real waits only fall \(pion unit tests\)" node scripts\/test-sleeps\.ts --only-pion-unit \$sleeps_base/);
+  assert.match(checkSh, /step --inline "the tests' real waits only fall \(pion unit tests\)" index node scripts\/test-sleeps\.ts --only-pion-unit \$sleeps_base/);
 });
 
 test("CLI filter flags (--without-pion-unit, --only-pion-unit) partition scope and reject --write", () => {
