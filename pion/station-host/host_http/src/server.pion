@@ -135,7 +135,7 @@ fn Server::answer(self : Server, w : World, workers : Scope, fd : Int, c : Clien
   let route = match self.routes.lookup_method(target.path, req.method) {
     Missing => { reply(c,"404 Not Found","unknown path\n"); return false }
     WrongMethod => { reply(c,"405 Method Not Allowed",""); return false }
-    Matched(r, template) => { c.route = template; c.asked_us = (self.now)(); r }
+    Matched(r, template) => { c.routed(template, (self.now)()); r }
   }
   match route {
     Handle(f) => begin_body(c,req,f(target))

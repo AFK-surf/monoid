@@ -352,7 +352,7 @@ class Workflow(unittest.TestCase):
         self.jobs = dict(zip(parts[1::2], parts[2::2]))
 
     def test_jobs(self):
-        self.assertEqual(set(self.jobs), {"build", "linux-arm64", "sign", "trial", "release"})
+        self.assertEqual(set(self.jobs), {"build", "linux-arm64", "sign", "darwin-x64", "trial", "release"})
         self.assertNotIn("actions/cache", "".join(self.jobs.values()))
         for name, job in self.jobs.items():
             self.assertIn("github.ref == 'refs/heads/main'", job, name)
@@ -363,6 +363,7 @@ class Workflow(unittest.TestCase):
             "build": {"MONOID_LINK_DEPLOY_KEY", "MONOID_LINK_BUNDLE_KEY"},
             "linux-arm64": {"MONOID_LINK_BUNDLE_KEY"},
             "sign": {"MONOID_LINK_BUNDLE_KEY", "MACOS_DEVELOPER_ID_KEYCHAIN_B64_1", "MACOS_DEVELOPER_ID_KEYCHAIN_B64_2", "KEYCHAIN_PASSWORD_AFK"},
+            "darwin-x64": {"MONOID_LINK_BUNDLE_KEY"},
             "trial": {"MONOID_LINK_BUNDLE_KEY"},
             "release": {"MONOID_LINK_BUNDLE_KEY"},
         })
@@ -377,6 +378,14 @@ class Workflow(unittest.TestCase):
             self.assertEqual(len(steps), 1, name)
             self.assertIn(" ref: refs/heads/main\n", steps[0], name)
             self.assertIn(" fetch-depth: 2147483647\n", steps[0], name)
+
+    def test_every_program_is_started_before_it_goes_out(self):
+        machines = {n: re.search(r"runs-on: (.*)", self.jobs[n])[1] for n in ("linux-arm64", "darwin-x64")}
+        self.assertEqual(machines, {"linux-arm64": "ubuntu-24.04-arm", "darwin-x64": "macos-26-intel"})
+        for name in machines:
+            self.assertIn("cli_release.py run ", self.jobs[name], name)
+        for name in ("trial", "release"):
+            self.assertIn("needs: [build, linux-arm64, sign, darwin-x64]\n", self.jobs[name], name)
 
     def test_a_trial_releases_nothing(self):
         self.assertIn("contents: read", self.head)

@@ -212,9 +212,6 @@ let cam_progress_msg : String = "下一条：好的，接着看"
 // origin: chat_activity_motion_wbtest.mbt:22:1:31:31
 let cam_ending_msg : String = "再下一条：都改完了"
 
-// origin: chat_asks_wbtest.mbt:79:1:45:45
-let context_corners_known : Array[String] = ["「清空上下文 结束当前进程，下一条消息开始新的会话」 (at 356,435 488×60, node 866) (corner 14) in the bottom right of 「上下文 压缩上下文 保留摘要，释放上下文空间 清…」 (at 340,281 520×238, node 833) (corner 38): 16 and 24 from its edges", "「清空上下文 结束当前进程，下一条消息开始新的会话」 (at 356,435 488×60, node 866) (corner 14) in the bottom left of 「上下文 压缩上下文 保留摘要，释放上下文空间 清…」 (at 340,281 520×238, node 833) (corner 38): 16 and 24 from its edges"]
-
 // origin: chat_bar_wide_wbtest.mbt:495:1:50:50
 let wide_bar_windows : Array[(String, Double)] = [("大屏", 1280.0), ("中屏", 720.0)]
 
@@ -1332,10 +1329,6 @@ let still_anims : Array[String] = ["composer/hint", "layout composer/box", "chat
 
 // origin: switches_known_wbtest.mbt:8:1:41:60
 let switches_known : collections::OrderedMap[String, Int] = collections::ordered_map_from_array([
-  // (大屏's sidebar's 筛选会话 to 我参与的: its rows go with what else these screens still count, mended apart)
-  ("大屏 home-sheet: opener 「筛选会话：全部」 › 「我参与的」", 2),
-  ("大屏 search-jobs: opener 「筛选会话：全部」 › 「我参与的」", 2),
-  ("大屏 search-results: opener 「筛选会话：全部」 › 「我参与的」", 2),
   // (小屏 webdemo's 筛选会话 to 我参与的: the menu gone, the pointer left still where its choice was comes to rest over
   // Home's search key beside the filter, which lights as pointed at)
   ("小屏 webdemo: opener 「筛选会话：全部」 › 「我参与的」", 2),
@@ -1377,6 +1370,13 @@ let switch_heard : Array[Int] = []
 
 // origin: switches_still_wbtest.mbt:51:1:33:33
 let switch_asked : Array[Int] = []
+
+/// The topic each subscription asked of the made-up core is of, its params with it, by the subscription's id
+/// (switch_heard_of), since the screen was opened.
+let switch_topics : collections::OrderedMap[Int, String] = collections::ordered_map_new()
+
+/// The subscription each topic was first told by since the screen was opened: one told by a later one was in hand.
+let switch_told_by : collections::OrderedMap[String, Int] = collections::ordered_map_new()
 
 // origin: switches_still_wbtest.mbt:133:1:38:38
 let switches_modes : Array[String] = collections::arr_concat(collections::arr_filter(corner_modes, fn(m) { !switches_share_left(m) }), ["settings-new-profile-stations"])

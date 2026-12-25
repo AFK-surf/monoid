@@ -1,17 +1,18 @@
 # host_sessions
 
-- Every decision of pion/sched this package makes goes through `sched_decide_with_plugins` or
-  `sched_decide_actor_soft` (scheduling_door.pion), and `scheduling_signals_test.pion` refuses any other
-  `sched_core::decide_json`. Off the sessions actor (a wait pool's or `connect_pool`'s thread) the workspace's schedule
-  plugins are loaded on that thread for the decision alone (`sched_plugins_load`, once for every ask of one placement)
-  and let go after it (`sched_plugins_done`). On the sessions actor (`account_route_sched.pion`,
-  `session_admit_sched.pion`) no plugin runs, however well compiled: one spending its fuel would stall the actor. There
-  the plugins' schedule signals alone are read, from memory.
+- Every decision of pion/sched goes through `sched_decide_with_plugins`, `sched_decide_read` or `sched_decide_actor_soft`
+  (scheduling_door.pion; `host_static_guards` refuses others). Off the sessions actor (a wait pool's or
+  `connect_pool`'s thread) the workspace's schedule plugins are loaded on it for the decision alone
+  (`sched_plugins_load`, once a placement) and let go after (`sched_plugins_done`). On the sessions actor
+  (`account_route_sched.pion`, `session_admit_sched.pion`) no plugin runs (its fuel would stall the actor): only the
+  plugins' schedule signals are read, from memory.
 - A world a member gave (`/scheduling/explain` or `/simulate` with `world`) is decided with no schedule signal, so the
-  same input gives the same bytes on every end; only a world of the stations as they are now reads them.
+  same input gives the same bytes everywhere; only a live world reads them.
 - With no policy kept, or one kept off (`SchedPolicy::by_default`), `GET /scheduling/policy` and a live
-  `/scheduling/explain` or `/simulate` say the default the stations compile to now (scheduling_default.pion): it is
-  shown and explained, never kept, synced or enforced, so what places chats and picks accounts stays as it was.
+  `/scheduling/explain` or `/simulate` say the default compiled now (scheduling_default.pion): shown and explained, never kept,
+  synced or enforced.
+- An agent changes no policy: `scheduling_policy` keeps a proposal, written only as an owner or admin confirms its card,
+  judged at the press, in the transaction closing the card (`scheduling_proposals.pion`). Nothing else closes it.
 - A schedule signal only orders (`PreferNoSchedule`): it never refuses a candidate, and with no policy in force the
   account pick reads none.
 - Prefer another healthy subscription for the same model when a new chat would take the last free slot on a busy
@@ -144,8 +145,8 @@
   `borrowed_failover.pion`) falls back to a valid `UserInput` continuation line so `noted_prompt`
   preserves read-back notes and ACP runtimes never receive an empty `session/prompt`.
 - A person's move of one chat is light by default (`files: "without"`, a `Go` with `light`): the hand-over's own zero-file
-  turn. A `POST /move` with no `files` is full, as older apps mean it. What light cannot carry is refused with the full
-  move offered, never turned into one. No room or cap of an automatic move refuses it (it queues there), nor does another
-  move under way (it waits, `move_queue.pion`); a stop naming a chat stops no other.
+  turn. A `POST /move` with no `files` is full for older apps. What light cannot carry is refused with the full move
+  offered, never turned into one. Auto-move caps never refuse it (it queues there), nor another move (`move_queue.pion`);
+  a stop naming a chat stops no other.
 - Name every thread started in the sessions actor's scope (`host_upkeep::sessions_thread`), by what it is, never whom
   it serves. Why: a stop that hung on one said only `scope_join`.

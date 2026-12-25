@@ -304,7 +304,9 @@ int rr_ready(const char *path, const char *meta, const char *line) {
   int f = open(tmp, O_CREAT | O_EXCL | O_WRONLY, 0600);
   if (f < 0)
     return -1;
-  int bad = writeall(f, meta, strlen(meta)) || fsync(f);
+  // Never fsync: the runner does not outlive a power cut, so the file need not, and a busy disk would keep the agent from
+  // getting ready. One cut short is for the station to clean up.
+  int bad = writeall(f, meta, strlen(meta));
   if (close(f) || bad || rename(tmp, path)) {
     unlink(tmp);
     return -1;

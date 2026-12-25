@@ -671,7 +671,8 @@ CREATE TABLE IF NOT EXISTS handed_over (
   ws TEXT,
   thread INTEGER,
   there INTEGER,
-  at INTEGER NOT NULL
+  at INTEGER NOT NULL,
+  vault_owners TEXT
 );
 -- The chats a restart cut off (their latest turn ended 'other: cut off by restart') a person let be (sessions/hub.ts
 -- dismissInterrupted): by session, the turn let be. A later turn cut off is offered again.
@@ -2277,6 +2278,12 @@ export function addProjectColumns(db: DatabaseSync): void {
       throw e;
     }
   }
+}
+
+/// Forward-only `vault_owners` JSON array column on `handed_over` so revoking source `vault_grants` on move commit
+/// keeps the moved chat's vault dependencies visible to `back` / `chat_needs` until the chat returns.
+export function addHandedOverVaultOwners(db: DatabaseSync): void {
+  if (!has(db, "handed_over", "vault_owners")) db.exec("ALTER TABLE handed_over ADD COLUMN vault_owners TEXT");
 }
 
 /// Forward-only metadata columns for `deferred_files` (platform thumbnail/poster URLs, intrinsic dimensions, and

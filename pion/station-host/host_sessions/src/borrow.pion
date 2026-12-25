@@ -553,19 +553,19 @@ fn vibe_acquire_flock(w : World, stop : host_runtime::CancelToken, lock_path : S
   None
 }
 
-fn vibe_oauth_renew(w : World, stop : host_runtime::CancelToken, data : String, home : String, profile_id~ : String = "") -> String {
+fn vibe_oauth_renew(w : World, stop : host_runtime::CancelToken, data : String, home : String, profile_id~ : String = "", leaving~ : RenewalStop = STATION_RENEWALS) -> String {
   let vhome = home + "/vibe/home"
   let file = vhome + "/oidc_tokens.json"
   let refresh_lock = match vibe_acquire_flock(w, stop, vhome + "/.oidc_tokens.json.refresh.lock") {
     Some(fh) => fh
     None => return "the Mistral Vibe sign-in refresh lock is busy"
   }
-  let res = vibe_oauth_renew_locked(w, stop, data, vhome, file, profile_id=profile_id)
+  let res = renewal_through(w, "vibe", stop, fn(r : Renewal) -> String { vibe_oauth_renew_locked(w, r, data, vhome, file, profile_id=profile_id) }, leaving~)
   let _ = refresh_lock.unlock()
   res
 }
 
-fn vibe_oauth_renew_locked(w : World, stop : host_runtime::CancelToken, data : String, vhome : String, file : String, profile_id~ : String = "") -> String {
+fn vibe_oauth_renew_locked(w : World, r : Renewal, data : String, vhome : String, file : String, profile_id~ : String = "") -> String {
   let tokens = match vibe_read_oidc_tokens(w, file) { Some(t) => t; None => return "the Mistral Vibe sign-in has nothing to renew it with" }
   let now = clock_now_ms(w)
   let min_valid = host_upkeep::vibe_thresholds(tokens).lend_ms
@@ -579,7 +579,7 @@ fn vibe_oauth_renew_locked(w : World, stop : host_runtime::CancelToken, data : S
     return "the Mistral Vibe sign-in is missing a valid OIDC issuer or client_id"
   }
   let disc_url = issuer + "/.well-known/openid-configuration"
-  let disc_body = match profile_http_request(w, stop, data, "GET", disc_url, [("accept", "application/json")], "", 30000, profile_id=profile_id) {
+  let disc_body = match profile_http_request(w, r.token(), data, "GET", disc_url, [("accept", "application/json")], "", 30000, profile_id=profile_id) {
     Ok((st, text, _)) if st >= 200 && st < 300 => text
     Ok((st, _, _)) => return "OIDC discovery failed (" + st.to_string() + ")"
     Err(e) => return "OIDC discovery failed: " + e
@@ -589,7 +589,8 @@ fn vibe_oauth_renew_locked(w : World, stop : host_runtime::CancelToken, data : S
   if token_ep == "" || !vibe_oidc_url_ok(token_ep) { return "OIDC discovery returned no valid token_endpoint" }
   let form = "grant_type=refresh_token&client_id=" + colab_form_encode_part(client_id) + "&refresh_token=" + colab_form_encode_part(refresh)
   let hdrs = [("content-type", "application/x-www-form-urlencoded"), ("accept", "application/json")]
-  let (st, tok_text) = match profile_http_request(w, stop, data, "POST", token_ep, hdrs, form, 30000, profile_id=profile_id) {
+  if !r.goes_out() { return "OIDC refresh failed: the station is stopping" }
+  let (st, tok_text) = match profile_http_request(w, r.token(), data, "POST", token_ep, hdrs, form, 30000, profile_id=profile_id) {
     Ok((code, text, _)) => (code, text)
     Err(e) => return "OIDC refresh failed: " + e
   }
@@ -609,7 +610,7 @@ fn vibe_oauth_renew_locked(w : World, stop : host_runtime::CancelToken, data : S
   let access = field(tok_json, "access_token")
   let expires_in = match prop(tok_json, "expires_in") { Num(n, _) if n > 0.0 => n; _ => 0.0 }
   if access == "" || expires_in <= 0.0 { return "OIDC refresh returned no access_token or expires_in" }
-  let slot_lock = match vibe_acquire_flock(w, stop, vhome + "/.oidc_tokens.json.lock") {
+  let slot_lock = match vibe_acquire_flock(w, r.token(), vhome + "/.oidc_tokens.json.lock") {
     Some(fh) => fh
     None => return "the Mistral Vibe sign-in slot lock is busy"
   }

@@ -13,7 +13,7 @@ import { stationLang, tr } from "../ops/i18n.ts";
 import { CARD_OCCUPIED, cardPlace, postCard } from "../sessions/card-place.ts";
 import { starterOf } from "../sessions/starter.ts";
 import type { PartCards } from "../sessions/system-cards.ts";
-import { STILLFAIL_SURFACE, type SessionThread } from "../store/store.ts";
+import { STILLFAIL_SURFACE, type SessionThread, isSessionLiveHere } from "../store/store.ts";
 
 /// How long a grant lasts (2026-11-10: a device's timeouts, idle or fixed, as a vault's): `hour` fixed an hour, `idle`
 /// until the chat has used the phone for nothing for an hour, `eight` fixed eight hours, `chat` until the chat is
@@ -166,9 +166,9 @@ export class PhoneGrants {
     this.#d = d;
     d.db.exec(SCHEMA);
     d.hub.store.subscribe((c) => {
-      if ((c.type === "sessionRemoved" || c.type === "session") && typeof c.key === "string" && this.#ended(c.key)) {
-        // A removed session's row is already gone; the change carries its workspace.
-        const workspace = c.type === "sessionRemoved" ? (c.ws ?? this.#d.home()) : undefined;
+      if ((c.type === "sessionRemoved" || c.type === "session" || c.type === "moved") && typeof c.key === "string" && this.#ended(c.key)) {
+        // A removed or moved session's change carries its original workspace.
+        const workspace = c.type === "sessionRemoved" || c.type === "moved" ? (c.ws ?? this.#d.home()) : undefined;
         for (const r of this.#bySession(c.key)) this.#end(r, endedWhy("archived"), workspace);
       } else if (c.type === "thread" && typeof c.id === "number" && this.#titles.size > 0) {
         // A renamed chat changes its list entry even when no adb command is run.
@@ -262,8 +262,7 @@ export class PhoneGrants {
   }
 
   #ended(session: string): boolean {
-    const row = this.#d.hub.store.getSession(session);
-    return row === null || row.archivedAt != null;
+    return !isSessionLiveHere(this.#d.hub.store, session);
   }
 
   /// A grant belongs to its chat's workspace, not to the chat's directory on disk.
