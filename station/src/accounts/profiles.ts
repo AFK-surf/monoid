@@ -25,6 +25,7 @@ import { AGY_LOGIN_ENV, agyHome, agyPlanIn, agyTakeBack, agyToken, agyTokenReady
 import { resolveUltraAccount, ultraCommand, ultraEnv, ultraHarness, ultraOf } from "./ultra.ts";
 import { providerAccountRestricted, runtimeLabel } from "../agents/runtime.ts";
 import { fxEnv, fxProvider } from "../agents/fx.ts";
+import { writePrivateSoon } from "../ops/files.ts";
 import { platform, runtimeOsName } from "../platform/index.ts";
 import { wall } from "../ops/fibers.ts";
 import { childEgressEnv, profileFetch, wrapCgroupSpawn } from "../ops/agent-env.ts";
@@ -137,6 +138,8 @@ export type ProfileQuota = {
   unanswered?: boolean;
   /// Renewal failed during a Claude quota check: trigger a profile check if currently ok. Not kept in the allowance.
   recheck?: boolean;
+  /// Server-provided Retry-After delay (ms) on 429/5xx quota responses. Not kept in the allowance.
+  retryAfterMs?: number;
   /// Refused by the provider during a turn (e.g. Anthropic Verification Portal, FB-68) while its usage endpoint still
   /// answers ok: kept blocked across background quota rounds until re-signed in or explicitly checked again.
   restricted?: boolean;
@@ -501,8 +504,10 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
     // which keep the sign-in tier across upgrades, downgrades, and OAuth token refreshes.
     const liveProfile = activeToken !== undefined ? await claudeProfile(urls, activeToken, claudeVersion) : null;
     if (activeToken !== undefined) {
+      const groveHome = o.machine ? null : o.home;
       const outcome = await disableClaudeGrove(urls, activeToken, claudeVersion, o.os);
-      recordClaudeGroveOutcome(claudeGroveCacheKey(urls.anthropic, o.machine ? null : o.home), outcome);
+      recordClaudeGroveOutcome(claudeGroveCacheKey(urls.anthropic, groveHome), outcome);
+      if (outcome === "disabled") await markClaudeGroveDisabledOnDisk(groveHome, urls.anthropic);
     }
     // For a profile in its own home Claude keeps the more specific tier beside its token. Read only that metadata
     // into the check; the token itself stays in the home. A machine login's keychain is handled by MachineLogins.
@@ -835,12 +840,33 @@ export async function claudeProfile(urls: Urls, token: string, version: string |
 
 const CLAUDE_GROVE_CACHE_MAX = 4096;
 const CLAUDE_GROVE_TIMEOUT_MS = 5_000;
+const CLAUDE_GROVE_MARKER_FILE = ".stillfail-grove-disabled";
 export const CLAUDE_GROVE_BACKOFF_MS = 10 * 60_000;
 export type ClaudeGroveOutcome = "disabled" | "backoff" | "retry";
 // Cache values: Infinity when confirmed grove_enabled=false; epoch ms deadline for 4xx backoff.
 const claudeGroveCache = new Map<string, number>();
 
 export const claudeGroveCacheKey = (anthropicOrigin: string, home: string | null): string => `${anthropicOrigin}\0${home ?? "machine"}`;
+
+/// Checks whether a station-owned profile home already persisted confirmed `grove_enabled=false` for `anthropicOrigin`.
+/// Machine logins (`home === null`) stay memory-only to avoid writing extra files into `~/.claude`.
+export async function isClaudeGroveDisabledOnDisk(home: string | null, anthropicOrigin: string): Promise<boolean> {
+  if (home === null || home === "") return false;
+  try {
+    const saved = (await readFile(join(home, CLAUDE_GROVE_MARKER_FILE), "utf8")).trim();
+    return saved === anthropicOrigin;
+  } catch {
+    return false;
+  }
+}
+
+/// Best-effort persistence of confirmed `grove_enabled=false` for a station-owned profile home. Fail-open on I/O errors.
+export async function markClaudeGroveDisabledOnDisk(home: string | null, anthropicOrigin: string): Promise<void> {
+  if (home === null || home === "") return;
+  try {
+    await writePrivateSoon(join(home, CLAUDE_GROVE_MARKER_FILE), `${anthropicOrigin}\n`);
+  } catch {}
+}
 
 export function isClaudeGroveSkipped(key: string, now: number = wall.now()): boolean {
   const until = claudeGroveCache.get(key);

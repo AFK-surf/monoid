@@ -387,7 +387,7 @@ fn ProfileDoor::recheck_quota_over(
   match profile {
     Some(p) if over && !said_login && !is_borrowed(p) => {
       let rt = field(p, "runtime")
-      if field(prop(p, "access"), "kind") == "subscription" && (rt == "codex" || rt == "agy") { return false }
+      if field(prop(p, "access"), "kind") == "subscription" && (rt == "codex" || rt == "agy" || rt == "claude") { return false }
       // (the one way a check is asked: profiles_member.pion `submit_check_any`)
       self.submit_check_any(id, base_codec::json_stringify(p), true, "", prev_check_json_of(db, id), from="profiles_quota_apply:105")
     }
@@ -410,6 +410,7 @@ fn ProfileDoor::apply_quota_checked(
   coalesce~ : Bool = false,
   now_mono~ : Int64 = 0L,
   background~ : Bool = false,
+  random~ : () -> Double = fn() -> Double { crypto_rand_unit() },
 ) -> (Bool, base_codec::Json, Option[String]) {
   let (prev_check, stored) = self.status_of_with_pending(db, id)
   if !self.quota_answer_current(id, ticket, login_gen) {
@@ -421,8 +422,10 @@ fn ProfileDoor::apply_quota_checked(
   let quota = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => base_codec::json_null() }
   let unanswered = prop(quota, "unanswered") is Bool(true)
   let signed_out = prop(quota, "signedOut") is Bool(true)
+  let retry_after_ms = match prop(quota, "retryAfterMs") { Num(n, _) => Some(n.to_int64()); _ => None }
+  let is_claude = match profile { Some(p) => local_claude_subscription(p); None => false }
   if unanswered {
-    let _ = self.tokens.note_quota_unanswered(id, now)
+    let _ = self.tokens.note_quota_unanswered(id, now, retry_after_ms=retry_after_ms, is_claude=is_claude, unit=random())
   } else {
     self.tokens.clear_quota_backoff(id)
   }
@@ -487,6 +490,9 @@ fn ProfileDoor::apply_quota_checked(
     }
   }
   self.sync_auth_revoked_on_quota(id, clean_quota, unanswered, signed_out)
+  if is_claude {
+    self.tokens.reschedule_claude_quota(id, now, self.quota_polling_paused(db, id), random=random)
+  }
   let _ = self.on_quota_checked_followups(id, profile, prev_check, clean_quota, prop(quota, "recheck") is Bool(true), signed_out)
   let out = if keep_standing { stored.unwrap_or(clean_quota) } else { clean_quota }
   // Internal flags are stripped from out. Classify here while they are still available.

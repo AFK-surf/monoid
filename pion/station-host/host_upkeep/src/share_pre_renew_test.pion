@@ -125,7 +125,8 @@ fn pr_full_chain(rt : String) -> Unit {
   pw.a.sharing.lends_due(None, target)
   debug_assert(pr_asked(pw, rt), rt + ": renewed ahead behind")
   debug_assert(pw.a.sharing.lending.renewing.contains("p1"), rt + ": the one renewal in flight")
-  debug_assert(pw.a.sharing.lending.pre_renew_retry.get("p1") == Some(target + PRE_RENEW_RETRY_MS), rt + ": not asked again before the backoff")
+  let retry_at = pw.a.sharing.lending.pre_renew_retry.get("p1").unwrap_or(0L)
+  debug_assert(retry_at >= target + PRE_RENEW_RETRY_MS && retry_at <= target + PRE_RENEW_RETRY_MS + PRE_RENEW_RETRY_JITTER_MS, rt + ": not asked again before the jittered backoff")
   pw.a.sharing.lends_due(None, target + 1000L)
   debug_assert(!pr_asked(pw, rt), rt + ": one renewal at a time")
   // Renewed: the next lend has the new login at once.
@@ -138,7 +139,7 @@ fn pr_full_chain(rt : String) -> Unit {
   debug_assert(pr_lent_until(lent2, rt + " second lend") == expires2, rt + ": the renewed login lent at once")
   debug_assert(!pr_asked(pw, rt), rt + ": the lend renews nothing")
   // The renewal's own backoff wakes it once more, which keeps it from the new login's end.
-  pw.a.sharing.lends_due(None, target + PRE_RENEW_RETRY_MS)
+  pw.a.sharing.lends_due(None, retry_at)
   debug_assert(!pr_asked(pw, rt), rt + ": nothing due yet")
   debug_assert(pw.a.sharing.lending.pre_renew_due == expires2 - threshold, rt + ": next looked at from the renewed login's end")
   pw.a.sharing.lends_due(None, expires2 - threshold)
@@ -195,7 +196,8 @@ test "share(pre-renew): a renewal failed for now is not asked again within PRE_R
   pw.a.sharing.renewed(None, "p1", AGY_RENEW_REFUSED + "oauth2: \"invalid_grant\" \"Bad Request\"")
   debug_assert(!pw.a.sharing.lending.lent_active.contains("p1") && !pw.a.sharing.lending.pre_renew_retry.contains("p1"), "a login over is let go")
   debug_assert(pw.a.sharing.lending.delay(retry) == -1L, "and wakes nothing")
-  // Lent again, failed again, then signed in again: the backoff ends and the next look is the new login's.
+  // Replaced credentials lent again, failed again, then signed in again: the backoff ends and the next look is the new login's.
+  pr_write("agy", pw.home, "tok-replaced", pr_secs(t0 + AGY_LEND_MS + 35000L))
   let _ = pr_lent_until(pr_lend(pw), "lend again")
   let t2 = sh_now(None)
   pw.a.sharing.lends_due(None, t2)
@@ -250,7 +252,8 @@ test "share(pre-renew): a setup-token, a login no longer shared or turned off, a
   busy.a.sharing.lending.renewing.set("p1", t0)
   busy.a.sharing.lends_due(None, target)
   debug_assert(!pr_asked(busy, "agy"), "one renewal at a time")
-  debug_assert(busy.a.sharing.lending.pre_renew_retry.get("p1") == Some(target + PRE_RENEW_RETRY_MS), "looked at again after the backoff")
+  let busy_retry = busy.a.sharing.lending.pre_renew_retry.get("p1").unwrap_or(0L)
+  debug_assert(busy_retry >= target + PRE_RENEW_RETRY_MS && busy_retry <= target + PRE_RENEW_RETRY_MS + PRE_RENEW_RETRY_JITTER_MS, "looked at again after the jittered backoff")
   busy.mesh.cleanup()
 }
 
@@ -318,11 +321,12 @@ test "share(pre-renew): a login an account pool's lease lends, shared with no st
   mesh.cleanup()
 }
 
-test "share(pre-renew): terminal profile_status (login, codexRevoked, blocked) skips pre-renew and lets the login go" (w : World) {
+test "share(pre-renew): terminal profile_status (login, authRevoked, codexRevoked, blocked) skips pre-renew and lets the login go" (w : World) {
   station_sys::set_world(w)
   let t0 = sh_now(None)
   let cases : Array[(String, String, String, String)] = [
     ("claude", "login", "{\"state\":\"login\"}", "null"),
+    ("claude", "auth-revoked", "{\"state\":\"ok\",\"authRevoked\":true}", "null"),
     ("codex", "revoked", "{\"state\":\"ok\",\"codexRevoked\":true}", "null"),
     ("agy", "blocked", "{\"state\":\"ok\"}", "{\"state\":\"blocked\",\"restricted\":true}"),
   ]
@@ -345,4 +349,21 @@ test "share(pre-renew): terminal profile_status (login, codexRevoked, blocked) s
     debug_assert(pw.a.sharing.lending.delay(target) == -1L, tag + ": wakes nothing")
     pw.mesh.cleanup()
   }
+}
+
+test "share(pre-renew): keep_refused skips pre-renew and lets the login go without re-hitting OAuth" (w : World) {
+  station_sys::set_world(w)
+  let t0 = sh_now(None)
+  let threshold = pre_renew_threshold_ms("claude")
+  let expires = pr_secs(t0 + threshold + 2L * 3600000L)
+  let target = expires - threshold
+  let pw = pr_world("claude", expires, "keep-refused")
+  let _ = pr_lent_until(pr_lend(pw), "lend")
+  debug_assert(pw.a.sharing.lending.lent_active.contains("p1"), "active after lend")
+  // Record a permanent refusal for the same credentials expiry (as pool_keep does when a renewal fails permanently).
+  pw.a.sharing.lending.keep_refused.set("p1", expires)
+  pw.a.sharing.lends_due(None, target)
+  debug_assert(!pr_asked(pw, "claude"), "keep_refused profile must not be pre-renewed")
+  debug_assert(pw.a.sharing.lending.lent_active.is_empty() && pw.a.sharing.lending.pre_renew_retry.is_empty(), "let go")
+  pw.mesh.cleanup()
 }

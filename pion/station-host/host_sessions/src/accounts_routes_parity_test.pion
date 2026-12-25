@@ -359,12 +359,12 @@ test "parity(accounts-routes): devices asking a profile's check while one is und
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "parity(accounts-routes): a signed-out allowance answer asks a check only as it is applied: not one passed by, not one a restricted block keeps out (Claude subscription)" (w : World) {
+test "parity(accounts-routes): a signed-out allowance answer asks a check only as it is applied: not one passed by, not one a restricted block keeps out (Kimi subscription)" (w : World) {
   station_sys::set_world(w)
   let root = ar_scratch("stale")
   let prof = base_codec::json_obj([
     ("id", base_codec::json_str("cc")),
-    ("runtime", base_codec::json_str("claude")),
+    ("runtime", base_codec::json_str("kimi")),
     ("home", base_codec::json_str("homes/cc")),
     ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
   ])
@@ -411,14 +411,14 @@ test "parity(accounts-routes): a signed-out allowance answer asks a check only a
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "parity(accounts-routes): a signed-out Codex or Agy subscription is said to sign in and never checked again" (w : World) {
+test "parity(accounts-routes): a signed-out Codex, Agy or Claude subscription is said to sign in and never checked again" (w : World) {
   station_sys::set_world(w)
   let root = ar_scratch("noretry")
   let (door, db) = ar_make_door(root)
   let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
   let now = 1800000000000L
   let over = "{\"state\":\"unavailable\",\"windows\":[],\"signedOut\":true}"
-  for c in [("cx", "codex", "gpt-6.2-astra"), ("ag", "agy", "gemini-4-neon")] {
+  for c in [("cx", "codex", "gpt-6.2-astra"), ("ag", "agy", "gemini-4-neon"), ("cc", "claude", "claude-opus-5-5")] {
     let (id, rt, model) = c
     let prof = base_codec::json_obj([
       ("id", base_codec::json_str(id)),

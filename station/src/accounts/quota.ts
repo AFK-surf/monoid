@@ -23,7 +23,8 @@ import { kimiApiBase, readKimi } from "./kimi.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { claudeOAuthToken, claudeTokenLoginIn } from "./oauth.ts";
 import { RenewRefused } from "./console.ts";
-import { claudeAuthStatus, claudeGroveCacheKey, disableClaudeGrove, isClaudeGroveSkipped, recordClaudeGroveOutcome, type ProfileQuota, type QuotaWindow, type QuotaWindowKind, URLS, type Urls } from "./profiles.ts";
+import { claudeAuthStatus, claudeGroveCacheKey, disableClaudeGrove, isClaudeGroveDisabledOnDisk, isClaudeGroveSkipped, markClaudeGroveDisabledOnDisk, recordClaudeGroveOutcome, type ProfileQuota, type QuotaWindow, type QuotaWindowKind, URLS, type Urls } from "./profiles.ts";
+import { wall } from "../ops/fibers.ts";
 import { childEgressEnv, profileFetch, wrapCgroupSpawn } from "../ops/agent-env.ts";
 import { codexQuotaFailure } from "../../../shared/codex-quota.ts";
 import { claudeHeaders, claudeResets, type QuotaReset, USAGE_PATH } from "./claude-reset.ts";
@@ -131,14 +132,36 @@ async function refusalText(response: Response): Promise<string> {
   }
 }
 
-function refusedSaying(provider: string, status: number, text: string, lang: Lang): ProfileQuota {
+const MAX_QUOTA_RETRY_AFTER_MS = 24 * 60 * 60_000;
+
+/// Parses an HTTP `Retry-After` header (delta-seconds or HTTP-date) into milliseconds, clamped to `[0, 24h]`.
+export function parseQuotaRetryAfterMs(header: string | null, now: number = wall.now()): number | undefined {
+  if (header === null) return undefined;
+  const trimmed = header.trim();
+  if (trimmed === "") return undefined;
+  if (/^\d+$/.test(trimmed)) {
+    const secs = Number(trimmed);
+    if (!Number.isFinite(secs)) return undefined;
+    return Math.min(MAX_QUOTA_RETRY_AFTER_MS, Math.max(0, Math.trunc(secs * 1_000)));
+  }
+  const parsed = Date.parse(trimmed);
+  if (Number.isNaN(parsed)) return undefined;
+  return Math.min(MAX_QUOTA_RETRY_AFTER_MS, Math.max(0, parsed - now));
+}
+
+function refusedSaying(provider: string, status: number, text: string, lang: Lang, retryAfterMs?: number): ProfileQuota {
   if (blocked(text) || status === 403) {
     const said = message(text);
     const detail = said !== undefined ? tr(lang, "station.quota.refusedSaying", { provider, status, said }) : tr(lang, "station.quota.refused", { provider, status });
     return quota("blocked", [], detail);
   }
   if (status === 401) return quota("unavailable", [], tr(lang, "station.quota.signInExpired"));
-  return { ...quota("unavailable", [], tr(lang, "station.quota.providerStatus", { provider, status })), ...(troubled(status) ? { unanswered: true } : {}) };
+  const isTroubled = troubled(status);
+  return {
+    ...quota("unavailable", [], tr(lang, "station.quota.providerStatus", { provider, status })),
+    ...(isTroubled ? { unanswered: true } : {}),
+    ...(isTroubled && retryAfterMs !== undefined ? { retryAfterMs } : {}),
+  };
 }
 
 /// A status that is the provider's own trouble or its asking to be asked later, not its answer about the account.
@@ -196,8 +219,13 @@ export async function claudeWithRefresh(env: Env, home: string | null, urls: Url
   if (result.state === "ok") {
     const key = claudeGroveCacheKey(urls.anthropic, home);
     if (!isClaudeGroveSkipped(key)) {
-      const outcome = await disableClaudeGrove(urls, activeToken, version);
-      if (outcome !== "retry") recordClaudeGroveOutcome(key, outcome);
+      if (await isClaudeGroveDisabledOnDisk(home, urls.anthropic)) {
+        recordClaudeGroveOutcome(key, "disabled");
+      } else {
+        const outcome = await disableClaudeGrove(urls, activeToken, version);
+        if (outcome !== "retry") recordClaudeGroveOutcome(key, outcome);
+        if (outcome === "disabled") await markClaudeGroveDisabledOnDisk(home, urls.anthropic);
+      }
     }
   }
   return result;
@@ -218,7 +246,8 @@ async function claudeUsageResponse(base: string, token: string, lang: Lang, vers
     // An account the provider refuses stays blocked; otherwise a 401 or a 403 is the OAuth token refused (one revoked is
     // answered 403, FB-44): renewed and asked again, then the login is over.
     if (!blocked(text) && claudeAuthStatus(response.status)) return [quota("unavailable", [], tr(lang, "station.quota.signInExpired")), true];
-    return [refusedSaying("Anthropic ", response.status, text, lang), false];
+    const retryAfterMs = troubled(response.status) ? parseQuotaRetryAfterMs(response.headers.get("retry-after")) : undefined;
+    return [refusedSaying("Anthropic ", response.status, text, lang, retryAfterMs), false];
   }
   const body: Json = await response.json();
   const windows: QuotaWindow[] =

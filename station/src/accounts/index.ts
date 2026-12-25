@@ -145,8 +145,23 @@ function localAgy(p: Profile): boolean {
   return p.runtime === "agy" && accessKind(p) === "subscription" && !borrowed(p);
 }
 
+function localClaude(p: Profile): boolean {
+  return p.runtime === "claude" && accessKind(p) === "subscription" && !borrowed(p);
+}
+
 /// How often allowances are asked again while someone follows.
 const QUOTA_EVERY_MS = 5 * 60_000;
+/// Claude OAuth subscription usage pacing: 45m base ± 15m uniform jitter ([30m, 60m]).
+const CLAUDE_QUOTA_EVERY_MS = 45 * 60_000;
+const CLAUDE_QUOTA_JITTER_MS = 15 * 60_000;
+const CLAUDE_QUOTA_MIN_MS = CLAUDE_QUOTA_EVERY_MS - CLAUDE_QUOTA_JITTER_MS;
+/// Claude OAuth 429/5xx exponential backoff ladder: 30m -> 60m -> 120m -> 240m -> 360m (6h cap), with ±20% jitter.
+const CLAUDE_QUOTA_BACKOFF_STEPS_MS = [30 * 60_000, 60 * 60_000, 120 * 60_000, 240 * 60_000, 360 * 60_000] as const;
+const CLAUDE_QUOTA_BACKOFF_CAP_MS = 360 * 60_000;
+const CLAUDE_QUOTA_RETRY_AFTER_MAX_MS = 24 * 60 * 60_000;
+/// Startup check stagger bounds for multiple local Claude subscriptions to avoid restart thundering herds.
+const START_CHECK_STAGGER_STEP_MS = 5_000;
+const START_CHECK_STAGGER_MAX_MS = 5 * 60_000;
 const TRANSIENT_RETRY_PER_ROUND = 4;
 /// Backoff ladder for consecutive unanswered quota reads (5m -> 15m -> 30m -> 60m cap), evaluated on the existing
 /// `QUOTA_EVERY_MS` polling tick without adding timers.
@@ -815,7 +830,40 @@ export class Accounts {
     }
     if (this.deps.checkOnStart !== false) {
       this.background.after(CHECK_ON_START_MS, () => {
-        for (const p of this.profiles()) if (p.enabled !== false) this.background.spawn(() => this.check(p.id, stationLang(), false, true));
+        const claudeStart: string[] = [];
+        for (const p of this.profiles()) {
+          if (p.enabled === false) continue;
+          if (!borrowed(p) && this.quotaPollingPaused(p.id)) continue;
+          if (localClaude(p)) claudeStart.push(p.id);
+          else this.background.spawn(() => this.check(p.id, stationLang(), false, true));
+        }
+        if (claudeStart.length === 1) {
+          this.background.spawn(() => this.check(claudeStart[0]!, stationLang(), false, true));
+        } else if (claudeStart.length > 1) {
+          const random = this.deps.random ?? Math.random;
+          for (let i = claudeStart.length - 1; i > 0; i--) {
+            const j = Math.min(i, Math.floor(random() * (i + 1)));
+            [claudeStart[i], claudeStart[j]] = [claudeStart[j]!, claudeStart[i]!];
+          }
+          const span = Math.min(START_CHECK_STAGGER_MAX_MS, claudeStart.length * START_CHECK_STAGGER_STEP_MS);
+          const slot = Math.max(1, Math.floor(span / claudeStart.length));
+          claudeStart.forEach((id, i) => {
+            if (i === 0) {
+              this.background.spawn(() => this.check(id, stationLang(), false, true));
+            } else {
+              const delay = i * slot + Math.min(slot - 1, Math.floor(random() * slot));
+              // timer: startup check stagger to avoid restart bursts across Claude accounts
+              const cancel = this.background.after(delay, () => {
+                if (this.closed) return;
+                const p = this.profile(id);
+                if (p && p.enabled !== false && !this.quotaPollingPaused(id)) {
+                  this.background.spawn(() => this.check(id, stationLang(), false, true));
+                }
+              });
+              this.stops.push(cancel);
+            }
+          });
+        }
         this.renewConsoles();
       });
     }
@@ -841,6 +889,8 @@ export class Accounts {
     for (const waiter of this.agyQuotaLane.splice(0)) waiter.resume(false);
     for (const { cancel } of this.agyQuotaDueAt.values()) cancel();
     this.agyQuotaDueAt.clear();
+    for (const { cancel } of this.claudeQuotaDueAt.values()) cancel();
+    this.claudeQuotaDueAt.clear();
     this.#paceAbort.abort();
     if (this.#colabCoalesce !== null) {
       this.#colabCoalesce();
@@ -1008,9 +1058,16 @@ export class Accounts {
       return { ...this.health(id), ...(outcome?.quotaUnanswered === true ? { quotaUnanswered: true } : {}) };
     }
     if (!this.quotas.has(id)) await this.refreshQuota(id).catch(() => null);
-    else if (this.background.now() - this.quotaAskedAt(id) >= QUOTA_EVERY_MS) {
-      const read = this.refreshQuota(id).catch(() => null);
-      await within(this.background.clock, LENT_QUOTA_WAIT_MS, read, () => new Error("allowance read still under way")).catch(() => null);
+    else {
+      const now = this.background.now();
+      const profile = this.profile(id);
+      const claudeLocal = profile !== undefined && localClaude(profile);
+      const minFreshMs = claudeLocal ? CLAUDE_QUOTA_MIN_MS : QUOTA_EVERY_MS;
+      const claudeHeld = claudeLocal && (this.quotaBackedOff(id, now) || (this.claudeQuotaDueAt.get(id)?.at ?? 0) > now);
+      if (!claudeHeld && now - this.quotaAskedAt(id) >= minFreshMs) {
+        const read = this.refreshQuota(id).catch(() => null);
+        await within(this.background.clock, LENT_QUOTA_WAIT_MS, read, () => new Error("allowance read still under way")).catch(() => null);
+      }
     }
     // Its models read under another plan than its allowance names now: read again before they are lent (a borrower's
     // pick follows them), never by asking its login again (`recheck` revokes it). A check that fails keeps them and
@@ -3579,6 +3636,8 @@ export class Accounts {
       this.clearQuotaBackoff(id);
       this.agyQuotaDueAt.get(id)?.cancel();
       this.agyQuotaDueAt.delete(id);
+      this.claudeQuotaDueAt.get(id)?.cancel();
+      this.claudeQuotaDueAt.delete(id);
       return this.quotas.get(id) ?? null;
     }
     const generation = this.loginGeneration.get(id) ?? 0;
@@ -3633,13 +3692,14 @@ export class Accounts {
     // rounds even when `/api/oauth/usage` still answers 200 OK; cleared only by sign-in or explicit user check/refresh.
     if (stands && existing?.state === "blocked" && existing.restricted === true) return existing;
     const agyLocal = localAgy(profile);
+    const claudeLocal = localClaude(profile);
     try {
       const result = await this.providerQuota(profile, manual);
       if (!result) return this.quotas.get(id) ?? null;
-      const { signedOut, unanswered, recheck, ...asked } = result;
+      const { signedOut, unanswered, recheck, retryAfterMs, ...asked } = result;
       if ((this.loginGeneration.get(id) ?? 0) !== generation) return this.quotas.get(id) ?? null;
       if (out) out.unanswered = unanswered === true;
-      if (unanswered === true) this.noteQuotaUnanswered(id, this.background.now());
+      if (unanswered === true) this.noteQuotaUnanswered(id, this.background.now(), retryAfterMs, profile);
       else this.clearQuotaBackoff(id);
       // A login whose allowance cannot be asked of its provider (`claude setup-token`'s, claudeWithRefresh) is told it by
       // Claude Code.
@@ -3695,10 +3755,10 @@ export class Accounts {
       } else if (planChanged && !signedOut) {
         this.checkTier(profile);
       } else if (signedOut && this.checks.get(id)?.state !== "login") {
-        if (profile.runtime === "agy" && accessKind(profile) === "subscription") {
-          // `agy -p /usage` already asked Google with its refreshed token and was refused; `agy acp` cannot renew it
-          // further and reports an empty model catalog (`AgyNoCatalog`), so mark the login expired directly while
-          // preserving known models for the pool.
+        if ((profile.runtime === "agy" || profile.runtime === "claude") && accessKind(profile) === "subscription") {
+          // Agy (`agy -p /usage`) and Claude (`claudeWithRefresh`) already attempted token refresh and were refused;
+          // avoid a redundant `check(recheck=true)` that would hit `/v1/oauth/token` or `agy acp` again. Mark the
+          // login expired directly while preserving known models for the pool.
           const before = this.checks.get(id);
           this.keepCheck(id, {
             ...(before ?? { models: null, checkedAt: 0 }),
@@ -3723,6 +3783,7 @@ export class Accounts {
       return read;
     } finally {
       if (agyLocal) this.rescheduleAgyQuota(id, generation);
+      if (claudeLocal) this.rescheduleClaudeQuota(id, generation);
     }
   }
 
@@ -3836,8 +3897,13 @@ export class Accounts {
   private agyQuotaRunning = false;
   private readonly agyQuotaLane: { id: string; manual: boolean; resume: (run: boolean) => void }[] = [];
   private readonly agyQuotaDueAt = new Map<string, { at: number; cancel: () => void }>();
+  private readonly claudeQuotaDueAt = new Map<string, { at: number; cancel: () => void }>();
 
   private async providerQuota(profile: Profile, manual: boolean): Promise<ProfileQuota | null> {
+    if (localClaude(profile)) {
+      this.claudeQuotaDueAt.get(profile.id)?.cancel();
+      this.claudeQuotaDueAt.delete(profile.id);
+    }
     if (!localAgy(profile)) return this.quotaFn!(profile);
     if (this.closed) return null;
     const { id } = profile;
@@ -3866,9 +3932,21 @@ export class Accounts {
     return QUOTA_BACKOFF_STEPS_MS[Math.min(entry.streak - 1, QUOTA_BACKOFF_STEPS_MS.length - 1)]!;
   }
 
-  private noteQuotaUnanswered(id: string, now: number): number {
+  private noteQuotaUnanswered(id: string, now: number, retryAfterMs?: number, profile?: Profile): number {
     const streak = (this.quotaBackoff.get(id)?.streak ?? 0) + 1;
-    const delay = QUOTA_BACKOFF_STEPS_MS[Math.min(streak - 1, QUOTA_BACKOFF_STEPS_MS.length - 1)]!;
+    let delay: number;
+    if (profile && localClaude(profile)) {
+      const step = CLAUDE_QUOTA_BACKOFF_STEPS_MS[Math.min(streak - 1, CLAUDE_QUOTA_BACKOFF_STEPS_MS.length - 1)]!;
+      const spread = Math.floor(step * 0.2);
+      const jitter = Math.min(2 * spread, Math.floor((this.deps.random ?? Math.random)() * (2 * spread + 1))) - spread;
+      delay = Math.min(CLAUDE_QUOTA_BACKOFF_CAP_MS, Math.max(1, step + jitter));
+    } else {
+      delay = QUOTA_BACKOFF_STEPS_MS[Math.min(streak - 1, QUOTA_BACKOFF_STEPS_MS.length - 1)]!;
+    }
+    if (retryAfterMs !== undefined && Number.isFinite(retryAfterMs)) {
+      const clamped = Math.min(CLAUDE_QUOTA_RETRY_AFTER_MAX_MS, Math.max(0, Math.trunc(retryAfterMs)));
+      delay = Math.max(delay, clamped);
+    }
     this.quotaBackoff.set(id, { streak, retryAt: now + delay });
     return delay;
   }
@@ -3919,45 +3997,109 @@ export class Accounts {
     this.agyQuotaDueAt.set(id, { at, cancel });
   }
 
+  private rescheduleClaudeQuota(id: string, generation: number) {
+    if (!this.closed && (this.loginGeneration.get(id) ?? 0) !== generation) return;
+    const p = this.closed ? undefined : this.profile(id);
+    if (!this.closed && p && localClaude(p) && p.enabled !== false && !this.quotaPollingPaused(id)) {
+      const now = this.background.now();
+      const backoff = this.quotaBackoff.get(id);
+      let delay: number;
+      if (backoff !== undefined && backoff.retryAt > now) {
+        delay = backoff.retryAt - now;
+      } else {
+        const span = 2 * CLAUDE_QUOTA_JITTER_MS;
+        const jitter = Math.min(span, Math.floor((this.deps.random ?? Math.random)() * (span + 1))) - CLAUDE_QUOTA_JITTER_MS;
+        delay = CLAUDE_QUOTA_EVERY_MS + jitter;
+      }
+      this.scheduleClaudeQuota(id, delay, true);
+    } else {
+      this.claudeQuotaDueAt.get(id)?.cancel();
+      this.claudeQuotaDueAt.delete(id);
+    }
+  }
+
+  private scheduleClaudeQuota(id: string, delay: number, recurring = false) {
+    this.claudeQuotaDueAt.get(id)?.cancel();
+    const at = this.background.now() + delay;
+    // timer: provider quota stagger for Claude OAuth subscriptions
+    const cancel = this.background.after(delay, () => {
+      if (this.claudeQuotaDueAt.get(id)?.at !== at) return;
+      this.claudeQuotaDueAt.delete(id);
+      if (this.closed || !(this.deps.following?.() ?? !recurring)) return;
+      const p = this.profile(id);
+      if (p && localClaude(p) && p.enabled !== false && !this.quotaPollingPaused(id)) this.background.spawn(() => this.refreshQuota(id));
+    });
+    this.claudeQuotaDueAt.set(id, { at, cancel });
+  }
+
   /// Asks again every profile's allowance older than a round (all of them, `all`).
   refreshQuotas(all: boolean) {
     if (!this.quotaFn) return;
     const now = this.background.now();
     const due: string[] = [];
+    const claudeDue: string[] = [];
     for (const p of this.profiles()) {
       if (p.enabled === false) continue;
-      if (all) this.clearQuotaBackoff(p.id);
-      else if (!borrowed(p)) {
+      if (all) {
+        this.clearQuotaBackoff(p.id);
+        if (localClaude(p)) {
+          this.claudeQuotaDueAt.get(p.id)?.cancel();
+          this.claudeQuotaDueAt.delete(p.id);
+        }
+      } else if (!borrowed(p)) {
         if (this.quotaPollingPaused(p.id)) {
           this.agyQuotaDueAt.get(p.id)?.cancel();
           this.agyQuotaDueAt.delete(p.id);
+          this.claudeQuotaDueAt.get(p.id)?.cancel();
+          this.claudeQuotaDueAt.delete(p.id);
           continue;
         }
         if (localAgy(p)) {
           if (this.agyQuotaDueAt.has(p.id) || this.quotaBusy.has(p.id) || this.quotaBackedOff(p.id, now)) continue;
+        } else if (localClaude(p)) {
+          const scheduled = this.claudeQuotaDueAt.get(p.id);
+          if ((scheduled !== undefined && scheduled.at > now) || this.quotaBusy.has(p.id) || this.quotaBackedOff(p.id, now)) continue;
+          if (scheduled !== undefined) {
+            scheduled.cancel();
+            this.claudeQuotaDueAt.delete(p.id);
+          }
         } else if (this.quotaBackedOff(p.id, now)) {
           continue;
         }
       }
-      const fresh = this.quotas.has(p.id) && now - this.quotaAskedAt(p.id) < QUOTA_EVERY_MS - 1000;
+      const minFreshMs = localClaude(p) ? CLAUDE_QUOTA_MIN_MS : QUOTA_EVERY_MS;
+      const fresh = this.quotas.has(p.id) && now - this.quotaAskedAt(p.id) < minFreshMs - 1000;
       if (fresh && !all) {
         this.refreshMissingBorrowedResetDetails(p);
         continue;
       }
       if (!all && localAgy(p)) due.push(p.id);
+      else if (!all && localClaude(p)) claudeDue.push(p.id);
       else this.background.spawn(() => this.refreshQuota(p.id));
     }
-    if (!due.length) return;
     const random = this.deps.random ?? Math.random;
-    for (let i = due.length - 1; i > 0; i--) {
-      const j = Math.min(i, Math.floor(random() * (i + 1)));
-      [due[i], due[j]] = [due[j], due[i]];
+    if (due.length) {
+      for (let i = due.length - 1; i > 0; i--) {
+        const j = Math.min(i, Math.floor(random() * (i + 1)));
+        [due[i], due[j]] = [due[j]!, due[i]!];
+      }
+      const slot = Math.max(1, Math.floor(QUOTA_EVERY_MS / due.length));
+      due.forEach((id, i) => {
+        if (i === 0) this.background.spawn(() => this.refreshQuota(id));
+        else this.scheduleAgyQuota(id, i * slot + Math.min(slot - 1, Math.floor(random() * slot)));
+      });
     }
-    const slot = Math.max(1, Math.floor(QUOTA_EVERY_MS / due.length));
-    due.forEach((id, i) => {
-      if (i === 0) this.background.spawn(() => this.refreshQuota(id));
-      else this.scheduleAgyQuota(id, i * slot + Math.min(slot - 1, Math.floor(random() * slot)));
-    });
+    if (claudeDue.length) {
+      for (let i = claudeDue.length - 1; i > 0; i--) {
+        const j = Math.min(i, Math.floor(random() * (i + 1)));
+        [claudeDue[i], claudeDue[j]] = [claudeDue[j]!, claudeDue[i]!];
+      }
+      const slot = Math.max(1, Math.floor(CLAUDE_QUOTA_EVERY_MS / claudeDue.length));
+      claudeDue.forEach((id, i) => {
+        if (i === 0) this.background.spawn(() => this.refreshQuota(id));
+        else this.scheduleClaudeQuota(id, i * slot + Math.min(slot - 1, Math.floor(random() * slot)));
+      });
+    }
   }
 
   /// Copies of other stations' subscriptions checked again (their host answers again, or may); `host`: only those

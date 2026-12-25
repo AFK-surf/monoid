@@ -235,6 +235,7 @@ fn claude_profile_live(w : World, stop : host_runtime::CancelToken, data : Strin
 let CLAUDE_GROVE_CACHE_MAX : Int = 4096
 let CLAUDE_GROVE_TIMEOUT_MS : Int = 5000
 let CLAUDE_GROVE_BACKOFF_MS : Int64 = 600000L
+let CLAUDE_GROVE_MARKER_FILE : String = ".stillfail-grove-disabled"
 
 enum ClaudeGroveOutcome {
   GroveDisabled
@@ -247,6 +248,21 @@ let CLAUDE_GROVE_CACHE : Mutex[Map[String, Int64]] = Mutex::new(Map::new())
 
 fn claude_grove_cache_key(origin : String, home : String) -> String {
   origin + "\n" + (if home == "" { "machine" } else { home })
+}
+
+// Checks whether a station-owned profile home persisted confirmed `grove_enabled=false` for `origin`.
+// Machine logins (`home == ""`) stay memory-only to avoid writing extra files into `~/.claude`.
+fn claude_grove_is_disabled_on_disk(home : String, origin : String) -> Bool {
+  if home == "" { return false }
+  match station_sys::read_file_strict(home + "/" + CLAUDE_GROVE_MARKER_FILE) {
+    Ok(b) => b.to_string().trim() == origin
+    Err(_) => false
+  }
+}
+
+fn claude_grove_mark_disabled_on_disk(home : String, origin : String) -> Unit {
+  if home == "" { return }
+  let _ = station_sys::write_file_atomic(home + "/" + CLAUDE_GROVE_MARKER_FILE, (origin + "\n").to_bytes(), mode=384)
 }
 
 fn claude_grove_is_skipped(key : String, now_mono_ms : Int64 = clock_monotonic_us() / 1000L) -> Bool {
@@ -869,6 +885,7 @@ fn claude_subscription_check(
     ensure_privacy=fn(tok : String) -> Unit {
       let outcome = ensure_claude_grove_disabled(w, stop, data, tok, claude_version=ver, profile_id=profile_id)
       claude_grove_record(grove_key, outcome)
+      if outcome is GroveDisabled { claude_grove_mark_disabled_on_disk(if machine { "" } else { home }, anthropic_origin(w)) }
     },
   )
 }
