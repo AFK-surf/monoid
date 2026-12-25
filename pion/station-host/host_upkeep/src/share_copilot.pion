@@ -88,21 +88,21 @@ struct PendingCopilotLease {
 }
 
 pub struct CopilotExchanger {
-  // (the login's identity, the login, and where its account's requests go out: `account_egress`)
-  jobs : Channel[(String, String, EgressProxy)]
+  // (the login's identity and way out, the login, and its account's profile)
+  jobs : Channel[(String, String, String)]
   stopping : host_runtime::CancelToken
 }
 
-fn CopilotExchanger::start(w : World, s : Scope, inbox : Channel[ShareMsg]) -> CopilotExchanger {
-  let jobs : Channel[(String, String, EgressProxy)] = Channel::new(64)
+fn CopilotExchanger::start(w : World, s : Scope, data : String, inbox : Channel[ShareMsg]) -> CopilotExchanger {
+  let jobs : Channel[(String, String, String)] = Channel::new(64)
   let stopping = host_runtime::CancelToken::new()
   // Pool of 4 workers so one slow 15s exchange never stalls other Copilot logins.
   for _ in 0..<4 {
     spawn(s, fn() -> Unit { host_mesh::owner_thread("share_copilot_exchange", fn() -> Unit {
       while true {
         match jobs.recv() {
-          Some((identity, login, out)) => {
-            let res = exchange_copilot_token(w, stopping, login, out, clock_now_ms(w))
+          Some((identity, login, pid)) => {
+            let res = exchange_copilot_token(w, stopping, data, pid, login, clock_now_ms(w))
             if !inbox.send(ShareMsg::CopilotExchanged(identity, res)) { break }
           }
           None => break
@@ -244,15 +244,15 @@ fn copilot_github_login(w : Option[World], data : String, p : base_codec::Json) 
 }
 
 /// Exchanges a GitHub token for an expiring Copilot API credential (`copilot.ts` `CopilotLeases.get`).
-fn exchange_copilot_token(w : World, stop : host_runtime::CancelToken, login : String, via : EgressProxy, now : Int64) -> Result[CopilotLease, String] {
+fn exchange_copilot_token(w : World, stop : host_runtime::CancelToken, data : String, id : String, login : String, now : Int64) -> Result[CopilotLease, String] {
   if host_runtime::cancelled(stop) { return Err("station stopping") }
   let url = env_get(w, "STILLFAIL_COPILOT_TOKEN_URL").unwrap_or(COPILOT_TOKEN_URL)
+  let (mode, proxy) = account_egress_via(w, data, id, url)?
   let raw_headers = "authorization: Bearer " + login + "\naccept: application/json\nuser-agent: still.fail\n"
   let wake = host_runtime::subscribe(stop)
   if wake < 0 { return Err("cannot watch Copilot token exchange") }
   let out = ptr_alloc(8L)
   let empty = Bytes::new(0)
-  let (mode, proxy) = egress_via(via, url)
   let raw = hn_http_bytes_via("GET".as_cstr(), url.as_cstr(), raw_headers.as_cstr(), bytes_data_ptr(empty), 0, wake, 15000, 1048576, mode, proxy.as_cstr(), out, ptr_offset(out, 4L))
   host_runtime::unsubscribe(w, stop, wake)
   if ptr_is_null(raw) {
@@ -308,8 +308,8 @@ fn Sharing::serve_copilot_lease(self : Sharing, w : Option[World], req : host_me
     }
     None => ()
   }
-  // Coalesce concurrent exchanges per login identity and offload to the 4-worker pool.
-  let identity = crypto::sha256_hex(login.to_bytes())
+  // Coalesce concurrent exchanges per login identity and profile (its way out is its own) and offload to the 4-worker pool.
+  let identity = crypto::sha256_hex(login.to_bytes()) + ":" + pid
   self.next += 1L
   let tok = self.next
   self.copilot_leases.pending.set(tok, PendingCopilotLease::{ req: req, share_id: id, profile_id: pid, login: login })
@@ -320,7 +320,7 @@ fn Sharing::serve_copilot_lease(self : Sharing, w : Option[World], req : host_me
     }
     None => self.copilot_leases.in_flight.set(identity, [tok])
   }
-  if !self.copilot_exchanger.jobs.send((identity, login, account_egress(account_config(self.data), p))) {
+  if !self.copilot_exchanger.jobs.send((identity, login, pid)) {
     match self.copilot_leases.in_flight.get(identity) {
       Some(waiters) => {
         let _ = self.copilot_leases.in_flight.remove(identity)
