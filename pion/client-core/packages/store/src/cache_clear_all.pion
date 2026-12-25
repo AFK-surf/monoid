@@ -87,6 +87,11 @@ pub fn clear_all_plan(db : sql::Sql) -> sql::SqlResult[ClearAllPlan] {
       emptied.push("DELETE FROM " + t)
     }
   }
+  // If `letter.layout` is draining `letter_was`, empty it in the same transaction too.
+  // (`letter_copy_*` stay outside `cleared_triggers()`, so clearing during copy falls back to firing triggers and keeps `letter_next` level.)
+  if has("letter_was") {
+    emptied.push("DELETE FROM letter_was")
+  }
   // (the workspaces' records, in the same transaction: their tables where they stand, a document of them from before
   // where one is; read again of the stations from the first)
   let records : Array[String] = []

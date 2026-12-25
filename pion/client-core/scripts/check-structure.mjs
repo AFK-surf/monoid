@@ -353,7 +353,7 @@ const R20_REPLACE_MOST = {
 // Rule 21: the `WITHOUT ROWID` tables that hold a wide column beside their key, which only fall.
 const R21_WIDE_WITHOUT_ROWID = new Set([
   "chat_linked_meta", "chat_marks_row", "chat_marks_sum", "chat_opened_named", "chat_opened_pack",
-  "entry", "entry_media", "entry_preview", "letter",
+  "entry", "entry_media", "entry_preview",
   "pc_station_head", "pc_view_gen", "session_detail_jobs", "session_job", "shared_meta", "station_overview_profiles",
   "station_profile", "transcript",
 ]);

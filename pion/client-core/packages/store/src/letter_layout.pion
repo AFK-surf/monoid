@@ -1,0 +1,106 @@
+// Moves `letter` of an older database from its WITHOUT ROWID table to a rowid one, a step at a time after the first
+// views (`letter.layout`), following `chat_opened_layout.pion`. In the older table a row's JSON lies inside the key
+// tree, so writes and range reads pay more pages and WAL frames once letters grow past ~1 KB.
+//
+// The new table fills beside the old, whose triggers copy writes made meanwhile by whichever version of the app.
+// Pending buffered letters (`letter_pending`) flush before any step reads state or swaps names. Then one short
+// transaction drops the copy triggers and `letter_n` and swaps the names, and the old rows drain a batch a step.
+// If a downgraded app recreates `letter_n` on an already-rowid `letter` table, opening enqueues `letter.layout` to
+// drop that redundant index in one step.
+import "sql"
+
+pub let LETTER_COLUMNS : String = "(station TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, thread, n))"
+
+let LETTER_LAYOUT_BYTES : Int = 131072
+
+let LETTER_LAYOUT_START : String = "CREATE TABLE letter_next " + LETTER_COLUMNS + ";" +
+"CREATE TRIGGER letter_copy_put AFTER INSERT ON letter BEGIN INSERT INTO letter_next VALUES (new.station, new.thread, new.n, new.json) ON CONFLICT(station, thread, n) DO UPDATE SET json = excluded.json WHERE letter_next.json IS NOT excluded.json; END;" +
+"CREATE TRIGGER letter_copy_set AFTER UPDATE ON letter BEGIN DELETE FROM letter_next WHERE station = old.station AND thread = old.thread AND n = old.n AND (old.station, old.thread, old.n) IS NOT (new.station, new.thread, new.n); INSERT INTO letter_next VALUES (new.station, new.thread, new.n, new.json) ON CONFLICT(station, thread, n) DO UPDATE SET json = excluded.json WHERE letter_next.json IS NOT excluded.json; END;" +
+"CREATE TRIGGER letter_copy_drop AFTER DELETE ON letter BEGIN DELETE FROM letter_next WHERE station = old.station AND thread = old.thread AND n = old.n; END;" +
+"INSERT INTO meta (key, value) VALUES ('letter_copy', '[\"\",-1,-1]') ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE meta.value IS NOT excluded.value;"
+
+// Every trigger naming either table goes before renaming so SQLite never rewrites trigger text.
+let LETTER_LAYOUT_SWAP : String = "DROP TRIGGER letter_copy_put; DROP TRIGGER letter_copy_set; DROP TRIGGER letter_copy_drop;" +
+"DROP INDEX IF EXISTS letter_n;" +
+"ALTER TABLE letter RENAME TO letter_was; ALTER TABLE letter_next RENAME TO letter;" +
+"DELETE FROM meta WHERE key = 'letter_copy';"
+
+fn letter_layout_on_open(db : sql::Sql, names : Map[String, Bool], objects : Map[String, String]) -> Unit {
+  if objects.get("letter").unwrap_or("").contains("WITHOUT ROWID") || names.contains("letter_was") || names.contains("letter_n") {
+    db.tasks_later.set("letter.layout", true)
+  }
+}
+
+fn letter_layout_swap(db : sql::Sql) -> sql::SqlResult[Bool] {
+  match db.exec(LETTER_LAYOUT_SWAP) { sql::SqlResult::Err(e) => sql::SqlResult::Err(e); sql::SqlResult::Ok(_) => sql::SqlResult::Ok(true) }
+}
+
+/// At most `n` rows after the cursor, and no more than `LETTER_LAYOUT_BYTES` of JSON past the first row. None left:
+/// `[null]`, for the next step to swap names.
+fn letter_layout_copy(db : sql::Sql, n : Int) -> sql::SqlResult[Bool] {
+  let after = "(station, thread, n) > (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]') FROM meta WHERE key = 'letter_copy')"
+  let mut bytes = 0
+  let last : Array[sql::SqlParam] = []
+  match db.query_each("SELECT station, thread, n, length(json) FROM letter WHERE " + after + " ORDER BY station, thread, n LIMIT ?", [sql::SqlParam::Int(n)], fn(r : sql::SqlRow) -> Bool {
+    bytes += r.col_int(3)
+    if last.length() > 0 && bytes > LETTER_LAYOUT_BYTES { return false }
+    last.clear()
+    last.push(sql::SqlParam::Text(r.col_text(0)))
+    last.push(sql::SqlParam::Int64(r.col_int64(1)))
+    last.push(sql::SqlParam::Int64(r.col_int64(2)))
+    true
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  let stmt = if last.length() == 0 { "UPDATE meta SET value = '[null]' WHERE key = 'letter_copy'" } else {
+    match db.run_typed("INSERT OR IGNORE INTO letter_next SELECT station, thread, n, json FROM letter WHERE " + after + " AND (station, thread, n) <= (?, ?, ?)", params=last) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    "UPDATE meta SET value = json_array(?, ?, ?) WHERE key = 'letter_copy'"
+  }
+  match db.run_typed(stmt, params=last) { sql::SqlResult::Err(e) => sql::SqlResult::Err(e); sql::SqlResult::Ok(_) => sql::SqlResult::Ok(true) }
+}
+
+/// The old rows let go of, a batch a step, so dropping `letter_was` never reads every old page at once.
+/// If a downgraded app recreated `letter_n` during the drain, keep `letter.layout` scheduled for one more step to drop it.
+fn letter_layout_drain(db : sql::Sql, n : Int, has_letter_n : Bool) -> sql::SqlResult[Bool] {
+  match db.run_typed("DELETE FROM letter_was WHERE (station, thread, n) IN (SELECT station, thread, n FROM letter_was WHERE station >= '' LIMIT ?)", params=[sql::SqlParam::Int(n)]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(gone) => if gone > 0 { return sql::SqlResult::Ok(true) }
+  }
+  match db.exec("DROP TABLE letter_was") { sql::SqlResult::Err(e) => sql::SqlResult::Err(e); sql::SqlResult::Ok(_) => sql::SqlResult::Ok(has_letter_n) }
+}
+
+pub fn maint_letter_layout(db : sql::Sql, b : Option[sql::Budget], n : Int) -> MaintStepped {
+  // Never leave buffered letters uncommitted across a copy start, swap, or `letter_n` drop.
+  if letter_pending_count(db) > 0 {
+    if !db.in_savepoint() {
+      match db.flush_soon() {
+        sql::SqlResult::Err(e) => return maint_failed(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
+    if letter_pending_count(db) > 0 {
+      return MaintStepped::More(true)
+    }
+  }
+  let at = match row_typed(db, "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'letter_was'), (SELECT value FROM meta WHERE key = 'letter_copy'), (SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'letter'), EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'letter_n')", [], fn(r : sql::SqlRow) -> (Bool, String, String, Bool) { (r.col_int(0) == 1, r.col_text(1), r.col_text(2), r.col_int(3) == 1) }) {
+    sql::SqlResult::Err(e) => return maint_failed(e)
+    sql::SqlResult::Ok(v) => v.unwrap_or((false, "", "", false))
+  }
+  // Swapping table names is constant-time and cannot be cut by a budget.
+  let budget = if !at.0 && at.1 == "[null]" { None } else { b }
+  let w = maint_within(db, budget, fn(d : sql::Sql) -> sql::SqlResult[Bool] {
+    if at.0 { return letter_layout_drain(d, n, at.3) }
+    if at.1 == "[null]" { return letter_layout_swap(d) }
+    if at.1 != "" { return letter_layout_copy(d, n) }
+    if at.2.contains("WITHOUT ROWID") {
+      return match d.exec(LETTER_LAYOUT_START) { sql::SqlResult::Err(e) => sql::SqlResult::Err(e); sql::SqlResult::Ok(_) => sql::SqlResult::Ok(true) }
+    }
+    match d.exec("DROP INDEX IF EXISTS letter_n") { sql::SqlResult::Err(e) => sql::SqlResult::Err(e); sql::SqlResult::Ok(_) => sql::SqlResult::Ok(false) }
+  })
+  if w is sql::Within::Done(false) { db.tasks_later.remove("letter.layout") }
+  maint_stepped_of(w, fn(more : Bool) -> Bool { more })
+}
