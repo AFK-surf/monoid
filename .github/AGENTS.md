@@ -116,7 +116,7 @@
   `win32-arm64`) is built natively on `windows-11-arm` by `prebuild.yml`, whose shell tests run there in `windows-natives`.
   Windows on ARM64's station parts (`launcher`, `runner`, `pion-reader`, `station-pion`; the Rust ones in
   `prebuild.yml`) are cross-built on Linux in `natives-build` as x64's are (`aarch64-pc-windows-gnullvm`, zig's
-  `aarch64-windows-gnu`), and the queue runs changed station parts on `windows-11-arm` in `station-win-arm64` (its tests in `station-win-arm64-tests` and `station-win-arm64-installer`: a PowerShell takes 20-30 s to start there). A
+  `aarch64-windows-gnu`), and the queue runs changed station parts on `windows-11-arm` in `station-win-arm64` (installer test in `station-win-arm64-installer`: PowerShell takes 20-30 s). A
   new target needs initial static-shell and mesh archives in `native-artifacts` by key before CI can meet 5m.
   Give it its own pionc CAS slot
   (`desktop-win-arm64`, `preview-win-arm64`): an x64 object never passes for an ARM64 one.
