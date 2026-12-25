@@ -569,13 +569,15 @@ fn wire_slot_mesh(slot : RuntimeSession) -> Unit {
       None => ()
     }
   }))
-  // (turned on or off on another of the account's devices: bound anew as it now says)
-  slot.core.set_on_dht_followed(Some(fn() -> Unit {
-    match slot.slots.station_mesh {
-      Some(m) => if !m.is_closed() { m.relook() }
-      None => ()
-    }
-  }))
+  slot.core.set_on_dht_moved(Some(fn() -> Unit { follow_mesh_lookup(slot) }))
+}
+
+/// The one mesh told that what its DHT lookup or DSCP marking goes by may have moved (`StationMesh::follow_lookup`).
+fn follow_mesh_lookup(sess : RuntimeSession) -> Unit {
+  match sess.slots.station_mesh {
+    Some(m) => m.follow_lookup()
+    None => ()
+  }
 }
 
 /// Account `a`'s slot opened (once; the one open, else made and its account mounted on it), `done` with it, or none

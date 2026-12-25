@@ -1,45 +1,81 @@
-// The DHT switch (`prefs.dht`, 设置 › 网络与同步) of every device of an account: one choice, said on any of them. It is
-// carried as the switch `dht` of `/v1/me/experimental` (`cc_experimental_sync.pion`), which keeps any key and says each
-// change on `/v1/events`. What the account says is written into the device's own prefs, which are all the mesh and the
-// pages read, so it stands offline and at the next start too. An account that never chose leaves the device's as it is.
+// The DHT switch (`prefs.dht`, 设置 › 网络与同步): one choice of an account for all its devices, carried as the switch
+// `dht` of `/v1/me/experimental` (`cc_experimental_sync.pion`), which keeps any key and says each change on `/v1/events`.
+// What the account's database keeps of it is all that is read, so it stands offline and at the next start. The device's
+// own prefs keep none: a choice there would outlive its account, and turn the next one's lookup on.
 
 import "base_codec"
-import "store"
 
 let DHT_SWITCH : String = "dht"
 
-/// A validated `prefs.set` `dht` chosen here, made the account's: `on`, or off for anything else (none said too, so a
-/// device that had it on turns it off).
-fn ClientCore::apply_local_dht_choice(self : ClientCore, raw : base_codec::Json, fill : Bool) -> Unit {
-  self.put_account_switches([(DHT_SWITCH, raw is base_codec::Json::Str("on"))], fill)
+/// A `prefs.set` `dht` as the choice it is: `on`, or off for `off`, "" or null. None for anything else.
+fn dht_choice_of(raw : base_codec::Json) -> Option[Bool] {
+  match raw {
+    base_codec::Json::Str("on") => Some(true)
+    base_codec::Json::Str("off") | base_codec::Json::Str("") | base_codec::Json::Null => Some(false)
+    _ => None
+  }
 }
 
-/// The device's `prefs.dht` as the account now says it, where the two differ; the mesh told to bind anew by it
-/// (`on_dht_followed`). Prefs that cannot be read or written stay: asked again by the next `/v1/me`.
-fn ClientCore::follow_account_dht(self : ClientCore) -> Unit {
-  if !self.owns_experimental_push() || self.membership.effective_sub().length() == 0 {
-    return
+/// Whether this core's own account turned the lookup on. Off signed out, and where what is kept cannot be read.
+fn ClientCore::account_dht_on(self : ClientCore) -> Bool {
+  match self.own_experimental_cached().0 {
+    Some(switches) => base_codec::json_get(switches, DHT_SWITCH) is Some(base_codec::Json::Bool(true))
+    None => false
   }
-  let doc = self.load_experimental_sync_doc()
-  let on = match store::experimental_sync_effective_map(doc).get(DHT_SWITCH) {
-    Some(v) if !self.experimental_sync.db_unreadable => v
-    _ => return
+}
+
+/// Whether this device looks stations up in the Mainline DHT: only where every account signed in here turned it on. They
+/// share one endpoint, so an account that did not would be looked up too.
+pub fn ClientCore::prefs_dht_on(self : ClientCore) -> Bool {
+  let cores = match self.slot_peers {
+    Some(p) => (p.cores)()
+    None => [self]
   }
-  if on == self.prefs_dht_on() {
-    return
+  let mut on = false
+  for c in cores {
+    if c.membership.effective_sub().length() > 0 {
+      if !c.account_dht_on() { return false }
+      on = true
+    }
   }
-  let said = if on { base_codec::json_str("on") } else { base_codec::json_null() }
-  if self.patch_prefs_doc(base_codec::json_obj([("dht", said)]), false) is Err(_) {
-    return
+  on
+}
+
+/// The device's prefs `doc` as they are said, `dht` in them as it is here: "on", or none.
+fn ClientCore::prefs_with_dht(self : ClientCore, doc : base_codec::Json) -> base_codec::Json {
+  let on = self.prefs_dht_on()
+  if !on && base_codec::json_get(doc, "dht").is_none() { return doc }
+  match doc {
+    base_codec::Json::Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for f in fs {
+        if f.0 != "dht" { out.push(f) }
+      }
+      if on { out.push(("dht", base_codec::json_str("on"))) }
+      base_codec::json_obj(out)
+    }
+    _ => doc
   }
-  self.refresh_prefs_topic()
-  match self.on_dht_followed {
+}
+
+/// This account's switches moved (chosen here or on another of its devices): the mesh told (`set_on_dht_moved`), and
+/// the switch said again by every account's core here, as it is of all of them.
+fn ClientCore::dht_moved(self : ClientCore) -> Unit {
+  match self.slot_peers {
+    Some(p) => {
+      for c in (p.cores)() {
+        if c.db.id != self.db.id { c.refresh_prefs_topic() }
+      }
+    }
+    None => ()
+  }
+  match self.on_dht_moved {
     Some(f) => f()
     None => ()
   }
 }
 
-/// Told once the account's choice moved this device's `prefs.dht` (its own `prefs.set` is not told here).
-pub fn ClientCore::set_on_dht_followed(self : ClientCore, f : Option[() -> Unit]) -> Unit {
-  self.on_dht_followed = f
+/// Told as the account's switches moved: its mesh is bound anew where the lookup is another now.
+pub fn ClientCore::set_on_dht_moved(self : ClientCore, f : Option[() -> Unit]) -> Unit {
+  self.on_dht_moved = f
 }

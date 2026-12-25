@@ -1,50 +1,91 @@
 // The DHT switch kept the same on every device of an account (`cc_dht_sync.pion`).
 
+import "base_codec"
 import "store"
 
 fn dhs_event(core : ClientCore, sub : String, rev : Int, switches : String) -> Unit {
   core.on_cloud_event(sub, CloudEvent::Other("experimental", exs_parse("{\"experimental\":" + switches + ",\"rev\":" + rev.to_string() + "}")))
 }
 
+/// `n` accounts' cores as the slots of one device, the first the primary.
+fn dhs_slots(cores : Array[ClientCore]) -> Unit {
+  for i in 0..<cores.length() {
+    let primary = i == 0
+    cores[i].set_slot_peers(Some(SlotPeers::{ cores: fn() { cores }, owner: fn(_ : String) { None }, answers_all: fn() { primary } }))
+  }
+}
+
+fn dhs_said(core : ClientCore) -> Bool {
+  match core.prefs_view() {
+    Ok(p) => base_codec::json_get(p, "dht") is Some(base_codec::Json::Str("on"))
+    Err(_) => panic("prefs")
+  }
+}
+
 test "dht sync: a choice here is sent as an explicit boolean, and the account's is taken from another device" {
   let (core, reqs) = exs_make_core("u-alice")
   let told = [0]
-  core.set_on_dht_followed(Some(fn() -> Unit { told[0] += 1 }))
-  exs_must(!core.prefs_dht_on(), "off by default")
+  core.set_on_dht_moved(Some(fn() -> Unit { told[0] += 1 }))
+  exs_must(!core.prefs_dht_on() && !dhs_said(core), "off by default")
 
   let _ = exs_prefs_set(core, 1L, "{\"dht\":\"on\"}")
+  exs_must(core.prefs_dht_on() && dhs_said(core) && told[0] == 1, "on here at once, the mesh told")
   exs_must(reqs.length() == 1 && exs_exp_str(reqs[0].body) == "{\"dht\":true}", "on sent")
   // (another device's word come before the cloud took this one: the later choice here stands)
   dhs_event(core, "u-alice", 1, "{\"dht\":false}")
   exs_must(core.prefs_dht_on(), "a choice on its way stands")
   (reqs[0].k)(Ok(exs_parse("{\"experimental\":{\"dht\":true},\"rev\":2}")))
-  exs_must(core.prefs_dht_on() && told[0] == 0, "on, its own choice told by no one")
+  exs_must(core.prefs_dht_on() && told[0] == 1, "on, as the cloud took it")
 
   // Turned off on another device.
   dhs_event(core, "u-alice", 3, "{\"dht\":false}")
-  exs_must(!core.prefs_dht_on() && told[0] == 1, "turned off by the other device, the mesh told once")
-  exs_must(store::get_device_prefs(core.db) is Ok(p) && !store::prefs_dht_on_in(p), "off in what is kept")
-  dhs_event(core, "u-alice", 4, "{\"dht\":false,\"board\":true}")
-  exs_must(told[0] == 1, "nothing told where the DHT did not move")
+  exs_must(!core.prefs_dht_on() && !dhs_said(core) && told[0] == 2, "turned off by the other device, the mesh told")
   exs_must(reqs.length() == 1, "what another device said is not sent back")
 
   // Cleared here is an explicit off for the others.
   dhs_event(core, "u-alice", 5, "{\"dht\":true}")
-  exs_must(core.prefs_dht_on() && told[0] == 2, "turned on by the other device")
+  exs_must(core.prefs_dht_on(), "turned on by the other device")
   let _ = exs_prefs_set(core, 2L, "{\"dht\":null}")
   exs_must(!core.prefs_dht_on(), "off here at once")
   exs_must(reqs.length() == 2 && exs_exp_str(reqs[1].body) == "{\"dht\":false}", "off sent")
+  // The device's own prefs, which outlive the account, keep none of it.
+  exs_must(core.current_prefs_doc() is Ok(p) && base_codec::json_get(p, "dht").is_none(), "none in the device's prefs")
 }
 
-test "dht sync: an account that never chose leaves the device's as it is, and another account's word is not taken" {
+test "dht sync: what the device's own prefs hold turns nothing on, and an account that never chose is off" {
   let (core, reqs) = exs_make_core("u-alice")
   let _ = store::put_account_doc(core.db, "prefs", "{\"dht\":\"on\"}")
+  exs_must(!core.prefs_dht_on() && !dhs_said(core), "the account chose nothing")
   dhs_event(core, "u-alice", 1, "{\"board\":true}")
-  exs_must(core.prefs_dht_on(), "the account said nothing of it")
-  dhs_event(core, "u-bob", 2, "{\"dht\":false}")
-  exs_must(core.prefs_dht_on(), "another account's")
-  // Offline while it was turned off elsewhere: taken with the next `/v1/me`.
-  let me = exs_me("u-alice", "{\"user\":{\"sub\":\"u-alice\",\"email\":\"u-alice@example.com\"},\"sub\":\"u-alice\",\"workspaces\":[],\"user_experimental\":{\"experimental\":{\"dht\":false},\"rev\":2}}")
+  exs_must(!core.prefs_dht_on(), "nor does another switch say it")
+  dhs_event(core, "u-bob", 2, "{\"dht\":true}")
+  exs_must(!core.prefs_dht_on(), "another account's word is not taken")
+  // Turned on elsewhere while this one was offline: taken with the next `/v1/me`.
+  let me = exs_me("u-alice", "{\"user\":{\"sub\":\"u-alice\",\"email\":\"u-alice@example.com\"},\"sub\":\"u-alice\",\"workspaces\":[],\"user_experimental\":{\"experimental\":{\"dht\":true},\"rev\":2}}")
   exs_must(core.accept_account_me(me, "", req_seq=1L, now_ms=100L) is Ok(_), "me")
-  exs_must(!core.prefs_dht_on() && reqs.length() == 0, "off as the account says")
+  exs_must(core.prefs_dht_on() && reqs.length() == 0, "on as the account says")
+}
+
+test "dht sync: of several accounts here every one must have it on, and each takes and sends its own" {
+  let (a, a_reqs) = exs_make_core("u-alice")
+  let (b, b_reqs) = exs_make_core("u-bob", open_id=2)
+  dhs_slots([a, b])
+  dhs_event(a, "u-alice", 1, "{\"dht\":true}")
+  exs_must(!a.prefs_dht_on() && !dhs_said(a), "one has not turned it on")
+  // The app's choice is told to every account's core: each sends it as its own.
+  let _ = exs_prefs_set(a, 1L, "{\"dht\":\"on\",\"experimental\":{\"board\":true}}")
+  let _ = exs_prefs_set(b, 1L, "{\"dht\":\"on\",\"experimental\":{\"board\":true}}")
+  exs_must(a.prefs_dht_on() && b.prefs_dht_on() && dhs_said(a), "on for both")
+  exs_must(b_reqs.length() == 1 && exs_exp_str(b_reqs[0].body) == "{\"dht\":true}", "the second account sends its own DHT switch, no other")
+  exs_must(a_reqs.length() == 1 && exs_exp_str(a_reqs[0].body).contains("\"board\":true"), "the primary sends the rest")
+  (b_reqs[0].k)(Ok(exs_parse("{\"experimental\":{\"dht\":true},\"rev\":1}")))
+  // Turned off on another device of the second account alone.
+  let told = [0]
+  b.set_on_dht_moved(Some(fn() -> Unit { told[0] += 1 }))
+  dhs_event(b, "u-bob", 2, "{\"dht\":false}")
+  exs_must(!a.prefs_dht_on(), "off for the device they share")
+  exs_must(!dhs_said(a), "and said so by the first account's core")
+  exs_must(told[0] == 1, "the mesh told once")
+  a.set_slot_peers(None)
+  b.set_slot_peers(None)
 }

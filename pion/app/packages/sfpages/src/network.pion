@@ -59,8 +59,8 @@ fn dscp_choices(cur : String) -> Array[sf::Choice] {
 ///|
 /// 网络与同步 (Route::Network) made once as nodes (page_node, laid out by the `width` its frame gives it, narrow where
 /// none is given) in node `v`: 同步's switch, 后台下载's (@settings.fill_group_node), then 网络's where the device
-/// looks stations up itself.
-pub fn network_node(v : view::View, core : settings::Core, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
+/// looks stations up itself. `alone`: nobody is signed in, so there is no account to turn the DHT on for.
+pub fn network_node(v : view::View, core : settings::Core, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, alone? : () -> Bool) -> Unit {
   let blocks = fn() {
     ["sync", "fill", "dht"]
   }
@@ -86,7 +86,7 @@ pub fn network_node(v : view::View, core : settings::Core, on_back~ : () -> Unit
       _ =>
       section("web-pages.about.network", fn(s) {
         sf::group_node(s, fn(g) {
-          sf::switch_row_node(g, fn() { sf::t("web-pages.about.dht.title") }, fn() { settings::pref(core, "dht") == "on" }, fn(on) { settings::set_pref(core, "dht", if on { "on" } else { "" }) }, note=fn() { sf::t("web-pages.about.dht.note") }, loc="src/sfpages/network.pion@stillfail")
+          sf::switch_row_node(g, fn() { sf::t("web-pages.about.dht.title") }, fn() { settings::pref(core, "dht") == "on" }, fn(on) { settings::set_pref(core, "dht", if on { "on" } else { "" }) }, note=fn() { sf::t("web-pages.about.dht.note") }, disabled?=alone, loc="src/sfpages/network.pion@stillfail")
           // iOS (1) relay TCP marking is not enabled upstream; Windows (3) ignores IP_TOS by default; Web (4) has no raw sockets.
           if ui::platform() != 1 && ui::platform() != 3 && ui::platform() != 4 {
             sf::row_box_node(g, fn() { sf::t("web-pages.about.dscp.title") }, opener=fn(row) {

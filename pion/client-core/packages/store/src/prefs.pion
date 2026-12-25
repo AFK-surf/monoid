@@ -1050,7 +1050,7 @@ pub fn apply_prefs_patch(
     None => ()
   }
   match prefs.get("dht") {
-    Some(base_codec::Json::Str("on")) | Some(base_codec::Json::Str("off")) => ()
+    Some(base_codec::Json::Str("off")) => ()
     Some(_) => return Err("invalid:dht")
     None => ()
   }
@@ -1414,11 +1414,6 @@ pub fn dismiss_station_update_in(cur : base_codec::Json, station : String, versi
 
 pub fn dismiss_station_update(db : sql::Sql, station : String, version : String) -> Result[base_codec::Json, String] {
   update_device_prefs(db, fn(cur) { Ok(dismiss_station_update_in(cur, station, version)) })
-}
-
-/// Whether the person turned Mainline DHT lookup on for this device (`prefs.dht == "on"`; off unless they did).
-pub fn prefs_dht_on_in(p : base_codec::Json) -> Bool {
-  base_codec::json_get(p, "dht") is Some(base_codec::Json::Str("on"))
 }
 
 /// Canonical DSCP value (1..63) configured on this device (`prefs.meshDscp`), or `None` when off (`prefs.ts` `meshDscpOf`).

@@ -14,7 +14,7 @@ fn ClientCore::prefs_view(self : ClientCore) -> sql::SqlResult[base_codec::Json]
   let beta = cloud_channel_is_beta()
   let product = i18n::product_of(self.cloud_origin)
   self.arm_stale_build_wake()
-  views::project_prefs(
+  let said = views::project_prefs(
     self.db,
     default_workspace=self.workspace,
     device_app=self.device_app,
@@ -42,6 +42,10 @@ fn ClientCore::prefs_view(self : ClientCore) -> sql::SqlResult[base_codec::Json]
     memo=Some(self.device_pages.prefs_memo),
     font_storage_gen=self.device_pages.fonts.storage_gen,
   )
+  match said {
+    sql::SqlResult::Ok(doc) => sql::SqlResult::Ok(self.prefs_with_dht(doc))
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
 }
 
 /// `brand.ts` `name()`: the product's test channel's name in its own app on the test channel (`testApp`), else its
@@ -92,15 +96,6 @@ fn ClientCore::prefs_device_word(self : ClientCore, key : String) -> Option[Stri
       _ => None
     }
     None => None
-  }
-}
-
-/// Whether Mainline DHT lookup is enabled on this device (`store::prefs_dht_on_in`), reading `current_prefs_doc()`.
-/// Off where the prefs cannot be read: a company's network may flag the DHT, so only a choice read contacts it.
-pub fn ClientCore::prefs_dht_on(self : ClientCore) -> Bool {
-  match self.current_prefs_doc() {
-    sql::SqlResult::Ok(p) => store::prefs_dht_on_in(p)
-    sql::SqlResult::Err(_) => false
   }
 }
 

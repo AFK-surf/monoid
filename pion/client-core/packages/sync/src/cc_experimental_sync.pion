@@ -1,6 +1,7 @@
 // Account-scoped experimental feature switch sync (`experimental_sync`, 设置 › 实验性功能):
 // optimistic local writes with explicit `true`/`false`, single-flight `PATCH /v1/me/experimental`,
-// `/v1/me` and `/v1/events` convergence, primary-only push ownership in multi-account mode, and bounded retries.
+// `/v1/me` and `/v1/events` convergence, primary-only push ownership in multi-account mode (but the DHT switch, each
+// account's own: `cc_dht_sync.pion`), and bounded retries.
 
 import "base_codec"
 import "protocol"
@@ -133,8 +134,15 @@ fn ClientCore::experimental_next_op_id(self : ClientCore, doc : store::Experimen
   }
 }
 
-fn exp_pending_is_empty(doc : store::ExperimentalSyncDoc) -> Bool {
-  doc.pending.length() == 0
+/// What of `doc` this core may push now: all that is pending where it owns the push, else its account's DHT switch alone.
+fn ClientCore::pushable_switches(self : ClientCore, doc : store::ExperimentalSyncDoc) -> Map[String, Bool] {
+  if self.owns_experimental_push() { return exp_copy_map(doc.pending) }
+  let own : Map[String, Bool] = Map::new()
+  match doc.pending.get(DHT_SWITCH) {
+    Some(on) => own.set(DHT_SWITCH, on)
+    None => ()
+  }
+  own
 }
 
 fn exp_effective_key(doc : store::ExperimentalSyncDoc) -> String {
@@ -192,7 +200,7 @@ fn ClientCore::owns_experimental_push(self : ClientCore) -> Bool {
 }
 
 fn ClientCore::on_experimental_effective_changed(self : ClientCore) -> Unit {
-  self.follow_account_dht()
+  self.dht_moved()
   self.inbox_memo.shown.clear()
   self.refresh_prefs_topic()
   self.device_touch("workspaceMarks")
@@ -211,6 +219,11 @@ fn ClientCore::effective_experimental_cached(self : ClientCore) -> (Option[base_
     }
     _ => ()
   }
+  self.own_experimental_cached()
+}
+
+/// `effective_experimental_cached` of this core's own account, whichever slot it runs in.
+fn ClientCore::own_experimental_cached(self : ClientCore) -> (Option[base_codec::Json], Option[base_codec::Json]) {
   if self.membership.effective_sub().length() == 0 {
     return (None, None)
   }
@@ -402,18 +415,19 @@ fn ClientCore::apply_local_experimental_patch(
 }
 
 /// Put switches chosen here over the account's (pending till the cloud took them; with `fill`, only those unsaid) and
-/// push them. Only the slot that owns the push, signed in, writes any.
+/// push them. Only the slot that owns the push, signed in, writes any but the DHT switch, which is each account's own.
 fn ClientCore::put_account_switches(self : ClientCore, entries : Array[(String, Bool)], fill : Bool) -> Unit {
-  if !self.owns_experimental_push() || self.membership.effective_sub().length() == 0 {
+  if self.membership.effective_sub().length() == 0 {
     return
   }
+  let owns = self.owns_experimental_push()
   let doc = self.load_experimental_sync_doc()
   let eff = store::experimental_sync_effective_map(doc)
   let before_eff = exp_effective_key(doc)
   let mut changed = false
   for i in 0..<entries.length() {
     let (k, v) = entries[i]
-    if fill && eff.contains(k) {
+    if (fill && eff.contains(k)) || (!owns && k != DHT_SWITCH) {
       continue
     }
     doc.legacy_seed.remove(k)
@@ -429,6 +443,7 @@ fn ClientCore::put_account_switches(self : ClientCore, entries : Array[(String, 
   self.save_experimental_sync_doc(doc, true)
   if before_eff != exp_effective_key(doc) {
     self.inbox_memo.shown.clear()
+    self.dht_moved()
   }
   self.experimental_sync.retry_count = 0
   self.experimental_sync.retry_gen += 1
@@ -446,7 +461,6 @@ fn ClientCore::schedule_experimental_retry(self : ClientCore, epoch : Int64, sub
       fn() -> Unit {
         if self.account_epoch == epoch &&
         self.membership.effective_sub() == sub &&
-        self.owns_experimental_push() &&
         self.experimental_sync.retry_gen == rgen &&
         !self.experimental_sync.cloud_unsupported {
           self.flush_experimental_push()
@@ -459,7 +473,7 @@ fn ClientCore::schedule_experimental_retry(self : ClientCore, epoch : Int64, sub
 }
 
 fn ClientCore::flush_experimental_push(self : ClientCore) -> Unit {
-  if !self.owns_experimental_push() || self.experimental_sync.inflight || self.experimental_sync.cloud_unsupported {
+  if self.experimental_sync.inflight || self.experimental_sync.cloud_unsupported {
     return
   }
   let sub = self.membership.effective_sub()
@@ -471,7 +485,8 @@ fn ClientCore::flush_experimental_push(self : ClientCore) -> Unit {
     None => return
   }
   let doc = self.load_experimental_sync_doc()
-  if exp_pending_is_empty(doc) {
+  let sent_pending = self.pushable_switches(doc)
+  if sent_pending.length() == 0 {
     return
   }
   let mut minted_ops = false
@@ -487,7 +502,6 @@ fn ClientCore::flush_experimental_push(self : ClientCore) -> Unit {
   if minted_ops {
     self.save_experimental_sync_doc(doc, false)
   }
-  let sent_pending = exp_copy_map(doc.pending)
   let sent_ops = exp_copy_str_map(doc.pending_ops)
   let sent_gen : Map[String, Int] = Map::new()
   for k in sent_pending.keys() {
@@ -498,8 +512,9 @@ fn ClientCore::flush_experimental_push(self : ClientCore) -> Unit {
     ("ops", exp_ops_json(sent_pending, sent_ops)),
   ])
   let epoch = self.account_epoch
+  let own_alone = sent_pending.length() == 1 && sent_pending.contains(DHT_SWITCH)
   let may_send = fn() -> Bool {
-    self.account_epoch == epoch && self.membership.effective_sub() == sub && self.owns_experimental_push()
+    self.account_epoch == epoch && self.membership.effective_sub() == sub && (own_alone || self.owns_experimental_push())
   }
   self.experimental_sync.inflight = true
   exec(
@@ -567,9 +582,7 @@ fn ClientCore::on_experimental_push_result(
       if before_eff != after_eff {
         self.on_experimental_effective_changed()
       }
-      if !exp_pending_is_empty(cur) {
-        self.flush_experimental_push()
-      }
+      self.flush_experimental_push()
     }
     Err(err) => {
       if exp_is_unsupported_code(err.code) {
@@ -615,9 +628,7 @@ pub fn ClientCore::absorb_cloud_experimental(self : ClientCore, sub : String, pa
   if before_eff != after_eff {
     self.on_experimental_effective_changed()
   }
-  if self.owns_experimental_push() && !exp_pending_is_empty(cur) {
-    self.flush_experimental_push()
-  }
+  self.flush_experimental_push()
 }
 
 /// Reconcile `user_experimental` from a network `/v1/me` response, promote any un-synced `legacy_seed` keys, and flush pending edits.
@@ -630,7 +641,6 @@ fn ClientCore::apply_cloud_experimental_from_me(self : ClientCore, sub : String,
     None => ()
   }
   self.experimental_sync.me_seen = true
-  self.follow_account_dht()
   let cur = self.load_experimental_sync_doc()
   let before_eff = exp_effective_key(cur)
   if self.promote_legacy_seed_if_ready(cur) {
@@ -639,7 +649,7 @@ fn ClientCore::apply_cloud_experimental_from_me(self : ClientCore, sub : String,
       self.on_experimental_effective_changed()
     }
   }
-  if self.owns_experimental_push() && !exp_pending_is_empty(cur) && !self.experimental_sync.inflight && !self.experimental_sync.cloud_unsupported {
+  if self.pushable_switches(cur).length() > 0 && !self.experimental_sync.inflight && !self.experimental_sync.cloud_unsupported {
     self.experimental_sync.retry_count = 0
     self.experimental_sync.retry_gen += 1
     self.flush_experimental_push()
@@ -651,13 +661,7 @@ pub fn ClientCore::experimental_cloud_opened(self : ClientCore) -> Unit {
   self.experimental_sync.cloud_unsupported = false
   self.experimental_sync.retry_count = 0
   self.experimental_sync.retry_gen += 1
-  if !self.owns_experimental_push() {
-    return
-  }
-  let cur = self.load_experimental_sync_doc()
-  if !exp_pending_is_empty(cur) {
-    self.flush_experimental_push()
-  }
+  self.flush_experimental_push()
 }
 
 /// Refresh views and flush any un-promoted `legacy_seed` or pending edits when this slot is promoted to primary.
@@ -670,7 +674,7 @@ pub fn ClientCore::experimental_promoted_to_primary(self : ClientCore) -> Unit {
     false
   }
   self.on_experimental_effective_changed()
-  if !exp_pending_is_empty(cur) && !self.experimental_sync.inflight && !self.experimental_sync.cloud_unsupported {
+  if self.pushable_switches(cur).length() > 0 && !self.experimental_sync.inflight && !self.experimental_sync.cloud_unsupported {
     self.experimental_sync.retry_count = 0
     self.experimental_sync.retry_gen += 1
     self.flush_experimental_push()

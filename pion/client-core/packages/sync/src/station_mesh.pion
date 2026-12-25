@@ -47,6 +47,8 @@ pub struct StationMesh {
   backup_timing : Option[mesh::BackupTiming]
   dht : Option[() -> Bool]
   dscp : Option[() -> Option[Int]]
+  // (what it was last told to look up and mark by, `follow_lookup`; none before its first make)
+  mut looked_by : Option[(Bool, Option[Int])]
   mut relook_pending : Bool
   mut rtt_hint_ms : Int
 }
@@ -99,6 +101,7 @@ pub fn StationMesh::new(sh : shell::Shell, store : mesh::Store, takes : Array[St
     backup_timing: backup_timing,
     dht: dht,
     dscp: dscp,
+    looked_by: None,
     relook_pending: false,
     rtt_hint_ms: 0,
   }
@@ -336,6 +339,7 @@ pub fn StationMesh::get_k(self : StationMesh, k : (effect::Exit[mesh::Mesh]) -> 
 fn StationMesh::begin_make(self : StationMesh) -> effect::Deferred[mesh::Mesh] {
   let d : effect::Deferred[mesh::Mesh] = effect::Deferred::new()
   self.making = Some(d)
+  self.looked_by = Some(self.lookup_now())
   let gen = self.gen
   let relays = self.relays
   let entries = self.entries
@@ -460,6 +464,23 @@ pub fn StationMesh::note_rtt_hint(self : StationMesh, rtt_ms : Int) -> Unit {
   match self.mesh_inst {
     Some(m) => m.note_rtt_hint(self.rtt_hint_ms)
     None => ()
+  }
+}
+
+fn StationMesh::lookup_now(self : StationMesh) -> (Bool, Option[Int]) {
+  (match self.dht { Some(f) => f(); None => true }, match self.dscp { Some(f) => f(); None => None })
+}
+
+/// Told whatever its DHT lookup or DSCP marking is said by may have moved (a choice here or on another of the account's
+/// devices, an account signed in or out beside): bound anew only where either is another than it was last told.
+pub fn StationMesh::follow_lookup(self : StationMesh) -> Unit {
+  let now = self.lookup_now()
+  match self.looked_by {
+    Some(was) if !self.closed && was != now => {
+      self.looked_by = Some(now)
+      self.relook()
+    }
+    _ => ()
   }
 }
 

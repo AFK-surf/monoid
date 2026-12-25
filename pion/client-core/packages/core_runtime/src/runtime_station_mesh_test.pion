@@ -518,9 +518,17 @@ test "runtime station mesh: the DHT turned on or off on another device of the ac
   said(2, true)
   let on = rsm_station_binds(h)
   rsm_must(on.length() == 2 && !on[1].contains("\"dht\""), "turned on there: bound with the DHT")
-  rsm_must(sess.prefs.get("dht") is Some(base_codec::Json::Str("on")), "kept in the device's own prefs, for the next start")
+  rsm_must(sess.prefs.get("dht").is_none(), "not kept in the device's own prefs, which outlive the account")
   said(3, false)
   let off = rsm_station_binds(h)
   rsm_must(off.length() == 3 && off[2].contains("\"dht\":false"), "turned off there: bound without the DHT")
-  rsm_must(sess.prefs.get("dht").is_none(), "off kept in the device's own prefs")
+
+  // On again, and a second account signed in beside whose slot is not open: it may have it off.
+  said(4, true)
+  rsm_must(rsm_station_binds(h).length() == 4, "on again")
+  sess.accounts.push(AccountInfo::{ ..sess.accounts[0], sub: "u-later" })
+  slots_changed(sess)
+  pr_answer_store_and_binds(h)
+  let later = rsm_station_binds(h)
+  rsm_must(later.length() == 5 && later[4].contains("\"dht\":false"), "bound without the DHT till every account here says it: " + later.length().to_string())
 }

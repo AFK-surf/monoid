@@ -242,6 +242,7 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
   let mut fill_flag = false
   let mut classic_raw : Option[base_codec::Json] = None
   let mut account_raw : Option[base_codec::Json] = None
+  let mut dht_choice : Option[Bool] = None
   let patch_pairs : Array[(String, base_codec::Json)] = []
   match params {
     base_codec::Json::Obj(pairs) => {
@@ -256,6 +257,12 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
           classic_raw = Some(v)
         } else if k == "account" {
           account_raw = Some(v)
+        } else if k == "dht" {
+          // (the account's, kept in none of the device's prefs: `cc_dht_sync.pion`)
+          match dht_choice_of(v) {
+            Some(on) => { dht_choice = Some(on) }
+            None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: "invalid:dht" }))
+          }
         } else {
           patch_pairs.push((k, v))
         }
@@ -266,7 +273,7 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
   match account_raw {
     Some(base_codec::Json::Str(a)) =>
     if a.length() > 0 {
-      if patch_pairs.length() > 0 || classic_raw.is_none() {
+      if patch_pairs.length() > 0 || dht_choice.is_some() || classic_raw.is_none() {
         return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: "invalid:account" }))
       }
       if self.membership.effective_sub() != a {
@@ -297,7 +304,7 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
       return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: "sql_error:" + e.to_string() }))
     }
   }
-  if patch_pairs.length() == 0 && classic_patch.is_some() {
+  if patch_pairs.length() == 0 && dht_choice.is_none() && classic_patch.is_some() {
     match classic_patch {
       Some(entries) => self.apply_local_classic_patch(entries, fill_flag, classic_clear)
       None => ()
@@ -334,8 +341,8 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
         Some(exp_raw) => self.apply_local_experimental_patch(exp_raw, fill_flag)
         None => ()
       }
-      match base_codec::json_get(params, "dht") {
-        Some(raw) => self.apply_local_dht_choice(raw, fill_flag)
+      match dht_choice {
+        Some(on) => self.put_account_switches([(DHT_SWITCH, on)], fill_flag)
         None => ()
       }
       if base_codec::json_get(params, "reports").is_some() {
