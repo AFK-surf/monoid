@@ -741,8 +741,8 @@ pub fn log_put_in_burst(b : sql::Burst, table : String, station : String, thread
     let (n, raw) = unique[0]
     match b.run_typed(sql_log_put(table), params=log_params(station, thread, n, raw)) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => {
-        if table == "entry" && b.db.write_stats { note_entry_write(b.db, raw.to_bytes().length(), 1) }
+      sql::SqlResult::Ok(changed) => {
+        if changed > 0 && table == "entry" && b.db.write_stats { note_entry_write(b.db, raw.to_bytes().length(), 1) }
         1
       }
     }
@@ -766,7 +766,7 @@ pub fn log_put(db : sql::Sql, table : String, station : String, thread : Int, it
     match db.run_typed(sql_log_put(table), params=log_params(station, thread, n, raw)) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(v) => {
-        if table == "entry" && db.write_stats { note_entry_write(db, raw.to_bytes().length(), 1) }
+        if v > 0 && table == "entry" && db.write_stats { note_entry_write(db, raw.to_bytes().length(), 1) }
         if table == "letter" { letter_pending_clear_keys(db, station, thread, unique) }
         sql::SqlResult::Ok(v)
       }

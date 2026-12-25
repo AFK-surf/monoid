@@ -56,6 +56,26 @@ test "entry write stats emit all 12 buckets across multiple databases and via pu
   let after_put = ews_find_attr(take_write_stats([core1]), "stillfail.entry.write_size")
   ews_sync_must(after_put == "1:lt512=1/14", "put_entry utf8 bytes: " + after_put)
 
+  // Replaying the same payload hits WHERE NOT EXISTS (changes == 0) and must not count across all 3 single-row paths.
+  let b_dup = sql::Burst::new(db1)
+  ews_sync_must(put_entry(b_dup, "ws/s", 1, 1, "{\"k\":\"你好\"}", None) is sql::SqlResult::Ok(_), "put_entry dup")
+  ews_sync_must(b_dup.commit() is sql::SqlResult::Ok(_), "commit put_entry dup")
+  ews_sync_must(store::take_entry_writes(db1) == "", "put_entry dup excluded")
+
+  ews_sync_must(store::log_put(db1, "entry", "ws/s", 1, [(10, "{\"a\":1}")]) is sql::SqlResult::Ok(_), "log_put")
+  ews_sync_must(store::take_entry_writes(db1) == "1:lt512=1/7", "log_put counted")
+  ews_sync_must(store::log_put(db1, "entry", "ws/s", 1, [(10, "{\"a\":1}")]) is sql::SqlResult::Ok(_), "log_put dup")
+  ews_sync_must(store::take_entry_writes(db1) == "", "log_put dup excluded")
+
+  let b_ib = sql::Burst::new(db1)
+  ews_sync_must(store::log_put_in_burst(b_ib, "entry", "ws/s", 1, [(11, "{\"b\":2}")]) is sql::SqlResult::Ok(_), "log_put_in_burst")
+  ews_sync_must(b_ib.commit() is sql::SqlResult::Ok(_), "commit log_put_in_burst")
+  ews_sync_must(store::take_entry_writes(db1) == "1:lt512=1/7", "log_put_in_burst counted")
+  let b_ib_dup = sql::Burst::new(db1)
+  ews_sync_must(store::log_put_in_burst(b_ib_dup, "entry", "ws/s", 1, [(11, "{\"b\":2}")]) is sql::SqlResult::Ok(_), "log_put_in_burst dup")
+  ews_sync_must(b_ib_dup.commit() is sql::SqlResult::Ok(_), "commit log_put_in_burst dup")
+  ews_sync_must(store::take_entry_writes(db1) == "", "log_put_in_burst dup excluded")
+
   // A failed put_entry does not count.
   let b_fail = sql::Burst::new(db1)
   let _ = b_fail.exec("DROP TABLE entry")

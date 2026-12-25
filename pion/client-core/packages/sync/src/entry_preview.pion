@@ -49,10 +49,10 @@ fn split_entry(e : base_codec::Json, n : Int) -> (base_codec::Json, Option[Strin
 }
 
 fn put_entry(b : sql::Burst, station : String, thread : Int, n : Int, raw : String, sources : Option[String]) -> sql::SqlResult[Unit] {
-  if b.run_typed(sql_entry_put(), params=[sql::SqlParam::Text(station), sql::SqlParam::Int(thread), sql::SqlParam::Int(n), sql::SqlParam::Text(raw)]) is sql::SqlResult::Err(e) {
-    return sql::SqlResult::Err(e)
+  match b.run_typed(sql_entry_put(), params=[sql::SqlParam::Text(station), sql::SqlParam::Int(thread), sql::SqlParam::Int(n), sql::SqlParam::Text(raw)]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(changed) => if changed > 0 && b.db.write_stats { store::note_entry_write(b.db, raw.to_bytes().length(), 1) }
   }
-  if b.db.write_stats { store::note_entry_write(b.db, raw.to_bytes().length(), 1) }
   put_preview(b, station, thread, n, sources)
 }
 
