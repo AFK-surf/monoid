@@ -319,9 +319,16 @@ pub fn feishu_download_resource(
   let base = feishu_base_url(w, cfg.feishu_domain)
   let tok = feishu_tenant_token(base, cfg.feishu_app_id, cfg.feishu_app_secret)?
   let url = base + "/open-apis/im/v1/messages/" + url_encode_form_part(mid) + "/resources/" + url_encode_form_part(key) + "?type=" + kind
-  let (st, resp, head) = match http_request_head("GET", url, [("Authorization", "Bearer " + tok)], "", 30000) {
+  let (st, resp, head) = match http_request_head_most_err(
+    "GET",
+    url,
+    [("Authorization", "Bearer " + tok)],
+    "",
+    CONNECT_DOWNLOAD_TIMEOUT_MS,
+    CONNECT_DOWNLOAD_MAX_BYTES,
+  ) {
     Ok(r) => r
-    Err(_) => return Err("Feishu resource download failed")
+    Err(e) => return Err("Feishu resource download failed: " + e)
   }
   if st < 200 || st >= 300 {
     return Err("Feishu resource download returned HTTP " + st.to_string())

@@ -1,0 +1,243 @@
+import "station_sys"
+
+fn sdl_write_all(w : World, fd : Int, data : String) -> Bool {
+  let mut off = 0
+  let total = data.length()
+  while off < total {
+    let chunk = if off == 0 { data } else { data.slice(off, total) }
+    let n = tcp_write(w, fd, chunk)
+    if n <= 0 { return false }
+    off = off + n
+  }
+  true
+}
+
+fn sdl_read_req(w : World, fd : Int) -> String {
+  let mut raw = ""
+  while true {
+    let chunk = tcp_read(w, fd, 4096)
+    if chunk == "" { break }
+    raw = raw + chunk
+    if raw.contains("\r\n\r\n") { break }
+  }
+  raw
+}
+
+fn sdl_setup_data(w : World, tag : String) -> String {
+  let dir = station_sys::tmpdir() +
+  "/slack-dl-" +
+  tag +
+  "-" +
+  getpid().to_string() +
+  "-" +
+  station_sys::random_hex(4).unwrap_or("0") +
+  "-" +
+  clock_monotonic_us().to_string()
+  debug_assert(fs_mkdir_p(w, dir), "mkdir temp data dir")
+  let cfg = "{\"connects\":[{\"id\":\"slk\",\"kind\":\"slack\",\"enabled\":true,\"slack\":{\"botToken\":\"xoxb-test-token\"},\"bind\":{\"runtime\":\"claude\"}}]}"
+  debug_assert(fs_write(w, dir + "/config.json", cfg).is_ok(), "write config.json")
+  dir
+}
+
+fn sdl_restore_env(prev : Option[String]) -> Unit {
+  match prev {
+    Some(v) => { let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), v.as_cstr(), 1) }
+    None => { let _ = unsetenv("STILLFAIL_SLACK_API".as_cstr()) }
+  }
+}
+
+test "slack_download_limit: format_http_error formats size limits, timeouts, and fallbacks" {
+  debug_assert(
+    format_http_error("the answer is too large", CONNECT_DOWNLOAD_MAX_BYTES, CONNECT_DOWNLOAD_TIMEOUT_MS) == "file exceeds 50 MiB limit",
+    "50 MiB limit formatting",
+  )
+  debug_assert(
+    format_http_error("the answer is too large", 1048576, 30000) == "file exceeds 1 MiB limit",
+    "1 MiB limit formatting",
+  )
+  debug_assert(
+    format_http_error("the answer is too large", 1500000, 30000) == "file exceeds 1500000 bytes limit",
+    "non-exact MiB limit formatting",
+  )
+  debug_assert(
+    format_http_error("timed out", CONNECT_DOWNLOAD_MAX_BYTES, CONNECT_DOWNLOAD_TIMEOUT_MS) == "timed out after 120s",
+    "120s timeout formatting",
+  )
+  debug_assert(
+    format_http_error("timed out", 1048576, 200) == "timed out after 200ms",
+    "sub-second timeout formatting",
+  )
+  debug_assert(
+    format_http_error("connection reset by peer", 1048576, 30000) == "connection reset by peer",
+    "raw transport error preserved",
+  )
+  debug_assert(
+    format_http_error("", 1048576, 30000) == "HTTP request failed",
+    "empty error falls back",
+  )
+}
+
+test "slack_download_limit: downloads >16 MiB binary file, reports size limit & timeout clearly, and blocks 302 redirects" (w : World) {
+  station_sys::set_world(w)
+  let data = sdl_setup_data(w, "all")
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(listener >= 0, "tcp_listen")
+  let port = tcp_local_port(w, listener)
+  let base_url = "http://127.0.0.1:" + port.to_string()
+  let prev = env_get(w, "STILLFAIL_SLACK_API")
+  let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), base_url.as_cstr(), 1)
+
+  // 18 MiB binary payload (288 x 64 KiB chunks) with distinct first/last bytes.
+  let chunk_size = 65536
+  let num_chunks = 288
+  let total_size = chunk_size * num_chunks
+  let mid_buf = Bytes::new(chunk_size)
+  for i in 0..<chunk_size {
+    mid_buf[i] = ((i * 7 + 13) & 0xFF) as Byte
+  }
+  let mid_chunk = mid_buf.to_string()
+  let first_buf = Bytes::new(chunk_size)
+  for i in 0..<chunk_size {
+    first_buf[i] = mid_buf[i]
+  }
+  first_buf[0] = (0x50 as Byte)
+  first_buf[1] = (0x4B as Byte)
+  first_buf[2] = (0x03 as Byte)
+  first_buf[3] = (0x04 as Byte)
+  let first_chunk = first_buf.to_string()
+  let last_buf = Bytes::new(chunk_size)
+  for i in 0..<chunk_size {
+    last_buf[i] = mid_buf[i]
+  }
+  last_buf[chunk_size - 4] = (0xDE as Byte)
+  last_buf[chunk_size - 3] = (0xAD as Byte)
+  last_buf[chunk_size - 2] = (0xBE as Byte)
+  last_buf[chunk_size - 1] = (0xEF as Byte)
+  let last_chunk = last_buf.to_string()
+
+  // 2 MiB payload for testing the 1 MiB limit error path.
+  let over_chunks = 32
+  let over_size = chunk_size * over_chunks
+
+  let srv_stop = AtomicInt::new(0)
+  let release_stall : Channel[Bool] = Channel::new(1)
+  let res_large : Channel[Result[String, String]] = Channel::new(1)
+  let res_over : Channel[Result[String, String]] = Channel::new(1)
+  let res_timeout : Channel[Result[String, String]] = Channel::new(1)
+  let res_redir : Channel[Result[String, String]] = Channel::new(1)
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while srv_stop.load() == 0 {
+        let fd = tcp_accept(w, listener)
+        if fd < 0 { break }
+        if srv_stop.load() != 0 {
+          tcp_close(w, fd)
+          break
+        }
+        let req = sdl_read_req(w, fd)
+        if req.starts_with("GET /large.pptx ") {
+          let hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: " +
+          total_size.to_string() +
+          "\r\nConnection: close\r\n\r\n"
+          if sdl_write_all(w, fd, hdr) {
+            let mut ok = sdl_write_all(w, fd, first_chunk)
+            let mut c = 1
+            while ok && c < num_chunks - 1 {
+              ok = sdl_write_all(w, fd, mid_chunk)
+              c = c + 1
+            }
+            if ok {
+              let _ = sdl_write_all(w, fd, last_chunk)
+            }
+          }
+        } else if req.starts_with("GET /over-limit ") {
+          let hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: " +
+          over_size.to_string() +
+          "\r\nConnection: close\r\n\r\n"
+          if sdl_write_all(w, fd, hdr) {
+            let mut ok = true
+            let mut c = 0
+            while ok && c < over_chunks {
+              ok = sdl_write_all(w, fd, mid_chunk)
+              c = c + 1
+            }
+          }
+        } else if req.starts_with("GET /stall ") {
+          // Accept and hold without sending any response bytes until the client times out.
+          let _ = release_stall.recv_timeout(5000L)
+        } else if req.starts_with("GET /redirect ") {
+          let hdr = "HTTP/1.1 302 Found\r\nLocation: https://evil.example.com/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+          let _ = sdl_write_all(w, fd, hdr)
+        } else {
+          let _ = sdl_write_all(w, fd, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        }
+        tcp_close(w, fd)
+      }
+    })
+
+    // 1. >16 MiB (18 MiB) download succeeds via public slack_download_private.
+    let r1 = slack_download_private(w, data, "slk", "ws", "ws", base_url + "/large.pptx")
+    let _ = res_large.send(r1)
+
+    // 2. Exceeding max_bytes returns explicit size limit error.
+    let r2 = slack_download_private_bounded(w, data, "slk", "ws", "ws", base_url + "/over-limit", 1048576, 30000)
+    let _ = res_over.send(r2)
+
+    // 3. Stalled server returns explicit timeout error.
+    let r3 = slack_download_private_bounded(w, data, "slk", "ws", "ws", base_url + "/stall", 1048576, 200)
+    let _ = release_stall.send(true)
+    let _ = res_timeout.send(r3)
+
+    // 4. 302 redirect is never followed.
+    let r4 = slack_download_private(w, data, "slk", "ws", "ws", base_url + "/redirect")
+    let _ = res_redir.send(r4)
+
+    srv_stop.store(1)
+    let wake = tcp_connect(w, "127.0.0.1", port)
+    if wake >= 0 { tcp_close(w, wake) }
+  })
+
+  tcp_close(w, listener)
+  sdl_restore_env(prev)
+
+  match res_large.recv().unwrap_or(Err("missing large result")) {
+    Ok(body) => {
+      let bs = body.to_bytes()
+      debug_assert(bs.length() == total_size, "expected 18 MiB, got " + bs.length().to_string())
+      debug_assert(
+        bs[0] == (0x50 as Byte) && bs[1] == (0x4B as Byte) && bs[2] == (0x03 as Byte) && bs[3] == (0x04 as Byte),
+        "first 4 bytes match PKZIP/PPTX header",
+      )
+      debug_assert(
+        bs[total_size - 4] == (0xDE as Byte) &&
+        bs[total_size - 3] == (0xAD as Byte) &&
+        bs[total_size - 2] == (0xBE as Byte) &&
+        bs[total_size - 1] == (0xEF as Byte),
+        "last 4 bytes match sentinel",
+      )
+    }
+    Err(e) => panic("expected 18 MiB download to succeed, got: " + e)
+  }
+
+  match res_over.recv().unwrap_or(Err("missing over-limit result")) {
+    Ok(_) => panic("expected over-limit download to fail")
+    Err(e) => debug_assert(
+      e.contains("Slack download failed: file exceeds 1 MiB limit"),
+      "expected 1 MiB limit error, got: " + e,
+    )
+  }
+
+  match res_timeout.recv().unwrap_or(Err("missing timeout result")) {
+    Ok(_) => panic("expected stalled download to time out")
+    Err(e) => debug_assert(
+      e.contains("Slack download failed: timed out"),
+      "expected timeout error, got: " + e,
+    )
+  }
+
+  match res_redir.recv().unwrap_or(Err("missing redir result")) {
+    Ok(_) => panic("expected 302 redirect to fail without following")
+    Err(e) => debug_assert(e == "Slack download returned HTTP 302", "expected HTTP 302 error, got: " + e)
+  }
+}
