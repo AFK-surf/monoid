@@ -24,11 +24,11 @@ pub fn pick_model_key(m : Option[String], acp : Bool, profile : Option[String]) 
 }
 
 /// Who lends an account by `share`, as an option names it: the pool by its name (its host is in no list here), else the
-/// station.
-fn lender_mark(share : base_codec::Json, stations : Map[String, ChooseStation]) -> base_codec::Json {
+/// station, one the list has not as another station, never by its id.
+fn lender_mark(share : base_codec::Json, stations : Map[String, ChooseStation], lang : String) -> base_codec::Json {
   if ps_pooled(share) { return station_mark_of(None, ps_pool_name(share)) }
   let host = cj_string(share, "host").unwrap_or("")
-  station_mark_of(stations.get(host), if host.length() > 8 { host.slice(0, 8) } else { host })
+  station_mark_of(stations.get(host), unlisted_station_name(host, lang))
 }
 
 /// Whether profile `p` is an account lent here whose host cannot be reached now: still picked, since a turn waits for
