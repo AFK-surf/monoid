@@ -127,16 +127,20 @@ test("members' copies, retire, move stop and drive watch over the member door; s
     assert.equal(cfg.language, "en", "the rest of config.json kept");
     assert.deepEqual(cfg.backup, {
       stations: "auto", acceptOthers: false,
-      s3: [{ id: "r2", name: "Bucket", endpoint: s3.endpoint, region: "auto", bucket: "my-bucket", prefix: "stillfail-backup", forcePathStyle: true, accessKeyId: "AKGOOD", secretAccessKey: "very-secret", encryptionKey: view.generatedKeys.r2, includeTranscripts: true }],
+      s3: [],
       uploadMbps: 4,
+    });
+    // (the target is the workspace's own, apart from those of before)
+    assert.deepEqual(cfg.workspaceBackups, {
+      s3: { w1: [{ id: "r2", name: "Bucket", endpoint: s3.endpoint, region: "auto", bucket: "my-bucket", prefix: "stillfail-backup", forcePathStyle: true, accessKeyId: "AKGOOD", secretAccessKey: "very-secret", encryptionKey: view.generatedKeys.r2, includeTranscripts: true }] },
     });
     // (changed again with the secrets left out: the ones kept stay, no key made twice)
     const again = await put(owner.conn, { s3: [{ ...target, secretAccessKey: "" }], stations: [] });
     assert.equal(again.status, 200, again.body.toString());
     assert.deepEqual(json(again.body).generatedKeys, {});
     const cfg2 = JSON.parse(readFileSync(join(a.data, "config.json"), "utf8"));
-    assert.equal(cfg2.backup.s3[0].secretAccessKey, "very-secret");
-    assert.equal(cfg2.backup.s3[0].encryptionKey, view.generatedKeys.r2);
+    assert.equal(cfg2.workspaceBackups.s3.w1[0].secretAccessKey, "very-secret");
+    assert.equal(cfg2.workspaceBackups.s3.w1[0].encryptionKey, view.generatedKeys.r2);
     assert.deepEqual(cfg2.backup.stations, [], "stations named: manual");
     const read = json((await adminRaw(owner.conn, "GET", "/copies/settings")).body);
     assert.equal(read.mode, "manual");
