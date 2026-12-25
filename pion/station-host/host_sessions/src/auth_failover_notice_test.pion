@@ -78,11 +78,16 @@ test "auth_failover_notice: rolls back profile and emits no switch notice when l
   debug_assert(calls == ["p2", "p3"], "switched onward to p3")
   debug_assert(fo_session_profile(db, "s-keep3") == "p3", "rollback must not clobber p3 back to p1")
 
-  // Case 3: restore_profile_if_unchanged leaves an existing read_back=true flag intact.
-  fo_seed_session(db, "s-rb-keep", "codex", "p2", 0, "NULL", "gpt-6.2-astra")
+  // Case 3: restore_profile_if_unchanged preserves existing read_back=true and `profiles`, and skips pinned sessions.
+  fo_seed_session(db, "s-rb-keep", "codex", "p2", 0, "'[\"p1\",\"p2\"]'", "gpt-6.2-astra")
   owner.read_back.set("s-rb-keep", true)
   restore_profile_if_unchanged(db, owner, "s-rb-keep", "p1", "p2", true)
   debug_assert(fo_session_profile(db, "s-rb-keep") == "p1" && owner.read_back.get("s-rb-keep").unwrap_or(false), "existing read_back preserved")
+  let kept_profiles = match db.first("SELECT profiles FROM sessions WHERE key='s-rb-keep'", []) { Ok(Some(r)) => text_column(r, "profiles"); _ => "" }
+  debug_assert(kept_profiles == "[\"p1\",\"p2\"]", "profiles list preserved on rollback")
+  fo_seed_session(db, "s-rb-pin", "codex", "p2", 1, "NULL", "gpt-6.2-astra")
+  restore_profile_if_unchanged(db, owner, "s-rb-pin", "p1", "p2", false)
+  debug_assert(fo_session_profile(db, "s-rb-pin") == "p2", "pinned session not rolled back")
 
   // Case 4: auth_paid_fallback posts runAccountChanged on launch and rolls back on failed launch.
   let dir2 = fo_temp("auth-paid-fb")

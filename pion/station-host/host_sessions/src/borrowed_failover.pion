@@ -128,8 +128,8 @@ fn resume_failover(
   }
 }
 
-// Restore `sessions.profile` to `from_profile` only when it is still `next_profile` (so a follow-up
-// switch inside `handle_open_failure_failover` is never clobbered).
+// Restore `sessions.profile` to `from_profile` only when it is still `next_profile`, unpinned, and
+// unarchived (so a follow-up switch inside `handle_open_failure_failover` or a manual pin is never clobbered).
 fn restore_profile_if_unchanged(
   db : sql_db::Db,
   owner : TurnOwner,
@@ -139,10 +139,14 @@ fn restore_profile_if_unchanged(
   had_read_back : Bool,
 ) -> Unit {
   if from_profile == "" || from_profile == next_profile { return }
-  let changed = match db.run(
-    "UPDATE sessions SET profile=?1 WHERE key=?2 AND profile=?3 AND archived_at IS NULL",
-    [base_codec::json_str(from_profile), base_codec::json_str(key), base_codec::json_str(next_profile)],
+  let row = match db.first(
+    "SELECT profiles FROM sessions WHERE key=?1 AND profile=?2 AND profile_pinned=0 AND archived_at IS NULL",
+    [base_codec::json_str(key), base_codec::json_str(next_profile)],
   ) {
+    Ok(Some(r)) => r
+    _ => return
+  }
+  let changed = match switch_session_profile(db, key, row, from_profile, from=Some(next_profile)) {
     Ok(n) => n
     Err(_) => 0
   }
