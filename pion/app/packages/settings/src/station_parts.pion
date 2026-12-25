@@ -357,7 +357,7 @@ fn station_ask_in(scope_ : String, address : String) -> (String, collections::Or
 /// The station at `address` whole (station_read), None while not known or where there is none.
 pub fn station_of(core : Core, here : Here, address : String) -> Option[codec::Json] {
   match station_read(core, here, address).value {
-    s if (match s { Some(codec::Json::Object(_)) => true, _ => false }) => s
+    Some(v) if v is codec::Json::Object(_) || v is codec::Json::String(_) => Some(v)
     _ => Option::None
   }
 }

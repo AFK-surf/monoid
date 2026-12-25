@@ -229,8 +229,8 @@ pub fn route_reads(src : Source, ws : String, r : settings::Route) -> OpenReads 
         asks: [("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) })), ask],
         then: Some(fn(read) {
           match read(ask) {
-            s if (match s { Some(codec::Json::Object(_)) => true, _ => false }) => // (the workspace's devices, its overview's last block, made as it comes into view: not waited for)
-            collections::arr_filter((station_open_more.v)(src, Workspace::{ id: ws, name: "", emoji: "", icon: "", email: "" }, address, collections::opt_unwrap(s)), fn(a) {
+            Some(v) if station_view_of(Some(v)) is Some(_) => // (the workspace's devices, its overview's last block, made as it comes into view: not waited for)
+            collections::arr_filter((station_open_more.v)(src, Workspace::{ id: ws, name: "", emoji: "", icon: "", email: "" }, address, v), fn(a) {
               a.0 != "devices"
             })
             _ => []

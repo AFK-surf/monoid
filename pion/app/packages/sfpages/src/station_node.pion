@@ -39,10 +39,10 @@ pub fn station_node(v : view::View, core : settings::Core, src : sfbase::Source,
   let s_typed = fn() { s_now.get() }
   // (that station alone, whole: none while the stations are not known, null where the workspace has no such station)
   let listed = fn() {
-    match s_read().value {
-      Some(codec::Json::Object(_)) => Some(true)
-      Some(_) => Some(false)
-      Option::None => Option::None
+    match (s_typed(), s_read().value) {
+      (Some(_), _) => Some(true)
+      (Option::None, Some(_)) => Some(false)
+      (Option::None, Option::None) => Option::None
     }
   }
   let manager = fn() {
@@ -1114,7 +1114,7 @@ fn all_screens_confirmed(core : settings::Core, address : String) -> Bool {
 
 fn station_all_screens_node(b : view::View, core : settings::Core, here : () -> settings::Here, s : () -> Option[codec::Json]) -> Unit {
   let st = fn() { sfbase::station_view_of(s()) }
-  let address = settings::text(signals::untracked(s), "station")
+  let address = match signals::untracked(st) { Some(sv) => sv.station; Option::None => "" }
   let online = signals::computed(fn(_) { match st() { Some(sv) => sv.online; Option::None => false } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   let offered = signals::computed(fn(_) { terminals_offered(core, st()) }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   st_section_node(b, fn() { all_screens_title_sliced(offered.get()) }, count=fn() { all_screens_count_sliced(core, address, online.get(), offered.get()) }, fn(sec) {

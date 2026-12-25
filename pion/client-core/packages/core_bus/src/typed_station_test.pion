@@ -130,13 +130,31 @@ test "typed_station round-trips full fields via view_text/view_read, preserves e
 }
 
 test "strip_null_fields drops object nulls, keeps array nulls and makers map nulls, and ignores string literals" {
-  let raw = "{\"a\":null,\"b\":{\"c\":null,\"d\":1},\"arr\":[1,null,{\"e\":null,\"f\":2}],\"makers\":{\"m1\":{\"id\":\"x\"},\"m2\":null},\"empty\":{},\"lit\":\"x:null,\\\"k\\\":null\"}"
-  let want = "{\"b\":{\"d\":1},\"arr\":[1,null,{\"f\":2}],\"makers\":{\"m1\":{\"id\":\"x\"},\"m2\":null},\"empty\":{},\"lit\":\"x:null,\\\"k\\\":null\"}"
+  let raw = "{\"a\":null,\"b\":{\"c\":null,\"d\":1,\"e\":-12.5e+2,\"f\":true,\"g\":false,\"h\":0},\"arr\":[1,null,{\"e\":null,\"f\":2}],\"makers\":{\"m1\":{\"id\":\"x\"},\"m2\":null},\"empty\":{},\"lit\":\"x:null,\\\"k\\\":null\",\"utf8\":\"中文😀\",\"esc\":\"a\\\\\"}"
+  let want = "{\"b\":{\"d\":1,\"e\":-12.5e+2,\"f\":true,\"g\":false,\"h\":0},\"arr\":[1,null,{\"f\":2}],\"makers\":{\"m1\":{\"id\":\"x\"},\"m2\":null},\"empty\":{},\"lit\":\"x:null,\\\"k\\\":null\",\"utf8\":\"中文😀\",\"esc\":\"a\\\\\"}"
   let got = strip_null_fields(raw)
   if got != want { panic("strip_null_fields mismatch: " + got) }
   if strip_null_fields("{}") != "{}" { panic("empty object") }
-  if strip_null_fields("{\"a\":nullx}") != "{\"a\":nullx}" { panic("malformed null prefix must fall back") }
-  if strip_null_fields("{\"broken\":") != "{\"broken\":" { panic("malformed json must fall back") }
+  for bad in [
+    "{\"a\":nullx}",
+    "{\"a\":null,\"b\":nullx}",
+    "{\"a\":null,\"b\":tru}",
+    "{\"a\":null,\"b\":12.3.4}",
+    "{\"a\":null,\"b\":01}",
+    "{\"broken\":",
+    "\"a\\",
+    "{\"a\":null,\"b\":\"\\",
+  ] {
+    if strip_null_fields(bad) != bad { panic("malformed json must fall back: " + bad) }
+  }
+  let sb = StringBuilder::new()
+  sb.write_string("{\"a\":null,\"x\":")
+  for _ in 0..<130 { sb.write_char('[') }
+  sb.write_char('0')
+  for _ in 0..<130 { sb.write_char(']') }
+  sb.write_char('}')
+  let deep = sb.to_string()
+  if strip_null_fields(deep) != deep { panic("deep nesting must fall back") }
 }
 
 test "typed_station_part round-trips all 6 known parts, rejects unknown/null/wrong-shape, and sanitizes profiles" {

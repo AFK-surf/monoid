@@ -430,8 +430,8 @@ fn made_once(name : String, params : collections::OrderedMap[String, codec::Json
 fn station_replay_host_fill(o : collections::OrderedMap[String, codec::Json]) -> codec::Json {
   match collections::ordered_map_get_mapkey(o, "host") {
     Some(codec::Json::Object(h)) => {
-      let need_up = !collections::ordered_map_contains_mapkey(h, "uptimeText")
-      let need_made = !collections::ordered_map_contains_mapkey(h, "madeOf")
+      let need_up = !(collections::ordered_map_get_mapkey(h, "uptimeText") is Some(codec::Json::String(_)))
+      let need_made = !(collections::ordered_map_get_mapkey(h, "madeOf") is Some(codec::Json::String(_)))
       if !need_up && !need_made { return codec::Json::Object(o) }
       let h2 = h.copy()
       if need_up { h2.set("uptimeText", settings::str("")) }

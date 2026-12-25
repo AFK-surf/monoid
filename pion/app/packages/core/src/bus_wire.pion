@@ -636,12 +636,12 @@ fn sanitize_kept_typed(name : String, value : codec::Json) -> codec::Json {
   guard name == "station" || name == "stationPart" else { return value }
   match typed_of(value) {
     Some(core_bus::TypedView::Station(sv)) if core_bus::typed_station_needs_sanitize(sv) => {
-      let fresh = codec::Json::Object(collections::ordered_map_new())
+      let fresh = view_mark()
       typed_came(fresh, core_bus::TypedView::Station(core_bus::typed_station_sanitize_kept(sv)), Option::None)
       fresh
     }
     Some(core_bus::TypedView::StationPart(sp)) if core_bus::typed_station_part_needs_sanitize(sp) => {
-      let fresh = codec::Json::Array([])
+      let fresh = view_mark()
       typed_came(fresh, core_bus::TypedView::StationPart(core_bus::typed_station_part_sanitize_kept(sp)), Option::None)
       fresh
     }

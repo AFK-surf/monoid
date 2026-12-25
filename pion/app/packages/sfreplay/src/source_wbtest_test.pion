@@ -56,7 +56,7 @@ test "a run from before the stations' rows: the app's rows, a station and a part
     #|{"out":{"id":3,"subscribe":{"topic":"stations","scope":"w","brief":true},"keyed":true}}
     #|{"in":{"id":3,"value":[{"station":"w/a","name":"A"}]}}
     #|{"out":{"id":4,"subscribe":{"topic":"stations","scope":"w"},"keyed":true}}
-    #|{"in":{"id":4,"value":[{"station":"w/a","name":"A","models":[1],"host":{"os":"mac","cpu":2},"overview":{"disk":{"free":1},"profiles":[{"id":"p"}]}}]}}
+    #|{"in":{"id":4,"value":[{"station":"w/a","name":"A","models":[1],"host":{"os":"mac","cpu":2,"uptimeText":null},"overview":{"disk":{"free":1},"profiles":[{"id":"p"}]}}]}}
   ))
   r.keep_stations()
   r.attach()

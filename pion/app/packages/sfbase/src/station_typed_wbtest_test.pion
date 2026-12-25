@@ -74,7 +74,7 @@ test "station_view_of matches core_bus decoder and preserves baseline empty-stri
   if ov.connects.items[0].team != Some("") || ov.profiles.items[0].email != Some("") || ov.profiles.items[0].enabled != Some(false) { panic("hardcoded nested fields") }
   // Lookup prefers stripped typed head over JSON fallback
   let old_lookup = chats_typed_lookup.v
-  let head = codec::Json::Object(collections::ordered_map_new())
+  let head = codec::Json::String("view 1")
   chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::Station(raw_view)) } else { Option::None } }
   let looked = station_view_of(Some(head))
   chats_typed_lookup.v = old_lookup
