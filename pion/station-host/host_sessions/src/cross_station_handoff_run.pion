@@ -116,22 +116,43 @@ fn resolve_handoff_connect_host(
     }
     ""
   }
+  let want_kind = {
+    let colon = fallback_surface.index_of(":")
+    let raw_k = if colon > 0 { fallback_surface.slice(0, colon) } else { fallback_surface }
+    hub_kind_norm(raw_k)
+  }
+  let hub_desc = fn(hub_row : base_codec::Json) -> base_codec::Json {
+    build_hub_fallback_described(ws, want_kind, hub_row, dir_claim, Some(base_desc))
+  }
   match dir_claim {
     Some(c) => {
       let holder = field(c, "holder")
       let removed = prop(c, "removed") is Bool(true)
       let fp = field(c, "fingerprint")
       if removed || holder == station_mesh::HUB_PEER {
-        let live_hub = match_hub_connector_id(hub_rows, cid, kid, fp)
-        let hub_id = if live_hub != "" { live_hub } else { find_remote_hub_cid() }
+        match match_hub_connector_row(hub_rows, "", "", cid, kid, fp) {
+          Some(hrow) => {
+            let hub_id = field(hrow, "connectId")
+            if hub_id != "" {
+              return Ok((station_mesh::HUB_PEER, hub_id, kid, korg, hub_desc(hrow)))
+            }
+          }
+          None => ()
+        }
+        let hub_id = find_remote_hub_cid()
         if hub_id != "" {
           return Ok((station_mesh::HUB_PEER, hub_id, kid, korg, base_desc))
         }
       } else if holder != "" {
         if holder == here && hub_rows.length() > 0 {
-          let live_hub = match_hub_connector_id(hub_rows, cid, kid, fp)
-          if live_hub != "" {
-            return Ok((station_mesh::HUB_PEER, live_hub, kid, korg, base_desc))
+          match match_hub_connector_row(hub_rows, "", "", cid, kid, fp) {
+            Some(hrow) => {
+              let hub_id = field(hrow, "connectId")
+              if hub_id != "" {
+                return Ok((station_mesh::HUB_PEER, hub_id, kid, korg, hub_desc(hrow)))
+              }
+            }
+            None => ()
           }
         }
         return Ok((holder, "", kid, korg, base_desc))
@@ -140,9 +161,14 @@ fn resolve_handoff_connect_host(
     None => ()
   }
   // 2. Check live Hub rows even when `connects-directory.json` has no claim yet.
-  let live_hub = match_hub_connector_id(hub_rows, cid, kid, "")
-  if live_hub != "" {
-    return Ok((station_mesh::HUB_PEER, live_hub, kid, korg, base_desc))
+  match match_hub_connector_row(hub_rows, "", "", cid, kid, "") {
+    Some(hrow) => {
+      let hub_id = field(hrow, "connectId")
+      if hub_id != "" {
+        return Ok((station_mesh::HUB_PEER, hub_id, kid, korg, hub_desc(hrow)))
+      }
+    }
+    None => ()
   }
   // 3. Fallback to `remote-connects.json` or local `config.json`.
   match remote_opt {

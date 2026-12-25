@@ -1114,15 +1114,17 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       match try_switch_missing_profile_locally(Some(w), db, owner, active_srow, key, now_ms) {
         Some(switched) => {
           active_srow = switched
-          if park_item.is_none() {
-            let intent = ResumeWake(thread, words, fail_on_plan_err, pending, restart_turn)
-            let pinned_now = row_flag(active_srow, "profile_pinned").unwrap_or(false)
-            if !admit_auto(w, db, owner, cfg, home, active_srow, key, pinned_now, now_ms, intent) { return Ok(ResumeTurnOutcome::Waiting) }
-            let profile = text_column(active_srow, "profile")
-            if owner.borrow.waits_slot(w, owner, key, profile, pinned_now || cap_admitted(db, key) == profile, ws=text_column(active_srow, "ws"), model=text_column(active_srow, "model")) {
-              keep_auto(owner, key, profile, intent)
-              return Ok(ResumeTurnOutcome::Waiting)
-            }
+          let intent = ResumeWake(thread, words, fail_on_plan_err, pending, restart_turn)
+          let pinned_now = row_flag(active_srow, "profile_pinned").unwrap_or(false)
+          if !admit_auto(w, db, owner, cfg, home, active_srow, key, pinned_now, now_ms, intent) { return Ok(ResumeTurnOutcome::Waiting) }
+          match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+            Ok(Some(refreshed)) => active_srow = refreshed
+            _ => ()
+          }
+          let profile = text_column(active_srow, "profile")
+          if owner.borrow.waits_slot(w, owner, key, profile, pinned_now || cap_admitted(db, key) == profile, ws=text_column(active_srow, "ws"), model=text_column(active_srow, "model")) {
+            keep_auto(owner, key, profile, intent)
+            return Ok(ResumeTurnOutcome::Waiting)
           }
           let (_, _, plan_row2) = turn_afresh_plan(db, owner, active_srow, key, false)
           planned_mcp_mounts = claude_mcp_servers_for(w, db, owner, plan_row2)
@@ -1130,9 +1132,11 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
           plan_res = plan(w, db, owner.data, owner.assets, owner.port, owner.site_instructions, plan_row2, lent, failure~, in_process_runner=has_in_proc, served_endpoint=model_server_endpoint_for_session(owner, key), mcp_servers=planned_mcp_mounts, lent_renews=renews, plugin_tools=claude_plugins_mounted(db, owner, plan_row2), console_only=is_console_only_mode(owner.borrow.share))
         }
         None => {
-          // If no local profile is usable and caller tolerates async waiting (`!fail_on_plan_err`),
-          // hand off to a peer with a free subscription rather than immediately posting `noProfile`.
-          if !fail_on_plan_err {
+          // If no local profile is usable and this is a Hub inbox retry (`settle_action.is_some()`,
+          // `!fail_on_plan_err`), hand off to a peer with a free subscription rather than immediately
+          // posting `noProfile`. Manual non-Hub retries stay synchronous so failed handoffs never
+          // swallow their error notice.
+          if !fail_on_plan_err && settle_action.is_some() {
             if owner.failover.handoff_in_flight.contains(key) {
               return Ok(ResumeTurnOutcome::Waiting)
             }

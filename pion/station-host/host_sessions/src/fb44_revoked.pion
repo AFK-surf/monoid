@@ -474,8 +474,19 @@ fn handle_open_failure_failover(
         let next_prof = text_column(updated, "profile")
         let trig_t = if tid_live > 0L { Some(tid_live) } else { None }
         match cap_check_and_enqueue(w_opt, db, owner, cfg, home, updated, key, next_rt, next_prof, false, now_ms, trigger_thread=trig_t) {
-          Some(_) => {
-            let launch = PendingFailover::{ row: updated, turn, prompt, tried, pending, thread_id: tid_live, trigger_ts, on_start, unsupported_from: None }
+          Some(admitted_prof) => {
+            let launch_row = if admitted_prof != next_prof {
+              match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+                Ok(Some(r)) => r
+                _ => {
+                  updated.set("profile", base_codec::json_str(admitted_prof))
+                  updated
+                }
+              }
+            } else {
+              updated
+            }
+            let launch = PendingFailover::{ row: launch_row, turn, prompt, tried, pending, thread_id: tid_live, trigger_ts, on_start, unsupported_from: None }
             return begin_failover(w_opt, s_opt, engine, db, owner, key, launch, now_ms)
           }
           None => {

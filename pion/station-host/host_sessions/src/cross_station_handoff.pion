@@ -391,7 +391,7 @@ fn handoff_check_eligibility(
   let ws = if ws_raw != "" { ws_raw } else { home_ws }
   if ws == "" { return Err("session has no workspace") }
   if session_is_native_connect(row) {
-    return Err("native still.fail chats are not eligible for Phase 1 cross-station handoff")
+    return Err("native chats are not eligible for Phase 1 cross-station handoff")
   }
   let rows = match db.all(
     "SELECT t.id, t.surface, t.channel, t.thread_ts, t.title, t.auto_title, m.connect FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL ORDER BY m.rowid DESC LIMIT 20",
@@ -431,7 +431,7 @@ fn handoff_check_eligibility(
   }
   if threads.length() == 0 {
     if sess_connect == "" && saw_native {
-      return Err("native still.fail chats are not eligible for Phase 1 cross-station handoff")
+      return Err("native chats are not eligible for Phase 1 cross-station handoff")
     }
     return Err("session has no active external threads")
   }

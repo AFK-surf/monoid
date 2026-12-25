@@ -192,6 +192,27 @@ test "feishu_handoff_deadlock: missing profile switches to capped healthy backup
   let turn_outcome = match db.first("SELECT outcome FROM turns WHERE id='turn-u'", []) { Ok(Some(r)) => text_column(r, "outcome"); _ => "" }
   debug_assert(turn_outcome == "aborted", "unstarted turn must be settled as aborted, got " + turn_outcome)
 
+  // Also verify `try_resume_turn` with `park_item=Some(...)` (explicit retry path) still routes
+  // a rescued missing profile on a capped backup through `cap_queue` (`Waiting`), never bypassing cap.
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) VALUES('s-retry-cap','feishu-1','thread','Retry Cap','alice@example.com','claude','cc-deleted',0,'claude-opus-5-5','/w','tok-rc',1000,1000,'ws-1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_by,created_at) VALUES(102,'feishu:feishu-1','oc_1','om_rc','Retry Cap','alice@example.com',1000);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(102,'s-retry-cap','feishu-1',1000,NULL);",
+    ).is_ok(),
+    "seed s-retry-cap",
+  )
+  let row_rc = match db.first("SELECT * FROM sessions WHERE key='s-retry-cap'", []) { Ok(Some(r)) => r; _ => panic("row_rc") }
+  scope(w, fn(s : Scope) -> Unit {
+    match resume_turn_checked(w, s, engine, db, owner, row_rc, "s-retry-cap", 102L, "go on", park_item=Some(ParkedRetry("s-retry-cap", "{}"))) {
+      Ok(ResumeTurnOutcome::Waiting) => ()
+      _ => panic("resume_turn_checked with park_item=Some must queue on cap_queue (Waiting) when rescued backup is capped")
+    }
+  })
+  debug_assert(owner.failover.cap_queue.is_queued("s-retry-cap"), "s-retry-cap must be queued in cap_queue")
+  let rc_prof = match db.first("SELECT profile FROM sessions WHERE key='s-retry-cap'", []) { Ok(Some(r)) => text_column(r, "profile"); _ => "" }
+  debug_assert(rc_prof == "cc-full", "s-retry-cap must switch to cc-full, got " + rc_prof)
+
   engine.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
@@ -228,6 +249,26 @@ test "feishu_handoff_deadlock: resolve_handoff_connect_host_for_submit defers Hu
     fn(_c : String, _ch : String, _t : String, _s : String, _e : String) -> Result[Unit, String] { Ok(()) },
   )
   debug_assert(!out.ok && out.error.contains("is not described on this station"), "unresolved connect_host must fail closed: " + out.error)
+
+  // Fix E: when both dir_claim and remote-connects lack `kind` and only `hub_rows` matches,
+  // `resolve_handoff_connect_host` must populate `kind` and `mode` via `build_hub_fallback_described`.
+  let dir_hub_only = fhd_dir("hub-rows-only")
+  let hub_rows = [base_codec::json_obj([
+    ("connectId", base_codec::json_str("feishu-hub-only")),
+    ("kind", base_codec::json_str("feishu")),
+    ("mode", base_codec::json_str("multi-session")),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("enabled", base_codec::json_bool(true)),
+    ("leaseHeld", base_codec::json_bool(true)),
+  ])]
+  match resolve_handoff_connect_host(dir_hub_only, "ws-1", "st-a", "feishu-hub-only", "feishu:feishu-hub-only", hub_rows~) {
+    Ok((host, hub_id, _, _, desc)) => {
+      debug_assert(host == station_mesh::HUB_PEER && hub_id == "feishu-hub-only", "must resolve Hub host/id")
+      debug_assert(field(desc, "kind") == "feishu" && field(desc, "mode") == "multi-session", "hub fallback described must include kind and mode, got: " + base_codec::json_stringify(desc))
+    }
+    Err(e) => panic("resolve_handoff_connect_host with hub_rows failed: " + e)
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_hub_only)
 
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
@@ -273,18 +314,30 @@ test "feishu_handoff_deadlock: fb44_revoked pre_turn_exhausted sets subscription
   let ok2 = handle_open_failure_failover(Some(w), None, engine, db, owner, row, "s-fb", "turn-fb2", "hi", "unknown session profile", None, 201L, "1.2", now + 1000L)
   debug_assert(!ok2, "cooldown must prevent re-submitting pre_turn_exhausted in a loop")
 
-  // 3. `try_resume_turn` (`resume_turn_checked`) submits `pre_turn_exhausted` (`subscription_only=true`) when `!fail_on_plan_err`
-  //    and returns `Waiting`; when `fail_on_plan_err=true`, preserves `Err((500, ...))`; when handoff is in flight, returns `Waiting`.
+  // 3. `try_resume_turn` (`resume_turn_checked`):
+  //    - `fail_on_plan_err=true` preserves `Err((500, ...))`
+  //    - `settle_action=None` (manual non-Hub retry) returns `TerminalNotice` instead of silently `Waiting`
+  //    - `settle_action=Some(...)` (Hub inbox retry) submits `pre_turn_exhausted` (`subscription_only=true`) and returns `Waiting`,
+  //      and while handoff is in flight, replay returns `Waiting` (never premature `TerminalNotice`).
   let _ = owner.failover.handoff_failed_at.remove("s-fb")
   let _ = owner.failover.handoff_skip_preturn.remove("s-fb")
+  let hub_scope = station_store::HubInboxScope::{ hub_id: "hub-1", station_id: "st-a", workspace_id: "ws-1", seq: 1L, msg_id: "msg-1" }
   scope(w, fn(s : Scope) -> Unit {
     match resume_turn_checked(w, s, engine, db, owner, row, "s-fb", 201L, "go on", fail_on_plan_err=true) {
       Err((500, _)) => ()
       _ => panic("fail_on_plan_err=true must still return Err(500), got unexpected outcome")
     }
-    match resume_turn_checked(w, s, engine, db, owner, row, "s-fb", 201L, "go on", fail_on_plan_err=false) {
+    match resume_turn_checked(w, s, engine, db, owner, row, "s-fb", 201L, "go on", fail_on_plan_err=false, settle_action=None) {
+      Ok(ResumeTurnOutcome::TerminalNotice) => ()
+      _ => panic("manual non-Hub retry (settle_action=None) must return TerminalNotice, not silent Waiting")
+    }
+    match pool.queue.try_recv() {
+      Ok(Some(_)) => panic("manual non-Hub retry must not submit async handoff")
+      _ => ()
+    }
+    match resume_turn_checked(w, s, engine, db, owner, row, "s-fb", 201L, "go on", fail_on_plan_err=false, settle_action=Some((hub_scope, 0))) {
       Ok(ResumeTurnOutcome::Waiting) => ()
-      _ => panic("resume_turn_checked must return Waiting after submitting handoff")
+      _ => panic("Hub inbox retry (settle_action=Some) must return Waiting after submitting handoff")
     }
     match pool.queue.try_recv() {
       Ok(Some(Job::HandoffWork(HandoffPoolJob::Start(j)))) => {
@@ -293,7 +346,7 @@ test "feishu_handoff_deadlock: fb44_revoked pre_turn_exhausted sets subscription
       _ => panic("expected HandoffPoolJob::Start from resume_turn_checked")
     }
     // While handoff is still in flight, a replay of resume_turn_checked returns Waiting (never premature TerminalNotice).
-    match resume_turn_checked(w, s, engine, db, owner, row, "s-fb", 201L, "go on", fail_on_plan_err=false) {
+    match resume_turn_checked(w, s, engine, db, owner, row, "s-fb", 201L, "go on", fail_on_plan_err=false, settle_action=Some((hub_scope, 0))) {
       Ok(ResumeTurnOutcome::Waiting) => ()
       _ => panic("in-flight handoff must return Waiting on replay, not TerminalNotice")
     }
