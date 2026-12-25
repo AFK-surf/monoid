@@ -41,3 +41,59 @@ test "an unmoved workspace's device not let in waits, its person's own lock begu
     panic("bound: the recovery page shows the action for the replaced lock")
   }
 }
+
+test "an unmoved lock naming another key of a bound member's app asks it to be paired again; one naming none does not" {
+  let c = views_lock_crypto()
+  let ws_gen = make_ws_genesis("ws-k", "u-owner", hex_id(61), seed_fill(61), "u-member", hex_id(62), seed_fill(62), hex_id(65))
+  let eff = match effective_state("ws-k", [ws_gen], [], [], 1700000100.0, c, views_person_crypto()) {
+    Ok(e) => e
+    Err(m) => panic(m)
+  }
+  let named = lock_key_id_of_seed(seed_fill(62))
+  let kept = lock_key_id_of_seed(seed_fill(63))
+  let nameless = {
+    let st = eff.chain.unwrap_or(eff.state)
+    let devices = st.devices.copy()
+    match devices.get(hex_id(62)) {
+      Some(d) => devices.set(hex_id(62), lock::Device::{ ..d, sign_key: None })
+      None => panic("the member's app is on the lock")
+    }
+    let st = lock::LockState::{ ..st, devices: devices }
+    EffectiveLockState::{ ..eff, state: st, chain: Some(st) }
+  }
+  let shown = fn(of : EffectiveLockState, key : String, unbound : Bool) -> SafeModeView {
+    project_safe_mode(Some(of), SafeModeInput::{
+      available: true,
+      viewer_sub: "u-member",
+      viewer_role: "member",
+      device_id: hex_id(62),
+      device_kind: "app",
+      device_sign_key: Some(key),
+      personal_standing: "member",
+      personal_unbound: unbound,
+      signer_unsaid: false,
+      no_device_answered: false,
+      rebound_admins: [],
+      station_names: Map::new(),
+      online_stations: Map::new(),
+      pending: LockPendingQueue::new(),
+    })
+  }
+  let other = shown(eff, kept, false)
+  if !other.me.confirmed || other.signs || !other.me.unsigned || other.me.waiting {
+    panic("the lock names a key this app no longer has: it is to be paired again")
+  }
+  let same = shown(eff, named, false)
+  if !same.signs || same.me.unsigned {
+    panic("the key it has: it signs, nothing asked")
+  }
+  // (its person's own lock fills the key in by itself)
+  let none = shown(nameless, kept, false)
+  if !none.me.confirmed || none.signs || none.me.unsigned {
+    panic("no key named yet: nothing asked")
+  }
+  // (nothing fills it in where the lock binds nobody's own)
+  if !shown(nameless, kept, true).me.unsigned {
+    panic("unbound: paired again, as before")
+  }
+}

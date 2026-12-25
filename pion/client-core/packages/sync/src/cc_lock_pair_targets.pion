@@ -42,9 +42,12 @@ fn ClientCore::pair_waiting_in(self : ClientCore, base : String) -> (Array[Strin
       }
       continue
     }
-    if st.disabled || (self.device_kind == "app" && st.persons.contains(sub)) {
+    if st.disabled {
       continue
     }
+    // (the lock naming another key of this app's than the one it signs with: nothing but an approval changes it, as
+    // `keep_to_person` fills in a key where the lock names none and never puts one over another)
+    let mut other_key = false
     match st.devices.get(base) {
       Some(had) => if pair_live(had, now) {
         let eff_key = self.lock_sign_key_for_state(st)
@@ -52,8 +55,13 @@ fn ClientCore::pair_waiting_in(self : ClientCore, base : String) -> (Array[Strin
         if !unsigned {
           continue
         }
+        other_key = had.sub == sub && had.sign_key.is_some()
       }
       None => ()
+    }
+    // (else an app of a person bound here is put in by their own lock)
+    if self.device_kind == "app" && st.persons.contains(sub) && !other_key {
+      continue
     }
     out.push(ws)
     let first = !st.signed.contains(sub)
