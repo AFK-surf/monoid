@@ -118,7 +118,7 @@ fn picker_open(src : sfbase::Source, ws : String, s : sfbase::DvStation, picked 
   folder_pick(src, sfbase::FolderPick::{
     title: sf::t("web-pages.files.addFavorite"),
     note: sf::t("web-pages.files.pickFavoriteNote"),
-    stations: [sfbase::StationChoice::{ station: s.station, name: s.name, emoji: s.emoji, icon: s.icon }],
+    stations: fn() { [sfbase::StationChoice::{ station: s.station, name: s.name, emoji: s.emoji, icon: s.icon }] },
     station: s.station,
     at: "",
     action: fn(_) { sf::t("web-pages.files.pickFavorite") },
@@ -479,7 +479,7 @@ fn picker_where(v : view::View, src : sfbase::Source, p : sfbase::FolderPick) ->
   }
   v.box(fn(line) {
     sf::style_node(line, fn() { sf::panel_words_out_by_node(v, pick_crumb_in).then(picker_where_row()) }, loc="src/sfpages/drive_dialogs.pion@stillfail")
-    sfbase::station_choice_node(line, fn() { p.stations }, // (the one pressed from the press; what is under it the one shown till its home is answered)
+    sfbase::station_choice_node(line, p.stations, // (the one pressed from the press; what is under it the one shown till its home is answered)
       fn() { dialogs.picked.get() }, // (another station: at its home)
       fn(at) { picker_go(src, at, Option::None) }, title=sf::t("android-misc.files.lendOn"), label=fn(name) { sf::t("android-misc.files.lendOn") + ": " + name }, loc="src/sfpages/drive_dialogs.pion@stillfail")
     |> ignore
