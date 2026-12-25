@@ -1,6 +1,8 @@
 // What a stop could not send of the station's log (log_export_worker.pion), kept in `<data>/run/log-unsent` for the next
 // process to send. The stop's budget stays as it is: once it is over, the lines still waiting and the batch still on its
-// way are written here, and the process ends.
+// way are written here, and the process ends. What the launcher or a crash left a file of goes here too, as a station
+// starts (`say_kept`): that file goes only once its lines are in one here. Node's station keeps the same files
+// (station/src/ops/log-unsent.ts), and either sends what the other left.
 //
 // A file is one batch, the request's body as it would have gone (log_export_fit.pion): scrubbed, with the lines' own
 // times and the version of the process that said them. The next process sends the body as it is, so nothing is put down
@@ -16,6 +18,8 @@
 //
 // A disk that is full, read-only or broken, or a damaged file: the lines are given up, and neither start nor stop fails.
 import "base_codec"
+import "crypto"
+import "host_mesh"
 import "host_native"
 import "host_runtime"
 import "host_shim"
@@ -124,8 +128,13 @@ fn LogExportHandle::save_unsent(self : LogExportHandle, now : Int64) -> Unit {
   if lines.length() == 0 { return }
   let station = match unsent_station(self.data) { Some(id) => id; None => return }
   let own = match station_sys::random_hex(4) { Ok(h) => h; Err(_) => return }
+  let _ = self.write_unsent(station, lines, now, now, own, dropped)
+}
+
+/// Writes `lines` as files of their own, named by `at` and `own`. False where one could not be written.
+fn LogExportHandle::write_unsent(self : LogExportHandle, station : String, lines : Array[LogLine], now : Int64, at : Int64, own : String, dropped : Int) -> Bool {
   let dir = unsent_dir(self.data)
-  if !station_sys::mkdir_p(self.data + "/run") { return }
+  if !station_sys::mkdir_p(self.data + "/run") { return false }
   let _ = station_sys::mkdir_mode(dir)
   let bodies : Array[LogBody] = []
   let mut body = self.body(station, LOG_DROPPED_ROOM)
@@ -143,10 +152,32 @@ fn LogExportHandle::save_unsent(self : LogExportHandle, now : Int64) -> Unit {
     let said = if n > 0 { None } else {
       match dropped_record(lost, now, self.home) { Some(r) => Some(base_codec::json_stringify(r)); None => None }
     }
-    let path = dir + "/" + unsent_name(now, own, n, bodies[n].records.length())
+    let path = dir + "/" + unsent_name(at, own, n, bodies[n].records.length())
     // (no fsync: it is for the next process, not for a power cut, and a slow disk must not hold the stop)
-    if !station_sys::write_file_atomic(path, bodies[n].text(said).to_bytes(), sync=false) { return }
+    if !station_sys::write_file_atomic(path, bodies[n].text(said).to_bytes(), sync=false) { return false }
   }
+  true
+}
+
+// How a body names its station, "" where it was written before the station was enrolled: it goes with the id then had.
+fn station_words(station : String) -> String {
+  "{\"key\":\"stillfail.station\",\"value\":{\"stringValue\":" + base_codec::json_stringify(base_codec::json_str(station)) + "}}"
+}
+
+/// Says `lines`, read from a file kept for this process (`raw`, its text; `at`, when it was made): on stderr now, and to
+/// the cloud from a file here, sent within a round and again by the next process until the cloud takes it. True once
+/// `raw`'s file may go. Said again of the same text it writes the same file, not a second. Where none can be written
+/// the lines go with this process's own and `raw`'s file stays: twice is fine, lost is not.
+pub fn LogExportHandle::say_kept(self : LogExportHandle, lines : Array[LogLine], raw : String, at : Int64) -> Bool {
+  for line in lines { host_mesh::write_stderr_raw(format_log_stderr_line(line)) }
+  if lines.length() == 0 || !self.refresh_enabled_locked() { return true }
+  let station = if enrolled_station_id(self.data) is None { "" } else {
+    match unsent_station(self.data) { Some(id) => id; None => return true }
+  }
+  let own = crypto::sha256_hex(raw.to_bytes()).slice(0, 8)
+  if self.write_unsent(station, lines, lines[0].ms, if at > 0L { at } else { 0L }, own, 0) { return true }
+  for line in lines { self.add(line) }
+  false
 }
 
 // A file sent only in part keeps the rest alone: sent whole again each round, a long one might never get to its end. Not
@@ -156,7 +187,7 @@ fn unsent_keep_rest(path : String, bodies : Array[String], from : Int) -> Unit {
 }
 
 /// Sends what earlier processes kept, the oldest first. False once the cloud did not take one.
-fn LogExportHandle::resend_unsent(self : LogExportHandle, now_ms : () -> Int64, send : (String, Int64, Int) -> LogSendResult) -> Bool {
+fn LogExportHandle::resend_unsent(self : LogExportHandle, station : String, now_ms : () -> Int64, send : (String, Int64, Int) -> LogSendResult) -> Bool {
   let names = unsent_names(self.data)
   unsent_clear_parts(self.data, now_ms())
   for name in names {
@@ -167,7 +198,7 @@ fn LogExportHandle::resend_unsent(self : LogExportHandle, now_ms : () -> Int64, 
     if self.resent.with_lock(fn(xs) { xs.contains(name) }) { continue }
     let path = unsent_dir(self.data) + "/" + name
     let body = match station_sys::read_file_strict_capped(path, UNSENT_READ_MOST) {
-      Ok(b) => b.to_string()
+      Ok(b) => b.to_string().replace(station_words(""), station_words(station))
       Err(_) => ""
     }
     let doc = match base_codec::json_parse(body) { Ok(d) => d; Err(_) => base_codec::Json::Null }

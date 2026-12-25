@@ -435,7 +435,7 @@ export class Pair {
 
   /// Each station's Slack done with what the last turn of each Slack chat says: where the thread stands is put under its
   /// newest message of the agent's by an edit (chat.update with a context block), which both engines send after the turn
-  /// has ended and never wait on (Node surface.ts `standsAt`, Pion station_connects slack.pion `update_stands_at`), so
+  /// has ended and never wait on (Node surface.ts `standsAt`), so
   /// its edit is waited for by the edit itself before the stations stop: what is compared is never cut before it.
   private async slackSettled() {
     await Promise.all([...this.slacks].map(async ([s, slack]) => {

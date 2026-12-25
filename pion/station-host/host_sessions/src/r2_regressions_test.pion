@@ -217,7 +217,7 @@ test "r2 p1-2: a local stream coming back from before the overview changed is to
 test "r2 p1-4 & p2-2: claude auth URL, claude_code_of, output cap, and 15m timeout expiry" (w : World) {
   station_sys::set_world(w)
   let raw_out = "\x1b[32mOpen https://claude.ai/oauth/authorize?client_id=c1&state=st42\x1b[0m\nPaste code here if prompted > "
-  let clean = strip_ansi_csi(raw_out)
+  let clean = strip_ansi_full(raw_out)
   debug_assert(
     find_claude_auth_url(clean) == Some("https://claude.ai/oauth/authorize?client_id=c1&state=st42"),
     "extracts Claude OAuth authorize URL",

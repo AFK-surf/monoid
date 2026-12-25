@@ -143,16 +143,17 @@ fn check_vertex_agy_profile(w : World, data : String, profile : base_codec::Json
   if !station_sys::write_file_atomic(creds_path, key_text.to_bytes()) { return ("failed", []) }
 
   let env : Map[String, String] = Map::new()
-  for entry in station_sys::env_all() {
-    let eq = entry.index_of("=")
-    if eq > 0 { env.set(entry.slice(0, eq), entry.slice(eq + 1, entry.length())) }
-  }
   env.set("AGY_ADC_AUTH", "1")
   if project_id != "" { env.set("GOOGLE_CLOUD_PROJECT", project_id) }
   env.set("GOOGLE_APPLICATION_CREDENTIALS", creds_path)
-  let opts = proc::SpawnOptions::{ ..proc::spawn_options(), cwd: home, env_set: env, clear_env: true }
+  let unset : Array[String] = []
+  let argv = match host_sessions::account_child_env(w, data, station_common::json_str_field(profile, "id").unwrap_or(""), env, unset) {
+    Ok(_) => match host_sessions::pool_cgroup_prepare_spawn(w, ["agy", "acp"], env, unset) { Ok(a) => a; Err(_) => return ("failed", []) }
+    Err(_) => return ("failed", [])
+  }
+  let opts = proc::SpawnOptions::{ ..proc::spawn_options(), cwd: home, env_set: env, env_unset: unset }
   let models : Array[String] = []
-  let ok = match host_runtime::with_child(w, ["agy", "acp"], opts, fn(child : proc::Child) -> Result[Unit, String] {
+  let ok = match host_runtime::with_child(w, argv, opts, fn(child : proc::Child) -> Result[Unit, String] {
     let buf : Array[String] = [""]
     let _ = proc::child_write_stdin_str(w, child, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1}}\n")?
     let _ = read_acp_line(w, child, buf)

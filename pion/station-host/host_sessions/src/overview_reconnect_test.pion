@@ -15,7 +15,7 @@ test "overview resume: opt-in sends one patch" (w : World) {
   let path = "/events?noping=1&overviewPatch=1&profilePatch=1&overviewResumePatch=1"
   ev.open(host_mesh::MemberAsk::new(viewer, "GET", path, "{}", "", 1L, inbox), fn(_v : host_mesh::Viewer) -> Option[String] { None })
   let baseline = orz_table(orz_rows(0L))
-  ev.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(baseline) }, now=Some(1000L))
+  ev.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(baseline) }, now=Some(1000L))
   orz_told(inbox, Map::new())
   let fresh = orz_table(orz_rows(20000L), running=1)
   ev.open(host_mesh::MemberAsk::new(viewer, "GET", path + "&since=" + ev.log.at(), "{}", "", 2L, inbox), fn(_v : host_mesh::Viewer) -> Option[String] { Some(fresh) })
@@ -61,14 +61,14 @@ test "overview resume: catch-up history is read-only until a fresh change, bound
   }
   let initial = orz_table(orz_rows(0L))
   join(1L, initial, tag(initial))
-  orz_assert(ev.told_overviews.get(key) == Some(initial), "seeded")
+  orz_assert(ev.told_overviews[key].text() == initial, "seeded")
   let heard = ev.log.at()
   let rows = orz_rows(0L)
   rows[0] = orz_row(0, 0L, used=51)
   let first = orz_table(rows)
-  ev.tell_member_overviews(fn(_) { Some(first) })
+  ev.tell_member_texts(fn(_) { Some(first) })
   let second = orz_table(rows, running=1)
-  ev.tell_member_overviews(fn(_) { Some(second) })
+  ev.tell_member_texts(fn(_) { Some(second) })
   join(2L, second, tag(second))
   let ring = ev.overviews.patch_rings[key]
   let seq = ev.overviews.seqs[key]
@@ -113,10 +113,10 @@ test "overview resume: catch-up history is read-only until a fresh change, bound
   orz_assert(invalid.unwrap_or("").contains("event: overview\n"), "invalid merge")
   join(3L, initial, tag(initial))
   orz_assert(!ev.told_overviews.contains(key) && !ev.overviews.patch_rings.contains(key), "sibling differs")
-  ev.tell_member_overviews(fn(_) { Some(initial) })
+  ev.tell_member_texts(fn(_) { Some(initial) })
   join(4L, initial, "wrong")
   orz_assert(!ev.overviews.seqs.contains(key), "bad tag")
-  ev.tell_member_overviews(fn(_) { Some(initial) })
+  ev.tell_member_texts(fn(_) { Some(initial) })
   for token in [1L, 2L, 3L, 4L] { ev.gone(token) }
   ev.tick(ev.listened + 14400001L)
   orz_assert(ev.overviews.patch_rings.length() == 0 && ev.overviews.seqs.length() == 0, "linger released")
@@ -138,13 +138,13 @@ test "overview resume: offline device retains its baseline while another publish
   let baseline = orz_table(orz_rows(0L))
   join(viewer, 1L, "", baseline)
   join(other, 2L, "", baseline)
-  ev.tell_member_overviews(fn(_) { Some(baseline) })
+  ev.tell_member_texts(fn(_) { Some(baseline) })
   let heard = ev.log.at()
   let key = overview_key(viewer, ev.clients[1L].lang)
   let active = overview_key(other, ev.clients[2L].lang)
   ev.gone(1L)
   let fresh = orz_table(orz_rows(0L), running=1)
-  ev.tell_member_overviews(fn(_) { Some(fresh) })
+  ev.tell_member_texts(fn(_) { Some(fresh) })
   orz_told(inbox, Map::new())
   join(viewer, 3L, "&since=" + heard, fresh)
   let texts : Map[Int64, String] = Map::new()
@@ -162,7 +162,7 @@ test "overview resume: offline device retains its baseline while another publish
   orz_assert(ev.overviews.gone_at.length() == 0, "expired timestamp removed")
   for i in 0..<65 {
     let id = "offline-" + i.to_string()
-    ev.set_told_overview(id, "{}")
+    ev.set_told_overview(id, OverviewDoc::read("{}"))
     ev.overviews.gone_at.set(id, expiry + i.to_int64())
     ev.overviews.seqs.set(id, 1L)
     ev.reset_overview_patch_ring(id, 1L)
@@ -172,7 +172,7 @@ test "overview resume: offline device retains its baseline while another publish
   orz_assert(!ev.overviews.seqs.contains("offline-0") && !ev.overviews.patch_rings.contains("offline-0") && ev.told_overviews.contains(active), "only offline history evicted")
   let mut chunk = "x"
   for _ in 0..<18 { chunk = chunk + chunk }
-  for i in 1..<65 { ev.set_told_overview("offline-" + i.to_string(), chunk) }
+  for i in 1..<65 { ev.set_told_overview("offline-" + i.to_string(), OverviewDoc::read(chunk)) }
   ev.prune_stale_overviews(expiry + 65L)
   orz_assert(ev.overviews.gone_at.length() == 32 && !ev.told_overviews.contains("offline-32") && ev.told_overviews.contains("offline-33"), "eight MiB of offline baselines")
   orz_assert(ev.overviews.told_bytes == ev.told_overviews[active].length() + 8388608, "active excluded from limit")
@@ -206,7 +206,7 @@ test "overview resume: overview telemetry drift keeps a cold baseline and skips 
   join(1L, tag(s1a_telemetry(500L)), drift, "")
   let heard = ev.log.at()
   let changed = s1a_telemetry(499L, tick=11, sessions=2)
-  ev.tell_member_overviews(fn(_) { Some(changed) })
+  ev.tell_member_texts(fn(_) { Some(changed) })
   let frames : Map[Int64, String] = Map::new()
   orz_told(inbox, frames)
   orz_assert(frames[1L].contains("event: overview-patch\n"), "drift must preserve the seed")
@@ -216,7 +216,7 @@ test "overview resume: overview telemetry drift keeps a cold baseline and skips 
   ev.gone(1L)
   ev.gone(2L)
   join(3L, tag(changed), s1a_telemetry(9L, tick=11, sessions=2), "")
-  ev.tell_member_overviews(fn(_) { Some(s1a_telemetry(9L, sessions=3)) })
+  ev.tell_member_texts(fn(_) { Some(s1a_telemetry(9L, sessions=3)) })
   orz_told(inbox, frames)
   orz_assert(frames[3L].contains("event: overview\n"), "low space invalidates the seed")
 }

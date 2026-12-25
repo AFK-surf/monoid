@@ -288,13 +288,6 @@ fn find_encrypted_matches(db : sql_db::Db, ws : String, member_sub : String, wan
   })
 }
 
-fn find_encrypted_listing(db : sql_db::Db, ws : String, member_sub : String, wanted : String) -> Result[Option[FoundListing], GrantError] {
-  match find_encrypted_matches(db, ws, member_sub, wanted)? {
-    Exact(found) => Ok(Some(found))
-    ByName(ms) => if ms.length() == 0 { Ok(None) } else if ms.length() == 1 { Ok(Some(ms[0])) } else { Err(refuse_ambiguous_listings(ms, false)) }
-  }
-}
-
 fn cross_entry_to_found(raw : base_codec::Json, owner_lc : String) -> Option[FoundListing] {
   let listing = base_codec::json_get(raw, "listing").unwrap_or(base_codec::json_null())
   let item = field(raw, "item")
@@ -336,27 +329,6 @@ fn cross_rows_for_session(db : sql_db::Db, ws : String, session : String, owner 
     }
   }
   out
-}
-
-fn find_cross_listing(
-  db : sql_db::Db,
-  ws : String,
-  session : String,
-  wanted : String,
-  owner : String,
-) -> Result[Option[FoundListing], GrantError] {
-  let target = jscase::lower(wanted.trim())
-  let entries = cross_rows_for_session(db, ws, session, owner)
-  for e in entries {
-    if jscase::lower(e.item) == target { return Ok(Some(e)) }
-  }
-  let by_name : Array[FoundListing] = []
-  for e in entries {
-    if jscase::lower(e.name) == target { by_name.push(e) }
-  }
-  if by_name.length() == 1 { return Ok(Some(by_name[0])) }
-  if by_name.length() > 1 { return Err(refuse_ambiguous_listings(by_name, true)) }
-  Ok(None)
 }
 
 // Unified single-snapshot listing lookup for `VaultDoor::ask` and `resolve_item_for_mutation`:

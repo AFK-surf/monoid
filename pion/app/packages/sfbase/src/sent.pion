@@ -73,6 +73,7 @@ pub fn sent_reset() -> Unit {
   sent_pictures_told.clear()
   sent_from_at.clear()
   sent_parts_at.clear()
+  sent_looks_at.clear()
   sent_words_room_at.clear()
   sent_box_at.clear()
   sent_quote_ids_at.clear()
@@ -227,6 +228,19 @@ pub struct SentFrom {
   pub quote_ids : Array[String]
   pub parts : Array[(String, (Double, Double, Double, Double))]
   pub delay : Double
+  pub looks : Array[(String, SentLook)]
+}
+
+///|
+/// How a file or a picture sent from here looked in the composer as it was sent, for its row to set out just as it was
+/// (SentFrom's `looks`, by its part's key): how round its tile was (`corner`), whether its picture was cut from its start
+/// (`from_start`, else its middle), a card's mark by its icon's name (`mark`; "" a picture's tile), and where a card's
+/// mark, name and what is said under it stood in it (`inside`: x, y, w, h from its top left; none for a picture's tile).
+pub struct SentLook {
+  pub corner : Double
+  pub from_start : Bool
+  pub mark : String
+  pub inside : Array[(sf::FileCardPart, (Double, Double, Double, Double))]
 }
 
 ///|
@@ -263,6 +277,9 @@ pub fn sent_local(rk : String, v : Option[ChatView], words : String, files : Arr
       }
       if !f.parts.is_empty() {
         sent_parts_at.set(key, collections::ordered_map_from_array(f.parts))
+      }
+      if !f.looks.is_empty() {
+        sent_looks_at.set(key, f.looks)
       }
       if f.delay > 0.0 {
         sent_delay_at.set(key, f.delay)
@@ -367,6 +384,7 @@ pub fn sent_local_gone(rk : String, key : String) -> Unit {
       sent_box_at.remove(key)
       sent_quote_ids_at.remove(key)
       sent_parts_at.remove(key)
+      sent_looks_at.remove(key)
       sent_delay_at.remove(key)
       sent_delay_fresh.remove(key)
       sending_changed()
@@ -660,6 +678,14 @@ pub fn sent_part_take(key : String, part : String) -> Option[(Double, Double, Do
     sent_parts_at.remove(key)
   }
   at
+}
+
+///|
+/// How each part of what was sent from here as `key` looked in the composer (SentFrom's `looks`), taken: told once.
+pub fn sent_looks_take(key : String) -> Array[(String, SentLook)] {
+  let looks = collections::ordered_map_get_mapkey(sent_looks_at, key).unwrap_or([])
+  sent_looks_at.remove(key)
+  looks
 }
 
 ///|

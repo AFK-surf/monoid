@@ -500,6 +500,7 @@ class Loopback {
     // (a station a tidy's moves are asked of: thread -> the folder it was put in and whether locked; off for every other
     // test)
     this.projectChats = null;
+    this.linkRooms = [];
     // (a station keeping folders, its PROJECTS.jsonl: `features` says "projects"; off for every other test)
     this.projectFolders = null;
     this.projectsOld = false;
@@ -991,6 +992,7 @@ class Loopback {
     if (method === "GET" && p === "/station-marks") return this.#json(res, 200, { marks: {} }, headers);
     if (method === "GET" && p === "/sidebar-order") return this.#json(res, 200, { orders: {} }, headers);
     if (method === "GET" && p === "/ws-records") return this.#json(res, 200, { rev: 0, viewer: "", rows: [] }, headers);
+    if (method === "GET" && p === "/link/rooms") return this.#json(res, 200, { ok: true, rooms: this.linkRooms }, headers);
     if (method === "POST" && p === "/copies/compact") {
       if (raw !== "{}") return this.#refuse(res, `POST ${p}: expected an empty JSON object`, 400, "bad_request");
       return this.#json(res, 202, { accepted: true }, headers);
@@ -1160,6 +1162,12 @@ class Loopback {
     }
     // what may be said next (pion/station-host member_suggest.pion)
     if (method === "POST" && p === "/threads/1/suggest") return this.#json(res, 200, { items: ["Go ahead"] }, headers);
+    if (method === "GET" && p === "/suggest/preference") return this.#json(res, 200, { available: true, enabled: true }, headers);
+    if (method === "PUT" && p === "/suggest/preference") {
+      const body = JSON.parse(raw);
+      if (typeof body.enabled !== "boolean") return this.#refuse(res, `PUT /suggest/preference: ${raw}`, 400, "bad_request");
+      return this.#json(res, 200, { available: true, enabled: body.enabled }, headers);
+    }
     if (method === "POST" && p === "/threads/1/messages") {
       let body;
       try {
@@ -1719,6 +1727,10 @@ test("live contract: a station's stream, chats, lock and a message sent, each sa
     await station.heard((e) => e.method === "POST" && e.path === "/copies/compact");
     const next = await core.call(12, "chat.suggest", { station: STATION_ID, thread: 1 });
     assert.deepEqual(next.ok, { items: ["Go ahead"] }, JSON.stringify(next));
+    const pref = await core.call(13, "suggest.preference", { station: STATION_ID });
+    assert.deepEqual(pref.ok, { available: true, enabled: true }, JSON.stringify(pref));
+    const setPref = await core.call(14, "suggest.setPreference", { station: STATION_ID, enabled: false });
+    assert.deepEqual(setPref.ok, { available: true, enabled: false }, JSON.stringify(setPref));
     // a message to the chat the station listed (once the core holds its list: `chats` subscription), posted once, as
     // the station takes it
     core.send({ id: 10, subscribe: { topic: "chats", scope: "" } });
@@ -2084,6 +2096,46 @@ test("live contract: station runtime-compat headers keep agy/hermes chats and se
       assert.ok(ov?.json && profiles?.some((p) => p.id === "p-svc"), `service profile survived overview: ${ov?.json}`);
       assert.ok(ov?.json && profiles?.some((p) => p.id === "p-agy"), `agy profile survived overview: ${ov?.json}`);
     });
+    assert.deepEqual(station.broken, []);
+  } finally {
+    state.ended = true;
+    await core.stop();
+    await station.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("live contract: where a monoid.link chat stands is read as it shows, and again as the station tells of a change", { timeout: 60_000 }, async (t) => {
+  const station = await new Loopback().listen();
+  const status = (waiting, upTo) => ({ waiting: [waiting], done: [], open: [], at: 1700000000000 + upTo, upTo });
+  // (one not entered has no channel yet, one its AI said nothing of has no status)
+  station.linkRooms = [
+    { room: "r-1", channel: "c-1", status: status("要不要留旧数据", 3) },
+    { room: "r-2", channel: "", status: status("不该出现", 1) },
+    { room: "r-3", channel: "c-3" },
+  ];
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-link-rooms-"));
+  signedIn(dataDir, station);
+  const core = new Core(dataDir, station.origin);
+  const state = { step: "link rooms" };
+  onAbort(t, core, station, state);
+  try {
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    assert.ok(!(await core.call(1, "client.device", { app: "desktop", build: BUILD, locale: "zh" })).error);
+    core.send({ id: 9, subscribe: { topic: "workspace", workspace: WS } });
+    await core.waitFor((m) => m.id === 9 && viewOf(core, 9)?.name === "Contract Workspace", "the workspace");
+    assert.equal((await core.call(2, "station.connect", { station: `${WS}/${STATION_ID}` })).ok?.connecting, true);
+    await station.heard((e) => e.method === "GET" && e.path === "/events");
+    const asked = () => station.seen.filter((e) => e.method === "GET" && e.path === "/link/rooms").length;
+    assert.equal(asked(), 0, "nothing shows them: not read");
+    core.send({ id: 10, subscribe: { topic: "linkRooms", workspace: WS } });
+    const first = await core.waitFor((m) => m.id === 10 && m.value?.items?.length > 0, "the chats as first read");
+    assert.deepEqual(first.value.items, [{ channel: "c-1", ...status("要不要留旧数据", 3) }]);
+    const before = asked();
+    station.linkRooms[0].status = status("哪天切过去", 5);
+    station.pushSse("link_rooms", {}, "rc.0");
+    await core.waitFor((m) => m.id === 10 && JSON.stringify(m).includes("哪天切过去"), "the chats read again");
+    assert.equal(asked(), before + 1, "read once for one change");
     assert.deepEqual(station.broken, []);
   } finally {
     state.ended = true;

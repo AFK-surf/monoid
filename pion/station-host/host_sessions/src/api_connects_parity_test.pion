@@ -248,12 +248,6 @@ test "outbound connect.event routing handles gone stations, away dedupe, may_hav
   away_told_clear(k)
   debug_assert(away_told_should_post(k, false), "re-arms after clear")
 
-  // 4c. may_have_taken_connect_error
-  debug_assert(!may_have_taken_connect_error("no route to peer"), "pre-write no route is clean failover")
-  debug_assert(!may_have_taken_connect_error("peer offline"), "offline is clean failover")
-  debug_assert(may_have_taken_connect_error("peer request timed out; execution may have happened"), "ambiguous relay timeout pins")
-  debug_assert(may_have_taken_connect_error("connection reset by peer"), "post-write reset pins")
-
   // 4d. Load-balanced ranking (shared/station-busy.ts + workspace.ts:1131-1163)
   let d_tasks = acp_json("{\"mode\":\"tasks\",\"sessions\":true,\"acceptAutoChats\":true}")
   debug_assert(parse_station_load_candidate("st-t", 0, d_tasks, true) is None, "tasks-only excluded")
@@ -277,16 +271,12 @@ test "outbound connect.event routing handles gone stations, away dedupe, may_hav
 
 // ── R2 regression tests (Astra R1 P1-1..P1-6 + aliases + allowlist hard-safety invariant) ──────────────────────
 
-test "R2: describe RPC uses method=describe with 1.5s budget, post-write EOF pins, and allowlist refuses local fallback" {
+test "R2: describe RPC uses method=describe with 1.5s budget, and allowlist refuses local fallback" {
   // P1-2: Exact wire method name is "describe" (not "remote.describe") and timeout is 1500ms.
   let desc_req = build_connect_describe_request("ws1")
   debug_assert(field(desc_req, "method") == "describe", "describe RPC method must be exactly 'describe'")
   debug_assert(field(desc_req, "workspace") == "ws1", "describe RPC carries workspace")
   debug_assert(CONNECT_DESCRIBE_TIMEOUT_MS == 1500L, "describe timeout budget is 1500ms")
-
-  // P1-4: Post-write EOF from peer_rpc_serve.pion ("the other station answered nothing") must pin.
-  debug_assert(may_have_taken_connect_error("the other station answered nothing"), "post-write EOF must pin without duplicate dispatch")
-  debug_assert(!may_have_taken_connect_error("no such connect"), "explicit refusal allows failover")
 
   // Item 7b: Hard allowlist safety invariant (autoMode never falls back locally; manual only if here in pool).
   debug_assert(decide_fresh_fallback(true, ["st-a", "st-b"], "st-a") is RefusePostAway, "autoMode never falls back locally")
@@ -344,22 +334,6 @@ test "R2: Slack 429 backoff aborts on cancellation and modelEfforts resolves agy
 }
 
 // ── R3 regression tests (Astra R2 final 3 P1s) ─────────────────────────────────────────────────────────────────
-
-test "R3: read-phase disconnect error from peer_rpc_serve pins without duplicate fallback" {
-  // Exact wire error string emitted by host_mesh/src/peer_rpc_serve.pion:157,194 on post-Connect disconnect.
-  debug_assert(
-    may_have_taken_connect_error("the other station's connection was gone: the request got no answer from it"),
-    "read-phase disconnect must pin without failover or local fallback",
-  )
-  debug_assert(
-    may_have_taken_connect_error("unrecognized post-write transport fault"),
-    "unknown post-write transport error fails closed to pin",
-  )
-  debug_assert(
-    !may_have_taken_connect_error("the other station could not be reached: dial tcp connection refused"),
-    "pre-write Connect failure allows clean failover",
-  )
-}
 
 test "R3: actor route settlement replays queued Slack card callback and Group edit, and fails closed on pin DB write error" {
   let db = acp_open_db()
@@ -495,36 +469,6 @@ test "R3: connect.call edit/cardEnded propagate CancelToken to abort immediately
 }
 
 // ── R4 regression tests (Astra R3 final 2 P1s) ─────────────────────────────────────────────────────────────────
-
-test "R4: pre-write peer transport busy and open_bi failure allow failover while post-write disconnect pins" {
-  // P1 #1a: host_mesh/src/peer_rpc.pion:651 pre-dial capacity full ("peer transport busy") must allow failover.
-  debug_assert(
-    !may_have_taken_connect_error("peer transport busy"),
-    "pre-dial peer transport busy must return false so failover/fallback is allowed",
-  )
-  // P1 #1b: host_mesh/src/peer_rpc_serve.pion:195 & peer_stream.pion:792-801 pre-write Connect/Open failures allow failover.
-  debug_assert(
-    !may_have_taken_connect_error("the other station could not open stream before write: open stream failed"),
-    "pre-write open_bi failure must return false so failover/fallback is allowed",
-  )
-  debug_assert(
-    !may_have_taken_connect_error("the other station did not answer: its connection timed out"),
-    "pre-write Connect timeout from active_tick must return false",
-  )
-  debug_assert(
-    !may_have_taken_connect_error("peer request timed out"),
-    "pre-write Open timeout from active_tick must return false",
-  )
-  // Post-write Read timeout / disconnect must still pin without duplicate sessions.
-  debug_assert(
-    may_have_taken_connect_error("peer request timed out; execution may have happened"),
-    "post-write Read timeout from active_tick (peer_late_words) must return true to pin",
-  )
-  debug_assert(
-    may_have_taken_connect_error("the other station's connection was gone: the request got no answer from it"),
-    "post-write read disconnect must still return true to pin",
-  )
-}
 
 test "R4: queued slack-login-code replays via handle_slack_login_code and actor settlement only enqueues SlackPressJob on WaitPool" {
   let db = acp_open_db()

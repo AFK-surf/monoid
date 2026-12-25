@@ -1207,27 +1207,6 @@ pub fn counter_file(db : sql_db::Db, path : String) -> Result[Option[CounterFile
   }
 }
 
-pub fn usage_file(db : sql_db::Db, path : String) -> Result[Option[File], String] {
-  match db_one(db, "SELECT session, offset, model, speed FROM usage_files WHERE path = ?", [base_codec::json_str(path)]) {
-    Ok(Some(r)) =>
-    Ok(
-      Some(
-        File::{
-          session: text_of(row_field(r, "session")),
-          offset: match num_of(row_field(r, "offset")) {
-            Some(v) => v
-            None => 0.0
-          },
-          model: text_of(row_field(r, "model")),
-          speed: text_of(row_field(r, "speed")),
-        },
-      ),
-    )
-    Ok(None) => Ok(None)
-    Err(e) => Err(e)
-  }
-}
-
 /// Save boundary and position together in a `BEGIN IMMEDIATE` transaction via `Db::tx_err`.
 pub fn begin_counter_file(
   db : sql_db::Db,

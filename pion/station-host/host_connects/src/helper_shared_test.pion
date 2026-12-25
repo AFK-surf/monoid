@@ -31,7 +31,7 @@ test "Helper place: the release's copy is asked, one no team signed stays the st
   let stop = host_runtime::CancelToken::new()
   debug_assert(helper.share(w, stop, app) is Ok(None) && shared_helper(app) is None, "its own")
   // One that cannot be run is said, never taken for one that stays the station's own.
-  debug_assert(station_sys::chmod(app + HELPER_PROGRAM, 384), "not runnable")
+  debug_assert(station_sys::chmod(app + "/Contents/MacOS/stillfail-helper", 384), "not runnable")
   debug_assert(helper.share(w, stop, app) is Err(_), "said")
   helper_rm_tree(base)
 }

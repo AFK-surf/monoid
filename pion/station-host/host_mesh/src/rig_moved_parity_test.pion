@@ -3,7 +3,6 @@ import "form"
 import "host_native"
 import "sql_db"
 import "station_cloud"
-import "station_mesh"
 import "station_rig"
 import "station_sys"
 
@@ -173,7 +172,7 @@ fn rm_vouch_rig(t : RmWorld) -> Unit {
   }
 }
 
-test "parity(rig-moved): waiting rig answers rig.added/rig.proof and lock sync methods only; whole station refuses rig.proof" (w : World) {
+test "parity(rig-moved): a rig enrolled with the moved chain's hash pins it and waits for its logs and bodies" (w : World) {
   station_sys::set_world(w)
   let t = rm_setup("t1")
   match t.rig_store.chain(ws=None) {
@@ -184,51 +183,6 @@ test "parity(rig-moved): waiting rig answers rig.added/rig.proof and lock sync m
     None => panic("expected pinned chain on rig")
   }
   debug_assert(waiting_for_lock(t.rig_store, t.ws, RM_SECS), "rig waiting for logs and bodies")
-
-  let rig_roster = station_mesh::CloudRoster::{
-    ..station_mesh::CloudRoster::empty(),
-    station_id: t.rig_id,
-    peers_current: true,
-    memberships: [
-      station_mesh::WorkspaceMembership::{
-        workspace: t.ws,
-        name: "Team",
-        home: true,
-        is_rig_here: t.rig_store.rig_in(t.ws).is_some(),
-        waiting: waiting_for_lock(t.rig_store, t.ws, RM_SECS),
-        peers: [station_mesh::PeerInfo::{ id: t.st0, name: "s0" }],
-        unprotected: [],
-        rigs: [],
-        rigs_named: [],
-      },
-    ],
-  }
-  let methods = ["rig.added", "rig.proof", "lock.person.offer", "lock.bodies.offer", "remote.start", "rig.grant"]
-  let expected = [true, true, true, true, false, false]
-  for i in 0..<methods.length() {
-    let got = station_mesh::heard_waiting(rig_roster, methods[i], Some(t.ws))
-    debug_assert(got == expected[i], "rig heard_waiting(" + methods[i] + ") expected " + expected[i].to_string())
-  }
-
-  let s0_roster = station_mesh::CloudRoster::{
-    ..station_mesh::CloudRoster::empty(),
-    station_id: t.st0,
-    peers_current: true,
-    memberships: [
-      station_mesh::WorkspaceMembership::{
-        workspace: t.ws,
-        name: "Team",
-        home: true,
-        is_rig_here: t.s0_store.rig_in(t.ws).is_some(),
-        waiting: true,
-        peers: [],
-        unprotected: [],
-        rigs: [],
-        rigs_named: [],
-      },
-    ],
-  }
-  debug_assert(!station_mesh::heard_waiting(s0_roster, "rig.proof", Some(t.ws)), "whole station refuses rig.proof while waiting")
   rm_cleanup_dir(t.s0_dir)
 }
 

@@ -41,11 +41,11 @@ fn VaultActor::boxed_in_db(
     Some(s) => s
     None => return true
   }
-  let owner_email = match lock_state.members.get(owner_sub) {
-    Some(m) => jscase::lower(m.email.trim())
-    None => ""
-  }
-  if owner_email == "" { return true }
+  if !lock_state.members.contains(owner_sub) { return true }
+  let owners = request_owners(db, ws, Some(lock_state))
+  // (one staged by a station from before says an email alone: any of theirs, its request then says whose it is)
+  let emails = account_emails(db, ws, owner_sub, "", "", Some(lock_state))
+  let others = fn(owner : String, sub : String) -> Bool { if sub != "" { sub != owner_sub } else { owner != "" && !emails.contains(owner) } }
 
   let cand_ids : Array[String] = []
   let cand_fields : Map[String, String] = Map::new()
@@ -55,8 +55,8 @@ fn VaultActor::boxed_in_db(
       let (k_ws, req_id) = split_unsaved_key(key)
       if k_ws == ws {
         scoped_ids.set(req_id, true)
-        let (entry_owner, raw_fields) = unsaved_unpack(staged.get(key).unwrap_or(""))
-        if entry_owner != "" && entry_owner != owner_email { continue }
+        let (entry_owner, entry_sub, raw_fields) = unsaved_whose(staged.get(key).unwrap_or(""))
+        if others(entry_owner, entry_sub) { continue }
         if !cand_fields.contains(req_id) { cand_ids.push(req_id) }
         cand_fields.set(req_id, raw_fields)
       }
@@ -64,8 +64,8 @@ fn VaultActor::boxed_in_db(
     for key in staged.keys() {
       let (k_ws, req_id) = split_unsaved_key(key)
       if k_ws == "" && !scoped_ids.contains(req_id) {
-        let (entry_owner, raw_fields) = unsaved_unpack(staged.get(key).unwrap_or(""))
-        if entry_owner != "" && entry_owner != owner_email { continue }
+        let (entry_owner, entry_sub, raw_fields) = unsaved_whose(staged.get(key).unwrap_or(""))
+        if others(entry_owner, entry_sub) { continue }
         if !cand_fields.contains(req_id) { cand_ids.push(req_id) }
         cand_fields.set(req_id, raw_fields)
       }
@@ -88,7 +88,7 @@ fn VaultActor::boxed_in_db(
       Err(_) => { return false }
     }
     let body = match base_codec::json_parse(row_text(row, "body")) { Ok(v) => v; Err(_) => continue }
-    if jscase::lower(field(body, "owner").trim()) != owner_email { continue }
+    if !owners.is_of(body, owner_sub) { continue }
     if !(base_codec::json_get(body, "save") is Some(Obj(_))) { continue }
     let mut already_sealed = false
     match base_codec::json_get(body, "sealed") {

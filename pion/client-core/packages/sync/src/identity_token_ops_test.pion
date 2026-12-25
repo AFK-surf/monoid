@@ -1,0 +1,73 @@
+// Tests for `auth.identityToken` cloud operation routing and parameter validation.
+
+import "base_codec"
+
+fn id_tok_must(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("identity_token_ops_test: " + msg)
+  }
+}
+
+test "auth.identityToken routes to POST /v1/auth/identity-token with exact fields" {
+  let params = base_codec::json_obj([
+    ("account", base_codec::json_str("acct_lin")),
+    ("audience", base_codec::json_str("monoid.link")),
+    ("nonce", base_codec::json_str("nonce-12345")),
+    ("extra", base_codec::json_str("should-not-forward")),
+  ])
+  match ops_request("auth.identityToken", params) {
+    OpResult::Ok(req) => {
+      match req.target {
+        OpTarget::Cloud(acct) => id_tok_must(acct == "acct_lin", "must target Cloud account acct_lin")
+        _ => id_tok_must(false, "must target Cloud")
+      }
+      id_tok_must(req.method == "POST", "must use POST")
+      id_tok_must(req.path == "/v1/auth/identity-token", "must hit /v1/auth/identity-token")
+      match req.body {
+        Some(body) => {
+          let js = base_codec::json_stringify(body)
+          id_tok_must(js == "{\"audience\":\"monoid.link\",\"nonce\":\"nonce-12345\"}", "body must contain only audience and nonce, got: " + js)
+        }
+        None => id_tok_must(false, "body must be present")
+      }
+      match req.effect {
+        OpEffect::None => ()
+        _ => id_tok_must(false, "must have no reread effect")
+      }
+      match call_doing_policy("auth.identityToken", params) {
+        CallDoingPolicy::Silent => ()
+        _ => id_tok_must(false, "must be Silent doing policy")
+      }
+    }
+    _ => id_tok_must(false, "expected OpResult::Ok")
+  }
+}
+
+test "auth.identityToken rejects wrong audience or blank nonce" {
+  let bad_aud = base_codec::json_obj([
+    ("account", base_codec::json_str("acct_lin")),
+    ("audience", base_codec::json_str("evil.example")),
+    ("nonce", base_codec::json_str("nonce-12345")),
+  ])
+  id_tok_must(ops_request("auth.identityToken", bad_aud) is OpResult::Invalid(_), "wrong audience must be rejected")
+
+  let missing_aud = base_codec::json_obj([
+    ("account", base_codec::json_str("acct_lin")),
+    ("nonce", base_codec::json_str("nonce-12345")),
+  ])
+  id_tok_must(ops_request("auth.identityToken", missing_aud) is OpResult::Invalid(_), "missing audience must be rejected")
+
+  let blank_nonce = base_codec::json_obj([
+    ("account", base_codec::json_str("acct_lin")),
+    ("audience", base_codec::json_str("monoid.link")),
+    ("nonce", base_codec::json_str("   ")),
+  ])
+  id_tok_must(ops_request("auth.identityToken", blank_nonce) is OpResult::Invalid(_), "whitespace nonce must be rejected")
+
+  let empty_nonce = base_codec::json_obj([
+    ("account", base_codec::json_str("acct_lin")),
+    ("audience", base_codec::json_str("monoid.link")),
+    ("nonce", base_codec::json_str("")),
+  ])
+  id_tok_must(ops_request("auth.identityToken", empty_nonce) is OpResult::Invalid(_), "empty nonce must be rejected")
+}

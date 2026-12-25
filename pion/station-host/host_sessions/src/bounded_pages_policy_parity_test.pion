@@ -220,7 +220,10 @@ test "parity(local-status): WAITING_FOR_PEOPLE and WAITING_FOR_PERSON_OF EXPLAIN
   )
   let mut vm_all = 0
   db.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _r : Int, vm : Int) -> Unit { vm_all = vm_all + vm }))
-  let got_all = match store.waiting_for_people(now - 86400000L, 50) { Ok(xs) => xs; Err(e) => panic(e.message) }
+  let got_all = match db.all(station_store::WAITING_FOR_PEOPLE_SQL, [sql_db::int64_to_json(now - 86400000L), base_codec::json_int(50)]) { Ok(xs) => xs; Err(e) => panic(e.message) }
+  let person_of = fn(key : String) -> Bool {
+    match db.first(station_store::WAITING_FOR_PERSON_OF_SQL, [base_codec::json_str(key), sql_db::int64_to_json(now - 86400000L)]) { Ok(r) => r.is_some(); Err(e) => panic(e.message) }
+  }
   db.set_query_observer(None)
   debug_assert(got_all.length() == 10, "10 open waiting sessions, got " + got_all.length().to_string())
   debug_assert(vm_all > 0 && vm_all < 2500, "waiting_for_people vm_steps bounded across 1200 turns: " + vm_all.to_string())
@@ -228,10 +231,10 @@ test "parity(local-status): WAITING_FOR_PEOPLE and WAITING_FOR_PERSON_OF EXPLAIN
   // O(1) waiting_for_person_of matches waiting_for_people with 400 delivered rows + 1 undelivered + archive/unarchive.
   let mut vm_one = 0
   db.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _r : Int, vm : Int) -> Unit { vm_one = vm_one + vm }))
-  let one_s0 = match store.waiting_for_person_of("s0", now - 86400000L) { Ok(v) => v; Err(e) => panic(e.message) }
-  let one_s15 = match store.waiting_for_person_of("s15", now - 86400000L) { Ok(v) => v; Err(e) => panic(e.message) }
+  let one_s0 = person_of("s0")
+  let one_s15 = person_of("s15")
   db.set_query_observer(None)
-  debug_assert(one_s0.is_some() && one_s15.is_none(), "s0 waiting, archived s15 not waiting")
+  debug_assert(one_s0 && !one_s15, "s0 waiting, archived s15 not waiting")
   debug_assert(vm_one > 0 && vm_one < 300, "waiting_for_person_of O(1) vm_steps: " + vm_one.to_string())
 
   debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','C','long',1)").is_ok(), "thread")
@@ -244,11 +247,11 @@ test "parity(local-status): WAITING_FOR_PEOPLE and WAITING_FOR_PERSON_OF EXPLAIN
     }).is_ok(),
     "400 delivered rows",
   )
-  debug_assert(store.waiting_for_person_of("s0", now - 86400000L).unwrap_or(None).is_some(), "400 delivered rows keep s0 waiting")
+  debug_assert(person_of("s0"), "400 delivered rows keep s0 waiting")
   debug_assert(db.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,401,'s0',NULL)", []).is_ok(), "1 undelivered row")
-  debug_assert(store.waiting_for_person_of("s0", now - 86400000L).unwrap_or(None).is_none(), "1 undelivered row clears waiting")
+  debug_assert(!person_of("s0"), "1 undelivered row clears waiting")
   debug_assert(db.run("UPDATE deliveries SET delivered_at=?1 WHERE session='s0' AND delivered_at IS NULL", [sql_db::int64_to_json(now)]).is_ok(), "deliver row")
-  debug_assert(store.waiting_for_person_of("s0", now - 86400000L).unwrap_or(None).is_some(), "delivered again -> waiting")
+  debug_assert(person_of("s0"), "delivered again -> waiting")
   let _ = db.close()
 }
 

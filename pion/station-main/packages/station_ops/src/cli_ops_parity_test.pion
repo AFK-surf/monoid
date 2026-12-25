@@ -45,47 +45,6 @@ test "parity(cli-positionals): enrol tokens beginning with - or -- stay position
   debug_assert(cop_eq_arr(positionals(["status"], valued), ["status"]), "status")
 }
 
-test "parity(built-at): station_built_at reads positive Unix ms from BUILT_AT and rejects missing, zero, or invalid" {
-  let mfs = MemFs::new()
-  let fs = mfs.ops()
-  debug_assert(station_built_at(fs, "/app") is None, "missing BUILT_AT")
-
-  let _ = mfs.put_text("/app/BUILT_AT", "1795000000000\n")
-  debug_assert(
-    match station_built_at(fs, "/app") { Some(ms) => ms == 1795000000000L; None => false },
-    "positive Unix ms",
-  )
-
-  let _ = mfs.put_text("/app/BUILT_AT", "0\n")
-  debug_assert(station_built_at(fs, "/app") is None, "zero rejected")
-
-  let _ = mfs.put_text("/app/BUILT_AT", "not-a-number\n")
-  debug_assert(station_built_at(fs, "/app") is None, "non-number rejected")
-
-  // JS MAX_SAFE_INTEGER boundary and u64 wraparound protection (P2-1).
-  let _ = mfs.put_text("/app/BUILT_AT", "9007199254740991\n")
-  debug_assert(
-    match station_built_at(fs, "/app") { Some(ms) => ms == 9007199254740991L; None => false },
-    "MAX_SAFE_INTEGER accepted",
-  )
-  let _ = mfs.put_text("/app/BUILT_AT", "9007199254740992\n")
-  debug_assert(station_built_at(fs, "/app") is None, "MAX_SAFE_INTEGER + 1 rejected")
-  let _ = mfs.put_text("/app/BUILT_AT", "18446744073709551617\n")
-  debug_assert(station_built_at(fs, "/app") is None, "u64 wraparound rejected")
-
-  // JS String.prototype.trim() parity: UTF-8 BOM (U+FEFF) and NBSP (U+00A0).
-  let _ = mfs.put_text("/app/BUILT_AT", "\u{FEFF}123\n")
-  debug_assert(
-    match station_built_at(fs, "/app") { Some(ms) => ms == 123L; None => false },
-    "UTF-8 BOM trimmed",
-  )
-  let _ = mfs.put_text("/app/BUILT_AT", "\u{00A0}123\u{00A0}")
-  debug_assert(
-    match station_built_at(fs, "/app") { Some(ms) => ms == 123L; None => false },
-    "NBSP trimmed",
-  )
-}
-
 test "parity(cli-status): health_of strict validation and working_of state precedence" {
   let now = 1800000000000L
   let fresh_ms = 60000L

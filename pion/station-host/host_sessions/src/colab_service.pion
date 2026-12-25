@@ -278,10 +278,6 @@ fn colab_callback_code(tab_url : Option[String], expected_state : String) -> Opt
   Some(code)
 }
 
-fn colab_share_refusal() -> String {
-  "a " + COLAB_SERVICE_ID + " service account stays on its host station and cannot be shared with other stations"
-}
-
 fn colab_parse_scopes(v : base_codec::Json) -> Array[String] {
   let out : Array[String] = []
   match v {

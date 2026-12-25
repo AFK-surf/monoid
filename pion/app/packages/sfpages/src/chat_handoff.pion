@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "paint"
 import "settings"
 import "sf"
@@ -38,17 +39,43 @@ fn handoff_stations(src : sfbase::Source, r : sfbase::ChatRef) -> Array[sfbase::
 }
 
 ///|
-/// Chat `r`'s (thread `thread`) station to go on with it on picked (`from` where its menu opened): one that answers,
-/// the others faint with why; the one picked asked about in handoff_confirm.
+/// Chat `r`'s (thread `thread`) station to go on with it on picked (`from` where its menu opened): one that answers and
+/// has an account to run it on, as the core knows it (`stationMove`'s `handoff`), the others faint with why; the one
+/// picked asked about in handoff_confirm.
 fn open_chat_handoff(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, from~ : sf::Beside, side? : view::Side, before_pick? : () -> Unit, on_open? : () -> Unit) -> Unit {
   guard !sfbase::chat_moving_refused(src, r) else { return }
+  let scope_ = "chat-handoff/" + r.station
+  let params = chat_move_params(r.station, session=r.session)
+  params.set("noSize", codec::Json::True)
+  params.set("handoff", codec::Json::True)
+  let sub = sfbase::hold(src, scope_, "stationMove", params)
+  sfbase::press_wait(fn() { sfbase::opens_answered(sub.get()) }, fn() {
+    let read = signals::untracked(fn() { sub.get() })
+    sfbase::let_go(src, scope_)
+    match from {
+      sf::Beside::Node(v) if !v.alive() => return
+      _ => ()
+    }
+    // (not read: nothing is said of any, and the station picked says it itself)
+    chat_handoff_pick(src, r, thread, move_targets_of(sfbase::station_move_of(read.value)), from, side, before_pick, on_open)
+  }, let_go=fn() { sfbase::let_go(src, scope_) })
+  |> ignore
+}
+
+fn chat_handoff_pick(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, targets : ImmArray[core_bus::TypedMoveTarget], from : sf::Beside, side : Option[view::Side], before_pick : Option[() -> Unit], on_open : Option[() -> Unit]) -> Unit {
   let others = handoff_stations(src, r)
   let choices = collections::arr_map(others, fn(s) {
     // (one gone for its update is away too, said so: it comes back by itself)
     let note = match s.via {
       "offline" => sf::t("web-pages.stations.offline")
       "updating" => sf::t("web-main.stationUpdate.updating")
-      _ => ""
+      _ => {
+        let id = settings::station_name(s.address)
+        match collections::arr_iter(targets.to_array()).find_first(fn(x) { x.station == id }) {
+          Some(x) => x.light
+          None => ""
+        }
+      }
     }
     sfbase::station_choice(s.address, s.name, s.emoji, s.icon, note=note, disabled=note != "")
   })

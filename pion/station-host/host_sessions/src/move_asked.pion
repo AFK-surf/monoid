@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_mesh"
 import "host_runtime"
 
 // What a move asks another station to do that may take long there, waited for across that station's stop: a step cut
@@ -23,6 +24,22 @@ fn AskedGone::again(self : AskedGone, taken : Bool, fail : (String, Bool), gone_
   if fail.1 || !taken { return false }
   if self.since == 0L { self.since = asked_now() }
   asked_now() - self.since < gone_ms
+}
+
+// Through what a step's asks go: in the move's turn until the station took the step up, so one already found gone is not
+// waited for; out of it from then on, or the turn would hold it gone at the first ask its restart did not answer, and
+// every ask after that would end here, unsent, with the station back.
+struct StepPlane {
+  plane : host_mesh::PlaneInbox
+  mut taken : Bool
+}
+
+fn StepPlane::of(plane : host_mesh::PlaneInbox) -> StepPlane { StepPlane::{ plane: plane, taken: false } }
+
+fn StepPlane::ask(self : StepPlane, ask : (host_mesh::PlaneInbox) -> Result[base_codec::Json, (String, Bool)]) -> Result[base_codec::Json, (String, Bool)] {
+  let r = ask(if self.taken { self.plane.out_of_turn() } else { self.plane })
+  if r is Ok(_) { self.taken = true }
+  r
 }
 
 // Step `told` (told.ts `asked`), asked by `ask` and waited on to its end, which comes on `ch` as `move.told` says it: its

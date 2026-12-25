@@ -471,3 +471,24 @@ test "plugins: workspace with only non-plugin stations issues no empty-station p
   if t.find("工作区还没有 station。插件装在 station 上，添加 station 后在这里管理。") is Option::None { panic("noStation note shown, got: " + said) }
   if !(t.audit() == []) { panic("noStation audit: " + said) }
 }
+
+///|
+test "plugins: monoid.link's page says what its switch does where it is offered, and on the web only where it is" {
+  let base = sffixture::fixture("settings-plugins-off")
+  for platform in [1, 4] {
+    sfapp::new_run()
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, base) }, tree=sfapp::app_tree(base), w=390.0, h=844.0, platform=platform, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugins_test.pion:475@stillfail")
+    t.draw()
+    sfapp::open_fixture_over("settings-plugins-off", base)
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    sfbase::open_page(.Setting(.Plugin("monoid-link")))
+    t.run_for(ui::move_most_ms)
+    let web = platform == 4
+    let said = collections::arr_map(t.words(), fn(w) { w.0 }).join("|")
+    if (t.find("启用 monoid.link") is Some(_)) == web { panic("the switch on platform \{platform}: " + said) }
+    if said.contains("接入 AI 要用的命令行程序还没公开下载，现在可以先和朋友聊天。") == web { panic("what cannot be done yet on platform \{platform}: " + said) }
+    if said.contains("停用后会断开连接") == web { panic("what turning it off does on platform \{platform}: " + said) }
+    if said.contains("目前只在测试版的手机和电脑应用里提供。") != web { panic("where it is offered on platform \{platform}: " + said) }
+  }
+}

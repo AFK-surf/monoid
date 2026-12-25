@@ -87,7 +87,7 @@ test("a pending list reads its member vaults and follows membership changes", as
     const putVault = (id: string, members: string[]) => vaults.putVault({ ws: "w", id, seq: 0, members } as never);
     putVault("mine", ["alice"]);
     putVault("theirs", ["bob"]);
-    const secrets = new Secrets({ db: observed, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w" } as never),
+    const secrets = new Secrets({ db: observed, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w", members: new Map() } as never),
       hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
       proxy: {} as never, vaults, plain: noPlain });
     const insert = db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w',?,'s','pending',?)");
@@ -99,7 +99,7 @@ test("a pending list reads its member vaults and follows membership changes", as
     assert.match(plan, /SEARCH m USING PRIMARY KEY/);
     assert.match(plan, /SEARCH p USING (?:COVERING )?INDEX vault_pending_decider/);
     assert.match(plan, /SEARCH r USING INDEX/);
-    const viewer = { sub: "alice", email: "alice@example.test" }, lock = { ws: "w" } as never;
+    const viewer = { sub: "alice", email: "alice@example.test" }, lock = { ws: "w", members: new Map() } as never;
     reading = true;
     assert.deepEqual(secrets.pending("w", lock, viewer).map((r) => r.id), ["mine"]);
     reading = false;
@@ -126,7 +126,7 @@ test("a pending list checks each member vault once, however many of its requests
     try {
       const vaults = new VaultStore(observed);
       vaults.putVault({ ws: "w", id: "v", seq: 0, members: ["alice"] } as never);
-      const secrets = new Secrets({ db: observed, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w" } as never),
+      const secrets = new Secrets({ db: observed, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w", members: new Map() } as never),
         hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
         proxy: {} as never, vaults, plain: noPlain });
       const insert = db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w',?,'s','pending',?)");
@@ -136,7 +136,7 @@ test("a pending list checks each member vault once, however many of its requests
       }
       await secrets.preparePending("w");
       reading = true;
-      assert.equal(secrets.pending("w", { ws: "w" } as never, { sub: "alice", email: "alice@example.test" }).length, n);
+      assert.equal(secrets.pending("w", { ws: "w", members: new Map() } as never, { sub: "alice", email: "alice@example.test" }).length, n);
       reading = false;
       return reads;
     } finally { db.close(); }
@@ -150,7 +150,7 @@ test("an unreadable old vault preserves the original request-list behavior until
     db.exec("CREATE TABLE vaults(ws TEXT NOT NULL,id TEXT NOT NULL,seq INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(ws,id))");
     db.prepare("INSERT INTO vaults VALUES('w','broken',0,?)").run("{broken");
     const vaults = new VaultStore(db);
-    const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w" } as never),
+    const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => ({ ws: "w", members: new Map() } as never),
       hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
       proxy: {} as never, vaults, plain: noPlain });
     const insert = db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w',?,'s','pending',?)");
@@ -158,7 +158,7 @@ test("an unreadable old vault preserves the original request-list behavior until
       owner: "alice@example.test", at: 0, item: "i", mode: "env", status: "pending" }));
     put("mine", PLAIN);
     await secrets.preparePending("w");
-    const viewer = { sub: "alice", email: "alice@example.test" }, lock = { ws: "w" } as never;
+    const viewer = { sub: "alice", email: "alice@example.test" }, lock = { ws: "w", members: new Map() } as never;
     assert.deepEqual(secrets.pending("w", lock, viewer).map((r) => r.id), ["mine"]);
     put("waiting", "broken");
     assert.throws(() => secrets.pending("w", lock, viewer), SyntaxError);
@@ -334,7 +334,7 @@ test("the prepared list has the same results and expiry events as the original a
   }
   const slow = await world(false), fast = await world(true);
   try {
-    const lock = { ws: "w" } as never;
+    const lock = { ws: "w", members: new Map() } as never;
     for (const [sub, email] of [["alice", "alice@example.test"], ["bob", "bob@example.test"]] as const) {
       if (sub === "bob") {
         slow.putVault("a", ["bob"]); fast.putVault("a", ["bob"]);

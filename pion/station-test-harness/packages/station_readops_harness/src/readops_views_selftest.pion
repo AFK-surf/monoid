@@ -6,7 +6,6 @@ import "readops_views"
 import "base_codec"
 import "builders_core"
 import "host_shim"
-import "js_json"
 import "readops_core"
 import "sql_db"
 
@@ -831,7 +830,7 @@ fn rv_run_all_checks(
     Err(e) => return Err(e)
   }
   let e3_text = sql_db::stringify_json(coded_arr[2])
-  let at = fn(name : String) -> Int { (js_json::utf16_find_from(e3_text, "\"" + name + "\"", 0)).unwrap_or(-1) }
+  let at = fn(name : String) -> Int { e3_text.index_of("\"" + name + "\"") }
   match rv_assert_true(
     at("change") >= 0 && at("change") < at("noticeCode") && at("noticeCode") < at("proposal"),
     "noticeCode stands after change and before proposal",

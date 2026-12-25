@@ -267,11 +267,3 @@ pub fn Scrubber::end(self : Scrubber) -> Bytes {
   self.held = Bytes::new(0)
   out
 }
-
-/// Scrub `text` of all `values` and their encoded forms.
-pub fn scrub(text : String, values : Array[String]) -> String {
-  let s = Scrubber::new(values)
-  let a = s.push(text.to_bytes())
-  let b = s.end()
-  bytes_to_string_lossless(bytes_concat(a, b))
-}

@@ -291,9 +291,6 @@ fn load_slow_str(j : base_codec::Json, key : String) -> String {
 }
 
 test "parity(load-slow): host_sample_cached non-blocking slow host info, live plane GPU attachment, stale-while-revalidate, single-flight coalescing, and >STALE_MS cold wait" {
-  // 1) Deadlines strictly below LOAD_WAIT_MS; slow GPU/host never stalls /admin-api/host;
-  //    live plane_load gpus attach immediately without 10s null cache poisoning (load-slow.test.ts:60-121).
-  debug_assert(host_upkeep::GPU_SAMPLE_MS < host_upkeep::LOAD_WAIT_MS && host_upkeep::INFO_WAIT_MS < host_upkeep::LOAD_WAIT_MS, "deadlines < LOAD_WAIT_MS")
   let egress1 = host_upkeep::EgressLook::from_replies([Err("off")])
   let gpus1 = host_upkeep::GpuSampleCache::new()
   let host1 = host_upkeep::HostSampleCache::new(gpus1)

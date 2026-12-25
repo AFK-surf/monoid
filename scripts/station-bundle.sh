@@ -40,49 +40,101 @@ case "$platform" in
   darwin-arm64|linux-x64|linux-arm64|win32-x64|win32-arm64) ;;
   *) echo "no such platform: $platform" >&2; exit 1 ;;
 esac
-if [ "${STILLFAIL_STATION_BUILT:-}" = 1 ] && [ ! -s "$root/station/dist/pion-rules/rules.wasm" ]; then
-  echo "Missing station/dist/pion-rules/rules.wasm. Run pnpm --dir station run build:node before bundling." >&2
+if [ -n "${STILLFAIL_MAC_SIGN_ONLY:-}" ] && [ -n "${STILLFAIL_MAC_SIGNED_DIR:-}" ]; then
+  echo "station-bundle.sh: STILLFAIL_MAC_SIGN_ONLY and STILLFAIL_MAC_SIGNED_DIR are mutually exclusive" >&2
   exit 1
 fi
-if [ -n "${STILLFAIL_BUILD:-}" ]; then
-  case "$STILLFAIL_BUILD" in ''|*[!0-9]*|0*) echo "station-bundle.sh: invalid STILLFAIL_BUILD: $STILLFAIL_BUILD" >&2; exit 1 ;; esac
-  build=$STILLFAIL_BUILD
-else
-  build=$(git -C "$root" rev-list --count HEAD)
+if [ -n "${STILLFAIL_MAC_SIGN_ONLY:-}${STILLFAIL_MAC_SIGNED_DIR:-}" ] && [ "$platform" != darwin-arm64 ]; then
+  echo "station-bundle.sh: STILLFAIL_MAC_SIGN_ONLY / STILLFAIL_MAC_SIGNED_DIR require darwin-arm64" >&2
+  exit 1
+fi
+if [ -z "${STILLFAIL_MAC_SIGN_ONLY:-}" ]; then
+  if [ "${STILLFAIL_STATION_BUILT:-}" = 1 ] && [ ! -s "$root/station/dist/pion-rules/rules.wasm" ]; then
+    echo "Missing station/dist/pion-rules/rules.wasm. Run pnpm --dir station run build:node before bundling." >&2
+    exit 1
+  fi
+  if [ -n "${STILLFAIL_BUILD:-}" ]; then
+    case "$STILLFAIL_BUILD" in ''|*[!0-9]*|0*) echo "station-bundle.sh: invalid STILLFAIL_BUILD: $STILLFAIL_BUILD" >&2; exit 1 ;; esac
+    build=$STILLFAIL_BUILD
+  else
+    build=$(git -C "$root" rev-list --count HEAD)
+  fi
 fi
 # Resolve all parts against one Git listing. Read whole lines (including spaces and Windows backslashes).
 win=; x=; helper=; screen=; screen_linux=; tree=
-set -- launcher mesh runner rescue cli updater mar station-pion
-case "$platform" in
-  darwin-arm64) set -- "$@" helper ;;
-  linux-*) set -- "$@" screen-linux ;;
-  win32-*) win=1; x=.exe; set -- "$@" screen agent-desktop ;;
-esac
-files=$(node "$root/scripts/native.ts" files "$platform" "$@")
-{
-  IFS= read -r launcher
-  IFS= read -r mesh
-  IFS= read -r runner
-  IFS= read -r rescue
-  IFS= read -r cli
-  IFS= read -r updater
-  IFS= read -r mar
-  IFS= read -r station_pion
+if [ -n "${STILLFAIL_MAC_SIGNED_DIR:-}" ]; then
+  signed_app="$STILLFAIL_MAC_SIGNED_DIR/stillfail"
+  [ -d "$signed_app" ] || { echo "station-bundle.sh: missing signed native directory $signed_app" >&2; exit 1; }
+  for rel in \
+    mesh/target/release/stillfail-station \
+    station/mesh.node \
+    station/stillfail-runner \
+    rescue/stillfail-rescue \
+    station/stillfail-station-pion \
+    station/stillfail-cli \
+    station/stillfail-updater \
+    station/mar; do
+    [ -f "$signed_app/$rel" ] || { echo "station-bundle.sh: missing signed native $rel in $signed_app" >&2; exit 1; }
+  done
+  for helper_app in "still.fail Helper.app" "monoid Helper.app"; do
+    bundle="$signed_app/station/$helper_app"
+    [ -d "$bundle" ] || { echo "station-bundle.sh: missing signed $helper_app in $signed_app/station" >&2; exit 1; }
+    [ -s "$bundle/Contents/_CodeSignature/CodeResources" ] || { echo "station-bundle.sh: missing _CodeSignature/CodeResources in $helper_app" >&2; exit 1; }
+  done
+  helper=1
+else
+  set -- launcher mesh runner rescue cli updater mar station-pion
   case "$platform" in
-    darwin-arm64) IFS= read -r helper ;;
-    linux-*) IFS= read -r screen_linux ;;
-    win32-*) IFS= read -r screen; IFS= read -r tree ;;
+    darwin-arm64) set -- "$@" helper ;;
+    linux-*) set -- "$@" screen-linux ;;
+    win32-*) win=1; x=.exe; set -- "$@" screen agent-desktop ;;
   esac
-} <<EOF
+  files=$(node "$root/scripts/native.ts" files "$platform" "$@")
+  {
+    IFS= read -r launcher
+    IFS= read -r mesh
+    IFS= read -r runner
+    IFS= read -r rescue
+    IFS= read -r cli
+    IFS= read -r updater
+    IFS= read -r mar
+    IFS= read -r station_pion
+    case "$platform" in
+      darwin-arm64) IFS= read -r helper ;;
+      linux-*) IFS= read -r screen_linux ;;
+      win32-*) IFS= read -r screen; IFS= read -r tree ;;
+    esac
+  } <<EOF
 $files
 EOF
+fi
 # The build's output is the complete set of station files for this release, not a previous build's leftover workers.
-if [ "${STILLFAIL_STATION_BUILT:-}" != 1 ]; then
+if [ -z "${STILLFAIL_MAC_SIGN_ONLY:-}" ] && [ "${STILLFAIL_STATION_BUILT:-}" != 1 ]; then
   rm -rf "$root/station/dist"
   (cd "$root/station" && pnpm run build:node >&2)
 fi
 app="$out/stillfail"
 rm -rf "$app"
+if [ -n "${STILLFAIL_MAC_SIGN_ONLY:-}" ]; then
+  mkdir -p "$app/mesh/target/release" "$app/station" "$app/rescue"
+  cp "$launcher" "$app/mesh/target/release/stillfail-station"
+  cp "$mesh" "$runner" "$station_pion" "$cli" "$updater" "$mar" "$app/station/"
+  cp "$rescue" "$app/rescue/stillfail-rescue"
+  cp -R "$(dirname "$helper")"/*" Helper.app" "$app/station/"
+  [ -n "${STILLFAIL_SIGN_STATION:-}" ] || { echo "station-bundle.sh: STILLFAIL_MAC_SIGN_ONLY requires STILLFAIL_SIGN_STATION=1" >&2; exit 1; }
+  set --
+  for bundle in "$app/station"/*" Helper.app"; do
+    set -- "$@" "$bundle/Contents/MacOS/agent-desktop" fail.still.agent-desktop \
+      "$bundle/Contents/MacOS/agent-desktop-macos-helper" fail.still.agent-desktop-macos-helper "$bundle" fail.still.helper
+  done
+  sh "$root/.github/sign-station.sh" "$app/mesh/target/release/stillfail-station" fail.still.station \
+    "$app/station/$(basename "$runner")" fail.still.runner "$app/station/$(basename "$mesh")" fail.still.mesh \
+    "$app/rescue/stillfail-rescue" fail.still.rescue \
+    "$app/station/stillfail-station-pion" fail.still.station-pion "$app/station/stillfail-cli" fail.still.cli \
+    "$app/station/stillfail-updater" fail.still.updater "$app/station/mar" fail.still.mar \
+    "$@" >&2
+  exit 0
+fi
 mkdir -p "$app/bin" "$app/mesh/target/release" "$app/station" "$app/rescue"
 if [ -n "$win" ]; then
   cp "$root/bin/stillfail.cmd" "$root/bin/stillfail.ps1" "$app/bin/"
@@ -90,29 +142,39 @@ else
   cp "$root/bin/stillfail" "$app/bin/"
 fi
 node "$root/scripts/installers.ts" "$app/bin" "$platform"
-cp "$launcher" "$app/mesh/target/release/stillfail-station$x"
-# And on Windows the launcher with no window beside it (what install.ps1's scheduled task runs; scripts/native.ts keeps
-# it in the launcher's artifact).
-[ -z "$win" ] || cp "$(dirname "$launcher")/stillfail-station-w.exe" "$app/mesh/target/release/"
-cp "$mesh" "$runner" "$app/station/"
-[ "$platform" != win32-arm64 ] || cp "$(dirname "$runner")/ghostty-vt.dll" "$app/station/"
-cp "$rescue" "$app/rescue/stillfail-rescue$x"
-cp "$station_pion" "$app/station/"
-cp "$cli" "$updater" "$mar" "$app/station/"
-# Unix ships `stillfail-pion` as a symlink to the multi-call `stillfail-station-pion` binary (0 extra bytes);
-# Windows resolves `stillfail-station-pion.exe` directly in mb-reader.ts because zip does not preserve symlinks.
-[ -n "$win" ] || ln -sf stillfail-station-pion "$app/station/stillfail-pion"
-# (the Helper under each product's name: scripts/native.ts HELPER_APPS)
-[ -z "$helper" ] || cp -R "$(dirname "$helper")"/*" Helper.app" "$app/station/"
-[ -z "$screen" ] || cp "$screen" "$app/station/"
-[ -z "$screen" ] || [ ! -f "$(dirname "$screen")/stillfail-screen-svc.exe" ] || cp "$(dirname "$screen")/stillfail-screen-svc.exe" "$app/station/"
-[ -z "$screen_linux" ] || cp "$screen_linux" "$app/station/"
-[ -z "$tree" ] || cp "$tree" "$app/station/"
+if [ -n "${STILLFAIL_MAC_SIGNED_DIR:-}" ]; then
+  cp -p "$signed_app/mesh/target/release/stillfail-station" "$app/mesh/target/release/stillfail-station"
+  cp -p "$signed_app/station/mesh.node" "$signed_app/station/stillfail-runner" \
+    "$signed_app/station/stillfail-station-pion" "$signed_app/station/stillfail-cli" \
+    "$signed_app/station/stillfail-updater" "$signed_app/station/mar" "$app/station/"
+  cp -p "$signed_app/rescue/stillfail-rescue" "$app/rescue/stillfail-rescue"
+  ln -sf stillfail-station-pion "$app/station/stillfail-pion"
+  cp -Rp "$signed_app/station"/*" Helper.app" "$app/station/"
+else
+  cp "$launcher" "$app/mesh/target/release/stillfail-station$x"
+  # And on Windows the launcher with no window beside it (what install.ps1's scheduled task runs; scripts/native.ts keeps
+  # it in the launcher's artifact).
+  [ -z "$win" ] || cp "$(dirname "$launcher")/stillfail-station-w.exe" "$app/mesh/target/release/"
+  cp "$mesh" "$runner" "$app/station/"
+  [ "$platform" != win32-arm64 ] || cp "$(dirname "$runner")/ghostty-vt.dll" "$app/station/"
+  cp "$rescue" "$app/rescue/stillfail-rescue$x"
+  cp "$station_pion" "$app/station/"
+  cp "$cli" "$updater" "$mar" "$app/station/"
+  # Unix ships `stillfail-pion` as a symlink to the multi-call `stillfail-station-pion` binary (0 extra bytes);
+  # Windows resolves `stillfail-station-pion.exe` directly in mb-reader.ts because zip does not preserve symlinks.
+  [ -n "$win" ] || ln -sf stillfail-station-pion "$app/station/stillfail-pion"
+  # (the Helper under each product's name: scripts/native.ts HELPER_APPS)
+  [ -z "$helper" ] || cp -R "$(dirname "$helper")"/*" Helper.app" "$app/station/"
+  [ -z "$screen" ] || cp "$screen" "$app/station/"
+  [ -z "$screen" ] || [ ! -f "$(dirname "$screen")/stillfail-screen-svc.exe" ] || cp "$(dirname "$screen")/stillfail-screen-svc.exe" "$app/station/"
+  [ -z "$screen_linux" ] || cp "$screen_linux" "$app/station/"
+  [ -z "$tree" ] || cp "$tree" "$app/station/"
+fi
 # macOS asks "find devices on local networks?" (the mesh's mDNS) for the launcher: Node and everything it starts are
 # its. Ad hoc, the grant was its hash's: each new launcher asked again, and every Node it started while unanswered put
 # up one more. The station release job signs the native parts ($STILLFAIL_SIGN_STATION: .github/sign-station.sh), so
 # a grant stays. Not signed is a warning, not a release missed: they are put again as they were (ad hoc), which works.
-if [ "$platform" = darwin-arm64 ] && [ -n "${STILLFAIL_SIGN_STATION:-}" ]; then
+if [ "$platform" = darwin-arm64 ] && [ -z "${STILLFAIL_MAC_SIGNED_DIR:-}" ] && [ -n "${STILLFAIL_SIGN_STATION:-}" ]; then
   # The Helper's agent-desktop before the Helper, which seals it.
   set --
   for bundle in "$app/station"/*" Helper.app"; do

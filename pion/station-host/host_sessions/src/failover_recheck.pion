@@ -42,14 +42,6 @@ fn stored_is_restricted_blocked(stored : Option[base_codec::Json]) -> Bool {
   }
 }
 
-fn protect_restricted_quota(db : sql_db::Db, id : String, incoming : Option[base_codec::Json], stands : Bool) -> Option[base_codec::Json] {
-  if stands {
-    let (_, stored) = status_of(db, id)
-    if stored_is_restricted_blocked(stored) { return None }
-  }
-  incoming
-}
-
 fn quota_keep_standing(stored : Option[base_codec::Json], signed_out : Bool, unanswered : Bool, now : Int64, stands_ms~ : Int64 = QUOTA_STANDS_MS) -> Bool {
   match stored {
     Some(prev) if field(prev, "state") == "ok" && !signed_out && unanswered => {

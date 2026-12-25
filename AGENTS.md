@@ -37,7 +37,7 @@ monoid (also built as still.fail, the same code under its other name: `client/i1
 - For requests from still.fail, use the requester's GitHub account when local `gh` has it. Otherwise use CommaBot and add `Co-authored-by: Name <requester-email>` to commits. For other sources, use the existing `gh` identity without CommaBot.
 - End the PR description with the model(s) used and test frameworks run.
 - Attach before-and-after images for UI changes, plus a short video for animation or timing changes. Upload evidence to GitHub and link it in the PR. Never commit PR-only assets.
-- Merging to `main` deploys beta (`.github/workflows/pipeline.yml`, `scripts/plan.sh`), so keep `main` releasable. Bug fixes merge once latest checks pass. Product or visible changes need owner approval.
+- `main` deploys beta every half hour (`.github/workflows/pipeline.yml`, `scripts/plan.sh`), so keep `main` releasable. Bug fixes merge once latest checks pass. Product or visible changes need owner approval.
 
 ### Commit and pull request messages
 

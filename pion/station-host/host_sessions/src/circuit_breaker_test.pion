@@ -396,7 +396,7 @@ test "circuit: a station that refuses a connect's chat for its circuits alone st
   sched_must(station_sys::write_file_atomic(owner.data + "/config.json", capped.to_bytes(), 384), "no cap again")
   cb_policy(db, 2L, "{\"id\":\"r\",\"match\":{\"kind\":\"turn_account_route\"},\"tiers\":[{\"name\":\"any\"}],\"spilloverOn\":[]}")
   let refusal = CONNECT_REFUSED + why(["acct-a"])
-  sched_must(refusal.contains(CONNECT_CIRCUIT_OPEN) && refusal.contains("CIRCUIT_OPEN: acct-a") && connect_station_said_no(refusal) && !may_have_taken_connect_error(refusal), "a rule's refusal says so too, of a chat never begun: " + refusal)
+  sched_must(refusal.contains(CONNECT_CIRCUIT_OPEN) && refusal.contains("CIRCUIT_OPEN: acct-a") && connect_station_said_no(refusal), "a rule's refusal says so too, of a chat never begun: " + refusal)
   // Unfit but for its circuit as well (no model of its own runs it): neither full nor open.
   cb_policy(db, 3L, "{\"id\":\"r\",\"match\":{\"kind\":\"turn_account_route\"},\"tiers\":[{\"name\":\"gold\",\"constraints\":[\"account.id == \\\"gold\\\"\"]}],\"spilloverOn\":[]}")
   let unfit = why(["acct-a"])

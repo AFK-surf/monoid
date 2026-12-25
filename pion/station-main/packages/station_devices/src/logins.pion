@@ -1,10 +1,9 @@
-// Complete `logins` subdomain (`station/src/logins/{run,relay,pages,index,tool}.ts`):
+// Complete `logins` subdomain (`station/src/logins/{run,relay,index,tool}.ts`):
 // - `LoginRun` state machine backed by pure-Pion `VtTerminal` (1000x40, OSC 10/11 replies,
 //   DSR 6n replies, auto-Enter on `asks_enter`, secret-prompt echo guard, URL/device-code
 //   extraction, stall & timeout handling).
 // - Loopback callback relay validation (`check_callback`, `state_of_callback`, hop-header filter,
 //   address preference order `::1` vs `127.0.0.1`).
-// - `LoginPages` tab tracking with cross-workspace isolation guard.
 // - `LoginsManager` lifecycle (dedup by command, history cap 50, ended cap 20, `again`, `to_code`,
 //   read-only `limited` projection, `slack_page`).
 // - MCP `login` tool masking (`screen_for` hiding URLs -> `<link>` and code -> `<code>`),
@@ -595,87 +594,6 @@ pub fn last_lines(said : String) -> String {
 
 // ── Relay validation (`station/src/logins/relay.ts`) ──
 
-pub struct LoginCallback {
-  pub method : String
-  pub path : String
-  pub headers : Array[(String, String)]
-  pub body_base64 : Option[String]
-}
-
-// ── LoginPages (`station/src/logins/pages.ts`) ──
-
-struct LoginPageTab {
-  key : String
-  target_id : String
-  workspace : Option[String]
-  mut url : Option[String]
-}
-
-pub struct LoginPages {
-  mut available : Bool
-  mut tabs : Array[LoginPageTab]
-  mut next_tab_id : Int
-}
-
-pub fn LoginPages::new(available : Bool) -> LoginPages {
-  LoginPages::{ available, tabs: [], next_tab_id: 1 }
-}
-
-pub fn LoginPages::can(self : LoginPages) -> Bool {
-  self.available
-}
-
-pub fn tab_screen(target_id : String) -> String {
-  "browser:" + target_id
-}
-
-pub fn LoginPages::screen_of(self : LoginPages, key : String) -> Option[String] {
-  for i in 0..<self.tabs.length() {
-    if self.tabs[i].key == key {
-      return Some(tab_screen(self.tabs[i].target_id))
-    }
-  }
-  None
-}
-
-/// Open or reuse a login tab; refuses cross-workspace reuse.
-pub fn LoginPages::open(
-  self : LoginPages,
-  key : String,
-  url : String,
-  workspace : Option[String],
-) -> Result[String, String] {
-  if !self.available {
-    return Err("station browser is not available")
-  }
-  for i in 0..<self.tabs.length() {
-    if self.tabs[i].key == key {
-      if !station_common::opt_str_eq(self.tabs[i].workspace, workspace) {
-        return Err("this login page is already open in another workspace")
-      }
-      return Ok(tab_screen(self.tabs[i].target_id))
-    }
-  }
-  let tid = "tab-" + self.next_tab_id.to_string()
-  self.next_tab_id = self.next_tab_id + 1
-  self.tabs.push(LoginPageTab::{ key, target_id: tid, workspace, url: Some(url) })
-  Ok(tab_screen(tid))
-}
-
-pub fn LoginPages::close(self : LoginPages, key : String) -> Bool {
-  let next : Array[LoginPageTab] = []
-  let mut removed = false
-  for i in 0..<self.tabs.length() {
-    if self.tabs[i].key == key {
-      removed = true
-    } else {
-      next.push(self.tabs[i])
-    }
-  }
-  self.tabs = next
-  removed
-}
-
 // ── LoginsManager (`station/src/logins/index.ts`) ──
 
 struct LoginEntry {
@@ -692,11 +610,10 @@ pub struct LoginsManager {
   mut entries : Array[LoginEntry]
   mut history : Array[LoginView]
   mut next_id : Int
-  pages : Option[LoginPages]
 }
 
-pub fn LoginsManager::new(pages : Option[LoginPages]) -> LoginsManager {
-  LoginsManager::{ entries: [], history: [], next_id: 1, pages }
+pub fn LoginsManager::new() -> LoginsManager {
+  LoginsManager::{ entries: [], history: [], next_id: 1 }
 }
 
 fn validate_command_words(words : Array[String]) -> Result[Array[String], LoginRefused] {
@@ -1098,15 +1015,7 @@ pub fn LoginsManager::finish_timeout(self : LoginsManager, id : String, message 
   None
 }
 
-pub fn LoginsManager::history_views(self : LoginsManager) -> Array[LoginView] { self.history }
-
 fn LoginsManager::record_ended(self : LoginsManager, e : LoginEntry) -> Unit {
-  match self.pages {
-    Some(p) => {
-      let _ = p.close("machine:" + e.run.id)
-    }
-    None => ()
-  }
   let view = self.shown_entry(e)
   let next_hist : Array[LoginView] = [view]
   let mut i = 0
@@ -1124,20 +1033,6 @@ fn LoginsManager::shown_entry(self : LoginsManager, e : LoginEntry) -> LoginView
   let domain = match r.url {
     Some(u) => domain_of(u)
     None => None
-  }
-  let mut screen_id : Option[String] = None
-  let mut can_browser = false
-  match self.pages {
-    Some(p) => {
-      if r.active() {
-        screen_id = p.screen_of("machine:" + r.id)
-        let sp = station_page(r)
-        if (screen_id is Some(_) || sp is Some(_)) && p.can() {
-          can_browser = true
-        }
-      }
-    }
-    None => ()
   }
   let is_loopback = match r.step {
     Some(LoginStep::Loopback) => true
@@ -1166,27 +1061,13 @@ fn LoginsManager::shown_entry(self : LoginsManager, e : LoginEntry) -> LoginView
     ended_at: r.ended_at,
     error: r.error,
     timed_out: r.timed_out,
-    browser: can_browser,
-    screen: screen_id,
+    // (the page in this machine's browser is the browser owner's: who shows the login fills these two in)
+    browser: false,
+    screen: None,
     again: e.again,
     from: e.from,
     by_code: e.by_code is Some(_) && r.active() && is_loopback && r.state != LoginState::Verifying && e.again is None,
   }
-}
-
-fn station_page(r : LoginRun) -> Option[String] {
-  if !r.active() || r.state == LoginState::Verifying {
-    return None
-  }
-  let url = match r.step {
-    Some(LoginStep::Device) => match r.code_url {
-      Some(cu) => Some(cu)
-      None => r.url
-    }
-    Some(LoginStep::Loopback) | Some(LoginStep::Open) => r.url
-    _ => None
-  }
-  if web_page(url) { url } else { None }
 }
 
 /// Read-only member projection (strips URLs, callbacks, codes, errors, browser/screen info).

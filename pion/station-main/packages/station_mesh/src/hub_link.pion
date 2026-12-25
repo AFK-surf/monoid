@@ -139,8 +139,6 @@ pub fn HubCredit::heard(self : HubCredit, bytes : Int, fin : Bool) -> Result[Int
   Ok(delta)
 }
 
-pub fn HubCredit::receive_remaining(self : HubCredit) -> Int64 { self.receive }
-
 pub fn HubCredit::take_receive(self : HubCredit, bytes : Int) -> Result[Unit, String] {
   let n = bytes.to_int64()
   if n > self.receive { return Err("Hub stream exceeds receive credit") }

@@ -726,7 +726,7 @@ fn ClientCore::put_thing_shown(self : ClientCore, station : String, at : PutAt) 
     }
     _ => ()
   }
-  let o = match self.overview_held(station) {
+  let o = match self.overview_held_now(station) {
     Some(o) => o
     None => return base_codec::Json::Null
   }
@@ -1094,7 +1094,7 @@ fn ClientCore::puts_known(self : ClientCore, station : String) -> Unit {
     Some(ev) => ev.overview_read_after()
     None => 0
   }
-  let base = self.overview_held(station)
+  let base = self.overview_held_now(station)
   // (the agents' memory's reads: one superseded is never answered, the one after it answered in its place)
   let memory = match self.memory_docs.held.get(station) {
     Some(d) => d.said

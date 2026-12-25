@@ -27,19 +27,19 @@ test "PoolEgressTcpProxy enforces Basic auth, anti-SSRF, bind(source_ip), fail-c
   let stop_echo = AtomicInt::new(0)
 
   scope(w, fn(s : Scope) -> Unit {
-    spawn(s, fn(w2 : World) -> Unit {
+    spawn(s, fn() -> Unit {
       while stop_echo.load() == 0 {
-        let cfd = tcp_accept(w2, echo_lfd)
+        let cfd = tcp_accept(w, echo_lfd)
         if cfd < 0 { break }
         if stop_echo.load() != 0 {
-          let _ = tcp_close(w2, cfd)
+          let _ = tcp_close(w, cfd)
           break
         }
-        let msg = tcp_read(w2, cfd, 4096)
+        let msg = tcp_read(w, cfd, 4096)
         if msg != "" {
-          let _ = tcp_write(w2, cfd, "ECHO:" + msg)
+          let _ = tcp_write(w, cfd, "ECHO:" + msg)
         }
-        let _ = tcp_close(w2, cfd)
+        let _ = tcp_close(w, cfd)
       }
     })
 
@@ -178,20 +178,20 @@ test "PoolEgressTcpProxy filters mixed DNS and fails closed on non-public DNS un
   let echo_hits = AtomicInt::new(0)
 
   scope(w, fn(s : Scope) -> Unit {
-    spawn(s, fn(w2 : World) -> Unit {
+    spawn(s, fn() -> Unit {
       while stop_echo.load() == 0 {
-        let cfd = tcp_accept(w2, echo_lfd)
+        let cfd = tcp_accept(w, echo_lfd)
         if cfd < 0 { break }
         if stop_echo.load() != 0 {
-          let _ = tcp_close(w2, cfd)
+          let _ = tcp_close(w, cfd)
           break
         }
         let _ = echo_hits.fetch_add(1)
-        let msg = tcp_read(w2, cfd, 4096)
+        let msg = tcp_read(w, cfd, 4096)
         if msg != "" {
-          let _ = tcp_write(w2, cfd, "ECHO:" + msg)
+          let _ = tcp_write(w, cfd, "ECHO:" + msg)
         }
-        let _ = tcp_close(w2, cfd)
+        let _ = tcp_close(w, cfd)
       }
     })
 

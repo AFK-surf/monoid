@@ -91,7 +91,7 @@ struct MemberEvents {
   mut next_ping : Int64
   samples : EventSamples
   // What each device's streams were told last of their overview, by device and language (events.ts `overviewKey`).
-  told_overviews : Map[String,String]
+  told_overviews : Map[String,OverviewDoc]
   // The number each device's overview was last told with, and when the next background change may tell one.
   overviews : OverviewsTold
   // LocalStatus door inbox woken on session/turn/overview changes so `/v1/status?watch=1` pushes debounced updates.
@@ -539,7 +539,7 @@ fn MemberEvents::followed(self : MemberEvents) -> Bool { self.clients.length() >
 
 // The contents depend on the viewer, not on their device. Keep each device's
 // baseline, event number, wire compatibility and patch capabilities separate.
-fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Viewer) -> Option[String], now~ : Option[Int64] = None) -> Unit {
+fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Viewer) -> Option[OverviewDoc], now~ : Option[Int64] = None) -> Unit {
   self.overviews.told_at = overview_now()
   self.overviews.due = -1L
   // (one number for each thing told, however many devices are told the same: events.ts `emitOverviewBatch`)
@@ -558,8 +558,8 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
     }
     "id: " + self.log.run + "." + n.to_string() + "\n" + body
   }
-  let made : Map[String,Option[String]] = Map::new()
-  let views : Map[String, Option[String]] = Map::new()
+  let made : Map[String,Option[OverviewDoc]] = Map::new()
+  let views : Map[String, Option[OverviewDoc]] = Map::new()
   let view_of : Map[String, String] = Map::new()
   let compare = OverviewCompare::new(now)
   let key_rows : Map[String, Bool] = Map::new()
@@ -575,13 +575,13 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
     }
     if c.profile_patch { key_rows.set(key, true) } else { key_table.set(key, true) }
   }
-  let next_baseline : Map[String, String] = Map::new()
+  let next_baseline : Map[String, OverviewDoc] = Map::new()
   for token in self.clients.keys() {
     let c = self.clients[token]
     let key = overview_key(c.ask.viewer,c.lang)
     match made[key] {
       Some(payload) => match self.told_overviews.get(key) {
-        Some(before) if before == payload || compare.change(view_of[key], before, payload).equal => ()
+        Some(before) if before.same(payload) || compare.change(view_of[key], before, payload).equal => ()
         Some(before) => {
           // A `profilePatch` stream is told only rows, whatever else its device has open (events.ts
           // `emitOverviewBatch`). Beside another kind of stream, every stream of the device takes the raw profile
@@ -598,7 +598,7 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
           }
         }
         _ => {
-          let frame = project_sse_piece(c.compat, with_id(key, "event: overview\ndata: " + payload + "\n\n", None, true))
+          let frame = project_sse_piece(c.compat, with_id(key, "event: overview\ndata: " + payload.text() + "\n\n", None, true))
           let _ = c.ask.try_more(frame, false)
           next_baseline.set(key, payload)
         }
@@ -608,7 +608,7 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
   }
   // Record the exact baseline delivered to clients (keeping partial-patch baselines intact so
   // unsent far-future jitter on untouched profiles is still delivered when those profiles cross `now`).
-  let next_told : Map[String, String] = Map::new()
+  let next_told : Map[String, OverviewDoc] = Map::new()
   for key in made.keys() {
     match made[key] {
       Some(payload) => match next_baseline.get(key) {

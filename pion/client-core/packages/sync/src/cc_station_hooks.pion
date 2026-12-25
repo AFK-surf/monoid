@@ -413,6 +413,7 @@ fn ClientCore::wire_station_hooks(
   events.rd.held = self.overview_readings
   events.rd.on_written_alone = fn(st : String, table : String, before : Int64, after : Int64) -> Unit { self.carry_other_stations(st, table, before, after) }
   events.rd.on_changed = fn(st : String, counts : Bool, running : Bool, connects : Bool, updates : Bool) -> Unit { self.overview_readings_changed(st, counts_moved=counts, running_moved=running, connects_moved=connects, updates_moved=updates) }
+  events.rd.on_updates_held = fn(st : String, updates : Array[base_codec::Json]) -> Unit { self.overview_updates_held(st, updates) }
   events.rd.on_profiles_changed = fn(st : String) -> Unit { self.overview_profile_readings_changed(st) }
   events.on_opened_table_written = fn(st : String, keys : Array[String], before : Int64, after : Int64) -> Unit { self.advance_opened_table(st, keys, before, after) }
   events.on_opened_rows_committed = fn(st : String, rows : Array[RowTold], before_gen : Int64, after_gen : Int64, archived : ArchivedTold, span : (Int64, Int64)) -> Unit {

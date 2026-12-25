@@ -45,7 +45,4 @@ test "transient policy: the table both stations answer a failure that may pass w
       panic("transient_step(" + reason + ", went=" + went.to_string() + ", tries=" + tries.to_string() + ") = " + got + ", want " + want)
     }
   }
-  if !transient_notice_due(false) || transient_notice_due(true) {
-    panic("a run of retries is told once")
-  }
 }

@@ -10,8 +10,6 @@ pub let HOST_QUARTER_MS : Int64 = 900000L
 pub let HOST_RETENTION_QUARTERS : Int64 = 3360L // 35 days * 96 quarters/day
 pub let HOST_MAX_GAP_MS : Int64 = 60000L
 pub let HOST_ACTIVE_FLUSH_MS : Int64 = 60000L
-pub let HOST_CPU_WINDOW_MS : Int64 = 60000L
-pub let HOST_CPU_BEAT_MS : Int64 = 15000L
 
 pub struct CpuSegment {
   pub start_ms : Int64
@@ -289,45 +287,4 @@ pub fn has_active_workload(db : sql_db::Db) -> Bool {
     Ok(Some(r)) => row_i64(r, "active", 0L) != 0L
     _ => false
   }
-}
-
-struct CpuTickPoint {
-  at_ms : Int64
-  busy_ticks : Int64
-  total_ticks : Int64
-}
-
-struct HeldMemory {
-  used_kib : Int64
-  total_kib : Int64
-  sampled_at : Int64
-}
-
-/// In-memory beat accumulator matching `HostWorkloadAccumulator` in `station/src/store/host-15m.ts`.
-pub struct HostWorkloadAccumulator {
-  mut prev_cpu : Option[CpuTickPoint]
-  window_cpu : Array[CpuTickPoint]
-  mut prev_mem_at : Option[Int64]
-  mut held_mem : Option[HeldMemory]
-  mut last_flush_at : Int64
-  mut last_flushed_quarter : Option[Int64]
-  cpu_buf : Array[CpuSegment]
-  mem_buf : Array[MemSegment]
-}
-
-pub fn HostWorkloadAccumulator::new() -> HostWorkloadAccumulator {
-  HostWorkloadAccumulator::{
-    prev_cpu: None,
-    window_cpu: [],
-    prev_mem_at: None,
-    held_mem: None,
-    last_flush_at: -1000000000000L,
-    last_flushed_quarter: None,
-    cpu_buf: [],
-    mem_buf: [],
-  }
-}
-
-pub fn HostWorkloadAccumulator::has_pending(self : HostWorkloadAccumulator) -> Bool {
-  self.cpu_buf.length() > 0 || self.mem_buf.length() > 0
 }

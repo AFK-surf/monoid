@@ -456,6 +456,35 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
           // (its account's quota spent, and two stations it can go on at; stopped or gone on: neither)
           let quota = with_quota_turn(rich_chat(f.older), true, f.step > 0)
           if f.step > 0 { quota } else { with_switch_station(quota) }
+        } else if f.mode == "chat-stuck-activating" {
+          let quota = with_quota_turn(rich_chat(f.older), true, false)
+          let en = sf::language() == "en"
+          let mv = codec::Json::Object(collections::ordered_map_from_array([
+            ("to", codec::Json::String("Maple")),
+            ("text", codec::Json::String(if en { "Moving to “Maple”: you can send once it is there" } else { "正在迁移到「Maple」，迁完前暂不能发送" })),
+            ("held", codec::Json::False),
+            ("detail", codec::Json::String(if en { "Waiting for the new station to open the chat" } else { "正在等待新站打开对话" })),
+          ]))
+          match with_handoff_stage(quota, "activating", 2, 2, "Maple") {
+            codec::Json::Object(m) => {
+              let o = m.copy()
+              o.set("moving", mv)
+              codec::Json::Object(o)
+            }
+            v => v
+          }
+        } else if f.mode == "chat-stuck-switching" {
+          let quota = with_quota_turn(rich_chat(f.older), true, false)
+          let stuck = with_switch_station(quota)
+          if f.step == 1 {
+            stuck
+          } else if f.step == 3 {
+            with_handoff_stage(stuck, "contacting", 0, 0, "Maple")
+          } else if f.step == 4 {
+            with_handoff_stage(stuck, "transferring", 0, 0, "Maple")
+          } else {
+            with_handoff_stage(stuck, "transferring", 1, 2, "Maple")
+          }
         } else if f.mode.starts_with("chat-suggest") {
           suggest_chat()
         } else if f.mode == "chat-done" {
@@ -537,20 +566,23 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
       } else if cm_st1 {
         st1_pairs.push(("consoleManaged", codec::Json::True))
       }
-      let peer_up = away || f.mode == "station-chats-batch" || f.mode == "chat-switch-station" || f.mode == "chat-stuck"
+      let peer_up = away || f.mode == "station-chats-batch" || f.mode == "chat-switch-station" || f.mode == "chat-stuck" || f.mode == "chat-stuck-switching" || f.mode == "chat-stuck-activating"
       let rows : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array(st1_pairs)), codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st2")), ("id", codec::Json::String("st2")), ("name", codec::Json::String("Maple")), (// (in the chat-handoff modes marked by an emoji, as the workspace of real size's stations are: what its pick
         // lays out the same there as here, real_size_test's)
         "icon", if away { codec::Json::String("") } else { codec::Json::String("glyph:laptop:teal") }), ("emoji", if away { codec::Json::String("🍁") } else { codec::Json::String("") }), (// (up in the chat-handoff modes, the station to go on with Willow's chat on)
         "stateText", if peer_up { codec::Json::String("") } else { codec::Json::String("3 小时前在线") }), ("problems", if peer_up { codec::Json::Array([]) } else { codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("away")), ("level", codec::Json::String("red")), ("text", codec::Json::String("离线：在该机器上打开 still.fail 即可重新连接"))]))]) }), ("online", (if peer_up { codec::Json::True } else { codec::Json::False })), ("version", codec::Json::String("0.1.4765")), ("host", codec::Json::Object(collections::ordered_map_from_array([("identity", codec::Json::String("Mac Studio · Apple M2 Max")), ("meters", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("short", codec::Json::String("CPU")), ("left", codec::Json::Number(Double::from_bits(0x4055000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok")), ("remaining", codec::Json::String("空闲 84%")), ("big", codec::Json::String("84")), ("unit", codec::Json::String("%")), ("title", codec::Json::String("CPU 空闲")), ("total", codec::Json::String("负载 1.8"))])), codec::Json::Object(collections::ordered_map_from_array([("short", codec::Json::String("内存")), ("left", codec::Json::Number(Double::from_bits(0x4050800000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok")), ("remaining", codec::Json::String("剩 42 G")), ("big", codec::Json::String("42")), ("unit", codec::Json::String("GB")), ("title", codec::Json::String("内存剩")), ("total", codec::Json::String("共 64 GB"))])), codec::Json::Object(collections::ordered_map_from_array([("short", codec::Json::String("磁盘")), ("left", codec::Json::Number(Double::from_bits(0x404E000000000000UL.reinterpret_as_int64()), Option::None)), ("level", codec::Json::String("ok")), ("remaining", codec::Json::String("剩 1.2 T")), ("big", codec::Json::String("1.2")), ("unit", codec::Json::String("TB")), ("title", codec::Json::String("磁盘剩")), ("total", codec::Json::String("共 2 TB"))]))])), ("uptimeText", codec::Json::String("已运行 5 天")), ("madeOf", codec::Json::String("Apple M2 Max · 12 核 · arm64 · macOS 26.1 · maple.local"))]))), ("net", codec::Json::Object(collections::ordered_map_from_array([("via", codec::Json::String("direct")), ("path", codec::Json::String("直连")), ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("24 ms")), ("level", codec::Json::String("ok"))])))]))), ("overview", fixture_station_drive(false))]))]
       // (the chat-handoff modes: others to go on with, as many to choose among as the workspace of real size has)
-      if f.mode.starts_with("chat-handoff") || f.mode.starts_with("chat-moving") || f.mode == "station-chats-batch" || f.mode == "chat-switch-station" || f.mode == "chat-stuck" {
+      if f.mode.starts_with("chat-handoff") || f.mode.starts_with("chat-moving") || f.mode == "station-chats-batch" || f.mode == "chat-switch-station" || f.mode == "chat-stuck" || f.mode == "chat-stuck-switching" || f.mode == "chat-stuck-activating" {
         for x in [("st3", "Cedar", "🌲"), ("st4", "Birch", "🌳"), ("st5", "Ash", "🎛️")] {
           rows.push(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/" + x.0)), ("id", codec::Json::String(x.0)), ("name", codec::Json::String(x.1)), ("emoji", codec::Json::String(x.2)), ("stateText", codec::Json::String("")), ("problems", codec::Json::Array([])), ("online", codec::Json::True)])))
         }
       }
       // (the modes that switch a chat to another station: only stations that can, settings' station_switches_chats)
-      if f.mode == "station-chats-batch" || f.mode == "chat-switch-station" || f.mode == "chat-stuck" {
+      if f.mode == "station-chats-batch" || f.mode == "chat-switch-station" || f.mode == "chat-stuck" || f.mode == "chat-stuck-switching" || f.mode == "chat-stuck-activating" {
         return Some(codec::Json::Array(collections::arr_map(rows, fixture_switching_station)))
+      }
+      if newchat_lists_stations(f.mode) {
+        return Some(codec::Json::Array(newchat_station_rows(rows)))
       }
       Some(codec::Json::Array(rows))
     }
@@ -1387,6 +1419,8 @@ pub fn fixture_chat_call(f : Fixture, name : String, params : codec::Json) -> Op
     "chat.relay" => Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("place", codec::Json::String("#dev"))]))))
     "chat.skills" => Some(Ok(fix_chat_skills(p)))
     "chat.suggest" => Some(Ok(fixture_suggested(f.mode)))
+    "suggest.preference" => Some(Ok(settings::obj([("available", codec::Json::True), ("enabled", codec::Json::True)])))
+    "suggest.setPreference" => Some(Ok(settings::obj([("available", codec::Json::True), ("enabled", if settings::flag(p, "enabled") { codec::Json::True } else { codec::Json::False })])))
     // (chat-cc: a thread its words are copied to ticked or not, as the core keeps it: with_cc reads it)
     // (chat-cc: a thread its words are copied to ticked or not, as the core keeps it: with_cc reads it)
     "chat.cc" => {
@@ -3257,6 +3291,24 @@ pub fn with_switch_station(v : codec::Json) -> codec::Json {
       ])))
       // (2 h 14 min on the made-up core's clock)
       o.set("refillsAt", codec::Json::Number(8040000.0, Option::None))
+      codec::Json::Object(o)
+    }
+    _ => v
+  }
+}
+
+///|
+/// Attach `handoffStage` for switch-station dialog progress tests and offscreen pictures.
+pub fn with_handoff_stage(v : codec::Json, stage : String, done : Int, total : Int, to_name : String) -> codec::Json {
+  match v {
+    codec::Json::Object(m) => {
+      let o = m.copy()
+      o.set("handoffStage", codec::Json::Object(collections::ordered_map_from_array([
+        ("stage", codec::Json::String(stage)),
+        ("done", codec::Json::Number(done.to_double(), Option::None)),
+        ("total", codec::Json::Number(total.to_double(), Option::None)),
+        ("toName", codec::Json::String(to_name)),
+      ])))
       codec::Json::Object(o)
     }
     _ => v

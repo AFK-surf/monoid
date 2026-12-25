@@ -184,10 +184,10 @@ test "hand_chat_out refuses to overwrite an existing handed_over row at commit t
       Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
     }
   }
-  let ask_file = fn(_req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+  let ask_file = sent_plain(fn(_req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
     let _ = f.close()
     Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
-  }
+  })
   let hooks = HandoverHooks::{
     hold: fn(_k : String) -> Bool { true },
     release: fn(_k : String) -> Unit { () },

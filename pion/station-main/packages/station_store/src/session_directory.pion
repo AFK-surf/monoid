@@ -215,16 +215,6 @@ fn has_prefix_at(s : String, pos : Int, pref : String) -> Bool {
   true
 }
 
-/// Resolves which live session workspace is named in each argument line (`session-directory.ts` `sessionDirectoryArguments`).
-/// Returns `Ok(None)` when the index is unready, dirty journal > 64, or input exceeds safety bounds.
-pub fn session_directory_arguments(
-  db : sql_db::Db,
-  lines : Array[String],
-  home : String,
-) -> Result[Option[Map[String, String]], sql_db::SqlError] {
-  Ok(session_directory_arguments_with_need(db, lines, home)?.0)
-}
-
 /// `session_directory_arguments` with whether its builder is wanted: past 32 live sessions, the index missing, behind
 /// or its journal past what it reads over (session-directory-builder.ts `findArguments`), never for input past the
 /// bounds, which a build would not change.

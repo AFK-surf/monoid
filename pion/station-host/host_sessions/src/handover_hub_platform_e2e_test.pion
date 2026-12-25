@@ -206,9 +206,9 @@ test "hub_handover_in_with -> HandIns::answer_from -> handover_routes_with e2e f
         ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(req), bytes, flushing=Some(hhp_noop_flush))
       }
     },
-    fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
       ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(req), None, spool=hhp_spooled(dir_b, f), flushing=Some(hhp_noop_flush))
-    },
+    }),
     routes=Some(routes_cb),
   )
   ins.release_all_update_holds()

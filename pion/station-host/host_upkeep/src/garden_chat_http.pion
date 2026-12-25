@@ -342,3 +342,65 @@ fn garden_suggested(body : String) -> Result[Array[String], GardenApiErr] {
   }
   Ok(out)
 }
+
+/// Path (with optional encoded `email` query) for Garden's prompt suggestion preference endpoint.
+pub fn garden_prompt_pref_path(email : String) -> String {
+  let who = email.trim()
+  if who == "" { "/api/v1/prompts/preference" }
+  else { "/api/v1/prompts/preference?email=" + station_common::encode_uri_component(who) }
+}
+
+/// Request JSON body for `PUT /api/v1/prompts/preference`.
+pub fn garden_prompt_pref_body(enabled : Bool, email : String) -> String {
+  let fields : Array[(String, base_codec::Json)] = [("enabled", base_codec::json_bool(enabled))]
+  let who = email.trim()
+  if who != "" { fields.push(("email", base_codec::json_str(who))) }
+  base_codec::json_stringify(base_codec::json_obj(fields))
+}
+
+fn garden_prompt_pref_parse(body : String, label : String) -> Result[(Bool, Bool), GardenApiErr] {
+  let j = match gc_parse_json(body) {
+    Some(v) => v
+    None => return Err(GardenApiErr::Retryable(200, "invalid JSON from " + label, None))
+  }
+  let enabled = match base_codec::json_get(j, "enabled") {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => true
+  }
+  let ws_on = match base_codec::json_get(j, "workspace_enabled") {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => true
+  }
+  Ok((ws_on, enabled))
+}
+
+/// `GET <origin>/api/v1/prompts/preference[?email=...]`: returns `(workspace_enabled, enabled)`.
+/// Older Garden servers (404) or workspaces with prompt suggestions off (409) answer `(false, true)`.
+pub fn garden_prompt_preference_get(
+  w : World,
+  origin : String,
+  token : String,
+  email : String,
+  stop : host_runtime::CancelToken,
+) -> Result[(Bool, Bool), GardenApiErr] {
+  let url = origin + garden_prompt_pref_path(email)
+  let resp = garden_http_do(w, url, "GET", token, "", "", Bytes::new(0), stop, timeout_ms=GARDEN_DEFAULT_HTTP_TIMEOUT_MS)?
+  if resp.status == 404 || resp.status == 409 { return Ok((false, true)) }
+  if resp.status != 200 { return Err(garden_classify_err(resp)) }
+  garden_prompt_pref_parse(resp.body, "GET /prompts/preference")
+}
+
+/// `PUT <origin>/api/v1/prompts/preference` with `{"enabled":...,"email":...}`: returns `(workspace_enabled, enabled)`.
+pub fn garden_prompt_preference_set(
+  w : World,
+  origin : String,
+  token : String,
+  email : String,
+  enabled : Bool,
+  stop : host_runtime::CancelToken,
+) -> Result[(Bool, Bool), GardenApiErr] {
+  let body = garden_prompt_pref_body(enabled, email)
+  let resp = garden_http_do(w, origin + "/api/v1/prompts/preference", "PUT", token, "application/json", "", body.to_bytes(), stop, timeout_ms=GARDEN_DEFAULT_HTTP_TIMEOUT_MS)?
+  if resp.status != 200 { return Err(garden_classify_err(resp)) }
+  garden_prompt_pref_parse(resp.body, "PUT /prompts/preference")
+}

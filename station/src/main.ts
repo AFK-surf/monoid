@@ -27,7 +27,7 @@ import { createStationShutdown } from "./ops/shutdown.ts";
 import { HELD, heldBy } from "./ops/held.ts";
 import { watchDarkWake } from "./ops/power.ts";
 import { hearLines, log } from "./ops/log.ts";
-import { exitWords, recordNodeCrash, reportLauncherEvents, reportNodeCrash } from "./ops/launcher-events.ts";
+import { exitWords, recordNodeCrash, sayWhatWasLeft } from "./ops/launcher-events.ts";
 import { stationLog } from "./ops/log-export.ts";
 import { Forewarn, lookAt } from "./ops/forewarn.ts";
 import { pressureNow, pressureSince } from "./ops/pressure.ts";
@@ -226,7 +226,7 @@ function run() {
   // What brings the process down said in its log first: an exception nobody caught, or a promise's rejection nobody
   // handled, which Node ends the process with as well (a monitor, so it still ends as it did). The log's upload has no
   // time to send it before the process ends, so the first cause is kept in <data>/run/node-crash.json as well, and the
-  // next station says it (ops/launcher-events.ts `reportNodeCrash`).
+  // next station says it (ops/launcher-events.ts `sayWhatWasLeft`).
   let crashRecorded = false;
   const recordCrash = (origin: string, error: string) => {
     if (crashRecorded) return;
@@ -256,7 +256,7 @@ function run() {
   const stationId = () => stationKey;
   // Every line to still.fail, scrubbed, unless config.json turns it off (telemetry.logs: false); sent once the mesh is up.
   stationLog.configure({
-    enabled: () => settings.raw()?.telemetry?.logs !== false, station: stationId, version,
+    enabled: () => settings.raw()?.telemetry?.logs !== false, station: stationId, version, data,
     os: platform.buildOs ?? platform.os, arch: process.arch, runtime: "nodejs", role: asRig ? "rig" : "station",
   });
   hearLines((line) => stationLog.add(line));
@@ -489,10 +489,9 @@ function run() {
     takingOver((yield* Previous).gone, sayHealth);
     log.info("station", asRig ? "rig up" : "station up", { version: version(), data });
     (yield* AdminHost).markWorkloadFlushReady();
-    // What the launcher did to recover while none was up (lifecycle.rs `record`): said in this log, once.
-    void reportLauncherEvents(data).catch(() => {});
-    // What ended the process before this one, if it was a fatal error (`recordCrash` above): said in this log, once.
-    void reportNodeCrash(data).catch(() => {});
+    // What the launcher did to recover while none was up, and what ended the process before this one, if it was a fatal
+    // error (`recordCrash` above): said in this log.
+    void sayWhatWasLeft(data).catch(() => {});
     // Where the memory goes, in MB: the main thread's (and resident), and each reader's heap. Every ten minutes, or
     // every ten seconds with STILLFAIL_MEMLOG (for measuring).
     // `stillfail heap`: a snapshot of this thread's heap, asked for from the command line.

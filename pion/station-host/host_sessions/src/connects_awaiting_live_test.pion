@@ -47,7 +47,7 @@ test "a connect whose chat is on its way keeps what it hears, begins no chat for
   station_sys::set_world(w)
   let (db, dir, owner) = caw_station("live")
   // (as `connect.take` left it: waiting for the chat it came before)
-  sched_must(host_upkeep::awaiting_add(dir, "connect-team", ["chat:k1"]) == Ok(true), "waits for chat:k1")
+  sched_must(host_upkeep::awaiting_add_exact(dir, "connect-team", ["chat:k1"]).unwrap_or([]) == ["chat:k1"], "waits for chat:k1")
   let one = caw_event("one", "100.1", Channel::new(1))
   let two = caw_event("two", "100.2", Channel::new(1))
   let (ack1, ack2) = (one.ack, two.ack)
@@ -72,7 +72,7 @@ test "a connect whose chat is on its way keeps what it hears, begins no chat for
 test "a Slack stop kept for a chat on its way is taken as a stop once the chat is here, never as its thread's message" (w : World) {
   station_sys::set_world(w)
   let (db, dir, owner) = caw_station("stop")
-  sched_must(host_upkeep::awaiting_add(dir, "connect-team", ["chat:k1"]) == Ok(true), "waits for chat:k1")
+  sched_must(host_upkeep::awaiting_add_exact(dir, "connect-team", ["chat:k1"]).unwrap_or([]) == ["chat:k1"], "waits for chat:k1")
   let one = caw_event("one", "100.1", Channel::new(1))
   let halt = host_connects::ConnectInboundEvent::{ ..caw_event("", "100.5", Channel::new(1)), kind: "slack-stop", is_mention: false }
   let (ack1, ack2) = (one.ack, halt.ack)

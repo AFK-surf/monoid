@@ -1246,6 +1246,7 @@ fn place_kind(place : String) -> String {
     "usage" => "usage"
     "archive" => "archive"
     "vault" => "vault"
+    "monoid-link" => "monoid-link"
     _ => "other"
   }
 }
@@ -2027,6 +2028,7 @@ pub fn back_label(p : Page) -> String {
     Page::Place("remote") => sf::t("web-main.rail.remote")
     Page::Place("usage") => sf::t("web-pages.settings.nav.usage")
     Page::Place("vault") => sf::t("android-settings.vault.title")
+    Page::Place("monoid-link") => sf::t("android-misc.bar.place.monoid-link")
     .WebPage(at) => web_page_title(at)
     _ => sf::t("common.back")
   }

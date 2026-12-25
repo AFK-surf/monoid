@@ -506,3 +506,234 @@ test("recheckProfile still runs check to discover recovery when Claude was alrea
   assert.equal(checkCalls.get("cc2") ?? 0, 1, "recheckProfile must run check when readQuota is skipped");
   assert.equal(rig2.accounts.health("cc2").check?.state, "ok", "cc2 recovered from login state");
 });
+
+test("claudeRateLimit losslessly updates local OAuth subscriptions, skips borrowed/machine/restricted/login/authRevoked/stale-token, and preserves setup-token contract", async (t) => {
+  const { accounts, time, now, data, store } = makeRig(t, {
+    profiles: [
+      { id: "cc-oauth", name: "OAuth", runtime: "claude", home: "homes/cc-oauth", access: { kind: "subscription" } },
+      { id: "cc-unavail", name: "Unavail", runtime: "claude", home: "homes/cc-unavail", access: { kind: "subscription" } },
+      { id: "cc-borrowed", name: "Borrowed", runtime: "claude", home: "homes/cc-borrowed", access: { kind: "subscription" }, share: { borrowed: true, host: "h1", id: "s1" } },
+      { id: "cc-machine", name: "Machine", runtime: "claude", home: "homes/cc-machine", machine: true, access: { kind: "subscription" } },
+      { id: "cc-restricted", name: "Restricted", runtime: "claude", home: "homes/cc-restricted", access: { kind: "subscription" } },
+      { id: "cc-login", name: "Login", runtime: "claude", home: "homes/cc-login", access: { kind: "subscription" } },
+      { id: "cc-revoked", name: "Revoked", runtime: "claude", home: "homes/cc-revoked", access: { kind: "subscription" } },
+      { id: "cc-setup", name: "Setup", runtime: "claude", home: "homes/cc-setup", access: { kind: "subscription" } },
+    ],
+    seedStatus: (st) => {
+      const rich = {
+        state: "ok" as const,
+        checkedAt: BASE - 2 * MIN,
+        detail: null,
+        plan: "max",
+        extraUsage: true,
+        resets: [{ kind: "five_hour", left: 2, expiries: [BASE + 24 * HOUR] }],
+        resetCount: 2,
+        resetExpiries: [BASE + 24 * HOUR],
+        windows: [
+          { label: "5 小时", kind: "rolling" as const, usedPercent: 10, resetsAt: BASE + 3 * HOUR, minutes: 300 },
+          { label: "每周", kind: "weekly" as const, usedPercent: 20, resetsAt: BASE + 24 * HOUR, minutes: 10080 },
+          { label: "每周 · Custom", kind: "weekly" as const, group: "Custom", scope: "Custom", usedPercent: 17, resetsAt: null, minutes: 10080 },
+        ],
+        scoped: [
+          { label: "每周 · Fable", kind: "weekly" as const, group: "Fable", scope: "Fable", usedPercent: 82, resetsAt: BASE + 24 * HOUR, minutes: 10080 },
+        ],
+      };
+      for (const id of ["cc-oauth", "cc-borrowed", "cc-machine", "cc-login", "cc-revoked", "cc-setup"]) st.setProfileQuota(id, rich);
+      st.setProfileQuota("cc-unavail", { state: "unavailable", windows: [], detail: "net", checkedAt: BASE - 2 * MIN });
+      st.setProfileQuota("cc-restricted", { state: "blocked", restricted: true, windows: [], detail: "restricted", checkedAt: BASE - 2 * MIN });
+      st.setProfileCheck("cc-login", { state: "login", detail: "expired", models: null, checkedAt: BASE - 2 * MIN });
+    },
+  });
+
+  const writeCreds = (id: string, oauth: Record<string, unknown>) => {
+    const dir = join(data, "homes", id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, ".credentials.json"), JSON.stringify({ claudeAiOauth: oauth }));
+  };
+  const exp = BASE + HOUR;
+  writeCreds("cc-oauth", { accessToken: "tok-o", refreshToken: "rt-o", scopes: ["user:inference", "user:profile"], expiresAt: exp });
+  writeCreds("cc-unavail", { accessToken: "tok-u", refreshToken: "rt-u", scopes: ["user:inference", "user:profile"], expiresAt: exp });
+  writeCreds("cc-borrowed", { accessToken: "tok-b", scopes: ["user:inference"], expiresAt: exp });
+  writeCreds("cc-machine", { accessToken: "tok-m", refreshToken: "rt-m", scopes: ["user:inference", "user:profile"], expiresAt: exp });
+  writeCreds("cc-restricted", { accessToken: "tok-r", refreshToken: "rt-r", scopes: ["user:inference", "user:profile"], expiresAt: exp });
+  writeCreds("cc-login", { accessToken: "tok-l", refreshToken: "rt-l", scopes: ["user:inference", "user:profile"], expiresAt: exp });
+  writeCreds("cc-revoked", { accessToken: "tok-v", refreshToken: "rt-v", scopes: ["user:inference", "user:profile"], expiresAt: exp });
+  writeCreds("cc-setup", { accessToken: "tok-s", scopes: ["user:inference"], expiresAt: exp });
+
+  // Mark cc-revoked as authRevoked without check.state === "login".
+  (accounts as any).authRevoked.set("cc-revoked", BASE - MIN);
+
+  await time.adjust(BASE);
+  const info = {
+    unifiedWindows: {
+      five_hour: { utilization: 0.42, status: "allowed" }, // resetsAt omitted -> preserves unexpired BASE + 3h
+      seven_day: { utilization: 0.55, status: "allowed" },
+      seven_day_opus: { utilization: 0.12, status: "allowed" },
+      seven_day_sonnet: { utilization: 0.33, status: "allowed" },
+    },
+  };
+
+  // 0) Missing (adopted) or stale/swapped token is rejected immediately.
+  await accounts.claudeRateLimit("cc-oauth", info);
+  await accounts.claudeRateLimit("cc-oauth", info, "");
+  await accounts.claudeRateLimit("cc-oauth", info, "tok-stale");
+  assert.notEqual(accounts.health("cc-oauth").quota?.checkedAt, BASE, "missing/stale token must not update");
+
+  // 1) Normal OAuth: lossless merge, preserves top-level scoped (Fable), non-standard window, unexpired resetsAt, resets/resetCount/resetExpiries/plan/extraUsage, NO seenAt.
+  await accounts.claudeRateLimit("cc-oauth", info, "tok-o");
+  const qOauth = accounts.health("cc-oauth").quota!;
+  assert.equal(qOauth.state, "ok");
+  assert.equal(qOauth.seenAt, undefined, "normal OAuth must not write seenAt");
+  assert.equal(qOauth.plan, "max");
+  assert.equal(qOauth.extraUsage, true);
+  assert.equal(qOauth.resetCount, 2);
+  assert.deepEqual(qOauth.resetExpiries, [BASE + 24 * HOUR]);
+  assert.equal(qOauth.resets?.length, 1);
+  assert.equal(qOauth.windows.find((w: { label: string }) => w.label === "5 小时")?.usedPercent, 42);
+  assert.equal(qOauth.windows.find((w: { label: string }) => w.label === "5 小时")?.resetsAt, BASE + 3 * HOUR, "unexpired resetsAt preserved when omitted");
+  assert.equal(qOauth.windows.find((w: { label: string }) => w.label === "每周")?.usedPercent, 55);
+  assert.equal(qOauth.windows.find((w: { label: string }) => w.label === "每周 · Opus")?.usedPercent, 12);
+  assert.equal(qOauth.windows.find((w: { label: string }) => w.label === "每周 · Sonnet")?.usedPercent, 33);
+  assert.equal(qOauth.windows.find((w: { scope?: string }) => w.scope === "Custom")?.usedPercent, 17, "non-standard window in windows preserved");
+  assert.equal(qOauth.scoped?.find((w: { scope?: string }) => w.scope === "Fable")?.usedPercent, 82, "top-level scoped Fable window preserved");
+
+  // 1b) Non-ok (unavailable) -> ok establishes fresh reading without seenAt.
+  await accounts.claudeRateLimit("cc-unavail", info, "tok-u");
+  const qUnavail = accounts.health("cc-unavail").quota!;
+  assert.equal(qUnavail.state, "ok");
+  assert.equal(qUnavail.seenAt, undefined, "unavailable -> ok must not write seenAt");
+  assert.equal(qUnavail.windows.find((w: { label: string }) => w.label === "5 小时")?.usedPercent, 42);
+
+  // 2) Borrowed, machine, restricted, login, authRevoked: skipped completely.
+  for (const [id, tok] of [["cc-borrowed", "tok-b"], ["cc-machine", "tok-m"], ["cc-restricted", "tok-r"], ["cc-login", "tok-l"], ["cc-revoked", "tok-v"]] as const) {
+    await accounts.claudeRateLimit(id, info, tok);
+    const q = accounts.health(id).quota!;
+    assert.notEqual(q.checkedAt, BASE, `${id} must not be updated by claudeRateLimit`);
+  }
+  assert.equal(accounts.health("cc-restricted").quota?.restricted, true);
+
+  // 3) Setup-token: preserves original contract (writes seenAt, does not preserve /api/oauth/usage-only fields).
+  await accounts.claudeRateLimit("cc-setup", info, "tok-s");
+  const qSetup = accounts.health("cc-setup").quota!;
+  assert.equal(qSetup.seenAt, BASE, "setup-token writes seenAt");
+  assert.equal(qSetup.windows.find((w: { label: string }) => w.label === "5 小时")?.usedPercent, 42);
+  assert.equal(qSetup.plan, undefined, "setup-token does not mix /api/oauth/usage fields");
+  assert.equal(qSetup.scoped, undefined, "setup-token does not mix scoped");
+  void store;
+  void now;
+});
+
+test("claudeRateLimit OAuth 60s write throttle, 100% steady-state & sub-minute jitter dedup, 5h..7h deferral, Retry-After preservation, !following no-spin, and lentHealth alignment", async (t) => {
+  let quotaCalls = 0;
+  let rand = 0.5;
+  let isFollowing = true;
+  let nextRetryAfterMs: number | undefined;
+  const { accounts, time, now, data, store } = makeRig(t, {
+    profiles: [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "subscription" } }],
+    random: () => rand,
+    following: () => isFollowing,
+    seedStatus: (st) => {
+      st.setProfileQuota("cc", {
+        state: "ok",
+        checkedAt: BASE - 2 * MIN,
+        detail: null,
+        windows: [{ label: "5 小时", kind: "rolling", usedPercent: 10, resetsAt: BASE + 3 * HOUR + 504, minutes: 300 }],
+      });
+    },
+    quota: async () => {
+      quotaCalls++;
+      if (nextRetryAfterMs !== undefined) {
+        const ra = nextRetryAfterMs;
+        nextRetryAfterMs = undefined;
+        return { state: "unavailable", windows: [], detail: "rate limited", checkedAt: now(), unanswered: true, retryAfterMs: ra };
+      }
+      return { state: "ok", windows: [{ label: "5 小时", kind: "rolling", usedPercent: 15, resetsAt: null, minutes: 300 }], detail: null, checkedAt: now() };
+    },
+  });
+  const dir = join(data, "homes", "cc");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "tok", refreshToken: "rt", scopes: ["user:inference", "user:profile"], expiresAt: BASE + HOUR } }));
+
+  let changedCount = 0;
+  accounts.onChange(() => { changedCount++; });
+
+  await time.adjust(BASE);
+  const resetSec = Math.floor((BASE + 3 * HOUR) / 1000);
+  const ev30 = { unifiedWindows: { five_hour: { utilization: 0.30, status: "allowed", resetsAt: resetSec } } };
+  const ev30Jitter = { unifiedWindows: { five_hour: { utilization: 0.30, status: "allowed", resetsAt: resetSec + 0.504 } } };
+  const ev35 = { unifiedWindows: { five_hour: { utilization: 0.35, status: "allowed", resetsAt: resetSec } } };
+  const ev100 = { unifiedWindows: { five_hour: { utilization: 1.0, status: "rejected", resetsAt: resetSec } } };
+
+  // 1) Value change writes immediately, broadcasts changed(), and defers active polling to +6h (rand=0.5).
+  await accounts.claudeRateLimit("cc", ev30, "tok");
+  assert.equal(changedCount, 1);
+  assert.equal(store.profileStatus().get("cc")?.quota?.checkedAt, BASE);
+
+  // 2) Identical value (including sub-minute resetsAt jitter .504Z vs .000Z) within 60s (+30s): skips SQLite write & broadcast, does NOT re-roll claudeDue.
+  rand = 1.0;
+  await time.adjust(30_000);
+  await accounts.claudeRateLimit("cc", ev30Jitter, "tok");
+  assert.equal(changedCount, 1, "identical with sub-minute resetsAt jitter within 60s must not broadcast");
+  assert.equal(store.profileStatus().get("cc")?.quota?.checkedAt, BASE, "identical within 60s must not write DB");
+
+  // 3) Identical value at >=60s (+60s total): writes through.
+  await time.adjust(30_000);
+  await accounts.claudeRateLimit("cc", ev30, "tok");
+  assert.equal(changedCount, 2);
+  assert.equal(store.profileStatus().get("cc")?.quota?.checkedAt, BASE + 60_000);
+
+  // 4) Value change within 60s (+10s): writes immediately.
+  await time.adjust(10_000);
+  await accounts.claudeRateLimit("cc", ev35, "tok");
+  assert.equal(changedCount, 3);
+  assert.equal(store.profileStatus().get("cc")?.quota?.checkedAt, BASE + 70_000);
+
+  // 5) Backwards clock (now < lastCheckedAt) with identical value: writes immediately, never stuck.
+  await time.adjust(-20_000);
+  await accounts.claudeRateLimit("cc", ev35, "tok");
+  assert.equal(changedCount, 4, "backwards clock must write through immediately");
+  assert.equal(store.profileStatus().get("cc")?.quota?.checkedAt, BASE + 50_000);
+
+  // 6) Transition to 100%/rejected writes immediately, steady-state 100% -> 100% within 60s is THROTTLED, and recovery writes immediately.
+  await time.adjust(5_000);
+  await accounts.claudeRateLimit("cc", ev100, "tok");
+  assert.equal(changedCount, 5, "non-full -> 100%/rejected bypasses throttle");
+  await time.adjust(5_000);
+  await accounts.claudeRateLimit("cc", ev100, "tok");
+  assert.equal(changedCount, 5, "steady-state 100% -> 100% within 60s must be throttled");
+  await time.adjust(5_000);
+  await accounts.claudeRateLimit("cc", ev35, "tok");
+  assert.equal(changedCount, 6, "recovery from 100% -> 35% bypasses throttle");
+
+  // 7) Active fallback polling does not fire before +6h, and lentHealth (share.status) returns cached without active poll.
+  await time.adjust(3 * HOUR);
+  await settle();
+  assert.equal(quotaCalls, 0, "no active poll during 6h passive deferral window");
+  const lent = await accounts.lentHealth("cc");
+  assert.equal(lent.quota?.windows[0]?.usedPercent, 35);
+  assert.equal(quotaCalls, 0, "lentHealth returns cached quota within 5h..7h window");
+
+  // 8) Manual refresh penetrates deferral immediately.
+  await accounts.askedQuota("cc");
+  assert.equal(quotaCalls, 1, "manual refresh still triggers active /api/oauth/usage immediately");
+
+  // 9) Longer Retry-After (10h) is NEVER shortened by passive claudeRateLimit.
+  nextRetryAfterMs = 10 * HOUR;
+  await accounts.refreshQuota("cc");
+  assert.equal(quotaCalls, 2);
+  rand = 0.0; // would compute +5h if it shortened
+  await accounts.claudeRateLimit("cc", ev35, "tok");
+  await time.adjust(8 * HOUR);
+  await settle();
+  assert.equal(quotaCalls, 2, "passive event must not shorten a 10h Retry-After backoff");
+  await time.adjust(2 * HOUR + 1_000);
+  await settle();
+  assert.equal(quotaCalls, 3, "active poll resumes after full 10h Retry-After");
+
+  // 10) When !following(), deferClaudePassiveDue does not arm a Claude timer or fire polls.
+  isFollowing = false;
+  await accounts.claudeRateLimit("cc", ev30, "tok");
+  await time.adjust(8 * HOUR);
+  await settle();
+  assert.equal(quotaCalls, 3, "no timer spin or poll when !following()");
+});

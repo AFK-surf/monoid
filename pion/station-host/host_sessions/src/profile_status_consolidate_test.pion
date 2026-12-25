@@ -30,7 +30,7 @@ fn pcs_health(h : station_drivers::ProfileHealth) -> String {
     None => "none"
   }
   let quota = match h.quota {
-    Some(q) => q.state + "|" + q.windows.length().to_string() + "|" + q.scoped.length().to_string() + "|" + q.resets.length().to_string() + "|" + pcs_opt_str(q.detail) + "|" + q.checked_at.to_string()
+    Some(q) => q.state + "|" + q.windows.length().to_string() + "|" + q.scoped.length().to_string() + "|" + pcs_opt_str(q.detail) + "|" + q.checked_at.to_string()
     None => "none"
   }
   check + "/" + quota + "/" + h.spent.to_string() + "/" + h.host_unreachable.to_string()

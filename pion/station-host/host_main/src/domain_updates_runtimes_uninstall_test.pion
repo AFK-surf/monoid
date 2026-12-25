@@ -175,8 +175,6 @@ test "domain7 agy-download: staging paths, host build, progressive growth until 
   debug_assert(!w2.tick(fn(_v : String, g : Int64, _t : Int64) -> Unit { said2.push(g) }), "stopped watcher returns false")
   debug_assert(said2.length() == 0, "stopped watcher emits nothing")
 
-  // 4. AGY_MANIFESTS_URL & agy_content_length used by watch_agy_download
-  debug_assert(AGY_MANIFESTS_URL == "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests", "AGY_MANIFESTS_URL matches Node")
   debug_assert(agy_manifest_url("linux_amd64") == "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json", "agy_manifest_url")
   debug_assert(agy_content_length("HTTP/1.1 200 OK\r\nContent-Length: 1024\r\n") == 1024L, "case-insensitive content-length")
   debug_assert(agy_content_length("content-type: application/json\r\n") == 0L, "missing content-length")

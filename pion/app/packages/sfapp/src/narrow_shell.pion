@@ -93,6 +93,16 @@ fn narrow_shell(v : view::View, src : sfbase::Source) -> Unit {
     })
     |> ignore
   }, loc="src/sfapp/narrow_shell.pion@stillfail")
+  // back while the page in view holds it itself (sfbase's hold_back): neither the stack's nor the root's then, the page
+  // asked first, and gone back only where it lets it go. A node outside the pages, so that the swipe from a page's edge
+  // comes to it too (the stack follows neither while back is held); far enough across to be meant, as a hint shows
+  let held_hint = sfdesk::back_hint_new(v)
+  v.show(at_once=true, narrow_back_held, fn(b) {
+    b.follows_back(fn(step) { if held_hint.step(step) { sfbase::go_back() |> ignore } }) |> ignore
+    // (let go of by the page under the finger: the hint goes, and letting go does nothing)
+    b.owns(fn() { held_hint.step(view::BackStep::CalledOff) |> ignore }) |> ignore
+  }, loc="src/sfapp/narrow_shell.pion@stillfail")
+  v.owns(fn() { held_hint.clear() }) |> ignore
   // trackpad left-swipe forward along the app's history on web/desktop narrow windows, mirroring wide frames
   let fwd_hint = sfdesk::back_hint_new(v)
   let fwd_held : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
@@ -122,13 +132,26 @@ fn narrow_shell(v : view::View, src : sfbase::Source) -> Unit {
   })
   |> ignore
   sfbase::configure_narrow_kept_left()
-  ui::nav_view(v, sfbase::app.nav, fn(_c, _page) { }, bg=fn() { sf::theme().p.bg }, ready=fn(page) {
+  // Back held by the page (hold_back) while the finger or the system's gesture already drags it off (a plugin's sheet or
+  // room come up by itself): the drag is called off, the page goes back to its place, and letting go does nothing.
+  // Not to be taken out as doing nothing: turning input off is what lets go of a drag and of a back gesture (Invar's
+  // View::presses), and nothing else public does both. Without it a touch goes on and leaves the page as it is let go;
+  // on Android the stack stops taking back at that moment and its gesture hears no more, so the page stays where the
+  // finger had it. Input is on again at once, at the same cause. Said before the pages are made, so that it runs before
+  // the stack lets back go: after, no gesture is left to call off. Where nothing holds back, no page is touched by this.
+  let pages : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  v.reacts(fn() { sfbase::back_held_now() && sfbase::app.nav.in_gesture() }, fn(on) {
+    if on && pages.v is Some(p) {
+      p.presses(.Is(false)).presses(.Is(true)) |> ignore
+    }
+  })
+  |> ignore
+  pages.v = Some(ui::nav_view(v, sfbase::app.nav, fn(_c, _page) { }, bg=fn() { sf::theme().p.bg }, ready=fn(page) {
     match sfbase::workspace_in_view(src).0 {
       Some(w) => page_ready(src, w, page)
       Option::None => true
     }
-  }, most=page_local_ms, made=fn(page) { covered_parked(narrow_made(src, page)) }, keeps_made=true, keeps_left=sfbase::chat_page_left_key, transition=ui::NavTransition::layered(), tab_moves_slot=false)
-  |> ignore
+  }, most=page_local_ms, made=fn(page) { covered_parked(narrow_made(src, page)) }, keeps_made=true, keeps_left=sfbase::chat_page_left_key, transition=ui::NavTransition::layered(), tab_moves_slot=false))
   // (a page pushed that waits for what it shows timed as a wait of the interaction that pushed it)
   sfbase::stack_waits_timed(v, src, fn(page) {
     match sfbase::workspace_in_view(src).0 {
@@ -173,7 +196,7 @@ fn narrow_shell(v : view::View, src : sfbase::Source) -> Unit {
   v.reacts(fn() {
     match sfbase::workspace_in_view(src).0 {
       Some(w) => {
-        let active = place_of(sfbase::app.nav.top())
+        let active = bar_place_now()
         // (the width of the box it is laid out in, this node's: the window's less the system's bars beside it, as
         // the root's sides say it, told as either changes)
         let (left, right) = sides_room()
@@ -204,6 +227,7 @@ fn narrow_shell(v : view::View, src : sfbase::Source) -> Unit {
   if ui::platform() != 1 && ui::platform() != 2 {
     sfdesk::back_hint_node(v, fwd_hint)
   }
+  sfdesk::back_hint_node(v, held_hint)
   // ⌘K's panel over the pages (sfdesk's switcher.mbt), over what the old view puts over them
   sfdesk::switcher_node(v, src)
   // ⌘/'s shortcuts, presented as the shell's keys_open says (sfdesk's shortcuts.mbt)
@@ -286,7 +310,19 @@ fn narrow_lists(c : ui::Ctx) -> Unit {
 /// back to the chats): nothing pushed on the stack, no menu, sheet or presenter over it. All it reads is told as it
 /// changes (the stack, the presenters).
 fn narrow_takes_back() -> Bool {
-  sfbase::app.nav.depth() == 1 && sfbase::app.nav.top() != .Home && !sfbase::app.menu && !sheet_open() && !sf::presenting()
+  sfbase::app.nav.depth() == 1 && sfbase::app.nav.top() != .Home && !sfbase::back_held_now() && narrow_back_free()
+}
+
+///|
+/// Whether back is the page's in view, which holds it itself (sfbase's back_held_now), with nothing over it.
+fn narrow_back_held() -> Bool {
+  sfbase::back_held_now() && narrow_back_free()
+}
+
+///|
+/// Whether nothing over the narrow stack takes back first: no menu, sheet or presenter.
+fn narrow_back_free() -> Bool {
+  !sfbase::app.menu && !sheet_open() && !sf::presenting()
 }
 
 ///|
@@ -295,7 +331,7 @@ fn narrow_takes_back() -> Bool {
 fn narrow_bar_shown(src : sfbase::Source, w : sfbase::Workspace) -> Bool {
   let root = sfbase::app.nav.top()
   let waiting = narrow_gate_kind(src, w, root) != .None
-  sfbase::app.nav.depth() == 1 && place_of(root) is Some(_) && !sfpages::search_bar_away() && !waiting
+  sfbase::app.nav.depth() == 1 && place_of(root) is Some(_) && root != .Place("monoid-link") && !sfpages::search_bar_away() && !waiting
 }
 
 ///|
@@ -375,6 +411,7 @@ fn narrow_made(src : sfbase::Source, page : sfbase::Page) -> Option[(String, (vi
     // (a place of the bottom bar's whose page is one of those: that page under the place's top bar, place_page's, made
     // under its own kind)
     sfbase::Page::Place("remote") => narrow_made_as(src, .Place("remote"), true)
+    sfbase::Page::Place("monoid-link") => narrow_made_as(src, page, false)
     // (待处理: the bottom bar's place at the root of the stack, else a page over another, Home's 等我处理)
     sfbase::Page::Place("attention") =>
     narrow_made_as(src, page, signals::untracked(fn() { sfbase::app.nav.is_root_place(.Place("attention")) }))
@@ -552,7 +589,7 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
             }
           }, loc="src/sfapp/narrow_shell.pion@stillfail")
           // Home, a place, and pushed sub-pages draw their own top bar / scroll-edge backdrop under the status bar.
-          narrow_made_top(outer, has_top=place || kind == "home" || (under is Some(_) && kind != "screen"))
+          narrow_made_top(outer, has_top=place || kind == "home" || kind == "place/monoid-link" || (under is Some(_) && kind != "screen"))
           // Home's top bar and search overlay stay mounted on `outer` across workspace switches so the workspace
           // switcher liquid-glass pill stays alive for the 610ms popover close morph and top-bar pills never remount.
           if kind == "home" {
@@ -845,6 +882,14 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     .WebPage(at) =>
     made("web/" + at.url, fn(p, core, _here, frame, _stint, _acts) {
       sfpages::web_page_node(p, at, sfpages::WebPageIn::Narrow, fn() { frame().back.unwrap_or(sf::t("common.back")) }, core.pop, fn() { frame().top }, foot=fn() { frame().foot })
+    })
+    sfbase::Page::Place("monoid-link") =>
+    made("place/monoid-link", fn(p, _core, _here, frame, _stint, _acts) {
+      p.grow(.Is(1.0), loc="src/sfapp/narrow_shell.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/narrow_shell.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/narrow_shell.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/narrow_shell.pion@stillfail") |> ignore
+      if sfbase::monoid_link_available() {
+        // (the page whole: the plugin draws the bar and keeps clear of the window's insets itself)
+        sfbase::monoid_link_mount_node(p, src, true, top=fn() { frame().top })
+      }
     })
     sfbase::Page::Place("attention") =>
     made("place/attention", fn(p, core, _here, frame, _stint, acts) {

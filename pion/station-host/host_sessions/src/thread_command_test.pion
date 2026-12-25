@@ -86,7 +86,7 @@ fn tc_ask(db : sql_db::Db, owner : TurnOwner, key : String, at : Int64) -> (Arra
   (prompts, asked)
 }
 
-// What the actor does of the commands asked (actor.pion `ThreadCommandAsked`): each taken as delivered, at `at`; the
+// What the actor does of the commands asked (actor.pion `run_thread_command`): each taken as delivered, at `at`; the
 // ones this did, with their n.
 fn tc_do(db : sql_db::Db, key : String, asked : Array[(String, Int64, Int64)], at : Int64) -> Array[(String, Int64)] {
   let done : Array[(String, Int64)] = []

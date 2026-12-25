@@ -1139,7 +1139,9 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
           match (present::choose_of(of_name, self.lang), self.choose_pick_now(station, of_name, full=false)) {
             (Ok(o), Ok(v)) => {
               let (_, _, can_save) = self.choose_save_state(choose_pick_key(station, of_name), o, v)
-              ok(base_codec::json_obj([("canSave", base_codec::json_bool(can_save))]))
+              // (used up or out of reach here, with somewhere else to go: which is asked first, `stay.asks`)
+              let asks = can_save && self.choose_pick_now(station, of_name) is Ok(p) && present::cj_true(present::cj_at(p, "stay"), "asks")
+              ok(base_codec::json_obj([("canSave", base_codec::json_bool(can_save && !asks))]))
             }
             (_, Err(_)) => ok(base_codec::json_obj([("canSave", base_codec::json_bool(false))]))
             (Err(e), _) => err(invalid_params(e))

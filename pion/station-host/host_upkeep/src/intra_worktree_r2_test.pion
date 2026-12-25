@@ -40,7 +40,7 @@ test "D8b R2: send_files refuses intra-room worktree when peer lacks localGits c
     "peer-old",
     false,
     fn(_r : base_codec::Json, _raw : Option[String]) -> Result[base_codec::Json, String] { Err("must not send") },
-    fn(_r : base_codec::Json, _f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] { Err("must not send file") },
+    sent_plain(fn(_r : base_codec::Json, _f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] { Err("must not send file") }),
   )
   match res {
     Err(msg) => iwm2_must(msg.contains("Update peer-old") && msg.contains("intra-room linked git worktree"), "unexpected refusal: " + msg)

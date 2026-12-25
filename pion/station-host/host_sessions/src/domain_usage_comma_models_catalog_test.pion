@@ -99,31 +99,6 @@ test "domain2(model-catalog): seesImages, facts context/broken, modelMakers over
   lrm_rm_dir(root)
 }
 
-test "domain2(model-tiers): dec_profile_usable_with enforces workspace withheld isolation and failed check health" {
-  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
-  let prof_a = station_drivers::Profile::{ ..station_drivers::Profile::default("dec-a", Some(station_drivers::RuntimeKind::Codex), "/tmp/dec-a"), withheld: ["ws-b"] }
-  let prof_b = station_drivers::Profile::{ ..station_drivers::Profile::default("dec-b", Some(station_drivers::RuntimeKind::Codex), "/tmp/dec-b"), withheld: ["ws-a"] }
-  let seed_r = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let _ = t.run("INSERT INTO profile_status(profile, check_json, checked_at, quota_json, quota_at) VALUES ('dec-a', '{\"state\":\"ok\"}', 1000, '{\"state\":\"unsupported\",\"windows\":[]}', 1000)", [])?
-    let _ = t.run("INSERT INTO profile_status(profile, check_json, checked_at, quota_json, quota_at) VALUES ('dec-b', '{\"state\":\"ok\"}', 1000, '{\"state\":\"unsupported\",\"windows\":[]}', 1000)", [])?
-    Ok(())
-  })
-  debug_assert(seed_r.is_ok(), "seed profile_status")
-
-  // ws-b can only use dec-b, never dec-a (withheld from ws-b).
-  debug_assert(!dec_profile_usable_with(db, prof_a, Some("ws-b"), Some("ws-a"), 2000L), "dec-a withheld from ws-b")
-  debug_assert(dec_profile_usable_with(db, prof_b, Some("ws-b"), Some("ws-a"), 2000L), "dec-b usable in ws-b")
-  debug_assert(dec_profile_usable_with(db, prof_a, Some("ws-a"), Some("ws-a"), 2000L), "dec-a usable in ws-a")
-  debug_assert(!dec_profile_usable_with(db, prof_b, Some("ws-a"), Some("ws-a"), 2000L), "dec-b withheld from ws-a")
-
-  // When dec-b check fails, ws-b has no usable decision profile (falls back to medium).
-  let fail_r = db.run("UPDATE profile_status SET check_json = '{\"state\":\"failed\"}' WHERE profile = 'dec-b'", [])
-  debug_assert(fail_r.is_ok(), "mark dec-b failed")
-  debug_assert(!dec_profile_usable_with(db, prof_b, Some("ws-b"), Some("ws-a"), 2000L), "failed dec-b no longer usable in ws-b")
-  db.close()
-}
-
 fn catalog_lookup_steps(db : sql_db::Db, root : String, hit : Bool) -> Int {
   let mut steps = 0
   let mut lookup = ""

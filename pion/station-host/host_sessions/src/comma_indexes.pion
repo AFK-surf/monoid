@@ -568,11 +568,6 @@ fn ids_json(ids : Array[String]) -> String {
   base_codec::json_stringify(base_codec::json_arr(out))
 }
 
-fn comma_build_scope_still_valid(data : String, initial_home : String, stopping : AtomicInt) -> Bool {
-  if stopping.load() != 0 { return false }
-  field(cloud_of(data), "workspace") == initial_home
-}
-
 fn comma_build_scope_still_valid_ver(
   data : String,
   initial_home : String,

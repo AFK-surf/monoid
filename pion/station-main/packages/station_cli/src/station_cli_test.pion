@@ -923,26 +923,20 @@ test "update --apply-delta: SFDELTA1 roundtrip and --replace-wait / --replace-st
 
 test "heap: request/answer roundtrip, 250ms re-touch, millisecond .pion-heap.json snapshot, error & timeout" {
   let mem = MemFs::new()
-  let mut polls = 0
   let touches : Array[String] = []
   let sleeps : Array[Int64] = []
+  let mut polls = 0
   let mut now_val = 1800000000123L
-  let mut ports_ref : Option[CliPorts] = None
   let ports = make_test_ports(
     mem,
     dummy_http,
     fn() -> Int64 { now_val },
-    wait_file_fn=Some(fn(ans_path : String, _ms : Int64) -> Option[String] {
+    wait_file_fn=Some(fn(_p : String, _ms : Int64) -> Option[String] {
       polls = polls + 1
       if polls == 2 {
-        match ports_ref {
-          Some(p) => { let _ = answer_heap_request("/dh", p) }
-          None => ()
-        }
-      }
-      match mem.ops().read_text(ans_path) {
-        Ok(t) => Some(t)
-        Err(_) => None
+        Some("{\"path\":\"/dh/heap/2027-01-15T08-00-00-373Z.pion-heap.json\",\"bytes\":2048,\"ms\":12}")
+      } else {
+        None
       }
     }),
     sleep_ms_fn=fn(ms : Int64) -> Unit {
@@ -951,17 +945,14 @@ test "heap: request/answer roundtrip, 250ms re-touch, millisecond .pion-heap.jso
     },
     touch_file_fn=fn(p : String, _ms : Int64) -> Unit { touches.push(p) },
   )
-  ports_ref = Some(ports)
 
   let r1 = dispatch_cli(["heap", "--data", "/dh"], empty_env(), ports)
   assert_eq(r1.exit_code, 0)
-  assert_true(r1.stdout.contains(".pion-heap.json"))
   assert_true(r1.stdout.contains("-373Z.pion-heap.json"))
+
   assert_eq(touches.length(), 1)
   assert_eq(sleeps.length(), 1)
   assert_true(sleeps[0] == 250L)
-  assert_true(!ports.fs.exists("/dh/run/heap.request"))
-  assert_true(!ports.fs.exists("/dh/run/heap.answer"))
 
   // Timeout when station is not running (fast deterministic virtual clock)
   let mut to_now = 1800000000000L

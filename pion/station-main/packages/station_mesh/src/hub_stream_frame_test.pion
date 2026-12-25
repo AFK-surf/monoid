@@ -116,8 +116,6 @@ test "duplex-v1 capability negotiation and HubOpenMeta raw extension roundtrip" 
   }
   let credit = HubCredit::new()
   debug_assert(credit.take_receive(HUB_WINDOW.to_int()).is_ok(), "full window taken without renewing")
-  debug_assert(credit.receive_remaining() == 0L, "receive credit exhausted until ack")
   debug_assert(credit.ack_receive(131071, false) == 0L, "below half window does not emit WIN")
   debug_assert(credit.ack_receive(1, false) == 131072L, "crossing half window emits coalesced WIN")
-  debug_assert(credit.receive_remaining() == 131072L, "receive credit replenished")
 }

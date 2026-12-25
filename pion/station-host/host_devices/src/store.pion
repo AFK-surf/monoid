@@ -492,38 +492,6 @@ pub fn DevicesStore::decide_phone_request_atomic(
   })
 }
 
-pub fn DevicesStore::revoke_phone_request_atomic(
-  self : DevicesStore,
-  req : grant_proto::PhoneRequestRecord,
-  revoke_exp : Int64,
-  revoke_body : Option[String],
-) -> Result[Unit, String] {
-  self.with_immediate_tx(fn() -> Result[Unit, String] {
-    save_phone_request_in_tx(self.db, req)?
-    match revoke_body {
-      Some(body) => {
-        let stmt = match self.db.prepare(
-          "INSERT OR REPLACE INTO adb_revokes (id, owner, exp, body) VALUES (?1, ?2, ?3, ?4)",
-        ) {
-          Ok(s) => s
-          Err(e) => return Err(sql_err(e))
-        }
-        let _ = stmt.bind_text(1, req.owner + " " + req.id)
-        let _ = stmt.bind_text(2, req.owner)
-        let _ = stmt.bind_int64(3, revoke_exp)
-        let _ = stmt.bind_text(4, body)
-        let rc = stmt.step()
-        let _ = stmt.finalize()
-        if rc != sqlite_ffi::SQLITE_DONE {
-          return Err("insert adb_revokes failed: " + self.db.errmsg())
-        }
-      }
-      None => ()
-    }
-    Ok(())
-  })
-}
-
 // Fail-closed: any SQLite error OR JSON decode error returns Err.
 pub fn DevicesStore::get_phone_request(self : DevicesStore, id : String) -> Result[Option[grant_proto::PhoneRequestRecord], String] {
   let stmt = match self.db.prepare("SELECT body FROM adb_requests WHERE id = ?1") {
@@ -625,20 +593,6 @@ pub fn DevicesStore::load_live_phone_grants_for_session(
   }
   let _ = stmt.finalize()
   Ok(out)
-}
-
-pub fn DevicesStore::is_card_closed(self : DevicesStore, thread : Int64, n : Int64) -> Result[Bool, String] {
-  let stmt = match self.db.prepare("SELECT 1 FROM closed_cards WHERE thread = ?1 AND n = ?2") {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
-  }
-  let _ = stmt.bind_int64(1, thread)
-  let _ = stmt.bind_int64(2, n)
-  let rc = stmt.step()
-  let _ = stmt.finalize()
-  if rc == sqlite_ffi::SQLITE_ROW { return Ok(true) }
-  if rc == sqlite_ffi::SQLITE_DONE { return Ok(false) }
-  Err("is_card_closed failed: " + self.db.errmsg())
 }
 
 pub fn use_status_to_sql(st : rig_use_proto::UseStatus) -> String {

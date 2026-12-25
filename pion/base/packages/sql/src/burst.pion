@@ -24,6 +24,26 @@ pub fn Burst::in_step(db : Sql) -> Burst {
   Burst::{ db: db, open: true, savepoint: None, savepoint_id: 0L, soon_batch: if db.soon_open { db.soon_batches } else { 0L }, begun_count: 0, committed_count: 0, soon_schedule: None, soon_deadline_ms: None }
 }
 
+/// `f`'s writes in a transaction the host opened itself, no deferred batch, as a savepoint of it: refused, they are taken
+/// back alone, and the host's transaction still commits or not as it says. Where they cannot be taken back, the host's
+/// goes with them: it never commits half of them.
+pub fn Burst::in_host_tx[T](db : Sql, f : (Burst) -> SqlResult[T]) -> SqlResult[T] {
+  if db.exec("SAVEPOINT host_step") is SqlResult::Err(e) { return SqlResult::Err(e) }
+  let e = match f(Burst::in_step(db)) {
+    SqlResult::Ok(out) => match db.exec("RELEASE SAVEPOINT host_step") {
+      SqlResult::Ok(_) => return SqlResult::Ok(out)
+      SqlResult::Err(e) => e
+    }
+    SqlResult::Err(e) => e
+  }
+  // (SQLite may have ended the whole of it already: a full disk)
+  if !(db.in_transaction() is SqlResult::Ok(false)) &&
+  (db.exec("ROLLBACK TO SAVEPOINT host_step") is SqlResult::Err(_) || db.exec("RELEASE SAVEPOINT host_step") is SqlResult::Err(_)) {
+    let _ = db.exec("ROLLBACK")
+  }
+  SqlResult::Err(e)
+}
+
 pub fn Burst::is_open(self : Burst) -> Bool {
   self.open
 }
@@ -110,6 +130,16 @@ pub fn Burst::exec(self : Burst, sql : String) -> SqlResult[Unit] {
     SqlResult::Err(e) => SqlResult::Err(e)
     SqlResult::Ok(_) if self.db.soon_open => self.db.exec_now(sql)
     SqlResult::Ok(_) => self.db.exec(sql)
+  }
+}
+
+/// `table` made by `sql`, its one definition, where it is not: what is kept of the other tables stands, since none of
+/// their rows moved. Any other `sql` counts as `exec`'s does.
+pub fn Burst::exec_table(self : Burst, table : String, sql : String) -> SqlResult[Unit] {
+  match self.begin() {
+    SqlResult::Err(e) => SqlResult::Err(e)
+    SqlResult::Ok(_) if self.db.soon_open => self.db.exec_now(sql, new_table=table)
+    SqlResult::Ok(_) => self.db.exec_statement(sql, false, new_table=table)
   }
 }
 

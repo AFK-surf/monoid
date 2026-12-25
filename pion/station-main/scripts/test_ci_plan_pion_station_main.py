@@ -1180,10 +1180,10 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             )
             self.assertIn(f"station_host_sessions={expected_pr}", out_pr.splitlines(), f"pull_request plan.sh for {path}")
 
-        # Pipeline only repeats host_sessions tests on main workflow_dispatch, not main push.
+        # Pipeline only repeats host_sessions tests on main workflow_dispatch, not its half-hourly runs.
         for path in ("station/native/mesh/src/lib.rs", "scripts/check.sh"):
             self.assertTrue(planner.plan_paths([path], force_all=True)["host_unit"], f"expected all host_unit for {path}")
-            for event, expected in (("push", "false"), ("workflow_dispatch", "true")):
+            for event, expected in (("schedule", "false"), ("workflow_dispatch", "true")):
                 out = subprocess.check_output(
                     ["bash", "scripts/plan.sh"],
                     cwd=REPO_ROOT,

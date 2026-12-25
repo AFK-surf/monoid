@@ -435,6 +435,46 @@ pub fn fix_meter(short : String, left : Int, level : String, big : String, unit 
 }
 
 ///|
+/// Whether a new chat's page of `mode` says its stations (fix_new_chat): the workspace's list then says the same ones up.
+fn newchat_lists_stations(mode : String) -> Bool {
+  mode.starts_with("newchat") && mode != "newchat-first" && !mode.starts_with("newchat-noneup") && !mode.starts_with("newchat-local")
+}
+
+///|
+/// The workspace's stations (`rows`, the `stations` topic's) as the new chat's page has them, which the core makes of
+/// that list: each it can start on up, with the same name, mark and summary.
+fn newchat_station_rows(rows : Array[codec::Json]) -> Array[codec::Json] {
+  let of_page = if new_fix.station_many {
+    fix_station_many()
+  } else if new_fix.station_console_only {
+    [fix_station("st1"), fix_station("st2"), fix_station("st3")]
+  } else {
+    [fix_station("st1"), fix_station("st2")]
+  }
+  collections::arr_map(of_page, fn(one) {
+    let row = collections::arr_find_first(rows, fn(r) { settings::text(Some(r), "station") == settings::text(Some(one), "station") })
+    let m : collections::OrderedMap[String, codec::Json] = match row {
+      Some(codec::Json::Object(o)) => o.copy()
+      _ => collections::ordered_map_from_array([("stateText", codec::Json::String(""))])
+    }
+    for k in ["station", "id", "name", "icon", "summary", "online", "acceptAutoChats", "consoleManaged"] {
+      match settings::field(Some(one), k) {
+        Some(v) => m.set(k, v)
+        Option::None => ()
+      }
+    }
+    if settings::flag(Some(one), "online") {
+      m.set("problems", codec::Json::Array([]))
+      if row is Some(r) && !settings::flag(Some(r), "online") { m.set("stateText", codec::Json::String("")) }
+    }
+    for k in ["host", "overview"] {
+      if !m.contains(k) && settings::field(Some(one), k) is Some(v) { m.set(k, v) }
+    }
+    codec::Json::Object(m)
+  })
+}
+
+///|
 /// Helper to build one station entry for `newchat-station-many`.
 fn fix_many_one(id : String, name : String, icon : String, online : Bool, summary : String, running : Int, meters : Array[codec::Json]) -> codec::Json {
   let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/" + id)), ("id", codec::Json::String(id)), ("name", codec::Json::String(name)), ("icon", codec::Json::String(icon)), ("summary", codec::Json::String(summary)), ("online", (if online { codec::Json::True } else { codec::Json::False })), ("acceptAutoChats", (if online { codec::Json::True } else { codec::Json::False })), ("host", codec::Json::Object(collections::ordered_map_from_array([("meters", codec::Json::Array(meters))]))), ("overview", codec::Json::Object(collections::ordered_map_from_array([("counts", codec::Json::Object(collections::ordered_map_from_array([("running", codec::Json::Number(running.to_double(), Option::None))])))])))]
@@ -919,8 +959,8 @@ pub fn fix_pick() -> codec::Json {
   if n.runtimes_shown && result is codec::Json::Object(o) {
     o.set("showRuntime", codec::Json::True)
   }
-  if n.used_up && !n.gone && n.d_model == n.model && result is codec::Json::Object(o) {
-    o.set("stay", codec::Json::Object(collections::ordered_map_from_array([("station", fix_willow()), ("at", codec::Json::Array([fix_willow(), fix_maple(), fix_cedar()])), ("there", codec::Json::String("该模型在此 station 的额度已用完，可选择其他 station 继续使用。"))])))
+  if n.used_up && !n.gone && n.d_model == "claude-opus-5-5" && result is codec::Json::Object(o) {
+    o.set("stay", codec::Json::Object(collections::ordered_map_from_array([("station", fix_willow()), ("at", codec::Json::Array([fix_willow(), fix_maple(), fix_cedar()])), ("there", codec::Json::String("该模型在此 station 的额度已用完，可选择其他 station 继续使用。")), ("asks", if n.d_model == n.model { codec::Json::False } else { codec::Json::True })])))
   }
   if n.station_models && result is codec::Json::Object(o) {
     o.set("otherStations", (if n.other_stations { codec::Json::True } else { codec::Json::False }))
@@ -1004,7 +1044,7 @@ fn fix_pick_options(all : Array[codec::Json]) -> codec::Json {
         let m = m.copy()
         let model = settings::text(Some(o), "model")
         m.set("liked", (if n.liked.contains(model) { codec::Json::True } else { codec::Json::False }))
-        if n.used_up && model == n.model { m.set("spent", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("额度已用完，约 3 小时后恢复"))]))) }
+        if n.used_up && model == "claude-opus-5-5" { m.set("spent", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("额度已用完，约 3 小时后恢复"))]))) }
         let many = settings::items(Some(o), "runtimes").length() > 1
         let ran = if model == n.d_model { Some((n.d_runtime, n.d_effort)) } else { used.get(model) }
         match ran {
@@ -1503,7 +1543,8 @@ pub fn fixture_new_call(f : Fixture, name : String, params : codec::Json) -> Opt
         }
       }
       if name == "pick.set" && settings::flag(p, "canSave") {
-        let can_save = settings::field(Some(fix_pick()), "borrow") is Some(codec::Json::Null) && fix_pick_unsaved(p)
+        let pick = Some(fix_pick())
+        let can_save = settings::field(pick, "borrow") is Some(codec::Json::Null) && fix_pick_unsaved(p) && !settings::flag(settings::field(pick, "stay"), "asks")
         f.changed()
         return Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("canSave", if can_save { codec::Json::True } else { codec::Json::False })]))))
       }

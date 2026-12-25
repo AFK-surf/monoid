@@ -23,7 +23,6 @@ fn psa_quota(state : String, used_pct : Int, checked_at : Int64) -> Option[Profi
     state: state,
     windows: wins,
     scoped: [],
-    resets: [],
     credits: None,
     extra_usage: None,
     detail: None,
@@ -197,7 +196,7 @@ test "new chat leaves the last slot for returning chats only with a sound altern
   let b = psa_profile("other", "/h/b", AccessKind::Subscription)
   let key = psa_profile("api", "/h/key", AccessKind::ApiProvider)
   let crowded = ProfileQuota::{
-    state: "ok", checked_at: 1000L, detail: None, scoped: [], resets: [], credits: None, extra_usage: None,
+    state: "ok", checked_at: 1000L, detail: None, scoped: [], credits: None, extra_usage: None,
     windows: [
       QuotaWindow::{ label: "short", used_percent: 85, resets_at: None, minutes: Some(300), model_scope: None },
       QuotaWindow::{ label: "week", used_percent: 10, resets_at: None, minutes: Some(10080), model_scope: None },

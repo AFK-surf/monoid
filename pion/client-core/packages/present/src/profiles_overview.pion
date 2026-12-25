@@ -8,10 +8,10 @@
 // known, and none said (no hour it runs out) where less than one is.
 
 import "base_codec"
+import "core_bus"
 
 let OV_PAST_HOURS : Int = 48
 let OV_FUTURE_HOURS : Int = 168
-let OV_RECENT_HOURS : Int = 12
 let OV_DIURNAL_PRIOR : Double = 2.0
 let OV_DIURNAL_MIN : Double = 0.25
 let OV_DIURNAL_MAX : Double = 2.4
@@ -598,12 +598,9 @@ pub fn ov_needed_for(active : Array[OvSlot], shares : Array[Double], weight : Do
   result(hi)
 }
 
-fn ov_nums(xs : Array[Double]) -> base_codec::Json {
-  let out : Array[base_codec::Json] = []
-  for v in xs {
-    out.push(ov_json_num(v))
-  }
-  base_codec::json_arr(out)
+/// Whole percents: 0 for what is no number.
+fn ov_whole(v : Double) -> Int {
+  if v.is_finite() { ov_math_round(v).to_int() } else { 0 }
 }
 
 fn ov_starves(sim : OvSim, h : Int) -> Bool {
@@ -616,8 +613,21 @@ fn ov_local_hour(ms : Double, offset_min : Int) -> Int {
   (((h % 24L) + 24L) % 24L).to_int()
 }
 
+/// What a pool spends an hour now, percent: its last hours', the nearest weighing most, over the part of them on record
+/// (`known` hours back), none where less than an hour is.
+fn ov_recent_pace(burn : Array[Double], known : Double) -> Double {
+  if known < 1.0 { return 0.0 }
+  let mut spent = 0.0
+  let mut over = 0.0
+  for j, w in ov_recent_weights() {
+    spent += w * burn[j]
+    over = over + w * ov_clamp(known - j.to_double(), 0.0, 1.0)
+  }
+  spent / over
+}
+
 /// `poolOf`.
-pub fn ov_pool_of(spec : OvSpec, now : Double, offset_min : Int) -> base_codec::Json {
+pub fn ov_pool_of(spec : OvSpec, now : Double, offset_min : Int) -> core_bus::TypedOverviewPool {
   let total = spec.slots.length()
   let mut ready = 0
   let active : Array[OvSlot] = []
@@ -634,21 +644,12 @@ pub fn ov_pool_of(spec : OvSpec, now : Double, offset_min : Int) -> base_codec::
     weight = weight + s.weight
   }
   if active.length() == 0 || weight <= 0.0 {
-    return base_codec::json_obj([
-      ("title", base_codec::json_str(spec.title)),
-      ("ready", base_codec::json_int(0)),
-      ("total", base_codec::json_int(total)),
-      ("nowPct", base_codec::json_int(0)),
-      ("exhaustHours", base_codec::json_int(0)),
-      ("currentBurnPerHour", base_codec::json_int(0)),
-      ("sustainablePerHour", base_codec::json_int(0)),
-      ("netPerHour", base_codec::json_int(0)),
-      ("overPace", base_codec::json_bool(true)),
-      ("traj", ov_nums(Array::make(OV_PAST_HOURS + 1 + OV_FUTURE_HOURS, 0.0))),
-      ("starveSpans", ov_nums([0.0, OV_FUTURE_HOURS.to_double()])),
-      ("hourlyNet", ov_nums(Array::make(48, 0.0))),
-      ("neededAccounts", base_codec::Json::Null),
-    ])
+    return core_bus::TypedOverviewPool::{
+      title: spec.title, ready: 0, total, now_pct: 0, exhaust_hours: Some(0), short_full_hours: None, short_back_hours: None,
+      net_per_hour: 0.0, over_pace: true, traj: core_bus::Rows::of(Array::make(OV_PAST_HOURS + 1 + OV_FUTURE_HOURS, 0)),
+      starve_spans: core_bus::Rows::of([0, OV_FUTURE_HOURS]), hourly_net: core_bus::Rows::of(Array::make(48, 0.0)),
+      needed_accounts: None, needed_plan: None, speed: None,
+    }
   }
   let shares : Array[Double] = []
   for s in active {
@@ -701,16 +702,7 @@ pub fn ov_pool_of(spec : OvSpec, now : Double, offset_min : Int) -> base_codec::
   let known_f = ov_clamp(known_most, 0.0, OV_HISTORY_HOURS.to_double())
   let hour_known = known_f >= 1.0
   let part = fn(j : Int) -> Double { ov_clamp(known_f - j.to_double(), 0.0, 1.0) }
-  let recent_w = ov_recent_weights()
-  let mut recent_sum = 0.0
-  for j, w in recent_w {
-    recent_sum = recent_sum + w * part(j)
-  }
-  let mut recent = 0.0
-  for j in 0..<OV_RECENT_HOURS {
-    recent += recent_w[j] * past_burn[j]
-  }
-  recent = if hour_known { recent / recent_sum } else { 0.0 }
+  let recent = ov_recent_pace(past_burn, known_f)
   let known = known_f.ceil().to_int()
   let mut known_sum = 0.0
   for j in 0..<known {
@@ -871,7 +863,7 @@ pub fn ov_pool_of(spec : OvSpec, now : Double, offset_min : Int) -> base_codec::
     let net = sustainable - asked
     hourly.push(ov_round(if will_starve[h] && net >= -0.05 { 0.0 - ov_max(0.1, asked) } else { net }, 1))
   }
-  let spans : Array[Double] = []
+  let spans : Array[Int] = []
   for h in 0..<OV_FUTURE_HOURS {
     if !will_starve[h] || (h > 0 && will_starve[h - 1]) {
       continue
@@ -880,42 +872,27 @@ pub fn ov_pool_of(spec : OvSpec, now : Double, offset_min : Int) -> base_codec::
     while end < OV_FUTURE_HOURS && will_starve[end] {
       end += 1
     }
-    spans.push(h.to_double())
-    spans.push(end.to_double())
+    spans.push(h)
+    spans.push(end)
   }
   let over_pace = recent > sustainable || exhaust.is_some()
   let pace = ov_max(base, if now_avail <= 0.3 { cycle_avg } else { 0.0 })
   let needed = if over_pace { ov_needed_for(active, shares, weight, tanks, demand, pace, buf=Some(sim_buf)) } else { None }
-  let net = sustainable - recent
-  let traj_out : Array[Double] = []
+  let (needed_accounts, needed_plan) = match needed { Some((c, plan)) => (Some(c), plan); None => (None, None) }
+  let traj_out : Array[Int] = []
   for v in traj {
-    traj_out.push(ov_math_round(v))
+    traj_out.push(ov_whole(v))
   }
-  let out : Array[(String, base_codec::Json)] = [
-    ("title", base_codec::json_str(spec.title)),
-    ("ready", base_codec::json_int(ready)),
-    ("total", base_codec::json_int(total)),
-    ("nowPct", ov_json_num(ov_math_round(ov_clamp(now_avail, 0.0, 100.0)))),
-    ("exhaustHours", match exhaust { Some(x) => base_codec::json_int(x); None => base_codec::Json::Null }),
-    ("shortFullHours", match short_full { Some(x) => base_codec::json_int(x); None => base_codec::Json::Null }),
-    ("shortBackHours", match short_back { Some(x) => base_codec::json_int(x); None => base_codec::Json::Null }),
-    ("currentBurnPerHour", ov_json_num(ov_round(ov_max(0.0, recent), 2))),
-    ("sustainablePerHour", ov_json_num(ov_round(sustainable, 2))),
-    ("netPerHour", ov_json_num(ov_round(if over_pace { ov_min(-0.1, sustainable - ov_max(recent, base)) } else { net }, 1))),
-    ("overPace", base_codec::json_bool(over_pace)),
-    ("traj", ov_nums(traj_out)),
-    ("starveSpans", ov_nums(spans)),
-    ("hourlyNet", ov_nums(hourly)),
-    ("neededAccounts", match needed { Some((c, _)) => base_codec::json_int(c); None => base_codec::Json::Null }),
-  ]
-  match needed {
-    Some((_, Some(plan))) => out.push(("neededPlan", base_codec::json_str(plan)))
-    _ => ()
+  core_bus::TypedOverviewPool::{
+    title: spec.title, ready, total, now_pct: ov_whole(ov_clamp(now_avail, 0.0, 100.0)),
+    exhaust_hours: exhaust, short_full_hours: short_full, short_back_hours: short_back,
+    net_per_hour: ov_round(if over_pace { ov_min(-0.1, sustainable - ov_max(recent, base)) } else { sustainable - recent }, 1),
+    over_pace, traj: core_bus::Rows::of(traj_out), starve_spans: core_bus::Rows::of(spans),
+    hourly_net: core_bus::Rows::of(hourly), needed_accounts, needed_plan, speed: None,
   }
-  base_codec::json_obj(out)
 }
 
 /// Recalculate the overview from scratch at the given minute.
-pub fn profiles_overview(items : Array[base_codec::Json], pace : (String) -> base_codec::Json, now_ms : Int64, offset_min : Int) -> base_codec::Json {
+pub fn profiles_overview(items : Array[base_codec::Json], pace : (String) -> base_codec::Json, now_ms : Int64, offset_min : Int) -> core_bus::TypedProfilesOverviewView {
   profiles_overview_of(items, pace, now_ms, offset_min, None)
 }

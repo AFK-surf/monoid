@@ -1,0 +1,69 @@
+import "base_codec"
+
+// An overview as it is told: its fields in their order, each as it is written. What many people are shown alike (the
+// accounts and what is said of their models, nearly all of an overview) is one string in all of theirs, so it is neither
+// written, copied nor looked through again for each. Texts alone: nothing parsed is kept from one publication to the next.
+struct OverviewDoc {
+  // None: no object.
+  fields : Option[Array[(String, String)]]
+  // The text itself, only where its fields do not write it again byte for byte.
+  whole : Option[String]
+  size : Int
+}
+
+fn OverviewDoc::of(fields : Array[(String, String)]) -> OverviewDoc {
+  OverviewDoc::{ fields: Some(fields), whole: None, size: written_size(fields) }
+}
+
+// A text's fields, parsed whole only where its bytes alone do not tell them.
+fn OverviewDoc::read(text : String) -> OverviewDoc {
+  if let Some(fields) = raw_fields(text) { return OverviewDoc::of(fields) }
+  let fields = match base_codec::json_parse(text) {
+    Ok(Obj(fs)) => {
+      let out : Array[(String, String)] = []
+      for kv in fs { out.push((kv.0, base_codec::json_stringify(kv.1))) }
+      Some(out)
+    }
+    _ => None
+  }
+  OverviewDoc::{ fields, whole: Some(text), size: text.length() }
+}
+
+// `ov` as `json_stringify` writes it, the fields of `written` as they are already written (`OverviewBatch.written`).
+fn overview_doc(ov : base_codec::Json, written : Map[String, String]) -> OverviewDoc {
+  match ov {
+    Obj(fs) => {
+      let out : Array[(String, String)] = []
+      for kv in fs { out.push((kv.0, match written.get(kv.0) { Some(text) => text; None => base_codec::json_stringify(kv.1) })) }
+      OverviewDoc::of(out)
+    }
+    _ => OverviewDoc::read(base_codec::json_stringify(ov))
+  }
+}
+
+fn OverviewDoc::text(self : OverviewDoc) -> String {
+  match (self.whole, self.fields) { (Some(text), _) => text; (None, Some(fields)) => write_fields(fields); _ => "" }
+}
+
+// How long `text` is.
+fn OverviewDoc::length(self : OverviewDoc) -> Int { self.size }
+
+// Whether both are the same text.
+fn OverviewDoc::same(self : OverviewDoc, other : OverviewDoc) -> Bool {
+  if self.size != other.size { return false }
+  match (self.whole, other.whole, self.fields, other.fields) {
+    (None, None, Some(a), Some(b)) => {
+      if a.length() != b.length() { return false }
+      for i in 0..<a.length() { if a[i].0 != b[i].0 || a[i].1 != b[i].1 { return false } }
+      true
+    }
+    _ => self.text() == other.text()
+  }
+}
+
+// How long `write_fields` writes them.
+fn written_size(fields : Array[(String, String)]) -> Int {
+  let mut size = if fields.length() == 0 { 2 } else { 1 }
+  for kv in fields { size += base_codec::json_stringify(base_codec::json_str(kv.0)).length() + kv.1.length() + 2 }
+  size
+}

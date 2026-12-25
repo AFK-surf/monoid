@@ -264,7 +264,7 @@ test "overview delta: every frame and baseline is the whole comparison's, byte f
       let after = if round % 5 == 0 { told[view] } else { odp_overview(roll) }
       for before in told {
         let want = whole_compare(before, after, now)
-        let got = shared.change(view.to_string(), before, after)
+        let got = shared.change(view.to_string(), OverviewDoc::read(before), OverviewDoc::read(after))
         let why = before + "\n" + after
         debug_assert(got.equal == want.equal, why)
         if want.equal { stood += 1 }
@@ -274,13 +274,13 @@ test "overview delta: every frame and baseline is the whole comparison's, byte f
             debug_assert(w.is_some() == g.is_some(), why)
             if let (Some(a), Some(b)) = (w, g) {
               debug_assert(a.0 == b.0, a.0 + "\n" + b.0 + "\n" + why)
-              debug_assert(a.1 == b.1, a.1 + "\n" + b.1 + "\n" + why)
+              debug_assert(a.1 == b.1.text(), a.1 + "\n" + b.1.text() + "\n" + why)
               patched += 1
               if a.0.contains("profilesPatch") { by_row += 1 }
             }
           }
         }
-        debug_assert(got.stabilized_after(now).unwrap_or("none") == want.stabilized_after(now).unwrap_or("none"), why)
+        debug_assert((match got.stabilized_after(now) { Some(doc) => doc.text(); None => "none" }) == want.stabilized_after(now).unwrap_or("none"), why)
       }
     }
   }
@@ -299,8 +299,8 @@ test "overview delta: viewers shown the same accounts share their models' facts 
       match build_overview_json(w, db, data, Some(ws), None, owner, viewer=Some(viewer), batch=Some(b)) { Ready(j) => j; _ => panic("not ready") }
     }
     let ov = view(batch)
-    let text = overview_text(ov, batch.table)
-    debug_assert(batch.table.is_some() && text == base_codec::json_stringify(ov), "as written whole")
+    let text = overview_doc(ov, batch.written).text()
+    debug_assert(batch.written.length() == 3 && text == base_codec::json_stringify(ov), "as written whole")
     let alone = view(overview_batch(w, db, data, cfg, None, Map::new()))
     for key in ["profiles", "modelMakers", "contextCaps"] {
       debug_assert(base_codec::json_stringify(prop(ov, key)) == base_codec::json_stringify(prop(alone, key)), "as made for them alone: " + key)
@@ -309,7 +309,7 @@ test "overview delta: viewers shown the same accounts share their models' facts 
   }
   debug_assert(field(prop(batch.model_facts[batch.model_facts.keys()[0]].0, "claude-sonnet-4-5"), "maker") == "anthropic", "a model's maker")
   debug_assert(texts.length() == 12, "each their own")
-  debug_assert(batch.model_facts.length() == 3 && batch.tables.length() == 3, "made once for each kind of viewer")
+  debug_assert(batch.model_facts.length() == 3 && batch.texts.length() == 9, "made once for each kind of viewer")
   db.close()
   lw_rm(data)
 }

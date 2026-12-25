@@ -50,16 +50,6 @@ fn slack_models_hook_in_dir(
   out
 }
 
-fn slack_models_hook_cb(
-  w : World,
-  data : String,
-  connect_id : String,
-  user : String,
-  first_only : Bool,
-) -> Array[(String, Option[String])] {
-  slack_models_hook_in_dir(data, connect_id, user, first_only, clock_now_ms(w))
-}
-
 // Where host_connects' Slack workers ask for a connect's models and a manifest's upgrade (`host_connects::SlackHooksTo`),
 // registered as the actor starts and woken with it.
 fn slack_hooks_open() -> host_connects::SlackHooksTo {

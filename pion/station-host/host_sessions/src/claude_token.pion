@@ -550,21 +550,6 @@ fn probe_failed_line_restricted(line : String, is_stdout : Bool) -> Option[Strin
   None
 }
 
-// Pure classifier over probe stdout/stderr lines (mirrors `probeRestricted` in `claude-probe.ts`).
-fn probe_output_restricted(stdout : String, stderr : String, failed : Bool) -> Option[String] {
-  for line in stdout.split("\n") {
-    match probe_line_restricted(line) { Some(r) => return Some(r); None => () }
-  }
-  if !failed { return None }
-  for line in stdout.split("\n") {
-    match probe_failed_line_restricted(line, true) { Some(r) => return Some(r); None => () }
-  }
-  for line in stderr.split("\n") {
-    match probe_failed_line_restricted(line, false) { Some(r) => return Some(r); None => () }
-  }
-  None
-}
-
 // Unified 5-step probe outcome classifier (mirrors `classifyProbe` in `station/src/accounts/claude-probe.ts`):
 // 1. Error JSON frame restriction (even if the process later timed out / was killed)
 // 2. Timeout/killed: preserve `ProbeTold` if `rate_limit_event` was already emitted, else `ProbeTimeout`
@@ -620,18 +605,7 @@ fn claude_probe(
   env.set("MAX_THINKING_TOKENS","0")
   env.set("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC","1")
   let unset : Array[String] = ["ANTHROPIC_API_KEY","ANTHROPIC_AUTH_TOKEN","ANTHROPIC_BASE_URL","CLAUDECODE","CLAUDE_CODE_ENTRYPOINT"]
-  if data != "" && (profile_id != "" || share_id != "") {
-    let raw_profile = if share_id == "" || pool_borrowed.is_none() { profile_entry_json(w, data, profile_id) } else { base_codec::json_null() }
-    let eff_share_id = if share_id != "" { share_id } else { field(prop(raw_profile, "share"), "id") }
-    let eff_borrowed = match pool_borrowed {
-      Some(b) => Some(b)
-      None => match raw_profile { Obj(_) => Some(host_upkeep::is_pool_borrowed_profile(raw_profile)); _ => None }
-    }
-    match apply_pool_egress_to_env_map(w, data, profile_id, eff_share_id, env, pool_borrowed=eff_borrowed, env_unset=Some(unset)) {
-      Ok(_) => ()
-      Err(_) => return ProbeFailed
-    }
-  }
+  if account_child_env(w, data, profile_id, env, unset, share_id=share_id, pool_borrowed=pool_borrowed).is_err() { return ProbeFailed }
   let dir = station_sys::tmpdir() + "/stillfail-claude-probe-" + station_sys::random_hex(8).unwrap_or(clock_now_ms(w).to_string())
   match station_sys::mkdir_mode(dir,mode=448) { Ok => (); _ => return ProbeFailed }
   let argv = ["claude"]
@@ -730,18 +704,10 @@ fn claude_auth_status(
 ) -> Result[Option[(Bool,String,String,String)], String] {
   let env : Map[String,String] = Map::new()
   env.set("CLAUDE_CONFIG_DIR",home)
-  for kv in station_drivers::claude_privacy_env() {
-    if env_get(w, kv.0).is_none() { env.set(kv.0, kv.1) }
-  }
   let unset : Array[String] = ["ANTHROPIC_API_KEY","ANTHROPIC_AUTH_TOKEN","CLAUDE_CODE_OAUTH_TOKEN"]
-  if data != "" && (profile_id != "" || share_id != "") {
-    let raw_profile = if share_id == "" || pool_borrowed.is_none() { profile_entry_json(w, data, profile_id) } else { base_codec::json_null() }
-    let eff_share_id = if share_id != "" { share_id } else { field(prop(raw_profile, "share"), "id") }
-    let eff_borrowed = match pool_borrowed {
-      Some(b) => Some(b)
-      None => match raw_profile { Obj(_) => Some(host_upkeep::is_pool_borrowed_profile(raw_profile)); _ => None }
-    }
-    apply_pool_egress_to_env_map(w, data, profile_id, eff_share_id, env, pool_borrowed=eff_borrowed, env_unset=Some(unset))?
+  account_child_env(w, data, profile_id, env, unset, share_id=share_id, pool_borrowed=pool_borrowed)?
+  for kv in station_drivers::claude_privacy_env() {
+    if env_get(w, kv.0).is_none() && !env.contains(kv.0) { env.set(kv.0, kv.1) }
   }
   let run_argv = pool_cgroup_prepare_spawn(w, ["claude","auth","status"], env, unset)?
   let options = proc::SpawnOptions::{..proc::spawn_options(),cwd:home,env_set:env,env_unset:unset}

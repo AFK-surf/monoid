@@ -18,154 +18,9 @@ pub let DIRSYNC_PACKED_MAX : Int = DIRSYNC_RAW_MAX + 1024 * 1024
 /// Default maximum queued `syncPut` requests in `RemoteBulkQueue`.
 pub let DEFAULT_BULK_MAX_PENDING : Int = 64
 
-/// Default per-task timeout for `RemoteBulkQueue` active `syncPut` requests (60 s).
-pub let DEFAULT_BULK_TIMEOUT_MS : Int64 = 60000L
-
-/// File mode `0600` (owner read/write only) for `sync.put` landing files.
-pub let SYNC_LANDING_FILE_MODE : Int = 384
-
 // ---------------------------------------------------------------------------
 // 1. Safe `sync.put` Landing File Helper (`O_NOFOLLOW`, `0600`, `PACKED` Cap)
 // ---------------------------------------------------------------------------
-
-/// Filesystem capability for `sync.put` landing and `bringBack` symlink checks
-/// (production uses `SyncLandingFs::live()` over `station_sys`; unit tests inject deterministic fakes).
-pub struct SyncLandingFs {
-  pub sep : String
-  pub mkdir_p : (String) -> Bool
-  pub is_symlink : (String) -> Bool
-  /// Create a new regular file under `root` (`O_CREAT|O_EXCL|O_NOFOLLOW`, `mode` = `0600`).
-  /// Returns `Ok(handle)` or `Err(-5)` on symlink/escape, `Err(-7)` on `EEXIST`.
-  pub create_excl_nofollow : (String, String, Int) -> Result[Int64, Int]
-  pub pwrite : (Int64, Int64, Bytes) -> Result[Unit, Int]
-  pub close_handle : (Int64) -> Bool
-  pub unlink_nofollow : (String, String) -> Result[Unit, Int]
-}
-
-/// Validate a numeric or safe host-generated landing stem (rejects empty, `.`, `..`, separators,
-/// NUL, leading `.`, and Windows reserved device names `CON`/`PRN`/`AUX`/`NUL`/`COMn`/`LPTn`).
-pub fn validate_landing_id(id : String) -> Result[Unit, String] {
-  let b = id.to_bytes()
-  let n = b.length()
-  if n == 0 {
-    return Err("sync.put landing id must not be empty")
-  }
-  if n > 128 {
-    return Err("sync.put landing id exceeds 128 bytes")
-  }
-  if (b[0].to_int() & 0xFF) == 46 {
-    return Err("sync.put landing id must not start with '.'")
-  }
-  let mut prev_dot = false
-  for i in 0..<n {
-    let c = b[i].to_int() & 0xFF
-    if c == 0 || c == 47 || c == 92 {
-      return Err("sync.put landing id contains illegal path separator or NUL")
-    }
-    let is_alnum = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
-    let is_safe_punct = c == 45 || c == 95 || c == 46
-    if !is_alnum && !is_safe_punct {
-      return Err("sync.put landing id contains illegal character")
-    }
-    if c == 46 {
-      if prev_dot {
-        return Err("sync.put landing id must not contain '..'")
-      }
-      prev_dot = true
-    } else {
-      prev_dot = false
-    }
-  }
-  if is_windows_reserved_name(id) {
-    return Err("sync.put landing id must not be a Windows reserved device name")
-  }
-  Ok(())
-}
-
-/// Land a chunked `sync.put` payload safely into `<landing_dir>/<id>.zst` using `fs`:
-/// - Rejects illegal `id` (traversal, separators, NUL, leading `.`, `..`, Windows reserved names).
-/// - Opens via `fs.create_excl_nofollow` (`O_CREAT|O_EXCL|O_NOFOLLOW`, mode `0600`).
-/// - Enforces hard byte ceiling `max_bytes` (default `DIRSYNC_PACKED_MAX` = 17 MiB).
-/// - On overflow or any I/O error, closes and unlinks the partial landing file immediately.
-pub fn land_sync_put_chunks_with(
-  fs : SyncLandingFs,
-  landing_dir : String,
-  id : String,
-  chunks : Array[Bytes],
-  max_bytes : Int = DIRSYNC_PACKED_MAX,
-) -> Result[String, String] {
-  match validate_landing_id(id) {
-    Err(e) => return Err(e)
-    Ok(_) => ()
-  }
-  if max_bytes < 0 {
-    return Err("sync.put max_bytes must be non-negative")
-  }
-  if landing_dir.length() == 0 {
-    return Err("sync.put landing_dir must not be empty")
-  }
-  if !(fs.mkdir_p)(landing_dir) {
-    return Err("failed to ensure landing directory: " + landing_dir)
-  }
-  if (fs.is_symlink)(landing_dir) {
-    return Err("sync.put landing_dir must not be a symbolic link")
-  }
-  let rel = id + ".zst"
-  let handle = match (fs.create_excl_nofollow)(landing_dir, rel, SYNC_LANDING_FILE_MODE) {
-    Ok(h) => h
-    Err(code) => {
-      if code == -5 {
-        return Err("sync.put refused symlink or non-regular target: " + rel)
-      }
-      if code == -7 {
-        return Err("sync.put landing file already exists: " + rel)
-      }
-      return Err("sync.put open failed (" + code.to_string() + "): " + rel)
-    }
-  }
-  let mut written : Int64 = 0L
-  let limit = max_bytes.to_int64()
-  for i in 0..<chunks.length() {
-    let chunk = chunks[i]
-    let next_written = written + chunk.length().to_int64()
-    if next_written > limit {
-      let _ = (fs.close_handle)(handle)
-      let _ = (fs.unlink_nofollow)(landing_dir, rel)
-      return Err("sync.put payload exceeds PACKED limit (" + max_bytes.to_string() + " bytes)")
-    }
-    if chunk.length() > 0 {
-      match (fs.pwrite)(handle, written, chunk) {
-        Ok(_) => {
-          written = next_written
-        }
-        Err(code) => {
-          let _ = (fs.close_handle)(handle)
-          let _ = (fs.unlink_nofollow)(landing_dir, rel)
-          return Err("sync.put write failed (" + code.to_string() + ")")
-        }
-      }
-    }
-  }
-  let _ = (fs.close_handle)(handle)
-  Ok(nodepath::join(fs.sep, [landing_dir, rel]))
-}
-
-pub fn land_sync_put_with(
-  fs : SyncLandingFs,
-  landing_dir : String,
-  id : String,
-  payload : Bytes,
-  max_bytes : Int = DIRSYNC_PACKED_MAX,
-) -> Result[String, String] {
-  match validate_landing_id(id) {
-    Err(e) => return Err(e)
-    Ok(_) => ()
-  }
-  if max_bytes < 0 || payload.length() > max_bytes {
-    return Err("sync.put payload exceeds PACKED limit (" + max_bytes.to_string() + " bytes)")
-  }
-  land_sync_put_chunks_with(fs, landing_dir, id, [payload], max_bytes)
-}
 
 /// Clean up stale per-pid landing directories under `<landing_root>` whose owning PID is no longer
 /// alive (`station/src/jobs/remote.ts:287` `tidyLanding`). Returns number of removed entries.
@@ -615,9 +470,8 @@ pub fn RemoteBulkQueue::tick(self : RemoteBulkQueue, now_ms : Int64) -> Int {
   0
 }
 
-/// Reject and drain all active and queued operations WITHOUT permanently closing the queue
-/// (used on `{"db"}` epoch rotation so the new generation can continue enqueuing).
-pub fn RemoteBulkQueue::cancel_in_flight(self : RemoteBulkQueue, reason : String) -> Int {
+/// Reject and drain all active and queued operations.
+fn RemoteBulkQueue::cancel_in_flight(self : RemoteBulkQueue, reason : String) -> Int {
   let mut count = 0
   match self.active_entry {
     Some(cur) => {

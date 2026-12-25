@@ -151,7 +151,6 @@ test "parity(pool-repick): unreachable account fallback, healthy over quota-unav
     state: "ok",
     windows: [QuotaWindow::{ label: "weekly", used_percent: 84, resets_at: Some(now + week), minutes: Some(10080), model_scope: None }],
     scoped: [QuotaWindow::{ label: "weekly Opus", used_percent: 100, resets_at: Some(now + week), minutes: Some(10080), model_scope: Some("Opus") }],
-    resets: [],
     credits: None,
     extra_usage: None,
     detail: None,
@@ -161,7 +160,6 @@ test "parity(pool-repick): unreachable account fallback, healthy over quota-unav
     state: "ok",
     windows: [QuotaWindow::{ label: "weekly", used_percent: 35, resets_at: Some(now + week), minutes: Some(10080), model_scope: None }],
     scoped: [QuotaWindow::{ label: "weekly Opus", used_percent: 22, resets_at: Some(now + week), minutes: Some(10080), model_scope: Some("Opus") }],
-    resets: [],
     credits: None,
     extra_usage: None,
     detail: None,
@@ -203,14 +201,13 @@ test "parity(pool-repick): unreachable account fallback, healthy over quota-unav
         QuotaWindow::{ label: "weekly", used_percent: seven, resets_at: Some(now + 5L * 24L * hour), minutes: Some(10080), model_scope: None },
       ],
       scoped: [],
-      resets: [],
       credits: None,
       extra_usage: None,
       detail: None,
       checked_at: now,
     }
   }
-  let unavail_q = ProfileQuota::{ state: "unavailable", windows: [], scoped: [], resets: [], credits: None, extra_usage: None, detail: Some("quota unavailable"), checked_at: now }
+  let unavail_q = ProfileQuota::{ state: "unavailable", windows: [], scoped: [], credits: None, extra_usage: None, detail: Some("quota unavailable"), checked_at: now }
   let sig_unavail = PoolSignals::{
     now_ms: now,
     health_fn: fn(id : String) -> ProfileHealth {

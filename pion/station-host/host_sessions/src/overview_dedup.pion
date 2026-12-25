@@ -15,13 +15,6 @@ enum DedupStart {
   Lead(Int64)
 }
 
-fn dedup_parse_json(raw : String) -> Result[base_codec::Json, String] {
-  match base_codec::json_parse(raw) {
-    Ok(j) => Ok(j)
-    Err(_) => Err("invalid overview json")
-  }
-}
-
 struct KeptMemoryEntry {
   token : Int64
   at : Int64

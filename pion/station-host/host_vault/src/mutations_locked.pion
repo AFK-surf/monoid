@@ -26,10 +26,10 @@ pub fn VaultActor::settle_locked_save(
   ws : String,
   home : String,
   viewer_sub : String,
-  viewer_email : String,
   lock : vault::LockView,
   body : base_codec::Json,
   now : Int64,
+  roster : Option[lock::LockState] = None,
   caller_device : Option[String] = None,
 ) -> Result[String, GrantError] {
   if !valid_workspace(ws) || lock.ws != ws || !lock.members.contains(viewer_sub) {
@@ -40,7 +40,6 @@ pub fn VaultActor::settle_locked_save(
   if req_id == "" || vault_id == "" || vault_id == "plain" {
     return Err(Refused(400, "request and encrypted vault id are required"))
   }
-  let email_lc = jscase::lower(viewer_email.trim())
   let res = with_held(self, fn(db : sql_db::Db, entries : Map[String, Held]) -> Result[String, GrantError] {
     self.handover_frozen_err()?
     let key = held_key(ws, req_id)
@@ -70,7 +69,7 @@ pub fn VaultActor::settle_locked_save(
         Some(Obj(sfs)) => base_codec::json_obj(sfs)
         _ => return Err(Refused(409, "no such request to keep a secret in a vault"))
       }
-      if email_lc == "" || jscase::lower(field(r, "owner")) != email_lc {
+      if !request_owners(tx, ws, roster).is_of(r, viewer_sub) {
         return Err(Refused(403, "only the person it is kept for decides it"))
       }
       if integer(r, "at").unwrap_or(0L) + 86400L <= now {
