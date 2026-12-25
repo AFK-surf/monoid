@@ -103,7 +103,9 @@ fn LinkRooms::open_line(self : LinkRooms, room : LinkRoom, stop : host_runtime::
 }
 
 /// The rooms this station's files name, before any member asks. A session gone is no room; one archived or handed to
-/// another station while this one was not looking is out. A store that cannot say keeps the room.
+/// another station while this one was not looking is out. A store that cannot say keeps the room. One whose keys are not
+/// at hand is told of in its chat, and its file stays as it is: it stands still where the station's own key could not be
+/// read, and is lost where they do not open.
 fn link_load(db : sql_db::Db, owner : TurnOwner, now_ms : Int64) -> Unit {
   for saved in host_link::all_saved(owner.data) {
     if saved.out != "" {
@@ -120,8 +122,17 @@ fn link_load(db : sql_db::Db, owner : TurnOwner, now_ms : Int64) -> Unit {
         owner.link.rooms.set(saved.session, link_room_of(saved, host_link::Standing::Out(why), now_ms, false))
       }
       None => {
-        let stands = if saved.entered { host_link::Standing::Entering } else { host_link::Standing::Prepared }
-        owner.link.rooms.set(saved.session, link_room_of(saved, stands, saved.made_at, false))
+        let (stands, at) = match saved.shut {
+          Some(NoStationKey) => (host_link::Standing::Stopped(host_link::StopWhy::NoStationKey), now_ms)
+          Some(Unopened) => (host_link::Standing::Out("lost"), now_ms)
+          None => (if saved.entered { host_link::Standing::Entering } else { host_link::Standing::Prepared }, saved.made_at)
+        }
+        owner.link.rooms.set(saved.session, link_room_of(saved, stands, at, false))
+        match saved.shut {
+          Some(NoStationKey) => link_tell(db, owner.data, saved.session, "station.link.told.noStationKey", now_ms)
+          Some(Unopened) => link_tell(db, owner.data, saved.session, "station.link.told.lost", now_ms)
+          None => ()
+        }
       }
     }
   }
@@ -144,7 +155,7 @@ fn link_session_gone(db : sql_db::Db, key : String) -> Option[String] {
 fn link_start_all(owner : TurnOwner) -> Unit {
   for key in owner.link.rooms.keys() {
     let r = owner.link.rooms[key]
-    if r.out().is_none() { let _ = owner.link.open_line(r, owner.stop) }
+    if r.out().is_none() && !(r.stands is Stopped(NoStationKey)) { let _ = owner.link.open_line(r, owner.stop) }
   }
 }
 
@@ -481,7 +492,10 @@ fn link_tool(db : sql_db::Db, owner : TurnOwner, session : String, id : base_cod
     }
     if text == "" && status == "" { return bad(host_link::answer_words(room.lang, host_link::Answer::Empty)) }
   }
-  let line = match room.line { Some(l) => l; None => return bad(host_link::answer_words(room.lang, host_link::Answer::Stopping)) }
+  let line = match room.line {
+    Some(l) => l
+    None => return bad(match room.stands { Stopped(why) => host_link::stopped_words(room.lang, why); _ => host_link::answer_words(room.lang, host_link::Answer::Stopping) })
+  }
   let serial = owner.link.next_serial()
   owner.link.tools.set(serial, LinkTool::{ session, id, done })
   let ask = if name == "link_read" { host_link::RoomAsk::Read(serial) } else { host_link::RoomAsk::Send(serial, text, status) }

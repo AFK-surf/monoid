@@ -746,7 +746,10 @@ fn hold_for_move(db : sql_db::Db,jobs : station_jobs::JobManager,owner : TurnOwn
   }) {
     return MoveHoldResult::Busy
   }
-  if owner.rooms.start(key, true, what="move") { MoveHoldResult::Held } else { MoveHoldResult::Busy }
+  if !owner.rooms.start(key, true, what="move") { return MoveHoldResult::Busy }
+  // (before its rows are read, so that it goes with them)
+  if owner.link.inside(key) { link_tell(db, owner.data, key, "station.link.told.moving", host_shim::wall_ms()) }
+  MoveHoldResult::Held
 }
 
 // A chat held because it arrived stopped: orthogonal to maintenance/handover (`counts = -1`) and idempotent.

@@ -62,6 +62,7 @@ fn handoff_chat_commit_source_db_deltas(
   exported_max_n : Int64,
   exported_max_letter_n : Int64,
   now_ms : Int64,
+  in_link_room~ : Bool = false,
 ) -> Result[(Array[base_codec::Json], Array[base_codec::Json], Array[base_codec::Json], Array[base_codec::Json]), String] {
   if handoff_id != "" && handoff_read_json(handoff_abandoned_path(data, handoff_id)).is_some() {
     return Err("handoff was already abandoned")
@@ -103,6 +104,10 @@ fn handoff_chat_commit_source_db_deltas(
     ) {
       Ok(_) => ()
       Err(e) => return Err(e.message)
+    }
+    // (among the rows that go with it, and only if it goes)
+    if in_link_room {
+      match link_tell_in_tx(t, data, key, "station.link.told.moving", now_ms) { Ok(_) => (); Err(e) => return Err(e.message) }
     }
     match t.all(
       "SELECT * FROM entries WHERE thread=?1 AND n>?2 ORDER BY n ASC LIMIT ?3",
@@ -313,7 +318,7 @@ fn handle_native_chat_handoff_prepared(
     fail_cleanup("session became busy before handoff commit", true)
     return
   }
-  let (delta_entries, delta_deliveries, delta_letters, delta_letter_deliveries) = match handoff_chat_commit_source_db_deltas(db, data, outcome.handoff_id, outcome.key, outcome.to, outcome.thread_a, outcome.thread_b, outcome.exported_max_n, outcome.exported_max_letter_n, now_ms) {
+  let (delta_entries, delta_deliveries, delta_letters, delta_letter_deliveries) = match handoff_chat_commit_source_db_deltas(db, data, outcome.handoff_id, outcome.key, outcome.to, outcome.thread_a, outcome.thread_b, outcome.exported_max_n, outcome.exported_max_letter_n, now_ms, in_link_room=owner.link.inside(outcome.key)) {
     Ok(quad) => quad
     Err(e) => {
       handoff_schedule_recover_backoff(owner, owner.mono_ms())

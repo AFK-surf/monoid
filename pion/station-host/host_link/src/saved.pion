@@ -1,6 +1,8 @@
 /// What this station keeps of a monoid.link room one of its sessions is in: a file of its own for each session,
 /// `<data>/link/<sha256 of the session>.json`, 0600 in a 0700 directory. The room's thread alone writes it once the
-/// room is made. It holds the agent's keys, so it goes nowhere: no copy, no move to another station, no backup.
+/// room is made. The agent's keys, its invite and the room's keys are in it as one sealed text (sealed.pion), the rest as
+/// it is, so that a room whose secrets do not open is still known. It goes nowhere: no copy, no move to another station,
+/// no backup.
 
 import "base_codec"
 import "crypto"
@@ -10,6 +12,14 @@ import "station_sys"
 
 /// A room's file is read whole; one larger than this is none of ours.
 let SAVED_MOST : Int64 = 4194304L
+
+/// Why a room's secrets are not at hand. Its file is then never written, but as the room is left.
+pub enum Shut {
+  /// The station's own key cannot be read now: the next start may.
+  NoStationKey
+  /// They do not open under the key the station has.
+  Unopened
+}
 
 pub struct Saved {
   pub session : String
@@ -66,6 +76,9 @@ pub struct Saved {
   pub mut out_at : Int64
   /// The room it was in, kept once its invite is not (`Saved::channel`).
   left : String
+  pub shut : Option[Shut]
+  /// It was read from a file of a station from before, which kept its secrets as they are.
+  bare : Bool
 }
 
 pub fn Saved::new(
@@ -75,7 +88,7 @@ pub fn Saved::new(
   Saved::{
     session, request, person, workspace, lang, task, inviter_name, title, inviter, again, label, made_at: now_ms, agent_id, sign_seed, box_secret,
     token: "", entered: false, inside: false, known: None, keys: [], read: None, events_read: -1L, sender_seq: 0L,
-    draft: None, waits_for_peer: false, opened: false, said: 0, heeded: false, turned_away: false, status: None, out: "", out_at: 0L, left: "",
+    draft: None, waits_for_peer: false, opened: false, said: 0, heeded: false, turned_away: false, status: None, out: "", out_at: 0L, left: "", shut: None, bare: false,
   }
 }
 
@@ -96,7 +109,7 @@ pub fn Saved::channel(self : Saved) -> String {
 pub fn Saved::leave(self : Saved, why : String, now_ms : Int64) -> Saved {
   Saved::{
     ..self, sign_seed: Bytes::new(0), box_secret: Bytes::new(0), agent_id: "", token: "", known: None, keys: [],
-    read: None, draft: None, waits_for_peer: false, out: if why == "" { "gone" } else { why }, out_at: now_ms, left: self.channel(),
+    read: None, draft: None, waits_for_peer: false, out: if why == "" { "gone" } else { why }, out_at: now_ms, left: self.channel(), shut: None, bare: false,
   }
 }
 
@@ -121,7 +134,26 @@ fn bytes_of(j : base_codec::Json, key : String) -> Option[Bytes] {
   }
 }
 
-pub fn Saved::to_json(self : Saved) -> String {
+/// Whose its secrets are: put in another session's file, or another person's, they do not open.
+fn owner_of(session : String, workspace : String, person : String) -> String { session + "\u{0}" + workspace + "\u{0}" + person }
+
+/// What must not be read in the file: the agent's keys, its invite and the room's keys.
+fn Saved::secrets(self : Saved) -> String {
+  let keys : Array[base_codec::Json] = []
+  for k in self.keys {
+    keys.push(base_codec::json_obj([("epoch", base_codec::json_int64(k.0)), ("key", b64(k.1))]))
+  }
+  base_codec::json_stringify(base_codec::json_obj([
+    ("signSeed", b64(self.sign_seed)),
+    ("boxSecret", b64(self.box_secret)),
+    ("token", base_codec::json_str(self.token)),
+    ("keys", base_codec::json_arr(keys)),
+  ]))
+}
+
+/// The file's text, its secrets sealed under `seed`, the station's own key. None where they are not at hand or cannot be
+/// sealed: they are never written as they are.
+fn Saved::to_text(self : Saved, seed : Option[Bytes]) -> Option[String] {
   let f : Array[(String, base_codec::Json)] = [
     ("session", base_codec::json_str(self.session)),
     ("request", base_codec::json_str(self.request)),
@@ -147,13 +179,15 @@ pub fn Saved::to_json(self : Saved) -> String {
     f.push(("out", base_codec::json_str(self.out)))
     f.push(("outAt", base_codec::json_int64(self.out_at)))
     f.push(("channel", base_codec::json_str(self.left)))
-    return base_codec::json_stringify(base_codec::json_obj(f)) + "\n"
+    return Some(base_codec::json_stringify(base_codec::json_obj(f)) + "\n")
+  }
+  let sealed = match seed {
+    Some(k) if self.shut.is_none() => match seal(k, owner_of(self.session, self.workspace, self.person), self.secrets()) { Some(t) => t; None => return None }
+    _ => return None
   }
   f.push(("label", base_codec::json_str(self.label)))
   f.push(("agentId", base_codec::json_str(self.agent_id)))
-  f.push(("signSeed", b64(self.sign_seed)))
-  f.push(("boxSecret", b64(self.box_secret)))
-  f.push(("token", base_codec::json_str(self.token)))
+  f.push(("sealed", base_codec::json_str(sealed)))
   f.push(("entered", base_codec::json_bool(self.entered)))
   f.push(("inside", base_codec::json_bool(self.inside)))
   f.push(("opened", base_codec::json_bool(self.opened)))
@@ -167,11 +201,6 @@ pub fn Saved::to_json(self : Saved) -> String {
     Some(k) => f.push(("known", base_codec::json_obj([("seq", base_codec::json_int64(k.0)), ("head", b64(k.1))])))
     None => ()
   }
-  let keys : Array[base_codec::Json] = []
-  for k in self.keys {
-    keys.push(base_codec::json_obj([("epoch", base_codec::json_int64(k.0)), ("key", b64(k.1))]))
-  }
-  f.push(("keys", base_codec::json_arr(keys)))
   match self.read {
     Some(c) => f.push(("read", base_codec::json_obj([("seq", base_codec::json_int64(c.seq)), ("hash", b64(c.hash))])))
     None => ()
@@ -185,25 +214,50 @@ pub fn Saved::to_json(self : Saved) -> String {
     ])))
     None => ()
   }
-  base_codec::json_stringify(base_codec::json_obj(f)) + "\n"
+  Some(base_codec::json_stringify(base_codec::json_obj(f)) + "\n")
 }
 
-/// None for what is no room of ours: another shape, or one in the room with its keys missing.
-pub fn Saved::from_json(text : String) -> Option[Saved] {
+/// The secrets of the file `j`, opened with `seed`, or why they are not at hand.
+fn opened(j : base_codec::Json, sealed : String, seed : Option[Bytes]) -> Result[base_codec::Json, Shut] {
+  let k = match seed { Some(k) => k; None => return Err(Shut::NoStationKey) }
+  match unseal(k, owner_of(text_of(j, "session"), text_of(j, "workspace"), text_of(j, "person")), sealed) {
+    Some(text) => match base_codec::json_parse(text) { Ok(s) if has_keys(s) => Ok(s); _ => Err(Shut::Unopened) }
+    None => Err(Shut::Unopened)
+  }
+}
+
+/// Whether an agent's own two keys are whole in `s`.
+fn has_keys(s : base_codec::Json) -> Bool {
+  match (bytes_of(s, "signSeed"), bytes_of(s, "boxSecret")) { (Some(a), Some(b)) => a.length() == 32 && b.length() == 32; _ => false }
+}
+
+/// None for what is no room of ours: another shape, or one in the room with no keys of its own. `seed` is the station's
+/// own key, None where it cannot be read.
+fn Saved::from_text(text : String, seed : Option[Bytes]) -> Option[Saved] {
   let j = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => return None }
   let session = text_of(j, "session")
   if session == "" { return None }
   let out = text_of(j, "out")
-  let sign_seed = bytes_of(j, "signSeed").unwrap_or(Bytes::new(0))
-  let box_secret = bytes_of(j, "boxSecret").unwrap_or(Bytes::new(0))
-  if out == "" && (sign_seed.length() != 32 || box_secret.length() != 32) { return None }
+  let none = base_codec::json_obj([])
+  let (secrets, shut, bare) = if out != "" { (none, None, false) } else {
+    match base_codec::json_get(j, "sealed") {
+      Some(Str(s)) => match opened(j, s, seed) { Ok(s) => (s, None, false); Err(why) => (none, Some(why), false) }
+      Some(_) => (none, Some(Shut::Unopened), false)
+      None if !has_keys(j) => return None
+      // (nothing could be written of the room, so it does not go on: its file waits as it is)
+      None if seed.is_none() => (none, Some(Shut::NoStationKey), true)
+      None => (j, None, true)
+    }
+  }
+  let sign_seed = bytes_of(secrets, "signSeed").unwrap_or(Bytes::new(0))
+  let box_secret = bytes_of(secrets, "boxSecret").unwrap_or(Bytes::new(0))
   let label = text_of(j, "label")
   let known = match base_codec::json_get(j, "known") {
     Some(k) => match bytes_of(k, "head") { Some(h) => Some((whole_of(k, "seq", 0L), h)); None => return None }
     None => None
   }
   let keys : Array[(Int64, Bytes)] = []
-  match base_codec::json_get(j, "keys") {
+  match base_codec::json_get(secrets, "keys") {
     Some(Arr(items)) => {
       for k in items {
         match bytes_of(k, "key") { Some(b) => keys.push((whole_of(k, "epoch", 0L), b)); None => return None }
@@ -235,18 +289,19 @@ pub fn Saved::from_json(text : String) -> Option[Saved] {
   Some(Saved::{
     session, request: text_of(j, "request"), person: text_of(j, "person"), workspace: text_of(j, "workspace"),
     lang: text_of(j, "lang"), task: text_of(j, "task"), inviter_name: text_of(j, "inviterName"), title: text_of(j, "title"), inviter: flag_of(j, "inviter"), again: flag_of(j, "again"), label, made_at: whole_of(j, "madeAt", 0L),
-    agent_id: text_of(j, "agentId"), sign_seed, box_secret, token: text_of(j, "token"),
+    agent_id: text_of(j, "agentId"), sign_seed, box_secret, token: text_of(secrets, "token"),
     entered: flag_of(j, "entered"), inside: flag_of(j, "inside"), known, keys, read,
     events_read: whole_of(j, "eventsRead", -1L), sender_seq: whole_of(j, "senderSeq", 0L), draft,
-    opened: flag_of(j, "opened"), said: whole_of(j, "said", 0L).to_int(), heeded: flag_of(j, "heeded"), turned_away: flag_of(j, "turnedAway"), waits_for_peer: flag_of(j, "waitsForPeer"), status, out, out_at: whole_of(j, "outAt", 0L), left: text_of(j, "channel"),
+    opened: flag_of(j, "opened"), said: whole_of(j, "said", 0L).to_int(), heeded: flag_of(j, "heeded"), turned_away: flag_of(j, "turnedAway"), waits_for_peer: flag_of(j, "waitsForPeer"), status, out, out_at: whole_of(j, "outAt", 0L), left: text_of(j, "channel"), shut, bare,
   })
 }
 
-/// Kept on disk before it is acted on. False: nothing may go on as if it were.
+/// Kept on disk before it is acted on. False: nothing may go on as if it were, and the file is as it was.
 pub fn Saved::keep(self : Saved, data : String) -> Bool {
+  let text = match self.to_text(station_seed(data)) { Some(t) => t; None => return false }
   let dir = link_dir(data)
   match station_sys::mkdir_mode(dir, mode=448) { Ok | AlreadyExists => (); _ => return false }
-  station_sys::write_file_atomic(saved_path(data, self.session), self.to_json().to_bytes(), mode=384)
+  station_sys::write_file_atomic(saved_path(data, self.session), text.to_bytes(), mode=384)
 }
 
 pub fn saved_of(data : String, session : String) -> Option[Saved] {
@@ -254,7 +309,7 @@ pub fn saved_of(data : String, session : String) -> Option[Saved] {
     Ok(b) => b
     Err(_) => return None
   }
-  match Saved::from_json(raw.to_string()) { Some(s) if s.session == session => Some(s); _ => None }
+  match Saved::from_text(raw.to_string(), station_seed(data)) { Some(s) if s.session == session => Some(s); _ => None }
 }
 
 /// Out for good, written by the actor once the room's thread is over or where it never ran.
@@ -269,17 +324,24 @@ pub fn forget_saved(data : String, session : String) -> Unit {
   let _ = station_sys::unlink(saved_path(data, session))
 }
 
-/// Every room kept here. A file that is none is left as it is and not listed.
+/// Every room kept here, as the station starts and nothing else has their files. A file that is none is left as it is and
+/// not listed. One of a station from before is written anew with its secrets sealed; where it cannot be, it stays, the room
+/// goes on, and its next writing or start seals it. What a write that was cut short left is taken away: it may hold them.
 pub fn all_saved(data : String) -> Array[Saved] {
   let out : Array[Saved] = []
+  let seed = station_seed(data)
   for name in station_sys::read_dir(link_dir(data)).unwrap_or([]) {
+    if name.starts_with(".sf-tmp.") && name.ends_with(".part") { let _ = station_sys::unlink(link_dir(data) + "/" + name); continue }
     if !name.ends_with(".json") { continue }
     let raw = match station_sys::read_file_strict_capped(link_dir(data) + "/" + name, SAVED_MOST) {
       Ok(b) => b
       Err(_) => continue
     }
-    match Saved::from_json(raw.to_string()) {
-      Some(s) if saved_path(data, s.session) == link_dir(data) + "/" + name => out.push(s)
+    match Saved::from_text(raw.to_string(), seed) {
+      Some(s) if saved_path(data, s.session) == link_dir(data) + "/" + name => {
+        if s.bare && s.shut.is_none() { let _ = s.keep(data) }
+        out.push(s)
+      }
       _ => ()
     }
   }

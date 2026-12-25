@@ -23,6 +23,8 @@ pub enum StopWhy {
   Untrusted
   /// One of them has a record of a kind this station does not know yet.
   Newer
+  /// The station's own key cannot be read, so neither can the agent's: it has no thread until the station starts anew.
+  NoStationKey
 }
 
 /// How the room stands, as people are shown it.
@@ -54,6 +56,7 @@ pub fn standing_reason(s : Standing) -> String {
   match s {
     Stopped(Untrusted) => "untrusted"
     Stopped(Newer) => "newer"
+    Stopped(NoStationKey) => "no_station_key"
     Out(why) => why
     _ => ""
   }

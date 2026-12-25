@@ -1,0 +1,169 @@
+/// The secrets of a room's file: never to be read in it or beside it, and never lost for not being at hand.
+
+import "base_codec"
+import "link_agent"
+import "link_core"
+import "station_sys"
+
+/// The station's own key, as a data directory has it.
+fn with_station_key(data : String, name : String) -> Unit {
+  debug_assert(station_sys::mkdir_p(data + "/mesh") && station_sys::write_file_atomic(data + "/mesh/secret.key", seed(name), mode=384), "the station's key")
+}
+
+fn without_station_key(data : String) -> Unit { debug_assert(station_sys::unlink(data + "/mesh/secret.key"), "no key") }
+
+/// A room its agent is in, with every secret there is.
+fn full(session~ : String = SESSION) -> Saved {
+  let s = made(T0, MAYA_LINK, false, false, "Line up the fields", session~)
+  s.token = new_room().token(MAYA_LINK)
+  s.entered = true
+  s.inside = true
+  s.keys = [(2L, seed("k2")), (3L, seed("k3")), (4L, Bytes::new(0))]
+  s
+}
+
+fn secrets_of(s : Saved) -> Array[String] {
+  [link_core::b64url_encode(s.sign_seed), link_core::b64url_encode(s.box_secret), s.token, link_core::b64url_encode(seed("k2")), link_core::b64url_encode(seed("k3"))]
+}
+
+/// The file as a station from before wrote it.
+fn bare_text(s : Saved) -> String {
+  let j = match s.to_text(Some(seed("station"))) { Some(t) => must_json(t); None => panic("no text") }
+  let out : Array[(String, base_codec::Json)] = []
+  match j { Obj(fs) => { for f in fs { if f.0 != "sealed" { out.push((f.0, f.1)) } } }; _ => panic("no object") }
+  match must_json(s.secrets()) { Obj(fs) => { for f in fs { out.push((f.0, f.1)) } }; _ => panic("no object") }
+  base_codec::json_stringify(base_codec::json_obj(out)) + "\n"
+}
+
+fn must_json(t : String) -> base_codec::Json { match base_codec::json_parse(t) { Ok(j) => j; Err(e) => panic(e) } }
+
+fn puts(data : String, session : String, text : String) -> Unit {
+  let _ = station_sys::mkdir_mode(link_dir(data), mode=448)
+  debug_assert(station_sys::write_file_atomic(saved_path(data, session), text.to_bytes(), mode=384), "written")
+}
+
+fn file_of(data : String, session : String) -> String {
+  match station_sys::read_file_strict_capped(saved_path(data, session), SAVED_MOST) { Ok(b) => b.to_string(); Err(_) => panic("no file") }
+}
+
+/// Every file under `dir`, whatever its name.
+fn files_under(dir : String) -> Array[String] {
+  let out : Array[String] = []
+  for name in station_sys::read_dir(dir).unwrap_or([]) {
+    let path = dir + "/" + name
+    if station_sys::read_dir(path).is_some() { for f in files_under(path) { out.push(f) } } else { out.push(path) }
+  }
+  out
+}
+
+fn nothing_shows(data : String, s : Saved) -> Unit {
+  for path in files_under(data) {
+    let raw = match station_sys::read_file_strict_capped(path, SAVED_MOST) { Ok(b) => b; Err(_) => panic(path) }
+    for x in secrets_of(s) { debug_assert(!raw.to_string().contains(x), path) }
+    for b in [s.sign_seed, s.box_secret, seed("k2"), seed("k3")] {
+      for i in 0..<raw.length() - 31 { debug_assert(!link_core::ct_bytes_eq(raw.slice(i, i + 32), b), path) }
+    }
+  }
+}
+
+fn same_secrets(a : Saved, b : Saved) -> Bool { a.secrets() == b.secrets() && a.channel() == b.channel() && a.shut.is_none() }
+
+fn kept_of(data : String, session~ : String = SESSION) -> Saved { match saved_of(data, session) { Some(s) => s; None => panic("no room") } }
+
+test "a room's file holds none of its secrets as they are, is another each time, and gives them back" (w : World) {
+  let data = a_dir(w)
+  let s = full()
+  debug_assert(s.keep(data), "kept")
+  let first = file_of(data, SESSION)
+  nothing_shows(data, s)
+  debug_assert(first.contains(SESSION) && first.contains("Line up the fields"), "the rest is as it is")
+  debug_assert(same_secrets(kept_of(data), s), "given back")
+  debug_assert(s.keep(data) && file_of(data, SESSION) != first, "sealed anew")
+}
+
+test "a file from before is sealed as the station starts, with nothing of it left beside it, and its room goes on" (w : World) {
+  let data = a_dir(w)
+  let s = full()
+  puts(data, SESSION, bare_text(s))
+  // (a write of the station from before that was cut short)
+  debug_assert(station_sys::write_file_mode(link_dir(data) + "/.sf-tmp.0123456789abcdef.part", bare_text(s).to_bytes(), 384, false), "written")
+  let rooms = all_saved(data)
+  debug_assert(rooms.length() == 1 && same_secrets(rooms[0], s) && rooms[0].entered && rooms[0].inside, "the room")
+  nothing_shows(data, s)
+  debug_assert(files_under(link_dir(data)) == [saved_path(data, SESSION)] && same_secrets(kept_of(data), s), "one file")
+  let sealed = file_of(data, SESSION)
+  debug_assert(all_saved(data).length() == 1 && file_of(data, SESSION) == sealed, "written once")
+}
+
+test "a file from before that cannot be written anew stays, and its room goes on with it" (w : World) {
+  let data = a_dir(w)
+  let s = full()
+  puts(data, SESSION, bare_text(s))
+  debug_assert(station_sys::chmod(link_dir(data), 320), "read only")
+  // (a superuser writes there all the same)
+  if !station_sys::write_file_mode(link_dir(data) + "/probe", Bytes::new(1), 384, false) {
+    let rooms = all_saved(data)
+    debug_assert(rooms.length() == 1 && same_secrets(rooms[0], s) && file_of(data, SESSION) == bare_text(s), "as it was")
+  }
+  debug_assert(station_sys::chmod(link_dir(data), 448) && kept_of(data).keep(data), "its next writing")
+  nothing_shows(data, s)
+}
+
+test "with the station's own key not to be read no file changes, nothing is written bare, and all goes on once it is" (w : World) {
+  let data = a_dir(w)
+  let (s, old) = (full(), full(session="chat:bbbbbbbbbbbb"))
+  debug_assert(s.keep(data), "kept")
+  puts(data, old.session, bare_text(old))
+  let was = (file_of(data, SESSION), file_of(data, old.session))
+  without_station_key(data)
+  let rooms = all_saved(data)
+  debug_assert(rooms.length() == 2, "both are known")
+  for r in rooms { debug_assert(r.shut is Some(NoStationKey) && r.sign_seed.length() == 0 && r.token == "" && r.person == "lin@example.com" && !r.keep(data), r.session) }
+  debug_assert(!s.keep(data), "never as they are")
+  // (a thread started all the same ends, and does not say the room is lost)
+  let heard = a_life(w, data, "http://127.0.0.1:9", fn(st : Station) -> Unit { let _ = st.hears("stopped no_station_key") })
+  debug_assert(!heard.join(" | ").contains("out "), heard.join(" | "))
+  debug_assert((file_of(data, SESSION), file_of(data, old.session)) == was, "both files are as they were")
+  with_station_key(data, "station")
+  let back = all_saved(data)
+  debug_assert(back.length() == 2 && same_secrets(kept_of(data), s) && same_secrets(kept_of(data, session=old.session), old), "both go on")
+  nothing_shows(data, s)
+}
+
+test "secrets that do not open are lost to the room and its file is kept: another station's key, a changed file, another's" (w : World) {
+  let s = full()
+  let shut = fn(data : String, what : String) -> Unit {
+    let was = file_of(data, SESSION)
+    let rooms = all_saved(data)
+    debug_assert(rooms.length() == 1 && rooms[0].shut is Some(Unopened) && rooms[0].secrets() == kept_of(data).secrets() && rooms[0].sign_seed.length() == 0, what)
+    debug_assert(!rooms[0].keep(data) && file_of(data, SESSION) == was, what + ": the file is as it was")
+  }
+  let data = a_dir(w)
+  debug_assert(s.keep(data), "kept")
+  let good = file_of(data, SESSION)
+  with_station_key(data, "another station")
+  shut(data, "another key")
+  with_station_key(data, "station")
+  debug_assert(same_secrets(kept_of(data), s), "the key came back")
+  let at = good.index_of("\"sealed\":\"") + 60
+  let flipped = good.slice(0, at) + (if good.slice(at, at + 1) == "A" { "B" } else { "A" }) + good.slice(at + 1, good.length())
+  for t in [flipped, good.replace("lin@example.com", "maya@example.com"), good.replace("\"ws\"", "\"other\""), good.slice(0, at) + "\"}\n"] {
+    puts(data, SESSION, t)
+    shut(data, t)
+  }
+  // (put in the file of another of the person's rooms)
+  let other = "chat:bbbbbbbbbbbb"
+  puts(data, SESSION, good)
+  puts(data, other, good.replace(SESSION, other))
+  debug_assert(kept_of(data, session=other).shut is Some(Unopened) && same_secrets(kept_of(data), s), "another room's")
+}
+
+test "a room left while its secrets are not at hand keeps none of them" (w : World) {
+  for key in ["", "another station"] {
+    let data = a_dir(w)
+    debug_assert(full().keep(data), "kept")
+    if key == "" { without_station_key(data) } else { with_station_key(data, key) }
+    leave_saved(data, SESSION, "archived", T0 + 1L)
+    debug_assert(!file_of(data, SESSION).contains("sealed") && kept_of(data).out == "archived" && kept_of(data).shut.is_none(), "out: " + key)
+  }
+}

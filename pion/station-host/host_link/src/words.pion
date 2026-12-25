@@ -168,7 +168,7 @@ pub fn out_words(lang : String, why : String) -> String {
 
 /// What a tool answers while the room stands still.
 pub fn stopped_words(lang : String, why : StopWhy) -> String {
-  tr(lang, match why { Untrusted => "station.link.stopped.untrusted"; Newer => "station.link.stopped.newer" })
+  tr(lang, match why { Untrusted => "station.link.stopped.untrusted"; Newer => "station.link.stopped.newer"; NoStationKey => "station.link.stopped.noStationKey" })
 }
 
 /// What a tool answers that did not do, or not yet, what it was asked.

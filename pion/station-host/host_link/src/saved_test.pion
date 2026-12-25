@@ -18,15 +18,19 @@ test "a room's file gives back what was kept, and one in a room without its keys
   s.sender_seq = 4L
   s.status = Some(RoomStatus::{ said: "{\"waiting\":[\"Keep the old rows?\"],\"done\":[],\"open\":[]}", at: T0, up_to: 8L })
   s.draft = Some(link_agent::Draft::{ client_msg_id: "id", sender_seq: 4L, text: "Two\nlines", label: "Helper", created_at_ms: T0 })
-  let text = s.to_json()
-  match Saved::from_json(text) {
-    Some(b) => debug_assert(b.to_json() == text && b.lang == "en" && b.inviter_name == "Lin" && b.again && b.opened && b.said == A_PERSON && b.heeded && b.draft.is_some() && b.read.is_some(), text)
+  let key = Some(seed("station"))
+  let text_of = fn(s : Saved) -> String { match s.to_text(key) { Some(t) => t; None => panic("no text") } }
+  let text = text_of(s)
+  match Saved::from_text(text, key) {
+    // (all but what is sealed, which is another text each time)
+    Some(b) => debug_assert(bare_text(b) == bare_text(s) && b.secrets() == s.secrets() && b.lang == "en" && b.inviter_name == "Lin" && b.again && b.opened && b.said == A_PERSON && b.heeded && b.draft.is_some() && b.read.is_some(), text)
     None => panic(text)
   }
-  let left = s.leave("removed", T0 + 1L).to_json()
+  let left = s.leave("removed", T0 + 1L)
+  let left = text_of(left)
   debug_assert(!left.contains("mlk1_x") && !left.contains(link_core::b64url_encode(s.sign_seed)), left)
-  match Saved::from_json(left) { Some(b) => debug_assert(b.out == "removed" && b.out_at == T0 + 1L && (match b.status { Some(x) => x.up_to == 8L && x.said.contains("old rows"); None => false }), "out, and what its person was told stays"); None => panic(left) }
-  debug_assert(Saved::from_json("{\"session\":\"chat:x\"}").is_none() && Saved::from_json("[]").is_none(), "none of ours")
+  match Saved::from_text(left, None) { Some(b) => debug_assert(b.out == "removed" && b.out_at == T0 + 1L && (match b.status { Some(x) => x.up_to == 8L && x.said.contains("old rows"); None => false }), "out, and what its person was told stays"); None => panic(left) }
+  debug_assert(Saved::from_text("{\"session\":\"chat:x\"}", key).is_none() && Saved::from_text("[]", key).is_none(), "none of ours")
 }
 
 test "the server is moved to a loopback address alone" {
