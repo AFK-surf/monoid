@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 import { reportsMoved, webReports } from "../web/src/app/reports.ts";
 
 test("the web keeps an existing opt-out and drops the previous account identifier", () => {
@@ -27,6 +29,9 @@ test("the web uses core preferences and shared bar timing without browser storag
     const { tell } = webReports(storage);
     assert.equal(tell("hello", "", "", 0), 1);
     assert.equal(tell("bar_switch_ready", "", "", 0), 1);
+    assert.equal(tell("set_theme_pref", "dark", "", 0), 0);
+    assert.equal(tell("theme_pref", "", "", 0), 0);
+    assert.equal(firstTheme("app", storage), undefined);
     assert.equal(tell("reporting", "", "", 0), 1);
     tell("set_reporting", "", "", 0);
     assert.equal(tell("reporting", "", "", 0), 0);
@@ -65,6 +70,51 @@ function memory() {
     removeItem: (k: string) => void kept.delete(k),
   };
 }
+
+// Run the pages' actual pre-paint scripts on each navigation.
+function firstTheme(page: "app" | "index", localStorage: Parameters<typeof webReports>[0]) {
+  const html = readFileSync(new URL(`../web/${page}.html`, import.meta.url), "utf8");
+  const script = html.match(/<script>([^<]*dataset\.theme[^<]*)<\/script>/)?.[1];
+  assert.ok(script);
+  const dataset: { theme?: string } = {};
+  runInNewContext(script, { localStorage, document: { documentElement: { dataset } } });
+  return dataset.theme;
+}
+
+test("the app keeps its loading theme across a visit to a standalone page", () => {
+  const s = memory();
+  const [app, other] = [webReports(s), webReports(s)];
+  const reopen = () => [firstTheme("app", s), webReports(s).tell("theme_pref", "", "", 0)];
+  s.setItem("stillfail.appearance", "dark");
+  assert.deepEqual(reopen(), ["dark", 2]); // No app choice yet.
+  app.tell("set_theme_pref", "light", "", 0);
+  assert.equal(other.tell("theme_pref", "", "", 0), 1);
+  assert.deepEqual(reopen(), ["light", 1]);
+  assert.equal(firstTheme("index", s), "dark");
+  app.tell("set_theme_pref", "dark", "", 0);
+  assert.equal(other.tell("theme_pref", "", "", 0), 2);
+
+  // The standalone page copies its own appearance as prefs arrive (web/src/prefs.ts).
+  s.setItem("stillfail.appearance", "light");
+  assert.equal(firstTheme("index", s), "light");
+  assert.deepEqual(reopen(), ["dark", 2]);
+  s.removeItem("stillfail.appearance");
+  assert.deepEqual(reopen(), ["dark", 2]);
+
+  s.setItem("stillfail.appearance", "dark");
+  app.tell("set_theme_pref", "system", "", 0);
+  assert.equal(firstTheme("index", s), "dark");
+  assert.deepEqual(reopen(), [undefined, 0]);
+});
+
+test("an unwritable theme leaves the loading page and the host on the same saved choice", () => {
+  const s = memory();
+  s.setItem("stillfail.appearance", "light");
+  const full = { ...s, setItem() { throw Error(); } };
+  assert.equal(webReports(full).tell("set_theme_pref", "dark", "", 0), 0);
+  assert.equal(firstTheme("app", full), "light");
+  assert.equal(webReports(full).tell("theme_pref", "", "", 0), 1);
+});
 
 test("Comma's look is on until the prefs turn it off, and only its off is kept for the next load", () => {
   const s = memory();
