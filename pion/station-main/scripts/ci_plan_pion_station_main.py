@@ -227,6 +227,8 @@ HOST_TOKEN_TESTS_EXACT = frozenset({
     "pion/station-host/tests/e2e/org-oneway-ctrl-relay.test.ts",
     "pion/station-host/tests/e2e/machine-sessions.test.ts",
     "pion/station-host/tests/e2e/rows-parity-compare.test.ts",
+    "pion/station-host/tests/e2e/lock-logins-parity.test.ts",
+    "pion/station-host/tests/e2e/profiles-residual-parity.test.ts",
 })
 
 # The real client core against the host (tests/e2e/core-station.test.ts in station-host-token): the core's own sources,
