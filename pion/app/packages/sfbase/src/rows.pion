@@ -1396,19 +1396,25 @@ pub fn long_jobs_lit(src : Source, w : Workspace) -> Bool {
 /// Node `v` shows those left up long whole while `shown` holds (what lists them: the bell's panel, 待处理's pages): kept
 /// as seen as they come to light the bell, so they no longer do (`prefs.set {jobsSeen}` with the `longJobs` topic's
 /// `ids`). Read of the rows it lists (long_jobs_asked), never of the bell's summary: that comes later than they do, or
-/// is let go of with Home, and would be a second ask where only the page is.
+/// is let go of with Home, and would be a second ask where only the page is. Until the core answers they still light it:
+/// one of those told gone meanwhile tells nothing more, one not among them does.
 pub fn long_jobs_shown(v : view::View, src : Source, w : Workspace, shown : () -> Bool) -> Unit {
+  // (the ids told last while they light it)
+  let told : signals::Ref[Array[codec::Json]] = signals::ref_new([])
   v.reacts(fn() {
     if !shown() { return Option::None }
     let rows = src.topic("longJobs", long_jobs_asked(w.id)).get().value
     if settings::flag(rows, "lit") { Some(settings::field(rows, "ids").unwrap_or(codec::Json::Array([]))) } else { Option::None }
-  }, fn(ids) {
-    match ids {
+  }, fn(lit) {
+    match lit {
       Some(ids) => {
+        let now = match ids { .Array(xs) => xs, _ => [] }
+        if now.length() > 0 && collections::arr_all(now, fn(id) { told.v.contains(id) }) { return }
+        told.v = now
         let seen = codec::Json::Object(collections::ordered_map_from_array([(w.id, ids)]))
         signals::untracked(fn() { (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("jobsSeen", seen)])), answer_unread) })
       }
-      Option::None => ()
+      Option::None => told.v = []
     }
   })
 }

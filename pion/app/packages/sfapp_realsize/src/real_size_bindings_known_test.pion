@@ -98,9 +98,5 @@
 // Brought down 2026-12-24: `TypedView::Station` strips `automaticDecisions` and `station_node.pion` /
 // `station_move_node.pion` read per-slice `signals::computed` values, so `station/modelToggle` (85 rows: 17/9/8 to 0)
 // and `station/decided` (16 rows: 1/2/3 to 0) no longer wake unrelated bindings; those 101 zeroed rows are removed.
-// Added once, 2026-12-25: a service come to be left up long while the wide bell's panel is open is kept as seen as the
-// panel lists it (sfbase `long_jobs_shown`), as those listed at its opening are, so `wide home-shared-bell longJobs/job`
-// writes `jobsSeen` and runs what reads the prefs again (none to 123): one frame each time one comes, none as the
-// services listed only change.
 ///|
 // moved to 00_init_order_test.pion: real_size_bindings_known
