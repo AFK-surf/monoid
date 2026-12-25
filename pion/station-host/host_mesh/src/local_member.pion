@@ -85,21 +85,23 @@ fn Plane::local_asked(self : Plane, method : String, path : String, headers : St
     local_whole(reply, s, kind, out, version=self.version)
     return
   }
+  let came = MemberCame::now("local")
   let (queue, wake) = match self.members.sink {
     Some(s) => s
-    None => { local_whole(reply, 503, "application/json", "{\"error\":\"the station is starting; try again shortly\",\"errorCode\":{\"key\":\"station.refused.station.starting\"}}"); return }
+    None => { self.message_refused(method, path, headers, came, "starting"); local_whole(reply, 503, "application/json", "{\"error\":\"the station is starting; try again shortly\",\"errorCode\":{\"key\":\"station.refused.station.starting\"}}"); return }
   }
-  if queue.full() { self.warn_member_busy("local", path, queue); local_whole(reply, 503, "application/json", "{\"error\":\"the station is busy; try again shortly\"}"); return }
+  if queue.full() { self.message_refused(method, path, headers, came, "busy"); self.warn_member_busy("local", path, queue); local_whole(reply, 503, "application/json", "{\"error\":\"the station is busy; try again shortly\"}"); return }
   self.serial -= 1L
   let token = self.serial
   let cancel = host_runtime::CancelToken::new()
   let gone = AtomicInt::new(0)
   self.members.local.set(token, LocalAsked::{ reply, cancel, gone, deadline: now + ASKED_MS, streaming: false })
-  let ask = MemberAsk::{ viewer, method, path, headers, body, token, inbox: self.inbox, completion: None, once: None, cancel, gone }
+  let ask = MemberAsk::{ viewer, method, path, headers, body, token, inbox: self.inbox, completion: None, once: None, cancel, gone, came }
   if queue.put(MemberNote::Asked(ask)) {
     if wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
   } else {
     let _ = self.members.local.remove(token)
+    self.message_refused(method, path, headers, came, "stopping")
     local_whole(reply, 503, "application/json", "{\"error\":\"the station is stopping\"}")
   }
 }
