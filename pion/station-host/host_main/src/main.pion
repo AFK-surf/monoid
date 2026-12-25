@@ -1121,6 +1121,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     member_authority.close()
     status_roster.close()
     rig_bridge_ch.close()
+    devices.rig_unsent().close()
     share.stop()
     managed_mcp.stop()
     garden_chat.stop()
