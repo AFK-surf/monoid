@@ -1,4 +1,4 @@
-// What a person who stops the station ends of it (local_end_held), and which station home a Windows app looks after (stillfail_station_win.c's local_resolve_target), told its product as an
+// What a person who stops the station or starts it again ends of it (local_act), and which station home a Windows app looks after (stillfail_station_win.c's local_resolve_target), told its product as an
 // installed app is: by the program's own INVAR_ENV resource, never by the process's environment. Run in a profile of its
 // own under %TEMP%; the Task Scheduler is never asked.
 //   clang -Wall -Wno-unused-function -D_CRT_SECURE_NO_WARNINGS -Ipion/app/native pion/app/packages/stillfail_host/native/stillfail_station_win_test.c \
@@ -107,6 +107,43 @@ static PROCESS_INFORMATION waits(const WCHAR *exe) {
   return pi;
 }
 
+// This program run again as a runner, `exe` a copy of it: it starts an agent, says its pid and waits for it. `agent`: a
+// handle of that one and its pid.
+static PROCESS_INFORMATION runs(const WCHAR *exe, local_held *agent) {
+  WCHAR line[MAX_PATH * 2];
+  SECURITY_ATTRIBUTES sa = {sizeof sa, NULL, TRUE};
+  HANDLE said, says;
+  DWORD n = 0;
+  STARTUPINFOW si = {sizeof si};
+  PROCESS_INFORMATION pi;
+  memset(&pi, 0, sizeof pi);
+  memset(agent, 0, sizeof *agent);
+  _snwprintf(line, MAX_PATH * 2, L"\"%ls\" --runner", exe);
+  CreatePipe(&said, &says, &sa, 0);
+  SetHandleInformation(said, HANDLE_FLAG_INHERIT, 0);
+  si.dwFlags = STARTF_USESTDHANDLES;
+  si.hStdOutput = says;
+  if (!CreateProcessW(NULL, line, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) bad = 1, printf("cannot start a runner: %lu\n", (unsigned long)GetLastError());
+  CloseHandle(says);
+  if (ReadFile(said, &agent->pid, sizeof agent->pid, &n, NULL) && n == sizeof agent->pid) agent->h = OpenProcess(PROCESS_ALL_ACCESS, FALSE, agent->pid);
+  if (!agent->h) bad = 1, printf("a runner started no agent\n");
+  CloseHandle(said);
+  return pi;
+}
+
+static int as_runner(const WCHAR *ping) {
+  PROCESS_INFORMATION agent = waits(ping);
+  DWORD n;
+  if (!agent.hProcess || !WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), &agent.dwProcessId, sizeof agent.dwProcessId, &n, NULL)) return 1;
+  WaitForSingleObject(agent.hProcess, INFINITE);
+  return 0;
+}
+
+static void ping_exe(WCHAR *ping) {
+  GetSystemDirectoryW(ping, MAX_PATH - 16);
+  wcscat(ping, L"\\ping.exe");
+}
+
 static void runner_file(const WCHAR *data, const WCHAR *name, DWORD runner, DWORD agent, ULONGLONG at) {
   WCHAR path[MAX_PATH * 2];
   _snwprintf(path, MAX_PATH * 2, L"%ls\\run\\runners\\%ls.json", data, name);
@@ -123,38 +160,96 @@ static void ended(const char *what, HANDLE h, int want) {
   printf("%s: %s\n", what, want ? "still runs" : "was ended");
 }
 
-// a station stopped by a person: its runners and their agents end, what only has a pid of one's does not
+static void launcher_file(const WCHAR *data, DWORD pid, ULONGLONG at) {
+  WCHAR path[MAX_PATH * 2];
+  _snwprintf(path, MAX_PATH * 2, L"%ls\\run\\station.json", data);
+  FILE *f = _wfopen(path, L"wb");
+  fprintf(f, "{\"pid\":%lu,\"startedAt\":%llu,\"version\":\"1\"}\n", (unsigned long)pid, at);
+  fclose(f);
+}
+
+static void acted(const char *verb, WCHAR *data, WCHAR *command) {
+  local_job j;
+  memset(&j, 0, sizeof j);
+  strcpy(j.verb, verb);
+  j.data = data;
+  j.command = command;
+  j.channel = L"";
+  WCHAR *failed = local_act(&j);
+  if (!failed) return;
+  bad = 1;
+  printf("%s failed: %ls\n", verb, failed);
+  free(failed);
+}
+
+static void over(PROCESS_INFORMATION *p) {
+  TerminateProcess(p->hProcess, 1);
+  WaitForSingleObject(p->hProcess, INFINITE);
+}
+
+// a station started again by a person: what runs it ends, its agents go on. Stopped: its runners and their agents end too.
+// What only has a pid of one's never does.
 static void stopped(void) {
-  WCHAR data[MAX_PATH], ping[MAX_PATH], runner[MAX_PATH];
+  WCHAR data[MAX_PATH], ping[MAX_PATH], runner[MAX_PATH], launcher[MAX_PATH], self[MAX_PATH], later[MAX_PATH * 3];
+  local_held a, crashed, late, busy;
   profile();
   dir(L".monoid\\run\\runners");
   _snwprintf(data, MAX_PATH, L"%ls\\.monoid", home);
-  GetSystemDirectoryW(ping, MAX_PATH - 16);
-  wcscat(ping, L"\\ping.exe");
+  ping_exe(ping);
+  GetModuleFileNameW(NULL, self, MAX_PATH);
   _snwprintf(runner, MAX_PATH, L"%ls\\stillfail-runner.exe", home);
-  CopyFileW(ping, runner, FALSE);
-  PROCESS_INFORMATION r = waits(runner), a = waits(ping), other = waits(runner), plain = waits(ping);
-  runner_file(data, L"now", r.dwProcessId, a.dwProcessId, local_began(a.hProcess));
-  runner_file(data, L"reused", other.dwProcessId, a.dwProcessId, local_began(other.hProcess) - 5000);
-  runner_file(data, L"no-runner", plain.dwProcessId, a.dwProcessId, local_began(plain.hProcess));
-  local_held held[LOCAL_HELD_MOST];
-  int n = local_runners(data, held);
-  if (n != 2) {
-    bad = 1;
-    printf("a station's runners: %d processes, not 2\n", n);
-  }
-  local_end_held(held, n);
+  _snwprintf(launcher, MAX_PATH, L"%ls\\stillfail-station.exe", home);
+  CopyFileW(self, runner, FALSE);
+  CopyFileW(ping, launcher, FALSE);
+  PROCESS_INFORMATION r = runs(runner, &a), other = runs(runner, &busy), plain = waits(ping);
+  PROCESS_INFORMATION gone_runner = runs(runner, &crashed), late_runner = runs(runner, &late);
+  PROCESS_INFORMATION before = waits(launcher), after = waits(launcher), another = waits(launcher);
+  runner_file(data, L"now", r.dwProcessId, a.pid, local_began(a.h));
+  runner_file(data, L"reused", other.dwProcessId, a.pid, local_began(other.hProcess) - 5000);
+  runner_file(data, L"no-runner", plain.dwProcessId, a.pid, local_began(plain.hProcess));
+  // (its agent ended, and that one's pid is another program's since, which began as late as its agent may have)
+  runner_file(data, L"agent-reused", r.dwProcessId, plain.dwProcessId, local_began(plain.hProcess));
+  over(&gone_runner);
+  runner_file(data, L"crashed", gone_runner.dwProcessId, crashed.pid, local_began(crashed.h));
+  // (another runner's agent, by the file of one that is over)
+  runner_file(data, L"crashed-reused", gone_runner.dwProcessId, busy.pid, local_began(busy.h));
+  // (it said so an hour after it began: the station it runs was taken over since)
+  launcher_file(data, before.dwProcessId, local_began(before.hProcess) + 3600000);
+  acted("restart", data, NULL);
+  ended("the launcher, as the station is started again", before.hProcess, 1);
+  ended("a runner, as the station is started again", r.hProcess, 0);
+  ended("an agent, as the station is started again", a.h, 0);
+  launcher_file(data, another.dwProcessId, local_began(another.hProcess) - 5000);
+  acted("restart", data, NULL);
+  ended("a launcher that has another's pid", another.hProcess, 0);
+  launcher_file(data, plain.dwProcessId, 0);
+  acted("restart", data, NULL);
+  ended("a program that has a launcher's pid", plain.hProcess, 0);
+  // (with no station up, it says no time)
+  launcher_file(data, after.dwProcessId, 0);
+  // (one the station starts as it is being stopped: its file comes only as the task is ended)
+  runner_file(data, L"late", late_runner.dwProcessId, late.pid, local_began(late.h));
+  _snwprintf(later, MAX_PATH * 3, L"%ls\\run\\runners\\late.json", data);
+  _snwprintf(self, MAX_PATH, L"%ls\\late", data);
+  MoveFileW(later, self);
+  _snwprintf(later, MAX_PATH * 3, L"cmd.exe /c move /y \"%ls\" \"%ls\\run\\runners\\late.json\" >nul", self, data);
+  acted("stop", data, later);
+  ended("the agent of a runner that is over", crashed.h, 1);
+  ended("a runner started as the station was stopped", late_runner.hProcess, 1);
+  ended("its agent started then", late.h, 1);
+  ended("another runner's agent", busy.h, 0);
+  ended("the launcher", after.hProcess, 1);
   ended("the runner", r.hProcess, 1);
-  ended("its agent", a.hProcess, 1);
+  ended("its agent", a.h, 1);
   ended("a runner that has another's pid", other.hProcess, 0);
   ended("a program that has a runner's pid", plain.hProcess, 0);
-  TerminateProcess(other.hProcess, 1);
-  TerminateProcess(plain.hProcess, 1);
-  WaitForSingleObject(other.hProcess, INFINITE);
-  WaitForSingleObject(plain.hProcess, INFINITE);
+  over(&other), over(&plain), over(&another);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+  WCHAR ping[MAX_PATH];
+  ping_exe(ping);
+  if (argc > 1 && !strcmp(argv[1], "--runner")) return as_runner(ping);
   WCHAR tmp[MAX_PATH];
   GetTempPathW(MAX_PATH, tmp);
   // (one no run before left behind)

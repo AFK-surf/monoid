@@ -17,6 +17,7 @@
 #include <shellapi.h>
 #include <shobjidl.h>
 #include <taskschd.h>
+#include <tlhelp32.h>
 #include <oleauto.h>
 #include <wctype.h>
 #include <stdarg.h>
@@ -733,8 +734,8 @@ static ULONGLONG local_began(HANDLE h) {
 }
 
 // The process `pid` where it began between `from` and `to` (ms, the wall's) and is still there, as a runner's file says
-// of it; a runner's by its program's name too. NULL: another's, or none.
-static HANDLE local_hold(double pid, ULONGLONG from, ULONGLONG to, int runner) {
+// of it; by its program's name too where `program` gives how that begins. NULL: another's, or none.
+static HANDLE local_hold(double pid, ULONGLONG from, ULONGLONG to, const WCHAR *program) {
   if (pid < 8 || pid > 4294967295.0) return NULL;
   HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, (DWORD)pid);
   if (!h) return NULL;
@@ -742,13 +743,45 @@ static HANDLE local_hold(double pid, ULONGLONG from, ULONGLONG to, int runner) {
   WCHAR image[MAX_PATH * 2];
   DWORD n = MAX_PATH * 2;
   int its = at >= from && at <= to && WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
-  if (its && runner) {
+  if (its && program) {
     its = QueryFullProcessImageNameW(h, 0, image, &n) != 0;
     const WCHAR *name = its ? wcsrchr(image, L'\\') : NULL;
-    its = name && !_wcsnicmp(name + 1, L"stillfail-runner", 16);
+    its = name && !_wcsnicmp(name + 1, program, wcslen(program));
   }
   if (its) return h;
   CloseHandle(h);
+  return NULL;
+}
+
+// The process that started `pid`, as the system names it, there or not any more. 0: not known. (Asked with a handle of
+// `pid` held, so it is that process's.)
+static DWORD local_parent(DWORD pid) {
+  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  PROCESSENTRY32W e = {.dwSize = sizeof e};
+  DWORD parent = 0;
+  if (snap == INVALID_HANDLE_VALUE) return 0;
+  for (BOOL more = Process32FirstW(snap, &e); more && !parent; more = Process32NextW(snap, &e))
+    if (e.th32ProcessID == pid) parent = e.th32ParentProcessID;
+  CloseHandle(snap);
+  return parent;
+}
+
+// The agent `pid` that the runner `runner` said, at `at`, it was starting, whether that runner still runs or not (one of a
+// release from before ended with its station, its agent did not). NULL: another's, or none.
+static HANDLE local_agent(double pid, double runner, ULONGLONG at, int runner_runs) {
+  HANDLE agent = local_hold(pid, at - 1000, at + 60000, NULL);
+  if (!agent) return NULL;
+  int its = runner >= 8 && local_parent((DWORD)pid) == (DWORD)runner;
+  if (its && !runner_runs) {
+    // (what has that pid now and began before this agent is what started it: that runner only where it is over too)
+    HANDLE now = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, (DWORD)runner);
+    ULONGLONG began = now ? local_began(now) : 0;
+    its = !began || began > local_began(agent) ||
+          (began + 60000 >= at && began <= at + 1000 && WaitForSingleObject(now, 0) == WAIT_OBJECT_0);
+    if (now) CloseHandle(now);
+  }
+  if (its) return agent;
+  CloseHandle(agent);
   return NULL;
 }
 
@@ -783,16 +816,27 @@ static int local_runners(const WCHAR *data, local_held *out) {
       if (said < 60000) continue;
       ULONGLONG at = (ULONGLONG)said;
       // (it says the time as it begins, and starts its agent right after)
-      HANDLE runner = local_hold(pid, at - 60000, at + 1000, 1);
-      if (!runner) continue;
-      out[n++] = (local_held){runner, (DWORD)pid};
-      pid = local_runner_number(head, "\"pid\":");
-      HANDLE agent = local_hold(pid, at - 1000, at + 60000, 0);
-      if (agent) out[n++] = (local_held){agent, (DWORD)pid};
+      HANDLE runner = local_hold(pid, at - 60000, at + 1000, L"stillfail-runner");
+      double agent_pid = local_runner_number(head, "\"pid\":");
+      HANDLE agent = local_agent(agent_pid, pid, at, runner != NULL);
+      if (runner) out[n++] = (local_held){runner, (DWORD)pid};
+      if (agent) out[n++] = (local_held){agent, (DWORD)agent_pid};
     } while (FindNextFileW(f, &e));
     FindClose(f);
   }
   return n;
+}
+
+// The launcher that runs the station of `data`, as run\\station.json says of it: it began before it said so (`startedAt` 0:
+// it has no station up, and says no time). `h` NULL: none runs.
+static local_held local_launcher(const WCHAR *data) {
+  WCHAR path[MAX_PATH * 2];
+  _snwprintf(path, MAX_PATH * 2, L"%ls\\run\\station.json", data);
+  jv said = local_json(path);
+  double pid = jnumber(&said, "pid"), at = jnumber(&said, "startedAt");
+  jv_free(&said);
+  HANDLE h = local_hold(pid, 0, at > 0 ? (ULONGLONG)at + 1000 : ~0ull, L"stillfail-station");
+  return (local_held){h, h ? (DWORD)pid : 0};
 }
 
 // Ends those of `held` that still run, each with all it started, and lets go of them: a station's runners outlive it, for
@@ -1098,17 +1142,11 @@ static WCHAR *local_decide(local_job *j) {
     }
     return NULL;
   }
-  _snwprintf(path, MAX_PATH * 2, L"%ls\\run\\station.json", data);
-  jv run = local_json(path);
-  double pid = jnumber(&run, "pid");
-  jv_free(&run);
-  // started by hand: only stopped from here, it has nothing to start it again
-  if (stop && local_alive(pid)) {
-    j->command = (WCHAR *)calloc(64, sizeof(WCHAR));
-    if (j->command) _snwprintf(j->command, 64, L"taskkill.exe /PID %lu /T /F", (unsigned long)pid);
-    return NULL;
-  }
-  return _wcsdup(local_alive(pid) ? L"byHand" : L"noService");
+  // started by hand: only stopped from here (local_act), it has nothing to start it again
+  local_held launcher = local_launcher(data);
+  if (!launcher.h) return _wcsdup(L"noService");
+  CloseHandle(launcher.h);
+  return stop ? NULL : _wcsdup(L"byHand");
 }
 
 // `join {…}`: resolve and unpack the release on the worker thread, then hand `enroll --stay` to local_run.
@@ -1133,18 +1171,38 @@ static WCHAR *local_join(local_job *j) {
   return NULL;
 }
 
+// Does what `j` was decided to: NULL, or why it did not. The task's own end leaves the station running (the task's
+// program only waits for the launcher), so whoever stops the station or starts it again ends the launcher too, and a
+// person who stops it all that works for it. Started again, its agents go on: their runners are no children of it.
+static WCHAR *local_act(local_job *j) {
+  int stop = !strcmp(j->verb, "stop");
+  if (!strcmp(j->verb, "restart")) {
+    local_held launcher = local_launcher(j->data);
+    if (launcher.h) local_end_held(&launcher, 1);
+  }
+  // (noted before: a runner of a release from before ends with its station, its agent does not)
+  local_held *held = stop ? (local_held *)calloc(LOCAL_HELD_MOST, sizeof *held) : NULL;
+  int n = held ? local_runners(j->data, held) : 0;
+  WCHAR *failed = j->command ? local_run(j->command, j->channel, j->data) : NULL;
+  if (failed) {
+    for (int i = 0; i < n; i++) CloseHandle(held[i].h);
+  } else if (stop) {
+    local_held launcher = local_launcher(j->data);
+    if (launcher.h) local_end_held(&launcher, 1);
+    local_end_held(held, n);
+    // (and those it started since they were noted)
+    if (held) local_end_held(held, local_runners(j->data, held));
+  }
+  free(held);
+  return failed;
+}
+
 static DWORD WINAPI local_thread(void *arg) {
   local_job *j = (local_job *)arg;
   WCHAR *failed = j->join ? local_join(j) : j->decide ? local_decide(j) : NULL;
-  if (!failed && j->command) {
-    // (noted before: a runner of a release from before ends with its station, its agent does not)
-    local_held *held = !strcmp(j->verb, "stop") ? (local_held *)calloc(LOCAL_HELD_MOST, sizeof *held) : NULL;
-    int n = held ? local_runners(j->data, held) : 0;
-    failed = local_run(j->command, j->channel, j->data);
-    if (!failed) local_end_held(held, n);
-    else
-      for (int i = 0; i < n; i++) CloseHandle(held[i].h);
-    free(held);
+  int stop = !strcmp(j->verb, "stop");
+  if (!failed && (j->command || stop)) {
+    failed = local_act(j);
     if (!failed && !strcmp(j->verb, "open")) own_door_wait(j->data, 60000, 0);
   }
   // what it did looked at at once, on this thread, before it is said done (station_snap.h)

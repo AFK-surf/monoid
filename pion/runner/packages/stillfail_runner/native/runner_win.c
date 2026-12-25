@@ -17,7 +17,7 @@ static char pathbuf[131072], lower[131072];
 static SECURITY_ATTRIBUTES owner = {sizeof(SECURITY_ATTRIBUTES), NULL, FALSE};
 static DWORD code;
 static int ended, length;
-static bool exited;
+static bool exited, all_ended;
 static wchar_t *wide(const char *s) {
   if (!s)
     return NULL;
@@ -86,12 +86,26 @@ uint64_t rr_now(int wall) {
 }
 int rr_pid(void) { return GetCurrentProcessId(); }
 int rr_win(void) { return 1; }
+// Whether `pid` runs a runner's program, for a process nobody may open: its name alone, which needs no right to it.
+static bool named_runner(DWORD pid) {
+  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  // (not known: it may be)
+  if (snap == INVALID_HANDLE_VALUE)
+    return true;
+  PROCESSENTRY32W e = {.dwSize = sizeof(e)};
+  bool its = false;
+  for (BOOL more = Process32FirstW(snap, &e); more && !its; more = Process32NextW(snap, &e))
+    its = e.th32ProcessID == pid && !_wcsnicmp(e.szExeFile, L"stillfail-runner", 16);
+  CloseHandle(snap);
+  return its;
+}
 int rr_live(int pid, uint64_t start) {
   if (pid <= 0 || pid == rr_pid())
     return 0;
   HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid);
+  // (a system service's since Windows started again: no runner, or its chat would never start another)
   if (!p)
-    return GetLastError() == ERROR_ACCESS_DENIED;
+    return GetLastError() == ERROR_ACCESS_DENIED && named_runner(pid);
   FILETIME ft, e, k, u;
   bool live = WaitForSingleObject(p, 0) == WAIT_TIMEOUT;
   if (live && GetProcessTimes(p, &ft, &e, &k, &u)) {
@@ -101,19 +115,22 @@ int rr_live(int pid, uint64_t start) {
   drop(&p);
   return live;
 }
-// What the one that started this one again gave it (win_apart): the event that says it is ready, and that one's process.
-// Taken before the handles nobody named are closed, and never the agent's to hold.
+// What the one that started this one again gave it (win_apart): the event that says it is ready, that one's process, and
+// whether that one stays for as long as this one runs. Taken before the handles nobody named are closed, and never the agent's to hold.
 #define APART L"STILLFAIL_RUNNER_APART"
 static HANDLE up, starter;
+static bool starter_stays;
 static bool arrive(void) {
   wchar_t said[64];
   unsigned long long a = 0, b = 0;
+  int stays = 0;
   DWORD n = GetEnvironmentVariableW(APART, said, 64);
   if (!n)
     return true;
   SetEnvironmentVariableW(APART, NULL);
-  if (n >= 64 || swscanf(said, L"%llu:%llu", &a, &b) != 2)
+  if (n >= 64 || swscanf(said, L"%llu:%llu:%d", &a, &b, &stays) != 3)
     return false;
+  starter_stays = stays != 0;
   up = (HANDLE)(uintptr_t)a;
   starter = (HANDLE)(uintptr_t)b;
   return SetHandleInformation(up, HANDLE_FLAG_INHERIT, 0) && SetHandleInformation(starter, HANDLE_FLAG_INHERIT, 0);
@@ -160,6 +177,8 @@ int rr_session(void) {
 // station, while its agent, which breaks away, went on with nobody to read it and the next station started another.
 // Until it is ready it is in a job that ends it, and the agent with it, as the first one ends: a station that gives up
 // on a start ends that one alone.
+// Where the job it is in lets nobody leave, there is no apart: the first one stays, and with it that job on the new one,
+// so whoever looks (the installer) sees that this runner still ends with its station, and waits for its turn.
 // Takes the kill-on-close limit off `j`.
 static bool let_live(HANDLE j) {
   JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
@@ -167,6 +186,13 @@ static bool let_live(HANDLE j) {
     return false;
   limits.BasicLimitInformation.LimitFlags &= ~(DWORD)JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
   return SetInformationJobObject(j, JobObjectExtendedLimitInformation, &limits, sizeof limits);
+}
+static void let_go_stdio(void) {
+  for (DWORD i = STD_INPUT_HANDLE; i >= STD_ERROR_HANDLE; i--) {
+    HANDLE h = GetStdHandle(i);
+    SetStdHandle(i, NULL);
+    drop(&h);
+  }
 }
 // 0: this is the one apart, to go on. Else this is the one started, and its exit code and one: 1 once the other is ready.
 int win_apart(void) {
@@ -182,9 +208,6 @@ int win_apart(void) {
   if (!held || !up || !n || n >= 32768 || !DuplicateHandle(me, me, me, &starter, SYNCHRONIZE, TRUE, 0) ||
       !SetInformationJobObject(held, JobObjectExtendedLimitInformation, &limits, sizeof limits))
     return 2;
-  swprintf(said, 64, L"%llu:%llu", (unsigned long long)(uintptr_t)up, (unsigned long long)(uintptr_t)starter);
-  if (!SetEnvironmentVariableW(APART, said))
-    return 2;
   STARTUPINFOW si = {.cb = sizeof si, .dwFlags = STARTF_USESTDHANDLES};
   si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
   si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -194,11 +217,16 @@ int win_apart(void) {
     if (std[i] && std[i] != INVALID_HANDLE_VALUE)
       SetHandleInformation(std[i], HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
   PROCESS_INFORMATION pi = {0};
+  bool stays = false, ready = false;
   for (int attempt = 0; attempt < 2 && !pi.hProcess; attempt++) {
+    stays = attempt > 0;
+    swprintf(said, 64, L"%llu:%llu:%d", (unsigned long long)(uintptr_t)up, (unsigned long long)(uintptr_t)starter,
+             stays);
+    if (!SetEnvironmentVariableW(APART, said))
+      return 2;
     wchar_t *line = _wcsdup(GetCommandLineW());
     if (!line)
       return 2;
-    // (a job that lets nobody leave keeps it, as it kept a runner before)
     BOOL ok = CreateProcessW(self, line, NULL, NULL, TRUE,
                              CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW |
                                  (attempt ? 0 : CREATE_BREAKAWAY_FROM_JOB),
@@ -215,11 +243,16 @@ int win_apart(void) {
     return 2;
   }
   HANDLE first[] = {up, pi.hProcess};
-  if (WaitForMultipleObjects(2, first, FALSE, INFINITE) == WAIT_OBJECT_0)
-    return let_live(held) ? 1 : 2;
+  if (WaitForMultipleObjects(2, first, FALSE, INFINITE) == WAIT_OBJECT_0) {
+    if (!stays)
+      return let_live(held) ? 1 : 2;
+    let_go_stdio();
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    ready = true;
+  }
   DWORD ended_with = 1;
   GetExitCodeProcess(pi.hProcess, &ended_with);
-  return ended_with ? (int)ended_with + 1 : 2;
+  return ended_with || ready ? (int)ended_with + 1 : 2;
 }
 const char *rr_path(void) { return pathbuf; }
 int rr_dir(const char *dir) {
@@ -399,16 +432,12 @@ int rr_ready(const char *path, const char *meta, const char *line) {
   if (bad)
     return -1;
   // Let go of before a station hears that it is ready: from then on it outlives whatever started it.
-  if (!SetEvent(up) || WaitForSingleObject(starter, INFINITE) != WAIT_OBJECT_0)
+  if (!SetEvent(up) || (!starter_stays && WaitForSingleObject(starter, INFINITE) != WAIT_OBJECT_0))
     return -1;
   drop(&up);
   drop(&starter);
   writeall(GetStdHandle(STD_OUTPUT_HANDLE), line, strlen(line));
-  for (DWORD i = STD_INPUT_HANDLE; i >= STD_ERROR_HANDLE; i--) {
-    HANDLE h = GetStdHandle(i);
-    SetStdHandle(i, NULL);
-    drop(&h);
-  }
+  let_go_stdio();
   return 0;
 }
 static void remove_file(const char *s) {
@@ -418,8 +447,8 @@ static void remove_file(const char *s) {
   free(p);
 }
 void rr_clean(const char *meta, const char *out, const char *err) {
-  // Ending as it should, it leaves what its agent left running, as on Unix.
-  if (job)
+  // Ending as it should, it leaves what its agent left running, as on Unix. All of it told to end, it leaves nothing.
+  if (job && !all_ended)
     let_live(job);
   if (files[0] && files[0] != INVALID_HANDLE_VALUE) {
     drop(&files[0]);
@@ -452,6 +481,7 @@ int rr_signal(int which, int group) {
     return -1;
   if (!exited && !ended)
     ended = which;
+  all_ended |= group != 0;
   BOOL ok = group ? TerminateJobObject(job, 1) : TerminateProcess(proc, 1);
   return ok || exited ? 0 : -1;
 }

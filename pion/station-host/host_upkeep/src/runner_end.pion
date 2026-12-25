@@ -7,8 +7,9 @@ import "station_sys"
 // the station started, and may still be waiting for the disk), one whose file is missing or was cut short, one whose
 // socket's file is gone. Each is found by what it was started with (native/runner_proc.c), ended with its agent, and its
 // files removed only once it is over: a socket removed under a runner that lives leaves its chat refused for good.
-// Windows' runner is on a named pipe, and one not ready yet ends with the process the station started: of all this only
-// an agent whose runner ended without it is for it (`end_orphan_agent`).
+// Windows' runner is on a named pipe, its file is there before it leaves the process the station started, and until then it
+// ends with that one: a start given up is ended by the file (`end_left_starter`), and of the rest only an agent whose
+// runner ended without it is for it (`end_orphan_agent`).
 
 extern "C" fn hu_runner_count(dir : Ptr, id : Ptr) -> Int
 extern "C" fn hu_runner_is(pid : Int, dir : Ptr, id : Ptr) -> Int
@@ -17,6 +18,7 @@ extern "C" fn hu_group_over(pgid : Int, wait_ms : Int) -> Int
 extern "C" fn hu_proc_start(pid : Int) -> UInt64
 extern "C" fn hu_runner_end(dir : Ptr, id : Ptr, launcher : Int, since : UInt64, wait_ms : Int) -> Int
 
+extern "C" fn hu_runner_stop(pid : Int, started : Int64, wait_ms : Int) -> Int
 extern "C" fn hu_orphan_end(pid : Int, runner : Int, started : Int64, wait_ms : Int) -> Int
 
 let RUNNER_END_WAIT_MS : Int = 3000
@@ -155,12 +157,14 @@ fn end_orphans_of(dir : String, id : String) -> Result[Unit, String] {
 /// once it is over. One of the same id from before is let be, and the files are its own. Err: not seen to be over; the
 /// files are kept and none of its id is started meanwhile.
 pub fn end_unready_runner(w : World, child : proc::Child, dir : String, id : String) -> Result[Unit, String] {
-  if station_sys::os_name() == "win32" {
-    let _ = proc::child_kill_tree(w, child)
-    return Ok(())
-  }
   // (`child` is not waited for yet: its pid is its own, over or not)
   let pid = proc::child_pid(child)
+  if station_sys::os_name() == "win32" {
+    let since = hu_proc_start(pid)
+    let _ = proc::child_kill_tree(w, child)
+    let _ = proc::child_wait(w, child)
+    return end_left_starter(dir, id, since.to_int64())
+  }
   let launcher = Some((pid, hu_proc_start(pid)))
   let ended = end_runner_processes(dir, id, launcher~)
   // (what the runner was to be started by: a scope's systemd-run, still at it)
@@ -173,6 +177,24 @@ pub fn end_unready_runner(w : World, child : proc::Child, dir : String, id : Str
     Some(_) => Ok(())
     None => Err("cannot tell whether runner " + id + " still runs")
   }
+}
+
+/// Windows: ends the runner `id` of `dir`, with its agent, that a process which began at `since` (ms) started and that left
+/// it before it was over, and removes its files. It leaves only once its `.json` is there (runner_win.c `rr_ready`), so
+/// with none there, or one from before that process, none did. Asked once that process is over. Err: it cannot be told, or
+/// is not over yet; the files are kept, and its id stays its own (a new runner of it is refused).
+pub fn end_left_starter(dir : String, id : String, since : Int64) -> Result[Unit, String] {
+  let (runner, _, started_at) = match named_agent(dir, id) { Some(v) => v; None => return Ok(()) }
+  if since <= 0L { return Err("cannot tell whether runner " + id + " is from this start: it was not ended") }
+  if started_at < since { return Ok(()) }
+  match hu_runner_stop(runner, started_at, RUNNER_END_WAIT_MS) {
+    0 | 1 => ()
+    -2 => return Err("runner " + id + " was ended and has not exited yet")
+    _ => return Err("runner " + id + " did not get ready and could not be ended")
+  }
+  let _ = end_orphan_agent(dir, id)?
+  remove_runner_files(dir, id)
+  Ok(())
 }
 
 /// Makes sure that no runner `id` of `dir` runs where its `.json` names none (there is none, or it was cut short): one

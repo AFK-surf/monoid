@@ -16,7 +16,6 @@ int hu_runner_count(const char *dir, const char *id) { (void)dir; (void)id; retu
 int hu_runner_is(int pid, const char *dir, const char *id) { (void)pid; (void)dir; (void)id; return 0; }
 int hu_runner_held(int pid) { (void)pid; return -1; }
 int hu_group_over(int pgid, int wait_ms) { (void)pgid; (void)wait_ms; return 1; }
-uint64_t hu_proc_start(int pid) { (void)pid; return 0; }
 int hu_runner_end(const char *dir, const char *id, int launcher, uint64_t since, int wait_ms) {
     (void)dir; (void)id; (void)launcher; (void)since; (void)wait_ms;
     return -1;
@@ -39,10 +38,33 @@ static uint64_t began(HANDLE h) {
 
 static int is_live(HANDLE h) { return WaitForSingleObject(h, 0) == WAIT_TIMEOUT; }
 
+// When process `pid`, which its caller still holds, began (ms, the wall's). 0: not known.
+uint64_t hu_proc_start(int pid) {
+    HANDLE h = pid > 4 ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid) : NULL;
+    uint64_t at = h ? began(h) : 0;
+    if (h) CloseHandle(h);
+    return at;
+}
+
+static int is_runner_name(const WCHAR *name) { return !_wcsnicmp(name, L"stillfail-runner", 16); }
+
+// Whether `pid` runs a runner's program, by its name alone, which takes no right to it. -1: not known.
+static int runner_named(DWORD pid) {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    PROCESSENTRY32W e = {.dwSize = sizeof e};
+    int is = 0;
+    if (snap == INVALID_HANDLE_VALUE) return -1;
+    for (BOOL more = Process32FirstW(snap, &e); more && !is; more = Process32NextW(snap, &e))
+        is = e.th32ProcessID == pid && is_runner_name(e.szExeFile);
+    CloseHandle(snap);
+    return is;
+}
+
 // Whether the runner that ran as `pid` when it said `started` runs still. -1: not known.
 static int runner_live(int pid, uint64_t started) {
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, (DWORD)pid);
-    if (!h) return GetLastError() == ERROR_INVALID_PARAMETER ? 0 : -1;
+    // (one nobody may open is a system service's as a rule: Windows started again since, and its pid is given out again)
+    if (!h) return GetLastError() == ERROR_INVALID_PARAMETER || !runner_named((DWORD)pid) ? 0 : -1;
     int live = is_live(h);
     if (live) {
         // (one that began later has its pid since)
@@ -59,15 +81,38 @@ static int is_member(const Member *m, int n, DWORD pid) {
     return -1;
 }
 
+// Ends the runner `pid` that said it began at `started` (ms), and with it its agent, which is in a job of that runner's.
+// Waited for up to `wait_ms`. 1: ended. 0: it does not run (its pid none's, or another's). -1: it cannot be told, or may
+// not be ended. -2: not over yet.
+int hu_runner_stop(int pid, int64_t started, int wait_ms) {
+    if (pid <= 4 || started <= 0) return 0;
+    int live = runner_live(pid, (uint64_t)started);
+    if (live <= 0) return live;
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, FALSE, (DWORD)pid);
+    if (!h) return GetLastError() == ERROR_INVALID_PARAMETER ? 0 : -1;
+    WCHAR path[32768], *name;
+    DWORD n = 32768;
+    uint64_t at = began(h);
+    int said = -1;
+    // (asked again of what is held now)
+    if (at && QueryFullProcessImageNameW(h, 0, path, &n)) {
+        name = wcsrchr(path, L'\\');
+        if (!is_runner_name(name ? name + 1 : path) || at > (uint64_t)started + CLOCK_SLACK_MS || at + START_SLACK_MS < (uint64_t)started) said = 0;
+        else if (TerminateProcess(h, 1) || !is_live(h)) said = WaitForSingleObject(h, wait_ms > 0 ? (DWORD)wait_ms : 0) == WAIT_OBJECT_0 ? 1 : -2;
+    }
+    CloseHandle(h);
+    return said;
+}
+
 // Ends the agent `pid` of a runner that ended without it, and all it started: a release from before left one so
 // whenever its station ended, for a runner ended with the station while its agent went on. It is that agent alone where
-// the runner is over, the system names that runner as its parent, and it began as the runner said it was starting it
-// (`started`, ms). Waited for up to `wait_ms`. 1: ended. 0: none runs. -1: it cannot be told, and nothing was ended.
+// the system names that runner as its parent, it began as the runner said it was starting it (`started`, ms), and the
+// runner is over. Waited for up to `wait_ms`. 1: ended. 0: none runs. -1: it cannot be told, and nothing was ended.
 // -2: not over yet.
+// Whose it is is told before any right to end it is asked for, and the runner is asked after only for that agent: a pid
+// may be a system service's since, and a chat whose agent is long gone would never start another.
 int hu_orphan_end(int pid, int runner, int64_t started, int wait_ms) {
     if (pid <= 4 || runner <= 4 || started <= 0) return 0;
-    int live = runner_live(runner, (uint64_t)started);
-    if (live) return live < 0 ? -1 : 0;
     Member *m = calloc(TREE_MOST, sizeof *m);
     if (!m) return -1;
     int n = 0, said = -2;
@@ -81,16 +126,22 @@ int hu_orphan_end(int pid, int runner, int64_t started, int wait_ms) {
         if (!n) {
             for (BOOL more = Process32FirstW(snap, &e); more; more = Process32NextW(snap, &e)) {
                 if (e.th32ProcessID != (DWORD)pid || e.th32ParentProcessID != (DWORD)runner) continue;
-                HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, FALSE, (DWORD)pid);
+                HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, (DWORD)pid);
                 if (!h) { said = GetLastError() == ERROR_INVALID_PARAMETER ? 0 : -1; CloseHandle(snap); goto out; }
+                // (one that has just ended is told the same way: what it started is ended only where it is that agent)
                 uint64_t at = began(h);
-                m[n++] = (Member){(DWORD)pid, h, at};
-                if (!is_live(h)) break;
-                if (!at || at + CLOCK_SLACK_MS < (uint64_t)started || at > (uint64_t)started + START_SLACK_MS) {
-                    said = -1;
+                int its = !at ? -1 : at + CLOCK_SLACK_MS >= (uint64_t)started && at <= (uint64_t)started + START_SLACK_MS;
+                int live = its > 0 ? runner_live(runner, (uint64_t)started) : 0;
+                // (the handle held keeps the pid this process's own)
+                HANDLE its_end = its > 0 && !live ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, FALSE, (DWORD)pid) : NULL;
+                if (!its_end && its > 0 && !live && !is_live(h)) its_end = h;
+                else CloseHandle(h);
+                if (!its_end) {
+                    said = its > 0 ? (live > 0 ? 0 : -1) : its;
                     CloseHandle(snap);
                     goto out;
                 }
+                m[n++] = (Member){(DWORD)pid, its_end, at};
                 break;
             }
             // (gone, or its pid is another's: what it started has no way back to it)
@@ -126,6 +177,10 @@ out:
 #else
 int hu_orphan_end(int pid, int runner, long long started, int wait_ms) {
     (void)pid; (void)runner; (void)started; (void)wait_ms;
+    return 0;
+}
+int hu_runner_stop(int pid, long long started, int wait_ms) {
+    (void)pid; (void)started; (void)wait_ms;
     return 0;
 }
 #include <errno.h>

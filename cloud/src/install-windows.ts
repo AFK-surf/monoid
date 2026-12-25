@@ -1043,46 +1043,57 @@ if ($haveTask) {
   }
 }
 
-# The runners of this station's agents: each one's process, and whether it is held by the station that started it. A
-# release from before kept its runners as its own children, so they ended with it, however it was updated, and the turns
-# on them were cut off; since then each leaves the process that started it, which ends at once, and goes on.
+# The runners of this station's agents: each one's process, what it runs, and whether it is held by the station that
+# started it. A release from before kept its runners as its own children, so they ended with it, however it was updated,
+# and the turns on them were cut off; since then each leaves the process that started it, which ends at once, and goes on
+# (where Windows lets it: elsewhere that process stays, and it is held as before).
+function OneWay([string]$path) { try { return [IO.Path]::GetFullPath($path.Replace('\\', '/')).TrimEnd('\\', '/') } catch { return '' } }
 function AgentRunners {
-  $dir = (Join-Path $run 'runners').Replace('/', '\\') # (the station writes this path with both slashes)
+  $dirs = @('runners', 'model-runners' | ForEach-Object { OneWay (Join-Path $run $_) })
   $all = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
   $by = @{}
   foreach ($p in $all) { $by[[string]$p.ProcessId] = $p }
   foreach ($p in $all) {
-    if ($p.Name -notlike 'stillfail-runner*.exe' -or -not $p.CommandLine) { continue }
-    if (($p.CommandLine -split ' -- ', 2)[0].Replace('/', '\\').IndexOf($dir, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+    if ($p.Name -notlike 'stillfail-runner*.exe') { continue }
+    # (its own --dir is the first: what it runs comes after)
+    $m = [regex]::Match([string]$p.CommandLine, '\\s--dir(?:\\s+|=)(?:"([^"]+)"|(\\S+))')
+    if (-not $m.Success -or $dirs -notcontains (OneWay ($m.Groups[1].Value + $m.Groups[2].Value))) { continue }
     $parent = $by[[string]$p.ParentProcessId]
-    [pscustomobject]@{ id = $p.ProcessId; at = $p.CreationDate; held = [bool]($parent -and $parent.CreationDate -le $p.CreationDate) }
+    $agent = @($all | Where-Object { $_.ParentProcessId -eq $p.ProcessId -and $_.CreationDate -ge $p.CreationDate -and $_.Name -ne 'conhost.exe' })
+    [pscustomobject]@{
+      held = [bool]($parent -and $parent.CreationDate -le $p.CreationDate)
+      runs = if ($agent.Count) { (@($p) + $agent | ForEach-Object { "$($_.ProcessId) $($_.CreationDate.Ticks)" }) -join ' ' } else { '' }
+    }
   }
 }
-# Whether a turn runs on the station now, or that cannot be told: its store read by the release's own Node.
+# How many turns run on the station now, its store read by the release's own Node. -1: that cannot be told.
 function TurnsRun {
   $ErrorActionPreference = 'Continue'
   $db = Join-Path $data 'stillfail.db'
-  if (-not (Test-Path -LiteralPath $db)) { return $false }
-  $count = "const { DatabaseSync } = require('node:sqlite'); console.log(new DatabaseSync(process.argv[1], { readOnly: true, timeout: 5000 }).prepare('SELECT COUNT(*) AS n FROM sessions WHERE running = 1').get().n)"
+  if (-not (Test-Path -LiteralPath $db)) { return 0 }
+  $count = "const { DatabaseSync } = require('node:sqlite'); console.log(new DatabaseSync(process.argv[1], { readOnly: true, timeout: 5000 }).prepare('SELECT COUNT(*) AS n FROM sessions WHERE running = 1 AND archived_at IS NULL').get().n)"
   foreach ($dir in $new, $app) {
     $node = Join-Path (Join-Path $dir 'node') 'node.exe'
     if (-not (Test-Path -LiteralPath $node)) { continue }
-    try { $n = [string](& $node --no-warnings -e $count $db 2>$null) } catch { $n = '' }
-    if ($n -match '^\\d+$') { return [int]$n -gt 0 }
+    try { $n = (@(& $node --no-warnings -e $count $db 2>$null) -join '').Trim() } catch { $n = '' }
+    if ($LASTEXITCODE -eq 0 -and $n -match '^\\d+$') { return [int]$n }
   }
-  return $true
+  return -1
 }
+# Whether a turn would be cut off by the station's end (one that cannot be told may be).
+function TurnsHeld { return (@(AgentRunners | Where-Object { $_.held }).Count -gt 0 -and (TurnsRun) -ne 0) }
 # Where turns run on runners that end with their station, the update waits for them, ten minutes at most: a station that
 # always works is updated too, its turns cut off this one time and gone on with by the new release, which first ends the
-# agents they were on.
-if ($station -and -not $joining -and -not $env:STILLFAIL_NO_DRAIN -and @(AgentRunners | Where-Object { $_.held }).Count -gt 0 -and (TurnsRun)) {
+# agents they were on. A newer update that comes meanwhile takes this one's place at once.
+if ($station -and -not $joining -and -not $env:STILLFAIL_NO_DRAIN -and (TurnsHeld)) {
   Say (__SAY(cloud.install.win.busy))
   $idleWaitSec = if ($env:STILLFAIL_IDLE_WAIT_SEC) { [int]$env:STILLFAIL_IDLE_WAIT_SEC } else { 600 }
   $deadline = (Get-Date).AddSeconds($idleWaitSec)
-  do { Step 'drain'; Start-Sleep 3 } while ((Get-Date) -lt $deadline -and (Get-Process -Id $station.ProcessId -ErrorAction SilentlyContinue) -and (TurnsRun))
-  StandDown
+  do { Step 'drain'; Start-Sleep 3; StandDown } while ((Get-Date) -lt $deadline -and (Get-Process -Id $station.ProcessId -ErrorAction SilentlyContinue) -and (TurnsHeld))
 }
-$runnersBefore = @(AgentRunners)
+# (the runners with an agent each, where a turn is known to run on one of them)
+$runnersBefore = @(AgentRunners | Where-Object { $_.runs } | ForEach-Object { $_.runs })
+if ($runnersBefore.Count -gt 0 -and (TurnsRun) -le 0) { $runnersBefore = @() }
 
 # Handed over without stopping (as install.sh does): the new release goes where the old one was, and the launcher,
 # which stays, starts it beside the one serving; that one hands its sessions over once the new one is up, and the
@@ -1412,9 +1423,9 @@ CleanupOld
 EnsureRescue
 
 Say ''
-# (said only of agents seen to be there before and still there now)
-$runnersNow = if ($handed -eq 'yes') { @(AgentRunners | ForEach-Object { "$($_.id) $($_.at.Ticks)" }) } else { @() }
-$runnersKept = $runnersBefore.Count -gt 0 -and @($runnersBefore | Where-Object { $runnersNow -notcontains "$($_.id) $($_.at.Ticks)" }).Count -eq 0
+# (said only where a turn ran before, and every runner and agent there was is there still)
+$runnersNow = if ($handed -eq 'yes') { @(AgentRunners | ForEach-Object { $_.runs }) } else { @() }
+$runnersKept = $runnersBefore.Count -gt 0 -and @($runnersBefore | Where-Object { $runnersNow -notcontains $_ }).Count -eq 0
 if ($handed -eq 'yes') { if ($runnersKept) { Say (__SAY(cloud.install.updated)) } else { Say (__SAY(cloud.install.win.updated)) } } else { Say (__SAY(cloud.install.installed)) }
 Say ('  ' + __SAY(cloud.install.win.where.app, app=$app))
 Say ('  ' + __SAY(cloud.install.where.data, data=$data))

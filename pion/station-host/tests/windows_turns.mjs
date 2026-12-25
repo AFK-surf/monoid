@@ -1,10 +1,10 @@
 // A turn under way on Windows as its station goes and the next one comes, in real processes: handed over, stopped, killed,
-// its runner killed, and an agent that a release from before left with no runner. One agent runs at a time, throughout:
+// its runner killed, its runner's pid a service's since, and an agent that a release from before left with no runner. One agent runs at a time, throughout:
 // each says as it starts whether another of its chat does (a mutex it holds for as long as it lives), so no moment is
 // between two looks.
 // Usage: node pion/station-host/tests/windows_turns.mjs <stillfail-station-pion.exe> <stillfail-runner.exe> [case]
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
@@ -122,6 +122,27 @@ function within(what) {
 
 /** Ends `pid`, where it still runs, and is back once it is over. */
 const kill = (pid) => execFileSync("powershell.exe", ["-NoProfile", "-Command", `$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue; if ($p) { $p.Kill(); $p.WaitForExit() }; exit 0`], { stdio: "inherit" });
+
+/**
+ * Leaves nobody a right to open `pid`, as Windows does its own processes: no entry in its access list, and the right to
+ * debug any, which an administrator's processes may hold (CI's do), taken off this process and so off the stations it
+ * starts from now on.
+ */
+const shut = (pid) => execFileSync("powershell.exe", ["-NoProfile", "-Command", String.raw`$ErrorActionPreference = 'Stop'
+Add-Type -Namespace W -Name A -MemberDefinition '
+[DllImport("advapi32.dll", SetLastError = true)] public static extern bool SetKernelObjectSecurity(IntPtr h, int what, byte[] sd);
+[DllImport("advapi32.dll", SetLastError = true)] public static extern bool OpenProcessToken(IntPtr h, int access, out IntPtr token);
+[DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern bool LookupPrivilegeValueW(string system, string name, out long luid);
+[DllImport("advapi32.dll", SetLastError = true)] public static extern bool AdjustTokenPrivileges(IntPtr token, bool all, int[] to, int size, IntPtr was, IntPtr n);'
+function Sure($ok, $what) { if (-not $ok) { throw "$($what): $([Runtime.InteropServices.Marshal]::GetLastWin32Error())" } }
+$token = [IntPtr]::Zero; $luid = [long]0
+Sure ([W.A]::OpenProcessToken((Get-Process -Id ${process.pid}).Handle, 0x20, [ref]$token)) 'OpenProcessToken'
+Sure ([W.A]::LookupPrivilegeValueW($null, 'SeDebugPrivilege', [ref]$luid)) 'LookupPrivilegeValue'
+$l = [BitConverter]::GetBytes($luid)
+$removed = [int[]](1, [BitConverter]::ToInt32($l, 0), [BitConverter]::ToInt32($l, 4), 4)
+Sure ([W.A]::AdjustTokenPrivileges($token, $false, $removed, 0, [IntPtr]::Zero, [IntPtr]::Zero)) 'AdjustTokenPrivileges'
+$sd = New-Object Security.AccessControl.RawSecurityDescriptor 'D:'; $b = New-Object byte[] $sd.BinaryLength; $sd.GetBinaryForm($b, 0)
+Sure ([W.A]::SetKernelObjectSecurity((Get-Process -Id ${pid}).Handle, 4, $b)) 'SetKernelObjectSecurity'`], { stdio: "inherit" });
 
 let port = 47723;
 /** A station's directory, and what works on it. */
@@ -244,6 +265,25 @@ const cases = {
     // (all of it: what the agent started works on in the same files)
     await Promise.all(before.map((p) => p.ended));
     await begunAgain(at, await at.door(await at.start()));
+  },
+  // Windows started again, and the runner's pid went to a service, which nobody may open.
+  async "its runner's pid a service's since"(at) {
+    const before = at.fixture.all();
+    const { file, runner: pid } = await at.runner();
+    at.first.child.kill("SIGKILL");
+    await at.first.ended;
+    const kept = await readFile(file, "utf8");
+    kill(pid);
+    await Promise.all(before.map((p) => p.ended));
+    const service = spawn("ping.exe", ["-n", "600", "127.0.0.1"], { stdio: "ignore" });
+    try {
+      shut(service.pid);
+      assert.throws(() => process.kill(service.pid, 0), { code: "EPERM" });
+      await writeFile(file, JSON.stringify({ ...JSON.parse(kept), runner: service.pid }));
+      await begunAgain(at, await at.door(await at.start()));
+    } finally {
+      service.kill();
+    }
   },
   // A release from before: its runner ended with it, its agent did not.
   async "left by a release from before"(at) {
