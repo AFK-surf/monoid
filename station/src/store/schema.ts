@@ -1873,6 +1873,12 @@ export function addStationHomeWs(db: DatabaseSync): void {
   db.exec(STATION_HOME_WS_DDL);
 }
 
+/// `copy_deletions`: the deletions other stations are owed (Pion station_store `copy_deletions.pion`). The Pion station
+/// alone writes and reads it; made here so a store is the same whichever engine opened it.
+export function addCopyDeletions(db: DatabaseSync): void {
+  db.exec("CREATE TABLE IF NOT EXISTS copy_deletions (id INTEGER PRIMARY KEY AUTOINCREMENT, ws TEXT NOT NULL, station TEXT NOT NULL DEFAULT '', session_key TEXT NOT NULL, session_created_at INTEGER NOT NULL, again INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '');");
+}
+
 // Single invariant: `seq` advances ONLY when a turn's synced status content (`declared`, `ended_at`, `need`,
 // `wait_for`, `detail`, `thread`, `about_thread`, `session_key`) is newly recorded or genuinely changes —
 // NEVER on `DELETE` + `INSERT OR IGNORE` (cloud-archive eviction/restore) and NEVER on no-op `UPDATE`s.
