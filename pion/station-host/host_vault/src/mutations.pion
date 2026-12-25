@@ -139,16 +139,26 @@ fn split_unsaved_key(key : String) -> (String, String) {
   if sep < 0 { ("", key) } else { (key.slice(0, sep), key.slice(sep + 1, key.length())) }
 }
 
-fn unsaved_unpack(raw : String) -> (String, String) {
-  if raw.starts_with("{") { return ("", raw) }
+// A staged secret as kept: whose (their email, then a tab and their account where it is known), a line end, its fields.
+fn unsaved_whose(raw : String) -> (String, String, String) {
+  if raw.starts_with("{") { return ("", "", raw) }
   let sep = raw.index_of("\n")
-  if sep < 0 { ("", raw) } else { (raw.slice(0, sep), raw.slice(sep + 1, raw.length())) }
+  if sep < 0 { return ("", "", raw) }
+  let whose = raw.slice(0, sep)
+  let fields = raw.slice(sep + 1, raw.length())
+  let tab = whose.index_of("\t")
+  if tab < 0 { (whose, "", fields) } else { (whose.slice(0, tab), whose.slice(tab + 1, whose.length()), fields) }
 }
 
-fn unsaved_put(store : Option[Mutex[Map[String, String]]], ws : String, req_id : String, fields_json : String, owner : String = "") -> Unit {
+fn unsaved_unpack(raw : String) -> (String, String) {
+  let (owner, _, fields) = unsaved_whose(raw)
+  (owner, fields)
+}
+
+fn unsaved_put(store : Option[Mutex[Map[String, String]]], ws : String, req_id : String, fields_json : String, owner : String = "", sub : String = "") -> Unit {
   match store {
     Some(mu) => {
-      let encoded = if owner != "" { jscase::lower(owner.trim()) + "\n" + fields_json } else { fields_json }
+      let encoded = unsaved_pack(jscase::lower(owner.trim()), fields_json, sub=sub)
       mu.with_lock(fn(m) {
         m.set(unsaved_key(ws, req_id), encoded)
       })
@@ -189,12 +199,15 @@ fn has_staged_value(kind : String, staged : base_codec::Json) -> Bool {
 
 // Whom a secret to keep is sealed for (secrets.ts `save`): in security mode a member it names, else refused; outside
 // it (members' own locks) also one whose own lock is not heard here yet (`sub` ""): their request waits unsealed,
-// sealed to as they turn their vault on (`boxed`).
+// sealed to as they turn their vault on (`boxed`). By account (`asked_account`, the last answered: known also while the
+// lock has not heard of them), never by an email two may have had.
 fn save_lock_owner(
+  db : sql_db::Db,
   lock_opt : Option[lock::LockState],
   ws : String,
+  session : String,
   owner_email : String,
-) -> Result[(lock::LockState, String, Array[String]), GrantError] {
+) -> Result[(lock::LockState, String, Array[String], String), GrantError] {
   let st = match lock_opt {
     Some(l) if l.ws == ws && !l.disabled => l
     _ => return Err(Refused(409, "the vault needs the workspace's security mode (its lock) pinned on this station"))
@@ -203,20 +216,13 @@ fn save_lock_owner(
   if lc == "" || is_platform_starter(lc) {
     return Err(Refused(403, PLATFORM_STARTER_UNKNOWN))
   }
-  let mut sub = ""
-  if lc != "" {
-    for s in st.members.keys() {
-      match st.members.get(s) {
-        Some(m) if jscase::lower(m.email) == lc => { sub = s; break }
-        _ => ()
-      }
-    }
-  }
+  let account = asked_account(db, ws, session, lc, Some(st))?
+  let sub = if st.members.contains(account) { account } else { "" }
   if sub == "" {
-    if st.genesis == "" { return Ok((st, "", [])) }
+    if st.genesis == "" { return Ok((st, "", [], account)) }
     return Err(Refused(403, lc + " is not in the workspace's security mode: there is no vault of theirs to keep it in."))
   }
-  Ok((st, sub, locked_member_devices(st,sub)))
+  Ok((st, sub, locked_member_devices(st,sub), account))
 }
 
 fn locked_member_devices(st : lock::LockState, sub : String) -> Array[String] {
@@ -368,6 +374,7 @@ pub fn request_save_in_db(
     req_box_priv = Some(priv)
     "x25519:" + crypto::bytes_to_hex(pub_b)
   }
+  let mut kept_sub = ""
   let run_save_tx = fn() -> Result[(String, String), GrantError] {
     db.tx_err(fn(tx : sql_db::Db) -> Result[(String, String), GrantError] {
       let session = authenticate(tx, caller, home)?
@@ -379,10 +386,10 @@ pub fn request_save_in_db(
       if is_platform_starter(starter) {
         return Err(Refused(403, PLATFORM_STARTER_UNKNOWN))
       }
-      let (vault_id, sealed_opt, save_owner_sub, save_reset_gen) = if is_plain {
-        ("plain", None, "", 0L)
+      let (vault_id, sealed_opt, save_owner_sub, save_reset_gen, account) = if is_plain {
+        ("plain", None, "", 0L, "")
       } else {
-        let (st, owner_sub, owner_devs) = save_lock_owner(lock_state, caller.workspace, starter)?
+        let (st, owner_sub, owner_devs, account) = save_lock_owner(tx, lock_state, caller.workspace, session, starter)?
         let gen_before = if owner_sub != "" {
           match handover {
             Some(h) => effective_reset_gen_grant(h, tx, caller.workspace, owner_sub)?
@@ -404,7 +411,7 @@ pub fn request_save_in_db(
         let sealed = if is_typed { None } else if owner_sub == "" { Some([]) } else {
           Some(seal_save_for_devices(tx, caller.workspace, req_id, staged_fields, st, owner_sub, owner_devs)?)
         }
-        (vid, sealed, owner_sub, gen_before)
+        (vid, sealed, owner_sub, gen_before, account)
       }
       if !is_plain && save_owner_sub != "" {
         let gen_now = match handover {
@@ -456,6 +463,8 @@ pub fn request_save_in_db(
         ("status", text("pending")),
       ]
       if command != "" { body_pairs.push(("command", text(command))) }
+      if account != "" { body_pairs.push(("ownerSub", text(account))) }
+      kept_sub = account
       match base_codec::json_get(args, "runOn") {
         Some(Obj(rfs)) => {
           let rid = field(base_codec::json_obj(rfs), "id")
@@ -470,6 +479,7 @@ pub fn request_save_in_db(
         Some(xs) => body_pairs.push(("sealed", base_codec::json_arr(xs)))
         None => ()
       }
+      match note_request_email(tx, caller.workspace, account, starter) { Ok(_) => (); Err(_) => return Err(Storage) }
       let sql = "INSERT INTO vault_requests(ws,id,session,status,body) VALUES(?1,?2,?3,'pending',?4)"
       match write_request(tx, sql, [text(caller.workspace), text(req_id), text(session), text(base_codec::json_stringify(base_codec::json_obj(body_pairs)))]) {
         Ok(1) => Ok((starter, vault_id))
@@ -497,7 +507,7 @@ pub fn request_save_in_db(
                 None => ()
               }
               if !is_typed {
-                unsaved_put(unsaved, caller.workspace, req_id, base_codec::json_stringify(staged_fields), owner=starter)
+                unsaved_put(unsaved, caller.workspace, req_id, base_codec::json_stringify(staged_fields), owner=starter, sub=kept_sub)
               }
               Ok((starter, vault))
             }
@@ -513,7 +523,7 @@ pub fn request_save_in_db(
       }
       let (starter, vault) = run_save_tx()?
       if !is_typed {
-        unsaved_put(unsaved, caller.workspace, req_id, base_codec::json_stringify(staged_fields), owner=starter)
+        unsaved_put(unsaved, caller.workspace, req_id, base_codec::json_stringify(staged_fields), owner=starter, sub=kept_sub)
       }
       (starter, vault)
     }
@@ -601,7 +611,7 @@ pub fn request_describe_in_db(
     if starter == "" { return Err(Refused(403, "No one started this chat who owns secrets.")) }
     if is_platform_starter(starter) { return Err(Refused(403, PLATFORM_STARTER_UNKNOWN)) }
     let owner_sub = if is_plain { "" } else {
-      let (_, sub, _) = save_lock_owner(lock_state, caller.workspace, starter)?
+      let (_, sub, _, _) = save_lock_owner(tx, lock_state, caller.workspace, session, starter)?
       sub
     }
     let (vault_id, iid, cname, cabout, cmode) = resolve_item_for_mutation(tx, caller.workspace, session, starter, owner_sub, wanted, is_plain)?
@@ -613,7 +623,7 @@ pub fn request_describe_in_db(
         ("about", text(cabout)),
       ])),
     ])
-    let body_obj = base_codec::json_obj([
+    let body_pairs = [
       ("id", text(req_id)),
       ("ws", text(caller.workspace)),
       ("session", text(session)),
@@ -626,7 +636,8 @@ pub fn request_describe_in_db(
       ("reason", text(reason)),
       ("at", base_codec::json_int64(now)),
       ("status", text("pending")),
-    ])
+    ]
+    let body_obj = base_codec::json_obj(body_pairs)
     let sql = "INSERT INTO vault_requests(ws,id,session,status,body) VALUES(?1,?2,?3,'pending',?4)"
     match write_request(tx, sql, [text(caller.workspace), text(req_id), text(session), text(base_codec::json_stringify(body_obj))]) {
       Ok(1) => Ok((starter, cname, cabout, cmode))
@@ -693,11 +704,11 @@ pub fn request_delete_in_db(
     if starter == "" { return Err(Refused(403, "No one started this chat who owns secrets.")) }
     if is_platform_starter(starter) { return Err(Refused(403, PLATFORM_STARTER_UNKNOWN)) }
     let owner_sub = if is_plain { "" } else {
-      let (_, sub, _) = save_lock_owner(lock_state, caller.workspace, starter)?
+      let (_, sub, _, _) = save_lock_owner(tx, lock_state, caller.workspace, session, starter)?
       sub
     }
     let (vault_id, iid, cname, _, cmode) = resolve_item_for_mutation(tx, caller.workspace, session, starter, owner_sub, wanted, is_plain)?
-    let body_obj = base_codec::json_obj([
+    let body_pairs = [
       ("id", text(req_id)),
       ("ws", text(caller.workspace)),
       ("session", text(session)),
@@ -710,7 +721,8 @@ pub fn request_delete_in_db(
       ("reason", text(reason)),
       ("at", base_codec::json_int64(now)),
       ("status", text("pending")),
-    ])
+    ]
+    let body_obj = base_codec::json_obj(body_pairs)
     let sql = "INSERT INTO vault_requests(ws,id,session,status,body) VALUES(?1,?2,?3,'pending',?4)"
     match write_request(tx, sql, [text(caller.workspace), text(req_id), text(session), text(base_codec::json_stringify(body_obj))]) {
       Ok(1) => Ok((starter, cname, cmode))
@@ -755,30 +767,6 @@ pub fn VaultDoor::save(self : VaultDoor, w : World, caller : Caller, home : Stri
   match res { Ok(c) => self.actor.publish_vault_request_from_db(db, caller.workspace, c.request_id); Err(_) => () }
   db.close()
   match res { Ok(c) => Ok(c); Err(e) => Err(grant_error(e)) }
-}
-
-// Whom a secret of `person` (else the chat's starter) would be kept for, checked before a command printing it is run:
-// one there is no vault for in security mode is refused, as the save itself would be.
-pub fn VaultDoor::may_keep(self : VaultDoor, w : World, caller : Caller, home : String, person : String) -> Result[String, String] {
-  let owner = self.owner_for_save(caller, home, person)?
-  let (is_plain, lock_opt) = self.access(w, caller.workspace).split()
-  if is_plain { return Ok(owner) }
-  match save_lock_owner(lock_opt, caller.workspace, owner) { Ok(_) => Ok(owner); Err(e) => Err(grant_error(e)) }
-}
-
-pub fn VaultDoor::owner_for_save(self : VaultDoor, caller : Caller, home : String, person : String) -> Result[String,String] {
-  let db = match self.foreground_db() { Ok(db) => db; Err(_) => return Err("vault storage unavailable") }
-  let listed = db.read_snapshot_err(storage,fn() -> Result[String,GrantError] {
-    let session = authenticate(db,caller,home)?
-    listing_owner(db,session,person)
-  })
-  db.close()
-  match listed {
-    Ok(owner) if owner != "" && !is_platform_starter(owner) => Ok(owner)
-    Ok(owner) if is_platform_starter(owner) => Err(PLATFORM_STARTER_UNKNOWN)
-    Ok(_) => Err("No one started this chat: there is no one to keep a secret for; name the person it is for (person).")
-    Err(why) => Err(grant_error(why))
-  }
 }
 
 pub fn VaultDoor::describe(self : VaultDoor, w : World, caller : Caller, home : String, args : base_codec::Json, said~ : Option[(String, Array[(String, String)]) -> String] = None) -> Result[MutationCard, String] {

@@ -8,13 +8,13 @@ Given newline-separated (or `--nul`) changed repo-relative paths on stdin, emits
   run_pion_base_unit     pion/base unit tests
   run_pion_unit          run_pion_station_unit || run_pion_base_unit
   run_build_linux        build-linux (C shims, stillfail-pion-linux-x64, readops harness)
-  gate_data_2            gate-data-2 (W7-A front + data-2 mb-reader-* + read-tail)
+  gate_data_2_workers_sqlite  gate-data-2-workers-sqlite (W7-A front + data-2 mb-reader-* + read-tail, then
+                         footprint/memory/packed/builders/usage/contracts)
   gate_data_1_replica    gate-data-1-replica (W7 data-1 + locator + search + replica)
-  gate_workers_sqlite    gate-workers-sqlite (footprint/memory/packed/builders/usage/contracts)
   gate_w8_sessions_1     gate-w8-sessions-1 (hub/handover/actor W8 sessions)
   gate_w7_w8_sessions    gate-w7-w8-sessions (served-programs, agent drivers, jobs/remote/live)
   need_gate_natives      gate_w8_sessions_1 || gate_w7_w8_sessions
-  any_gate               any of the 5 gate_* jobs enabled
+  any_gate               any of the 4 gate_* jobs enabled
 
 Modes:
   --all    Enable every key (workflow_dispatch, or git diff fallback).
@@ -49,9 +49,8 @@ from pathlib import Path
 DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[3]
 
 GATE_JOB_TO_KEY = {
-    "gate-data-2": "gate_data_2",
+    "gate-data-2-workers-sqlite": "gate_data_2_workers_sqlite",
     "gate-data-1-replica": "gate_data_1_replica",
-    "gate-workers-sqlite": "gate_workers_sqlite",
     "gate-w8-sessions-1": "gate_w8_sessions_1",
     "gate-w7-w8-sessions": "gate_w7_w8_sessions",
 }
@@ -63,9 +62,8 @@ ALL_OUTPUT_KEYS = (
     "run_pion_base_unit",
     "run_pion_unit",
     "run_build_linux",
-    "gate_data_2",
+    "gate_data_2_workers_sqlite",
     "gate_data_1_replica",
-    "gate_workers_sqlite",
     "gate_w8_sessions_1",
     "gate_w7_w8_sessions",
     "need_gate_natives",
@@ -94,9 +92,8 @@ CACHE_WARM_PATHS = frozenset({
 })
 PR_REUSE_JOB_KEYS = (
     ("run_build_linux", "build-linux"),
-    ("gate_data_2", "gate-data-2"),
+    ("gate_data_2_workers_sqlite", "gate-data-2-workers-sqlite"),
     ("gate_data_1_replica", "gate-data-1-replica"),
-    ("gate_workers_sqlite", "gate-workers-sqlite"),
     ("gate_w8_sessions_1", "gate-w8-sessions-1"),
     ("gate_w7_w8_sessions", "gate-w7-w8-sessions"),
 )
@@ -442,26 +439,56 @@ def _matches_any_push_path(path: str, compiled: list[re.Pattern[str]]) -> bool:
     return any(rx.match(path) is not None for rx in compiled)
 
 
-def _may_need_gate_deps(paths: list[str], gate_tests: dict[str, set[str]]) -> bool:
-    """Return True if any changed path could plausibly be looked up in `gate_deps`."""
-    for p in paths:
-        if p in gate_tests:
-            return True
-        if (
-            p in WORKFLOW_WIDE_EXACT
-            or p == "pion/station/scripts/test_ci_plan_pion_station.py"
-            or _is_pion_station_doc(p)
-            or p == PASSKEY_HOOK_PION
-            or p.startswith("pion/base/packages/base_codec/")
-            or p.startswith(IMPORT_MAP_EXEMPT_PREFIXES)
-            or p.startswith(_LAZY_SKIP_PREFIXES)
-            or p.endswith(".md")
-        ):
-            continue
-        _, ext = os.path.splitext(p)
-        if ext == "" or ext in _KNOWN_SUFFIXES:
-            return True
-    return False
+def _may_be_in_gate_deps(p: str, gate_tests: dict[str, set[str]]) -> bool:
+    """Whether `plan` could find this path in the import map (judged by its name alone)."""
+    if p in gate_tests:
+        return True
+    if (
+        p in WORKFLOW_WIDE_EXACT
+        or p == "pion/station/scripts/test_ci_plan_pion_station.py"
+        or _is_pion_station_doc(p)
+        or p == PASSKEY_HOOK_PION
+        or p.startswith("pion/base/packages/base_codec/")
+        or p.startswith(IMPORT_MAP_EXEMPT_PREFIXES)
+        or p.startswith(_LAZY_SKIP_PREFIXES)
+        or p.endswith(".md")
+    ):
+        return False
+    _, ext = os.path.splitext(p)
+    return ext == "" or ext in _KNOWN_SUFFIXES
+
+
+def import_map_matters(
+    paths: list[str],
+    gate_tests: dict[str, set[str]],
+    *,
+    pr_mode: bool = False,
+    allow_unrelated: bool = False,
+    push_patterns: list[str] | None = None,
+) -> bool:
+    """Whether any import map could change this plan; building one reads thousands of files a plan job has not fetched.
+
+    A path in the map only adds the gates that load it, or keeps an unknown path from failing open. So every map's plan
+    lies between those of no path mapped, all mapped to no gate, and all mapped to every gate: where the three agree,
+    so does the real map's.
+    """
+    cleaned = [_normalize_path(p) for p in paths if p.strip()]
+    cands = [p for p in cleaned if _may_be_in_gate_deps(p, gate_tests)]
+    if not cands:
+        return False
+    bounds: list[dict[str, set[str]]] = [{}, {p: set() for p in cands}, {p: set(ALL_GATE_KEYS) for p in cands}]
+    plans = [
+        plan(
+            cleaned,
+            gate_tests,
+            pr_mode=pr_mode,
+            allow_unrelated=allow_unrelated,
+            gate_deps=deps,
+            push_patterns=push_patterns,
+        )
+        for deps in bounds
+    ]
+    return any(p != plans[0] for p in plans[1:])
 
 
 def plan(
@@ -489,7 +516,9 @@ def plan(
         return _all_true()
 
     if gate_deps is None:
-        if _may_need_gate_deps(cleaned, gate_tests):
+        if import_map_matters(
+            cleaned, gate_tests, pr_mode=pr_mode, allow_unrelated=allow_unrelated, push_patterns=push_patterns
+        ):
             gate_deps = _cached_gate_deps(gate_tests, repo_root or DEFAULT_REPO_ROOT)
             if gate_deps is None:
                 # The import map could not be built: nothing may be skipped.
@@ -580,7 +609,7 @@ def plan(
             continue
 
         if p.startswith("station/"):
-            # Any station source, test helper, or unlisted station file: run all 5 gates using
+            # Any station source, test helper, or unlisted station file: run all 4 gates using
             # prebuilt pion-reader (skipping pionc unit tests and build-linux).
             _enable_all_gates(out)
             matched_any_known = True
@@ -1331,6 +1360,11 @@ def main(argv: list[str] | None = None) -> int:
         dest="allow_unrelated",
         help="Allow non-empty diffs with no matching workflow rules or push paths to return all-false",
     )
+    ap.add_argument(
+        "--needs-import-map",
+        action="store_true",
+        help="Print whether planning these paths reads the import map (true) or the path rules decide alone (false)",
+    )
     ap.add_argument("--nul", action="store_true", help="Read NUL-delimited paths from stdin")
     ap.add_argument(
         "--workflow",
@@ -1393,6 +1427,16 @@ def main(argv: list[str] | None = None) -> int:
     else:
         paths = read_paths_from_stream(args.nul)
         push_patterns = parse_workflow_push_paths(workflow_text) if (args.allow_unrelated and workflow_text) else None
+        if args.needs_import_map:
+            needed = import_map_matters(
+                paths,
+                gate_tests,
+                pr_mode=args.pr_mode,
+                allow_unrelated=args.allow_unrelated,
+                push_patterns=push_patterns,
+            )
+            print("true" if needed else "false")
+            return 0
         res = plan(
             paths,
             gate_tests,

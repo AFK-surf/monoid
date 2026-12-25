@@ -20,6 +20,7 @@ struct LkStation {
 
 let LK_NOW : Int64 = 1800000000000L
 let LK_OTHERS : String = "苏明的话"
+let LK_CHANNEL : String = "0b7c1f0e-5a51-4c39-9d5e-2f3a4b5c6d7e"
 
 fn lk_station(w : World, tag : String, profiles : String = "") -> LkStation {
   station_sys::set_world(w)
@@ -164,7 +165,7 @@ test "link room: the invite is in no answer, no file but the room's own, and not
   let secret = "mlk1_c2VjcmV0LXNlY3JldA"
   let _ = s.prepare(w, lk_body("req-000001", "guest"))
   let room = s.room("req-000001")
-  for failed in [Some(host_link::EnterFailed::Invite), Some(host_link::EnterFailed::Network), Some(host_link::EnterFailed::Disk), Some(host_link::EnterFailed::Already), None] {
+  for failed in [Err(host_link::EnterFailed::Invite), Err(host_link::EnterFailed::Network), Err(host_link::EnterFailed::Disk), Err(host_link::EnterFailed::Already), Ok(LK_CHANNEL)] {
     let ask = s.ask("/link/rooms/enter", "{\"request\":\"req-000001\",\"token\":\"" + secret + "\"}")
     debug_assert(link_enter(s.owner, ask).is_none(), "asked of the room's thread")
     let serial = match s.lines[0].asks.receive() { Some(Enter(id, _)) => id; _ => panic("the thread was not asked") }
@@ -236,12 +237,12 @@ test "link room: entering and cancelling answer once, and a chat somebody used i
   debug_assert(enter("req-000001", "mlk1_a").is_none(), "asked of the room's thread")
   lk_has(cancel("req-000001"), 503, "station.refused.link.busy", "not while it is being entered")
   let serial = match s.lines[0].asks.receive() { Some(Enter(id, "mlk1_a")) => id; _ => panic("the thread was not asked") }
-  let _ = s.hear(room, host_link::RoomWord::Entered(serial, Some(host_link::EnterFailed::Invite)))
+  let _ = s.hear(room, host_link::RoomWord::Entered(serial, Err(host_link::EnterFailed::Invite)))
   match s.told() { Some((_, code, body)) => lk_has((code, body), 410, "station.refused.link.invite", "refused"); None => panic("not answered") }
   debug_assert(room.stands is Prepared, "still prepared")
   debug_assert(enter("req-000001", "mlk1_b").is_none(), "another invite")
   let second = match s.lines[0].asks.receive() { Some(Enter(id, _)) => id; _ => panic("the thread was not asked") }
-  let _ = s.hear(room, host_link::RoomWord::Entered(second, None))
+  let _ = s.hear(room, host_link::RoomWord::Entered(second, Ok(LK_CHANNEL)))
   match s.told() { Some((_, code, body)) => lk_has((code, body), 200, "\"state\":\"entering\"", "let in"); None => panic("not answered") }
   lk_has(cancel("req-000001"), 409, "station.refused.link.entered", "entered already")
   // Cancelled as it was made, the chat goes; one its person wrote in or renamed stays, and is out of its room.
@@ -274,6 +275,83 @@ test "link room: a wake waits once, says nothing the other side wrote, and goes 
   let _ = s.hear(room, host_link::RoomWord::Stands(host_link::Standing::Out("removed")))
   debug_assert(room.out() == Some("removed") && s.notes(room).length() == 0, "taken out, it is woken for nothing")
   debug_assert(!s.hear(room, host_link::RoomWord::Wake(host_link::news_words(room.lang))) && s.notes(room).length() == 0, "nor later")
+  s.over(w)
+}
+
+test "link room: what the agent tells its person is listed for no other member, and a status not as asked sends nothing" (w : World) {
+  let s = lk_station(w, "status")
+  let _ = s.prepare(w, lk_body("req-000001", "guest"))
+  let room = s.room("req-000001")
+  let listed = fn(email : String) -> String { link_list(s.db, s.owner, s.ask("/link/rooms", "{}", email~).viewer).body }
+  debug_assert(!listed("lin@example.com").contains("\"status\""), "none told yet: " + listed("lin@example.com"))
+  let asks = match room.line { Some(l) => l.asks; None => panic("no line") }
+  while asks.try_recv() is Ok(Some(_)) { () }
+  let send = fn(args : String) -> Option[String] {
+    // (each is answered as the room goes, on a channel of its own)
+    let ch : Channel[host_http::Reply] = Channel::new(1)
+    let done = host_http::Pending::waiting(ch)
+    match link_tool(s.owner, room.session, base_codec::json_int(1), "link_send", (match base_codec::json_parse(args) { Ok(j) => j; Err(e) => panic(e) }), done) { Some(r) => Some(r.body); None => None }
+  }
+  let asked = fn() -> String { match asks.try_recv() { Ok(Some(Send(_, text, status))) => text + "|" + status; _ => "nothing" } }
+  for bad in ["[]", "{\"done\":\"x\"}", "{\"finished\":[]}", "{\"done\":[\"1\",\"2\",\"3\",\"4\",\"5\",\"6\",\"7\",\"8\",\"9\"]}"] {
+    match send("{\"text\":\"Hello\",\"status\":" + bad + "}") { Some(body) => debug_assert(body.contains("\"isError\":true") && body.contains("waiting、done、open"), body); None => panic("sent: " + bad) }
+    debug_assert(asked() == "nothing", "the room's thread is not asked: " + bad)
+  }
+  for args in ["{\"text\":\"Hello\"}", "{\"text\":\"Hello\",\"status\":null}"] {
+    debug_assert(send(args).is_none() && asked() == "Hello|", "none given is none")
+  }
+  debug_assert(send("{\"text\":\"Hello\",\"status\":{\"waiting\":[\"旧行留不留\"]}}").is_none(), "taken")
+  let said = "{\"waiting\":[\"旧行留不留\"],\"done\":[],\"open\":[]}"
+  debug_assert(asked() == "Hello|" + said, "with the message")
+  let _ = s.hear(room, host_link::RoomWord::Status(host_link::RoomStatus::{ said, at: 5L, up_to: 7L }))
+  let mine = listed("lin@example.com")
+  debug_assert(mine.contains("\"status\":{\"waiting\":[\"旧行留不留\"],\"done\":[],\"open\":[],\"at\":5,\"upTo\":7}"), mine)
+  // (a colleague sees the chat, and not that)
+  let other = listed("su@example.com")
+  debug_assert(other.contains(room.session) && !other.contains("status") && !other.contains("旧行"), other)
+  // (a chat never used goes with its room)
+  s.exec("INSERT INTO turns(session_key,id,kind,started_at) VALUES('" + room.session + "','t1','chat',1);")
+  let _ = s.hear(room, host_link::RoomWord::Stands(host_link::Standing::Out("removed")))
+  debug_assert(listed("lin@example.com").contains("旧行留不留"), "it stays once the agent is out")
+  s.over(w)
+}
+
+test "link room: which room it is in is listed once it entered, and each change of the list is told to its person" (w : World) {
+  let s = lk_station(w, "told")
+  let rows : Array[String] = []
+  s.owner.told = Some(fn(given : Array[base_codec::Json]) -> Unit { for r in given { if field(r, "type") == "linkRooms" { rows.push(field(r, "ws") + "|" + field(r, "person")) } } })
+  // Whom it was told since it was last looked at.
+  let told = fn() -> String { let out = rows.join(","); rows.clear(); out }
+  let has = fn(channel : String) -> Bool { link_list(s.db, s.owner, s.ask("/link/rooms", "{}").viewer).body.contains("\"channel\":\"" + channel + "\"") }
+  let _ = s.prepare(w, lk_body("req-000001", "guest"))
+  let room = s.room("req-000001")
+  debug_assert(told() == "w1|lin@example.com" && has(""), "made")
+  let enter = fn(r : Result[String, host_link::EnterFailed]) -> Unit {
+    debug_assert(link_enter(s.owner, s.ask("/link/rooms/enter", "{\"request\":\"req-000001\",\"token\":\"mlk1_a\"}")).is_none(), "asked")
+    let serial = match s.lines[0].asks.receive() { Some(Enter(id, _)) => id; _ => panic("the thread was not asked") }
+    let _ = s.hear(room, host_link::RoomWord::Entered(serial, r))
+  }
+  enter(Err(host_link::EnterFailed::Network))
+  debug_assert(told() == "" && has(""), "not entered: nothing changed")
+  enter(Ok(LK_CHANNEL))
+  debug_assert(told() == "w1|lin@example.com" && has(LK_CHANNEL), "entered")
+  // (the thread says so too)
+  let _ = s.hear(room, host_link::RoomWord::Stands(host_link::Standing::Entering))
+  debug_assert(told() == "", "the same is told once")
+  enter(Ok("another"))
+  debug_assert(told() == "w1|lin@example.com" && has("another"), "in another before it was let in")
+  let _ = s.hear(room, host_link::RoomWord::Stands(host_link::Standing::Prepared))
+  debug_assert(told() == "w1|lin@example.com" && has(""), "waits for an invite again")
+  enter(Ok(LK_CHANNEL))
+  let _ = s.hear(room, host_link::RoomWord::Stands(host_link::Standing::Connected))
+  debug_assert(told() == "w1|lin@example.com,w1|lin@example.com", "let in")
+  let _ = s.hear(room, host_link::RoomWord::Status(host_link::RoomStatus::{ said: "{}", at: 5L, up_to: 7L }))
+  debug_assert(told() == "w1|lin@example.com", "a status")
+  s.exec("INSERT INTO turns(session_key,id,kind,started_at) VALUES('" + room.session + "','t1','chat',1);")
+  let _ = s.hear(room, host_link::RoomWord::Stands(host_link::Standing::Out("removed")))
+  debug_assert(told() == "w1|lin@example.com" && has(LK_CHANNEL), "out, it still says which it was in")
+  link_dropped(s.owner, room.session, LK_NOW)
+  debug_assert(told() == "w1|lin@example.com" && s.owner.link.rooms.length() == 0, "deleted")
   s.over(w)
 }
 

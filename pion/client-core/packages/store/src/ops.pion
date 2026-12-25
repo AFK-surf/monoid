@@ -408,11 +408,7 @@ pub fn preload_workspace_prefs(db : sql::Sql, workspace : String, keys : Array[S
     let end = if start + 200 < missing.length() { start + 200 } else { missing.length() }
     let chunk : Array[String] = []
     for i in start..<end { chunk.push(missing[i]) }
-    let params = [json_array_typed(chunk), sql::SqlParam::Text(workspace)]
-    match db.query_each(sql_pref_many(), params, fn(r : sql::SqlRow) -> Bool {
-      entries.set(r.col_text(0), Some(r.col_text(1)))
-      true
-    }) {
+    match pref_many_read(db, workspace, chunk, entries) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
@@ -932,6 +928,21 @@ pub fn sql_pref_many_workspaces() -> String {
   "SELECT w.key, m.key, m.json FROM json_each(?) AS w CROSS JOIN json_each(w.value) AS k CROSS JOIN workspace_pref AS m WHERE m.workspace = w.key AND m.key = k.value"
 }
 
+// The kept ones of `keys` into `entries`, the inbox's rows beside them where they are asked (`inbox_items.pion`).
+fn pref_many_read(db : sql::Sql, ws : String, keys : Array[String], entries : Map[String, Option[String]]) -> sql::SqlResult[Unit] {
+  let inbox = inbox_preload_wanted(db, keys)
+  let inbox_gen = inbox_preload_gen(db)
+  db.query_each(if inbox { PREF_MANY_WITH_INBOX } else { sql_pref_many() }, [json_array_typed(keys), sql::SqlParam::Text(ws)], fn(r : sql::SqlRow) -> Bool {
+    let key = r.col_text(0)
+    if inbox && key == INBOX_ITEM_TABLE {
+      inbox_preload_put(db, inbox_gen, ws, r.col_text(1))
+    } else {
+      entries.set(key, Some(r.col_text(1)))
+    }
+    true
+  })
+}
+
 // A single cold workspace needs only a flat JSON array. Keep the chunk results private until all succeed.
 fn preload_one_pref_group(db : sql::Sql, gen : Int64, ws : String, entries : Map[String, Option[String]], missing : Array[String]) -> sql::SqlResult[Unit] {
   let mut start = 0
@@ -942,10 +953,7 @@ fn preload_one_pref_group(db : sql::Sql, gen : Int64, ws : String, entries : Map
       for i in start..<end { part.push(missing[i]) }
       part
     }
-    match db.query_each(sql_pref_many(), [json_array_typed(chunk), sql::SqlParam::Text(ws)], fn(r : sql::SqlRow) -> Bool {
-      entries.set(r.col_text(0), Some(r.col_text(1)))
-      true
-    }) {
+    match pref_many_read(db, ws, chunk, entries) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
@@ -997,8 +1005,10 @@ pub fn preload_workspace_prefs_many(db : sql::Sql, by_workspace : Map[String, Ar
       return preload_one_pref_group(db, gen, ws, group, group.keys())
     }
   }
+  let inbox_gen = inbox_preload_gen(db)
   let mut i = 0
   while i < pairs.length() {
+    let mut inbox = false
     let fields : Array[(String, base_codec::Json)] = []
     let end = if i + 512 < pairs.length() { i + 512 } else { pairs.length() }
     while i < end {
@@ -1006,13 +1016,17 @@ pub fn preload_workspace_prefs_many(db : sql::Sql, by_workspace : Map[String, Ar
       let keys : Array[base_codec::Json] = []
       while i < end && pairs[i].0 == ws {
         keys.push(base_codec::json_str(pairs[i].1))
+        inbox = inbox || inbox_preload_wanted(db, [pairs[i].1])
         i += 1
       }
       fields.push((ws, base_codec::json_arr(keys)))
     }
     let payload = base_codec::json_stringify(base_codec::json_obj(fields))
-    match db.query_each(sql_pref_many_workspaces(), [sql::SqlParam::Text(payload)], fn(r : sql::SqlRow) -> Bool {
-      if let Some(group) = entries.get(r.col_text(0)) {
+    let stmt = if inbox { PREF_MANY_WORKSPACES_WITH_INBOX } else { sql_pref_many_workspaces() }
+    match db.query_each(stmt, [sql::SqlParam::Text(payload)], fn(r : sql::SqlRow) -> Bool {
+      if inbox && r.col_text(1) == INBOX_ITEM_TABLE {
+        inbox_preload_put(db, inbox_gen, r.col_text(0), r.col_text(2))
+      } else if let Some(group) = entries.get(r.col_text(0)) {
         group.set(r.col_text(1), Some(r.col_text(2)))
       }
       true

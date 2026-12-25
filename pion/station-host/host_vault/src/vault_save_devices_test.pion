@@ -136,15 +136,19 @@ test "vault-save devices: a request decided meanwhile stays decided" (w : World)
   t.db.close()
 }
 
-test "vault-save devices: two members of one address, the save sealed to the devices of both" (w : World) {
+test "vault-save devices: of two members of one address, the save is sealed to its account's devices alone; one that says no account to nobody's" (w : World) {
   let t = vsd_world(w, "address")
   let other = t.member("alice-2", "Alice@example.com", 73)
   t.waiting("r_1")
+  t.waiting("r_unsaid")
+  let _ = f6_ok(t.db.run("UPDATE vault_requests SET body=json_set(body,'$.ownerSub','alice') WHERE id='r_1'", []), "its account")
+  unsaved_put(Some(t.actor.unsaved), VSD_WS, "r_1", "{\"value\":\"kept r_1\"}", owner="alice@example.com", sub="alice")
   let mine = t.cert(t.alice, 71, 81)
   vsd_must(t.actor.boxed_in_db(t.db, t.st, mine), "the first's")
   let theirs = t.cert(other, 73, 83)
   vsd_must(t.actor.boxed_in_db(t.db, t.st, theirs), "the second's")
-  vsd_must(t.opens("r_1", 81) == "kept r_1" && t.opens("r_1", 83) == "kept r_1", "either may keep it")
+  vsd_must(t.opens("r_1", 81) == "kept r_1" && t.opens("r_1", 83) == "", "its account's alone")
+  vsd_must(t.opens("r_unsaid", 81) == "" && t.opens("r_unsaid", 83) == "", "nobody's")
   t.db.close()
 }
 

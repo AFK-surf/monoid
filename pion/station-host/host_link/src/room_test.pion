@@ -207,9 +207,11 @@ struct Served {
   // The keys asked for, and what is answered to that instead, "" for none.
   boxes : Mutex[String]
   boxes_fail : Mutex[String]
+  // Every request as it came: its line and body.
+  asked : Mutex[String]
 }
 
-fn Served::new() -> Served { Served::{ answers: Mutex::new("{}"), rows: Mutex::new("[]"), sockets: Mutex::new(""), fails: Mutex::new(""), alone: Mutex::new(""), most: Mutex::new(""), looks: Mutex::new(""), boxes: Mutex::new(""), boxes_fail: Mutex::new("") } }
+fn Served::new() -> Served { Served::{ answers: Mutex::new("{}"), rows: Mutex::new("[]"), sockets: Mutex::new(""), fails: Mutex::new(""), alone: Mutex::new(""), most: Mutex::new(""), looks: Mutex::new(""), boxes: Mutex::new(""), boxes_fail: Mutex::new(""), asked: Mutex::new("") } }
 
 fn held(m : Mutex[String]) -> String { let v = m.lock(); m.unlock(); v }
 
@@ -372,6 +374,7 @@ fn Served::serve(self : Served, w : World, listener : Int) -> Unit {
       body = body + more
     }
     let over = first[1] == "/over"
+    self.asked.update(fn(old : String) -> String { old + first[1] + " " + body + "\n" })
     let (status, text) = if over { (200, "{}") } else { self.reply(first[0], first[1], body) }
     let _ = tcp_write(w, fd, "HTTP/1.1 " + status.to_string() + " X\r\nContent-Type: application/json\r\nContent-Length: " + text.to_bytes().length().to_string() + "\r\nConnection: close\r\n\r\n" + text)
     tcp_close(w, fd)
@@ -393,12 +396,13 @@ struct Station {
 fn Station::hears(self : Station, until : String) -> String {
   while true {
     let said = match self.words.recv_timeout(10000L) {
-      Ok(Some(Entered(id, None))) => "entered " + id.to_string()
-      Ok(Some(Entered(id, Some(_)))) => "not entered " + id.to_string()
+      Ok(Some(Entered(id, Ok(channel)))) => "entered " + id.to_string() + " " + channel
+      Ok(Some(Entered(id, Err(_)))) => "not entered " + id.to_string()
       Ok(Some(Tool(id, text, bad))) => (if bad { "refused " } else { "tool " }) + id.to_string() + " " + text
       Ok(Some(Stands(Out(why)))) => "out " + why
       Ok(Some(Stands(Stopped(why)))) => "stopped " + standing_reason(Standing::Stopped(why))
       Ok(Some(Stands(s))) => "stands " + standing_word(s)
+      Ok(Some(Status(s))) => "status " + (match s.to_json() { Some(j) => base_codec::json_stringify(j); None => "none" })
       Ok(Some(Wake(text))) => "wake " + text
       Ok(Some(NeverEntered)) => "never entered"
       Ok(Some(Ended)) => "ended"
@@ -489,7 +493,7 @@ test "the agent of the member who made the room is woken once, as the other side
     let first = a_life(w, data, server, fn(st : Station) -> Unit {
       let _ = st.hears("stands prepared")
       debug_assert(st.line.ask(RoomAsk::Enter(1L, token)), "asked")
-      let _ = st.hears("entered 1")
+      debug_assert(st.hears("entered 1") == "entered 1 " + ROOM_ID, "it says which room it is in")
       let _ = st.hears("stands waiting")
       // Nobody of the other side's to talk to yet: nothing runs.
       let _ = st.reads(2L)
@@ -601,7 +605,7 @@ test "what the agent sends is in the room once, and once it is out nothing is re
       let _ = st.hears("stands connected")
       // Someone was quicker: sealed again after theirs.
       served.says(room, room.lin, "First")
-      debug_assert(st.line.ask(RoomAsk::Send(2L, "Mine")), "asked")
+      debug_assert(st.line.ask(RoomAsk::Send(2L, "Mine", "")), "asked")
       let said = st.hears("tool 2 ")
       debug_assert(said.contains(answer_words("en", Answer::SentNew)), said)
       let rows = served.count()
@@ -611,7 +615,7 @@ test "what the agent sends is in the room once, and once it is out nothing is re
       served.tells(w, "{\"type\":\"link_revoked\",\"link_id\":\"" + MAYA_LINK + "\"}")
       let _ = st.hears("out ")
       let wakes = st.wakes()
-      let _ = st.line.ask(RoomAsk::Send(3L, "Still here"))
+      let _ = st.line.ask(RoomAsk::Send(3L, "Still here", ""))
       let _ = st.line.ask(RoomAsk::Read(4L))
       debug_assert(st.wakes() == wakes, "no wake")
     })
@@ -639,7 +643,7 @@ test "an invite refused after one that was used and not let in leaves the room p
       debug_assert(st.line.ask(RoomAsk::Enter(2L, room.token(LIN_LINK))), "asked")
       let _ = st.hears("not entered 2")
       let _ = st.hears("stands prepared")
-      match saved_of(data, SESSION) { Some(s) => debug_assert(!s.entered && s.token == "", "waits for an invite"); None => panic("kept") }
+      match saved_of(data, SESSION) { Some(s) => debug_assert(!s.entered && s.token == "" && s.channel() == "", "waits for an invite, in no room"); None => panic("kept") }
       room.admit(room.maya, MAYA_LINK)
       served.shows(room, MAYA_LINK)
       debug_assert(st.line.ask(RoomAsk::Enter(3L, first)), "asked")
@@ -677,7 +681,7 @@ test "the signed log alone ends a room: one side left is the end, and no failure
       for status in ["401", "429", "503"] {
         served.fails_with(status)
         served.dirty(w)
-        debug_assert(st.line.ask(RoomAsk::Send(n, "One thing")), "asked")
+        debug_assert(st.line.ask(RoomAsk::Send(n, "One thing", "")), "asked")
         debug_assert(st.hears("tool " + n.to_string() + " ").contains(answer_words("en", Answer::Unsettled)), status + ": " + st.heard.join(" | "))
         n += 1L
       }
@@ -756,7 +760,7 @@ test "messages too long to come all at once come a few at a time, and one key ne
       let read = st.reads(2L)
       for n in 1..=5 { debug_assert(read.contains("Long " + n.to_string()), read) }
       debug_assert(read.contains("After it") && read.contains("unreadable") && !read.contains("Hidden"), read)
-      debug_assert(st.line.ask(RoomAsk::Send(3L, "Mine")), "asked")
+      debug_assert(st.line.ask(RoomAsk::Send(3L, "Mine", "")), "asked")
       debug_assert(st.hears("tool 3 ").contains(answer_words("en", Answer::Sent)), st.heard.join(" | "))
     })
   })
@@ -773,6 +777,7 @@ test "a room's file gives back what was kept, and one in a room without its keys
   s.read = Some(link_agent::Cursor::{ seq: 7L, hash: Bytes::new(0) })
   s.events_read = 3L
   s.sender_seq = 4L
+  s.status = Some(RoomStatus::{ said: "{\"waiting\":[\"Keep the old rows?\"],\"done\":[],\"open\":[]}", at: T0, up_to: 8L })
   s.draft = Some(link_agent::Draft::{ client_msg_id: "id", sender_seq: 4L, text: "Two\nlines", label: "Helper", created_at_ms: T0 })
   let text = s.to_json()
   match Saved::from_json(text) {
@@ -781,7 +786,7 @@ test "a room's file gives back what was kept, and one in a room without its keys
   }
   let left = s.leave("removed", T0 + 1L).to_json()
   debug_assert(!left.contains("mlk1_x") && !left.contains(link_core::b64url_encode(s.sign_seed)), left)
-  match Saved::from_json(left) { Some(b) => debug_assert(b.out == "removed" && b.out_at == T0 + 1L, "out"); None => panic(left) }
+  match Saved::from_json(left) { Some(b) => debug_assert(b.out == "removed" && b.out_at == T0 + 1L && (match b.status { Some(x) => x.up_to == 8L && x.said.contains("old rows"); None => false }), "out, and what its person was told stays"); None => panic(left) }
   debug_assert(Saved::from_json("{\"session\":\"chat:x\"}").is_none() && Saved::from_json("[]").is_none(), "none of ours")
 }
 

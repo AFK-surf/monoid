@@ -368,8 +368,14 @@ case "${1:-}" in
   --hand)
     dir=$2; [ -d "$dir" ] || { echo "no releases in $dir" >&2; exit 1; }
     key="staged/$(date -u +%s)-${GITHUB_SHA:-$(git -C "$root" rev-parse HEAD)}/hand-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n').tar"
-    # (COPYFILE_DISABLE: macOS's tar without its ._ files of each file's extended attributes)
-    tar_=$(mktemp); (cd "$dir" && COPYFILE_DISABLE=1 tar -cf "$tar_" .)
+    # (COPYFILE_DISABLE + --no-xattrs --no-mac-metadata on bsdtar: strip macOS ._* AppleDouble and xattr PAX headers)
+    tar_=$(mktemp)
+    case "$(tar --version 2>/dev/null || true)" in
+      *bsdtar*)
+        (cd "$dir" && COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -cf "$tar_" .) ;;
+      *)
+        (cd "$dir" && COPYFILE_DISABLE=1 tar -cf "$tar_" .) ;;
+    esac
     if [ -n "${STILLFAIL_HAND_SHA256_OUT:-}" ]; then
       sha256_of "$tar_" > "$STILLFAIL_HAND_SHA256_OUT"
     fi

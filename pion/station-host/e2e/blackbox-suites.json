@@ -8320,7 +8320,7 @@
             "a waiting save is available after a handover before requests are reboxed",
             "a device registered during a handover receives a save the old process has yet to write",
             "a device registered before ${legacy ? \"an older\" : \"a scoped\"} handover arrives receives its save${afterExit ? \" even when the handover arrives after exit\" : \"\"}",
-            "an early device of another member with the same email receives a carried save",
+            "of two members with one email, an early device of ${whose} alone, whose chat it is, receives a carried save",
             "an early device ${removed ? \"removed\" : \"given a new certificate\"} before carry is checked again",
             "a save granted before ${legacy ? \"an older\" : \"a scoped\"} handover arrives keeps its grant",
             "an older handover retries a device registered before its save is written",
@@ -8334,7 +8334,7 @@
             "pion/station-host/host_vault/src/vault_feature6_handover_parity_test.pion::parity(vault-reboxed-bounded): unscoped late-written save in reconcile_carried_saves_in_db is O(1) vm_steps across 40/400 decided rows with zero SCAN",
             "pion/station-host/host_vault/src/vault_rebox_parity_test.pion::parity(vault-reboxed-bounded): 40 vs 400 carried-save lookup visits 1 pending row and longer-fault retry recovers",
             "pion/station-host/host_vault/src/vault_carry_outbox_parity_test.pion::parity(vault-boxed-bounded): real save -> PUT /vault/boxes seals for newly registered device in O(1) and repeats idempotently",
-            "pion/station-host/host_vault/src/vault_save_devices_test.pion::vault-save devices: two members of one address, the save sealed to the devices of both",
+            "pion/station-host/host_vault/src/vault_save_devices_test.pion::vault-save devices: of two members of one address, the save is sealed to its account's devices alone; one that says no account to nobody's",
             "pion/station-host/host_vault/src/vault_save_devices_test.pion::vault-save devices: a certificate seals what waits to it and names their vault; a replaced one takes the old one's place, one forged or removed is sealed nothing"
           ]
         },

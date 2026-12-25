@@ -399,7 +399,7 @@ fn ClientCore::inbox_carry_bring(self : ClientCore, run : InboxRun, there : Opti
     Err(_) => return fail()
   }
   if there is Some(t) && !(held.state is Some(s) && physical_equal(s, t)) {
-    if self.inbox_take(run.ws, run.sub, t, Some(run.address), held=held, staged=true, carry=(run.id, run.gen)) is Err(_) { return fail() }
+    if self.inbox_take(run.ws, run.sub, t, Some(run.address), held=held, carry=(run.id, run.gen)) is Err(_) { return fail() }
   }
   let now = match self.inbox_record(run.ws, run.sub) {
     Ok(h) => h.state
@@ -455,7 +455,7 @@ fn ClientCore::inbox_carry_patch(self : ClientCore, run : InboxRun, base : Inbox
             Some(there) => {
               self.inbox_peer_said(peer, heard, there)
               if !as_held || digest != want.digest {
-                if self.inbox_take(run.ws, run.sub, there.state, Some(run.address), staged=true, carry=(run.id, run.gen), accepted=true) is Err(_) { return fail() }
+                if self.inbox_take(run.ws, run.sub, there.state, Some(run.address), carry=(run.id, run.gen), accepted=true) is Err(_) { return fail() }
               }
               self.inbox_run_end(run, true)
             }
@@ -498,7 +498,7 @@ fn ClientCore::inbox_carry_whole_go(self : ClientCore, run : InboxRun, now : Inb
         peer.known = None
         if status >= 200 && status < 300 {
           match inbox_state_said(base_codec::json_get(said, "state")) {
-            Some(back) => if self.inbox_take(run.ws, run.sub, back, Some(run.address), staged=true, carry=(run.id, run.gen), accepted=true) is Err(_) { return fail() }
+            Some(back) => if self.inbox_take(run.ws, run.sub, back, Some(run.address), carry=(run.id, run.gen), accepted=true) is Err(_) { return fail() }
             None => ()
           }
           self.inbox_run_end(run, true)

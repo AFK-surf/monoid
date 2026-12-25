@@ -207,13 +207,13 @@ test "parity(vault-reboxed-bounded): recovering pending boxes does not read deci
   // Verify exact tells(r) event routing for all 4 categories:
   // 1) ordinary locked vault -> {workspace, vault}
   // 2) plain with owner -> {workspace, email} (preserving exact owner casing)
-  // 3) save with owner -> {workspace, email}
-  // 4) missing owner (plain/save/browse/cross) or empty vault -> 0 events (NEVER broadcast {workspace})
+  // 3) save with its account -> {workspace, subs}
+  // 4) missing owner (plain) or account (save/browse/cross) or empty vault -> 0 events (NEVER broadcast {workspace})
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
   rb_ok_exec(ensure_vault_use_index_schema(db), "schema")
   rb_put(db, "w", "r_vault", "pending", body="{\"ws\":\"w\",\"id\":\"r_vault\",\"vault\":\"v1\",\"status\":\"pending\",\"box\":\"old\"}")
   rb_put(db, "w", "r_plain", "pending", body="{\"ws\":\"w\",\"id\":\"r_plain\",\"vault\":\"plain\",\"owner\":\"Alice@Example.Test\",\"status\":\"pending\",\"box\":\"old\"}")
-  rb_put(db, "w", "r_save", "pending", body="{\"ws\":\"w\",\"id\":\"r_save\",\"vault\":\"v1\",\"owner\":\"Bob@Example.Test\",\"save\":{\"kind\":\"token\"},\"status\":\"pending\",\"box\":\"old\"}")
+  rb_put(db, "w", "r_save", "pending", body="{\"ws\":\"w\",\"id\":\"r_save\",\"vault\":\"v1\",\"owner\":\"Bob@Example.Test\",\"ownerSub\":\"sub_bob\",\"save\":{\"kind\":\"token\"},\"status\":\"pending\",\"box\":\"old\"}")
   rb_put(db, "w", "r_no_owner_save", "pending", body="{\"ws\":\"w\",\"id\":\"r_no_owner_save\",\"vault\":\"v1\",\"save\":{\"kind\":\"token\"},\"status\":\"pending\",\"box\":\"old\"}")
   rb_put(db, "w", "r_no_owner_plain", "pending", body="{\"ws\":\"w\",\"id\":\"r_no_owner_plain\",\"vault\":\"plain\",\"status\":\"pending\",\"box\":\"old\"}")
   rb_put(db, "w", "r_no_owner_browse", "pending", body="{\"ws\":\"w\",\"id\":\"r_no_owner_browse\",\"vault\":\"v1\",\"browse\":null,\"status\":\"pending\",\"box\":\"old\"}")
@@ -238,7 +238,7 @@ test "parity(vault-reboxed-bounded): recovering pending boxes does not read deci
     None => panic("missing r_plain event")
   }
   match by_key.get("vault-request\x00r_save") {
-    Some(ev) => debug_assert(base_codec::json_stringify(ev.to) == "{\"workspace\":\"w\",\"email\":\"Bob@Example.Test\"}", "save target: " + base_codec::json_stringify(ev.to))
+    Some(ev) => debug_assert(base_codec::json_stringify(ev.to) == "{\"workspace\":\"w\",\"subs\":[\"sub_bob\"]}", "save target: " + base_codec::json_stringify(ev.to))
     None => panic("missing r_save event")
   }
   debug_assert(!by_key.contains("vault-request\x00r_no_owner_save"), "ownerless save must emit 0 events")

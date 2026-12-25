@@ -131,3 +131,34 @@ pub fn save_source(args : base_codec::Json) -> Result[base_codec::Json, String] 
   if kind == "file" && field(source, "value").to_bytes().length() > FILE_MOST { return Err("The file is more than " + (FILE_MOST / 1024).to_string() + " KB; nothing was kept.") }
   Ok(source)
 }
+
+// Whom a secret of `person` (else the chat's starter) would be kept for, checked before a command printing it is run:
+// one there is no vault for in security mode is refused, as the save itself would be.
+pub fn VaultDoor::may_keep(self : VaultDoor, w : World, caller : Caller, home : String, person : String) -> Result[String, String] {
+  let owner = self.owner_for_save(caller, home, person)?
+  let (is_plain, lock_opt) = self.access(w, caller.workspace).split()
+  if is_plain { return Ok(owner) }
+  let db = match self.foreground_db() { Ok(db) => db; Err(_) => return Err("vault storage unavailable") }
+  let kept = db.read_snapshot_err(storage, fn() -> Result[Unit, GrantError] {
+    let session = authenticate(db, caller, home)?
+    let _ = save_lock_owner(db, lock_opt, caller.workspace, session, owner)?
+    Ok(())
+  })
+  db.close()
+  match kept { Ok(_) => Ok(owner); Err(e) => Err(grant_error(e)) }
+}
+
+pub fn VaultDoor::owner_for_save(self : VaultDoor, caller : Caller, home : String, person : String) -> Result[String,String] {
+  let db = match self.foreground_db() { Ok(db) => db; Err(_) => return Err("vault storage unavailable") }
+  let listed = db.read_snapshot_err(storage,fn() -> Result[String,GrantError] {
+    let session = authenticate(db,caller,home)?
+    listing_owner(db,session,person)
+  })
+  db.close()
+  match listed {
+    Ok(owner) if owner != "" && !is_platform_starter(owner) => Ok(owner)
+    Ok(owner) if is_platform_starter(owner) => Err(PLATFORM_STARTER_UNKNOWN)
+    Ok(_) => Err("No one started this chat: there is no one to keep a secret for; name the person it is for (person).")
+    Err(why) => Err(grant_error(why))
+  }
+}

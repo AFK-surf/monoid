@@ -176,7 +176,7 @@ fn VaultDoor::route_with(
   // that cannot be said now, what is not the plain library's is answered all the same, with none of it in.
   let of_plain = rest.starts_with("/plain") || (rest == "/uses" && query_value(query, "vault") == "plain")
   let library_now = fn() -> Result[String, GrantError] {
-    match plain_library_of(db, self.data, m.workspace, m.sub, m.email) { Err(_) if !of_plain => Ok(""); said => said }
+    match plain_library_of(db, self.data, m.workspace, m.sub, m.email) { Err(Refused(_, _)) if !of_plain => Ok(""); said => said }
   }
   let reading = fn(read : (String) -> (Int, String)) -> (Int, String) { library_read(db, m, library_now, read) }
   // (one to write to: taken here once, and looked at again in the write's own transaction, `library_write`)
@@ -266,7 +266,10 @@ fn VaultDoor::route_with(
       }
     }
     ("GET", "/requests") => return reading(fn(name : String) -> (Int, String) { self.requests_at(db, m, name, now_ms, lock_fn, cancel=cancel, prepare_pending_fn=prepare_pending_fn, now_ms_fn=now_ms_fn) })
-    ("GET", "/cross-uses") => return cross_uses(db, m.workspace, m.email)
+    ("GET", "/cross-uses") => return reading(fn(name : String) -> (Int, String) {
+      let st = lock_fn(m.workspace)
+      cross_uses(db, m.workspace, m.sub, account_emails(db, m.workspace, m.sub, m.email, name, st), st)
+    })
     ("GET", "/uses") => {
       // (a vault's uses its members alone read while its lock is pinned; the plain library's, its owner's own)
       let mut vault = ""
@@ -354,18 +357,14 @@ fn VaultDoor::route_with(
         None => return said(409, "vault_needs_lock", "the vault needs the workspace's security mode (its lock) pinned on this station")
       }
       let lock = station_vault::lock_view_of(lock_state)
-      let lock_email = match lock_state.members.get(m.sub) {
-        Some(mm) => jscase::lower(mm.email)
-        None => ""
-      }
       let caller_dev = match lock::admit(lock_state, m.sub, m.device, m.lock_base, m.lock_proof, (now_ms / 1000L).to_double(), station_rules_bridge::lock_crypto()) {
         Ok((d, _)) => Some(d.id)
         Err(_) => Some("")
       }
       let done = if rest == "/grants" {
-        self.actor.approve_locked(m.workspace, home, m.sub, lock, body, now_ms / 1000L, viewer_email=lock_email, caller_device=caller_dev)
+        self.actor.approve_locked(m.workspace, home, m.sub, lock, body, now_ms / 1000L, roster=Some(lock_state), caller_device=caller_dev)
       } else {
-        self.actor.deny_locked(m.workspace, m.sub, lock, body, viewer_email=lock_email, now=now_ms / 1000L, personal_only=lock_state.genesis == "", caller_device=caller_dev)
+        self.actor.deny_locked(m.workspace, m.sub, lock, body, viewer_email=m.email, roster=Some(lock_state), now=now_ms / 1000L, personal_only=lock_state.genesis == "", caller_device=caller_dev)
       }
       return match done {
         Ok(_) => { request_told(field(body, "request")); if rest == "/grants" { grants_told() }; (200, "{\"ok\":true}") }
@@ -383,7 +382,7 @@ fn VaultDoor::route_with(
           Ok((d, _)) => Some(d.id)
           Err(_) => Some("")
         }
-        self.actor.settle_locked_save(m.workspace, home, m.sub, m.email, lock, body, now_ms / 1000L, caller_device=caller_dev)
+        self.actor.settle_locked_save(m.workspace, home, m.sub, lock, body, now_ms / 1000L, roster=Some(lock_state), caller_device=caller_dev)
       } else if rest == "/described" {
         self.actor.settle_locked_describe(m.workspace, home, m.sub, lock, body, now_ms / 1000L)
       } else {
@@ -548,7 +547,8 @@ fn VaultDoor::requests_at(
   }
   // (those let go as they were read: told, their cards' outcomes sent, secrets.ts `pending` -> `#settle(r, "expired")`)
   let settled : Array[(String, String)] = []
-  let read = pending_requests_checked(db, m.workspace, m, current.is_some(), live_now_ms() / 1000L, settled=Some(settled), library=Some(library))
+  let read = pending_requests_checked(db, m.workspace, m, current.is_some(), live_now_ms() / 1000L, settled=Some(settled), library=Some(library),
+    kept_for=Some(kept_for(db, m.workspace, m.sub, m.email, library, current)))
   for x in settled { self.actor.expired_told(db, x.0, x.1) }
   let (out, ready) = match read {
     Ok(r) => r

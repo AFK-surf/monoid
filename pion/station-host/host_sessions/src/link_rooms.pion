@@ -26,6 +26,10 @@ struct LinkRoom {
   // Its account was full of sessions as it was opened: its first turn waits its turn.
   queued : Bool
   mut stands : host_link::Standing
+  // The room it is or was in, by monoid.link's id; "" before it entered one.
+  mut channel : String
+  // What its agent last told its person of where the chat is: given to `person` alone.
+  mut status : Option[host_link::RoomStatus]
   mut at : Int64
   mut line : Option[host_link::RoomLine]
   // The turn that so far took nothing but the room's own wakes, "" for none: it owes no state (`link_turn_owes`).
@@ -84,7 +88,7 @@ fn LinkRooms::live(self : LinkRooms) -> Int {
 fn link_room_of(saved : host_link::Saved, stands : host_link::Standing, at : Int64, queued : Bool) -> LinkRoom {
   LinkRoom::{
     session: saved.session, request: saved.request, person: saved.person, workspace: saved.workspace, lang: saved.lang, task: saved.task,
-    title: saved.title, inviter: saved.inviter, queued, stands, at, line: None, wake_turn: "",
+    title: saved.title, inviter: saved.inviter, queued, stands, channel: saved.channel(), status: saved.status, at, line: None, wake_turn: "",
   }
 }
 
@@ -216,6 +220,12 @@ fn link_unwake(owner : TurnOwner, room : LinkRoom) -> Array[String] {
   dropped
 }
 
+/// What `GET /link/rooms` says of `room` changed: its person's apps are told to read it again, no other member's.
+fn told_link(owner : TurnOwner, room : LinkRoom) -> Unit {
+  let row = base_codec::json_obj([("type", base_codec::json_str("linkRooms")), ("ws", base_codec::json_str(room.workspace)), ("person", base_codec::json_str(room.person))])
+  match owner.told { Some(tell) => tell([row]); None => () }
+}
+
 /// The room is over for `room`'s agent, `why` the first reason given.
 fn link_out(owner : TurnOwner, room : LinkRoom, why : String, now_ms : Int64) -> Unit {
   if room.out().is_some() { return }
@@ -225,6 +235,7 @@ fn link_out(owner : TurnOwner, room : LinkRoom, why : String, now_ms : Int64) ->
   owner.link.answer_all(room.session, host_link::out_words(room.lang, why), link_refused("over"))
   owner.link.end_line(owner.data, room, LinkEnding::Leave(why), now_ms)
   told_session(owner, room.session)
+  told_link(owner, room)
 }
 
 /// Session `key` was archived or handed to another station: it is out of its room.
@@ -243,6 +254,7 @@ fn link_dropped(owner : TurnOwner, key : String, now_ms : Int64) -> Unit {
       let _ = owner.link.rooms.remove(key)
       owner.link.answer_all(key, host_link::out_words(r.lang, "lost"), link_refused("over"))
       owner.link.end_line(owner.data, r, LinkEnding::Forget, now_ms)
+      told_link(owner, r)
     }
     None => ()
   }
@@ -279,14 +291,17 @@ fn link_said(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, session 
       Some((_, ask)) => {
         let _ = owner.link.enters.remove(id)
         let r = match failed {
-          None => {
-            if room.stands is Prepared { room.stands = host_link::Standing::Entering; room.at = now_ms; told_session(owner, session) }
+          Ok(channel) => {
+            let was = (room.stands is Prepared, room.channel)
+            room.channel = channel
+            if was.0 { room.stands = host_link::Standing::Entering; room.at = now_ms; told_session(owner, session) }
+            if was.0 || was.1 != channel { told_link(owner, room) }
             link_room_reply(db, room)
           }
-          Some(Invite) => link_refused("invite")
-          Some(Network) => link_refused("network")
-          Some(Already) => link_refused("over")
-          Some(Disk) => link_refused("busy")
+          Err(Invite) => link_refused("invite")
+          Err(Network) => link_refused("network")
+          Err(Already) => link_refused("over")
+          Err(Disk) => link_refused("busy")
         }
         ask.answer(r.status, "application/json", r.body)
         false
@@ -303,6 +318,8 @@ fn link_said(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, session 
       if room.out().is_none() && !host_link::same_standing(room.stands, s) {
         room.stands = s
         room.at = now_ms
+        // (another invite took the place of the one it entered with, and was not used)
+        if s is Prepared { room.channel = "" }
         if s is Stopped(_) {
           // (its thread says them again as the room goes on)
           for text in link_unwake(owner, room) {
@@ -310,9 +327,11 @@ fn link_said(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, session 
           }
         }
         told_session(owner, session)
+        told_link(owner, room)
       }
       false
     }
+    Status(s) => { room.status = Some(s); told_link(owner, room); false }
     NeverEntered => { if room.out().is_none() && !delete(room) { link_out(owner, room, "expired", now_ms) }; false }
     Wake(text) => room.out().is_none() && link_wake(db, owner, room, text, now_ms)
     _ => false
@@ -399,9 +418,30 @@ fn link_turn_over(owner : TurnOwner, key : String) -> Unit {
 
 /// The room's tools, declared for the sessions of rooms alone.
 fn link_tool_decls() -> Array[station_tools::ToolDecl] {
+  let lines = fn(what : String) -> base_codec::Json {
+    base_codec::json_obj([
+      ("type", base_codec::json_str("array")),
+      ("items", base_codec::json_obj([("type", base_codec::json_str("string")), ("maxLength", base_codec::json_int(host_link::STATUS_ITEM_MOST))])),
+      ("maxItems", base_codec::json_int(host_link::STATUS_ITEMS_MOST)),
+      ("description", base_codec::json_str(what)),
+    ])
+  }
+  let status = base_codec::json_obj([
+    ("type", base_codec::json_str("object")),
+    ("description", base_codec::json_str("Where things stand now, for your own person: it never goes to monoid.link or the other side, though coworkers who can view this session's record can see it. Give it whenever that changed, always the whole of it, for it takes the place of the last; left out, the last one stays. Short plain lines in your person's language.")),
+    ("properties", base_codec::json_obj([
+      ("waiting", lines("What your person has to decide or do.")),
+      ("done", lines("What is done.")),
+      ("open", lines("What is not done yet.")),
+    ])),
+    ("additionalProperties", base_codec::json_bool(false)),
+  ])
   let text = base_codec::json_obj([
     ("type", base_codec::json_str("object")),
-    ("properties", base_codec::json_obj([("text", base_codec::json_obj([("type", base_codec::json_str("string")), ("description", base_codec::json_str("What to say, in Markdown."))]))])),
+    ("properties", base_codec::json_obj([
+      ("text", base_codec::json_obj([("type", base_codec::json_str("string")), ("description", base_codec::json_str("What to say, in Markdown."))])),
+      ("status", status),
+    ])),
     ("required", base_codec::json_arr([base_codec::json_str("text")])),
     ("additionalProperties", base_codec::json_bool(false)),
   ])
@@ -424,14 +464,19 @@ fn link_tool(owner : TurnOwner, session : String, id : base_codec::Json, name : 
   let room = match owner.link.rooms.get(session) { Some(r) => r; None => return bad(host_link::out_words("", "lost")) }
   match room.out() { Some(why) => return bad(host_link::out_words(room.lang, why)); None => () }
   let text = field(args, "text")
+  let mut status = ""
   if name == "link_send" {
     if text.trim() == "" { return bad(host_link::answer_words(room.lang, host_link::Answer::Empty)) }
     if host_link::too_long(text) { return bad(host_link::answer_words(room.lang, host_link::Answer::Long)) }
+    match base_codec::json_get(args, "status") {
+      None | Some(Null) => ()
+      Some(j) => match host_link::status_said(j) { Some(s) => status = s; None => return bad(host_link::answer_words(room.lang, host_link::Answer::BadStatus)) }
+    }
   }
   let line = match room.line { Some(l) => l; None => return bad(host_link::answer_words(room.lang, host_link::Answer::Stopping)) }
   let serial = owner.link.next_serial()
   owner.link.tools.set(serial, LinkTool::{ session, id, done })
-  let ask = if name == "link_read" { host_link::RoomAsk::Read(serial) } else { host_link::RoomAsk::Send(serial, text) }
+  let ask = if name == "link_read" { host_link::RoomAsk::Read(serial) } else { host_link::RoomAsk::Send(serial, text, status) }
   if line.ask(ask) { return None }
   let _ = owner.link.tools.remove(serial)
   bad(host_link::answer_words(room.lang, host_link::Answer::Busy))

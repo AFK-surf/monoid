@@ -9,7 +9,7 @@ import { Secrets } from "../src/vault/secrets.ts";
 import { VaultStore } from "../src/vault/store.ts";
 import { noPlain } from "./vault-no-plain.ts";
 
-const viewer = { sub: "alice", email: "alice@example.test" }, lock = { ws: "w" } as never;
+const viewer = { sub: "alice", email: "alice@example.test" }, lock = { ws: "w", members: new Map([["alice", { sub: "alice", email: viewer.email }]]) } as never;
 function fixture(now = 0) {
   const db = new DatabaseSync(":memory:"), vaults = new VaultStore(db);
   vaults.putVault({ ws: "w", id: "mine", seq: 0, members: ["alice"] } as never);

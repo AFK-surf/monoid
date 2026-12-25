@@ -50,6 +50,37 @@ test "savepoint control accepts plain names only and fails open on multi-stateme
   db.close()
 }
 
+test "a table made by its one definition moves its own generation alone, any other statement every table's" {
+  let stand = Stand::new()
+  let db = unwrap_sql(Sql::open(stand.shell, "acct"))
+  let made = fn(sql : String) -> (Bool, Bool) {
+    let (a, b) = (db.table_generation("alpha"), db.table_generation("beta"))
+    let _ = unwrap_sql(db.exec_statement(sql, false, new_table="alpha"))
+    (db.table_generation("alpha") > a, db.table_generation("beta") > b)
+  }
+  // (the schema moved: what was read of it, or watched, is read again; the rows of the other tables were not)
+  let schema = db.table_generation("sqlite_master")
+  let beta = db.table_generation("beta")
+  let _ = db.watch_table("sqlite_master", "schema", false)
+  let _ = db.watch_table("beta", "rows", false)
+  if made("CREATE TABLE IF NOT EXISTS alpha (x INTEGER)") != (true, false) { panic("its own generation alone") }
+  if db.table_generation("sqlite_master") <= schema || db.watched_since("sqlite_master", "schema", schema) is Some(_) { panic("the schema's too") }
+  if db.watched_since("beta", "rows", beta) is None { panic("another table's watch stands") }
+  for sql in [
+    "CREATE TABLE IF NOT EXISTS alpha (x INTEGER); UPDATE beta SET x = 1", "CREATE TABLE IF NOT EXISTS beta (x INTEGER)", "CREATE TABLE alpha (x INTEGER)", "DROP TABLE alpha",
+    "ALTER TABLE beta RENAME TO alpha", "CREATE TABLE IF NOT EXISTS alpha (x INTEGER) -- beta", "CREATE TABLE IF NOT EXISTS alpha (x /* beta */ INTEGER)",
+  ] {
+    if made(sql) != (true, true) { panic("every table's: " + sql) }
+  }
+  // (a table named otherwise than its plain name in small letters: no generation of its own is the one readers ask)
+  for name in ["", "main.alpha", "Alpha", "\"alpha\"", "[alpha]", "alpha beta", "1alpha", "sqlite_alpha"] {
+    let (a, b) = (db.table_generation("alpha"), db.table_generation("beta"))
+    let _ = unwrap_sql(db.exec_statement("CREATE TABLE IF NOT EXISTS " + name + " (x INTEGER)", false, new_table=name))
+    if db.table_generation("alpha") <= a || db.table_generation("beta") <= b { panic("every table's, named: " + name) }
+  }
+  db.close()
+}
+
 test "spaced or commented schema-qualified DML fails open while plain DML isolates target table" {
   let stand = Stand::new()
   let db = unwrap_sql(Sql::open(stand.shell, "acct"))

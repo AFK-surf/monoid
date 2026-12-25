@@ -114,7 +114,7 @@ test "a locked decision on a request no row has is a request gone; on a decided 
     let grant = base_codec::json_obj([("ws", base_codec::json_str("w")), ("request", base_codec::json_str(id)), ("vault", base_codec::json_str("v1"))])
     let denial = base_codec::json_obj([("ws", base_codec::json_str("w")), ("v", base_codec::json_int(1)), ("request", base_codec::json_str(id))])
     let rs = [
-      ("save", verdict(actor.settle_locked_save("w", "w", "sub_a", "alice@x.com", lock, save_body, 1001L)), "request is no longer pending"),
+      ("save", verdict(actor.settle_locked_save("w", "w", "sub_a", lock, save_body, 1001L)), "request is no longer pending"),
       ("describe", verdict(actor.settle_locked_describe("w", "w", "sub_a", lock, body, 1001L)), "request is no longer pending"),
       ("remove", verdict(actor.settle_locked_remove("w", "w", "sub_a", lock, body, 1001L)), "request is no longer pending"),
       ("grant", verdict(actor.approve_locked("w", "w", "sub_a", lock, grant, 1001L)), if gone { "ask for a new request" } else { "the request is granted" }),

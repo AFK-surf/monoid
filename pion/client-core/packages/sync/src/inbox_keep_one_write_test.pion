@@ -14,6 +14,7 @@ import "store"
 struct IkwMeter {
   mut reads : Int
   mut writes : Int
+  mut stepping : Bool
 }
 
 fn ikw_must(cond : Bool, msg : String) -> Unit {
@@ -34,9 +35,12 @@ fn ikw_open(rt : effect::Runtime, stations : Int, meter : IkwMeter) -> ClientCor
     fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
     fn(op : String, args : base_codec::Json) -> shell::AskResult {
       let stmt = j_str(args, "sql")
-      if stmt != "" && base_codec::json_stringify(args).contains("\"inboxState\"") {
-        if stmt == store::sql_pref_get() { meter.reads += 1 }
-        if stmt == store::sql_pref_put() { meter.writes += 1 }
+      if stmt == store::INBOX_ITEMS_OF_WS { meter.reads += 1 }
+      if stmt.starts_with("SAVEPOINT ") { meter.stepping = true }
+      if stmt.starts_with("INSERT INTO inbox_item ") || stmt.starts_with("DELETE FROM inbox_item ") {
+        // (the rows one step moves are one write of the record)
+        if meter.stepping { meter.writes += 1 }
+        meter.stepping = false
       }
       base.sh.ask(op, args)
     },
@@ -93,12 +97,12 @@ fn ikw_keep(core : ClientCore, id : Int, key : String) -> Unit {
 
 /// The record kept of `ws`, as written.
 fn ikw_record(core : ClientCore, ws : String) -> base_codec::Json {
-  match store::get_workspace_pref(core.db, ws, "inboxState") {
-    sql::SqlResult::Ok(Some(raw)) => match base_codec::json_parse(raw) {
+  match irk_doc(core.db, ws) {
+    Some(raw) => match base_codec::json_parse(raw) {
       base_codec::JsonParseResult::Ok(j) => j
       _ => panic("inbox_keep_one_write_test: not JSON: " + raw)
     }
-    _ => base_codec::json_null()
+    None => base_codec::json_null()
   }
 }
 
@@ -117,13 +121,14 @@ fn ikw_offline(core : ClientCore, stations : Int) -> String {
       out.push("\"st" + s.to_string() + "\"")
     }
   }
+  out.sort()
   "[" + out.join(",") + "]"
 }
 
 /// What a first keep and the keeps after it read and write of the record, over `stations` stations a workspace.
 fn ikw_costs(stations : Int) -> (Int, Int, Int, Int) {
   let rt = effect::Runtime::new()
-  let meter = IkwMeter::{ reads: 0, writes: 0 }
+  let meter = IkwMeter::{ reads: 0, writes: 0, stepping: false }
   let core = ikw_open(rt, stations, meter)
   meter.reads = 0
   meter.writes = 0
@@ -151,7 +156,7 @@ test "inbox.keep: one read and one write of the record, whatever the number of s
 
 test "inbox.keep: the stations not reached owed in the same write, the actor kept, the rest as it was" {
   let rt = effect::Runtime::new()
-  let meter = IkwMeter::{ reads: 0, writes: 0 }
+  let meter = IkwMeter::{ reads: 0, writes: 0, stepping: false }
   let core = ikw_open(rt, 10, meter)
   let offline = ikw_offline(core, 10)
   ikw_must(offline.contains("\"st6\"") && offline.contains("\"st10\"") && !offline.contains("\"st2\""), "the stations with no link: " + offline)
@@ -159,7 +164,7 @@ test "inbox.keep: the stations not reached owed in the same write, the actor kep
   ikw_keep(core, 1, key)
   let rec = ikw_record(core, CH_WS)
   ikw_must(ikw_strings(rec, "sub") == "\"u-alice\"", "the person's: " + base_codec::json_stringify(rec))
-  ikw_must(ikw_strings(rec, "owed") == offline, "every station not reached owed it, in the stations' order: " + ikw_strings(rec, "owed"))
+  ikw_must(ikw_strings(rec, "owed") == offline, "every station not reached owed it, in their ids' order: " + ikw_strings(rec, "owed"))
   ikw_must(ikw_strings(rec, "met") == "[]", "none met: " + ikw_strings(rec, "met"))
   let actor = ikw_strings(rec, "actor")
   ikw_must(actor.length() == 18, "an actor made for this device kept with it: " + actor)
@@ -202,22 +207,22 @@ test "inbox.keep: the stations not reached owed in the same write, the actor kep
 
 test "inbox.keep: the snooze's deadline and the marks read what another workspace's record holds, written anywhere" {
   let rt = effect::Runtime::new()
-  let meter = IkwMeter::{ reads: 0, writes: 0 }
+  let meter = IkwMeter::{ reads: 0, writes: 0, stepping: false }
   let core = ikw_open(rt, 10, meter)
   ikw_keep(core, 1, "chat:" + CH_WS + "/st1/k1")
   ikw_must(core.inbox_wake_at is None, "nothing snoozed")
   // (another workspace's record written behind the core's back: its snooze armed as the next keep arms the deadline)
   let other = ikw_ws(3)
-  let _ = store::put_workspace_pref(core.db, other, "inboxState", "{\"sub\":\"u-alice\",\"state\":{\"v\":1,\"dismissed\":{},\"snoozed\":{\"chat:" + other + "/st1/z\":{\"until\":2000000,\"at\":5}}},\"owed\":[],\"met\":[]}")
+  irk_put(core.db, other, "{\"sub\":\"u-alice\",\"state\":{\"v\":1,\"dismissed\":{},\"snoozed\":{\"chat:" + other + "/st1/z\":{\"until\":2000000,\"at\":5}}},\"owed\":[],\"met\":[]}")
   ikw_keep(core, 2, "chat:" + CH_WS + "/st1/k2")
   ikw_must(core.inbox_wake_at == Some(2000000L), "the other workspace's snooze armed: " + core.inbox_wake_at.unwrap_or(-1L).to_string())
   ikw_must(core.inbox_state_shown(other).snoozed.contains("chat:" + other + "/st1/z"), "and shown")
   // (written again, its snooze ended: the next arming reads it again)
-  let _ = store::put_workspace_pref(core.db, other, "inboxState", "{\"sub\":\"u-alice\",\"state\":{\"v\":1,\"dismissed\":{},\"snoozed\":{\"chat:" + other + "/st1/z\":{\"until\":0,\"at\":6}}},\"owed\":[],\"met\":[]}")
+  irk_put(core.db, other, "{\"sub\":\"u-alice\",\"state\":{\"v\":1,\"dismissed\":{},\"snoozed\":{\"chat:" + other + "/st1/z\":{\"until\":0,\"at\":6}}},\"owed\":[],\"met\":[]}")
   ikw_keep(core, 3, "chat:" + CH_WS + "/st1/k3")
   ikw_must(core.inbox_wake_at is None, "its snooze ended: nothing armed: " + core.inbox_wake_at.unwrap_or(-1L).to_string())
   // (a read-only handle holds nothing: what another program wrote is read as it is)
-  let _ = store::put_workspace_pref(core.db, other, "inboxState", "{\"sub\":\"u-alice\",\"state\":{\"v\":1,\"dismissed\":{},\"snoozed\":{\"chat:" + other + "/st1/z\":{\"until\":3000000,\"at\":7}}},\"owed\":[],\"met\":[]}")
+  irk_put(core.db, other, "{\"sub\":\"u-alice\",\"state\":{\"v\":1,\"dismissed\":{},\"snoozed\":{\"chat:" + other + "/st1/z\":{\"until\":3000000,\"at\":7}}},\"owed\":[],\"met\":[]}")
   core.db.set_read_only(true)
   core.inbox_arm_wake()
   ikw_must(core.inbox_wake_at == Some(3000000L), "read again on a read-only handle: " + core.inbox_wake_at.unwrap_or(-1L).to_string())
