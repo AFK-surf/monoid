@@ -1556,15 +1556,9 @@ test("Windows Extract-ZipMember and Expand-ZipFast handle single-member handoff 
         ].join("\n") +
         "\n",
     );
-    const env: Record<string, string> = {};
-    for (const k of ["PATH", "Path", "SYSTEMROOT", "SystemRoot", "WINDIR", "COMSPEC", "TEMP", "TMP", "HOME", "USERPROFILE", "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT"]) {
-      if (process.env[k]) env[k] = process.env[k]!;
-    }
-    const res = await runPs(
-      powershell!,
-      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", psFile],
-      { env: env as unknown as NodeJS.ProcessEnv, timeout: 60_000 },
-    );
+    // (the worker has the whole environment: without the image's PSModuleAnalysisCachePath, Windows PowerShell reads
+    // every module installed before it runs the first command of one, tens of seconds)
+    const res = await runSharedPs(powershell!, { file: psFile }, { timeout: 60_000 });
     assert.equal(res.status, 0, res.stdout + res.stderr);
     assert.match(res.stdout, /ZIP_OK/);
     assert.equal(readFileSync(single, "utf8"), "Write-Output ok\n");

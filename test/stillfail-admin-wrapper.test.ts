@@ -488,11 +488,12 @@ test("bin/stillfail.cmd runs stillfail-cli.exe itself, with no PowerShell", { sk
   mkdirSync(cwd);
   for (const file of ["status", "id", "enroll", "lock", "heap"]) writeFileSync(join(cwd, file), reportJs(file));
   // What a station leaves running as it ends: a process of its own, answering on a port it says.
+  // (its folder is not in `home`: Windows removes no folder a process is in, and this one may still be ending then)
   const port = join(home, "port");
   writeFileSync(join(cwd, "left"), `require("node:http").createServer((q, r) => { r.end("still here", () => process.exit(0)); }).listen(0, "127.0.0.1", function () { require("node:fs").writeFileSync(${JSON.stringify(port)}, String(this.address().port)); });`);
   writeFileSync(join(cwd, "run"), `${reportJs("run")}
 const fs = require("node:fs");
-require("node:child_process").spawn(process.execPath, ["left"], { detached: true, stdio: "ignore" }).unref();
+require("node:child_process").spawn(process.execPath, [${JSON.stringify(join(cwd, "left"))}], { cwd: ${JSON.stringify(tmpdir())}, detached: true, stdio: "ignore" }).unref();
 (function until() { if (!fs.existsSync(${JSON.stringify(port)}) || fs.readFileSync(${JSON.stringify(port)}, "utf8") === "") setImmediate(until); })();`);
   // (no PowerShell on the PATH, nor anything else)
   const env: Record<string, string> = Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined && !/^STILLFAIL_|^FAKE_|^path$/i.test(e[0])));

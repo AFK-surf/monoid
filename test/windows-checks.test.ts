@@ -40,6 +40,12 @@ test("one failure or signal fails the run, preserving both streams and sibling l
   }
 });
 
+test("the two checks that start PowerShell do not start together", () => {
+  const names = checks.map(([name]) => name);
+  assert.equal(names[0], "Admin wrappers");
+  assert.ok(names.indexOf("Installer diagnostics") >= 4, names.join(", "));
+});
+
 test("a timed out child has ended before the worker returns", unix, async t => {
   const { root, logs, run } = fixture(t);
   execFileSync("mkfifo", [join(root, "blocked")]);
