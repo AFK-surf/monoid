@@ -2,7 +2,7 @@
 // and segment framing for automatic Monoid Garden chat syncing.
 // 1:1 parity with `monoid-garden-spec.pion` and `pion/station-host/host_upkeep/src/garden_chat_records.pion`.
 import { createHash } from "node:crypto";
-import type { ChatFileObject, PlaceChatFile } from "./chat-files.ts";
+import { chatFileUri } from "./chat-files.ts";
 
 export const SEGMENT_TARGET_BYTES = 2 * 1024 * 1024;
 export const MAX_RECORD_BYTES = 12 * 1024 * 1024;
@@ -317,21 +317,17 @@ function parseJsonObject(raw: unknown): Record<string, unknown> | null {
   }
 }
 
-function parseAttachments(raw: unknown, place?: PlaceChatFile): Array<{ name: string; size: number; uri: string; object?: ChatFileObject }> | null {
+function parseAttachments(raw: unknown): Array<{ name: string; size: number; uri: string }> | null {
   if (typeof raw !== "string" || raw === "") return null;
   try {
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return null;
     return parsed.map((item) => {
       const o = item !== null && typeof item === "object" ? (item as Record<string, unknown>) : {};
-      const name = typeof o.name === "string" ? o.name : "";
-      const path = typeof o.path === "string" ? o.path : "";
-      const object = path !== "" ? (place?.(path, name) ?? null) : null;
       return {
-        name,
+        name: typeof o.name === "string" ? o.name : "",
         size: typeof o.size === "number" && Number.isFinite(o.size) ? Math.trunc(o.size) : 0,
-        uri: `file://${path}`,
-        ...(object !== null ? { object } : {}),
+        uri: chatFileUri(typeof o.path === "string" ? o.path : ""),
       };
     });
   } catch {
@@ -352,7 +348,7 @@ function safeNum(v: unknown): number {
 }
 
 /** Encodes one `entries` row as 1 or 2 `garden.chat.v1` JSONL lines. */
-export function monoidEntry(row: EntryLike, session: SessionRef, place?: PlaceChatFile): string[] {
+export function monoidEntry(row: EntryLike, session: SessionRef): string[] {
   const out: string[] = [];
   const isEdit = row.kind === "edit";
   const kind = cleanOr(row.author_kind, "station");
@@ -366,11 +362,11 @@ export function monoidEntry(row: EntryLike, session: SessionRef, place?: PlaceCh
     rec.target = String(safeNum(row.target));
     rec.text = typeof row.text === "string" ? row.text : null;
     // A platform's file fetched after its message was recorded comes as an edit; one with no files says nothing of them.
-    const att = parseAttachments(row.attachments, place);
+    const att = parseAttachments(row.attachments);
     if (att !== null && att.length > 0) rec.attachments = att;
   } else {
     rec.text = typeof row.text === "string" ? row.text : "";
-    const att = parseAttachments(row.attachments, place);
+    const att = parseAttachments(row.attachments);
     if (att !== null) rec.attachments = att;
     const card = parseJsonObject(row.card);
     if (card !== null && Array.isArray(card.options)) rec.options = card.options;
@@ -385,7 +381,7 @@ export function monoidEntry(row: EntryLike, session: SessionRef, place?: PlaceCh
 }
 
 /** Encodes one `letters` row as a `garden.chat.v1` JSONL line (or empty string if malformed). */
-export function monoidLetter(row: LetterLike, session: SessionRef, peer: string, place?: PlaceChatFile): string {
+export function monoidLetter(row: LetterLike, session: SessionRef, peer: string): string {
   const letter = parseJsonObject(row.letter);
   if (letter === null) return "";
   const way = letter.way === "in" ? "in" : "out";
@@ -403,7 +399,7 @@ export function monoidLetter(row: LetterLike, session: SessionRef, peer: string,
     text: typeof row.text === "string" ? row.text : "",
     via: { kind: "letter", way, peer: peerObj },
   };
-  const att = parseAttachments(row.attachments, place);
+  const att = parseAttachments(row.attachments);
   if (att !== null) rec.attachments = att;
   const sess = sessionObject(session);
   if (sess !== undefined) rec.session = sess;
@@ -454,7 +450,7 @@ export function encodeWatches(watches: readonly WatchLike[]): WatchRecord[] {
   return out;
 }
 
-function buildMetaLine(thread: ThreadMetaLike, parent: string, encodedWatches?: readonly WatchRecord[]): string {
+function buildMetaLine(thread: ThreadMetaLike, parent: string, encodedWatches?: readonly WatchRecord[], pageBase = ""): string {
   const manualTitle = clean(thread.title);
   const title = manualTitle !== "" ? manualTitle : clean(thread.auto_title);
   const labels: string[] = [];
@@ -480,33 +476,37 @@ function buildMetaLine(thread: ThreadMetaLike, parent: string, encodedWatches?: 
     title: title !== "" ? title : null,
   };
   const home = clean(thread.home);
-  if (home !== "") rec.key = home;
+  if (home !== "") {
+    rec.key = home;
+    if (pageBase !== "") rec.url = pageBase + encodeURIComponent(home);
+  }
   const cleanParent = clean(parent);
   if (cleanParent !== "") rec.parent = { source: "monoid", external_chat_id: cleanParent };
   if (encodedWatches !== undefined) rec.watches = encodedWatches;
   return JSON.stringify(rec);
 }
 
-/** Encodes thread attributes (`title`, `labels`, `key`, `parent`, optional `watches`) as a `garden.chat.v1` meta line. */
-export function monoidMeta(thread: ThreadMetaLike, parent: string, watches?: readonly WatchLike[]): string {
-  return buildMetaLine(thread, parent, watches !== undefined ? encodeWatches(watches) : undefined);
+/** Encodes thread attributes (`title`, `labels`, `key`, its page's `url` under `pageBase` where there is one, `parent`, optional `watches`) as a `garden.chat.v1` meta line. */
+export function monoidMeta(thread: ThreadMetaLike, parent: string, watches?: readonly WatchLike[], pageBase = ""): string {
+  return buildMetaLine(thread, parent, watches !== undefined ? encodeWatches(watches) : undefined, pageBase);
 }
 
 /**
  * Builds the wire `meta` line (always carrying `watches` at the end, including `[]` when empty)
  * and its canonical semantic hash (identical to pre-watches `monoidMeta(thread, parent)` when
- * `watches` is empty so existing watch-free chats are never re-uploaded).
+ * `watches` is empty, so a chat without any is not uploaded again).
  */
 export function monoidMetaWireAndHash(
   thread: ThreadMetaLike,
   parent: string,
   watches: readonly WatchLike[],
   maxRecordBytes = MAX_RECORD_BYTES,
+  pageBase = "",
 ): { line: string; hash: string } {
   const encoded = encodeWatches(watches);
-  const wireLine = boundRecordSize(buildMetaLine(thread, parent, encoded), maxRecordBytes);
+  const wireLine = boundRecordSize(buildMetaLine(thread, parent, encoded, pageBase), maxRecordBytes);
   const semanticLine =
-    encoded.length > 0 ? wireLine : boundRecordSize(buildMetaLine(thread, parent), maxRecordBytes);
+    encoded.length > 0 ? wireLine : boundRecordSize(buildMetaLine(thread, parent, undefined, pageBase), maxRecordBytes);
   return { line: wireLine, hash: sha256Hex(semanticLine) };
 }
 
@@ -548,25 +548,39 @@ export function percentDecoded(s: string): string {
   return out.subarray(0, n).toString("utf8");
 }
 
-function truncateUtf8(text: string, maxBytes: number): string {
-  if (maxBytes <= 0) return "";
-  if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
-  let lo = 0;
-  let hi = text.length;
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1;
-    let end = mid;
-    if (end > 0 && end < text.length) {
-      const code = text.charCodeAt(end - 1);
-      if (code >= 0xd800 && code <= 0xdbff) end--;
+/**
+ * The longest start of `text` of at most `maxUtf8` bytes, and `maxJson` bytes within a JSON string, that parts no
+ * character. One pass: a length searched for over a text of 12 MB held the thread for seconds.
+ */
+function longestStart(text: string, maxUtf8: number, maxJson: number): string {
+  let utf8 = 0;
+  let json = 0;
+  let end = 0;
+  for (let i = 0; i < text.length; ) {
+    const code = text.charCodeAt(i);
+    const high = code >= 0xd800 && code <= 0xdbff;
+    const next = high ? text.charCodeAt(i + 1) : 0;
+    const pair = next >= 0xdc00 && next <= 0xdfff;
+    if (pair) {
+      utf8 += 4;
+      json += 4;
+    } else if (code >= 0xd800 && code <= 0xdfff) {
+      // (half a character alone: U+FFFD in UTF-8, `\udXXX` in JSON)
+      utf8 += 3;
+      json += 6;
+    } else if (code < 0x80) {
+      utf8 += 1;
+      if (code === 0x22 || code === 0x5c || (code >= 0x08 && code <= 0x0d && code !== 0x0b)) json += 2;
+      else json += code < 0x20 ? 6 : 1;
+    } else {
+      const bytes = code < 0x800 ? 2 : 3;
+      utf8 += bytes;
+      json += bytes;
     }
-    if (Buffer.byteLength(text.slice(0, end), "utf8") <= maxBytes) lo = mid;
-    else hi = mid - 1;
-  }
-  let end = lo;
-  if (end > 0 && end < text.length) {
-    const code = text.charCodeAt(end - 1);
-    if (code >= 0xd800 && code <= 0xdbff) end--;
+    if (utf8 > maxUtf8 || json > maxJson) break;
+    i += pair ? 2 : 1;
+    // (one half alone may end it where another begins after it: records cut before are cut alike)
+    if (pair || !high || (next >= 0xd800 && next <= 0xdbff)) end = i;
   }
   return text.slice(0, end);
 }
@@ -582,33 +596,22 @@ export function boundRecordSize(line: string, maxBytes = MAX_RECORD_BYTES): stri
   } catch {
     return line;
   }
-  const shrink = (get: () => string, set: (v: string) => void): string | null => {
-    const original = get();
-    const suffixBytes = Buffer.byteLength(TRUNCATED_SUFFIX, "utf8");
-    let lo = 0;
-    let hi = Math.max(0, Buffer.byteLength(original, "utf8") - suffixBytes);
-    let best: string | null = null;
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1;
-      set(`${truncateUtf8(original, mid)}${TRUNCATED_SUFFIX}`);
-      const candidate = JSON.stringify(obj);
-      if (Buffer.byteLength(candidate, "utf8") <= maxBytes) {
-        best = candidate;
-        lo = mid + 1;
-      } else {
-        hi = mid - 1;
-      }
-    }
-    return best;
+  const shrink = (original: string, set: (v: string) => void): string | null => {
+    set(TRUNCATED_SUFFIX);
+    const room = maxBytes - Buffer.byteLength(JSON.stringify(obj), "utf8");
+    if (room < 0) return null;
+    const most = Buffer.byteLength(original, "utf8") - Buffer.byteLength(TRUNCATED_SUFFIX, "utf8");
+    set(`${longestStart(original, most, room)}${TRUNCATED_SUFFIX}`);
+    return JSON.stringify(obj);
   };
   if (typeof obj.text === "string") {
-    const fitted = shrink(() => obj.text as string, (v) => { obj.text = v; });
+    const fitted = shrink(obj.text, (v) => { obj.text = v; });
     if (fitted !== null) return fitted;
   }
   if (obj.status !== null && typeof obj.status === "object" && !Array.isArray(obj.status)) {
     const st = obj.status as Record<string, unknown>;
     if (typeof st.text === "string") {
-      const fitted = shrink(() => st.text as string, (v) => { st.text = v; });
+      const fitted = shrink(st.text, (v) => { st.text = v; });
       if (fitted !== null) return fitted;
     }
   }

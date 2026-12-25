@@ -1,7 +1,7 @@
 // A station tells still.fail's cloud the ways it keeps of its workspaces (`ways.put` on its presence socket,
 // src/cloud/presence.ts `waysTeller`): as each socket opens and as they change here, each record once a socket, so the
 // cloud's `/v1/me` names the relays a browser or a device new to the workspace must take, and an app from before the
-// stations kept them goes by them (2026-11-16, Hypershell: still.fail's relays off on its stations, `/v1/me` still said
+// stations kept them goes by them (2026-11-16, Exampleorg: still.fail's relays off on its stations, `/v1/me` still said
 // none were off and named none of its own). Comma's plane is told none.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";

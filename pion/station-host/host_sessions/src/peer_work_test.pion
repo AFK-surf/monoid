@@ -1,0 +1,121 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "station_sys"
+
+// What takes several asks of another station holds no worker while it waits: a pool of one thread has them all out at
+// once, and goes on with each as it is answered. Judged by what is asked while nothing is answered, never by a clock.
+
+fn pwt_ask(plane : host_mesh::PlaneInbox) -> (String, host_mesh::Reply) {
+  match plane.input.recv() {
+    Some(host_mesh::PlaneMessage::Ask(_, "st-b", raw, _, _, reply)) => (raw, reply)
+    Some(host_mesh::PlaneMessage::AskFile(_, "st-b", raw, handle, size, _, _, reply)) => {
+      let _ = station_sys::ReadOnlyFile::{ handle, size }.close()
+      (raw, reply)
+    }
+    _ => panic("not asked")
+  }
+}
+
+fn pwt_op(raw : String) -> String { field(tool_json(raw), "op") }
+
+fn pwt_answer(raw : String) -> Result[host_mesh::PeerAnswer, String] {
+  Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("result", tool_json(raw))]), None))
+}
+
+fn pwt_said(ch : Channel[host_http::Reply]) -> String {
+  match ch.recv() { Some(r) => r.body; None => panic("not answered") }
+}
+
+test "peer-work: calls and posts through another station's connect are all out at once on one worker" (w : World) {
+  let dir = station_sys::tmpdir() + "/host-sessions-pwt-" + host_shim::pid().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "dir")
+  let kept = "{\"c-pwt\":{\"station\":\"st-b\",\"described\":{\"workspace\":\"ws1\",\"kind\":\"feishu\"}}}"
+  debug_assert(station_sys::write_file_atomic(dir + "/" + REMOTE_FILE, kept.to_bytes()), "connects")
+  debug_assert(station_sys::write_file_atomic(dir + "/a.txt", "hello".to_bytes()), "file")
+  let plane = host_mesh::PlaneInbox::new()
+  let call = fn(file_path : String, done : Channel[host_http::Reply]) -> Job {
+    Job::ConnectApi(ConnectApiJob::{
+      stop: host_runtime::CancelToken::new(), plane: Some(plane), remote_station: "st-b", data: dir, session: "s1", workspace_dir: dir,
+      connect_id: "c-pwt", want_ws: "ws1", home_ws: "ws1", is_slack: false, save_files: false,
+      method_arg: if file_path == "" { "GET /open-apis/im/v1/chats" } else { "POST /open-apis/im/v1/files" }, params_raw: "{}", file_path, file_field: "", file_name: "", mime: "",
+      slack_channel: "", slack_thread_ts: "", identity: "", rid: "1", done: host_http::Pending::waiting(done),
+    })
+  }
+  let pool = WaitPool::new(1, 8, name="pwt")
+  let read : Channel[host_http::Reply] = Channel::new(1)
+  let upload : Channel[host_http::Reply] = Channel::new(1)
+  let left : Channel[host_http::Reply] = Channel::new(1)
+  let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match made { Ok(b) => b; Err(e) => panic(e) }
+  scope(w, fn(s : Scope) -> Unit {
+    pool.start(w, s, None, with_forwards=true)
+    debug_assert(pool.submit(call("", read)), "a call")
+    let (read_raw, read_reply) = pwt_ask(plane)
+    debug_assert(pwt_op(read_raw) == "api", "the call")
+    debug_assert(pool.submit(call("a.txt", upload)), "a call with a file")
+    let (up_raw, up_reply) = pwt_ask(plane)
+    debug_assert(pwt_op(up_raw) == "upload", "its file first")
+    let says = ConnectPostJob::{ ..fpr_post_job(dir, "s1", "c-pwt", "ws1", 1L, "oc_1", Some("om_1"), "oc_1/om_1", "hi"), plane: Some(plane), box }
+    debug_assert(pool.submit(Job::StationSaysOut(says, 5L, PendingStationSaidTs::new(), None, 0L)), "the station's words")
+    let (says_raw, says_reply) = pwt_ask(plane)
+    debug_assert(pwt_op(says_raw) == "post", "posted there")
+    debug_assert(pool.submit(call("", left)), "one more")
+    let _ = pwt_ask(plane)
+    debug_assert(pool.forwards.waiting() == 4, "all out, none answered")
+
+    up_reply.tell(pwt_answer("{\"path\":\"/staged/a.txt\"}"))
+    let (api_raw, api_reply) = pwt_ask(plane)
+    debug_assert(pwt_op(api_raw) == "api" && api_raw.contains("/staged/a.txt"), "then the call, naming it")
+    api_reply.tell(pwt_answer("{\"answer\":{\"code\":7}}"))
+    debug_assert(pwt_said(upload).contains("code"), "the call's answer")
+    says_reply.tell(pwt_answer("\"om_9\""))
+    read_reply.tell(Err("no such chat"))
+    debug_assert(pwt_said(read).contains("no such chat"), "a refusal is told as it is")
+    // (the one worker took the answer before that one)
+    match box.try_recv() { Ok(Some(Request::StationSaidTs(1L, 5L, "om_9", _))) => (); _ => panic("its platform's ts is kept") }
+
+    pool.stop()
+    debug_assert(pwt_said(left).contains("station stopping"), "one left as the station stops")
+  })
+  debug_assert(pool.forwards.waiting() == 0, "none kept")
+  let _ = station_sys::unlink(dir + "/a.txt")
+  let _ = station_sys::unlink(dir + "/" + REMOTE_FILE)
+  let _ = station_sys::rmdir(dir)
+}
+
+// What a post goes on to from `answer`, on a thread of its own, as another worker of the pool takes it up.
+fn pwt_next_elsewhere(w : World, post : RemotePost, answer : String) -> RemotePostStep {
+  let back : Channel[RemotePostStep] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit { spawn(s, fn() -> Unit { let _ = back.send(post.next(pwt_answer(answer))) }) })
+  match back.recv() { Some(step) => step; None => panic("no step") }
+}
+
+test "peer-work: a post with two files goes on from each answer on another thread" (w : World) {
+  station_sys::set_world(w)
+  let dir = tws_dir()
+  let kept = "{\"c-pwt\":{\"station\":\"st-b\",\"described\":{\"workspace\":\"ws1\",\"kind\":\"feishu\"}}}"
+  debug_assert(station_sys::write_file_atomic(dir + "/" + REMOTE_FILE, kept.to_bytes()), "connects")
+  let file = dir + "/room/a.txt"
+  let mut step = match remote_connect_post_open(host_runtime::CancelToken::new(), Some(host_mesh::PlaneInbox::new()), dir, "ws1", "c-pwt", "oc_1", "om_1", "hi", None, [file, file], session="s1") {
+    Some(s) => s
+    None => panic("a connect of another station")
+  }
+  for answer in ["{\"path\":\"/staged/1\"}", "{\"path\":\"/staged/2\"}"] {
+    step = match step {
+      RemotePostAsked(post, request, Some(f)) => {
+        let _ = f.close()
+        debug_assert(pwt_op(request) == "upload", "a file first: " + request)
+        pwt_next_elsewhere(w, post, answer)
+      }
+      _ => panic("no file asked for")
+    }
+  }
+  match step {
+    RemotePostAsked(_, request, None) => debug_assert(pwt_op(request) == "post" && request.contains("/staged/1") && request.contains("/staged/2"), "then the post, naming both: " + request)
+    _ => panic("not posted")
+  }
+  uc_rm_rf(dir)
+}

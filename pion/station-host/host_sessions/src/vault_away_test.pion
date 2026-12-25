@@ -1,0 +1,88 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "host_vault"
+
+// A secret's command on another station holds no worker of the grants' pool while it runs there, however long: judged by
+// more of them out than the pool has threads, never by a clock.
+
+fn vat_ask(plane : host_mesh::PlaneInbox) -> (String, String, host_mesh::Reply) {
+  match plane.input.recv() {
+    Some(host_mesh::PlaneMessage::Ask(Some("ws1"), "st-b", raw, _, true, reply)) => (field(tool_json(raw), "method"), field(tool_json(raw), "id"), reply)
+    _ => panic("not asked")
+  }
+}
+
+fn vat_ok(k : String) -> Result[host_mesh::PeerAnswer, String] { Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([(k, base_codec::json_bool(true))]), None)) }
+
+test "vault-away: commands on another station hold no worker, each told its end once, those left as the station stops too" (w : World) {
+  host_shim::set_world(w)
+  let root = ds_tmp("vault-away")
+  ds_must(host_native::acquire_shell(root), "acquire shell")
+  let st = ds_open_station("station-A", root + "/a", [2000000L], 0L, 1L)
+  while st.plane.input.try_recv() is Ok(Some(_)) {}
+  let plane = host_mesh::PlaneInbox::new()
+  let grant = match host_vault::RunGrant::incoming("r_1", "env", [], base_codec::json_obj([("kind", base_codec::json_str("token")), ("fields", base_codec::json_obj([("value", base_codec::json_str("v"))]))])) { Ok(g) => g; Err(e) => panic(e) }
+  let ran = host_vault::with_vault(w, st.data + "/stillfail.db", fn(actor) {
+    let rooms = RoomUses::new()
+    let runs = VaultRuns::{
+      door: host_vault::VaultDoor::{ actor, station: "station-A", data: st.data, stop: st.remoting.stop_tok },
+      plane: Some(plane), box: st.requests, rooms, away: Mutex::new(Map::new()), sent: Mutex::new(Map::new()), stops: VaultStopBook::new(), stopped: AtomicInt::new(0),
+    }
+    let pool = WaitPool::new(1, 8, name="vat")
+    let away = fn(timed : Bool, seconds : Int64, done : Channel[host_http::Reply]) -> VaultAway {
+      let caller = host_vault::Caller::{ token: "t", workspace: "ws1" }
+      let ask = RunAsk::{ caller, home: "ws1", session: "s1", grant: "r_1", command: "true", cwd: "/tmp", under: "", station: "st-b", env: "", seconds, req_stop: None, stop_id: 0L }
+      VaultAway::{ runs, ask, box: st.requests, rooms, rid: "1", done: host_http::Pending::waiting(done), remote: host_vault::Remote::{ station: "st-b", name: "beta", request: "{\"command\":\"true\"}", timed, caller, home: "ws1", grant } }
+    }
+    let old : Channel[host_http::Reply] = Channel::new(1)
+    let ended : Channel[host_http::Reply] = Channel::new(1)
+    let refused : Channel[host_http::Reply] = Channel::new(1)
+    let late : Channel[host_http::Reply] = Channel::new(1)
+    let left : Channel[host_http::Reply] = Channel::new(1)
+    scope(w, fn(s : Scope) -> Unit {
+      pool.start(w, s, None, with_forwards=true)
+      let f = pool.forwards
+      away(true, 3600L, old).start(w, f)
+      let (able, _, able_reply) = vat_ask(plane)
+      debug_assert(able == "vault.capabilities", "a timed grant: whether it keeps to it first")
+      away(false, 3600L, ended).sent(w, plane, f, 9L)
+      let (run, ended_id, ended_reply) = vat_ask(plane)
+      debug_assert(run == "vault.run", "sent")
+      away(false, 3600L, refused).sent(w, plane, f, 9L)
+      let (_, _, refused_reply) = vat_ask(plane)
+      away(false, 3600L, left).sent(w, plane, f, 9L)
+      let (_, _, left_reply) = vat_ask(plane)
+      debug_assert(f.waiting() == 7, "all out at once, none answered")
+
+      able_reply.tell(vat_ok("other"))
+      debug_assert(pwt_said(old).contains("beta needs an update"), "one that cannot is sent nothing")
+      ended_reply.tell(vat_ok("started"))
+      left_reply.tell(vat_ok("started"))
+      refused_reply.tell(Err("no room"))
+      debug_assert(pwt_said(refused).contains("beta did not start it: no room"), "one refused")
+      let done = base_codec::json_obj([("method", base_codec::json_str("vault.done")), ("id", base_codec::json_str(ended_id)), ("result", base_codec::json_obj([("code", base_codec::json_int64(0L)), ("output", base_codec::json_str("out-7"))]))])
+      let nothing = fn(_x : String) -> String { "" }
+      debug_assert(runs.heard(w, pool, "st-b", "ws1", done, nothing, None).is_ok(), "its end taken")
+      debug_assert(runs.heard(w, pool, "st-b", "ws1", done, nothing, None).is_err(), "and once")
+      debug_assert(pwt_said(ended).contains("out-7"), "what it said is told")
+
+      // (its time was up before it was sent: the thread waiting with a later deadline looks at this one's)
+      away(false, 0L - 121L, late).sent(w, plane, f, 9L)
+      debug_assert(pwt_said(late).contains("it may still have run"), "one not heard of in its time")
+
+      runs.stop()
+      debug_assert(pwt_said(left).contains("beta did not say how the command ended"), "one left as the station stops")
+      pool.stop()
+    })
+    debug_assert(pool.forwards.waiting() == 0, "none kept")
+    runs.away.with_lock(fn(held) { debug_assert(held.length() == 0, "none away") })
+  })
+  ds_must(ran.is_ok(), "with_vault ok")
+  st.close()
+  host_native::release_shell()
+  ds_rm_rf(root)
+}

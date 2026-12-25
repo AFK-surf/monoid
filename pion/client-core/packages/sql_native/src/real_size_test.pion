@@ -46,6 +46,23 @@ fn rs_item(n : Int, text : String) -> base_codec::Json {
   ])
 }
 
+/// An account's database to put rows in, on a connection closed before anything is counted: it keeps no journal, which
+/// nothing here reads and which would write each page twice. The next `sn_open` keeps one again, as an app's does.
+fn rs_open_to_fill(r : Rig) -> sql::Sql {
+  let db = sn_open(r)
+  let said = ok(db.all("PRAGMA journal_mode = OFF"))
+  must(said.length() == 1 && sql::col_text(said[0], 0) == "off", "no journal while the rows are put in")
+  db
+}
+
+/// The columns of `chats` chats made of their records, in one transaction, as `derive_chat_step_in` is meant to run
+/// (each chat a commit of its own otherwise).
+fn rs_derive(db : sql::Sql, chats : Int) -> Unit {
+  let _ = ok(db.exec("BEGIN IMMEDIATE"))
+  must(!ok(store::derive_chat_step_in(db, chats + 1)), "the chats' columns made")
+  let _ = ok(db.exec("COMMIT"))
+}
+
 /// How much an account holds: chats, the stations they are spread over, and the entries and transcript items of the chat
 /// opened.
 struct RsSize {
@@ -65,7 +82,7 @@ fn rs_fill(db : sql::Sql, size : RsSize) -> Unit {
     seq + " INSERT INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, json) SELECT " + st
     + ", i, 1, 20, 20, 0, i, i, 'chat', json_object('id', i, 'title', 'Chat ' || i) FROM c",
     seq + " INSERT INTO chat (station, id, archived, ord, thread, session, last_active, mine, json) SELECT " + st
-    + ", 'c' || i, 0, i, i, 'chat:' || i, i, 1, json_object('id', 'c' || i, 'title', 'Chat ' || i, 'pad', " + pad
+    + ", 'c' || i, 0, i, i, 'chat:' || i, i, 1, json_object('id', 'c' || i, 'title', 'Chat ' || i, 'opener', json_object('led', json(CASE WHEN i = 1 THEN 'true' ELSE 'false' END)), 'pad', " + pad
     + ") FROM c",
     log + " INSERT INTO entry (station, thread, n, json) SELECT " + st
     + ", i, n, json_object('n', n, 'kind', 'message', 'authorKind', CASE n % 5 WHEN 0 THEN 'person' ELSE 'agent' END, 'text', "
@@ -79,6 +96,7 @@ fn rs_fill(db : sql::Sql, size : RsSize) -> Unit {
   ] {
     let _ = ok(db.exec(q))
   }
+  rs_derive(db, size.chats)
   let mut left = 0
   while store::maint_entry_span_pending(db) {
     left += 1
@@ -89,7 +107,7 @@ fn rs_fill(db : sql::Sql, size : RsSize) -> Unit {
 
 fn rs_costs(size : RsSize) -> Array[RsCost] {
   let r = rig(under="-real-" + size.chats.to_string() + "-" + size.stations.to_string() + "-" + size.long.to_string())
-  let first = sn_open(r)
+  let first = rs_open_to_fill(r)
   rs_fill(first, size)
   first.close()
   let out : Array[RsCost] = []
@@ -147,6 +165,11 @@ fn rs_costs(size : RsSize) -> Array[RsCost] {
       limit: 50,
     }
     must(ok(store::query_chat_window_filtered(db, q, store::chat_list_filter_none())).length() == 50, "50 chats")
+  })
+  took("a chat a chat leads written again", fn(db : sql::Sql) {
+    said[0] += 1
+    let doc = base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_str("c1")), ("title", base_codec::json_str("Chat " + said[0].to_string())), ("opener", base_codec::json_obj([("led", base_codec::json_bool(true))]))]))
+    let _ = ok(db.run_typed("UPDATE chat SET json = ?, made = CASE made WHEN 8 THEN -8 ELSE 8 END WHERE station = 'ws/s1' AND archived = 0 AND id = 'c1'", params=[sql::SqlParam::Text(doc)]))
   })
   took("a transcript item added", fn(db : sql::Sql) {
     said[0] += 1
@@ -208,4 +231,99 @@ test "real size: a hot statement costs the same whatever the account holds ten t
     }
   }
   must(over.length() == 0, "costs follow what the account holds:\n" + over.join("\n"))
+}
+
+/// What the summaries of 24 and of 200 chats a chat leads cost in an account of `chats`, each found by a session of its
+/// own that follows no order, as a station's do: each list's (chats, steps, pages missed) on a connection just opened.
+fn rs_led_lists(chats : Int) -> Array[(Int, Int64, Int64)] {
+  let r = rig(under="-led-" + chats.to_string())
+  let first = rs_open_to_fill(r)
+  let _ = ok(first.exec(
+    "WITH RECURSIVE c(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM c WHERE i < " + chats.to_string()
+    + ") INSERT INTO chat (station, id, archived, ord, thread, session, last_active, mine, json) SELECT 'ws/s' || (i % 6), 'c' || i, 0, i, i, printf('chat:%08x', (i * 2654435761) % 4294967296), i, 1, json_object('id', 'c' || i, 'title', 'Chat ' || i, 'opener', json_object('led', json(CASE WHEN i <= 200 THEN 'true' ELSE 'false' END)), 'pad', hex(zeroblob(2000))) FROM c",
+  ))
+  rs_derive(first, chats)
+  let led : Array[(String, String)] = []
+  for row in ok(first.all("SELECT station, session FROM chat WHERE led = 1 ORDER BY ord")) { led.push((sql::col_text(row, 0), sql::col_text(row, 1))) }
+  must(led.length() == 200, "200 led chats")
+  first.close()
+  let out : Array[(Int, Int64, Int64)] = []
+  for n in [24, 200] {
+    let asked : Array[(String, String)] = []
+    for i in 0..<n { asked.push(led[i]) }
+    let db = sn_open(r)
+    let _ = rs_steps(r)
+    let missed = cache_misses()
+    let found = ok(store::chat_opened_summary_active(db, asked))
+    out.push((n, rs_steps(r), cache_misses() - missed))
+    must(found.length() == n, "each chat is listed")
+    for t in asked { must(found.get(t.0 + "\u{1}" + t.1) is Some(c) && c.record is None, "no record is read") }
+    db.close()
+  }
+  r.done()
+  out
+}
+
+// 24 are read by key in both accounts; 200 by a scan in the small one, by key in the large one, where a scan would read
+// every listed chat. A small account's keys share pages, so the pages are held to the list, not to the small account.
+test "real size: the summary of the chats a chat leads costs what the list is long, not what the account holds" {
+  let small = rs_led_lists(3000)
+  let large = rs_led_lists(30000)
+  for i in 0..<small.length() {
+    let (n, steps, pages) = small[i]
+    let (_, steps10, pages10) = large[i]
+    // (about a page a chat, and what the list does not lengthen: the levels of three indexes, 6 stations' own pages)
+    let most = n.to_int64() * 5L / 4L + 24L
+    must(
+      pages > 0L && pages <= most && pages10 <= most && !rs_grew(steps, steps10, 32L),
+      "the summary of " + n.to_string() + " chats, ten times the chats: " + steps.to_string() + " -> " + steps10.to_string() + " steps, " + pages.to_string() + " -> " + pages10.to_string() + " pages missed, at most " + most.to_string(),
+    )
+  }
+}
+
+/// The bytes this process has read of its files (`rchar` of Linux's `/proc/self/io`), where the system says.
+fn rs_read_bytes() -> Option[Int64] {
+  let path = "/proc/self/io\u{0}"
+  let mode = "rb\u{0}"
+  let f = wo_fopen(path.as_cstr(), mode.as_cstr())
+  if path.length() + mode.length() == 0 || ptr_is_null(f) { return None }
+  let buf = Bytes::new(64)
+  let n = wo_fread(bytes_data_ptr(buf), 1L, 64L, f)
+  let _ = wo_fclose(f)
+  if n <= 0L { return None }
+  let line = buf.to_string().split("\n")[0]
+  base_codec::parse_int64_str(line.replace("rchar: ", ""))
+}
+
+/// The KB read of files for 20 lists of opened chats (`chat_opened`, 8 KB each) by key on a connection just opened, in
+/// an account that keeps `lists` of them under ids that follow no order, as a station's do.
+fn rs_opened_kb(lists : Int) -> Option[Int64] {
+  let r = rig(under="-opened-" + lists.to_string())
+  let first = rs_open_to_fill(r)
+  let id = "printf('%08x', (i * 2654435761) % 4294967296)"
+  let seq = "WITH RECURSIVE c(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM c WHERE i < " + lists.to_string() + ")"
+  let _ = ok(first.exec(seq + " INSERT INTO chat_opened (station, id, archived, json) SELECT 'ws/s1', " + id + ", 0, json_array(hex(zeroblob(4000))) FROM c"))
+  let ids = ok(first.all(seq + " SELECT " + id + " FROM c WHERE i % " + (lists / 20).to_string() + " = 0"))
+  must(ids.length() == 20, "20 lists")
+  first.close()
+  let db = sn_open(r)
+  let before = rs_read_bytes()
+  for row in ids {
+    let found = ok(db.all("SELECT json FROM chat_opened WHERE station = ? AND id = ? AND archived = 0", params=[base_codec::json_str("ws/s1"), row[0]]))
+    must(found.length() == 1 && sql::col_text(found[0], 0).length() == 8004, "the list")
+  }
+  let after = rs_read_bytes()
+  db.close()
+  r.done()
+  match (before, after) { (Some(a), Some(b)) => Some((b - a) / 1024L); _ => None }
+}
+
+// A list lies apart from its key, so a search reads no other chat's list: its own 3 pages, and its place in the key and
+// in the table, whose upper levels the 20 share. (`cache_misses` leaves out an overflow page, read past the cache.)
+test "real size: a chat's opened list costs its own pages, not those of the lists beside it" {
+  match (rs_opened_kb(300), rs_opened_kb(3000)) {
+    (Some(small), Some(large)) =>
+    must(small >= 160L && small <= 400L && large <= 480L, "20 lists of 8 KB read, ten times the lists: " + small.to_string() + " -> " + large.to_string() + " KB")
+    _ => ()
+  }
 }

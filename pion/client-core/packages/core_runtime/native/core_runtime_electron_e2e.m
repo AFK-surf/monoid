@@ -178,10 +178,11 @@ int main(int argc, char **argv) {
       if (user_key) {
         // (the data directory named again, as the core named it: kept_get works on what cs_open holds)
         cs_open(argv[1], (int64_t)strlen(argv[1]));
+        pion_core_secure_legacy_allow(1);
         uint64_t gen = 0;
         NSString *sdir = snapshot(&gen);
         NSString *error = nil;
-        NSData *v = sdir ? kept_get(gen, sdir, @(user_key), YES, &error) : nil;
+        NSData *v = sdir ? kept_get(gen, sdir, sdir, @(user_key), YES, &error) : nil;
         dump[@"user"] = v ? [v base64EncodedStringWithOptions:0] : [NSString stringWithFormat:@"error:%@", error ?: @"none"];
       }
       // (what the Keychain holds once that read kept it again)

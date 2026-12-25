@@ -881,6 +881,9 @@ typedef struct stq_budget {
 #define STQ_BY_YIELD 3
 #define STQ_BY_STOP  4
 #define STQ_EVERY    1000
+// How often a budget that only gives way is looked at (a whole index build, a VACUUM): each row such a statement passes
+// may be a page read of the disk, so 1000 steps, some 300 rows, can keep who waits for hundreds of milliseconds.
+#define STQ_YIELD_EVERY 50
 #define STQ_DBSTATUS_CACHE_USED  1
 #define STQ_DBSTATUS_SCHEMA_USED 2
 #define STQ_DBSTATUS_STMT_USED   3
@@ -911,6 +914,8 @@ static int64_t g_db_mem_bytes[STQ_MAX_DBS];
 static uint32_t g_db_mem_ticks[STQ_MAX_DBS];
 static int64_t g_db_schema_bytes[STQ_MAX_DBS];
 static uint32_t g_db_schema_stale[STQ_MAX_DBS];
+// Set while its schema was let go of and not seen read again (`stq_db_rest`).
+static uint32_t g_db_rested[STQ_MAX_DBS];
 static int64_t g_db_mem_peak_bytes = 0;
 
 static int64_t encode_handle(uint32_t slot, uint32_t gen) {
@@ -998,6 +1003,15 @@ static void stq_tick_db_mem(int32_t slot, sqlite3 *db, int ddl) {
     }
     uint32_t t = STQ_LOAD(g_db_mem_ticks[slot]);
     STQ_STORE(g_db_mem_ticks[slot], t + 1u);
+    if (STQ_LOAD(g_db_rested[slot]) != 0u) {
+        // (let go of: read at each statement till one brought it back, which walks next to nothing until then)
+        int64_t none = STQ_LOAD(g_db_schema_bytes[slot]);
+        stq_refresh_db_mem(slot, db, 1);
+        if (STQ_LOAD(g_db_schema_bytes[slot]) > none) {
+            STQ_STORE(g_db_rested[slot], 0u);
+        }
+        return;
+    }
     if (t % STQ_DB_MEM_EVERY == 0u) {
         stq_refresh_db_mem(slot, db, (t / STQ_DB_MEM_EVERY) % STQ_DB_SCHEMA_EVERY == 0u);
     }
@@ -1162,6 +1176,9 @@ int32_t stq_budget_arm(int64_t db_h, int64_t steps, int64_t ms, int32_t give_way
     b->give_way = give_way != 0;
     // A small step budget is looked at more often, so it is kept to within an eighth of itself.
     b->every = steps >= 0 ? (steps / 8 < 1 ? 1 : (steps / 8 > STQ_EVERY ? STQ_EVERY : steps / 8)) : STQ_EVERY;
+    if (steps < 0 && ms < 0 && give_way != 0) {
+        b->every = STQ_YIELD_EVERY;
+    }
     b->looks = 0;
     b->by = 0;
     sqlite3_progress_handler(db, (int)b->every, budget_look, b);
@@ -1947,6 +1964,23 @@ int32_t stq_db_release_memory(int64_t db_h) {
     return rc;
 }
 
+int32_t stq_db_rest(int64_t db_h) {
+    sqlite3 *db = lookup_db(db_h, NULL);
+    if (db == NULL) {
+        return STQ_SQLITE_MISUSE;
+    }
+    if (sqlite3_get_autocommit(db) == 0) {
+        return stq_db_release_memory(db_h);
+    }
+    // (SQLite's documented way to drop a connection's parsed schema: read again by the next statement that needs it)
+    int32_t rc = (int32_t)sqlite3_exec(db, "PRAGMA writable_schema=RESET", NULL, NULL, NULL);
+    int32_t freed = stq_db_release_memory(db_h);
+    if (rc == 0) {
+        STQ_STORE(g_db_rested[slot_of(db_h)], 1u);
+    }
+    return rc != 0 ? rc : freed;
+}
+
 int32_t stq_has_search_match(void) {
 #ifndef STQ_USE_SF_SQLITE3
     return 1;
@@ -2165,6 +2199,7 @@ int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms) {
             STQ_STORE(g_dbs[i].gen, gen);
             STQ_STORE(g_db_mem_ticks[i], 0u);
             STQ_STORE(g_db_schema_stale[i], 0u);
+            STQ_STORE(g_db_rested[i], 0u);
             handle = encode_handle(i, gen);
             if (++g_dbs_used > g_dbs_peak) g_dbs_peak = g_dbs_used;
             break;

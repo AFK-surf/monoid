@@ -547,6 +547,8 @@ pub fn project_chat(
   tag_changes : Array[TagChange] = [],
   rows : Int = 30,
   page_entries : Option[Array[(Int, base_codec::Json)]] = None,
+  // (the edits past the page's end of what it shows, `store::chat_edits_past`)
+  edits_past : Array[(Int, base_codec::Json)] = [],
   message_memo : Option[ChatMessages] = None,
   settle : Option[(String, Int, SettledOutbox) -> sql::SqlResult[Unit]] = None,
   // (the sends its station refused whose record is not written yet, by the key the page names them by)
@@ -680,6 +682,23 @@ pub fn project_chat(
   let mut oldest_opt : Option[Int] = None
   let mut newest_opt : Option[Int] = None
   let card_settled_at : Map[Int, Int] = Map::new()
+  let fold_edit = fn(n : Int, raw : base_codec::Json) -> Unit {
+    match j_opt_int(raw, "target") {
+      Some(t) if t < n => {
+        match entry_edits.get(t) {
+          Some(steps) => steps.push(raw)
+          None => entry_edits.set(t, [raw])
+        }
+        if edit_settles_system_ask(raw) {
+          match card_settled_at.get(t) {
+            Some(prev) if prev <= n => ()
+            _ => card_settled_at.set(t, n)
+          }
+        }
+      }
+      _ => ()
+    }
+  }
 
   for i in 0..<raw_entries.length() {
     let (n, raw) = raw_entries[i]
@@ -697,21 +716,7 @@ pub fn project_chat(
     }
     let kind = j_str(raw, "kind")
     if kind == "edit" {
-      match j_opt_int(raw, "target") {
-        Some(t) if t < n => {
-          match entry_edits.get(t) {
-            Some(steps) => steps.push(raw)
-            None => entry_edits.set(t, [raw])
-          }
-          if edit_settles_system_ask(raw) {
-            match card_settled_at.get(t) {
-              Some(prev) if prev <= n => ()
-              _ => card_settled_at.set(t, n)
-            }
-          }
-        }
-        _ => ()
-      }
+      fold_edit(n, raw)
     } else if kind == "delete" {
       match j_opt_int(raw, "target") {
         Some(t) => entry_deletes.set(t, true)
@@ -719,6 +724,8 @@ pub fn project_chat(
       }
     }
   }
+
+  for e in edits_past { fold_edit(e.0, e.1) }
 
   // Whether it goes on before its page: its first entry is not the thread's first (`views.ts` `#chat`'s `more`, of
   // `page.first`), whether the device holds those before it or not.
@@ -1385,7 +1392,7 @@ pub fn project_chat(
         None => j_opt_int(m, "seq").unwrap_or(0)
       }
       match base_codec::json_get(m, "createdAt") {
-        Some(base_codec::Json::Num(at, _)) => if end > read_cursor && at <= now_ms.to_double() && !j_bool(m, "mine") {
+        Some(base_codec::Json::Num(at, _)) => if end > read_cursor && at <= now_ms.to_double() && !j_bool(m, "mine") && !is_non_unread_notice(m) {
           out.push(("unreadLine", base_codec::json_int(j_opt_int(m, "seq").unwrap_or(0))))
           break
         }

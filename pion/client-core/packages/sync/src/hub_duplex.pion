@@ -820,6 +820,7 @@ fn Transport::duplex_route_k(
           return
         }
         let started = [false]
+        let opened_at = link.life_at(key)
         self.duplex_attempt_k(link, method_name, path, req_headers, more, false, started, may_send, fn(res : effect::Exit[StationDuplex]) -> Unit {
           if !may_send() {
             match res {
@@ -828,6 +829,9 @@ fn Transport::duplex_route_k(
             }
             k(effect::Exit::Interrupted)
             return
+          }
+          if res is effect::Exit::Failed(e) {
+            let _ = self.note_hub_gone(link, opened_at, effect::Exit::Failed(e))
           }
           match res {
             effect::Exit::Failed(e) if allow_fallback => {

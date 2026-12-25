@@ -3082,6 +3082,7 @@ pub fn fixture(mode : String) -> sfbase::Source {
     topic_scope: Option::None,
     topic_alive: fn() { true },
     topic_lease_own: Option::None,
+    topic_ahead: fn(read) { read() },
     call: fn(name, params, done) {
       if name == "move.start" && f.mode == "home-move-held" { return }
       // (answered at once, as a core's answer comes from outside: what it changes of what is no signal taken so; but one
@@ -4373,7 +4374,7 @@ fn fix_many_workspaces() -> codec::Json {
     let pairs : Array[(String, codec::Json)] = [("id", codec::Json::String(id)), ("name", codec::Json::String(name)), ("emoji", codec::Json::String(emoji)), ("stations", codec::Json::Number(1.0, Option::None)), ("members", codec::Json::Number(3.0, Option::None))]
     codec::Json::Object(collections::ordered_map_from_array(pairs))
   }
-  codec::Json::Array([one("ws1", "星火工作室", ""), one("ws2", "个人", ""), one("ws3", "AFFiNE", "🦉"), one("ws4", "ShoeDex", "👟"), one("ws5", "Wonnies", ""), one("ws6", "天天开心", "🪐"), one("ws7", "JINFEI TEST", ""), one("ws8", "AFK AI", "🌀"), one("ws9", "Hypershell", "🐚"), one("ws10", "Nothing", ""), one("ws11", "zanweitest", "")])
+  codec::Json::Array([one("ws1", "星火工作室", ""), one("ws2", "个人", ""), one("ws3", "AFFiNE", "🦉"), one("ws4", "RunClub", "👟"), one("ws5", "Pebbles", ""), one("ws6", "天天开心", "🪐"), one("ws7", "LINLIN TEST", ""), one("ws8", "AFK AI", "🌀"), one("ws9", "Shell Club", "🐚"), one("ws10", "Willows", ""), one("ws11", "acmetester", "")])
 }
 
 ///|

@@ -429,6 +429,7 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
       return;
     }
     if (e?.type === "turnEnded") {
+      if (this.kind === "agy") this.turn.steering = [];
       this.#saidLast = "";
       this.#silentSince = null;
       this.#queuedTakeovers.length = 0;
@@ -607,6 +608,7 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
     this.#pendingPrompt = text;
     this.turn.busy = true;
     this.turn.owner = owner;
+    if (this.kind === "agy") this.turn.steering = [];
     // Only suppress the kept `user` line when this reopen actually went through `session/load` onto the same
     // transcript; if `session/load` was refused and a fresh conversation opened via `session/new`, keep it.
     const resend = options?.resend === true && this.#resumed;
@@ -678,7 +680,8 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
   /// What the station that handed it over knew of it.
   handed(snapshot: AcpSnapshot) {
     this.sessionId = snapshot.id;
-    this.turn = { busy: snapshot.turn.busy, aborting: snapshot.turn.aborting, closed: false, owner: snapshot.owner ?? null, steering: snapshot.steering ?? [] };
+    const steering = this.kind === "agy" && !snapshot.turn.busy ? [] : (snapshot.steering ?? []);
+    this.turn = { busy: snapshot.turn.busy, aborting: snapshot.turn.aborting, closed: false, owner: snapshot.owner ?? null, steering };
     this.liveState = { live: snapshot.live, said: snapshot.said ?? null, calls: snapshot.calls ?? [], saidLast: snapshot.saidLast ?? "", ...(snapshot.saidMsg ? { saidMsg: snapshot.saidMsg } : {}), children: snapshot.children ?? [], loading: false, session: snapshot.id };
     this.toolsUrl = snapshot.tools;
     this.model = snapshot.model ?? this.model;

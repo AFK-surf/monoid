@@ -58,6 +58,8 @@ fn up_test_state(door : host_upkeep::UpdatesDoor, current : String, latest : Opt
     runtime_cancels: Map::new(),
     runtime_cancel_gen: Map::new(),
     runtime_done: Map::new(),
+    repaired: None,
+    old_codex: OldCodexWaits::new(),
   }
 }
 

@@ -712,6 +712,7 @@ fn StationEvents::write_thread_one(
   requested : Bool = false,
   pending : Option[SummaryRead] = None,
   counts_only : Bool = false,
+  reply : Option[Array[Int]] = None,
 ) -> Option[(Option[Int], Array[String])] {
   let due : Array[Int] = []
   let affected : Array[String] = []
@@ -731,10 +732,6 @@ fn StationEvents::write_thread_one(
               incoming = with_letter_counts(view, held)
             } else if letter_counts(held) != letter_counts(view) {
               read.counts_changed = true
-              match b.all("SELECT id FROM chat WHERE station = ? AND thread = ?", params=[base_codec::json_str(self.station), base_codec::json_int(th)]) {
-                sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-                sql::SqlResult::Ok(rows) => { for r in rows { affected.push(sql::col_text(r, 0)) } }
-              }
             }
             if counts_only {
               if !read.counts_changed { return sql::SqlResult::Ok(None) }
@@ -766,7 +763,7 @@ fn StationEvents::write_thread_one(
           sql::SqlResult::Ok(summary) => summary
         }
       } else { view }
-      match put_thread_in_burst(b, self.station, summary, listed) {
+      match put_thread_in_burst(b, self.station, summary, listed, reply~) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }
@@ -795,7 +792,7 @@ fn StationEvents::write_thread_one(
       }
       return sql::SqlResult::Ok(Some(kept))
     }
-    match put_thread_in_burst(b, self.station, view, listed) {
+    match put_thread_in_burst(b, self.station, view, listed, reply~) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => sql::SqlResult::Ok(None)
     }
@@ -803,6 +800,7 @@ fn StationEvents::write_thread_one(
   match res {
     sql::SqlResult::Ok(read) => {
       for th in due { (self.on_revision_due)(th) }
+      if reply is Some(r) { for th in r { (self.on_read_partial)(th) } }
       Some((read, affected))
     }
     sql::SqlResult::Err(_) => {
@@ -878,6 +876,7 @@ fn StationEvents::schedule_reconnect_k(
   // (a stream that took over and did not open is opened as any other: what it may have missed is read)
   self.clear_handover()
   let wait_from = rt.now()
+  self.woke.shown_woke = false
   // The SSE open watchdog may end the stream while a bounded lock retry is still due.
   let retry_at = match self.woke.mesh_lock_retry_at {
     Some(at) => at()
@@ -895,9 +894,9 @@ fn StationEvents::schedule_reconnect_k(
       record_station_tag(self.heard_address()) + " " + ((delay + 500) / 1000).to_string() + "s (" + reason + ") misses=" + misses.to_string() + " why=" + record_said(why)
     })
   }
-  // (a lock refusal parked or a catch-up retry not yet due: waited out as the stream opens again, a wake ending none)
+  // (a lock refusal parked or a catch-up retry not yet due: waited out as the stream opens again, a wake ending none,
+  // and its state said there, `refused_for_lock`)
   if self.waits_for_mesh_lock(rt, k) {
-    self.set_state(ConnectionState::Reconnecting(delay))
     return
   }
   self.set_state(ConnectionState::Reconnecting(delay))
@@ -919,6 +918,8 @@ fn StationEvents::schedule_reconnect_k(
           let elapsed_s = (rt.now() - wait_from + 500L) / 1000L
           let by_what = if ui_woken {
             "a wake (UI back, network, retry)"
+          } else if back_woken && self.woke.shown_woke {
+            "a page or an edit (shown)"
           } else if back_woken {
             "the cloud or its pings (back)"
           } else {

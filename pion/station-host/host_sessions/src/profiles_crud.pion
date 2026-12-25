@@ -164,7 +164,7 @@ fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, db : sql_db::Db, own
     id,
     ask,
     overview,
-    catalog=station_sessions::check_allowed_models(stored_check_json(db, id)),
+    check=stored_check_json(db, id),
     on_updated=Some(fn(body_keys : Array[String], next_prof : base_codec::Json) -> Unit {
       let _ = self.tokens.check_retry_backoff.remove(id)
       self.tokens.clear_quota_backoff(id)
@@ -214,7 +214,7 @@ fn ProfileDoor::edit_profile_with(
   id : String,
   ask : host_mesh::MemberAsk,
   overview : () -> OverviewBuild,
-  catalog~ : Array[String] = [],
+  check~ : base_codec::Json = base_codec::json_null(),
   on_updated~ : Option[(Array[String], base_codec::Json) -> Unit] = None,
 ) -> Option[host_http::Reply] {
   // (accounts/index.ts `putProfile`: one config.json does not have yet is made, its home `homes/<id>` unless given)
@@ -224,6 +224,7 @@ fn ProfileDoor::edit_profile_with(
   let body = match base_codec::json_parse(ask.body) { Ok(Obj(fs)) => fs; _ => return Some(said_json(400, "invalid JSON")) }
   let body_j = base_codec::json_obj(body)
   let words = failover_words_for(None,self.data)
+  let catalog = station_sessions::check_allowed_models(check)
   let acp = field(existing,"runtime") == "acp" || field(body_j,"runtime") == "acp"
   let home_manager = acp_managed_by(ask.viewer)
   if edits_builtin_acp(existing, body_j) { return Some(acp_profile_refusal(words,400,"station.profile.acpInvalidCommand")) }
@@ -243,6 +244,11 @@ fn ProfileDoor::edit_profile_with(
   let pausing_only = has_enabled && body.length() == 1
   if is_borrowed(existing) {
     if !pausing_only {
+      if host_upkeep::pool_editable(existing) {
+        let lang = machine_lang(ask)
+        let said = if lang == "" { words } else { host_upkeep::Words::{ ..words, lang: station_ops::lang_of(Some(lang)) } }
+        return self.edit_pool_local(existing, updater, body_j, ask, overview, said, check)
+      }
       return Some(said_json(409, "a shared copy can only be edited on its host station"))
     }
     let en = match base_codec::json_get(body_j, "enabled") { Some(Bool(b)) => b; _ => true }
@@ -474,7 +480,7 @@ fn ProfileDoor::edit_profile_with(
                   ""
                 }
                 if resolved_key == "" && (kind == "anthropic-api" || kind == "openai-api" || kind == "opencode-go") {
-                  return Err("bad:access.key is required")
+                  return Err("bad:" + words.tr("station.profile.keyRequired",[]))
                 }
                 let out_acc : Array[(String, base_codec::Json)] = []
                 for f in next_fs {
@@ -536,6 +542,7 @@ fn ProfileDoor::edit_profile_with(
             // already there is as config.json was read, kinds from before included)
             if creating { match station_drivers::check_config(base_codec::json_obj([("profiles", base_codec::json_arr([final_p]))])) { Err(e) => return Err("bad:" + e); Ok(_) => () } }
             let normalized = base_codec::json_obj(merged)
+            if !creating { match last_of_runtime(base_codec::json_obj(fs), id, p, normalized, words) { Some(why) => return Err("bad:" + why); None => () } }
             updated_profile = Some(normalized)
             next_ps.push(normalized)
           } else {
@@ -689,7 +696,7 @@ fn ProfileDoor::crud_route(
       match validate_profile_manager_fields(body, ask.viewer) { Some(r) => return Some(Some(r)); None => () }
       let (rt, kind, label, _) = match validate_keyed_profile_input(body) {
         Ok(x) => x
-        Err(e) => return Some(Some(said_json(400, e)))
+        Err(e) => return Some(Some(said_json(400, if e.starts_with("station.") { words_in(w, self.data, machine_lang(ask)).tr(e, []) } else { e })))
       }
       match self.pending_overviews.admit_write(db, true) { Some(r) => return Some(Some(r)); None => () }
       let reserved = if session_counts_meta_status(db) is NotReady { self.pending_overviews.reserve_token(ask.token()); true } else { false }
@@ -747,7 +754,7 @@ fn ProfileDoor::crud_route(
       }
       // (Cursor's and GitHub Copilot's are the terminal's own command line, run in the home workspace alone)
       if host_upkeep::machine_acp_command(field(ask.json(), "runtime")).is_some() && !ask.viewer.home && ask.viewer.workspace != host_mesh::LOCAL_WORKSPACE {
-        return Some(Some(acp_profile_refusal(words_in(w,self.data,machine_lang(ask)),400,"station.share.acpLocalOnly")))
+        return Some(Some(acp_profile_refusal(words_in(w,self.data,machine_lang(ask)),400,"station.profile.machineHomeOnly")))
       }
       // (one the machine's own chats alone run on: given to this workspace too, never a second on the same login)
       match give_local_login(w, self.data, field(body, "runtime"), ask.viewer.workspace, labels=base_codec::json_get(body, "labels")) {

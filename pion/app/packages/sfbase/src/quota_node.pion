@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "paint"
 import "sf"
 import "signals"
@@ -15,19 +16,14 @@ import "view"
 /// line; `gap` apart; nothing while the core cannot say or there is no window. Each says what is left of it and when it
 /// fills again over it while it is pointed at, in `tips` (`tips_within`: while the pointer is within it, fill_chip_node's).
 /// Use `localized_marks` to translate short period marks such as `W`.
-pub fn quota_chips_node(parent : view::View, q : () -> Option[codec::Json], small? : Bool, marked? : Bool, gap? : Double, tips? : sf::TipLayer, tips_within? : Bool, localized_marks? : Bool) -> Unit {
+pub fn quota_chips_node(parent : view::View, q : () -> Option[core_bus::TypedProfileQuota], small? : Bool, marked? : Bool, gap? : Double, tips? : sf::TipLayer, tips_within? : Bool, localized_marks? : Bool) -> Unit {
   let small = match small { Some(v) => v, None => false }
   let marked = match marked { Some(v) => v, None => true }
   let gap = match gap { Some(v) => v, None => 8.0 }
   let tips_within = match tips_within { Some(v) => v, None => false }
   let localized_marks = match localized_marks { Some(v) => v, None => false }
 
-  let windows = fn() {
-    match sf::chip_field(q(), "windows") {
-      Some(codec::Json::Array(a)) => a
-      _ => []
-    }
-  }
+  let windows = fn() { quota_windows(q()) }
   parent.show(fn() { has_quota(q()) }, fn(r) {
     sf::style_node(r, fn() { quota_chips_row() }, in_row=true, loc="src/sfbase/quota_node.pion@stillfail")
     r.gap(.Is(gap), loc="src/sfbase/quota_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfbase/quota_node.pion@stillfail") |> ignore
@@ -42,12 +38,12 @@ pub fn quota_chips_node(parent : view::View, q : () -> Option[codec::Json], smal
 /// One window `w` of an allowance as its chip in `parent` (quota_chips_node's, each): what is left in it, filled as far
 /// as that, its mark before it where `marked`; what is left and when it fills again over it as it is pointed at, in
 /// `tips`.
-pub fn quota_chip_node(parent : view::View, w : () -> Option[codec::Json], small? : Bool, marked? : Bool, tips? : sf::TipLayer, tips_within? : Bool, localized_marks? : Bool) -> Unit {
+pub fn quota_chip_node(parent : view::View, w : () -> Option[core_bus::TypedPickQuotaWindow], small? : Bool, marked? : Bool, tips? : sf::TipLayer, tips_within? : Bool, localized_marks? : Bool) -> Unit {
   let small = match small { Some(v) => v, None => false }
   let marked = match marked { Some(v) => v, None => true }
   let tips_within = match tips_within { Some(v) => v, None => false }
   let localized_marks = match localized_marks { Some(v) => v, None => false }
-  sf::fill_chip_node(parent, fn() { sf::chip_left(w()) }, fn() { sf::chip_str(w(), "level") }, fn() {
+  sf::fill_chip_node(parent, fn() { quota_left(w()) }, fn() { quota_level(w()) }, fn() {
     if !marked {
       ""
     } else {
@@ -90,16 +86,11 @@ pub fn meter_chips_node(parent : view::View, meters : () -> Array[codec::Json], 
 /// beside it, what single models have to themselves a line by their marks; a line going on in lines where it must.
 /// Pointing at a chip shows its full quota and refill description.
 
-pub fn quota_worded_node(parent : view::View, q : () -> Option[codec::Json], gap? : Double, tips? : sf::TipLayer, room_w? : () -> Double, loc~ : String = "") -> Unit {
+pub fn quota_worded_node(parent : view::View, q : () -> Option[core_bus::TypedProfileQuota], gap? : Double, tips? : sf::TipLayer, room_w? : () -> Double, loc~ : String = "") -> Unit {
   let gap = match gap { Some(v) => v, None => 8.0 }
 
   parent.show(fn() { has_quota(q()) }, fn(x) {
-    let windows_sig = signals::computed(fn(_) {
-      match sf::chip_field(q(), "windows") {
-        Some(codec::Json::Array(a)) => a
-        _ => []
-      }
-    }, loc="src/sfbase/quota_node.pion@stillfail")
+    let windows_sig = signals::computed(fn(_) { quota_windows(q()) }, loc="src/sfbase/quota_node.pion@stillfail")
     let windows = fn() { windows_sig.get() }
     let parts_sig = signals::computed(fn(_) { quota_parts(windows()) }, loc="src/sfbase/quota_node.pion@stillfail")
     let parts = fn() { parts_sig.get() }
@@ -210,7 +201,7 @@ pub fn quota_worded_node(parent : view::View, q : () -> Option[codec::Json], gap
               cs.each(fn() { collections::arr_makei(ws().length(), fn(j) { j }) }, fn(j) { j }, fn(d, j) {
                 let j = j.untracked()
                 let w = fn() { collections::arr_get(ws(), j) }
-                sf::fill_chip_node(d, fn() { sf::chip_left(w()) }, fn() { sf::chip_str(w(), "level") }, fn() { quota_line_mark(part(k).0, w()) }, fn() { quota_figure(w()) }, label_muted=true, refill=fn() { quota_is_refill(w()) }, said=fn() { quota_said(w()) }, tips?=tips, loc="src/sfbase/quota_node.pion@stillfail")
+                sf::fill_chip_node(d, fn() { quota_left(w()) }, fn() { quota_level(w()) }, fn() { quota_line_mark(part(k).0, w()) }, fn() { quota_figure(w()) }, label_muted=true, refill=fn() { quota_is_refill(w()) }, said=fn() { quota_said(w()) }, tips?=tips, loc="src/sfbase/quota_node.pion@stillfail")
                 |> ignore
               }, loc="src/sfbase/quota_node.pion@stillfail")
             }, loc="src/sfbase/quota_node.pion@stillfail")
@@ -227,7 +218,7 @@ pub fn quota_worded_node(parent : view::View, q : () -> Option[codec::Json], gap
             // (a window as a chip of the line, by its name where the line has the room, else by its mark)
             let i = i.untracked()
             let w = fn() { collections::arr_get(windows(), i) }
-            sf::fill_chip_node(c, fn() { sf::chip_left(w()) }, fn() { sf::chip_str(w(), "level") }, fn() { quota_worded(w(), form()).0 }, fn() { quota_figure(w()) }, label_muted=true, refill=fn() { quota_is_refill(w()) }, said=fn() { quota_said(w()) }, tips?=tips, loc="src/sfbase/quota_node.pion@stillfail")
+            sf::fill_chip_node(c, fn() { quota_left(w()) }, fn() { quota_level(w()) }, fn() { quota_worded(w(), form()).0 }, fn() { quota_figure(w()) }, label_muted=true, refill=fn() { quota_is_refill(w()) }, said=fn() { quota_said(w()) }, tips?=tips, loc="src/sfbase/quota_node.pion@stillfail")
             |> ignore
           }, loc="src/sfbase/quota_node.pion@stillfail")
         }
@@ -243,11 +234,11 @@ pub fn quota_worded_node(parent : view::View, q : () -> Option[codec::Json], gap
 ///|
 /// A window's mark on its line of an allowance's lines (quota_chips_lines'): within its pool, less the pool's name
 /// (`5h`, `W`); a single model's by its mark (`Fable`); the account's own by its name (`每周`).
-fn quota_line_mark(group : String, w : Option[codec::Json]) -> String {
+fn quota_line_mark(group : String, w : Option[core_bus::TypedPickQuotaWindow]) -> String {
   if group != "" {
     quota_part_mark(group, w)
   } else {
-    quota_worded(w, if sf::chip_str(w, "scope") != "" { 2 } else { 1 }).0
+    quota_worded(w, if collections::opt_bind(w, fn(x) { x.window_scope }).unwrap_or("") != "" { 2 } else { 1 }).0
   }
 }
 
@@ -255,12 +246,9 @@ fn quota_line_mark(group : String, w : Option[codec::Json]) -> String {
 /// The room an allowance's chips need on one line of a sidebar's row (nav_quota_line's, in node `v`'s tree: its words at
 /// the system's size there), as nav_quota_chips_node lays them out: a pool's group's column and its short chips where
 /// the windows come in groups, the widest of those; else every chip; 0 where it shows none.
-pub fn nav_quota_line_node(v : view::View, q : Option[codec::Json]) -> Double {
+pub fn nav_quota_line_node(v : view::View, q : Option[core_bus::TypedProfileQuota]) -> Double {
   guard has_quota(q) else { return 0.0 }
-  let windows = match sf::chip_field(q, "windows") {
-    Some(codec::Json::Array(a)) => a
-    _ => []
-  }
+  let windows = quota_windows(q)
   let chip = nav_quota_chip_w(v)
   let parts = quota_parts(windows)
   let label_w = nav_quota_label_w(v, parts)
@@ -424,12 +412,9 @@ fn nav_quota_chip_w(v : view::View) -> (String, String, Bool) -> Double {
 /// How wide each of an allowance's chips is (`q`'s windows, every one a marked capsule) in node `v`'s tree, and the room
 /// all of it needs on one line (nav_quota_line_node): what a sidebar's rows of a provider are laid out by
 /// (nav_quota_chips_node's `widest`).
-pub fn nav_quota_room_node(v : view::View, q : Option[codec::Json]) -> (Double, Array[Double]) {
+pub fn nav_quota_room_node(v : view::View, q : Option[core_bus::TypedProfileQuota]) -> (Double, Array[Double]) {
   guard has_quota(q) else { return (0.0, []) }
-  let windows = match sf::chip_field(q, "windows") {
-    Some(codec::Json::Array(a)) => a
-    _ => []
-  }
+  let windows = quota_windows(q)
   let chip = nav_quota_chip_w(v)
   let parts = quota_parts(windows)
   let label_w = nav_quota_label_w(v, parts)
@@ -472,7 +457,7 @@ fn nav_quota_lines(widths : Array[Double], room : Double) -> Int {
 
 ///|
 /// How wide the widest of `parts`' group names is in node `v`'s tree (nav_quota_group's words): 0 where none has one.
-fn nav_quota_label_w(v : view::View, parts : Array[(String, Array[codec::Json])]) -> Double {
+fn nav_quota_label_w(v : view::View, parts : Array[(String, Array[core_bus::TypedPickQuotaWindow])]) -> Double {
   let mut has_any = false
   for p in parts {
     if p.0 != "" {
@@ -523,7 +508,7 @@ fn nav_quota_label_w(v : view::View, parts : Array[(String, Array[codec::Json])]
 /// Each says what is left of it and when it fills again over it while it is pointed at, in `tips`. `at`: where its
 /// row's list stands (its words' room: band_pad_in). Nothing while the core cannot say or there is no window.
 
-pub fn nav_quota_chips_node(parent : view::View, q : () -> Option[codec::Json], at : sf::ListAt, widest : () -> (Double, Array[Double]), tips? : sf::TipLayer, room_w? : () -> Double, loc~ : String = "") -> Unit {
+pub fn nav_quota_chips_node(parent : view::View, q : () -> Option[core_bus::TypedProfileQuota], at : sf::ListAt, widest : () -> (Double, Array[Double]), tips? : sf::TipLayer, room_w? : () -> Double, loc~ : String = "") -> Unit {
   let corner = sf::side_item_corner()
   let side = sf::band_pad_in(at)
   let inset = if sf::comma_look_now() { side } else { paint::capsule_in(corner, sf::fill_chip_small_h) }
@@ -531,23 +516,18 @@ pub fn nav_quota_chips_node(parent : view::View, q : () -> Option[codec::Json], 
   let clear = sf::corner_clear(corner, side)
   let pad_y = fn() { sf::dmax(0.0, (sf::theme().chat_list.meta_h - sf::fill_chip_small_h) / 2.0) }
   // (the chips of `ws()`, each the window at its place there, its mark less its pool's name `group()`)
-  let chips = fn(r : view::View, ws : () -> Array[codec::Json], group : () -> String) {
+  let chips = fn(r : view::View, ws : () -> Array[core_bus::TypedPickQuotaWindow], group : () -> String) {
     r.each(fn() { collections::arr_makei(ws().length(), fn(i) { i }) }, fn(i) { i }, fn(c, i) {
       let k = i.untracked()
       // (its window as it is now, told on only as it comes out otherwise: another's changing runs none of this one's)
       let held = signals::computed(fn(_) { collections::arr_get(ws(), k) }, loc="src/sfbase/quota_node.pion@stillfail")
       let w = fn() { held.get() }
-      sf::fill_chip_node(c, fn() { sf::chip_left(w()) }, fn() { sf::chip_tone_level(w()) }, fn() { quota_part_mark(group(), w()) }, fn() { quota_figure(w()) }, small=true, toned=true, label_muted=true, refill=fn() { quota_is_refill(w()) }, said=fn() { quota_said(w()) }, tips?=tips, loc="src/sfbase/quota_node.pion@stillfail")
+      sf::fill_chip_node(c, fn() { quota_left(w()) }, fn() { sf::chip_tone_level(quota_left(w())) }, fn() { quota_part_mark(group(), w()) }, fn() { quota_figure(w()) }, small=true, toned=true, label_muted=true, refill=fn() { quota_is_refill(w()) }, said=fn() { quota_said(w()) }, tips?=tips, loc="src/sfbase/quota_node.pion@stillfail")
       |> ignore
     }, loc="src/sfbase/quota_node.pion@stillfail")
   }
   parent.show(fn() { has_quota(q()) }, fn(x) {
-    let windows_sig = signals::computed(fn(_) {
-      match sf::chip_field(q(), "windows") {
-        Some(codec::Json::Array(a)) => a
-        _ => []
-      }
-    }, loc="src/sfbase/quota_node.pion@stillfail")
+    let windows_sig = signals::computed(fn(_) { quota_windows(q()) }, loc="src/sfbase/quota_node.pion@stillfail")
     let windows = fn() { windows_sig.get() }
     let parts_sig = signals::computed(fn(_) { quota_parts(windows()) }, loc="src/sfbase/quota_node.pion@stillfail")
     let parts = fn() { parts_sig.get() }
@@ -718,7 +698,7 @@ fn quota_compact_tabular_sample(s : String) -> String {
 /// `1h -> 59m`, or entering/exiting refill) recompute group widths. When `tight` is true and tabular figures are
 /// active (wide sidebar), omits the extra 1pt slack since `nav_quota_chip_w` already rounds up via `.ceil()`,
 /// keeping 3 aligned Claude columns on one line at the default 240pt/248pt sidebar width.
-pub fn quota_compact_group(v : view::View, quotas : Array[Option[codec::Json]], tight? : Bool) -> QuotaCompactGroup {
+pub fn quota_compact_group(v : view::View, quotas : Array[Option[core_bus::TypedProfileQuota]], tight? : Bool) -> QuotaCompactGroup {
   let tight = match tight { Some(x) => x, None => false }
 
   let _ = sf::theme()
@@ -728,7 +708,7 @@ pub fn quota_compact_group(v : view::View, quotas : Array[Option[codec::Json]], 
   let _ = sf::language()
   let chip = nav_quota_chip_w(v)
   let slack = if tight && tabular { 0.0 } else { 1.0 }
-  let slot_w = fn(mark : String, w : Option[codec::Json]) -> Double {
+  let slot_w = fn(mark : String, w : Option[core_bus::TypedPickQuotaWindow]) -> Double {
     let shown = quota_compact_mark_text(mark)
     let fig = quota_compact_tabular_sample(quota_figure(w))
     chip(shown, fig, quota_is_refill(w)) + slack
@@ -736,15 +716,12 @@ pub fn quota_compact_group(v : view::View, quotas : Array[Option[codec::Json]], 
   let non_pool_seen : Array[String] = []
   let pool_seen : Array[String] = []
   let mut pool_label_w = 0.0
-  let entries : Array[(Bool, Array[codec::Json], Array[(String, Array[codec::Json])])] = []
+  let entries : Array[(Bool, Array[core_bus::TypedPickQuotaWindow], Array[(String, Array[core_bus::TypedPickQuotaWindow])])] = []
   for q in quotas {
     if !has_quota(q) {
       continue
     }
-    let ws = match sf::chip_field(q, "windows") {
-      Some(codec::Json::Array(a)) => a
-      _ => []
-    }
+    let ws = quota_windows(q)
     let parts = quota_parts(ws)
     let is_pooled = collections::arr_iter(parts).any(fn(p) { p.0 != "" })
     entries.push((is_pooled, ws, parts))
@@ -801,14 +778,14 @@ pub fn quota_compact_group(v : view::View, quotas : Array[Option[codec::Json]], 
 /// columns become `None` placeholders; trailing empty columns after the row's last present window are
 /// trimmed so narrow screens do not wrap unnecessarily; any window whose mark is not in `columns` is
 /// appended at the end.
-fn quota_compact_aligned(windows : Array[codec::Json], columns : Array[String], mark_of : (Option[codec::Json]) -> String) -> Array[(String, Option[codec::Json])] {
+fn quota_compact_aligned(windows : Array[core_bus::TypedPickQuotaWindow], columns : Array[String], mark_of : (Option[core_bus::TypedPickQuotaWindow]) -> String) -> Array[(String, Option[core_bus::TypedPickQuotaWindow])] {
   if columns.length() == 0 {
     return collections::arr_map(windows, fn(w) { (mark_of(Some(w)), Some(w)) })
   }
   let used = Array::make(windows.length(), false)
-  let out : Array[(String, Option[codec::Json])] = []
+  let out : Array[(String, Option[core_bus::TypedPickQuotaWindow])] = []
   for col in columns {
-    let mut found : Option[codec::Json] = Option::None
+    let mut found : Option[core_bus::TypedPickQuotaWindow] = Option::None
     for i, w in windows {
       if !used[i] && mark_of(Some(w)) == col {
         used[i] = true
@@ -850,16 +827,11 @@ fn quota_compact_aligned(windows : Array[codec::Json], columns : Array[String], 
 ///   row per pool (`gap=S1` between rows, `gap=S2` after the group-shared pool-name column `pool_label_w`)
 ///   with group-measured `pool_columns` / `pool_col_widths` on the right.
 
-pub fn quota_compact_node(parent : view::View, q : () -> Option[codec::Json], group? : () -> QuotaCompactGroup, at_foot? : () -> Bool, tips? : sf::TipLayer, loc~ : String = "") -> Unit {
+pub fn quota_compact_node(parent : view::View, q : () -> Option[core_bus::TypedProfileQuota], group? : () -> QuotaCompactGroup, at_foot? : () -> Bool, tips? : sf::TipLayer, loc~ : String = "") -> Unit {
   let at_foot = match at_foot { Some(v) => v, None => fn() { true } }
 
   parent.show(at_once=true, loc=loc, fn() { has_quota(q()) }, fn(x) {
-    let windows_sig = signals::computed(fn(_) {
-      match sf::chip_field(q(), "windows") {
-        Some(codec::Json::Array(a)) => a
-        _ => []
-      }
-    }, loc="src/sfbase/quota_node.pion@stillfail")
+    let windows_sig = signals::computed(fn(_) { quota_windows(q()) }, loc="src/sfbase/quota_node.pion@stillfail")
     let windows = fn() { windows_sig.get() }
     let parts_sig = signals::computed(fn(_) { quota_parts(windows()) }, loc="src/sfbase/quota_node.pion@stillfail")
     let parts = fn() { parts_sig.get() }
@@ -971,9 +943,9 @@ fn quota_compact_mark_text(mark : String) -> String {
 
 ///|
 /// One equal-width ultra-compact quota micro-capsule (`@sf.fill_chip_node(small=true)`).
-fn quota_compact_slot_node(s : view::View, w : () -> Option[codec::Json], mark : () -> String, min_w : () -> Double, tips? : sf::TipLayer) -> Unit {
+fn quota_compact_slot_node(s : view::View, w : () -> Option[core_bus::TypedPickQuotaWindow], mark : () -> String, min_w : () -> Double, tips? : sf::TipLayer) -> Unit {
   let shown_mark = fn() { quota_compact_mark_text(mark()) }
-  let chip = sf::fill_chip_node(s, fn() { sf::chip_left(w()) }, fn() { sf::chip_tone_level(w()) }, shown_mark, fn() { quota_figure(w()) }, small=true, toned=true, label_muted=true, refill=fn() { quota_is_refill(w()) }, said=fn() { quota_said(w()) }, tips?=tips, tips_within=true, loc="src/sfbase/quota_node.pion@stillfail")
+  let chip = sf::fill_chip_node(s, fn() { quota_left(w()) }, fn() { sf::chip_tone_level(quota_left(w())) }, shown_mark, fn() { quota_figure(w()) }, small=true, toned=true, label_muted=true, refill=fn() { quota_is_refill(w()) }, said=fn() { quota_said(w()) }, tips?=tips, tips_within=true, loc="src/sfbase/quota_node.pion@stillfail")
   chip
   .min_width(.By(fn() { Some(min_w()) }), loc="src/sfbase/quota_node.pion@stillfail")
   .shrink(.Is(0.0), loc="src/sfbase/quota_node.pion@stillfail")
@@ -1036,12 +1008,9 @@ fn quota_absent_slot_node(c : view::View, mark : () -> String, col_w : () -> Dou
 
 ///|
 /// Whether `q`'s windows split into multiple lines in `quota_table_chips_node` (multi-pool allowances such as Google).
-pub fn quota_is_pooled(q : Option[codec::Json]) -> Bool {
+pub fn quota_is_pooled(q : Option[core_bus::TypedProfileQuota]) -> Bool {
   guard has_quota(q) else { return false }
-  let windows = match sf::chip_field(q, "windows") {
-    Some(codec::Json::Array(a)) => a
-    _ => []
-  }
+  let windows = quota_windows(q)
   let parts = quota_parts(windows)
   parts.length() > 1 && collections::arr_iter(parts).any(fn(p) { p.0 != "" })
 }
@@ -1050,7 +1019,7 @@ pub fn quota_is_pooled(q : Option[codec::Json]) -> Bool {
 /// Render group-aligned compact quota micro-capsules inside row `r`: non-negative keys (`i`) mount a fill chip
 /// directly without an extra `pick` wrapper; negative keys (`-(i + 1)`) render a dashed placeholder
 /// (`quota_absent_slot_node`) when a leading/middle column is absent on this row. Shared by `quota_table_chips_node` and `nav_quota_compact_node`.
-fn quota_aligned_chips_node(r : view::View, aligned : () -> Array[(String, Option[codec::Json])], col_widths : () -> Array[Double], mark_of : (Option[codec::Json]) -> String, tips? : sf::TipLayer, tips_within? : Bool, in_place? : Bool, at_once? : Bool, with_says? : Bool, toned? : Bool) -> Unit {
+fn quota_aligned_chips_node(r : view::View, aligned : () -> Array[(String, Option[core_bus::TypedPickQuotaWindow])], col_widths : () -> Array[Double], mark_of : (Option[core_bus::TypedPickQuotaWindow]) -> String, tips? : sf::TipLayer, tips_within? : Bool, in_place? : Bool, at_once? : Bool, with_says? : Bool, toned? : Bool) -> Unit {
   let toned = match toned { Some(v) => v, None => true }
   let tips_within = match tips_within { Some(v) => v, None => false }
   let in_place = match in_place { Some(v) => v, None => false }
@@ -1071,7 +1040,7 @@ fn quota_aligned_chips_node(r : view::View, aligned : () -> Array[(String, Optio
       let held = signals::computed(fn(_) { collections::opt_bind(collections::arr_get(aligned(), k), fn(s) { s.1 }) }, same=fn(a, b) { a == b }, loc="src/sfbase/quota_node.pion@stillfail")
       let w = fn() { held.get() }
       let col_w = fn() { collections::arr_get(col_widths(), k).unwrap_or(0.0) }
-      let chip = sf::fill_chip_node(c, fn() { sf::chip_left(w()) }, fn() { if toned { sf::chip_tone_level(w()) } else { sf::chip_str(w(), "level") } }, fn() { quota_compact_mark_text(mark_of(w())) }, fn() { quota_figure(w()) }, small=true, toned=toned, label_muted=true, refill=fn() { quota_is_refill(w()) }, said=fn() { quota_said(w()) }, tips?=tips, tips_within=tips_within, in_place=in_place, loc="src/sfbase/quota_node.pion@stillfail")
+      let chip = sf::fill_chip_node(c, fn() { quota_left(w()) }, fn() { if toned { sf::chip_tone_level(quota_left(w())) } else { quota_level(w()) } }, fn() { quota_compact_mark_text(mark_of(w())) }, fn() { quota_figure(w()) }, small=true, toned=toned, label_muted=true, refill=fn() { quota_is_refill(w()) }, said=fn() { quota_said(w()) }, tips?=tips, tips_within=tips_within, in_place=in_place, loc="src/sfbase/quota_node.pion@stillfail")
       chip.shrink(.Is(0.0), loc="src/sfbase/quota_node.pion@stillfail") |> ignore
       if with_says {
         chip.sets_together(fn() {
@@ -1108,27 +1077,22 @@ fn quota_aligned_chips_node(r : view::View, aligned : () -> Array[(String, Optio
 /// provided, slots align vertically across sibling rows in the same provider group via `QuotaCompactGroup` and
 /// localize `W`/`M` to `周`/`月` in Chinese. `toned=false` keeps what is plenty grey, as `quota_chips_node` does, so only
 /// what runs low or is out has a color. Uses zero per-row `by_room` passes.
-pub fn quota_table_chips_node(parent : view::View, q : () -> Option[codec::Json], group? : () -> QuotaCompactGroup, tips? : sf::TipLayer, toned? : Bool) -> Unit {
+pub fn quota_table_chips_node(parent : view::View, q : () -> Option[core_bus::TypedProfileQuota], group? : () -> QuotaCompactGroup, tips? : sf::TipLayer, toned? : Bool) -> Unit {
   let toned = match toned { Some(v) => v, None => true }
-  let chips = fn(r : view::View, ws : () -> Array[codec::Json], grp_name : () -> String) {
+  let chips = fn(r : view::View, ws : () -> Array[core_bus::TypedPickQuotaWindow], grp_name : () -> String) {
     r.each(fn() { collections::arr_makei(ws().length(), fn(i) { i }) }, fn(i) { i }, fn(c, i) {
       let k = i.untracked()
       let held = signals::computed(fn(_) { collections::arr_get(ws(), k) }, loc="src/sfbase/quota_node.pion@stillfail")
       let w = fn() { held.get() }
-      sf::fill_chip_node(c, fn() { sf::chip_left(w()) }, fn() { if toned { sf::chip_tone_level(w()) } else { sf::chip_str(w(), "level") } }, fn() { quota_part_mark(grp_name(), w()) }, fn() { quota_figure(w()) }, small=true, toned=toned, label_muted=true, refill=fn() { quota_is_refill(w()) }, said=fn() { quota_said(w()) }, tips?=tips, loc="src/sfbase/quota_node.pion@stillfail")
+      sf::fill_chip_node(c, fn() { quota_left(w()) }, fn() { if toned { sf::chip_tone_level(quota_left(w())) } else { quota_level(w()) } }, fn() { quota_part_mark(grp_name(), w()) }, fn() { quota_figure(w()) }, small=true, toned=toned, label_muted=true, refill=fn() { quota_is_refill(w()) }, said=fn() { quota_said(w()) }, tips?=tips, loc="src/sfbase/quota_node.pion@stillfail")
       |> ignore
     }, loc="src/sfbase/quota_node.pion@stillfail")
   }
-  let aligned_chips = fn(r : view::View, aligned : () -> Array[(String, Option[codec::Json])], col_widths : () -> Array[Double], mark_of : (Option[codec::Json]) -> String) {
+  let aligned_chips = fn(r : view::View, aligned : () -> Array[(String, Option[core_bus::TypedPickQuotaWindow])], col_widths : () -> Array[Double], mark_of : (Option[core_bus::TypedPickQuotaWindow]) -> String) {
     quota_aligned_chips_node(r, aligned, col_widths, mark_of, tips?=tips, toned=toned)
   }
   parent.show(at_once=true, fn() { has_quota(q()) }, fn(x) {
-    let windows_sig = signals::computed(fn(_) {
-      match sf::chip_field(q(), "windows") {
-        Some(codec::Json::Array(a)) => a
-        _ => []
-      }
-    }, loc="src/sfbase/quota_node.pion@stillfail")
+    let windows_sig = signals::computed(fn(_) { quota_windows(q()) }, loc="src/sfbase/quota_node.pion@stillfail")
     let windows = fn() { windows_sig.get() }
     let parts_sig = signals::computed(fn(_) { quota_parts(windows()) }, loc="src/sfbase/quota_node.pion@stillfail")
     let parts = fn() { parts_sig.get() }
@@ -1206,7 +1170,7 @@ pub fn quota_table_chips_node(parent : view::View, q : () -> Option[codec::Json]
 /// preserving sidebar concentric corner geometry (`inset`, `band_pad_in(at)`, right `clear`, and multi-line `pad_y`)
 /// without per-row `View::by_room`.
 
-pub fn nav_quota_compact_node(parent : view::View, q : () -> Option[codec::Json], at : sf::ListAt, group : () -> QuotaCompactGroup, room_w : () -> Double, tips? : sf::TipLayer, loc~ : String = "") -> Unit {
+pub fn nav_quota_compact_node(parent : view::View, q : () -> Option[core_bus::TypedProfileQuota], at : sf::ListAt, group : () -> QuotaCompactGroup, room_w : () -> Double, tips? : sf::TipLayer, loc~ : String = "") -> Unit {
   let corner = sf::side_item_corner()
   let side = if sf::comma_look_now() { sf::corner_inset } else { sf::band_pad_in(at) }
   let clear = sf::corner_clear(corner, side)
@@ -1234,17 +1198,11 @@ pub fn nav_quota_compact_node(parent : view::View, q : () -> Option[codec::Json]
       Option::None => 0.0
     }
   }
-  let aligned_chips = fn(r : view::View, aligned : () -> Array[(String, Option[codec::Json])], col_widths : () -> Array[Double], mark_of : (Option[codec::Json]) -> String) {
+  let aligned_chips = fn(r : view::View, aligned : () -> Array[(String, Option[core_bus::TypedPickQuotaWindow])], col_widths : () -> Array[Double], mark_of : (Option[core_bus::TypedPickQuotaWindow]) -> String) {
     quota_aligned_chips_node(r, aligned, col_widths, mark_of, tips?=tips, tips_within=true, in_place=true, at_once=true, with_says=true)
   }
   let windows_sig = signals::computed(fn(_) {
-    if !has_quota(q()) {
-      return []
-    }
-    match sf::chip_field(q(), "windows") {
-      Some(codec::Json::Array(a)) => a
-      _ => []
-    }
+    if has_quota(q()) { quota_windows(q()) } else { [] }
   }, loc="src/sfbase/quota_node.pion@stillfail")
   let windows = fn() { windows_sig.get() }
   let parts_sig = signals::computed(fn(_) { quota_parts(windows()) }, loc="src/sfbase/quota_node.pion@stillfail")

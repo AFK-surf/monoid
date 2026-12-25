@@ -61,7 +61,7 @@ test "parity(permissions): PermissionWatch overview lifecycle, {event:grants} in
     wake,
     snapshot: Mutex::new(PermissionSnapshot::{ checked: -30000000L, json: "" }),
   }
-  let dirty : Channel[Bool] = Channel::new(16)
+  let dirty : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(16)
   let mut cap = true
   let mut ctl = true
   let mut status_calls = 0
@@ -184,7 +184,7 @@ test "parity(permissions): failing Helper launch backoff, force retry on ask, an
   debug_assert(st0.is_none() && looks == 1 && launches == 1, "first failed look attempted once")
 
   // Release code changes meanwhile; installed copy must NOT be re-compared or overwritten.
-  debug_assert(write_atomic_bytes(app + "/Contents/MacOS/stillfail-helper", "code 2".to_bytes()), "mutate release code")
+  fake_helper_program(app, "code 2")
 
   // 2) Repeated reads + 29,999ms stay inside 30s SHOWN_MS backoff (0 extra launches).
   for _ in 0..<5 {
@@ -223,7 +223,7 @@ test "parity(permissions): failing Helper launch backoff, force retry on ask, an
     Ok(b) => b.to_string()
     Err(_) => panic("read installed helper binary")
   }
-  debug_assert(installed_code == "code", "installed bundle was not re-compared or overwritten: " + installed_code)
+  debug_assert(installed_code.contains("# code\n"), "installed bundle was not re-compared or overwritten: " + installed_code)
 
   // 6) Helper recovers: forced refresh succeeds immediately and screen becomes true.
   failing = false

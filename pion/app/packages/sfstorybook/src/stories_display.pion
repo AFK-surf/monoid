@@ -1,5 +1,4 @@
-import "codec"
-import "collections"
+import "core_bus"
 import "sf"
 import "sfbase"
 import "signals"
@@ -26,8 +25,8 @@ fn stories_display(tips : sf::TipLayer) -> Array[Story] {
       let at = kept(0)
       card.box(fn(col) {
         col.gap(.Is(12.0), loc="src/sfstorybook/stories_display.mbt:29:15-29:32@stillfail") |> ignore
-        sfbase::quota_chips_node(col, fn() { Some(story_quota(at.get())) }, tips=tips)
-        sfbase::quota_worded_node(col, fn() { Some(story_quota(at.get())) }, tips=tips, loc="src/sfstorybook/stories_display.mbt:31:15-31:90@stillfail")
+        sfbase::quota_chips_node(col, fn() { story_quota(at.get()) }, tips=tips)
+        sfbase::quota_worded_node(col, fn() { story_quota(at.get()) }, tips=tips, loc="src/sfstorybook/stories_display.mbt:31:15-31:90@stillfail")
       }, loc="src/sfstorybook/stories_display.mbt:28:13-32:15@stillfail")
       |> ignore
       side_by_side(card, fn(r) {
@@ -35,7 +34,7 @@ fn stories_display(tips : sf::TipLayer) -> Array[Story] {
         |> ignore
       })
     }), ("多行（账号的与各模型的）", fn(card) {
-      sfbase::quota_lines_node(card, fn() { Some(story_quota_models) }, loc="src/sfstorybook/stories_display.mbt:43:13-43:78@stillfail")
+      sfbase::quota_lines_node(card, fn() { story_quota_models }, loc="src/sfstorybook/stories_display.mbt:43:13-43:78@stillfail")
     }), ("仪表盘", fn(card) {
       sf::dials_node(card, fn() {
         [sf::Dial::{ number: "62", unit: "%", fill: 62, level: "ok", label: "5 小时", note: "2 小时后刷新", label_short: "5h", note_short: "", turns: false }, sf::Dial::{ number: "18", unit: "%", fill: 18, level: "amber", label: "每周", note: "3 天后刷新", label_short: "W", note_short: "", turns: false }, sf::Dial::{ number: "4", unit: "%", fill: 4, level: "red", label: "Opus 每周", note: "3 天后刷新", label_short: "Opus", note_short: "", turns: false }]
@@ -226,13 +225,22 @@ fn stories_display(tips : sf::TipLayer) -> Array[Story] {
 ///|
 /// An allowance as the core says one: its 5 hours' and its week's windows, `at` how much is left in them (0 plenty, 1
 /// little, 2 none).
-fn story_quota(at : Int) -> codec::Json {
+fn story_quota(at : Int) -> Option[core_bus::TypedProfileQuota] {
   let (five, week, level5, levelw) = match at {
     0 => (62, 88, "ok", "ok")
     1 => (12, 34, "amber", "ok")
     _ => (0, 21, "red", "ok")
   }
-  codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("5 小时")), ("mark", codec::Json::String("5H")), ("left", codec::Json::Number(five.to_double(), Option::None)), ("level", codec::Json::String(level5)), ("refills", codec::Json::String("42 分钟后刷新")), ("refillShort", codec::Json::String("42m"))])), codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("每周")), ("mark", codec::Json::String("W")), ("left", codec::Json::Number(week.to_double(), Option::None)), ("level", codec::Json::String(levelw)), ("refills", codec::Json::String("3 天后刷新")), ("refillShort", codec::Json::String("3d"))]))]))]))
+  story_allowance([story_window("5 小时", "5H", five, level5, "42 分钟后刷新", short="42m"), story_window("每周", "W", week, levelw, "3 天后刷新", short="3d")])
+}
+
+fn story_allowance(windows : Array[core_bus::TypedPickQuotaWindow]) -> Option[core_bus::TypedProfileQuota] {
+  Some(core_bus::TypedProfileQuota::{ state: "ok", windows: windows.take_imm(), detail: None, credits_text: None, reset_count: None, resets: None, machines: None, time: None })
+}
+
+/// A window of it, `of` the model it is of alone.
+fn story_window(label : String, mark : String, left : Int, level : String, refills : String, short? : String, of? : String) -> core_bus::TypedPickQuotaWindow {
+  core_bus::TypedPickQuotaWindow::{ label, window_scope: of, mark, left: left.to_int64(), level, refills: Some(refills), refill_short: short }
 }
 
 ///|
@@ -242,8 +250,9 @@ fn story_quota(at : Int) -> codec::Json {
 
 ///|
 /// A machine's meter as the core says one: its short name, how much is left in %, its level, its figure and unit.
-fn story_meter(short : String, left : Int, level : String, big : String, unit : String) -> codec::Json {
-  codec::Json::Object(collections::ordered_map_from_array([("short", codec::Json::String(short)), ("left", codec::Json::Number(left.to_double(), Option::None)), ("level", codec::Json::String(level)), ("remaining", codec::Json::String(if unit == "%" { "空闲 " + big + "%" } else { "剩 " + big + " G" })), ("big", codec::Json::String(big)), ("unit", codec::Json::String(unit)), ("label", codec::Json::String(short)), ("value", codec::Json::String(big))]))
+fn story_meter(short : String, left : Int, level : String, big : String, unit : String) -> sf::Meter {
+  let remaining = if unit == "%" { "空闲 " + big + "%" } else { "剩 " + big + " G" }
+  sf::Meter::{ label: short, short, left, level, value: big, remaining, big, unit, note: "" }
 }
 
 ///|

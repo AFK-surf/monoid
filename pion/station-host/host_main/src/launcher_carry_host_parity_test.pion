@@ -24,6 +24,7 @@ fn lch_launcher(fd : Int, carries : Bool, heartbeats : Bool) -> Launcher {
     shown_admin: -1,
     passwords: None,
     vault: None,
+    take_in: TakeIn::new(),
     cmft: host_sessions::CmftCarry::new(),
     updates: None,
   }

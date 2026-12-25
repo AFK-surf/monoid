@@ -9,9 +9,9 @@
   the plugins' schedule signals alone are read, from memory.
 - A world a member gave (`/scheduling/explain` or `/simulate` with `world`) is decided with no schedule signal, so the
   same input gives the same bytes on every end; only a world of the stations as they are now reads them.
-- With no policy kept, `GET /scheduling/policy` and a live `/scheduling/explain` or `/simulate` say the default the
-  stations compile to now (`sched_default_policy_of`, scheduling_default.pion): it is shown and explained, never kept,
-  synced or enforced, so what places chats and picks accounts with none in force stays as it was.
+- With no policy kept, or one kept off (`SchedPolicy::by_default`), `GET /scheduling/policy` and a live
+  `/scheduling/explain` or `/simulate` say the default the stations compile to now (scheduling_default.pion): it is
+  shown and explained, never kept, synced or enforced, so what places chats and picks accounts stays as it was.
 - A schedule signal only orders (`PreferNoSchedule`): it never refuses a candidate, and with no policy in force the
   account pick reads none.
 - Prefer another healthy subscription for the same model when a new chat would take the last free slot on a busy
@@ -95,9 +95,11 @@
   lane's word (`sql_db::Db::stop_on`), said as it closes before its queues: no statement starts after it, the one
   running and any wait for a lock end at SQLite's next look, and what was read then is answered as the station
   stopping, never as read.
-- A wait pool job that only reads the store on a connection of its own (session_usage, the pace, a notice's report) opens
+- A wait pool job that only reads the store on a connection of its own (a tool's, another station's read, the pace) opens
   it with `stopped_store_open` on the pool's word (`WaitPool::say_stop`, as the actor begins to stop), and looks at the word
-  again before it answers, reads once more or keeps anything: many reads here take a refused statement for no rows.
+  again before it answers, reads once more or keeps anything: many reads here take a refused statement for no rows. Every
+  wait of a job (the mesh, a file, a program, another actor) takes its stop. One cut short
+  after a write was asked ends the wait alone, and says it may have been done.
 - Every connection of the Comma indexes' keeper and builder is opened stopped on their one word (`IndexStop`,
   `comma_index_stop.pion`), said as the actor begins to stop, before its turns are settled: nothing opens one without
   it. A build it cuts short is no failed build (not said, retried or counted), and what either thread read since is
@@ -119,7 +121,7 @@
   through `station_says_in_tx` alone, which keeps them and says them in the platform thread they are in, marked as the
   station's (`station_says.pion`); `station_says_test.pion` refuses a station entry written any other way but those it
   lists with why. An entry kept for the app alone (a card's, an agent's word) is never posted by default. Why: notices
-  written straight to the store never reached the Slack or Feishu thread people were in.
+  written straight to the store never reached people's Slack or Feishu thread.
 - A connect message is told taken to its platform's reader (`ack`) only once it is kept: written here, or answered by
   the station its thread went to (any answer, whatever its `delivered` says); one whose route is not settled is left
   untold, so the platform gives it again and the store keeps it once by its ts. A thread's first station is pinned and

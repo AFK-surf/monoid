@@ -2283,7 +2283,7 @@ test "weixin: thread parsing, origin pinning, markdown/card/cdn parity, bound-us
     Some(msg) => {
       assert_eq_str(msg.channel, "u1@im.wechat", "channel")
       assert_eq_str(msg.thread_ts, "u1@im.wechat", "thread_ts")
-      assert_eq_str(msg.text, "hello", "text")
+      assert_eq_str(msg.text, "[Quote: prev]\nhello", "what it quotes stands before its words")
       assert_eq_str(msg.quoted.unwrap_or(""), "prev", "quoted")
       assert_eq_str(msg.files.length().to_string(), "1", "image attachment parsed")
       let cdn_url = msg.files[0].url.unwrap_or("")
@@ -2422,7 +2422,7 @@ test "weixin crypto: AES-128-ECB PKCS#7, key parsing, and MD5 vectors" {
 }
 
 test "Feishu commands strip mentions with spaces only for addressed human commands" {
-  for name in ["Hypershell Bot","小助 手"] {
+  for name in ["Exampleorg Bot","小助 手"] {
     let mentions = [live_mention("@_user_1","ou_bot",name)]
     let post = live_post([
       live_el([("tag","at"),("user_id","@_user_1"),("user_name",name)]),

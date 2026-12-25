@@ -108,5 +108,6 @@ fn MemberEvents::clear_streams(self : MemberEvents) -> Unit {
   self.clear_told_overviews()
   self.local_clients.clear()
   self.samples.followers = EventFollowers::new()
+  self.clear_live_deltas()
   for unsub in stops { unsub() }
 }

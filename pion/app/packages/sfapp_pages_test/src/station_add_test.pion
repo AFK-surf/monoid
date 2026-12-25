@@ -154,11 +154,13 @@ test "添加 station on each screen: nothing to choose first, the other ways a l
       if !(sa_at(t, ways[i], at).1 > sa_at(t, ways[i - 1], at).1) { panic("\{at}: \{ways[i]} under \{ways[i - 1]}") }
     }
     sa_other(t)
-    for w in ["添加 station", "返回", "名称", "例如机器名：willow、cedar", "取消", "生成命令"] {
+    if t.query(.Button, label="返回") is Option::None { panic("assertion failed at station_add_test.mbt:114: \{at}: native back button missing") }
+    if sa_drawn(t, "返回") { panic("assertion failed at station_add_test.mbt:114b: \{at}: inline 返回 text must not be drawn") }
+    for w in ["添加 station", "名称", "例如机器名：willow、cedar", "取消", "生成命令"] {
       if !(sa_drawn(t, w)) { panic("assertion failed at station_add_test.mbt:115: \{at}: \{w}") }
     }
-    // (the way back over what a station is over the name, the foot under them all)
-    let order = ["返回", "名称", "例如机器名：willow、cedar", "生成命令"]
+    // (what a station is over the name, the foot under them all)
+    let order = ["名称", "例如机器名：willow、cedar", "生成命令"]
     for i in 1..<order.length() {
       if !(sa_at(t, order[i], at).1 > sa_at(t, order[i - 1], at).1) { panic("assertion failed at station_add_test.mbt:120: \{at}: \{order[i]} under \{order[i - 1]}") }
     }
@@ -293,16 +295,20 @@ test "添加 station: a station of another workspace, the first open one picked,
       if n == "station.join" { Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("joined", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("客厅的 mini"))])))])))) } else { Option::None }
     })
     t.run_for(ui::move_most_ms)
-    for w in ["选择你在其他 workspace 的 station，添加到当前 workspace", "返回", "加入方式", "运行 agent", "只跑任务", "家里的 mini", "个人 · 在线", "build-box", "个人 · 只执行任务 · 在线", "实验机", "所属 workspace「实验室」已开启安全模式，请先在当前 workspace 开启安全模式后再添加", "添加到此 workspace", "取消"] {
+    if t.query(.Button, label="返回") is Some(_) { panic("assertion failed at station_add_test.mbt:234: \{at}: direct existing panel must have no back button") }
+    for w in ["选择其他 workspace 的 station 加入", "加入方式", "运行 agent", "只跑任务", "家里的 mini", "个人 · 在线", "build-box", "个人 · 只执行任务 · 在线", "实验机", "「实验室」已开安全模式，与「星火工作室」不一致", "去修改", "添加到此 workspace", "取消"] {
       if !(sa_drawn(t, w)) { panic("assertion failed at station_add_test.mbt:235: \{at}: \{w}") }
     }
     for w in ["名称", "生成命令"] {
       if sa_drawn(t, w) { panic("assertion failed at station_add_test.mbt:238: \{at}: \{w} on this side") }
     }
     if !(t.get(.Button, label="家里的 mini").selected == Some(true)) { panic("assertion failed at station_add_test.mbt:240: " + at) }
-    if !(t.get(.Button, label="实验机").disabled) { panic("assertion failed at station_add_test.mbt:241: " + at) }
+    if t.query(.Button, label="实验机") is Some(_) { panic("assertion failed at station_add_test.mbt:241: \{at}: locked row must not be a selectable choice button") }
     if !(sa_at(t, "家里的 mini", at).1 < sa_at(t, "build-box", at).1) { panic("assertion failed at station_add_test.mbt:242: \{at}: in the order they came") }
     if !(sa_at(t, "build-box", at).1 < sa_at(t, "实验机", at).1) { panic("assertion failed at station_add_test.mbt:243: \{at}: in the order they came") }
+    if !(sa_at(t, "去修改", at).1 < sa_at(t, "加入方式", at).1) {
+      panic("assertion failed at station_add_test.mbt:243b: \{at}: Change button must sit inside the locked row above 加入方式")
+    }
     t.click(.Button, label="添加到此 workspace")
     t.run_for(ui::move_most_ms)
     let joins = collections::arr_filter(calls, fn(m) { m.name == "station.join" })
@@ -316,17 +322,29 @@ test "添加 station: a station of another workspace, the first open one picked,
     if !(sa_at(t, "客厅的 mini", at).1 < sa_at(t, "build-box", at).1) { panic("assertion failed at station_add_test.mbt:254: \{at}: where it was") }
     // build-box is a rig: mode toggle hides under the list and tasks-only footer note shows (top lead stays stable)
     if sa_drawn(t, "运行 agent") { panic("assertion failed at station_add_test.mbt:256: \{at}: rig hides full mode choice") }
-    if !(sa_drawn(t, "选择你在其他 workspace 的 station，添加到当前 workspace")) { panic("assertion failed at station_add_test.mbt:257: " + at) }
-    if !(sa_drawn(t, "仅用来运行任务，不在此 workspace 启动 agent 或保存对话；哪些对话可使用由你逐个批准。")) { panic("assertion failed at station_add_test.mbt:258: " + at) }
+    if !(sa_drawn(t, "选择其他 workspace 的 station 加入")) { panic("assertion failed at station_add_test.mbt:257: " + at) }
+    if !(sa_drawn(t, "只跑任务，不建对话；哪些对话可用需你批准。")) { panic("assertion failed at station_add_test.mbt:258: " + at) }
     if !(sa_drawn(t, "完成") && !sa_drawn(t, "取消")) { panic("assertion failed at station_add_test.mbt:259: " + at) }
-    // join build-box too -> sends mode=tasks, then none open left
+    // join build-box too -> sends mode=tasks, then only locked 实验机 remains (no selection, primary button hidden, inline buttons remain)
     t.click(.Button, label="添加到此 workspace")
     t.run_for(ui::move_most_ms)
     let joins2 = collections::arr_filter(calls, fn(m) { m.name == "station.join" })
     if !(joins2.length() == 2) { panic("assert_eq failed at station_add_test.mbt:264: " + at) }
     if !(settings::text(Some(joins2[1].params), "station") == "ws2/r1") { panic("assert_eq failed at station_add_test.mbt:265: " + at) }
     if !(settings::text(Some(joins2[1].params), "mode") == "tasks") { panic("assert_eq failed at station_add_test.mbt:266: " + at) }
-    if !(t.get(.Button, label="添加到此 workspace").disabled) { panic("assertion failed at station_add_test.mbt:267: " + at) }
+    if t.query(.Button, label="添加到此 workspace") is Some(_) { panic("assertion failed at station_add_test.mbt:267: \{at}: primary button must hide when only locked rows remain") }
+    if sa_drawn(t, "只跑任务，不建对话；哪些对话可用需你批准。") || sa_drawn(t, "可运行 agent 与对话；数据按 workspace 分隔，共用同一系统用户。") {
+      panic("assertion failed at station_add_test.mbt:267a: \{at}: mode note must hide when no station can be selected")
+    }
+    if !sa_drawn(t, "去修改") { panic("assertion failed at station_add_test.mbt:267b: \{at}: Change button must remain in locked row") }
+    t.click(.Button, label="去修改")
+    t.run_for(ui::move_most_ms)
+    for w in ["调整安全模式", "「实验机」所在的「实验室」已开启安全模式，而「星火工作室」未开启。任选一种让两边一致后即可添加：", "关闭「实验室」的安全模式", "前往「实验室」设置 › 安全", "开启「星火工作室」的安全模式", "前往「星火工作室」设置 › 安全"] {
+      if !(sa_drawn(t, w)) { panic("assertion failed at station_add_test.mbt:267c: \{at}: chooser dialog missing \{w}") }
+    }
+    t.click(.Button, label="返回")
+    t.run_for(ui::move_most_ms)
+    if !sa_drawn(t, "去修改") || sa_drawn(t, "调整安全模式") { panic("assertion failed at station_add_test.mbt:267d: \{at}: back must return to list") }
     sa_leaving(t, at, fn() { t.click(.Button, label="完成") }, seen=["客厅的 mini", "已加入此 workspace", "完成"], unseen=["取消"])
   }
 }
@@ -342,7 +360,7 @@ test "添加 station: joining an existing full station in tasks-only mode sends 
   if !(sa_at(t, "实验机", "wide").1 < sa_at(t, "只跑任务", "wide").1) { panic("assertion failed at station_add_test.mbt:280: expected true") }
   t.click(.Radio, label="只跑任务")
   t.run_for(ui::move_most_ms)
-  if !(sa_drawn(t, "仅用来运行任务，不在此 workspace 启动 agent 或保存对话；哪些对话可使用由你逐个批准。")) { panic("assertion failed at station_add_test.mbt:283: expected true") }
+  if !(sa_drawn(t, "只跑任务，不建对话；哪些对话可用需你批准。")) { panic("assertion failed at station_add_test.mbt:283: expected true") }
   t.click(.Button, label="添加到此 workspace")
   t.run_for(ui::move_most_ms)
   let joins = collections::arr_filter(calls, fn(m) { m.name == "station.join" })
@@ -593,5 +611,128 @@ test "添加 station: 其他方式 pressed on a phone, the sheet grows to it, as
     t.run_for(ui::move_most_ms)
     let end = top()
     if !(end < from - 40.0 && end < first - 40.0) { panic("after \{wait}: from \{from}, \{first} a frame on, to \{end}") }
+  }
+}
+
+///|
+test "添加 station: stepping into 其他 workspace 的 station uses native back button and returns to pairing code" {
+  for screen in [(2, false), (0, true)] {
+    let (platform, wide) = screen
+    let at = "platform \{platform} wide \{wide}"
+    let calls : Array[sfapptest::Made] = []
+    let t = sa_open(calls, platform=platform, wide=wide)
+    sa_ways(t)
+    t.click(.Button, label="其他 workspace 的 station")
+    t.run_for(ui::move_most_ms)
+    if t.query(.Button, label="返回") is Option::None { panic("\{at}: native back button missing on stepped existing view") }
+    if sa_drawn(t, "返回") { panic("\{at}: inline 返回 text must not be drawn on stepped existing view") }
+    if !sa_drawn(t, "家里的 mini") { panic("\{at}: joinable row missing on stepped existing view") }
+    if sa_drawn(t, "curl https://still.fail/i | sh -s K7M-4X2") { panic("\{at}: pairing code still visible under stepped existing view") }
+    if collections::arr_filter(calls, fn(m) { m.name == "station.pairEnd" }).length() != 1 { panic("\{at}: entering existing step must release pairing code once") }
+    t.click(.Button, label="返回")
+    t.run_for(ui::move_most_ms)
+    if !sa_drawn(t, "curl https://still.fail/i | sh -s K7M-4X2") { panic("\{at}: native back must return to pairing code") }
+    if t.query(.Button, label="返回") is Some(_) { panic("\{at}: root pairing step must have no back button") }
+  }
+}
+
+///|
+test "添加 station: cancelling direct existing dialog lets first-station command flow request a pairing code" {
+  let calls : Array[sfapptest::Made] = []
+  sfapp::new_run()
+  sf::presenters_reset()
+  let base = sffixture::fixture("settings-first-station")
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    calls.push(sfapptest::Made::{ name: name, params: params, bytes: Option::None, done: done })
+    (base.call)(name, params, done)
+  } }
+  sfapp::open_fixture_over("settings-first-station", src)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp_pages_test/station_add_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="从其他 workspace 添加")
+  t.run_for(ui::move_most_ms)
+  if !sa_drawn(t, "家里的 mini") { panic("direct existing dialog did not open from first-station page") }
+  t.click(.Radio, label="只跑任务")
+  t.frame()
+  t.click(.Button, label="取消")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="用终端命令添加")
+  t.run_for(ui::move_most_ms)
+  let pairs = collections::arr_filter(calls, fn(m) { m.name == "station.pair" })
+  if pairs.is_empty() { panic("expected station.pair after cancelling direct existing dialog and opening terminal command") }
+  if settings::flag(Some(pairs[0].params), "tasks") { panic("expected direct existing dialog cancel to restore tasks=false before station.pair") }
+  if !sa_drawn(t, "curl https://still.fail/i | sh -s K7M-4X2") { panic("expected pairing command after cancelling direct existing dialog") }
+}
+
+///|
+test "添加 station: exiting manual step drops late workspace.enroll reply and keeps other ways open" {
+  let calls : Array[sfapptest::Made] = []
+  let enroll_dones : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  sfapp::new_run()
+  sf::presenters_reset()
+  let base = sffixture::fixture("settings-stations-add")
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    calls.push(sfapptest::Made::{ name: name, params: params, bytes: Option::None, done: done })
+    if name == "workspace.enroll" {
+      enroll_dones.push(done)
+    } else {
+      (base.call)(name, params, done)
+    }
+  } }
+  sfapp::open_fixture_over("settings-stations-add", src)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp_pages_test/station_add_test.pion@stillfail")
+  let mut n = 0
+  while sa_panel(t) is Option::None && n < 30 {
+    t.frame()
+    n += 1
+  }
+  t.run_for(ui::move_most_ms)
+  sa_other(t)
+  t.tap_text("例如机器名：willow、cedar")
+  t.frame()
+  t.type_text("box-late")
+  t.frame()
+  t.click(.Button, label="生成命令")
+  t.run_for(ui::move_most_ms)
+  if enroll_dones.length() != 1 { panic("expected 1 held workspace.enroll call, got \{enroll_dones.length()}") }
+  t.click(.Button, label="返回")
+  t.run_for(ui::move_most_ms)
+  // Deliver the stale enroll reply after returning to the root pairing step.
+  (enroll_dones[0])(Ok(codec::Json::Object(collections::ordered_map_from_array([
+    ("install", codec::Json::String("curl -fsSL https://still.fail/install.sh | sh -s -- late")),
+    ("installWindows", codec::Json::String("")),
+    ("installDocker", codec::Json::String("")),
+    ("token", codec::Json::String("late-tok")),
+  ]))))
+  t.run_for(ui::move_most_ms)
+  if sa_drawn(t, "在该机器的终端中执行：") || sa_drawn(t, "curl -fsSL https://still.fail/install.sh | sh -s -- late") {
+    panic("late workspace.enroll reply must be dropped after exiting manual step")
+  }
+  if !sa_drawn(t, "无人值守安装") { panic("root step must keep 其他方式 open after late enroll reply") }
+}
+
+///|
+test "添加 station: returning from existing step restores tasks mode before requesting a new pairing code" {
+  let calls : Array[sfapptest::Made] = []
+  let t = sa_open(calls, platform=2, wide=false)
+  t.run_for(ui::move_most_ms)
+  let first_pairs = collections::arr_filter(calls, fn(m) { m.name == "station.pair" })
+  if first_pairs.is_empty() || settings::flag(Some(first_pairs[0].params), "tasks") {
+    panic("manager initial station.pair must have tasks=false")
+  }
+  sa_ways(t)
+  t.click(.Button, label="其他 workspace 的 station")
+  t.run_for(ui::move_most_ms)
+  t.tap_text("只跑任务")
+  t.frame()
+  t.click(.Button, label="返回")
+  t.run_for(ui::move_most_ms)
+  let all_pairs = collections::arr_filter(calls, fn(m) { m.name == "station.pair" })
+  if all_pairs.length() < 2 {
+    panic("expected a new station.pair after returning from existing step, got \{all_pairs.length()}")
+  }
+  let last = all_pairs[all_pairs.length() - 1]
+  if settings::flag(Some(last.params), "tasks") {
+    panic("manager station.pair after returning from existing step must restore tasks=false")
   }
 }

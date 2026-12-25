@@ -40,20 +40,20 @@ pub fn ProfilesBatch::picked(self : ProfilesBatch, key : String) -> Bool {
   self.chosen.contains(key)
 }
 
-fn ProfilesBatch::choose(self : ProfilesBatch, r : codec::Json, on : Bool, keep_scope~ : Bool = false) -> Unit {
-  let key = pb_key(r)
+fn ProfilesBatch::choose(self : ProfilesBatch, r : ProfileRow, on : Bool, keep_scope~ : Bool = false) -> Unit {
+  let key = r.key
   if on {
     self.serial.v += 1
-    self.chosen.set(key, (pb_station(r), pb_id(r), self.serial.v))
+    self.chosen.set(key, (r.station, r.id, self.serial.v))
   } else {
     self.chosen.remove(key)
   }
   if !keep_scope { self.include_hidden.set(false) }
 }
 
-fn ProfilesBatch::matches(self : ProfilesBatch, r : codec::Json) -> Bool {
-  match self.chosen.get(pb_key(r)) {
-    Some((st, id, _)) => st == pb_station(r) && id == pb_id(r)
+fn ProfilesBatch::matches(self : ProfilesBatch, r : ProfileRow) -> Bool {
+  match self.chosen.get(r.key) {
+    Some((st, id, _)) => st == r.station && id == r.id
     None => false
   }
 }
@@ -61,16 +61,14 @@ fn ProfilesBatch::matches(self : ProfilesBatch, r : codec::Json) -> Bool {
 ///|
 /// Whether a row can be ticked on the batch management page: any online, single-host, non-borrowed own account
 /// (including `unshareable`, `unsupported`, and `machine` logins, which can still be refreshed or deleted).
-pub fn can_select_row(r : codec::Json, stations? : Array[codec::Json]) -> Bool {
+pub fn can_select_row(r : ProfileRow, stations? : Array[codec::Json]) -> Bool {
   let stations = match stations { Some(v) => v, None => [] }
 
-  let rv = Some(r)
-  let why = settings::text(rv, "batchShareWhy")
-  if settings::flag(rv, "several") || why == "borrowed" || why == "offline" {
+  if r.key == "" || r.several || r.why == "borrowed" || r.why == "offline" {
     return false
   }
   if !stations.is_empty() {
-    let addr = settings::text(rv, "station")
+    let addr = r.station
     if addr != "" {
       let mut online = false
       for let mut i = 0; i < stations.length(); i = i + 1 {
@@ -89,100 +87,25 @@ pub fn can_select_row(r : codec::Json, stations? : Array[codec::Json]) -> Bool {
 }
 
 ///|
-/// Whether a row's sharing policy can be edited in batch or inline (`canBatchShare`).
-pub fn can_share_row(r : codec::Json) -> Bool {
-  settings::flag(Some(r), "canBatchShare")
-}
-
-///|
 /// Whether a row can be moved to another station (`profile.move`): selectable, station supports sharing/move
 /// (not `unsupported`), and not a machine login (`machine != true`).
-pub fn can_move_row(r : codec::Json, stations? : Array[codec::Json]) -> Bool {
+pub fn can_move_row(r : ProfileRow, stations? : Array[codec::Json]) -> Bool {
   let stations = match stations { Some(v) => v, None => [] }
 
-  let rv = Some(r)
-  can_select_row(r, stations=stations) && settings::text(rv, "batchShareWhy") != "unsupported" && !settings::flag(rv, "machine")
+  can_select_row(r, stations=stations) && r.why != "unsupported" && !r.machine
 }
 
 ///|
-/// Of the list's rows (`rows`, ProfileRows or rows made by `profiles_batch_row`), those picked that are selectable.
-pub fn ProfilesBatch::rows(self : ProfilesBatch, rows : Array[codec::Json], stations? : Array[codec::Json]) -> Array[codec::Json] {
+/// Of the list's rows (`rows`), those picked that are selectable.
+pub fn ProfilesBatch::rows(self : ProfilesBatch, rows : Array[ProfileRow], stations? : Array[codec::Json]) -> Array[ProfileRow] {
   let stations = match stations { Some(v) => v, None => [] }
 
   collections::arr_filter(rows, fn(r) { can_select_row(r, stations=stations) && self.matches(r) })
 }
 
 ///|
-/// Projects a station's own profile `p` (on station `address`, overview `o`, station row `s`, workspace `stations`)
-/// into the same row shape as `ProfileRow`. `group` and `group_title` come from the station's `profileGroups` when
-/// available so workspace filtering and section headings stay accurate.
-pub fn profiles_batch_row(address : String, p : codec::Json, o : Option[codec::Json], s : Option[codec::Json], stations? : Array[codec::Json], group? : String, group_title? : String) -> codec::Json {
-  let stations = match stations { Some(v) => v, None => [] }
-  let group = match group { Some(v) => v, None => "" }
-  let group_title = match group_title { Some(v) => v, None => "" }
-
-  let pv = Some(p)
-  let share = settings::field(pv, "share")
-  let why = if settings::text(share, "role") == "user" {
-    "borrowed"
-  } else if !settings::flag(s, "online") {
-    "offline"
-  } else if !settings::flag(o, "sharing") {
-    "unsupported"
-  } else if !(share is Some(codec::Json::Object(_))) && settings::field(pv, "shareable") is Some(codec::Json::False) {
-    "unshareable"
-  } else {
-    ""
-  }
-  let shared = share is Some(codec::Json::Object(_))
-  let share_auto = settings::flag(share, "allowAuto")
-  let g = if group != "" { group } else { settings::text(pv, "group") }
-  let gt = if group_title != "" { group_title } else { settings::text(pv, "groupTitle") }
-  let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("key", settings::str(settings::text(pv, "id"))), ("group", settings::str(g)), ("groupTitle", settings::str(gt)), ("station", settings::str(address)), ("profile", p), ("title", settings::str(settings::text(pv, "name"))), ("shared", (if shared { codec::Json::True } else { codec::Json::False })), ("shareAuto", (if share_auto { codec::Json::True } else { codec::Json::False })), ("canBatchShare", (if (why == "") { codec::Json::True } else { codec::Json::False })), ("batchShareAllowAuto", (if settings::flag(o, "shareAllowAuto") { codec::Json::True } else { codec::Json::False }))])
-  if settings::flag(pv, "machine") {
-    out.set("machine", codec::Json::True)
-  }
-  if why == "" && shared && !share_auto && !stations.is_empty() {
-    match settings::field(share, "allow") {
-      Some(codec::Json::Array(allow_list)) => {
-        let host_id = share_station_id(address)
-        let allow_ids = collections::arr_filter_map(allow_list, fn(x) {
-          match x {
-            codec::Json::String(id) => Some(id)
-            _ => Option::None
-          }
-        })
-        let n = collections::arr_filter(stations, fn(st) {
-          if settings::station_console_only(Some(st)) {
-            return false
-          }
-          let sid = settings::text(Some(st), "id")
-          sid == host_id || allow_ids.contains(sid)
-        })
-        .length()
-        out.set("shareStationCount", codec::Json::Number(n.to_double(), Option::None))
-      }
-      _ => ()
-    }
-  }
-  if why != "" {
-    out.set("batchShareWhy", settings::str(why))
-  }
-  codec::Json::Object(out)
-}
-
-///|
-/// An account's display name: its profile's name, else the account's title.
-fn profiles_batch_name(e : Option[codec::Json]) -> String {
-  match settings::text(settings::field(e, "profile"), "name") {
-    "" => settings::text(e, "title")
-    n => n
-  }
-}
-
-///|
 /// Keep the same actions when resizing. Compact screens put refresh in More.
-pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : ProfilesBatch, rows : () -> Array[codec::Json], stations : () -> Array[codec::Json], here~ : () -> settings::Here, visible~ : () -> Array[codec::Json], on_edit_one~ : (codec::Json) -> Unit, width? : () -> Double, still_here? : () -> Bool) -> Unit {
+pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : ProfilesBatch, rows : () -> Array[ProfileRow], stations : () -> Array[codec::Json], here~ : () -> settings::Here, visible~ : () -> Array[ProfileRow], on_edit_one~ : (ProfileRow) -> Unit, width? : () -> Double, still_here? : () -> Bool) -> Unit {
   let still_here = match still_here { Some(v) => v, None => fn() { true } }
 
   let all = signals::computed(fn(_) { collections::arr_filter(rows(), fn(r) { batch.matches(r) }) })
@@ -193,12 +116,12 @@ pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : Pr
   let picked = fn() { if batch.include_hidden.get() { online.get() } else { within.get() } }
   let wide = fn() { sf::width_is_wide(width) }
   let blocked = fn() { batch.busy.get() || batch.sharing.get() || picked().is_empty() }
-  let finish = fn(snapshot : Array[codec::Json]) {
+  let finish = fn(snapshot : Array[ProfileRow]) {
     let before = batch.chosen.copy()
     let generation = batch.serial.v
     fn(failed : Array[String]) {
       for r in snapshot {
-        let k = pb_key(r)
+        let k = r.key
         if !failed.contains(k) && before.get(k) == batch.chosen.get(k) {
           batch.chosen.remove(k)
         }
@@ -208,14 +131,14 @@ pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : Pr
   }
   // After confirmation, neither filtering nor the next selection changes the work in flight.
   let live = signals::computed(fn(_) {
-    let by_key : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+    let by_key : collections::OrderedMap[String, ProfileRow] = collections::ordered_map_new()
     let sts = stations()
     for r in rows() {
-      if can_select_row(r, stations=sts) { by_key.set(pb_key(r), r) }
+      if can_select_row(r, stations=sts) { by_key.set(r.key, r) }
     }
     by_key
   })
-  let editor = fn(now : Array[codec::Json]) {
+  let editor = fn(now : Array[ProfileRow]) {
     let place = signals::untracked(here)
     ProfileEdit::{ core, here: place, rows: now, current: fn(key) { live.get().get(key) }, stations, batch, done: finish(now), valid: fn() { still_here() && here().workspace == place.workspace } }
   }
@@ -223,7 +146,7 @@ pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : Pr
     let now = signals::untracked(picked)
     refresh_profiles_many(core, now, batch.busy, finish(now), still_here=still_here, watch=pb_watch(editor(now)))
   }
-  let shareable = fn() { collections::arr_filter(picked(), can_share_row) }
+  let shareable = fn() { collections::arr_filter(picked(), fn(r) { r.can_share }) }
   let movable = fn() {
     let sts = stations()
     collections::arr_filter(picked(), fn(r) { can_move_row(r, stations=sts) })
@@ -239,7 +162,7 @@ pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : Pr
       if settings::flag(sv, "online") {
         let st_addr = settings::text(sv, "station")
         for let mut j = 0; j < mv.length(); j = j + 1 {
-          if settings::text(Some(mv[j]), "station") != st_addr {
+          if mv[j].station != st_addr {
             return true
           }
         }
@@ -269,7 +192,7 @@ pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : Pr
     }
     sf::button_node(acts, fn() { sf::t("web-pages.profiles.manage.actionShare") }, fn() {
       let all_p = signals::untracked(picked)
-      let sh = collections::arr_filter(all_p, can_share_row)
+      let sh = collections::arr_filter(all_p, fn(r) { r.can_share })
       if sh.is_empty() {
         return
       }
@@ -278,7 +201,7 @@ pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : Pr
         on_edit_one(sh[0])
       } else {
         let edit = editor(all_p)
-        pick_stations_many(core, sh, signals::untracked(stations), batch.sharing, batch.share_waiting, edit.done, watch=pb_watch(edit), adjust=fn() { pb_adjust(edit) }, skipped=all_p.length() - sh.length(), still_here=still_here)
+        pick_stations_many(core, sh, signals::untracked(stations), batch.sharing, batch.share_waiting, edit.done, watch=pb_watch(edit), edit=edit, skipped=all_p.length() - sh.length(), still_here=still_here)
       }
     }, tone=.Plain, pad_x=6.0, busy=fn() { batch.busy.get() || batch.sharing.get() }, disabled=fn() { shareable().is_empty() || batch.busy.get() || stations().is_empty() }, loc="src/sfpages/profiles_batch.pion@stillfail")
     |> ignore
@@ -287,8 +210,8 @@ pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : Pr
     })
     sf::action_box_node(acts, fn() { sf::t("web-pages.profiles.manage.more") }, fn(at) {
       let now = signals::untracked(picked)
-      let any_shared = collections::arr_iter(now).any(fn(r) { can_share_row(r) && settings::flag(Some(r), "shared") })
-      let can_delete = collections::arr_iter(now).any(fn(r) { !settings::flag(Some(r), "machine") })
+      let any_shared = collections::arr_iter(now).any(fn(r) { r.can_share && r.shared })
+      let can_delete = collections::arr_iter(now).any(fn(r) { !r.machine })
       let items : Array[Option[sf::MenuItem]] = []
       if !wide() { items.push(Some(sf::menu_item_of(sf::t("web-pages.profiles.refresh"), refresh, disabled=blocked()))) }
       items.push(Some(sf::menu_item_of(sf::t("web-pages.profiles.batch.stop"), fn() {
@@ -342,17 +265,17 @@ pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : Pr
             sf::panel_switch_row_node(row, fn() { sf::t("web-pages.profiles.bulk.outside", args=[("n", outside().to_string())]) }, fn() { batch.include_hidden.get() }, fn(on) { batch.include_hidden.set(on) })
           })
           for r in selected {
-            sf::panel_switch_row_node(v, fn() { profiles_batch_name(Some(r)) }, fn() { batch.matches(r) }, fn(on) {
+            sf::panel_switch_row_node(v, fn() { r.name }, fn() { batch.matches(r) }, fn(on) {
               if !on {
                 batch.choose(r, false, keep_scope=true)
                 if outside() == 0 { batch.include_hidden.set(false) }
                 return
               }
-              if live_row(pb_key(r)) is Some(now) { if pb_same(now, r) { batch.choose(now, true, keep_scope=true) } }
+              if live_row(r.key) is Some(now) { if pb_same(now, r) { batch.choose(now, true, keep_scope=true) } }
             }, note=fn() {
               let visible_now = collections::arr_iter(visible()).any(fn(x) { pb_same(r, x) })
-              let why = if live_row(pb_key(r)) is None { sf::t("web-pages.profiles.batch.why.offline") } else if visible_now { "" } else { sf::t("web-pages.profiles.bulk.hidden") }
-              pm_station_name(stations(), pb_station(r)) + (if why == "" { "" } else { "  " + why })
+              let why = if live_row(r.key) is None { sf::t("web-pages.profiles.batch.why.offline") } else if visible_now { "" } else { sf::t("web-pages.profiles.bulk.hidden") }
+              pm_station_name(stations(), r.station) + (if why == "" { "" } else { "  " + why })
             })
           }
         })
@@ -400,7 +323,7 @@ pub fn profiles_batch_room(narrow? : Bool) -> Double {
 
 ///|
 /// Centered compact liquid-glass batch action dock capsule inside `parent`.
-fn profiles_batch_dock_box_node(parent : view::View, core : settings::Core, batch : ProfilesBatch, rows : () -> Array[codec::Json], stations : () -> Array[codec::Json], here~ : () -> settings::Here, visible~ : () -> Array[codec::Json], on_edit_one~ : (codec::Json) -> Unit, width? : () -> Double, still_here? : () -> Bool) -> Unit {
+fn profiles_batch_dock_box_node(parent : view::View, core : settings::Core, batch : ProfilesBatch, rows : () -> Array[ProfileRow], stations : () -> Array[codec::Json], here~ : () -> settings::Here, visible~ : () -> Array[ProfileRow], on_edit_one~ : (ProfileRow) -> Unit, width? : () -> Double, still_here? : () -> Bool) -> Unit {
   let still_here = match still_here { Some(v) => v, None => fn() { true } }
 
   // Equal margins share the space the dock gives up when the selection wraps.
@@ -428,7 +351,7 @@ fn profiles_batch_dock_box_node(parent : view::View, core : settings::Core, batc
 ///|
 /// Centered compact floating liquid-glass batch action dock over the foot of `v` (all screen sizes), shown whenever
 /// at least one selectable row in `rows()` is selected without changing the table's height.
-pub fn profiles_batch_foot_node(v : view::View, core : settings::Core, batch : ProfilesBatch, rows : () -> Array[codec::Json], stations : () -> Array[codec::Json], here~ : () -> settings::Here, visible~ : () -> Array[codec::Json], on_edit_one~ : (codec::Json) -> Unit, foot? : () -> Double, width? : () -> Double, still_here? : () -> Bool) -> Unit {
+pub fn profiles_batch_foot_node(v : view::View, core : settings::Core, batch : ProfilesBatch, rows : () -> Array[ProfileRow], stations : () -> Array[codec::Json], here~ : () -> settings::Here, visible~ : () -> Array[ProfileRow], on_edit_one~ : (ProfileRow) -> Unit, foot? : () -> Double, width? : () -> Double, still_here? : () -> Bool) -> Unit {
   let foot = match foot { Some(x) => x, None => fn() { 0.0 } }
   let still_here = match still_here { Some(x) => x, None => fn() { true } }
 

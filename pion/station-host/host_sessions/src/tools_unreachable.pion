@@ -362,30 +362,13 @@ fn note_tools_turn_declared(db : sql_db::Db, owner : TurnOwner, key : String, ru
   }
 }
 
-fn post_no_result_notice(w_opt : Option[World], db : sql_db::Db, data : String, key : String, now_ms : Int64) -> Unit {
-  let lang = failover_words(w_opt, data)
-  let said = lang.tr("station.notice.noResult", [])
-  let code = station_ops::notice_code("station.notice.noResult", failed=true)
-  let _ = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-    let thread = match session_notice_thread(t, key)? { Some(id) => id; None => return Ok(false) }
-    let _ = station_says_in_tx(t, key, thread, said, now_ms, notice=Some(station_store::EntryNotice::coded(code)))?
-    Ok(true)
-  })
-}
-
-fn give_up_tools_unreachable(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, turn : String, since : base_codec::Json, posted_out : Bool, now_ms : Int64) -> Unit {
-  let mut forwarded = false
-  match owner.nudging.get(key) {
-    Some(n) if n.answer.trim() != "" => {
-      let eff_since = if matches_null(n.since) { since } else { n.since }
-      let _ = fallback_reply(db, key, turn, n.answer, eff_since, now_ms)
-      forwarded = true
-    }
-    _ => ()
-  }
+// (a chat just told its account cannot reach the tools is told no more, unless the agent said something)
+fn give_up_tools_unreachable(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, turn : String, posted_out : Bool, now_ms : Int64) -> Unit {
+  let n = owner.nudging.get(key).unwrap_or(Nudging::new())
+  hear_last_words(owner, key, turn, n)
   let _ = owner.nudging.remove(key)
-  if !forwarded && !posted_out {
-    post_no_result_notice(w_opt, db, owner.data, key, now_ms)
+  if n.answer.trim() != "" || !posted_out {
+    turn_gave_up(w_opt, db, owner, key, turn, n.answer, now_ms)
   }
 }
 
@@ -423,18 +406,7 @@ fn handle_tools_unheard_turn_end(
     owner.failover.tools.reset_restarts(key)
     return ToolsNotUnheard
   }
-  // Cancel any warm runner without removing it from `owner.warm`, so `warm_start` waits for it to exit and spawns fresh.
-  owner.failover.tools.clear_process_heard(key)
-  match owner.warm.get(key) {
-    Some(r) => host_runtime::cancel(r.stop)
-    None => ()
-  }
-  // A followed turn can return its runner to left before we receive Ended.
-  end_left_of(owner, key)
-  // Keep tracking a runner that did not exit, but never attach to it for the retry.
-  for id in owner.left.keys() {
-    if owner.left[id].key == key { mark_who_stale(station_drivers::runners_dir(owner.data, "/"), id) }
-  }
+  end_toolless(owner, key)
   let restarts = owner.failover.tools.restarts.get(key).unwrap_or(0)
   if restarts == 0 {
     owner.failover.tools.restarts.set(key, 1)
@@ -466,9 +438,25 @@ fn handle_tools_unheard_turn_end(
     }
     None => {
       let posted_out = maybe_post_tools_out_notice(w_opt, db, owner, key, run.profile, runtime, now_ms)
-      give_up_tools_unreachable(w_opt, db, owner, key, run.turn, sql_db::row_val(row, "started_at"), posted_out, now_ms)
+      give_up_tools_unreachable(w_opt, db, owner, key, run.turn, posted_out, now_ms)
       ToolsGiveUp
     }
+  }
+}
+
+// The process of `key`, which no longer reaches the station's tools, ended: its next turn opens another on them.
+fn end_toolless(owner : TurnOwner, key : String) -> Unit {
+  // Cancel any warm runner without removing it from `owner.warm`, so `warm_start` waits for it to exit and spawns fresh.
+  owner.failover.tools.clear_process_heard(key)
+  match owner.warm.get(key) {
+    Some(r) => host_runtime::cancel(r.stop)
+    None => ()
+  }
+  // A followed turn can return its runner to left before we receive Ended.
+  end_left_of(owner, key)
+  // Keep tracking a runner that did not exit, but never attach to it for the retry.
+  for id in owner.left.keys() {
+    if owner.left[id].key == key { mark_who_stale(station_drivers::runners_dir(owner.data, "/"), id) }
   }
 }
 

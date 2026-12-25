@@ -135,6 +135,43 @@ pub fn small_chat(title : String, session : String) -> codec::Json {
 }
 
 ///|
+/// "chat-suggest": a chat its agent has just answered in full, nothing waiting to be decided: what may be said next is
+/// offered over its composer (fixture_suggested).
+fn suggest_chat() -> codec::Json {
+  let claude = by_agent("anthropic", "claude", "s-c1")
+  match small_chat("发布清单做成页面", "s-c1") {
+    codec::Json::Object(m) => {
+      let o = m.copy()
+      let mine : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("mine", codec::Json::True), ("author", codec::Json::String("lin@example.com"))])
+      o.set("messages", codec::Json::Array([
+        msg(1, "person", by_person("林"), "发布清单现在是一篇文档，每次都有人漏勾，想做成 app 里的一页", "40 分钟前", mine),
+        msg(2, "agent", claude, "看了最近六次发布的记录，漏掉的都是截图和更新说明这两项，签名从没漏过。我先出一个方案，不改代码。", "38 分钟前", collections::ordered_map_new()),
+        msg(3, "person", by_person("林"), "手机上也要能勾", "36 分钟前", mine),
+        msg(4, "agent", claude, "方案写好了：\n\n- 每次发布自动生成一份清单，截图和更新说明没有就不能发\n- 签名和版本号由构建自己勾，不用人管\n- 手机和桌面是同一页，勾选会同步\n\n大约改四个文件。按这个做，还是先看一眼界面草图？", "5 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("ending", codec::Json::String("all_done"))]; collections::ordered_map_from_array(pairs) })),
+      ]))
+      codec::Json::Object(o)
+    }
+    v => v
+  }
+}
+
+///|
+/// What the modes "chat-suggest…" suggest (`chat.suggest`): none in any other, as in a workspace with it off. "-long":
+/// as long as one comes.
+fn fixture_suggested(mode : String) -> codec::Json {
+  let items : Array[String] = if !mode.starts_with("chat-suggest") || mode == "chat-suggest-none" {
+    []
+  } else if mode == "chat-suggest-long" {
+    ["先看草图", "开工，你来实现，手机和桌面一起做，先出前后对比图给我看，再找一个没参与过的人独立复审到没有问题，CI 全绿后直接合入，然后在真实的一次发布里从头走一遍，把漏勾、断网和两个人同时勾这三种情况都试过，有问题就修到好再告诉我，不用每一步都来问"]
+  } else if mode == "chat-suggest-en" {
+    ["show me the sketch first", "go ahead and build it, phone and desktop together, before and after shots first, then get an independent review and merge once CI is green"]
+  } else {
+    ["先看草图", "开工，手机和桌面一起做，先出前后对比图，找人独立复审，CI 全绿后合入"]
+  }
+  codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(collections::arr_map(items, fn(s) { codec::Json::String(s) })))]))
+}
+
+///|
 /// An archived chat's title by its session, as the archive lists it (settings' fixture.mbt fx_archive): "" for none.
 fn archived_title(session : String) -> String {
   match session {
@@ -419,6 +456,8 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
           // (its account's quota spent, and two stations it can go on at; stopped or gone on: neither)
           let quota = with_quota_turn(rich_chat(f.older), true, f.step > 0)
           if f.step > 0 { quota } else { with_switch_station(quota) }
+        } else if f.mode.starts_with("chat-suggest") {
+          suggest_chat()
         } else if f.mode == "chat-done" {
           with_state(rich_chat(f.older), done_state)
         } else if f.mode == "chat-image-coming" {
@@ -1347,6 +1386,7 @@ pub fn fixture_chat_call(f : Fixture, name : String, params : codec::Json) -> Op
     "chat.relayPlaces" => Some(Ok(fix_relay_places()))
     "chat.relay" => Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("place", codec::Json::String("#dev"))]))))
     "chat.skills" => Some(Ok(fix_chat_skills(p)))
+    "chat.suggest" => Some(Ok(fixture_suggested(f.mode)))
     // (chat-cc: a thread its words are copied to ticked or not, as the core keeps it: with_cc reads it)
     // (chat-cc: a thread its words are copied to ticked or not, as the core keeps it: with_cc reads it)
     "chat.cc" => {
@@ -3126,7 +3166,7 @@ pub fn fixture_link_card(name : String, params : collections::OrderedMap[String,
     } else {
       "still.fail"
     }
-    return Some(codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String(title)), ("cwd", codec::Json::String(cwd)), ("line", codec::Json::String(if tid == "term-1" { "左子健 正在输入 · " + cwd } else { "运行中 · " + cwd })), ("link", codec::Json::String("/w/ws1/s/st1/terminal/" + tid)), ("gone", (if (tid == "term-gone") { codec::Json::True } else { codec::Json::False })), ("ended", (if (tid == "term-ended") { codec::Json::True } else { codec::Json::False }))])))
+    return Some(codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String(title)), ("cwd", codec::Json::String(cwd)), ("line", codec::Json::String(if tid == "term-1" { "周知远 正在输入 · " + cwd } else { "运行中 · " + cwd })), ("link", codec::Json::String("/w/ws1/s/st1/terminal/" + tid)), ("gone", (if (tid == "term-gone") { codec::Json::True } else { codec::Json::False })), ("ended", (if (tid == "term-ended") { codec::Json::True } else { codec::Json::False }))])))
   }
   let screen = match params.get("screen") {
     Some(codec::Json::String(s)) => s

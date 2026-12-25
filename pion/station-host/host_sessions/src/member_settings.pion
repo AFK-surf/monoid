@@ -84,10 +84,10 @@ fn config_strict(data : String) -> Option[base_codec::Json] {
   }
 }
 
-// config.json changed: the overview told again (`events.overviewChanged`).
+// A person changed config.json: the overview told again (`events.overviewChanged`).
 fn overview_changed(owner : TurnOwner) -> Unit {
   account_summary_due()
-  if owner.box.try_send(Request::PublishOverview) { wake() }
+  if owner.box.try_send(Request::PersonChangedOverview) { wake() }
 }
 
 fn Remoting::settings_route(self : Remoting, w : World, owner : TurnOwner, pool : WaitPool, ask : host_mesh::MemberAsk, path : String) -> SettingsRouted {
@@ -455,7 +455,7 @@ fn every_changed(owner : TurnOwner) -> Unit {
   let runners = station_drivers::runners_dir(owner.data,"/")
   let now = owner.mono_ms()
   for id in owner.left.keys() {
-    if end_left_runner_hard(runners,id).is_ok() { let _ = owner.left.remove(id) } else { owner.keep_left(id,now) }
+    if end_left_runner_hard(runners,id).is_ok() { owner.left_drop(id) } else { owner.keep_left(id,now) }
   }
 }
 
@@ -472,7 +472,7 @@ struct MemberSettingsJob {
 fn MemberSettingsJob::run(self : MemberSettingsJob) -> Unit {
   match self.plane.switch_origin(MONOID_ORIGIN) {
     Ok(changed) => {
-      if changed && self.box.try_send(Request::PublishOverview) { wake() }
+      if changed && self.box.try_send(Request::PersonChangedOverview) { wake() }
       self.ask.answer(200,"application/json",base_codec::json_stringify(base_codec::json_obj([("origin",base_codec::json_str(MONOID_ORIGIN))])))
     }
     Err((409,_)) => self.ask.answer(409,"application/json",said(409,self.words.tr("station.cloudOrigin.cannot",[])).body)

@@ -4,6 +4,7 @@
 
 import "base_codec"
 import "effect"
+import "i18n"
 import "present"
 import "protocol"
 import "sql"
@@ -408,6 +409,26 @@ test "switch_station: refillsAt is when the chat's own quota is given again, or 
   sws_must(!page([own], sws_stuck("k-re", ",\"profile\":\"p1\"", detail="auth:expired")).contains("refillsAt"), "signed out: no wait")
 }
 
+test "switch_station: gone on, a chat is stuck no more though its last turn is still the failed one" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  sim_db.user_version = Some(store::schema_version())
+  let core = sws_core_with_peer(rt, FileStation::new(), sim_db, OPS_WS, true, "[]")
+  sws_put_accounts(core, "st1", "Willow", [sws_account("p1", [(100, SWS_LATER)])])
+  sws_put_accounts(core, "st2", "Maple", [sws_account("p2", [(16, SWS_LATER)])])
+  let page = fn(id : Int, extra : String) -> String {
+    sws_seed_chat(core, DL_ST, "k-on", sws_stuck("k-on", ",\"profile\":\"p1\"" + extra))
+    lt_page(core, id, "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-on\"}")
+  }
+  let stuck = page(65, "")
+  sws_must(stuck.contains("\"switchStation\":{") && stuck.contains("\"refillsAt\":"), "stuck: " + stuck)
+  for on in [(66, ",\"process\":\"running\""), (67, ",\"pending\":1")] {
+    let shown = page(on.0, on.1)
+    sws_must(!shown.contains("\"switchStation\"") && !shown.contains("\"refillsAt\""), "gone on" + on.1 + ": " + shown)
+  }
+  sws_must(page(68, ",\"process\":\"idle\",\"pending\":0").contains("\"switchStation\":{"), "stuck again")
+}
+
 test "switch_station: a stuck chat's page is made again as a peer's accounts or link move; another chat's is not" {
   let rt = effect::Runtime::new()
   let sim_db = SimAccountDb::new(rt)
@@ -448,4 +469,37 @@ test "switch_station: a stuck chat's page is made again as a peer's accounts or 
   let _ = core.handle_wire("{\"id\":71,\"unsubscribe\":true}")
   core.overview_profile_readings_changed(peer)
   sws_must(!again("k-live"), "no longer shown")
+}
+
+test "switch_station: a station whose account Google refuses is not offered till it is tried again, nor its quota believed then" {
+  let page = fn(limit : String) -> String {
+    let rt = effect::Runtime::new()
+    let sim_db = SimAccountDb::new(rt)
+    sim_db.user_version = Some(store::schema_version())
+    let core = sws_core_with_peer(rt, FileStation::new(), sim_db, OPS_WS, true, "[]")
+    let account = sws_account("g1", [(32, SWS_LATER)], runtimes="[\"agy\"]", models="[\"gemini-4-neon\"]")
+    sws_put_accounts(core, "st2", "Maple", [account.slice(0, account.length() - 1) + limit + "}"])
+    sws_seed_chat(core, DL_ST, "k-team", sws_stuck("k-team", "").replace("\"claude\"", "\"agy\"").replace("claude-sonnet-4-6", "gemini-4-neon"))
+    lt_page(core, 80, "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-team\"}")
+  }
+  let later = SWS_LATER.to_string()
+  sws_must(page("").contains("\"left\":68"), "no limit: by its quota")
+  sws_must(!page(",\"teamLimit\":{\"nextTryAt\":" + later + "}").contains("\"switchStation\""), "refused: nowhere to go")
+  sws_must(!page(",\"teamLimit\":{\"nextTryAt\":" + later + ",\"groups\":{\"gemini\":" + later + "}}").contains("\"switchStation\""), "its own models refused")
+  sws_must(page(",\"teamLimit\":{\"nextTryAt\":" + later + ",\"groups\":{\"3p\":" + later + "}}").contains("\"left\":68"), "the other models' alone")
+  // (these tests' clock stands at 0)
+  let due = page(",\"teamLimit\":{\"nextTryAt\":0,\"groups\":{\"gemini\":0}}")
+  sws_must(due.contains("\"id\":\"st2\"") && !due.contains("\"left\""), "to be tried again: offered, what is left not known: " + due)
+}
+
+test "switch_station: a station with no account for the chat is told in the person's words, from an older station too" {
+  let words = i18n::tr("zh", "station.refused.chat.noAccountThere")
+  for body in [
+    "{\"error\":\"no usable account on target station\",\"errorCode\":{\"key\":\"station.refused.chat.noAccountThere\"}}",
+    "{\"error\":\"no usable account on target station\"}",
+    "{\"error\":\"no usable subscription account on target station\"}",
+  ] {
+    let e = station_http_error("zh", 409, body.to_bytes())
+    sws_must(e.code == "http_409" && e.message == words, e.message)
+  }
 }

@@ -1,5 +1,6 @@
 import "host_native"
 import "base_codec"
+import "host_upkeep"
 
 // A Task Comma asks this connect to run on another station of its workspace (`task.invite` `start.station`,
 // station/src/comma/surface.ts `invitedThere`): what Comma asks of it goes there as `comma.task` (asked by host_sessions
@@ -39,22 +40,24 @@ fn relay_comma_request(
     if station == "" || station == comma_self_station(data) { return false }
     let task = j_str(params, "task").trim()
     if task == "" { ws_send_error(ws, req_id, "task is required"); return true }
-    if j_bool(params, "replace", false) { ws_send_error(ws, req_id, "still.fail does not replace a running task session"); return true }
-    match CommaTasksStore::load_strict(w, store_path) {
+    if j_bool(params, "replace", false) { ws_send_error(ws, req_id, host_upkeep::config_lang(w, data).tr("station.comma.oneModel", [])); return true }
+    match comma_task(store_path, cfg.id, task) {
       Err(e) => { ws_send_error(ws, req_id, e); return true }
-      Ok(st) => match st.get(cfg.id, task) {
+      Ok(found) => match found {
         Some(old) if old.workspace != "" && old.workspace != eff_ws => { ws_send_error(ws, req_id, "task belongs to a different workspace"); return true }
         Some(old) if !old.left && old.extra_str("targetStation") != station => { ws_send_error(ws, req_id, "this Task runs on another station already"); return true }
         _ => ()
       }
     }
-    // Asked there without the station, and with this connect's own runtime where Comma named none, as here.
+    // Asked there without the station, and with this connect's own runtime and model where Comma named none, as here.
     let start : Array[(String, base_codec::Json)] = []
     for pair in start_fs { if pair.0 != "station" { start.push(pair) } }
     if j_str(base_codec::json_obj(start_fs), "runtime").trim() == "" && cfg.bind_runtime != "" {
       let kept : Array[(String, base_codec::Json)] = []
       for pair in start { if pair.0 != "runtime" && pair.0 != "model" { kept.push(pair) } }
       kept.push(("runtime", base_codec::json_str(cfg.bind_runtime)))
+      let own_model = j_str(cfg.bind_json, "model")
+      if own_model != "" { kept.push(("model", base_codec::json_str(own_model))) }
       start.clear()
       for pair in kept { start.push(pair) }
     }
@@ -66,8 +69,8 @@ fn relay_comma_request(
   }
   if method != "task.put" && method != "task.status" && method != "task.leave" && method != "task.posted_file" { return false }
   let task = j_str(params, "task").trim()
-  let rec = match CommaTasksStore::load_strict(w, store_path) {
-    Ok(st) => match st.get(cfg.id, task) { Some(r) => r; None => return false }
+  let rec = match comma_task(store_path, cfg.id, task) {
+    Ok(found) => match found { Some(r) => r; None => return false }
     Err(_) => return false
   }
   let station = rec.extra_str("targetStation")

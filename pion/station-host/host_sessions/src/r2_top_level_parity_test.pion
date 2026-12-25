@@ -212,10 +212,10 @@ test "R2 top-level: actor_handle_ended_with 402 15s->30s->failover, auth recheck
     loaded: Map::new(),
     refused: Map::new(),
     next_id: 2,
-    ready: true,
+    ready: true, waits: CodexWaits::new(),
   }
   let cx_input = RunnerInput::{
-    compact: false, data: dir, profile_home: dir + "/homes/cx1", mcp_url: "http://127.0.0.1:0/mcp",
+    compact: false, data: dir, data_slot: data_slot_of(dir), profile_home: dir + "/homes/cx1", mcp_url: "http://127.0.0.1:0/mcp",
     credential: "tok", model: "gpt-6.2-astra", effort: "", instructions: "", skills_dir: None, ws: "", share: None, resume: "",
     sessions: owner.box, inbox: cx_inbox, events: owner.events, key: "s-cx", turn: "tcx-1",
     stop: host_runtime::CancelToken::new(),
@@ -223,7 +223,7 @@ test "R2 top-level: actor_handle_ended_with 402 15s->30s->failover, auth recheck
   cx_state.turns.set("s-cx", ThreadTurn::{
     request: CodexTurn::{ input: cx_input, options: "{}", prompt: "hello", stop: host_runtime::CancelToken::new(), service_tier: "" },
     turn_id: "ct-1", cancel_at: 0L, interrupt_sent: false, thread_id: "thr-1", restarting: false, fresh: false,
-    started_ms: 0L, first_output_ms: -1L, last_event_ms: 0L, retry_count: 0, last_retry_error: "", overload_retries: 0, overload_first_ms: -1L, overload_notified: false, overload_aborted: false, overload_error: "", live: codex_live_new(),
+    started_ms: 0L, first_output_ms: -1L, last_event_ms: 0L, retry_count: 0, last_retry_error: "", overload_retries: 0, overload_first_ms: -1L, overload_notified: false, overload_aborted: false, overload_error: "", live: codex_live_new(), wait: CodexWait::new(),
   })
   let raw_provider_msg = "The 'gpt-6.2-astra' model is not supported when using Codex with a ChatGPT account."
   let cx_params = match base_codec::json_parse("{\"threadId\":\"thr-1\",\"turn\":{\"id\":\"ct-1\",\"status\":\"failed\",\"error\":{\"message\":\"" + raw_provider_msg + "\",\"codexErrorInfo\":\"badRequest\"}}}") {
@@ -378,7 +378,7 @@ test "R2 top-level: resolve_due_refill honors spent, enabled:false, and ws=NULL 
   // Once cc2 regains quota headroom, resolve_due_refill resumes immediately.
   fo_set_status(db, "cc2", ok_chk, ok_q)
   let r_ok = resolve_due_refill(db, cfg, owner, "s-ref", srow, last, now, mono, home=Some("ws-home"))
-  debug_assert(r_ok == Some(("resume", station_drivers::GO_ON_AFTER_SPENT)), "resolve_due_refill resumes when healthy fallback is eligible")
+  debug_assert(r_ok == Some(("resume", station_drivers::GO_ON_AFTER_REFILL)), "resolve_due_refill resumes when healthy fallback is eligible")
 
   // R3 Counterexample 4: if the only profile with headroom (cc2) is disabled (`enabled: false`) while cc3 is withheld,
   // resolve_due_refill MUST keep waiting (never resurrect disabled profile via default fallback).

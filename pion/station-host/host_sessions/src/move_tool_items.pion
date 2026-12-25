@@ -45,13 +45,11 @@ fn MoveHandle::move_single_repo(self : MoveHandle, w : World, data : String, pla
     Err(e) => { repo_made_unregister(url); return failed_item("repos", item, e) }
     Ok(ans) => {
       if prop(ans, "cloning") is Bool(true) {
-        let waited = waiter.recv_timeout(120000L)
+        // (a stop said before it waited here woke nobody)
+        if self.stopping() || self.usage_stop.load() != 0 { repo_made_stopped() }
+        let waited = repo_made_wait(waiter, url, match station_of(plane, ws, to) { Some(p) => p.1; None => to }, lang, CLONE_WAIT_MS)
         repo_made_unregister(url)
-        match waited {
-          Ok(Some(Ok(_))) => ()
-          Ok(Some(Err(e))) => return failed_item("repos", item, e)
-          _ => return failed_item("repos", item, "clone of " + url + " timed out on target station")
-        }
+        match waited { Ok(_) => (); Err(e) => return failed_item("repos", item, e) }
       } else {
         repo_made_unregister(url)
       }
@@ -882,7 +880,8 @@ fn MoveHandle::back_single_vault_with_deps(self : MoveHandle, w : World, data : 
         ("to", base_codec::json_str(here)),
         ("told", base_codec::json_str(told)),
       ])
-      match self.ask_step(lang, plane, ws, from, req, told) {
+      let came = match self.ask_step(lang, plane, ws, from, req, told) { Ok(_) => chat_back_shown(data, lang, plane, ws, from, ck); Err(e) => Err(e) }
+      match came {
         Ok(_) => {
           done_back.push(named(ck))
           self.finish_chat_back_with(

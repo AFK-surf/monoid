@@ -109,8 +109,13 @@ fn refuse_stopping(req : Request, data : String = "") -> Unit {
   }
 }
 
-fn drain_stopping_request(owner : TurnOwner, req : Request) -> Unit {
+fn drain_stopping_request(w : Option[World], db : sql_db::Db, owner : TurnOwner, req : Request) -> Unit {
   match req {
+    // (told as the station stops: handed to the next process with the session's other notices)
+    StationNotice(key, text) => match owner.notices.push(db, key, text, remote_now()) {
+      Ok(_) => ()
+      Err(e) => match w { Some(ww) => io_eprintln(ww, "could not keep a station notice: " + e.message); None => () }
+    }
     Release(k) => owner.rooms.end(k)
     ReleaseStopped(k) => owner.rooms.end_stopped(k)
     CascadeDeleteDone(op_id, rep) => finish_cascade_delete_done(owner, op_id, rep)

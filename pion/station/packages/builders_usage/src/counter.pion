@@ -290,7 +290,11 @@ fn should_flush_pending(pending_calls : Int, pending_writes : Int) -> Bool {
   pending_calls >= WRITE_BATCH || pending_writes >= WRITE_BATCH
 }
 
+/// What was read written, unless the pass is told to stop (`ShellClient::going`): then a read a stop cut short may have
+/// passed for a file's end, so nothing more of this pass is kept, its positions and `through` least of all, and the next
+/// process counts on from those written.
 fn Counter::flush(self : Counter) -> Result[Int, String] {
+  self.client.going()?
   let pending = self.pending
   self.pending = []
   self.pending_calls = 0
@@ -479,6 +483,7 @@ fn Counter::timed_again(
   }
   let timed : Array[(String, Double, Double)] = []
   match read_from(self.client, path, 0.to_int64(), fn(part : Part) -> Result[Bool, String] {
+    self.client.going()?
     let secs = sections_of(part, cut)
     for si in 0..<secs.length() {
       let (bytes, from, offset, _) = secs[si]
@@ -503,8 +508,10 @@ fn Counter::timed_again(
     Ok(_) => ()
     Err(e) => return Err(e)
   }
+  // (the file's speed says it was timed whole)
+  self.client.going()?
   let saved_speed = kept_speed_for(runtime, state.speed)
-  let earliest = match record_timed(self.db, timed, saved_speed, path, was_path, upto, self.pace) {
+  let earliest = match record_timed(self.db, timed, saved_speed, path, was_path, upto, self.pace, going=fn() -> Result[Unit, String] { self.client.going() }) {
     Ok(e) => e
     Err(e) => return Err(e)
   }
@@ -529,6 +536,7 @@ fn Counter::read_file(
   since : Double,
 ) -> Result[Int, String] {
   let client = self.client
+  client.going()?
   let previous = match was { Some(w) if w.path == path => w.offset.to_int64(); _ => 0L }
   let marker = match was { Some(w) if w.path == path => w.anchor.unwrap_or(""); _ => "" }
   let mar = if runtime == "mar" {
@@ -589,6 +597,8 @@ fn Counter::read_file(
     }
     None => false
   }
+  // (an anchor a stop cut short is no sign that the file was replaced)
+  client.going()?
   let before = match was {
     Some(w) => {
       if replaced {
@@ -781,6 +791,7 @@ fn Counter::read_file(
     None => false
   }
   let take_part = fn(part : Part) -> Result[Bool, String] {
+    client.going()?
     let secs = sections_of(part, cut)
     for si in 0..<secs.length() {
       let (bytes, from, offset, followed) = secs[si]

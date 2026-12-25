@@ -1,4 +1,6 @@
+import "base_codec"
 import "codec"
+import "core_bus"
 
 // How a station is reached as its rows say it (station_peek.pion `station_via`, `station_updating`): one gone for its
 // update is never said 离线.
@@ -27,14 +29,22 @@ test "a station down for its update is updating, not offline; one simply down is
 }
 
 ///|
+fn via_station(json : String) -> Option[core_bus::TypedStationView] {
+  match base_codec::json_parse(json) {
+    base_codec::JsonParseResult::Ok(j) => Some(core_bus::typed_station_from_base(j))
+    _ => panic("bad json")
+  }
+}
+
+///|
 test "a station's card opened from a chat's capsule while it updates has the muted dot of one coming back, not red" {
-  let updating = via_row("{\"online\":false,\"problems\":[{\"key\":\"updating\",\"level\":\"amber\",\"text\":\"正在更新\"}]}")
+  let updating = via_station("{\"online\":false,\"problems\":[{\"key\":\"updating\",\"level\":\"amber\",\"text\":\"正在更新\"}]}")
   // (the chat says it is down, as its capsule's note: the card still says it comes back)
   if station_peek_dot(updating, "Maple 正在更新，马上回来") != "waiting" { panic("updating, from a chat: \{station_peek_dot(updating, "x")}") }
   if station_peek_dot(updating, "") != "waiting" { panic("updating: \{station_peek_dot(updating, "")}") }
-  let down = via_row("{\"online\":false,\"problems\":[{\"key\":\"offline\",\"level\":\"red\",\"text\":\"离线\"}]}")
+  let down = via_station("{\"online\":false,\"problems\":[{\"key\":\"offline\",\"level\":\"red\",\"text\":\"离线\"}]}")
   if station_peek_dot(down, "") != "error" { panic("down") }
-  let up = via_row("{\"online\":true,\"way\":{\"via\":\"direct\"}}")
+  let up = via_station("{\"online\":true,\"way\":{\"via\":\"direct\"}}")
   if station_peek_dot(up, "") != "online" { panic("up") }
   if station_peek_dot(up, "离线") != "error" { panic("the chat says it is down") }
 }

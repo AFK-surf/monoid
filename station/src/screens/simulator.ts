@@ -14,7 +14,7 @@ import { join } from "node:path";
 import type { HelperApp } from "../helper/app.ts";
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
-import { HelperView } from "./desktop.ts";
+import { type HelperError, HelperView } from "./desktop.ts";
 import { CaptureStrikes } from "./capture-strikes.ts";
 import { ScreenRefused } from "./hub.ts";
 import { SimDebug } from "./sim-debug.ts";
@@ -381,21 +381,27 @@ export class Simulator implements ScreenSource {
     // preview: a card that also takes a video still gets JPEGs).
     const codec = codecFor(options, ["h265", "h264", "jpeg"]);
     if (codec === undefined) throw new ScreenRefused(415, "station.screen.codec", { codec: "H.264, JPEG" });
-    const socket = await this.#helper.connect({ op: "simulator.view", udid: this.#device.udid, codec, maxWidth: options.maxWidth, maxHeight: options.maxHeight, ...(options.bitrate ? { bitrate: Math.round(options.bitrate) } : {}), ...(options.fps ? { fps: options.fps } : {}) });
-    const view = new HelperView(codec, socket, () => this.#views.delete(view), new SimInput(), "CoreSimulator");
-    this.#views.add(view);
-    let stop = () => {};
-    try {
-      // (the helper's own wait on the device, given up on: the view closed below, its socket with it)
-      const late = new Promise<never>((_, reject) => (stop = this.#opening.after(this.#opening.ms, () => reject(new Error(`the simulator's view did not open in ${this.#opening.ms} ms`)))));
-      await Promise.race([view.ready, late]);
-      return view;
-    } catch (error) {
-      view.close();
-      log.warn("screens", "a simulator's view did not open", { udid: this.#device.udid, error: (error as Error).message });
-      throw new ScreenRefused(503, "station.screen.failed", { said: (error as Error).message });
-    } finally {
-      stop();
+    for (let attempt = 0; ; attempt++) {
+      const socket = await this.#helper.connect({ op: "simulator.view", udid: this.#device.udid, codec, maxWidth: options.maxWidth, maxHeight: options.maxHeight, ...(options.bitrate ? { bitrate: Math.round(options.bitrate) } : {}), ...(options.fps ? { fps: options.fps } : {}), ...(options.chroma ? { chroma: options.chroma } : {}) });
+      const view = new HelperView(codec, socket, () => this.#views.delete(view), new SimInput(), "CoreSimulator");
+      this.#views.add(view);
+      let stop = () => {};
+      try {
+        // (the helper's own wait on the device, given up on: the view closed below, its socket with it)
+        const late = new Promise<never>((_, reject) => (stop = this.#opening.after(this.#opening.ms, () => reject(new Error(`the simulator's view did not open in ${this.#opening.ms} ms`)))));
+        await Promise.race([view.ready, late]);
+        return view;
+      } catch (error) {
+        view.close();
+        stop();
+        // The helper starts itself again (as a newer version): asked once more as it is back, as a desktop's view is.
+        const { code, pid } = error as HelperError;
+        if (code === "restart" && attempt === 0 && (await this.#helper.again(pid))) continue;
+        log.warn("screens", "a simulator's view did not open", { udid: this.#device.udid, error: (error as Error).message });
+        throw new ScreenRefused(503, "station.screen.failed", { said: (error as Error).message });
+      } finally {
+        stop();
+      }
     }
   }
 

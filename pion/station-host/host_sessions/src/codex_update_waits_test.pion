@@ -1,0 +1,90 @@
+// What happens while a chat waits for its Codex to be updated (codex_update.pion): other turns on its account, a move
+// waiting for the chat, a person's stop, the station's.
+
+import "base_codec"
+import "host_runtime"
+import "station_sys"
+
+fn cuw_outcome(rig : CxuRig) -> String {
+  let t = ma_row(rig.st.db, "SELECT COALESCE(outcome,'') AS outcome,COALESCE(detail,'') AS detail FROM turns WHERE id='t'")
+  text_column(t, "outcome") + "|" + text_column(t, "detail")
+}
+
+test "codex too old: the app-server is replaced though another chat's turn began on it meanwhile" (w : World) {
+  station_sys::set_world(w)
+  let rig = cxu_rig("codex-update-other")
+  rig.end("t", 100L)
+  let ask = rig.asked()
+  rig.owner.active.set("other", r2_make_run("old", "t2", []))
+  rig.owner.accounts.set("old", rig.owner.accounts["old"].assign(rig.owner, "other", "t2"))
+  rig.answer(ask, "{}", 200L)
+  debug_assert(rig.starts.length() == 1 && rig.starts[0].ends_with("|false"), "goes on on a new one: " + rig.starts.join(","))
+  let mut kept = false
+  for id in rig.owner.accounts.keys() { if rig.owner.accounts[id].serves("other", "t2") { kept = rig.owner.accounts[id].draining.load() != 0 } }
+  debug_assert(kept, "the other turn ends where it runs")
+  rig.close()
+}
+
+test "codex too old: a move waiting for the chat goes on at once when nothing begins after the update" (w : World) {
+  station_sys::set_world(w)
+  let rig = cxu_rig("codex-update-move")
+  rig.end("t", 100L)
+  let ch : Channel[HoldOutcome] = Channel::new(1)
+  handle_hold_all_or_wait(rig.st.db, waiting_jobs(rig.owner.data), rig.owner, ["s"], ch)
+  let told = match ch.try_recv() { Ok(Some(WaitTurn("s", _, told))) => told; _ => panic("the move waits for the turn") }
+  let ask = rig.asked()
+  debug_assert(!(told.try_recv() is Ok(Some(_))), "still waiting")
+  jno_must_run(rig.st.db, "UPDATE sessions SET archived_at=150 WHERE key='s'", [])
+  rig.answer(ask, "{}", 200L)
+  debug_assert(rig.starts.length() == 0 && !has_suspended_turn(rig.owner, "s"), "nothing begun")
+  debug_assert(told.try_recv() is Ok(Some(true)), "told at once")
+  debug_assert(int_column(ma_row(rig.st.db, "SELECT running FROM sessions WHERE key='s'"), "running") == 0L, "and not running")
+  rig.close()
+}
+
+test "codex too old: a person's stop ends the turn as stopped, the update's answer starting nothing" (w : World) {
+  station_sys::set_world(w)
+  let rig = cxu_rig("codex-update-stop")
+  rig.end("t", 100L)
+  let ask = rig.asked()
+  debug_assert(stop_session_at(rig.st.db, rig.owner, "s", waiting_jobs(rig.owner.data), 150L, fn() { Ok(()) }).is_ok(), "stopped")
+  debug_assert(cuw_outcome(rig).starts_with("aborted|"), cuw_outcome(rig))
+  rig.answer(ask, "{}", 200L)
+  debug_assert(rig.starts.length() == 0 && !rig.owner.active.contains("s") && rig.codes() == ["codexUpdating"], "nothing begun or said: " + rig.codes().join(","))
+  rig.close()
+}
+
+test "codex too old: the station stopping ends the turn itself, never waiting for the update's answer" (w : World) {
+  station_sys::set_world(w)
+  let rig = cxu_rig("codex-update-station-stop")
+  rig.end("t", 100L)
+  let ask = rig.asked()
+  settle_auth_recheck_for_handover(w, rig.engine, rig.st.db, rig.owner)
+  debug_assert(!has_suspended_turn(rig.owner, "s") && cuw_outcome(rig).contains("station stopped"), "ended as the station stops: " + cuw_outcome(rig))
+  rig.answer(ask, "{\"why\":\"late\"}", 200L)
+  debug_assert(rig.starts.length() == 0 && !rig.codes().contains("codexUpdateFailed"), "a late answer is dropped: " + rig.codes().join(","))
+  rig.close()
+}
+
+test "codex too old: a message given to the turn and not read is held when the update failed, never given to the old Codex at once" (w : World) {
+  station_sys::set_world(w)
+  let rig = cxu_rig("codex-update-unread")
+  let db = rig.st.db
+  jno_must_run(db, "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(900,'chat','CHAT','900',1)", [])
+  jno_must_run(db, "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(900,'s','chat',1)", [])
+  jno_must_run(db, "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(900,1,'900.1','message','person','lin@example.com','and now?',90)", [])
+  jno_must_run(db, "INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(900,1,'s',NULL)", [])
+  let run = rig.owner.active["s"]
+  let noop = fn(_ : String, _ : host_runtime::CancelToken, _ : host_runtime::Mailbox[Request]) -> Unit {}
+  rig.owner.active_drop("s")
+  let batches = match deliver_pending_prepare(db, rig.owner, noop) { Ok(bs) => bs; Err(e) => panic(e) }
+  debug_assert(batches.length() == 1, "one message waits")
+  let b = batches[0]
+  run.queue.written.push(WrittenInput::{ seq: 1, pending: PendingInput::{ deliveries: b.deliveries, notices_upto: b.notices_upto, choices: [], widgets: [], moved: false, newest: b.newest() }, text: "" })
+  rig.owner.active.set("s", run)
+  rig.end("t", 100L)
+  rig.answer(rig.asked(), "{\"why\":\"npm ERR! ENOSPC\"}", 200L)
+  debug_assert(rig.codes() == ["codexUpdating", "codexUpdateFailed"], rig.codes().join(","))
+  debug_assert(rig.owner.failed_input.get("s") == Some(b.newest()), "held until a person says more")
+  rig.close()
+}

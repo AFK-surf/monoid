@@ -24,3 +24,31 @@ test "cached writing created inside a stopped scope stays live across probe comm
   watch.stop()
   writings_reset()
 }
+
+///|
+test "a draft first asked for as a reaction runs again is followed by it, words told after shown; the one it left let go of, and it whole once the reaction stops" {
+  writings_reset()
+  let src = made_source()
+  let key = signals::signal("ws1/st1:first")
+  let seen = signals::ref_new("")
+  let made : Array[Writing] = []
+  let stop = signals::effect(fn() {
+    let w = writing(src, key.get())
+    made.push(w)
+    seen.v = "\{seen.v}|\{w.text.get()}"
+  })
+  key.set("ws1/st1:second")
+  if made.length() != 2 { panic("ran \{made.length()} times") }
+  if made[0].text.watched() || made[0].following.watched() { panic("the draft it left is still followed") }
+  if !made[1].text.watched() || !made[1].following.watched() { panic("the draft it went on to is not followed") }
+  made[1].state.text.set("hello")
+  if seen.v != "|||hello" { panic("shown \{seen.v}") }
+  stop()
+  if made[1].text.watched() || made[1].following.watched() { panic("followed with no reader left") }
+  // (kept past the reaction that made it: read again, it follows again)
+  let again = signals::effect(fn() { seen.v = "\{seen.v}|\{made[1].text.get()}" })
+  made[1].state.text.set("later")
+  if seen.v != "|||hello|hello|later" { panic("read again: \{seen.v}") }
+  again()
+  writings_reset()
+}

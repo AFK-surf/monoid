@@ -223,7 +223,7 @@ test("a relay the cloud kept as the workspace's own is not taken for still.fail'
   stop();
 });
 
-test("one of still.fail's relays another workspace of the station's added as its own stays still.fail's here, turned off and on (2026-11-16, Hypershell's 上海: `no such way`)", async () => {
+test("one of still.fail's relays another workspace of the station's added as its own stays still.fail's here, turned off and on (2026-11-16, Exampleorg's 上海: `no such way`)", async () => {
   const PVG = "https://relay.pvg.test:8445";
   const OTHER = "01HYYYYYYYYYYYYYYYYYYYYYYY";
   const data = mkdtempSync(join(tmpdir(), "ways-"));

@@ -1,0 +1,30 @@
+// A notice this station can never take is refused for good, so the Hub's mailbox stops giving it; one its store could not
+// look at comes again.
+
+import "base_codec"
+import "sql_db"
+import "station_sys"
+
+fn pjt_notice(db : sql_db::Db) -> PeerLetterOutcome {
+  let ask = base_codec::json_obj([
+    ("method", base_codec::json_str("session.notice")), ("session", base_codec::json_str("chat:c-gone")),
+    ("to", base_codec::json_str("chat:c-leader")), ("state", base_codec::json_str("need_human")),
+  ])
+  peer_judged(peer_notice_at(db, cso_cloud("station-a"), "ws-1", "station-b", ask, fn(_ : String) -> Unit { () }, fn(_ : String, _ : String) -> Unit { () }))
+}
+
+test "a notice of a chat nobody here opened is refused for good, one the store failed on comes again" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = cso_station("judged")
+  let _ = csh_chat_seed_native(db, dir, "chat:c-leader", "ws-1", 1)
+  match pjt_notice(db) {
+    AnsweredRejected(why) => debug_assert(why.contains("opened no chat chat:c-gone"), "says why: " + why)
+    _ => panic("a notice that can never be taken must be refused for good")
+  }
+  debug_assert(db.exec("ALTER TABLE opened_chats RENAME TO opened_chats_away").is_ok(), "the store broken")
+  match pjt_notice(db) {
+    Answered(Err(_)) => ()
+    _ => panic("a store's error must stay one to try again")
+  }
+  db.close()
+}

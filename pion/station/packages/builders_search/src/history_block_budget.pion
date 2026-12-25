@@ -1,0 +1,127 @@
+// Which filter a search asks of a transcript, and how much time it gives to reading blocks (`history_block_store.pion`).
+//
+// The time decides only whether a block is read. One not read says "may be there", so the transcript is read as if it
+// had no filter: what a search finds is the same whatever the time says.
+//
+// Reading blocks for a filter that then does not rule its transcript out is lost time. A search may lose
+//
+//   lost + next <= (scan + whole) * 2% + saved / 2
+//
+// - `lost`: what filters that ruled nothing out took so far; `next`: what one more like the last would take.
+// - `scan`: what this search spent reading and matching transcripts; `whole`: what reading the one at hand would take,
+//   at this search's own pace. So a search that reads much may ask much, and one large transcript pays for its own filter.
+// - `saved`: what the filters that did rule a transcript out spared. Half of it may be lost again, so a search whose
+//   words are in most transcripts but not in all goes on asking, and always keeps at least half of what it gained.
+//
+// 2% was picked from measurements; the three below were not varied: each has a reason that does not hang on its size.
+
+/// The share of a search's reading that may be lost, in percent.
+let BLOCK_FILTER_LOSS_PERCENT : Int64 = 2L
+
+/// The part of what was saved that may be lost again (one in this many): over 1, so a gain stays a gain; 2 as the plainest
+/// such number.
+let BLOCK_FILTER_SAVED_PART : Int64 = 2L
+
+/// Text a search has read before its own pace is trusted: from less, one slow open would set it.
+let BLOCK_FILTER_PACE_BYTES : Int64 = 1048576L
+
+/// The pace before that: 3 us for 10,000 bytes, a fast disk's and so a guess that allows less rather than more.
+let BLOCK_FILTER_PACE_US : Int64 = 3L
+
+let BLOCK_FILTER_PACE_FOR : Int64 = 10000L
+
+/// An asking under this many microseconds read no block (all were in memory), and says nothing of what reading takes.
+let BLOCK_FILTER_READ_US : Int64 = 10L
+
+/// What one asking that reads is taken to need before there was one.
+let BLOCK_FILTER_FIRST_US : Int64 = 60L
+
+/// The most text of a transcript its reading is counted as: one part of `text_next`, as a search that finds its words
+/// often stops after the first.
+let BLOCK_FILTER_WHOLE_BYTES : Int64 = 8388608L
+
+/// One search's asking: what it asks, and the time it took.
+struct BlockFilterBudget {
+  mut plan : Option[BlockFilterPlan]
+  mut lost_us : Int64
+  mut saved_us : Int64
+  mut next_us : Int64
+}
+
+fn BlockFilterBudget::new() -> BlockFilterBudget {
+  BlockFilterBudget::{ plan: None, lost_us: 0L, saved_us: 0L, next_us: BLOCK_FILTER_FIRST_US }
+}
+
+/// What reading a transcript of `size` bytes would take a search that read `read_bytes` in `scan_us`.
+fn block_filter_whole_us(size : Int64, scan_us : Int64, read_bytes : Int64) -> Int64 {
+  let part = if size > BLOCK_FILTER_WHOLE_BYTES { BLOCK_FILTER_WHOLE_BYTES } else { size }
+  if read_bytes >= BLOCK_FILTER_PACE_BYTES {
+    part * scan_us / read_bytes
+  } else {
+    part * BLOCK_FILTER_PACE_US / BLOCK_FILTER_PACE_FOR
+  }
+}
+
+fn BlockFilterBudget::may_read(self : BlockFilterBudget, scan_us : Int64, whole_us : Int64) -> Bool {
+  self.lost_us + self.next_us <= (scan_us + whole_us) * BLOCK_FILTER_LOSS_PERCENT / 100L + self.saved_us / BLOCK_FILTER_SAVED_PART
+}
+
+/// Counts an asking that took `dt` microseconds.
+fn BlockFilterBudget::spent(self : BlockFilterBudget, answer : FilterAnswer, may_read : Bool, dt : Int64, whole_us : Int64) -> Unit {
+  if answer is FilterAnswer::Absent {
+    if whole_us > dt {
+      self.saved_us = self.saved_us + whole_us - dt
+    }
+  } else if !(answer is FilterAnswer::Missing || answer is FilterAnswer::Changed) || dt > BLOCK_FILTER_READ_US {
+    self.lost_us = self.lost_us + dt
+    if may_read && dt > BLOCK_FILTER_READ_US {
+      self.next_us = dt
+    }
+  }
+}
+
+/// Asks the filter of 1 MiB and more of text. `size`: of the file, a packed one's own (its text is more, so this allows
+/// less). `scan_us` and `read_bytes`: what the search's reading took so far.
+fn BlockFilterBudget::ask(
+  self : BlockFilterBudget,
+  path : String,
+  st : HistFileStamp,
+  ms : Array[WordMatcher],
+  scan_us : Int64,
+  read_bytes : Int64,
+  wall_ms : Int64,
+  now_us : () -> Int64,
+) -> FilterAnswer {
+  let plan = match self.plan {
+    Some(p) => p
+    None => {
+      let p = BlockFilterPlan::of(ms)
+      self.plan = Some(p)
+      p
+    }
+  }
+  let whole = block_filter_whole_us(st.size, scan_us, read_bytes)
+  let may_read = self.may_read(scan_us, whole)
+  let t0 = now_us()
+  let answer = block_filter_ask(path, st, plan, may_read, wall_ms)
+  self.spent(answer, may_read, now_us() - t0, whole)
+  answer
+}
+
+/// `history_prefilter.pion`'s answer, and whether the entry it let go was of the transcript as it was.
+fn small_filter_ask(path : String, st : HistFileStamp, ms : Array[WordMatcher]) -> FilterAnswer {
+  let (had, said) = HISTORY_PREFILTER.with_lock(fn(c : BloomCache) -> (Bool, Option[Bool]) {
+    let had = c.index.contains(path)
+    (had, c.lookup_skip(path, st, ms))
+  })
+  match said {
+    Some(true) => FilterAnswer::Absent
+    Some(false) => FilterAnswer::Maybe
+    None => if had { FilterAnswer::Changed } else { FilterAnswer::Missing }
+  }
+}
+
+/// Whether the background has something to do for either kind of filter.
+pub fn history_filter_work_pending() -> Bool {
+  hist_prefilter_pending_count() > 0 || block_filter_uses_due()
+}

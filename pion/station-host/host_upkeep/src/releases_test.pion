@@ -26,6 +26,7 @@ test "POSIX release staging ignores TEMP and TMP" {
 }
 
 test "release staging creates and removes a private directory" (w : World) {
+  station_sys::set_world(w)
   let dir = match staging_dir(w) { Ok(d) => d; Err(e) => panic(e) }
   let removed = station_sys::rmdir(dir)
   debug_assert(removed && !fs_exists(w, dir), "remove staging directory")

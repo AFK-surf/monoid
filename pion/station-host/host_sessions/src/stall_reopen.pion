@@ -7,7 +7,8 @@ let AUTH_REOPEN_MOST : Int = 32
 let UNHEARD_REOPEN_MOST : Int = 3
 
 fn auth_reopen_message(error : String) -> String {
-  if error.starts_with(ACP_LENT_REOPEN) { error.slice(ACP_LENT_REOPEN.length(), error.length()) } else { error }
+  for mark in [ACP_LENT_REOPEN, CODEX_REOPEN] { if error.starts_with(mark) { return error.slice(mark.length(), error.length()) } }
+  error
 }
 
 fn next_auth_reopen(count : Int, most~ : Int = AUTH_REOPEN_MOST) -> Option[Int] {
@@ -28,6 +29,7 @@ fn auth_reopened(
   now_ms : Int64,
   on_start~ : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]] = None,
 ) -> Bool {
+  if error.starts_with(CODEX_REOPEN) { return codex_reopened(w_opt, s_opt, engine, db, owner, key, run, now_ms, on_start) }
   let unheard = agent_unheard(error)
   if !unheard && !error.starts_with(ACP_LENT_REOPEN) {
     let _ = owner.failover.auth_reopens.remove(key)
@@ -45,7 +47,7 @@ fn auth_reopened(
   // Written acknowledges the input attached to this prompt. A continuation cannot stand in for it.
   let prompt = if run.opening && run.prompt != "" { run.prompt }
   else if run.opening { return false }
-  else { user_line(if unheard { station_drivers::GO_ON_AFTER_UNHEARD } else { station_drivers::GO_ON_AFTER_AUTH }) }
+  else { user_line(with_unread_words(if unheard { station_drivers::GO_ON_AFTER_UNHEARD } else { station_drivers::GO_ON_AFTER_AUTH }, words_unread(owner, key, run))) }
   owner.failover.auth_reopens.set(key, next)
   // (its process ended before the turn after it opens one anew: warm.pion `warm_start` waits for it)
   match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }

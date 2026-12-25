@@ -27,7 +27,7 @@ test "a lend in flight stands through its host's share.changed, and is refused o
   let profs = "[{\"id\":\"cc\",\"name\":\"Claude\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/cc\",\"env\":{}}]"
   let a = mesh.add_station(a_id, "w", profs, false, "slg-cc")
   let b = mesh.add_station(b_id, "w", "[]", false, "slg-cc")
-  a.sharing.sessions = Some((Channel::new(16), Channel::new(4), 0L))
+  a.sharing.sessions = Some((Channel::new(16), 0L))
   let home_a = a.data + "/homes/cc"
   debug_assert(station_sys::mkdir_p(home_a), "mkdir claude home")
   let now = sh_now(None)

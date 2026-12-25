@@ -276,11 +276,11 @@ fn codec(epoch : Epoch) -> station_fs_ops::Codec {
 }
 
 /// (error, json) of an op taken already, as a shell's completion carries them.
-fn answer_of(epoch : Epoch, op : String, json : String, bytes : Option[Bytes]) -> (String, String) {
+fn answer_of(epoch : Epoch, op : String, json : String, bytes : Option[Bytes], stopped : () -> Bool = fn() -> Bool { false }) -> (String, String) {
   let r = match world() {
     Some(w) =>
     match station_fs_ops::parse_args(json) {
-      Ok(a) => station_fs_ops::run(w, codec(epoch), op, a, bytes)
+      Ok(a) => station_fs_ops::run(w, codec(epoch), op, a, bytes, stopped=stopped)
       Err(e) => Err(e)
     }
     None => Err(op + " needs host_shim::set_world")
@@ -291,19 +291,19 @@ fn answer_of(epoch : Epoch, op : String, json : String, bytes : Option[Bytes]) -
   }
 }
 
-fn run_local(op : String, json : String, bytes : Option[Bytes]) -> (String, String) {
+fn run_local(op : String, json : String, bytes : Option[Bytes], stopped : () -> Bool = fn() -> Bool { false }) -> (String, String) {
   match take_local() {
     None => (station_fs_ops::STOPPED, "")
     Some(epoch) => {
-      let out = answer_of(epoch, op, json, bytes)
+      let out = answer_of(epoch, op, json, bytes, stopped)
       settle_local(epoch)
       out
     }
   }
 }
 
-fn sync_local(op : String, json : String) -> String {
-  let (error, answer) = run_local(op, json, None)
+fn sync_local(op : String, json : String, stopped : () -> Bool) -> String {
+  let (error, answer) = run_local(op, json, None, stopped=stopped)
   if error.length() > 0 {
     return station_fs_ops::envelope(Err(error))
   }
@@ -330,6 +330,17 @@ pub fn text_clean_eof_kind_local(id : Int64) -> Option[Bool] {
   let res = station_fs_ops::text_clean_eof_kind(id)
   settle_local(epoch)
   res
+}
+
+/// `station_fs_ops::text_handle_stamp` of reader `id`, as `text_stat_stamp_local` gives a path's. `None` when `world()` is
+/// unset or draining too; does not increment `LOCAL_TEXT_OPS`.
+pub fn text_handle_stamp_local(id : Int64) -> Option[(Bool, Int64, Int64, Int64, Int, Int64, Int)] {
+  let w = world()?
+  let epoch = take_local()?
+  let stamp = station_fs_ops::text_handle_stamp(w, id)
+  settle_local(epoch)
+  let st = stamp?
+  Some((st.is_zst, st.size, st.ino, st.mtime_ms, st.mtime_nsec, st.ctime_ms, st.ctime_nsec))
 }
 
 /// Stat a transcript path (or `.zst` fallback) directly in-process when a `World` is set and not draining.

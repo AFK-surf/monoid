@@ -1,0 +1,9 @@
+test "Garden's suggestions are read as given, blank ones left out, anything else an error" {
+  match garden_suggested("{\"items\":[\"按这个方案做\",\" \",\"开工，先出前后图\"]}") {
+    Ok(xs) => if xs != ["按这个方案做", "开工，先出前后图"] { panic("items") }
+    Err(_) => panic("refused")
+  }
+  for body in ["", "{}", "{\"items\":\"x\"}", "[]"] {
+    if garden_suggested(body) is Ok(_) { panic("taken: " + body) }
+  }
+}

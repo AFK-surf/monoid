@@ -4,6 +4,7 @@ import "host_devices"
 import "host_http"
 import "host_runtime"
 import "host_sessions"
+import "host_upkeep"
 import "host_vault"
 import "json"
 import "station_common"
@@ -166,7 +167,7 @@ fn execute_ui_ask(
     }
     "logins.logins" => ui_ok(base_codec::json_arr([]))
     "screens.list" => {
-      let sc = ctx.connects.desktop_screens()
+      let sc = ctx.connects.desktop_screens(host_upkeep::config_lang(w, ctx.data))
       ui_ok(base_codec::json_get(sc, "screens").unwrap_or(base_codec::json_arr([])))
     }
     "browser.status" => {

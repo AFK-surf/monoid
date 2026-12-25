@@ -757,6 +757,8 @@ export class Hub {
   /// Sessions whose turns were cut off by a non-update restart and still await manual resume or dismissal.
   private readonly interruptedByRestart = new Set<string>();
   private interruptedHook: (() => void) | null = null;
+  /// Told of a session whose process began or stopped running (its chat row is read again: `Events.runMoved`).
+  onRunMoved: ((key: string) => void) | null = null;
   /// Whether its drivers hold every agent's process of this station's that goes on (`ownsRunner`): from the end of
   /// `takeUp` to a handover or the end.
   private holdsRunners = false;
@@ -1735,7 +1737,9 @@ export class Hub {
     await Promise.all(ending);
   }
 
+  /// (its drivers told in the step that found it nobody's: none takes it up in between)
   private endRunnerOf(info: RunnerInfo): Promise<unknown> {
+    for (const driver of this.drivers.values()) driver.endingRunner?.(info);
     return this.options.endRunner ? this.options.endRunner(info) : endRunner(this.config().dataDir, info.id, "a runtime process nobody took up", info);
   }
 
@@ -4483,7 +4487,13 @@ export class Hub {
     const program = this.program();
     // (the program is built for every system the station runs on: a checkout that did not build it cannot run a session)
     if (program === null) throw new Error("the station's reader is not built here (pion/station/scripts/build.sh): no session can run");
+    let ran = false;
     const actor = program.actor(row.key, runtime, this.deps, () => {
+      const runs = this.actors.get(row.key)?.processState() === "running";
+      if (runs !== ran) {
+        ran = runs;
+        this.onRunMoved?.(row.key);
+      }
       this.syncActiveSlots(row.key);
       this.modelServerChange(row.key);
     });

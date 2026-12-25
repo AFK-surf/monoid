@@ -14,7 +14,7 @@ fn mcpd_manager() -> ManagedMcp {
     roster_latch: host_mesh::RosterLatch::new(),
     local_snapshots: Mutex::new(Map::new()), dynamic_snapshots: Mutex::new(Map::new()), peer_catalog: Mutex::new(Map::new()),
     peer_synced: Mutex::new(Map::new()), refresh: None, versions: peer_versions(), peer_last_attempt: Mutex::new(Map::new()),
-    last_broadcast: Mutex::new(Map::new()), persist_lock: Mutex::new(0),
+    last_broadcast: Mutex::new(Map::new()), view_marks: Mutex::new(None), persist_lock: Mutex::new(0),
     calls: AtomicInt::new(0),
   }
 }

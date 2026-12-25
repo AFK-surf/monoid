@@ -148,6 +148,43 @@ test("plan.sh reads the G3 paths from check.sh and scopes non-G3 check_base", as
   verify();
 });
 
+test("plan has G3's binaries built whenever check-base widens its range to all for a change to CI's own files", async () => {
+  // check-base's own words for it (pipeline.yml, base-inputs): what they widen runs every step, G3 among them.
+  const start = pipeline.indexOf("\n  check-base:\n");
+  const widen = /ci_changed" \| (grep '\^\\\.github\/' \| grep -vE '[^']+' >\/dev\/null); then range=all; fi/.exec(pipeline.slice(start))![1]!;
+  const cli = ".github/workflows/release-link-cli.yml";
+  const files: [string[], boolean][] = [
+    [[".github/workflows/deploy-link.yml"], true],
+    [[".github/workflows/pipeline.yml"], true],
+    [[".github/actions/node/action.yml"], true],
+    // (a rules file is taken out before plan picks its parts, not before check-base reads what changed)
+    [[".github/AGENTS.md", "shared/shapes/lock.ts"], true],
+    [[cli, ".github/workflows/deploy-link.yml"], true],
+    [[cli], false],
+    [[cli, "cloud/monoid-link/cli_release.py", "cloud/monoid-link/cli_release_test.py"], false],
+    [[".github/workflows/relay.yml"], false],
+  ];
+  const range = `${"a".repeat(40)}..${"b".repeat(40)}`;
+  const events = ["pull_request", "merge_group"];
+  const plans = await planMatrix(events.flatMap((GITHUB_EVENT_NAME) => files.map(([paths]) => ({
+    changed: paths.join("\n"), range, GITHUB_REF: "refs/heads/branch", GITHUB_EVENT_NAME,
+  }))));
+  events.forEach((event, e) => files.forEach(([paths, all], i) => {
+    const what = `${event}: ${paths.join(" ")}`;
+    const { flags } = plans[e * files.length + i]!;
+    const widened = spawnSync("bash", ["-c", widen], { input: `${paths.join("\n")}\n` }).status === 0;
+    assert.equal(widened, all, `${what}: check-base's range`);
+    if (all) assert.equal(flags.check_base, "true", `${what}: check_base`);
+    // (native-missing-plan.test.ts: this flag alone has station-pion:linux-x64 built ahead)
+    assert.equal(flags.check_base_g3, String(all), `${what}: check_base_g3`);
+    if (paths.includes(cli)) assert.equal(flags.check_linux, "true", `${what}: check_linux`);
+  }));
+  // Its workflow alone still has the command line release's own guards run (check.sh's part ts, check-linux's).
+  const guards = /  if touches '([^']+)'; then\n    prep cloud deps cloud\n.*cli_release_test\.py/.exec(check)?.[1];
+  assert.ok(guards, "check.sh runs cli_release_test.py");
+  assert.equal(spawnSync("grep", ["-qE", guards], { input: `${cli}\n` }).status, 0);
+});
+
 test("G3 runs for a change to any file the binaries it runs are built from (scripts/native.ts's inputs)", () => {
   // (in one grep: every input file of station-pion, pion-reader, the shell they link, mesh and runner g3_paths leaves
   // out, or g3_paths_but takes back)
@@ -204,7 +241,7 @@ test("G3 runs in check-base, in gate.needs, with the binaries this run built and
   assert.match(base, /if: \$\{\{ !cancelled\(\) && needs\.plan\.result == 'success' && contains\(fromJSON\('\["success","skipped"\]'\), needs\.natives-build-linux\.result\) && contains\(fromJSON\('\["success","skipped"\]'\), needs\.natives-readers-linux\.result\) && \(\(github\.ref != 'refs\/heads\/main' && needs\.plan\.outputs\.check_base == 'true'\) \|\| github\.event_name == 'workflow_dispatch'\) \}\}/);
   const baseNeeds = /needs: \[([^\]]+)\]/.exec(base)![1]!.split(",").map((s) => s.trim());
   assert.deepEqual(baseNeeds, ["plan", "natives-build-linux", "natives-readers-linux"]);
-  // (a branch's natives: what station=true wants of Linux, and the runner and mesh always)
+  // (a branch's natives: what station=true wants of Linux, and the runner always; the mesh part is the prebuild workflow's)
   const planJob = readFileSync(join(root, "scripts/plan-job.sh"), "utf8");
   assert.match(pipeline, /run: bash scripts\/plan-job\.sh\n/);
   assert.match(planJob, /plan_has\(\) \{ \[\[ \$plan_raw == \*\$'\\n'"\$1=true"\$'\\n'\* \]\]; \}/);
@@ -212,7 +249,7 @@ test("G3 runs in check-base, in gate.needs, with the binaries this run built and
   assert.ok(want, "plan's natives step wants the station's parts when station=true");
   for (const part of ["pion-reader:linux-x64", "station-pion:linux-x64"]) assert.ok(want[1]!.split(" ").includes(part), part);
   const branch = /^ {2}BRANCH_NATIVES: (.+)$/m.exec(pipeline)![1]!.split(" ");
-  for (const part of ["runner:linux-x64", "mesh:linux-x64"]) assert.ok(branch.includes(part), part);
+  assert.ok(branch.includes("runner:linux-x64"));
   // (the step: every binary it runs by native.ts, the sessions host said on, the leak guard of station tests, 15 s)
   const step = check.split("\n").find((l) => l.includes('remembered "tests: Pion station sessions host (G3)"'));
   assert.ok(step, "check.sh runs G3");

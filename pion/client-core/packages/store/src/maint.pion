@@ -460,6 +460,12 @@ pub fn maint_is_small_index(name : String) -> Bool {
   name == THREAD_UNREAD_NAME || name == THREAD_LISTED_ID_NAME || name == SESSION_LISTED_KEY_NAME
 }
 
+/// The task that makes an index of `chat_indexes`: `index:<name>`, forced as `index` is, but `log.index:<name>`, never
+/// forced, for the one no list waits for (`chat_summary_plain`: its reads are right without it, only slower).
+pub fn maint_chat_index_task(name : String) -> String {
+  (if name == "chat_summary_plain" { "log.index:" } else { "index:" }) + name
+}
+
 /// The large tables' indexes an open left to after the first views (`ensure_log_numbers_on_open` made only those of
 /// empty tables, `ensure_open_schema` `entry_person` only of an empty `entry`): what `maint_log_index` makes, by name,
 /// in the order `ensure_log_number_step` took them (which never took the accounts' two, an older database's alone).

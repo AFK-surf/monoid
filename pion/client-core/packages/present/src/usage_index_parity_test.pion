@@ -1,5 +1,5 @@
 // Parity and regression tests for `StationUsageIndex`, O(N log N) `uv_sort_items`, lazy Top-N list
-// formatting, `usage_view_core` / `usage_allowances` / `usage_account_meta_sig`, and `usage_summary`.
+// formatting, `usage_view` / `usage_account_meta_sig`, and `usage_summary`.
 
 import "base_codec"
 import "protocol"
@@ -173,19 +173,16 @@ test "StationUsageIndex matches unindexed usage_view and usage_prices_view bit-f
   ]
   for pair in picks {
     let (days, pick) = pair
-    let expected = usage_view(sources, days, now_ms, offset, me, members, pick=pick, accounts=accounts, lang="zh")
-    let indexed = usage_view(sources, days, now_ms, offset, me, members, pick=pick, accounts=accounts, lang="zh", indexes=indexes)
+    let expected = uv_said(usage_view(sources, days, now_ms, offset, me, members, pick=pick, accounts=accounts, lang="zh"))
+    let indexed = uv_said(usage_view(sources, days, now_ms, offset, me, members, pick=pick, accounts=accounts, lang="zh", indexes=indexes))
     uip_must(protocol::json_equal(indexed, expected), "indexed usage_view parity failed for days=" + days.to_string())
-    let core = usage_view_core(sources, days, now_ms, offset, me, members, pick=pick, accounts=accounts, lang="zh", indexes=indexes)
-    let joined = cj_with(core.view, "accounts", base_codec::json_arr(usage_allowances(accounts, core.spent_by, "zh")))
-    uip_must(protocol::json_equal(joined, expected), "usage_view_core + usage_allowances parity failed")
     uip_must(!base_codec::json_stringify(indexed).contains("SHADOWED_DUP"), "duplicate JSON key first-match violated")
   }
-  let p_exp = usage_prices_view(sources, 7, now_ms, offset, "zh")
-  let p_idx = usage_prices_view(sources, 7, now_ms, offset, "zh", indexes=indexes)
+  let p_exp = uv_said(usage_prices_view(sources, 7, now_ms, offset, "zh"))
+  let p_idx = uv_said(usage_prices_view(sources, 7, now_ms, offset, "zh", indexes=indexes))
   uip_must(protocol::json_equal(p_idx, p_exp), "indexed usage_prices_view parity failed")
   // Verify usage_summary runs cleanly with linear epoch_days & O(W) unknown tracking
-  match usage_summary(sources, now_ms, offset, "TestWS", lang="zh", brand="still.fail") {
+  match uv_said_summary(usage_summary(sources, now_ms, offset, "TestWS", lang="zh", brand="still.fail")) {
     Some(s) => {
       let act = base_codec::json_get(s, "activity").unwrap_or(base_codec::Json::Null)
       uip_must(cj_arr(act, "weekly").length() == USAGE_SUMMARY_WEEKS, "summary must emit 52 weekly bars")

@@ -342,24 +342,28 @@ fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station
     k(before())
     return
   }
-  let sent = self.station_send_k(at, "POST", "/scheduling/place", base_codec::json_obj([("request", base_codec::json_obj(fields))]), "scheduling-place", fn(got : StationGot) -> Unit {
+  let sent = self.station_send_reply_k(at, "POST", "/scheduling/place", base_codec::json_obj([("request", base_codec::json_obj(fields))]), "scheduling-place", fn(got : StationReply) -> Unit {
     // (what its stream now says of the route, where it answered at all on the stream it was asked on)
     match got {
-      StationGot::Answered(status, _) => {
+      StationReply::Answered(status, _) => {
         let now = self.choose_route_of(at)
         if now.link == route.link {
           self.choose.place_routes.set(at, ChooseRoute::{ ..now, route: Some(!(status == 404 || status == 405 || status == 501)) })
         }
       }
-      StationGot::NotAnswered(_) => ()
+      StationReply::Refused(_) | StationReply::NotAnswered(_) => ()
     }
     match got {
-      StationGot::NotAnswered(why) => k(Err(failed(why)))
-      StationGot::Answered(status, said) =>
+      StationReply::Refused(ce) => k(Err(ce))
+      StationReply::NotAnswered(why) => k(Err(failed(why)))
+      StationReply::Answered(status, said) =>
       if status == 404 || status == 405 || status == 501 {
         k(before())
       } else if status < 200 || status >= 300 {
-        k(Err(failed(match present::cj_text(said, "error") { Some(e) => e; None => status.to_string() })))
+        k(Err(failed(match valid_error_code(said) {
+          Some(coded) => i18n::code_said(coded, lang, self.cloud_origin)
+          None => match present::cj_text(said, "error") { Some(e) => away_said(e, lang, status).unwrap_or(e); None => status.to_string() }
+        })))
       } else {
         k(self.choose_placed(scope_ws, station, said, preview, before, unread, gen, picked))
       }

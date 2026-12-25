@@ -9,6 +9,7 @@
 
 import "base_codec"
 import "host_runtime"
+import "station_sys"
 
 fn bvv_packet(kind : Int, payload : Bytes) -> Bytes {
   let n = payload.length()
@@ -92,6 +93,7 @@ fn bvv_frames_with_chunks(chunks : Array[Bytes]) -> DesktopFrames {
     on_close: None,
     source_fd: -1,
     nonblock_read: false,
+    made: ScreenMade::new("test"),
   }
 }
 
@@ -220,6 +222,7 @@ test "parity(browser-video-encode): H264FrameQueue bounds to 4, drops orphan P-f
   let idr2 = bvv_video_payload(true, 3L, "r".to_bytes()).to_string()
   let raw_cap = ScreenCapture::{
     access: None,
+    made: None,
     next: fn(_first : Bool, _force : Bool) -> Result[Option[ScreenVideo], String] {
       step += 1
       if step == 1 { Ok(Some(ScreenVideo::{ config: cfg, payload: idr1 })) }
@@ -494,6 +497,7 @@ test "parity(browser-video): wrap_browser_h264_fallback switches seamlessly to J
   let mk_cap = fn(next : (Bool, Bool) -> Result[Option[ScreenVideo], String]) -> ScreenCapture {
     ScreenCapture::{
       access: None,
+      made: None,
       next,
       input: fn(_a, _b, _c) { Ok(()) },
       volume: None,
@@ -723,6 +727,7 @@ test "parity(browser-video): wrap_browser_h264_fallback switches seamlessly to J
 }
 
 test "parity(browser-video): browser_h264 startup selection propagates first-frame capture error without retrying capture" (w : World) {
+  station_sys::set_world(w)
   let opts = desktop_video_options(base_codec::json_obj([
     ("codecs", base_codec::json_arr([base_codec::json_str("h264"), base_codec::json_str("jpeg")])),
     ("fps", base_codec::json_int(30)),
@@ -730,6 +735,7 @@ test "parity(browser-video): browser_h264 startup selection propagates first-fra
   let mut cap_calls = 0
   let failing_cap = ScreenCapture::{
     access: None,
+    made: None,
     next: fn(_first : Bool, _force : Bool) -> Result[Option[ScreenVideo], String] {
       cap_calls += 1
       Err("Farview frame port closed before first picture")

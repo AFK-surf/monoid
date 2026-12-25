@@ -83,7 +83,7 @@ struct HelperBackend {
 struct HelperFiles {
   helper : DesktopHelper
   home : String
-  dirty : Option[Channel[Bool]]
+  dirty : Option[host_runtime::BoundedChan[Bool]]
   changed_count : AtomicInt
   grant_of : Mutex[Map[String, String]]
   states : Mutex[Map[String, String]]
@@ -116,7 +116,7 @@ fn parse_mount_output(raw : String) -> Array[String] {
 fn HelperFiles::new(
   helper : DesktopHelper,
   home : String,
-  dirty : Option[Channel[Bool]] = None,
+  dirty : Option[host_runtime::BoundedChan[Bool]] = None,
 ) -> HelperFiles {
   let hf = HelperFiles::{
     helper,
@@ -337,7 +337,7 @@ fn HelperFiles::live_backend(self : HelperFiles, w : World, stop : host_runtime:
 
 fn HelperFiles::notify_changed(self : HelperFiles) -> Unit {
   let _ = self.changed_count.fetch_add(1)
-  if let Some(ch) = self.dirty { let _ = ch.send(true) }
+  if let Some(ch) = self.dirty { let _ = ch.try_send(true) }
 }
 
 fn HelperFiles::now_ms(self : HelperFiles) -> Int64 {
@@ -717,7 +717,7 @@ fn HelperFiles::to_drive_err(
       let win = self.ask_with(backend, err.grant, err.top, words)
       let key = if win == "up" { "station.drive.helperAsking" } else if win == "closed" { "station.drive.helperClosed" } else { "station.drive.helperNeeded" }
       let folder = helper_folder_words(err.grant, err.top, words)
-      d_err(403, "permission", words.tr(key, [("folder", folder)]))
+      DriveErr::{ ..d_err(403, "permission", words.tr(key, [("folder", folder)])), said: true }
     }
     "ENOENT" => d_err(404, "not_found", "no such file or folder")
     "EACCES" | "EPERM" => d_err(403, "permission", "the station may not do that here")

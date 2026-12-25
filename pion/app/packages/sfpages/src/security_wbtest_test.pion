@@ -941,6 +941,79 @@ test "安全, at each width and with either hand: let in by its person's own loc
 }
 
 ///|
+/// The page with what the core's `lock` topic says of this device (`me`) put in, safe mode on or off.
+fn lock_me_tester(w : Double, platform : Int, locked : Bool, me : Array[(String, codec::Json)]) -> ui::Tester {
+  setting_tester(.Security, w, platform=platform, mode=if locked { "settings-security-confirm" } else { "settings-security-off-owner" }, over=fn(base) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      let topic = base.topic(name, params).get().snapshot()
+      match topic.value {
+        Some(codec::Json::Object(o)) if name == "lock" => {
+          let v = o.copy()
+          v.set("signs", codec::Json::False)
+          v.set("me", codec::Json::Object(collections::ordered_map_from_array(me)))
+          sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(v)) }
+        }
+        _ => topic
+      }
+    } }
+  })
+}
+
+///|
+test "安全, at each width and with either hand: this device's key not read, safe mode on or off: one card says why, 重试 only where it helps" {
+  let title = "无法读取此设备的密钥"
+  let gone = "系统钥匙串里找不到此设备的密钥。\n退出应用，把数据目录 /Users/lin/Library/Application Support/still.fail/core 移到别处，再重新打开，然后用另一台受信任设备批准。"
+  for pair in page_cases { let (w, platform) = pair;
+    for locked in [true, false] {
+      for retry in [true, false] {
+        let me : Array[(String, codec::Json)] = [("device", codec::Json::String("d1")), ("kind", codec::Json::String("app")), ("confirmed", codec::Json::True), ("waiting", codec::Json::False), ("faultTitleText", codec::Json::String(title)), ("stateText", codec::Json::String(if retry { "系统钥匙串已锁定。解锁后点「重试」。" } else { gone }))]
+        if retry { me.push(("confirmText", codec::Json::String("重试"))) }
+        let t = lock_me_tester(w, platform, locked, me)
+        t.run_for(ui::move_most_ms)
+        let at = "\{dmath::format_double_shortest(w)} platform \{platform} locked \{locked} retry \{retry}"
+        if !drawn_whole(t, title) { panic("the fault's title not drawn: " + at) }
+        if drawn_whole(t, "将此设备设为受信任设备") { panic("a trusted device told to become one: " + at) }
+        if drawn_whole(t, "重试") != retry { panic("重试 drawn where it helps alone: " + at) }
+        if !locked { off_with_key_trouble(t, at) }
+        let faults = t.audit()
+        if !(faults.is_empty()) { panic(at + ": " + faults.join(" | ")) }
+      }
+    }
+  }
+}
+
+///|
+test "安全, at each width and with either hand: a trusted device sharing its key is headed 更换此设备的密钥, safe mode on or off" {
+  for pair in page_cases { let (w, platform) = pair;
+    for locked in [true, false] {
+      let t = lock_me_tester(w, platform, locked, [("device", codec::Json::String("d1")), ("kind", codec::Json::String("app")), ("confirmed", codec::Json::True), ("waiting", codec::Json::False), ("confirmTitleText", codec::Json::String("更换此设备的密钥")), ("stateText", codec::Json::String("此设备和你的另一台设备用了同一把密钥，需要换成新的。")), ("confirmText", codec::Json::String("验证"))])
+      t.run_for(ui::move_most_ms)
+      let at = "\{dmath::format_double_shortest(w)} platform \{platform} locked \{locked}"
+      if !drawn_whole(t, "更换此设备的密钥") || !drawn_whole(t, "验证") { panic("the shared key's card: " + at) }
+      if drawn_whole(t, "将此设备设为受信任设备") { panic("a trusted device told to become one: " + at) }
+      if !locked { off_with_key_trouble(t, at) }
+    }
+    // (put right: the button and the line beside it again)
+    let t = lock_me_tester(w, platform, false, [("device", codec::Json::String("d1")), ("kind", codec::Json::String("app")), ("confirmed", codec::Json::True), ("waiting", codec::Json::False)])
+    t.run_for(ui::move_most_ms)
+    if !drawn_whole(t, "开启安全模式") || !drawn_whole(t, sf::t("web-pages.security.signsHere")) { panic("nothing in its way: the button again") }
+  }
+}
+
+///|
+/// Safe mode off and this device's key to be put right first: what safe mode is, with no button to turn it on and
+/// nothing said of who would approve.
+fn off_with_key_trouble(t : ui::Tester, at : String) -> Unit {
+  if drawn_whole(t, "开启安全模式") || drawn_whole(t, sf::t("web-pages.security.signsHere")) { panic("安全模式 to be turned on with a key in trouble: " + at) }
+  if !drawn_whole(t, sf::t("web-pages.security.then")) { panic("what safe mode does is still said: " + at) }
+  // (the button's place goes with it: the card ends under its last line)
+  let (_, last, _, last_h) = collections::opt_unwrap(t.rect_of(sf::t("web-pages.security.newDevicesHow")))
+  let (_, next, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-pages.security.signing")))
+  let foot = next - last - last_h
+  if !(foot > 0.0 && foot < 60.0) { panic("a foot kept for the button that is not there, \{dmath::format_double_shortest(foot)}: " + at) }
+}
+
+///|
 test "安全, at each width and with either hand: an upgraded workspace on by another owner alone: who and the way out, no 关闭安全模式" {
   for pair in page_cases { let (w, platform) = pair;
     let t = setting_tester(.Security, w, platform=platform, mode="settings-security-root")

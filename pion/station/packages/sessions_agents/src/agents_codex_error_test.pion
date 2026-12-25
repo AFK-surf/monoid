@@ -1,12 +1,12 @@
 // Verifies `codex_line` routes both retryable (`willRetry: true`) and terminal
-// (`willRetry: false` / omitted) Codex `error` notifications to `CodexLine::Node`
+// (`willRetry: false` / omitted) Codex `error` notifications to Node (`CodexLine::Retry`, `CodexLine::Node`)
 // so Node `Host` can log and track upstream retries (FB-173).
 
 test "codex_line routes error notifications to Node regardless of willRetry" {
   let retrying = "{\"method\":\"error\",\"params\":{\"threadId\":\"thr-1\",\"willRetry\":true,\"error\":{\"message\":\"429 rate limited\"}}}"
   match codex_line(retrying.to_bytes()) {
-    CodexLine::Node => ()
-    _ => panic("expected CodexLine::Node for willRetry=true error")
+    CodexLine::Retry(_, _, _) => ()
+    _ => panic("expected CodexLine::Retry for willRetry=true error")
   }
 
   let terminal = "{\"method\":\"error\",\"params\":{\"threadId\":\"thr-1\",\"willRetry\":false,\"error\":{\"message\":\"unauthorized\"}}}"
@@ -26,4 +26,44 @@ test "codex_line routes error notifications to Node regardless of willRetry" {
     CodexLine::Notice(method, _, _, _) => debug_assert(method == "item/agentMessage/delta", "normal notification stays Notice")
     _ => panic("expected CodexLine::Notice for normal notification")
   }
+}
+
+test "a stream lost is told its thread in its place among the thread's events, those read at once too" {
+  let mem = sessions_core::MemHostTransport::new()
+  let host = sessions_core::SessionHost::for_test(mem)
+  let agents = Agents::new_with(host, test_fmt_num)
+  agents.told("{\"attach\":2,\"socket\":\"/tmp/codex.sock\",\"kind\":\"codex\",\"orphans\":true}")
+  host.tick()
+  let (open_idx, open_call) = match find_shell_call(mem, 0, "unix.open") {
+    Some(pair) => pair
+    None => panic("expected unix.open")
+  }
+  complete_shell(host, open_call.id, "{\"id\":20}")
+  let _ = drain_writes(host, mem, open_idx + 1)
+  let (_, read) = match find_shell_call(mem, open_idx + 1, "tcp.read") {
+    Some(pair) => pair
+    None => panic("expected tcp.read")
+  }
+  let mut said = ""
+  for thread in ["here", "later"] {
+    if thread == "here" { agents.told("{\"codexThread\":2,\"id\":\"here\",\"routed\":false}") }
+    said = said + "{\"method\":\"item/started\",\"params\":{\"threadId\":\"" + thread + "\",\"item\":{\"type\":\"webSearch\",\"id\":\"before\"}}}\n"
+    said = said + "{\"method\":\"error\",\"params\":{\"threadId\":\"" + thread + "\",\"willRetry\":true,\"error\":{\"message\":\"lost\"}}}\n"
+    said = said + "{\"method\":\"item/started\",\"params\":{\"threadId\":\"" + thread + "\",\"item\":{\"type\":\"webSearch\",\"id\":\"after\"}}}\n"
+  }
+  let in_order = fn(frame : String) -> Bool {
+    let at = fn(what : String) -> Int { js_json::utf16_find_from(frame, what, 0).unwrap_or(-1) }
+    let (before, lost, after) = (at("\"id\":\"before\",\"open\":true"), at("{\"type\":\"streamLost\"}"), at("\"id\":\"after\",\"open\":true"))
+    before >= 0 && before < lost && lost < after
+  }
+  let from = mem.stdout_raw.length()
+  complete_shell(host, read.id, "{}", Some(runner_out_line("out", 0.to_int64(), said)))
+  let frame = decode_utf8_lossy_bytes(mem.stdout_raw[from])
+  debug_assert(in_order(frame) && frame.contains("\"thread\":\"here\""), "a thread taken up: " + frame)
+  debug_assert(raw_stdout_text(mem).contains("\"message\":\"lost\""), "the error's line is Node's still")
+  // A thread nobody had taken up yet: what was held for it, told as it is.
+  let from = mem.stdout_raw.length()
+  agents.told("{\"codexThread\":2,\"id\":\"later\",\"routed\":false}")
+  let frame = decode_utf8_lossy_bytes(mem.stdout_raw[from])
+  debug_assert(in_order(frame) && frame.contains("\"thread\":\"later\""), "a thread taken up later: " + frame)
 }

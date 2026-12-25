@@ -148,13 +148,13 @@ test "Android tracking: a line too long to keep is dropped to its real end, acro
   for _ in 0..<(ANDROID_SAID_KEPT+10) { text = text+"x" }
   let long = text.to_bytes()
   let list = android_test_block("emulator-5554\tdevice\n")
-  let (none,rest,junk,dropping) = android_track_blocks(long,false)
+  let (none,rest,junk,dropping) = android_test_tracked(long,false)
   debug_assert(none.length() == 0 && rest.length() == 0 && junk == 1 && dropping,"dropped, and still being dropped")
   // its tail holds what looks like a header: it is not one
   let tail = station_common::bytes_concat_all(["0004ab\n".to_bytes(),list])
-  let (lists,rest2,_,again) = android_track_blocks(station_common::bytes_concat_all(["0004ab".to_bytes()]),true)
+  let (lists,rest2,_,again) = android_test_tracked(station_common::bytes_concat_all(["0004ab".to_bytes()]),true)
   debug_assert(lists.length() == 0 && rest2.length() == 0 && again,"still no end: nothing is read")
-  let (after,left,_,over) = android_track_blocks(tail,true)
+  let (after,left,_,over) = android_test_tracked(tail,true)
   debug_assert(after == [["emulator-5554"]] && left.length() == 0 && !over,"read again after the line's real end")
 }
 

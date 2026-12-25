@@ -56,6 +56,7 @@ let SCHEMA_INDEX_NAME_SET : Map[String, Bool] = build_schema_index_names()
 let SCHEMA_CHAT_TRIGGER_SET : Map[String, Bool] = build_group_name_set([chat_tag_triggers()])
 let SCHEMA_RAW_SQL_NAMES : Map[String, Bool] = build_name_set([
   "station_overview_profiles",
+  "chat_opened",
   "md_kept",
   "md_kept_used",
   "md_kept_of",
@@ -69,7 +70,7 @@ let SCHEMA_RAW_SQL_NAMES : Map[String, Bool] = build_name_set([
 ])
 let SCHEMA_OBJECTS_SQL : String =
 "SELECT type, tbl_name, name, sql FROM sqlite_master WHERE type IN ('table', 'index', 'trigger') AND name <> 'chat_marks_sum' AND name NOT GLOB 'sqlite_autoindex_*' " +
-"UNION ALL SELECT 'meta', '', key, value FROM meta WHERE key IN ('entry_thing_fill','entry_media_fill','kept chat_row','kept station_fit','kept profile_row','kept profile_item','kept usage_rollup','kept usage_rollup_30','kept pc_accounts','kept chat_find','chat_made','chat_opened_split_done','session_detail_meta_done','session_job_meta_cursor','" +
+"UNION ALL SELECT 'meta', '', key, value FROM meta WHERE key IN ('entry_thing_fill','entry_media_fill','kept chat_row','kept station_fit','kept profile_row','kept profile_item','kept usage_rollup','kept usage_rollup_30','kept pc_accounts','kept chat_find','chat_made','chat_folders','chat_opened_split_done','session_detail_meta_done','session_job_meta_cursor','" +
 CHAT_COUNTS_REMAKE +
 "') UNION ALL SELECT 'made', '', 'station', 'made' FROM pragma_table_info('station') WHERE name = 'made' " +
 "UNION ALL SELECT 'query_only', '', '', 'query_only' FROM pragma_query_only WHERE query_only"
@@ -137,7 +138,7 @@ pub fn schema_object_state(typ : String, tbl_name : String, name : String, raw_s
 
 /// The objects an open reads as 'match' or 'drift' (`ensure_open_schema` takes them by place).
 fn schema_told_groups() -> Array[Array[(String, String)]] {
-  [[("chat_opened", OPENED_TABLE), ("chat_drop_opened", OPENED_DROP)], detail_jobs_triggers(), run_count_defs(false), run_count_defs(true), workspace_count_defs(false), workspace_count_defs(true), connect_running_defs(false), connect_running_defs(true), connect_active_defs(false), connect_active_defs(true), tag_count_defs(false), tag_count_defs(true), entry_media_defs(), profile_pace_part_defs(), entry_thing_defs(), entry_span_defs(), entry_span_fill_defs(), overview_profile_defs(), overview_field_defs(), session_job_defs(), session_job_meta_defs(), session_detail_meta_defs(), chat_opened_delta_defs(), moved_listed_defs(false), moved_listed_defs(true)]
+  [[("chat_drop_opened", OPENED_DROP)], detail_jobs_triggers(), run_count_defs(false), run_count_defs(true), workspace_count_defs(false), workspace_count_defs(true), connect_running_defs(false), connect_running_defs(true), connect_active_defs(false), connect_active_defs(true), tag_count_defs(false), tag_count_defs(true), entry_media_defs(), profile_pace_part_defs(), entry_thing_defs(), entry_span_defs(), entry_span_fill_defs(), overview_profile_defs(), overview_field_defs(), session_job_defs(), session_job_meta_defs(), session_detail_meta_defs(), chat_opened_delta_defs(), moved_listed_defs(false), moved_listed_defs(true)]
 }
 
 /// The objects an open reads as 'match' or their statement, which their makers compare `spaced`.
@@ -232,6 +233,7 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
     false
   }
   md_layout_on_open(db, station_triggers)
+  opened_layout_on_open(db, names, station_triggers)
   // (its key the `(station, key)` index a skip scan seeks: `MdStore::older_readings_present`)
   if station_triggers.get("md_kept").unwrap_or("").contains("PRIMARY KEY (station, key)") {
     db.verified_tables.set("md_kept", true)
@@ -498,6 +500,7 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
       db.indexes_later.set("thread_member_thread", true)
     }
   }
+  db.verified_tables.set(CHAT_FOLDERS_TASK, station_triggers.get(CHAT_FOLDERS_KEY) == Some("1"))
   match ensure_chat_tag_from(db, true, station_triggers.get(CHAT_MADE_KEY), Some(station_triggers)) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()

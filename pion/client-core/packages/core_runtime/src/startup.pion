@@ -81,6 +81,13 @@ fn start_runtime_on_shell(
   push_only : Bool = false,
 ) -> Int {
   let shell_opened = rt.now()
+  // Bootstrap `secure/v2` identity (and Windows Electron fallback gate) strictly before `accounts`,
+  // account DB open, `boot_reads`, `pair_mesh`, or `DeviceIdentity` can touch `<dir>/device` or legacy stores.
+  let secure_boot = if pion_core_e2e_device_mode() == 2 {
+    None
+  } else {
+    Some(bootstrap_runtime_secure(dir, fn(n : Int) -> Bytes { sh.random(n) }, fn() -> Int64 { pion_core_wall_now_ms() }, kem=Some(vault_host_kem(sh))))
+  }
   // Startup directory durability fence (Codex P1-4): confirm `<dir>` metadata is synced BEFORE
   // reading `<dir>/accounts` so any prior `-2` rename/unlink is durable before any token is used.
   // If `<dir>` cannot be fsynced transiently, stay fail-closed in `:memory:` and arm an in-instance
@@ -126,6 +133,7 @@ fn start_runtime_on_shell(
   } {
     Ok(d) => d
     Err(msg) => {
+      drop_runtime_secure(secure_boot)
       on_stop()
       log_runtime_close()
       pion_core_dir_owner_lock_release(owner_lock)
@@ -175,6 +183,7 @@ fn start_runtime_on_shell(
     Ok(v) => v
     Err(err_msg) => {
       db.close()
+      drop_runtime_secure(secure_boot)
       on_stop()
       log_runtime_close()
       pion_core_dir_owner_lock_release(owner_lock)
@@ -202,14 +211,14 @@ fn start_runtime_on_shell(
   // (what each station's stream asks for settled once a wake, every change of the app's messages before it as one:
   // `core_runtime.pion` `pion_core_runtime_on_wake`)
   core.defer_station_wants()
+  // (an account's own off taken before a record that never decided is put over it; none kept, its prefs are taken whole)
+  let undecided = comma.is_none() && prefs_read_undecided(prefs_read)
+  if undecided && prefs_read is StorageRead::Found(_) && db_reports_off(db) { prefs_map.set("reports", base_codec::json_str("off")) }
+  core.reports_consent().undecided = undecided
   let account_prefs = seed_core_prefs(db, prefs_map, core, prefs_read=prefs_read, prefs_unread=prefs_unread[0], ws_rows_opt=if startup_ws_unreadable { None } else { Some(startup_ws_rows) }, ws_unreadable=startup_ws_unreadable, keep_foreign_ws=accounts.length() > 1)
   if comma.is_none() {
-    let reporting_prefs = if prefs_map.get("reports") is Some(base_codec::Json::Str("off")) {
-      base_codec::json_obj([("reports", base_codec::json_str("off"))])
-    } else {
-      account_prefs
-    }
-    core.init_client_reporting(reporting_prefs, trace_clock=Some(shell_native::now_ms))
+    core.init_client_reporting(prefs_map_to_json(prefs_map), trace_clock=Some(shell_native::now_ms), unread=Some(prefs_unread), undecided=undecided)
+    tables.consent = Some(core.reports_consent())
   }
   // (the brand as the device last said what app it is, till it says so again: `prefs.followApp`)
   core.asks_follow_app(startup_own_app(prefs_map, db, cached=Some(account_prefs)))
@@ -270,6 +279,7 @@ fn start_runtime_on_shell(
     ("ms.db", db_ready - accounts_read),
   ]) }
   wire_core_session_hooks(sess)
+  note_accounts_unread(sess)
   if prefs_unread[0] {
     match boot_reads.device_docs.get("device/prefs") {
       Some(already_got) => apply_late_device_prefs(sess, already_got)
@@ -301,9 +311,29 @@ fn start_runtime_on_shell(
   let installed = rt.now()
   client_startup_step(sess, "ms.install", installed - db_ready)
   set_current_session(Some(sess))
-  // `secure.*` (src/secure.pion): values kept under `<dir>/secure` (or the system's store), answered on this thread.
-  if !secure_open(dir) {
-    log_runtime_warn("secure.* unavailable: data directory not named")
+  match secure_boot {
+    Some(boot) => {
+      match boot.device_seed {
+        Some(seed) => sess.device_seed.seed = Some(seed)
+        None => ()
+      }
+      sess.core.set_secure_data_dir(movable_data_dir(dir))
+      sess.core.set_secure_fault(boot.fault)
+      match boot.fault {
+        Some(f) => log_runtime_warn("secure/v2 bootstrap fault: " + f)
+        None => ()
+      }
+      ensure_worker_root().secure_v2.on_fault_change = Some(fn(f : Option[String]) -> Unit {
+        // (a person's retry acts on its own bootstrap's end: `make_retry_secure_hook`)
+        if !retry_suppress_auto_reload[0] {
+          bootstrap_ended(sess, f, fn(_ : Result[Unit, String]) -> Unit { () })
+        }
+      })
+      ensure_worker_root().secure_v2.on_signer_damage = Some(fn() -> Unit { signer_damaged(sess) })
+    }
+    None => if !secure_open(dir) {
+      log_runtime_warn("secure.* unavailable: data directory not named")
+    }
   }
   start_device_identity(sess)
   // (the other accounts signed in here: each in a slot of its own, `account_slots.pion`)
@@ -385,7 +415,7 @@ fn capture_prefs_siblings(target : Map[String, base_codec::Json], read : Storage
         target.clear()
         for i in 0..<pairs.length() {
           let (k, v) = pairs[i]
-          if k != "device" {
+          if k != "device" && k != PREFS_UNDECIDED {
             target.set(k, v)
           }
         }
@@ -397,8 +427,9 @@ fn capture_prefs_siblings(target : Map[String, base_codec::Json], read : Storage
 }
 
 /// Build the `device/prefs` table JSON document preserving any known sibling rows alongside `"device"`.
-fn device_prefs_table_doc(siblings : Map[String, base_codec::Json], device_doc : base_codec::Json) -> base_codec::Json {
+fn device_prefs_table_doc(siblings : Map[String, base_codec::Json], device_doc : base_codec::Json, undecided : Bool = false) -> base_codec::Json {
   let pairs : Array[(String, base_codec::Json)] = [("device", device_doc)]
+  if undecided { pairs.push((PREFS_UNDECIDED, base_codec::json_bool(true))) }
   for k in siblings.keys() {
     if k != "device" {
       match siblings.get(k) {
@@ -496,7 +527,7 @@ fn apply_late_device_prefs(raw_sess : RuntimeSession, got : sync::HostStorageRea
   if still_unread {
     return
   }
-  capture_prefs_siblings(sess.device_writes.prefs_siblings, late_read)
+  sess.device_writes.note_prefs_read(late_read)
   sess.prefs.clear()
   for k in late_map.keys() {
     match late_map.get(k) {
@@ -509,6 +540,13 @@ fn apply_late_device_prefs(raw_sess : RuntimeSession, got : sync::HostStorageRea
     sql::SqlResult::Ok(rs) => (rs, false)
     sql::SqlResult::Err(_) => ([], true)
   }
+  let undecided = prefs_read_undecided(late_read)
+  let mut account_off = false
+  for s in all_slots(sess) {
+    if undecided && db_reports_off(s.db) { account_off = true }
+  }
+  sess.core.reports_consent().undecided = undecided
+  if account_off && late_read is StorageRead::Found(_) { sess.prefs.set("reports", base_codec::json_str("off")) }
   let prev_dht = slot_dev(sess).core.prefs_dht_on()
   let prev_dscp = slot_dev(sess).core.prefs_mesh_dscp()
   let account_prefs = seed_core_prefs(
@@ -521,10 +559,8 @@ fn apply_late_device_prefs(raw_sess : RuntimeSession, got : sync::HostStorageRea
     ws_unreadable=ws_rows_unreadable,
     keep_foreign_ws=sess.accounts.length() > 1 || slots_multi(sess),
   )
+  take_late_reports(sess, account_off)
   sess.core.flush_pending_device_meta()
-  if sess.prefs.get("reports") is Some(base_codec::Json::Str("off")) {
-    sess.core.stop_client_reporting()
-  }
   sess.core.asks_follow_app(startup_own_app(sess.prefs, sess.db, cached=Some(account_prefs)))
   if !sess.core.membership.is_unauthenticated() {
     let next_ws = resolve_account_default_workspace(sess.db, sess.prefs, core_opt=Some(sess.core), ws_rows_opt=Some(ws_rows))
@@ -540,9 +576,6 @@ fn apply_late_device_prefs(raw_sess : RuntimeSession, got : sync::HostStorageRea
     if !physical_equal(other, sess) {
       let other_prefs = sync_device_prefs_into_account_db(other.db, sess.prefs, core_opt=Some(other.core), preserve_unmentioned_ws=true)
       other.core.flush_pending_device_meta()
-      if sess.prefs.get("reports") is Some(base_codec::Json::Str("off")) {
-        other.core.stop_client_reporting()
-      }
       other.core.asks_follow_app(startup_own_app(sess.prefs, other.db, cached=Some(other_prefs)))
       if !other.core.membership.is_unauthenticated() {
         let other_ws = resolve_account_default_workspace(other.db, sess.prefs, core_opt=Some(other.core))
@@ -553,12 +586,10 @@ fn apply_late_device_prefs(raw_sess : RuntimeSession, got : sync::HostStorageRea
             rebind_default_if_placeholder(other, other_ws)
           }
         }
-        other.core.refresh_prefs_topic()
         reconcile_workspace_prefs_change(other)
       }
     }
   }
-  sess.core.refresh_prefs_topic()
   if !sess.core.membership.is_unauthenticated() {
     reconcile_workspace_prefs_change(sess)
   }
@@ -570,7 +601,14 @@ fn apply_late_device_prefs(raw_sess : RuntimeSession, got : sync::HostStorageRea
       None => ()
     }
   }
+  // (what a person chose while it was unread put over it before the app is shown either: an off read here and turned
+  // on by them meanwhile would have the app turn its host's own setting off again)
   drain_pending_prefs_calls(slot_dev(sess))
+  for s in all_slots(sess) {
+    if physical_equal(s, sess) || !s.core.membership.is_unauthenticated() {
+      s.core.refresh_prefs_topic()
+    }
+  }
 }
 
 /// Reconcile linked stations, workspace reads, feedback sync, and delayed autodial
@@ -596,6 +634,7 @@ fn sync_device_prefs_into_account_db_result(
   keep_foreign_ws : Bool = false,
   force_mirror_write : Bool = false,
   defer_commit : Bool = false,
+  undecided : Bool = false,
 ) -> (base_codec::Json, Bool) {
   if !db.is_read_only() {
     let _ = store::seed_experimental_sync_if_absent(db)
@@ -622,6 +661,12 @@ fn sync_device_prefs_into_account_db_result(
       }
       None => ()
     }
+  }
+  // (the account's own off, not taken as the device's yet: `reports_consent.pion`)
+  let undecided = undecided || (match core_opt { Some(c) => c.reports_consent().undecided; None => false })
+  if undecided && prefs_map.get("reports").is_none() && sync::prefs_reports_off(existing) {
+    base_pairs.push(("reports", base_codec::json_str("off")))
+    pairs.push(("reports", base_codec::json_str("off")))
   }
   let dev_ws = match prefs_map.get("workspace") {
     Some(base_codec::Json::Str(s)) => s
@@ -939,7 +984,7 @@ fn wire_core_storage(core : sync::ClientCore, sh : shell::Shell, prefs_map : Map
   wire_device_choice(core, boot_storage_doc(reads, "device/choice"), fn(doc : base_codec::Json) -> Result[Unit, String] {
     write_device_choice(sh, tables, doc)
   })
-  capture_prefs_siblings(tables.prefs_siblings, boot_storage_doc(reads, "device/prefs"))
+  tables.note_prefs_read(boot_storage_doc(reads, "device/prefs"))
   wire_places_and_prefs(core, sh, prefs_map, tables, boot_storage_doc(reads, "device/drive_place"), prefs_unread=prefs_unread)
   // Non-blocking single-in-flight async host purge mirror (Invariant 2: ZERO sync host reader or `drain_until` in commits!).
   core.membership.set_host_pending_purges_async_writer(fn(
@@ -1016,7 +1061,7 @@ fn save_primary_device_prefs(
     }
     _ => ()
   }
-  tables.queue(sh, "device/prefs", device_prefs_table_doc(tables.prefs_siblings, host_prefs))
+  tables.queue_prefs(sh, host_prefs)
 }
 
 /// The primary account opens directly at startup. Other accounts register maintenance in `switch_account_db`.
@@ -1376,6 +1421,7 @@ fn startup_dir_sync_retry_step(
         }
       }
       sync_mem_accounts_from_list(sess, stored_list, sessions_map)
+      note_accounts_unread(sess)
       pool_defer_startup(sess)
       let verified_role = verified_viewer_role(sess.core)
       sess.core.set_viewer(r0.email, sub=r0.sub, role=verified_role)

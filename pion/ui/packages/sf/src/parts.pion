@@ -1360,7 +1360,7 @@ fn dialog_corner_key_inset() -> Double {
 }
 
 ///|
-fn dialog_foot_inset() -> Double {
+pub fn dialog_foot_inset() -> Double {
   if comma_look_now() { dialog_pad } else { paint::capsule_in(dialog_r, button_height()) }
 }
 

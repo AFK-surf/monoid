@@ -610,8 +610,13 @@ fn native_call(id : Int64, op : String, json : String, bytes : Option[Bytes]) ->
 }
 
 pub fn shell_sync(op : String, json : String) -> String {
+  shell_sync_until(op, json, fn() -> Bool { false })
+}
+
+/// `shell_sync` of one who may be told to stop: a program it runs (`proc.run`) ends once `stopped` says so.
+pub fn shell_sync_until(op : String, json : String, stopped : () -> Bool) -> String {
   if is_local(op) {
-    return sync_local(op, json)
+    return sync_local(op, json, stopped)
   }
   let jbytes = json.to_bytes()
   let out_len = ptr_alloc(8.to_int64())

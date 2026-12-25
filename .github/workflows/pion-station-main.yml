@@ -914,6 +914,9 @@ jobs:
                 wait "$p_life" || { echo "FAILED: lifecycle.mjs rc=$?"; rc=1; }
                 p_life=""
                 at "lifecycle ended"
+                # (four small stations at once, each with a log nobody reads: no other suite runs beside them)
+                env ${unit_env[@]+"${unit_env[@]}"} timeout 40 node pion/station-host/tests/log_stall.mjs "$binary" || { echo "FAILED: log_stall.mjs rc=$?"; rc=1; }
+                at "log_stall ended"
               fi
               [ ! -f "$RUNNER_TEMP/peers.log" ] || { cat "$RUNNER_TEMP/peers.log" && touch "$RUNNER_TEMP/.dumped-peers"; }
             fi
@@ -2420,6 +2423,9 @@ jobs:
               ${unit_env[@]+"${unit_env[@]}"} timeout 20 node pion/station-host/tests/lifecycle.mjs "$binary" || { echo "FAILED: lifecycle.mjs rc=$?"; rc_l=1; }
             at "lifecycle ended (rc=$rc_l)"
             [ "$rc_l" -eq 0 ] || rc=1
+            env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
+              ${unit_env[@]+"${unit_env[@]}"} timeout 40 node pion/station-host/tests/log_stall.mjs "$binary" || { echo "FAILED: log_stall.mjs rc=$?"; rc=1; }
+            at "log_stall ended"
           else
             at "lifecycle skipped (rc=$rc, <25s left)"
           fi

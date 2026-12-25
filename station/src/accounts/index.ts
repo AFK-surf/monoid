@@ -171,6 +171,11 @@ const CHECK_ON_START_MS = 3_000;
 /// stood until the next restart. Asked on the allowance round (`QUOTA_EVERY_MS`, its `timer:` the provider's lack of a
 /// push) and as a borrower asks (`lentHealth`), spread over the hour (`refreshDueModels`).
 const MODELS_EVERY_MS = 60 * 60_000;
+/// The same for an account used with a key, a borrowed one too (its key is held here): its check also reads the limits
+/// its provider gives each model (`learnFromProvider`), which seldom change.
+const API_MODELS_EVERY_MS = 24 * 60 * 60_000;
+/// Whether this station itself reads `p`'s models: a borrowed subscription's host does.
+const readsModelsHere = (p: Json): boolean => p.enabled !== false && (accessKind(p) === "api-provider" || (accessKind(p) === "subscription" && !borrowed(p)));
 /// How long background profile check/quota DB writes coalesce into one SQLite transaction (burst debouncing).
 const STATUS_WRITE_BATCH_MS = 250;
 /// Backoff before retrying a failed background profile_status/profile_quota_hours batch commit.
@@ -1442,7 +1447,7 @@ export class Accounts {
     }
   }
 
-  /// Narrow PUT /profiles/:id entry for a pool-borrowed subscription: home managers may edit four local run
+  /// Narrow PUT /profiles/:id entry for a pool-borrowed subscription: managers of any workspace it serves may edit four local run
   /// settings (stored under `raw.share.poolLocal`, never mutating upstream fields or relaxing pool limits).
   private async putPoolLocalSettings(
     id: string,
@@ -1455,8 +1460,8 @@ export class Accounts {
     const home = (this.deps.workspaces?.() ?? [])[0] ?? null;
     const joined = viewer.home === false ? viewer.workspace : null;
     const beforeProfile = this.profile(id);
-    if (!isHomeManager(viewer, home) || beforeProfile === undefined || !allowedIn(beforeProfile, joined, home ?? viewer.workspace)) {
-      throw saidRefusal(lang, 403, "station.refused.profile.poolHomeManagersOnly");
+    if (!manages(viewer) || beforeProfile === undefined || !allowedIn(beforeProfile, joined, home ?? viewer.workspace)) {
+      throw saidRefusal(lang, 403, "station.refused.profile.poolManagersOnly");
     }
     const keys = Object.keys(given).filter((k) => given[k] !== undefined);
     if (Object.hasOwn(given, "claudeArtifacts")) {
@@ -1472,14 +1477,14 @@ export class Accounts {
         throw saidRefusal(lang, 409, "station.refused.profile.poolSettingsChanged");
       }
       const txHome = (this.deps.workspaces?.() ?? [])[0] ?? null;
-      if (!isHomeManager(viewer, txHome)) {
-        throw saidRefusal(lang, 403, "station.refused.profile.poolHomeManagersOnly");
+      if (!manages(viewer)) {
+        throw saidRefusal(lang, 403, "station.refused.profile.poolManagersOnly");
       }
       const upstreamRaw: Json = { ...existing, share: { ...existing.share } };
       delete upstreamRaw.share.poolLocal;
       const upstreamProfile = hubConfig({ profiles: [upstreamRaw] }, this.deps.data, this.found, this.allowedModels).profiles[0]!;
       if (!allowedIn(upstreamProfile, joined, txHome ?? viewer.workspace)) {
-        throw saidRefusal(lang, 403, "station.refused.profile.poolHomeManagersOnly");
+        throw saidRefusal(lang, 403, "station.refused.profile.poolManagersOnly");
       }
       const nextLocal: PoolLocalSettings = isObject(existing.share.poolLocal) ? structuredClone(existing.share.poolLocal) : {};
       const currentPolicy: ModelPolicy = existing.modelPolicy === "allowlist" ? "allowlist" : "blocklist";
@@ -3773,14 +3778,15 @@ export class Accounts {
 
   /// Whether own subscription `id`'s models are to be asked again (`MODELS_EVERY_MS`): one checked, still signed in and
   /// not blocked (`quotaPollingPaused`), whose last check began (or, none begun this run, was kept) an hour ago. A
-  /// borrowed one's host reads its own. A station told not to check by itself (`checkOnStart: false`) asks none.
+  /// borrowed one's host reads its own. An account used with a key: a day ago (`API_MODELS_EVERY_MS`), for the start
+  /// checks every one. A station told not to check by itself (`checkOnStart: false`) asks none.
   private modelsDue(id: string, now: number): boolean {
     if (this.closed || this.deps.checkOnStart === false || this.isConsoleOnly()) return false;
     const profile = this.profile(id);
-    if (!profile || profile.enabled === false || borrowed(profile) || accessKind(profile) !== "subscription") return false;
+    if (!profile || !readsModelsHere(profile)) return false;
     const check = this.checks.get(id);
     if (check === undefined || this.#checksRunning.has(id) || this.quotaPollingPaused(id)) return false;
-    return now - (this.modelsAskedAt.get(id) ?? check.checkedAt ?? 0) >= MODELS_EVERY_MS;
+    return now - (this.modelsAskedAt.get(id) ?? check.checkedAt ?? 0) >= (accessKind(profile) === "api-provider" ? API_MODELS_EVERY_MS : MODELS_EVERY_MS);
   }
 
   /// Asks own subscription `id`'s models again in the background when due (`modelsDue`): not again while one is under
@@ -3814,10 +3820,10 @@ export class Accounts {
   }
 
   /// The allowance round's share of the hour's model reads: the oldest due first, at most what spreads every own
-  /// subscription over `MODELS_EVERY_MS` (all are due at once an hour after the start's checks).
+  /// account read here over `MODELS_EVERY_MS` (all are due at once an hour after the start's checks).
   private refreshDueModels() {
     const now = this.background.now();
-    const own = this.profiles().filter((p) => p.enabled !== false && !borrowed(p) && accessKind(p) === "subscription");
+    const own = this.profiles().filter(readsModelsHere);
     const most = Math.max(1, Math.ceil((own.length * QUOTA_EVERY_MS) / MODELS_EVERY_MS));
     const asked = (id: string) => this.modelsAskedAt.get(id) ?? this.checks.get(id)?.checkedAt ?? 0;
     const due = own.filter((p) => this.modelsDue(p.id, now)).sort((a, b) => asked(a.id) - asked(b.id));
@@ -4242,7 +4248,7 @@ export class Accounts {
             !borrowed(p) ||
             (isObject(p.share) && p.share.policyUpgrade === true) ||
             kind !== "subscription" ||
-            !isHomeManager(viewer, home) ||
+            !manages(viewer) ||
             !allowedIn(p, joined, home ?? viewer.workspace)
           ) {
             return baseShare;

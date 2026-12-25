@@ -218,6 +218,97 @@ test("a request in flight as the other station's process hands over to its next 
   } finally { await Promise.all([source.close(), target.close()]); }
 });
 
+test("a request failed while its connection was already being asked whether its other end is there is told by an ask made after it failed: STOPPING told a moment later still counts", async () => {
+  const { source, target } = await pair();
+  const reached = held();
+  let inFlight = 0;
+  const conns = serving(target, [source.id()], async (r) => {
+    if (r.method === "first") return { ok: r.method };
+    if (++inFlight === 2) reached.resolve();
+    return new Promise(() => {});
+  });
+  // (the front tells a connection's close a moment after its streams failed; the first ask answered as the test says)
+  const older = held<boolean>();
+  const told = held();
+  let lag = false;
+  let asked = 0;
+  const late = (conn: Connection): Connection => new Proxy(conn, {
+    get(c, prop) {
+      if (prop === "isClosed") return () => !lag && c.isClosed();
+      if (prop === "closeReason") return () => (lag ? null : c.closeReason!());
+      if (prop === "closed") return () => told.promise.then(() => c.closed());
+      if (prop === "answers") return (ms: number) => (++asked === 1 ? older.promise : c.answers!(ms));
+      const v = (c as any)[prop];
+      return typeof v === "function" ? v.bind(c) : v;
+    },
+  });
+  const dialing = new Proxy(source, {
+    get(e, prop) {
+      if (prop === "connect") return async (...args: unknown[]) => late(await (e.connect as (...a: unknown[]) => Promise<Connection>)(...args));
+      const v = (e as any)[prop];
+      return typeof v === "function" ? v.bind(e) : v;
+    },
+  });
+  // (no check by time: the one ask before the failure is the arriving process's)
+  const call = peerCall(dialing, cloudOf(source.id(), [target.id()]), (id) => ({ id }), undefined, 60_000, { checkMs: 60_000 });
+  try {
+    assert.deepEqual(await call(target.id(), "ws", { method: "first" }), { ok: "first" });
+    const waiting = settled(Promise.all([1, 2].map((n) => settled(call(target.id(), "ws", { method: `in-flight ${n}` })))));
+    await given(reached.promise, "both requests reached the process that hands over");
+    // The next process dials here, so the kept connection is asked; then the one before closes it.
+    call.arrived({ remoteId: () => target.id() } as Connection);
+    assert.equal(asked, 1, "asked as the next process arrived");
+    lag = true;
+    for (const c of conns) c.close(0, STOPPING);
+    await settle();
+    older.resolve(true);
+    await settle();
+    lag = false;
+    told.resolve();
+    const failed = await given(waiting, "the requests in flight failed");
+    assert.ok("v" in failed);
+    for (const f of failed.v) assert.ok("e" in f && f.e instanceof PeerStopped, `failed as the other's process stopping: ${"e" in f ? f.e.message : "answered"}`);
+    assert.equal(asked, 2, "asked once more for both");
+  } finally { older.resolve(true); told.resolve(); await Promise.all([source.close(), target.close()]); }
+});
+
+test("the next process connecting here while the kept connection is already being asked has it asked again: its older \"there\" does not keep it", async () => {
+  const { source, target } = await pair();
+  const reached = held();
+  serving(target, [source.id()], async (r) => (r.method === "first" ? { ok: r.method } : (reached.resolve(), new Promise(() => {}))));
+  const older = held<boolean>();
+  let asked = 0;
+  const dialing = new Proxy(source, {
+    get(e, prop) {
+      if (prop === "connect") return async (...args: unknown[]) => {
+        const conn = await (e.connect as (...a: unknown[]) => Promise<Connection>)(...args);
+        return new Proxy(conn, {
+          get(c, p) {
+            if (p === "answers") return () => (++asked === 1 ? older.promise : Promise.resolve(false));
+            const v = (c as any)[p];
+            return typeof v === "function" ? v.bind(c) : v;
+          },
+        });
+      };
+      const v = (e as any)[prop];
+      return typeof v === "function" ? v.bind(e) : v;
+    },
+  });
+  const call = peerCall(dialing, cloudOf(source.id(), [target.id()]), (id) => ({ id }), undefined, 60_000, { checkMs: 60_000 });
+  try {
+    assert.deepEqual(await call(target.id(), "ws", { method: "first" }), { ok: "first" });
+    const waiting = settled(call(target.id(), "ws", { method: "in-flight" }));
+    await given(reached.promise, "the request reached the process before");
+    call.arrived({ remoteId: () => target.id() } as Connection);
+    call.arrived({ remoteId: () => target.id() } as Connection);
+    assert.equal(asked, 1, "one ask at a time");
+    older.resolve(true);
+    const failed = await given(waiting, "the request in flight failed as its connection was found gone");
+    assert.ok("e" in failed && failed.e instanceof PeerGone, "told as gone");
+    assert.equal(asked, 2, "asked again after the second arrived");
+  } finally { older.resolve(true); await Promise.all([source.close(), target.close()]); }
+});
+
 test("a request failed on a connection whose other end neither answers nor closes is not held waiting for its close: let go, the request failed, the next dials anew (FB-34)", { timeout: 20_000 }, async () => {
   const { source, target } = await pair();
   serving(target, [source.id()], async (r) => ({ ok: r.method }));

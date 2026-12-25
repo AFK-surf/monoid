@@ -168,6 +168,8 @@ struct VaultMem {
   /// When a change of a grant was last signed here: the next is signed a second after at least, so two in one second
   /// are never the same change to a station.
   mut grant_signed_at : Int64
+  /// Optional prompt-free `secure/v2` envelope public-key read to recover a missing `vault-box-pub` cache.
+  mut peek_pub_key : Option[(String, Bool) -> Result[Option[String], String]]
 }
 
 /// A station's vault read running and what was asked of it meanwhile (`readStation` queued behind the running one).
@@ -183,30 +185,85 @@ struct VaultUsesRead {
 }
 
 fn VaultMem::new() -> VaultMem {
-  VaultMem::{ keys: Map::new(), box: None, shown_signer: None, shown_box: None, keep_shown_key: None, box_making: false, box_waiters: TurnQueue::new(), dead_boxes: [], refused: Map::new(), settled: [], browse_read: Map::new(), save_read: Map::new(), came_read: Map::new(), host: None, refusals: [], warn_refusal: fn(_line : String) -> Unit { () }, spreads: Map::new(), chats_touched: false, turns: Map::new(), call_start: None, dismiss_cursors: Map::new(), cancelled_cursors: Map::new(), decided: [], out: Map::new(), before_out: Map::new(), took_cache: Map::new(), personal_lock_cache: Map::new(), held_kept: Map::new(), roster_keys: Map::new(), removal_keys: Map::new(), handoff_ws: None, oauth_busy: false, oauth_waiting: TurnQueue::new(), ask_gen: Map::new(), ask_fallback: [], rec_gen: Map::new(), keeps: Map::new(), read_ok: Map::new(), disk_turns: Map::new(), keeps_ver: Map::new(), keeps_loading: Map::new(), keeps_swept: Map::new(), slot_seq: 0L, slot_owner: Map::new(), tofu_snaps: [], prereg: PreRegMem::new(), auto_boxing: Map::new(), auto_seq: 0L, opening_seq: 1L, opening_read: Map::new(), opening_person: Map::new(), cache_gen: 0, ask_memo: Map::new(), station_reads: Map::new(), uses_reads: Map::new(), grants: Map::new(), vault_read_seq: Map::new(), grant_signed_at: 0L }
+  VaultMem::{ keys: Map::new(), box: None, shown_signer: None, shown_box: None, keep_shown_key: None, box_making: false, box_waiters: TurnQueue::new(), dead_boxes: [], refused: Map::new(), settled: [], browse_read: Map::new(), save_read: Map::new(), came_read: Map::new(), host: None, refusals: [], warn_refusal: fn(_line : String) -> Unit { () }, spreads: Map::new(), chats_touched: false, turns: Map::new(), call_start: None, dismiss_cursors: Map::new(), cancelled_cursors: Map::new(), decided: [], out: Map::new(), before_out: Map::new(), took_cache: Map::new(), personal_lock_cache: Map::new(), held_kept: Map::new(), roster_keys: Map::new(), removal_keys: Map::new(), handoff_ws: None, oauth_busy: false, oauth_waiting: TurnQueue::new(), ask_gen: Map::new(), ask_fallback: [], rec_gen: Map::new(), keeps: Map::new(), read_ok: Map::new(), disk_turns: Map::new(), keeps_ver: Map::new(), keeps_loading: Map::new(), keeps_swept: Map::new(), slot_seq: 0L, slot_owner: Map::new(), tofu_snaps: [], prereg: PreRegMem::new(), auto_boxing: Map::new(), auto_seq: 0L, opening_seq: 1L, opening_read: Map::new(), opening_person: Map::new(), cache_gen: 0, ask_memo: Map::new(), station_reads: Map::new(), uses_reads: Map::new(), grants: Map::new(), vault_read_seq: Map::new(), grant_signed_at: 0L, peek_pub_key: None }
+}
+
+pub fn ClientCore::set_vault_peek_pub_key(
+  self : ClientCore,
+  peek : Option[(String, Bool) -> Result[Option[String], String]],
+) -> Unit {
+  self.vault.peek_pub_key = peek
+}
+
+fn ClientCore::vault_peek_box_pub(self : ClientCore) -> Result[Option[String], String] {
+  match self.vault.peek_pub_key {
+    Some(f) => f(VAULT_BOX_KEY, true)
+    None => Ok(None)
+  }
+}
+
+/// Re-read `VAULT_BOX_PUB` / `vault_peek_box_pub()` (e.g., after `secure/v2` unlock recovery) and notify `vaults`.
+pub fn ClientCore::reload_vault_box_pub(self : ClientCore) -> Unit {
+  self.read_vault_box_pub(fn() {}, force=true)
+}
+
+fn ClientCore::read_vault_box_pub(self : ClientCore, on_box_read : () -> Unit, force : Bool = false) -> Unit {
+  let host = match self.vault.host {
+    Some(h) => h
+    None => return
+  }
+  let before_box = self.vault.box
+  // (its box key's public half read now, nobody asked: one that cannot be read is none this run, not kept as none)
+  host.storage_get(VAULT_BOX_PUB, fn(r : Result[Option[Bytes], String]) -> Unit {
+    on_box_read()
+    let changed_meanwhile = match (before_box, self.vault.box) {
+      (Some(Some(b1)), Some(Some(b2))) => b1 != b2
+      (_, Some(Some(_))) => true
+      _ => false
+    }
+    if !force {
+      // (a box key made meanwhile, `vault_ensure_box_k`, stays: this read is older than it)
+      match self.vault.box {
+        Some(Some(_)) => return
+        _ => ()
+      }
+    } else if self.vault.box_making || changed_meanwhile {
+      return
+    }
+    let cached = match r {
+      Ok(Some(b)) => Ok(Some(bytes_to_str(b)))
+      Ok(None) => Ok(None)
+      Err(e) => Err(e)
+    }
+    // (read again and not read: the key in hand stays, only what was read takes its place)
+    let unread = fn() -> Unit {
+      match self.vault.box {
+        Some(Some(_)) if force => ()
+        _ => self.vault.box = Some(None)
+      }
+    }
+    match self.vault_peek_box_pub() {
+      Ok(Some(key)) => {
+        if cached != Ok(Some(key)) {
+          host.storage_set(VAULT_BOX_PUB, key.to_bytes(), fn(_ : Result[Unit, String]) -> Unit { () })
+        }
+        self.vault_note_box(if self.vault.dead_boxes.contains(key) { None } else { Some(key) })
+      }
+      Ok(None) => match cached {
+        Ok(Some(key)) => self.vault_note_box(if self.vault.dead_boxes.contains(key) { None } else { Some(key) })
+        Ok(None) => self.vault_note_box(None)
+        Err(_) => unread()
+      }
+      Err(_) => unread()
+    }
+    self.vault_touched_all()
+  })
 }
 
 /// Give the core its host for the vault (once, as the session starts): this app keeps keys from then on.
 pub fn ClientCore::set_vault_host(self : ClientCore, host : VaultHost, on_box_read : () -> Unit = fn() {}) -> Unit {
   self.vault.host = Some(host)
-  // (its box key's public half read now, nobody asked: one that cannot be read is none this run, not kept as none)
-  host.storage_get(VAULT_BOX_PUB, fn(r : Result[Option[Bytes], String]) -> Unit {
-    on_box_read()
-    // (a box key made meanwhile, `vault_ensure_box_k`, stays: this read is older than it)
-    match self.vault.box {
-      Some(Some(_)) => return
-      _ => ()
-    }
-    match r {
-      Ok(Some(b)) => {
-        let key = bytes_to_str(b)
-        self.vault_note_box(if self.vault.dead_boxes.contains(key) { None } else { Some(key) })
-      }
-      Ok(None) => self.vault_note_box(None)
-      Err(_) => self.vault.box = Some(None)
-    }
-    self.vault_touched_all()
-  })
+  self.read_vault_box_pub(on_box_read)
 }
 
 /// Whether this app keeps keys (`able`).
@@ -1004,17 +1061,16 @@ fn ClientCore::vault_box_next(self : ClientCore) -> Unit {
       vault_core::zero_bytes(priv_key)
       match s {
         Err(e) => done(Err(secure_refused(self.lang, self.cloud_origin, e, "vault_refused")))
-        Ok(_) =>
-        host.storage_set(VAULT_BOX_PUB, pub_key.to_bytes(), fn(w : Result[Unit, String]) -> Unit {
-          match w {
-            Ok(_) => {
-              // (a box key made anew is another tuple: what was sent with the dead one stands for it no more,
-              // `prereg_fresh`)
-              done(Ok(pub_key))
+        Ok(_) => {
+          // Envelope is committed and authoritative even if cache write below fails.
+          self.vault_note_box(Some(pub_key))
+          host.storage_set(VAULT_BOX_PUB, pub_key.to_bytes(), fn(w : Result[Unit, String]) -> Unit {
+            match w {
+              Ok(_) => done(Ok(pub_key))
+              Err(e) => done(Err(vault_err("vault_refused", e)))
             }
-            Err(e) => done(Err(vault_err("vault_refused", e)))
-          }
-        })
+          })
+        }
       }
     })
   }
@@ -1029,20 +1085,30 @@ fn ClientCore::vault_box_next(self : ClientCore) -> Unit {
     })
   }
   host.storage_get(VAULT_BOX_PUB, fn(r : Result[Option[Bytes], String]) -> Unit {
-    match r {
-      Err(e) => done(Err(vault_err("vault_refused", e)))
-      Ok(Some(b)) => {
-        let now = bytes_to_str(b)
-        if self.vault.dead_boxes.contains(now) {
+    let cached = match r {
+      Ok(Some(b)) => Ok(Some(bytes_to_str(b)))
+      Ok(None) => Ok(None)
+      Err(e) => Err(e)
+    }
+    match self.vault_peek_box_pub() {
+      Ok(Some(pub_key)) => {
+        if cached != Ok(Some(pub_key)) {
+          host.storage_set(VAULT_BOX_PUB, pub_key.to_bytes(), fn(_ : Result[Unit, String]) -> Unit { () })
+        }
+        if self.vault.dead_boxes.contains(pub_key) {
           renew()
         } else {
-          done(Ok(now))
+          done(Ok(pub_key))
         }
       }
-      Ok(None) =>
-      match dead {
-        Some(_) => renew()
-        None => make()
+      Err(e) => done(Err(vault_err("vault_refused", e)))
+      Ok(None) => match cached {
+        Err(e) => done(Err(vault_err("vault_refused", e)))
+        Ok(Some(now)) => if self.vault.dead_boxes.contains(now) { renew() } else { done(Ok(now)) }
+        Ok(None) => match dead {
+          Some(_) => renew()
+          None => make()
+        }
       }
     }
   })

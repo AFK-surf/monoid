@@ -53,6 +53,29 @@ fn repo_made_notify(url : String, err : String) -> Unit {
   }
 }
 
+// How long a clone may take there (repos.ts CLONE_WAIT_MS), as long as the station cloning gives it.
+let CLONE_WAIT_MS : Int64 = 3600000L
+
+// Every clone waited for let go of: this move, or this station, stops.
+fn repo_made_stopped() -> Unit {
+  let waiting = REPO_MADE_WAITERS.with_lock(fn(m) {
+    let waiting : Array[Channel[Result[Unit, String]]] = []
+    for url in m.keys() { match m.get(url) { Some(ch) => waiting.push(ch); None => () } }
+    waiting
+  })
+  for ch in waiting { ch.close() }
+}
+
+// How the clone of `url` on `station` ended, waited for `ms` at most.
+fn repo_made_wait(waiter : Channel[Result[Unit, String]], url : String, station : String, lang : host_upkeep::Words, ms : Int64) -> Result[Unit, String] {
+  // timer: a deadline for the clone there
+  match waiter.recv_timeout(ms) {
+    Ok(Some(r)) => r
+    Ok(None) => Err(move_words(lang, "station.move.why.stopping", []))
+    Err(_) => Err(host_upkeep::why_in(lang, "cloneLate", [("url", url), ("station", station), ("minutes", (ms / 60000L).to_string())]))
+  }
+}
+
 pub struct MoveItems {
   peers : host_mesh::PeerQueue
   // The told steps run here for other stations, by station and key: `running`, or their end as JSON.
@@ -62,12 +85,14 @@ pub struct MoveItems {
   clones : Mutex[Map[String, Bool]]
   // Closed as the station stops: a step's end no longer told again.
   quit : Channel[Bool]
+  // Told as the station stops: what is being measured for another station is given up.
+  stop_token : host_runtime::CancelToken
 }
 
 fn items_ok() -> base_codec::Json { base_codec::json_obj([("ok", base_codec::json_bool(true))]) }
 
 pub fn MoveItems::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request]) -> MoveItems {
-  let m = MoveItems::{ peers: host_mesh::PeerQueue::new(), steps: Mutex::new(Map::new()), ended: Mutex::new([]), clones: Mutex::new(Map::new()), quit: Channel::new(1) }
+  let m = MoveItems::{ peers: host_mesh::PeerQueue::new(), steps: Mutex::new(Map::new()), ended: Mutex::new([]), clones: Mutex::new(Map::new()), quit: Channel::new(1), stop_token: host_runtime::CancelToken::new() }
   for _ in 0..<2 {
     spawn(s, fn() -> Unit { host_mesh::owner_thread("move_items", fn() -> Unit {
       while true {
@@ -86,6 +111,7 @@ pub fn MoveItems::start(w : World, s : Scope, data : String, plane : host_mesh::
 }
 
 pub fn MoveItems::stop(self : MoveItems) -> Unit {
+  host_runtime::cancel(self.stop_token)
   self.peers.close()
   self.quit.close()
 }
@@ -161,7 +187,7 @@ fn MoveItems::answer(self : MoveItems, w : World, s : Scope, data : String, plan
     "move.setting.back" => Some(host_upkeep::move_setting_back(w, data, request))
     "move.job.start" => Some(job_start(w, data, box, request))
     "move.job.stop" => Some(job_stop(data, box, field(request, "session"), field(request, "name"), field(request, "id"), field(request, "op")))
-    "move.sizes" => Some(host_upkeep::move_sizes_answer(data, request))
+    "move.sizes" => Some(host_upkeep::move_sizes_answer(data, request, cancelled=Some(fn() -> Bool { host_runtime::cancelled(self.stop_token) || req.is_cancelled() })))
     m => Some(Err("no such move request " + m))
   }
 }

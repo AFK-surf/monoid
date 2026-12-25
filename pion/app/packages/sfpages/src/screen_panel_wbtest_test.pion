@@ -544,7 +544,7 @@ test "控制中心 says how long it has been seen; its 连接 row pressed, the v
 }
 
 ///|
-/// A live view on a link of 57 ms through 北京中继, as pengxiao's (2026-11-17: 「明明丢包很严重，结果显示数据都正常」): its
+/// A live view on a link of 57 ms through 北京中继, as a person's (2026-11-17: 「明明丢包很严重，结果显示数据都正常」): its
 /// station saying it lost `loss` of what went to this device (None: a station before it says none), this device's own
 /// count of its connection `net_loss` (stationNet's, as the core words it); a phone's, or with keyboard and mouse.
 fn lossy_rig(loss : Option[Double], net_loss? : codec::Json, mouse? : Bool) -> ScreenRig {
@@ -1579,7 +1579,7 @@ test "a Mac that decodes H.265 asks for 4:4:4 only when screenChroma444 is enabl
 }
 
 ///|
-test "screen.view and 手柄 sub-panel read gamepad pref screenGamepadMouse \"on\" on cold start" {
+test "screen.view reads gamepad pref \"on\" on cold start and 手柄 sub-panel follows host mouse" {
   let r = screen_rig(w=1280.0, h=800.0, platform=0, os="Windows 11 Pro")
   let s = collections::opt_unwrap(collections::ordered_map_get_mapkey(screens_open, screen_key("ws-1/st-1", "browser:tab-1")))
   s.pause(s.src)
@@ -1592,15 +1592,126 @@ test "screen.view and 手柄 sub-panel read gamepad pref screenGamepadMouse \"on
   let asked2 = collections::opt_unwrap(collections::arr_last(r.told("screen.view")))
   if !(settings::field(Some(asked2), "gamepadMouse") == Some(codec::Json::True)) { panic("expected screen.view gamepadMouse=true when pref is \"on\"") }
   r.live()
-  r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("gamepad", codec::Json::Object(collections::ordered_map_from_array([("native", codec::Json::False), ("driver", codec::Json::String("missing")), ("mouse", codec::Json::False)])))]; collections::ordered_map_from_array(pairs) }))
+  if !(s.gamepad() is Option::None) { panic("expected no host gamepad state before host reports one") }
+  if !(gamepad_mouse_now(s, s.src) == true) { panic("expected gamepad_mouse_now to fall back to pref when host gamepad state is absent") }
+  r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("gamepad", codec::Json::Object(collections::ordered_map_from_array([("native", codec::Json::False), ("driver", codec::Json::String("missing")), ("mouse", codec::Json::True)])))]; collections::ordered_map_from_array(pairs) }))
   open_center(r)
   let row = tr("web-pages.screen.gamepad") + " " + tr("web-pages.screen.gamepadStatus.mouse")
-  if !(r.labelled(row) is Some(_)) { panic("expected gamepad row to show mouse status from pref") }
+  if !(r.labelled(row) is Some(_)) { panic("expected gamepad row to show mouse status from host") }
   r.tap_label(row)
   r.t.run_for(ui::move_most_ms)
   to_sheet_rest(r.t)
   let sw = tr("web-pages.screen.gamepadMouse")
-  if !(collections::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == sw }).length() == 1) { panic("expected gamepadMouse switch initially on from pref") }
+  if !(collections::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == sw }).length() == 1) { panic("expected gamepadMouse switch initially on from host") }
+  shut(r)
+  screen_done(r.t)
+}
+
+///|
+test "手柄 status follows host gamepad.mouse when device pref changes on another screen" {
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, os="Windows 11 Pro")
+  r.live()
+  r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("gamepad", codec::Json::Object(collections::ordered_map_from_array([("native", codec::Json::False), ("driver", codec::Json::String("missing")), ("mouse", codec::Json::False)])))]; collections::ordered_map_from_array(pairs) }))
+  r.gamepad_mouse.set(true)
+  r.t.draw()
+  open_center(r)
+  let row_missing = tr("web-pages.screen.gamepad") + " " + tr("web-pages.screen.gamepadStatus.missing")
+  let row_mouse = tr("web-pages.screen.gamepad") + " " + tr("web-pages.screen.gamepadStatus.mouse")
+  if !(r.labelled(row_missing) is Some(_)) { panic("expected gamepad row to stay missing when host mouse is false") }
+  if !(r.labelled(row_mouse) is Option::None) { panic("expected gamepad row not to show mouse when host mouse is false") }
+  r.tap_label(row_missing)
+  r.t.run_for(ui::move_most_ms)
+  to_sheet_rest(r.t)
+  let sw = tr("web-pages.screen.gamepadMouse")
+  if !(collections::arr_filter(r.t.all(.Switch, checked=.Off), fn(s) { s.label == sw }).length() == 1) { panic("expected gamepadMouse switch to stay off when host mouse is false") }
+  shut(r)
+  screen_done(r.t)
+}
+
+///|
+test "pause and reopen clears stale gamepad_mouse_set so reopened screen.view and host mouse win" {
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, os="Windows 11 Pro")
+  let s = collections::opt_unwrap(collections::ordered_map_get_mapkey(screens_open, screen_key("ws-1/st-1", "browser:tab-1")))
+  r.live()
+  r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("gamepad", codec::Json::Object(collections::ordered_map_from_array([("native", codec::Json::False), ("driver", codec::Json::String("missing")), ("mouse", codec::Json::False)])))]; collections::ordered_map_from_array(pairs) }))
+  open_center(r)
+  let row_missing = tr("web-pages.screen.gamepad") + " " + tr("web-pages.screen.gamepadStatus.missing")
+  let row_mouse = tr("web-pages.screen.gamepad") + " " + tr("web-pages.screen.gamepadStatus.mouse")
+  r.tap_label(row_missing)
+  r.t.run_for(ui::move_most_ms)
+  to_sheet_rest(r.t)
+  let sw = tr("web-pages.screen.gamepadMouse")
+  r.tap_label(sw)
+  r.t.run_for(ui::move_most_ms)
+  r.tap_label(sw)
+  r.t.run_for(ui::move_most_ms)
+  if !(s.gamepad_mouse_set.untracked() == Some(false)) { panic("expected stale local toggle Some(false) after toggling on then off") }
+  shut(r)
+  r.gamepad_mouse.set(true)
+  s.pause(s.src)
+  s.open(s.src)
+  if !(s.gamepad_mouse_set.untracked() is Option::None) { panic("expected ScreenSess::open to clear gamepad_mouse_set") }
+  let asked = collections::opt_unwrap(collections::arr_last(r.told("screen.view")))
+  if !(settings::field(Some(asked), "gamepadMouse") == Some(codec::Json::True)) { panic("expected reopened screen.view gamepadMouse=true when pref is \"on\"") }
+  r.state("live", others=["李雷"], more=({ let pairs : Array[(String, codec::Json)] = [("gamepad", codec::Json::Object(collections::ordered_map_from_array([("native", codec::Json::False), ("driver", codec::Json::String("missing")), ("mouse", codec::Json::True)])))]; collections::ordered_map_from_array(pairs) }))
+  r.config()
+  r.frame(1000.0)
+  open_center(r)
+  if !(r.labelled(row_mouse) is Some(_)) { panic("expected gamepad row to show mouse after reopen") }
+  r.tap_label(row_mouse)
+  r.t.run_for(ui::move_most_ms)
+  to_sheet_rest(r.t)
+  if !(collections::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == sw }).length() == 1) { panic("expected gamepadMouse switch on after reopen") }
+  shut(r)
+  screen_done(r.t)
+}
+
+///|
+test "手柄 optimistic gamepad_mouse_set reconciles with host state and clears on losing control" {
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, os="Windows 11 Pro")
+  let s = collections::opt_unwrap(collections::ordered_map_get_mapkey(screens_open, screen_key("ws-1/st-1", "browser:tab-1")))
+  r.live()
+  r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("gamepad", codec::Json::Object(collections::ordered_map_from_array([("native", codec::Json::False), ("driver", codec::Json::String("missing")), ("mouse", codec::Json::False)])))]; collections::ordered_map_from_array(pairs) }))
+  open_center(r)
+  let row_missing = tr("web-pages.screen.gamepad") + " " + tr("web-pages.screen.gamepadStatus.missing")
+  r.tap_label(row_missing)
+  r.t.run_for(ui::move_most_ms)
+  to_sheet_rest(r.t)
+  let sw = tr("web-pages.screen.gamepadMouse")
+  r.tap_label(sw)
+  r.t.run_for(ui::move_most_ms)
+  if !(s.gamepad_mouse_set.untracked() == Some(true)) { panic("expected optimistic gamepad_mouse_set Some(true) after toggle on") }
+  if !(collections::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == sw }).length() == 1) { panic("expected gamepadMouse switch on after toggle on") }
+  // In-flight stale host state must not clear optimistic toggle or flicker the switch off.
+  r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("gamepad", codec::Json::Object(collections::ordered_map_from_array([("native", codec::Json::False), ("driver", codec::Json::String("missing")), ("mouse", codec::Json::False)])))]; collections::ordered_map_from_array(pairs) }))
+  if !(s.gamepad_mouse_set.untracked() == Some(true)) { panic("expected stale host mouse=false to keep optimistic Some(true)") }
+  if !(collections::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == sw }).length() == 1) { panic("expected gamepadMouse switch to stay on during stale host state") }
+  // Matching host confirmation clears optimistic override.
+  r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("gamepad", codec::Json::Object(collections::ordered_map_from_array([("native", codec::Json::False), ("driver", codec::Json::String("missing")), ("mouse", codec::Json::True)])))]; collections::ordered_map_from_array(pairs) }))
+  if !(s.gamepad_mouse_set.untracked() is Option::None) { panic("expected confirming host mouse=true to clear gamepad_mouse_set") }
+  if !(collections::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == sw }).length() == 1) { panic("expected gamepadMouse switch to stay on after host confirmation") }
+  // Subsequent host-initiated change to mouse=false must update both switch and control center row.
+  r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("gamepad", codec::Json::Object(collections::ordered_map_from_array([("native", codec::Json::False), ("driver", codec::Json::String("missing")), ("mouse", codec::Json::False)])))]; collections::ordered_map_from_array(pairs) }))
+  if !(collections::arr_filter(r.t.all(.Switch, checked=.Off), fn(s) { s.label == sw }).length() == 1) { panic("expected gamepadMouse switch to follow host mouse=false") }
+  shut(r)
+  open_center(r)
+  if !(r.labelled(row_missing) is Some(_)) { panic("expected gamepad row to follow host mouse=false") }
+  r.tap_label(row_missing)
+  r.t.run_for(ui::move_most_ms)
+  to_sheet_rest(r.t)
+  // Losing control (gamepad state becomes None) clears any pending optimistic override.
+  r.tap_label(sw)
+  r.t.run_for(ui::move_most_ms)
+  if !(s.gamepad_mouse_set.untracked() == Some(true)) { panic("expected optimistic gamepad_mouse_set Some(true) before losing control") }
+  r.state("live", control=false)
+  if !(s.gamepad() is Option::None) { panic("expected gamepad() to be None when control is lost") }
+  if !(s.gamepad_mouse_set.untracked() is Option::None) { panic("expected losing control to clear gamepad_mouse_set") }
+  // Reconnecting after device goes away calls forget_device() and must clear any residual gamepad_mouse_set.
+  r.state("away")
+  s.gamepad_mouse_set.set(Some(true))
+  r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("gamepad", codec::Json::Object(collections::ordered_map_from_array([("native", codec::Json::False), ("driver", codec::Json::String("missing")), ("mouse", codec::Json::False)])))]; collections::ordered_map_from_array(pairs) }))
+  if !(s.gamepad_mouse_set.untracked() is Option::None) { panic("expected forget_device to clear gamepad_mouse_set") }
+  if !(gamepad_mouse_now(s, s.src) == false) { panic("expected gamepad_mouse_now to follow host mouse=false after forget_device") }
   shut(r)
   screen_done(r.t)
 }
@@ -1609,7 +1720,7 @@ test "screen.view and 手柄 sub-panel read gamepad pref screenGamepadMouse \"on
 fn switch_terminals(open : Bool, cwd? : String) -> codec::Json {
   let cwd = match cwd { Some(v) => v, None => "~/still.fail/station" }
 
-  codec::Json::Object(collections::ordered_map_from_array([("open", (if open { codec::Json::True } else { codec::Json::False })), ("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("terminals", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("term-1")), ("by", codec::Json::String("左子健")), ("at", codec::Json::Number(Double::from_bits(0x427A1D979CA80000UL.reinterpret_as_int64()), Option::None)), ("cwd", codec::Json::String(cwd)), ("looking", codec::Json::Array([]))]))]))]))
+  codec::Json::Object(collections::ordered_map_from_array([("open", (if open { codec::Json::True } else { codec::Json::False })), ("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("terminals", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("term-1")), ("by", codec::Json::String("周知远")), ("at", codec::Json::Number(Double::from_bits(0x427A1D979CA80000UL.reinterpret_as_int64()), Option::None)), ("cwd", codec::Json::String(cwd)), ("looking", codec::Json::Array([]))]))]))]))
 }
 
 ///|

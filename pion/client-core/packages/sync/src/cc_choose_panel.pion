@@ -777,9 +777,11 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   } else {
     account_text(if asked.length() > 0 { Some(asked[0]) } else { None })
   }
+  // (none that can run it is within reach: said of the stations to choose among, not as a switch to one that can)
+  let away = !goes && option is Some(x) && choose_is_away(overview, x, asked, runtime)
   let mut force = if dropped {
     Some(i18n::tr(lang, "core-logic.choose.force.dropped", args=[("account", dropped_account), ("model", match model_name_now { Some(n) => n; None => "" })]))
-  } else if moves_off {
+  } else if moves_off && !away {
     Some(i18n::tr(lang, "core-logic.choose.force.moves_off", args=[("account", current_name), ("model", match model_name_now { Some(n) => n; None => "" })]))
   } else {
     None
@@ -1438,7 +1440,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   out.push(("saveText", base_codec::json_str(save_text)))
   let (borrow_said, stay) = if looked.is_some() && !is_hub && agg.is_none() && present::cj_fields(lent).length() == 0 && (goes || present::cj_none(borrow)) && option is Some(x) {
     self.choose_spent_here(station, o, here_options, present::elsewhere_key(x), all_stations, borrow,
-      spent=fn(opt) { goes || choose_is_spent(opt, asked, runtime) }, runs=fn(opt) { !choose_cannot_run(uninstalled, false, opt) })
+      spent=fn(opt) { goes || choose_is_spent(opt, asked, runtime) }, runs=fn(opt) { !choose_cannot_run(uninstalled, false, opt) }, away~)
   } else { (borrow, base_codec::Json::Null) }
   out.push(("borrow", borrow_said))
   if !present::cj_none(stay) { out.push(("stay", stay)) }

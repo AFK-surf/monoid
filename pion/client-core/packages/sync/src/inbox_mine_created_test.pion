@@ -430,7 +430,7 @@ test "inbox_mine_created: newChat.create + chat.send appears immediately (Phase 
   imc_answer_sessions(st, "{\"error\":\"station busy\"}", status=503)
   let _ = rt.run_ready()
   let failed_marks = imc_marks(core)
-  imc_must(failed_marks.contains("\"session\":\"" + ckey3 + "\"") && failed_marks.contains("station busy"), "failed pending chat shows error in what: " + failed_marks)
+  imc_must(failed_marks.contains("\"session\":\"" + ckey3 + "\"") && failed_marks.contains(i18n::tr("zh", "station.refused.busy", [("status", "503")])), "failed pending chat shows error in what: " + failed_marks)
   let _ = core.local_outbox.make_pending_again(rt, ckey3)
   let _ = rt.run_ready()
   imc_answer_sessions(st, "{\"key\":\"s-retried-3\",\"thread\":{\"id\":203}}")

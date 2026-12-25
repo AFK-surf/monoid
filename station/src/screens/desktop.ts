@@ -80,16 +80,25 @@ export function windowWords(lang: Lang): Record<string, unknown> {
       "permission_flow.pane.permission": w("grant"),
       "permission_flow.app.this_app": helperName(),
       // macOS 27.3 on: the app is chosen, its list taking no drop (`%@`: the app's name; a line a step).
-      "permission_flow.picker.screen_recording.title": w("pickCaptureTitle", { app: "%@" }),
+      "permission_flow.picker.screen_recording.title": w("guideCaptureTitle"),
       "permission_flow.picker.screen_recording": w("pickCapture", { app: "%@" }),
       "permission_flow.picker.screen_recording.missing": w("pickCaptureMissing"),
-      "permission_flow.picker.accessibility.title": w("pickControlTitle", { app: "%@" }),
+      "permission_flow.picker.accessibility.title": w("guideControlTitle"),
       "permission_flow.picker.accessibility": w("pickControl", { app: "%@" }),
+      // (the first step where macOS has it in the list for the apps a person chose alone)
+      "permission_flow.picker.accessibility.chosen": w("pickControlChosen", { app: "%@" }),
       "permission_flow.picker.accessibility.missing": w("pickControlMissing"),
       "permission_flow.picker.copy": w("copyPath"),
       "permission_flow.picker.copied": w("copied"),
       "permission_flow.picker.failed": w("copyFailed"),
       "permission_flow.picker.paste": w("pasteHint"),
+      // (`missing`, `copied` and `paste` are what a Helper from before these shows)
+      "permission_flow.picker.copy_missing": w("copyMissing"),
+      "permission_flow.picker.copied_control": w("copiedControl"),
+      "permission_flow.picker.copied_list": w("copiedList"),
+      "permission_flow.picker.accessibility.astray": w("astrayControl"),
+      "permission_flow.picker.step_done": w("stepDone"),
+      "permission_flow.picker.close": w("close"),
     },
   };
 }
@@ -223,16 +232,16 @@ export class Desktop implements ScreenSource {
         return view;
       } catch (error) {
         view.close();
-        const code = (error as HelperError).code;
+        const { code, pid } = error as HelperError;
         if (code === "restart" && attempt === 0) {
           this.#grants?.invalidate();
-          await helper.back();
-          continue;
+          if (await helper.again(pid)) continue;
         }
         if (code === "capture" || code === "restart") {
           await this.refresh(true);
           if (!synthetic && this.#status !== null && (!this.#status.capture || !this.#status.control)) await this.#ask(helper);
-          throw this.#refused();
+          // (granted: it is only still starting again, and nothing of macOS's is missing)
+          if (code !== "restart" || this.#status?.capture !== true) throw this.#refused();
         }
         throw new ScreenRefused(503, "station.screen.failed", { said: (error as Error).message });
       }
@@ -456,7 +465,8 @@ export class Desktop implements ScreenSource {
   }
 }
 
-type HelperError = Error & { code?: string };
+/// `code: "restart"`: the helper starts again (for a grant, or as a newer version), `pid` the process that said it.
+export type HelperError = Error & { code?: string; pid?: number };
 
 /// The helper's messages: a kind byte, the payload's length (4 bytes), the payload (native/helper's ScreenView.swift).
 /// To it: 1 next, 2 keyframe, 3 input, 4 clipboard (flags: bit 0 paste, bits 1..2 the clip's mark, 1 concealed, 2
@@ -645,7 +655,7 @@ export class HelperView implements ScreenView {
         }
         if (typeof info.error === "string") {
           this.#cut = true;
-          this.#settle.reject(Object.assign(new Error(info.error), { code: info.code }));
+          this.#settle.reject(Object.assign(new Error(info.error), { code: info.code, ...(typeof info.pid === "number" ? { pid: info.pid } : {}) }));
           this.close();
         } else if (typeof info.width !== "number" || typeof info.height !== "number") {
           this.#fail("invalid helper info dimensions");

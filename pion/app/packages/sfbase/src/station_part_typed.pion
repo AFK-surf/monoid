@@ -41,14 +41,6 @@ pub fn opt_profiles_same(a : Option[ImmArray[core_bus::TypedProfile]], b : Optio
   }
 }
 
-pub fn opt_profile_same(a : Option[core_bus::TypedProfile], b : Option[core_bus::TypedProfile]) -> Bool {
-  match (a, b) {
-    (Some(x), Some(y)) => physical_equal(x, y) || x == y
-    (Option::None, Option::None) => true
-    _ => false
-  }
-}
-
 pub fn opt_machine_logins_same(a : Option[ImmArray[core_bus::TypedMachineLogin]], b : Option[ImmArray[core_bus::TypedMachineLogin]]) -> Bool {
   match (a, b) {
     (Some(x), Some(y)) => physical_equal(x, y) || x == y
@@ -123,6 +115,13 @@ pub fn station_part_profiles_of(v : Option[codec::Json]) -> Option[ImmArray[core
 pub fn station_part_machine_logins_of(v : Option[codec::Json]) -> Option[ImmArray[core_bus::TypedMachineLogin]] {
   match station_part_view_of("machineLogins", v) {
     Some(sp) => match sp.part { core_bus::TypedStationPart::MachineLogins(ls) => Some(ls); _ => Option::None }
+    Option::None => Option::None
+  }
+}
+
+pub fn station_part_logins_of(v : Option[codec::Json]) -> Option[ImmArray[core_bus::TypedPendingLogin]] {
+  match station_part_view_of("logins", v) {
+    Some(sp) => match sp.part { core_bus::TypedStationPart::Logins(ls) => Some(ls); _ => Option::None }
     Option::None => Option::None
   }
 }
@@ -279,6 +278,7 @@ pub fn copy_backup_from_json(v : Option[codec::Json]) -> Option[core_bus::TypedC
     upload_mbps: pt_opt_f64(v, "uploadMbps"),
     evict_archived_after_days: pt_opt_f64(v, "evictArchivedAfterDays"),
     can_compact: ct_opt_bool(v, "canCompact"),
+    can_edit_s3: ct_opt_bool(v, "canEditS3"),
     s3_version: ct_opt_text(v, "s3Version"),
     peers: peers.take_imm(),
     s3: s3.take_imm(),

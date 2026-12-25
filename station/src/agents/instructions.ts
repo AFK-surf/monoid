@@ -198,7 +198,7 @@ const PORTABLE_RESERVED = /^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(?:
 /// reads), "" for anything that is not one email (`local`, `slack:…`, empty, no `@` or more than one). The email
 /// trimmed and lower-cased is kept as it is when it holds only `[a-z0-9._@-]`, starts with none of `._-`, ends with
 /// neither `.` nor `-`, has no `..`, is not a Windows reserved name and is at most 80 characters
-/// (`kuan.sun@hypershell.tech`). Otherwise it is `_`, what of it may stay cut to 66, `-` and 12 hex digits of its
+/// (`nora.lin@exampleorg.test`). Otherwise it is `_`, what of it may stay cut to 66, `-` and 12 hex digits of its
 /// SHA-256: at most 80 characters, never reserved, never another email's, and never a kept one's (none starts with `_`).
 export function personTag(person: string): string {
   const email = person.trim().toLowerCase();
@@ -346,7 +346,7 @@ export const GO_ON_AFTER_OVERLOADED = `Your last turn was cut off: the model was
 
 export const GO_ON_AFTER_NETWORK = `Your last turn was cut off: the station could not reach the model service (the connection, not your account), and it tried again by itself once it could. Check where you were, then continue the work. First check the transcript, files and any operations already started; do not repeat completed actions. Post only if people need to know.`;
 
-export const GO_ON_AFTER_FAILED = `Your last turn failed (the model service or the connection to it went wrong), and a person asked to try again. Check where you were, then continue the work. Post only if people need to know.`;
+export const GO_ON_AFTER_FAILED = `Your last turn failed (the model service or the connection to it went wrong), and a person asked to try again. Check where you were, then continue the work: what people last said may never have reached you, so if it is not in front of you, read the chat first; do not repeat completed actions. Post only if people need to know.`;
 
 export const GO_ON_AFTER_FAILOVER = `Your last turn stopped on an account or model error, so the station switched accounts and resumed automatically. Check where you were (the transcript, files and any operations already started), then continue the work; do not repeat completed actions. Do not announce the switch itself. Post only if people need to know.`;
 

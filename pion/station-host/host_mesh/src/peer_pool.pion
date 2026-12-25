@@ -30,6 +30,7 @@ let MAX_INBOUND_CONNS : Int = 24
 let MAX_INBOUND_CONNS_PER_PEER : Int = 8
 let PEER_GONE_ERR : String = "the other station's connection was gone: the request got no answer from it (asked again, it is dialed anew)"
 let PEER_STOPPING_ERR : String = "the other station is stopping: the request got no answer from it"
+// A request failed on a connection, told once its other end is known there or closed.
 struct WaitingClose {
   exchange : Exchange
   err : String
@@ -48,6 +49,9 @@ struct PooledConn {
   mut last_heard : Int64
   mut closed_call_id : Int64
   mut check_call_id : Int64
+  // Something that puts the other end in doubt (a request failed on it, its next process dialed here) came after the
+  // probe under way was asked: a "there" of that one says nothing of now, and it is asked again (peer.ts `thereNow`).
+  mut check_older : Bool
   mut stopping : Bool
   mut gone : Bool
   mut closed_heard : Bool
@@ -326,6 +330,7 @@ fn Plane::pool_register_conn(self : Plane, dial : DialState, handle : Int64, now
     last_heard: now,
     closed_call_id: closed_cid,
     check_call_id: 0L,
+    check_older: false,
     stopping: false,
     gone: false,
     closed_heard: false,
@@ -519,6 +524,14 @@ fn Plane::pool_on_conn_closed(self : Plane, pc : PooledConn, stopping : Bool, no
 }
 
 fn Plane::pool_on_probe_done(self : Plane, pc : PooledConn, alive : Bool, now : Int64, secs : Int64 = 0L) -> Unit {
+  let older = pc.check_older
+  pc.check_older = false
+  // (nothing told, nothing sent on it: what waits here is told by the next answer, the connection's close or its own
+  // deadline, and new requests are held before anything is written meanwhile, so only one in flight can bring it here again)
+  if alive && older {
+    self.pool_start_probe(pc)
+    return
+  }
   if alive {
     pc.last_heard = now
     let waiting = pc.waiting_close.to_imm()
@@ -549,7 +562,6 @@ fn Plane::pool_on_probe_done(self : Plane, pc : PooledConn, alive : Bool, now : 
   for q in act {
     self.remove_active(q)
     let pre_write = q.stage is Connect || q.stage is Open || q.stage is Path
-    if q.stream >= 0L { let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED)) }
     q.connection = -1L
     self.end_unreached(q, PEER_GONE_ERR, now, stopped=!pre_write)
   }
@@ -713,7 +725,7 @@ fn Plane::pool_evict_conn(self : Plane, conn : Int64, reason : String, now : Int
 
 fn Plane::pool_handle_stream_error(self : Plane, q : Exchange, err : String, now : Int64, pre_write : Bool, secs : Int64 = 0L) -> Unit {
   let conn = q.connection
-  if q.stream >= 0L { let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED)) }
+  self.exchange_drop_stream(q)
   if q.close_ask() {
     self.end_unreached(q, err, now, stopped=!pre_write)
     return
@@ -755,14 +767,19 @@ fn Plane::pool_handle_stream_error(self : Plane, q : Exchange, err : String, now
     return
   }
   pc.waiting_close.push(WaitingClose::{ exchange: q, err: err, deadline: now + POOL_HEARD_MS, pre_write: pre_write })
-  self.pool_start_probe(pc)
+  self.pool_probe_now(pc)
+}
+
+// Whether the other end is there now: asked at once, or again after a probe asked before this.
+fn Plane::pool_probe_now(self : Plane, pc : PooledConn) -> Unit {
+  if pc.check_call_id != 0L { pc.check_older = true } else { self.pool_start_probe(pc) }
 }
 
 fn Plane::pool_peer_arrived(self : Plane, peer : String, inbound_conn : Int64) -> Unit {
   let _ = self.net.pool.sync_offline_until.remove(peer)
   for k in self.net.pool.conns.keys() {
     match self.net.pool.conns.get(k) {
-      Some(pc) if pc.peer == peer && pc.conn != inbound_conn && !pc.gone && !pc.closed_heard => self.pool_start_probe(pc)
+      Some(pc) if pc.peer == peer && pc.conn != inbound_conn && !pc.gone && !pc.closed_heard => self.pool_probe_now(pc)
       _ => ()
     }
   }

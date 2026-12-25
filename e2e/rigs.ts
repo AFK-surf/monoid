@@ -20,6 +20,7 @@
 // E2E_PEER_DATA as peer.ts; E2E_WORK, E2E_STATION as e2e-local.sh's.
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
+import { dirname } from "node:path";
 import { Device, dir, fail, failures, type J, log, must, stationDo, stationSays, whenChanged, within } from "./device.ts";
 
 // The safe-mode half held both ways, as the locks' end to end is (locks.ts `HELD`): A holding the chain (device.ts
@@ -30,6 +31,8 @@ const moved = process.env.E2E_LOCKS_MOVED === "1";
 const a = new Device("A", "alice", moved ? {} : { holds: true });
 // What the rig's tasks write, outside every station's directories: the test reads it to see a task ran.
 const out = `${dir}/ran`;
+// What the rig's launcher and its processes say (scripts/e2e-local.sh `more_launch`).
+const rigLog = `${process.env.E2E_WORK}/run/rig.log`;
 const NO_GRANT = /no grant of this station/;
 try {
   const { workspace, station } = await a.signIn();
@@ -79,6 +82,15 @@ try {
     };
 
     let id = "";
+    /// Makes the machine one that only runs tasks, or a whole station again. Its process gives way to one of the other
+    /// kind: the machine is listed as reached while neither answers, so its launcher says when the new one has taken over.
+    const setMode = async (to: "tasks" | "full") => {
+      const said = readFileSync(rigLog, "utf8").length;
+      await a.call("rig.setMode", { workspace, station: id, mode: to });
+      const since = () => readFileSync(rigLog, "utf8").slice(said);
+      const gave = to === "tasks" ? "the station's process gives way to the rig's" : "the rig's process gives way to the station's";
+      await whenChanged([dirname(rigLog)], () => new RegExp(`${gave}[\\s\\S]* has taken over`).test(since()), 60_000, () => `the new process did not take over: ${since().slice(-600)}`);
+    };
     const code = () => readFileSync(`${process.env.E2E_WORK}/run/rig-enroll.log`, "utf8").match(/安全码(?:为)?\s*([0-9A-Z-]{4,})/)?.[1];
     if (switched) await must(`${mode}a whole station enrolled, then made one that only runs tasks: it comes up as A's`, async () => {
       const before = new Set<string>(((await a.until({ topic: "workspace", workspace }, (v) => v?.stations && v)).stations as J[]).map((s) => s.id));
@@ -95,7 +107,7 @@ try {
       // (reached by this device itself: what makes it one that only runs tasks is asked of it directly; hers to change,
       // as she added it)
       await a.until({ topic: "stations", scope: workspace }, (v) => (v ?? []).find((s: J) => s.id === id && s.online && s.mine), 120_000);
-      await a.call("rig.setMode", { workspace, station: id, mode: "tasks" });
+      await setMode("tasks");
       const r = await rig((r) => r.id === id && r.mine && r.vouched && r.reached === true && r.known && r, 120_000);
       if (r.owner !== a.sub || r.open !== false) throw new Error(`listed as ${JSON.stringify(r)}`);
       const w = await a.until({ topic: "workspace", workspace }, (v) => v?.stations && !(v.stations as J[]).some((s) => s.id === id) && v);
@@ -129,6 +141,12 @@ try {
     });
 
     await must(`${mode}a chat's agent with no grant is refused by the rig`, async () => {
+      // (a moved workspace's rig says hello, and is listed as reached, once it holds the workspace's chain; it answers a
+      // task only once a station brought it the people's logs and statements the lock is made of there)
+      if (locked && moved) {
+        const rigData = `${process.env.E2E_STATION}-rig/data`;
+        await whenChanged([rigData], () => /^MOVED \S+ on /m.test(stationSays("lock-state", "rig")), 60_000, () => `the rig was not given the workspace's lock: ${stationSays("lock-state", "rig").split("\n").slice(0, 3).join("; ")}`);
+      }
       await refused(NO_GRANT);
       chat = await a.until({ topic: "chat", station, session }, (v) => typeof v?.thread?.id === "number" && typeof v?.key === "string" && (v.key as string));
     });
@@ -222,7 +240,7 @@ try {
     }
 
     if (switched) await must(`${mode}A makes it a whole station again: among the stations, the task runs with no grant`, async () => {
-      await a.call("rig.setMode", { workspace, station: id, mode: "full" });
+      await setMode("full");
       await a.until({ topic: "workspace", workspace }, (v) => (v?.stations ?? []).some((s: J) => s.id === id) && !(v.rigs ?? []).some((r: J) => r.id === id) && v, 60_000);
       await a.until({ topic: "stations", scope: workspace }, (v) => (v ?? []).find((s: J) => s.id === id && s.online && s.mine), 120_000);
       await ran();

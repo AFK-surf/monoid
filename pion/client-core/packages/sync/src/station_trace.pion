@@ -73,7 +73,7 @@ fn ClientReports::cancel_station_read(r : ClientReports, st : String) -> Unit {
 }
 
 fn ClientReports::begin_station_read(r : ClientReports, st : String) -> Unit {
-  if !r.enabled || r.on == Some(false) {
+  if !r.enabled || r.consent() == Some(false) {
     return
   }
   r.cancel_station_read(st)
@@ -92,7 +92,7 @@ fn ClientReports::begin_station_read(r : ClientReports, st : String) -> Unit {
   let read = r.start_span("station.read", 1, parent=parent)
   read.put("stillfail.station", base_codec::json_str(send_station_id(st)))
   trace.read = Some(read)
-  for route in ["/overview", "/threads", "/threads?archived=0&page=", "/changed/threads?archived=0", "/sessions", "/chats?marks=1&own=1", "/chats?shared=1", "/changed/shared", "/jobs?chats=0"] {
+  for route in ["/overview", "/threads", "/threads?archived=0&page=", "/changed/threads?archived=0", "/sessions", "/changed/sessions", "/chats?marks=1&own=1", "/chats?shared=1", "/changed/shared", "/jobs?chats=0"] {
     trace.pending.set(route, true)
   }
 }

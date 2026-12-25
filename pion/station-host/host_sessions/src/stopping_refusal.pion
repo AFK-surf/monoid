@@ -1,0 +1,25 @@
+// What a person is told of a request the station's stop cut short, and the wait for another thread's answer to it that a
+// stop ends too: those threads (the mover's, the shares', the updates', the memory's) are stopped only once the sessions
+// actor's pools have ended, so a pool's job that waited for one alone held the whole stop.
+import "base_codec"
+import "host_http"
+import "host_runtime"
+
+/// Said of a write another thread had taken when the stop came: it may be done or go on yet.
+let STOPPING_UNSURE : String = "The station is stopping or restarting, and this may already have been done. Once it is back, check how things are before you do it again."
+
+/// The refusal of a request a stop cut short: `unsure` where a write was handed on, so that nobody just asks again.
+fn stopping_refusal(unsure : Bool) -> host_http::Reply {
+  if unsure { coded(503, STOPPING_UNSURE, "station.refused.station.stoppingUnsure") }
+  else { coded(503, "station is stopping", "station.refused.station.stopping") }
+}
+
+/// The answer to what `asked` hands another thread (false: that one is stopped). Once `stop` is cancelled nothing more is
+/// handed on, and nothing waited for: an answer that comes later goes into a channel of one nobody reads. `write`:
+/// whether what is asked changes anything.
+fn answer_unless_stopping(stop : host_runtime::CancelToken, write : Bool, asked : (host_http::Pending) -> Bool) -> host_http::Reply {
+  if host_runtime::cancelled(stop) { return stopping_refusal(false) }
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  if !asked(host_http::Pending::waiting(ch)) { return stopping_refusal(false) }
+  match host_runtime::wait_unless(ch, stop) { Got(r) => r; _ => stopping_refusal(write) }
+}

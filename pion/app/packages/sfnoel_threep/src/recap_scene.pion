@@ -30,11 +30,9 @@ fn post(n : Map[String, threep::Uniform]) -> Post {
     t
   }
   let r = mk(true)
-  let depth = threep::DepthTexture::new(1, 1)
   let a = mk(false)
   let o = mk(false)
   let l = mk(false)
-  r.depth_texture = Some(depth)
   r.depth_buffer = true
   let c = threep::Scene::new()
   let h = threep::OrthographicCamera::new(left=-1.0, right=1.0, top=1.0, bottom=-1.0, near=0.0, far=1.0)
@@ -45,7 +43,6 @@ fn post(n : Map[String, threep::Uniform]) -> Post {
   let f = threep::share_uniforms(n, [
     ("stepUV", d),
     ("screenTex", ue_tex(r.texture)),
-    ("depthTex", ue_tex(depth)),
     ("pointTex", ue_tex(a.texture)),
     ("softTex", ue_tex(o.texture)),
     ("hazeTex", ue_tex(l.texture)),
@@ -87,14 +84,38 @@ fn Post::pass(self : Post, renderer : threep::WebGLRenderer, m : threep::Materia
   renderer.render(self.scene, self.cam)
 }
 
-///| `L()`: the scene into `r`, bright pass, two blurs, the final composite to the screen.
-fn Post::render(self : Post, renderer : threep::WebGLRenderer, scene : threep::Object3D, camera : threep::Object3D) -> Result[Unit, String] {
+///| `L()`: the scene into `r`, bright pass, two blurs, then the final composite with snow in one pass.
+fn Post::render(
+  self : Post,
+  renderer : threep::WebGLRenderer,
+  scene : threep::Object3D,
+  camera : threep::Object3D,
+  snow : threep::Object3D,
+) -> Result[Unit, String] {
+  let want_snow = snow.visible
+  snow.visible = false
   renderer.set_render_target(target=self.r)
-  renderer.render(scene, camera)?
-  self.pass(renderer, self.bright, Some(self.a))?
-  self.pass(renderer, self.blur_soft, Some(self.o))?
-  self.pass(renderer, self.blur_haze, Some(self.l))?
-  self.pass(renderer, self.final_, None)
+  let mut err : Option[String] = None
+  match renderer.render(scene, camera) {
+    Ok(_) => ()
+    Err(e) => err = Some(e)
+  }
+  if err is None {
+    for pass in [(self.bright, Some(self.a)), (self.blur_soft, Some(self.o)), (self.blur_haze, Some(self.l))] {
+      match self.pass(renderer, pass.0, pass.1) {
+        Ok(_) => ()
+        Err(e) => {
+          err = Some(e)
+          break
+        }
+      }
+    }
+  }
+  snow.visible = want_snow
+  match err {
+    Some(e) => Err(e)
+    None => self.pass(renderer, self.final_, None)
+  }
 }
 
 ///| `draw(t, options)`'s options (the page's defaults).
@@ -142,8 +163,6 @@ pub struct RecapScene {
   topper : Topper
   sparks : SparkShow
   post : Post
-  snow_scene : threep::Object3D
-  snow_cam : threep::Object3D
   snow : Snow
   mut width : Int
   mut height : Int
@@ -224,7 +243,7 @@ fn b64_decode(s : String) -> Bytes {
 pub fn RecapScene::new(width : Int, height : Int, dpr~ : Double = 1.0, dark~ : Bool = false) -> Result[RecapScene, String] {
   let n = threep::WebGLRenderer::new(width.max(1), height.max(1))?
   // (a scene that cannot be finished gives its renderer back: nothing of it is kept)
-  match recap_scene_build(n, width, height, dpr, dark) {
+  match recap_scene_whole(n, width, height, dpr, dark) {
     Ok(scene) => Ok(scene)
     Err(e) => {
       n.dispose()
@@ -233,23 +252,110 @@ pub fn RecapScene::new(width : Int, height : Int, dpr~ : Double = 1.0, dark~ : B
   }
 }
 
-fn recap_scene_build(n : threep::WebGLRenderer, width : Int, height : Int, dpr : Double, dark : Bool) -> Result[RecapScene, String] {
+fn recap_scene_whole(n : threep::WebGLRenderer, width : Int, height : Int, dpr : Double, dark : Bool) -> Result[RecapScene, String] {
+  let build = RecapBuild::new(n, dark)
+  let mut made : Option[RecapScene] = None
+  while made is None {
+    made = build.step()?
+  }
+  match made {
+    Some(scene) => {
+      scene.resize(width, height, dpr~)?
+      Ok(scene)
+    }
+    None => Err("the scene was not made")
+  }
+}
+
+///| A scene being made, a part at a time (`step`), for a page: its one thread also answers the person, and all of the
+///| parts in a row hold it for a few hundred milliseconds. `RecapScene::new` makes them in one go. Until the last step
+///| the renderer is its caller's to dispose.
+struct RecapBuild {
+  renderer : threep::WebGLRenderer
+  scene : threep::Object3D
+  camera : threep::Object3D
+  u : Map[String, threep::Uniform]
+  prims : Prims
+  dark : Bool
+  tree : threep::Object3D
+  gifts : threep::Object3D
+  mut string : Option[LightString]
+  mut ribbon : Option[() -> Unit]
+  mut mascot : Option[Mascot]
+  mut fly : Option[(Double) -> Unit]
+  mut topper : Option[Topper]
+  mut sparks : Option[SparkShow]
+  mut at : Int
+}
+
+fn RecapBuild::new(n : threep::WebGLRenderer, dark : Bool) -> RecapBuild {
   n.set_clear_color(threep::Color::black(), alpha=0.5)
   let s = threep::Scene::new()
-  let r = threep::PerspectiveCamera::new(fov=40.0, aspect=1.0, near=0.18, far=325.0)
-  let a = shared_uniforms()
-  let prims = Prims::new()
   let c = threep::Group::new()
   let h = threep::Group::new()
   s.add(c)
   s.add(h)
-  let d = gu(c, a, prims)
-  gifts_and_bells(h, a, d, prims)
-  let f = uu(c, a)
-  let p = mascot(s, a, dark, d)
-  let b = fly_past(s, a, r, prims)
-  let g = topper(s, a)
-  let m = spark_show(s, a, d)
+  RecapBuild::{
+    renderer: n,
+    scene: s,
+    camera: threep::PerspectiveCamera::new(fov=40.0, aspect=1.0, near=0.18, far=325.0),
+    u: shared_uniforms(),
+    prims: Prims::new(),
+    dark,
+    tree: c,
+    gifts: h,
+    string: None,
+    ribbon: None,
+    mascot: None,
+    fly: None,
+    topper: None,
+    sparks: None,
+    at: 0,
+  }
+}
+
+///| Makes its next part, in the page's order; `Some` once all are made, at no size yet (`RecapScene::resize`).
+fn RecapBuild::step(self : RecapBuild) -> Result[Option[RecapScene], String] {
+  let at = self.at
+  self.at = at + 1
+  let d = match self.string {
+    Some(d) => d
+    None => {
+      self.string = Some(gu(self.tree, self.u, self.prims))
+      return Ok(None)
+    }
+  }
+  match at {
+    1 => gifts_and_bells(self.gifts, self.u, d, self.prims)
+    2 => self.ribbon = Some(uu(self.tree, self.u))
+    3 => self.mascot = Some(mascot(self.scene, self.u, self.dark, d))
+    4 => self.fly = Some(fly_past(self.scene, self.u, self.camera, self.prims))
+    5 => self.topper = Some(topper(self.scene, self.u))
+    6 => self.sparks = Some(spark_show(self.scene, self.u, d))
+    _ =>
+    match (self.ribbon, self.mascot, self.fly, self.topper, self.sparks) {
+      (Some(ribbon), Some(mascot), Some(fly), Some(topper), Some(sparks)) =>
+      return match self.finish(d, ribbon, mascot, fly, topper, sparks) {
+        Ok(scene) => Ok(Some(scene))
+        Err(e) => Err(e)
+      }
+      _ => return Err("the scene's parts were not made")
+    }
+  }
+  Ok(None)
+}
+
+fn RecapBuild::finish(
+  self : RecapBuild,
+  string : LightString,
+  ribbon : () -> Unit,
+  mascot : Mascot,
+  fly : (Double) -> Unit,
+  topper : Topper,
+  sparks : SparkShow,
+) -> Result[RecapScene, String] {
+  let s = self.scene
+  let a = self.u
   // Every transparent material blends premultiplied into the colour and keeps the
   // destination alpha (the post reads alpha as the surface / mascot matte).
   s.traverse(fn(o) {
@@ -270,8 +376,6 @@ fn recap_scene_build(n : threep::WebGLRenderer, width : Int, height : Int, dpr :
       None => ()
     }
   })
-  let pp = threep::Scene::new()
-  let aa = threep::OrthographicCamera::new(left=-1.0, right=1.0, top=1.0, bottom=-1.0, near=0.0, far=1.0)
   let host = threep::TextureLoader::new().parse(b64_decode(night_pixel_png))?
   host.min_filter = .LinearMipmapLinear
   a.set("uHost", ue_tex(host))
@@ -284,36 +388,33 @@ fn recap_scene_build(n : threep::WebGLRenderer, width : Int, height : Int, dpr :
   a.set("uClock", ue_f(0.0))
   a.set("uShade", ue_f(1.0))
   let ss = post(a)
-  let ll = snow(pp, a, ss.r.texture)
-  let scene = RecapScene::{
-    renderer: n,
+  let ll = snow(ss.scene, a, ss.r.texture)
+  Ok(RecapScene::{
+    renderer: self.renderer,
     scene: s,
-    camera: r,
+    camera: self.camera,
     u: a,
-    string: d,
-    ribbon: f,
-    mascot: p,
-    fly: b,
-    topper: g,
-    sparks: m,
+    string,
+    ribbon,
+    mascot,
+    fly,
+    topper,
+    sparks,
     post: ss,
-    snow_scene: pp,
-    snow_cam: aa,
     snow: ll,
-    width,
-    height,
+    width: 0,
+    height: 0,
     ratio: 1.0,
     compiled_for: -1,
-  }
-  scene.resize(width, height, dpr~)?
-  Ok(scene)
+  })
 }
 
 ///| Makes every pipeline a frame of the film can draw, each on the target it is drawn on, in one batch: the scene into
 ///| the post's `r` (the sleigh, fireworks and ribbon hidden at first too, so none compiles in the middle of the film),
-///| each post pass on its own target, the snow on the screen. The screen is the target after. Done by the first frame
-///| and again only where a resize changed `r`'s samples (the scene is made at a placeholder size first).
-fn RecapScene::compile(self : RecapScene) -> Result[Unit, String] {
+///| each post pass on its own target, the snow with the final pass on the screen. The screen is the target after. Done by the first frame
+///| and again only where a resize changed `r`'s samples (the scene is made at a placeholder size first). With
+///| `wait=false` they are only sent to the driver: the frame is drawn once the renderer's `compile_ready` says so.
+fn RecapScene::compile(self : RecapScene, wait~ : Bool = true) -> Result[Unit, String] {
   let post = self.post
   self.renderer.begin_compile_batch()
   let mut err : Option[String] = None
@@ -323,8 +424,11 @@ fn RecapScene::compile(self : RecapScene) -> Result[Unit, String] {
     Err(e) => err = Some(e)
   }
   if err is None {
+    let want_snow = self.snow.mesh.visible
     for pass in [(post.bright, Some(post.a)), (post.blur_soft, Some(post.o)), (post.blur_haze, Some(post.l)), (post.final_, None)] {
       drawable_of(post.quad).material = pass.0
+      // Only compile snow against the screen target of the final pass.
+      self.snow.mesh.visible = pass.1 is None
       match pass.1 {
         Some(t) => self.renderer.set_render_target(target=t)
         None => self.renderer.set_render_target()
@@ -337,13 +441,7 @@ fn RecapScene::compile(self : RecapScene) -> Result[Unit, String] {
         }
       }
     }
-  }
-  if err is None {
-    self.renderer.set_render_target()
-    match self.renderer.compile(self.snow_scene, self.snow_cam) {
-      Ok(_) => ()
-      Err(e) => err = Some(e)
-    }
+    self.snow.mesh.visible = want_snow
   }
   self.renderer.set_render_target()
   match err {
@@ -351,8 +449,17 @@ fn RecapScene::compile(self : RecapScene) -> Result[Unit, String] {
       self.renderer.cancel_compile_batch()
       Err(e)
     }
-    None => self.renderer.end_compile_batch()
+    None => if wait { self.renderer.end_compile_batch() } else { self.renderer.submit_compile_batch() }
   }
+}
+
+///| `compile` where the pipelines made are not those of the post's samples now.
+fn RecapScene::prepare(self : RecapScene, wait~ : Bool = true) -> Result[Unit, String] {
+  if self.compiled_for != self.post.r.samples {
+    self.compile(wait~)?
+    self.compiled_for = self.post.r.samples
+  }
+  Ok(())
 }
 
 ///| `D(w, h, maxRatio)`.
@@ -490,16 +597,9 @@ pub fn RecapScene::draw(self : RecapScene, ee : Double, opts : RecapDrawOptions)
   let ie = cam.project(ge(0.0, -0.34, 2.41))
   let zf_ = ge(0.0, 0.0, 2.41).apply_matrix4(cam.matrix_world_inverse).z
   set_v3(g("uFoot"), ge(0.5 + 0.5 * ie.x, 0.5 + 0.5 * ie.y, cam.projection_matrix.e5 / (-2.0 * zf_)))
-  if self.compiled_for != self.post.r.samples {
-    self.compile()?
-    self.compiled_for = self.post.r.samples
-  }
-  self.post.render(self.renderer, self.scene, r)?
+  self.prepare()?
   self.snow.update(a)
-  self.renderer.auto_clear = false
-  let res = self.renderer.render(self.snow_scene, self.snow_cam)
-  self.renderer.auto_clear = true
-  res
+  self.post.render(self.renderer, self.scene, r, self.snow.mesh)
 }
 
 ///| The drawing buffer as top-down RGBA8 (premultiplied: the page's canvas is

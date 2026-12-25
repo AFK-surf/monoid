@@ -8,3 +8,6 @@ builders_search = { path = "../../packages/builders_search" }
 host_shim = { path = "../../packages/host_shim" }
 sql_db = { path = "../../packages/sql_db" }
 sqlite_ffi = { path = "../../packages/sqlite_ffi" }
+
+[native]
+allow_deps = ["crypto_accel", "fs", "ioerr", "os", "proc", "rand"]

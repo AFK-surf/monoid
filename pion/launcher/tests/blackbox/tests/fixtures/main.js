@@ -2,7 +2,8 @@
 // TCP connection on each port it is given with "<pid> mcp|admin". What it does is set by <data>/fake.conf (key=value
 // lines, read as it starts): version=…, ready=no (never says ready), ready_after=ms, crash_after=ms (exits 1 that long
 // after ready), crash=once (the data directory's first Node exits 1 once ready), start=crash (exits 1 at once),
-// take=no|failed (never takes over: says nothing of the agents' door, or that it failed), heartbeat=no (says nothing
+// take=no|failed|exit (never takes over: says nothing of the agents' door, that it failed, or exits 1 once the launcher
+// has its word that it is ready), heartbeat=no (says nothing
 // of being alive though the launcher asks it to: a release from before), heartbeat_every=ms (50), hang=once (the data
 // directory's first Node holds its thread for good once it has taken over: says nothing more, hears nothing),
 // control=close (closes its end of the control socket once it serves, and runs on), restart_front=once (the data
@@ -36,6 +37,7 @@ try {
 } catch {}
 const log = (what) => fs.appendFileSync(path.join(data, "fake.log"), `${Date.now()} ${process.pid} ${what}\n`);
 
+const began = Date.now();
 log(`start ${args.join(" ")}`);
 log(`malloc ${process.env.MallocSpaceEfficient ?? "as it is"}`);
 log(`front ${process.env.STILLFAIL_MESH_FRONT ?? "none"}`);
@@ -102,6 +104,13 @@ if (conf.ready !== "no") {
   setTimeout(() => {
     // Logged first: the launcher may act on the word before this process runs again.
     log("ready");
+    if (conf.take === "exit") {
+      pipe.write(JSON.stringify({ ready: true, version: conf.version || "0.1.0" }) + "\n", () => {
+        log("take exit");
+        process.exit(1);
+      });
+      return;
+    }
     say({ ready: true, version: conf.version || "0.1.0" });
     // Taken over (the station's Node: its loopback port at once, the agents' door once the sessions are taken up):
     // take=no never opens the door, take=failed says it could not.
@@ -134,6 +143,23 @@ if (conf.ready !== "no") {
       }
     };
     serve();
+    // (as a Pion station whose sessions actor stands still: exits 75 once the launcher said this one serves)
+    if (process.env.FAKE_PION === "stall") {
+      const run = path.join(data, "run");
+      const stall = () => {
+        let since = 0;
+        try {
+          since = JSON.parse(fs.readFileSync(path.join(run, "station.json"), "utf8")).startedAt;
+        } catch {}
+        if (since < began) return;
+        log("stall");
+        fs.writeFileSync(path.join(run, "node-crash.json"), JSON.stringify({ origin: "actorWatch", pid: process.pid, step: "a request (a test's)" }));
+        process.exit(75);
+      };
+      // (watched before the first look, so a word written between the two is not missed)
+      fs.watch(run, stall);
+      stall();
+    }
     const crashed = path.join(data, "crashed");
     if (conf.crash === "once" && !fs.existsSync(crashed)) {
       fs.writeFileSync(crashed, "");

@@ -54,7 +54,7 @@ fn fb209_row(db : sql_db::Db, key : String) -> Map[String, base_codec::Json] {
   }
 }
 
-test "fb209: configure runtime switch without model clears old model and drops unsupported effort" {
+test "fb209: configure runtime switch without model clears old model and effort" {
   let db = configure_store()
   debug_assert(
     db.run(
@@ -88,7 +88,7 @@ test "fb209: configure runtime switch without model clears old model and drops u
   debug_assert(text_column(r1, "runtime") == "claude" && text_column(r1, "profile") == "p-claude", "switched to claude")
   debug_assert(matches_null(sql_db::row_val(r1, "model")), "stale agy model cleared")
 
-  // claude (opus, high) -> codex omitting model/effort clears model and keeps codex-compatible effort 'high'.
+  // claude (opus, high) -> codex omitting model/effort clears both, though codex has a 'high' too (accounts.ts `change`: another runtime runs at its own default).
   debug_assert(db.run("UPDATE sessions SET model='opus', effort='high' WHERE key='me'", []).is_ok(), "seed claude model+effort")
   match apply_session_change(db, "me", test_args("{\"runtime\":\"codex\"}"), 2100L, pick) {
     Ok(_) => ()
@@ -96,9 +96,9 @@ test "fb209: configure runtime switch without model clears old model and drops u
   }
   let r2 = fb209_row(db, "me")
   debug_assert(text_column(r2, "runtime") == "codex" && matches_null(sql_db::row_val(r2, "model")), "claude model cleared on codex switch")
-  debug_assert(text_column(r2, "effort") == "high", "compatible effort kept on codex")
+  debug_assert(matches_null(sql_db::row_val(r2, "effort")), "claude effort cleared on codex switch")
 
-  // codex (gpt-6, xhigh) -> mar omitting model/effort clears both model and unsupported 'xhigh' effort.
+  // codex (gpt-6, xhigh) -> mar omitting model/effort clears both model and effort.
   debug_assert(db.run("UPDATE sessions SET model='gpt-6', effort='xhigh' WHERE key='me'", []).is_ok(), "seed codex xhigh")
   match apply_session_change(db, "me", test_args("{\"runtime\":\"mar\"}"), 2200L, pick) {
     Ok(_) => ()
@@ -106,7 +106,7 @@ test "fb209: configure runtime switch without model clears old model and drops u
   }
   let r3 = fb209_row(db, "me")
   debug_assert(text_column(r3, "runtime") == "mar" && matches_null(sql_db::row_val(r3, "model")), "codex model cleared on mar switch")
-  debug_assert(matches_null(sql_db::row_val(r3, "effort")), "unsupported xhigh effort cleared on mar")
+  debug_assert(matches_null(sql_db::row_val(r3, "effort")), "xhigh effort cleared on mar")
 
   // claude (opus, high) -> agy omitting model/effort clears both model and effort (agy has no efforts).
   debug_assert(db.run("UPDATE sessions SET runtime='claude', profile='p-claude', model='opus', effort='high' WHERE key='me'", []).is_ok(), "seed claude high")

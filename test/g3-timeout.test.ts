@@ -33,8 +33,11 @@ test("g3-timeout requests SIGUSR2 dump and stops a hung child group with code 12
     const code = [
       "import { writeFileSync } from 'node:fs';",
       "import { join } from 'node:path';",
+      "const report = join(process.env.STILLFAIL_TEST_HUNG, String(process.pid));",
+      // (its file made and still empty, as the watchdog may find it between the two: no report yet)
+      "writeFileSync(report, '');",
       "process.on('SIGUSR2', () => {",
-      "  writeFileSync(join(process.env.STILLFAIL_TEST_HUNG, String(process.pid)), 'stuck-at-demo\\n');",
+      "  writeFileSync(report, 'stuck-at-demo\\n');",
       "});",
       "setInterval(() => {}, 1000);",
     ].join("\n");

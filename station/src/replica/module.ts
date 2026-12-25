@@ -15,7 +15,7 @@ import { ControlPlane, Events, Key, MeshSide, Parts, Paths, Peers, Readers, Stor
 import { Agents } from "../sessions/agents.ts";
 import { retiredWs } from "../sessions/hub.ts";
 import { Copies } from "./copies.ts";
-import { cloudDeletes, compactRequests, compactStatus, sessionReplays } from "./cloud-deletes.ts";
+import { backupStatus, cloudDeletes, compactRequests, sessionReplays } from "./cloud-deletes.ts";
 import { pendingCompaction, pendingLegacy } from "../store/cloud-archive.ts";
 import { deleteRoutes } from "./catalog-access.ts";
 import { CloudArchive } from "./cloud-archive.ts";
@@ -32,7 +32,7 @@ import { Handoffs, openHandoffChat } from "./handoff.ts";
 type Json = any;
 
 /// Whether a person (POST /retire) or an agent (station_retire start, hand_over) may start retiring a station here. Off
-/// (左子健, 2026-11-14: 「我怀疑这个功能根本不能给用户用」, after its first real use filled a disk, paused chats for 18
+/// (2026-11-14: 「我怀疑这个功能根本不能给用户用」, after its first real use filled a disk, paused chats for 18
 /// minutes, left files out of place and posted into 193 Slack threads): starting is refused in words; what a station
 /// already retired or taking another's chats does, the preview, status, cancel, again and the mesh's methods are as
 /// they were. This goes once the fixes have passed their drill.
@@ -301,9 +301,9 @@ export const CopiesLive = Layer.effectDiscard(
       (viewer) => {
         const manage = managesStation(viewer);
         const view = copies.overview(viewer.workspace, manage) as { backup: ReturnType<Copies["backupView"]> };
-        return { ...view, backup: compactStatus(view.backup, manage), ...(retire.overview(viewer.workspace) as object) };
+        return { ...view, backup: manage ? backupStatus(view.backup, true, viewer.home !== false) : view.backup, ...(retire.overview(viewer.workspace) as object) };
       },
-      (viewer) => `${viewer.workspace}\0${managesStation(viewer) ? "1" : "0"}`,
+      (viewer) => `${viewer.workspace}\0${managesStation(viewer) ? "1" : "0"}\0${viewer.home === false ? "0" : "1"}`,
     );
     // One chat of a station that does not answer gone on with here, from its copy (handoff.ts).
     const handoffs = new Handoffs({

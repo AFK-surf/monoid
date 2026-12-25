@@ -49,6 +49,7 @@ struct sqlite3 {
     int64_t cached; // bytes its page cache keeps (`sqlite3_db_release_memory` frees them)
     int released;
     int schema_grown; // bytes its schema holds past 2 KiB
+    int schema_gone; // its schema let go of, till the test says it was read again
     int schema_reads; // `SQLITE_DBSTATUS_SCHEMA_USED` asked (SQLite walks the whole schema to answer it)
 };
 
@@ -113,7 +114,7 @@ int sqlite3_db_status(sqlite3 *db, int op, int *cur, int *hiwtr, int resetFlg) {
         *hiwtr = 0;
         return db->write_status;
     }
-    *cur = op == 8 ? db->cache_misses : op == 1 ? (int)db->cached : op == 2 ? 2048 + db->schema_grown : 0;
+    *cur = op == 8 ? db->cache_misses : op == 1 ? (int)db->cached : op == 2 ? (db->schema_gone ? 0 : 2048 + db->schema_grown) : 0;
     *hiwtr = 0;
     return 0;
 }
@@ -316,6 +317,9 @@ int sqlite3_exec(sqlite3 *db, const char *sql, void *callback, void *arg, char *
     (void)errmsg;
     if (db == NULL || sql == NULL) {
         return 21;
+    }
+    if (strcmp(sql, "PRAGMA writable_schema=RESET") == 0) {
+        db->schema_gone = 1;
     }
     return 0;
 }
@@ -708,13 +712,14 @@ static void test_budgets(void) {
     REQUIRE(conn->progress_every == 1000);
     REQUIRE(run_steps(conn, 100000) == 1000);
     REQUIRE(stq_budget_disarm(db) == 2);
-    // Giving way: not while nothing waits, at the first look once something does.
+    // Giving way alone: not while nothing waits, within 50 steps once something does.
     static int64_t waiting = 0;
     stq_set_waiting(&waiting);
     REQUIRE(stq_budget_arm(db, -1, -1, 1) == 0);
+    REQUIRE(conn->progress_every == 50);
     REQUIRE(run_steps(conn, 5000) == -1);
     __atomic_store_n(&waiting, 1, __ATOMIC_RELEASE);
-    REQUIRE(run_steps(conn, 5000) == 1000);
+    REQUIRE(run_steps(conn, 5000) == 50);
     REQUIRE(stq_budget_disarm(db) == 3);
     REQUIRE(stq_waiting_now() == 1);
     // A budget that did not run out says so.
@@ -910,6 +915,41 @@ static void test_release_memory(void) {
     REQUIRE(stq_db_release_memory(db) == 21);
     REQUIRE(stq_db_release_memory(0) == 21);
     REQUIRE(stq_db_release_memory(-1) == 21);
+}
+
+// A connection gone idle keeps no schema: counted so at once, its own settings untouched, and counted again at the first
+// statement that brought it back; in a transaction only its pages go.
+static void test_rest(void) {
+    int64_t before = stq_db_memory_used();
+    int64_t db = stq_open("rest.db", 2 | 64 | 32768, 250);
+    REQUIRE(db > 0);
+    sqlite3 *conn = __atomic_load_n(&g_last_opened, __ATOMIC_RELAXED);
+    int32_t rc = 0;
+    int64_t sel = stq_prepare(db, "SELECT a FROM t", -1, &rc);
+    REQUIRE(sel > 0 && rc == 0);
+    REQUIRE(stq_step(sel) == 101 && stq_reset(sel) == 0);
+    int64_t word = 0;
+    REQUIRE(stq_stop_on(db, &word) == 0);
+    mock_fill_cache(conn, 4);
+    conn->autocommit = 0;
+    REQUIRE(stq_db_rest(db) == 0);
+    REQUIRE(!conn->schema_gone && conn->cached == 0 && stq_db_memory_used() == before + 2048);
+    conn->autocommit = 1;
+    mock_fill_cache(conn, 4);
+    REQUIRE(stq_db_rest(db) == 0);
+    REQUIRE(conn->schema_gone && conn->cached == 0 && stq_db_memory_used() == before);
+    REQUIRE(conn->progress != NULL && conn->busy != NULL);
+    // (a statement that needs no schema leaves it gone, the next one is counted at once)
+    REQUIRE(stq_step(sel) == 101 && stq_reset(sel) == 0);
+    REQUIRE(stq_db_memory_used() == before);
+    conn->schema_gone = 0;
+    REQUIRE(stq_step(sel) == 101 && stq_reset(sel) == 0);
+    REQUIRE(stq_db_memory_used() == before + 2048);
+    int reads = conn->schema_reads;
+    REQUIRE(stq_step(sel) == 101 && stq_reset(sel) == 0);
+    REQUIRE(conn->schema_reads == reads);
+    REQUIRE(stq_finalize(sel) == 0 && stq_close(db) == 0);
+    REQUIRE(stq_db_rest(db) == 21 && stq_db_rest(0) == 21);
 }
 
 static void *sum_db_memory(void *arg) {
@@ -1153,6 +1193,7 @@ int main(void) {
     test_db_memory();
     test_db_memory_schema();
     test_release_memory();
+    test_rest();
     test_budgets();
     test_stop_word();
     test_unlocked_lookups();

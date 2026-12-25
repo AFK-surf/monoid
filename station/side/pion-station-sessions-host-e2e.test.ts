@@ -699,6 +699,8 @@ rl.on("line", async (line) => {
   log("stdin=" + line);
   try {
     const msg = JSON.parse(line);
+    // (asked before a steered message to move what it waits on to the background: no message)
+    if (msg?.type === "control_request") return;
     const text = String(msg?.message?.content?.[0]?.text || msg?.message?.content || "");
     if (waitingSteerTo) {
       log("received_steer=" + text);
@@ -1510,7 +1512,10 @@ rl.on("line", async (line) => {
     await postMcp(mcpUrl, mcpToken, "chat_post", { to, text: "codex-ok" });
     await postMcp(mcpUrl, mcpToken, "chat_state", { kind: "all_done", done: "codex turn ok" });
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "turn/completed", params: { threadId: "cx-thread-1", turn: { id: tid, status: "completed" } } }) + "\\n");
+    return;
   }
+  // (whatever else is asked, its MCP servers' state among it: Codex answers every request)
+  if (msg.id !== undefined && msg.method) process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\\n");
 });
 `,
     { mode: 0o755 },
@@ -1678,7 +1683,7 @@ rl.on("line", async (line) => {
       step = `create_${runtime}`;
       const bodyObj: Record<string, unknown> = { title: `Wave4 ${runtime}`, runtime };
       if (opts?.model) bodyObj.model = opts.model;
-      if (opts?.effort) bodyObj.effort = opts.effort;
+      // (its level is put in the store below: a mock account reports none, and a level no account offers is refused)
       const cr = await adminCall(admin1, "POST", "/sessions", { "content-type": "application/json" }, Buffer.from(JSON.stringify(bodyObj)));
       assert.ok(cr.status === 200 || cr.status === 201, `${runtime} create failed: ${cr.body}`);
       const obj = JSON.parse(cr.body);

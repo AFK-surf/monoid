@@ -241,6 +241,11 @@ fn MemberEvents::open_ready(self : MemberEvents, ask : host_mesh::MemberAsk, had
     host: query_param(ask.path, "host") == Some("1"), logs: self.job_follows(ask), logins: login_follows(ask),
     profile_patch, compat,
   }
+  if client.running && !client.spare {
+    self.flush_all_live_deltas()
+  } else {
+    for key in client.live { self.flush_live_deltas(key) }
+  }
   let opening = StringBuilder::new()
   opening.write_string(first)
   self.opening_live(client, opening)
@@ -310,6 +315,7 @@ fn MemberEvents::open_local(self : MemberEvents, query : String, last_id : Optio
   // What each session it follows is doing now, before what it does next (sessions/live.ts `subscribe`). Coming back,
   // one with nothing in flight any more is told to clear: its turn may have ended while it was away, and what it held
   // of it would stand.
+  for key in live { self.flush_live_deltas(key) }
   for key in live {
     match self.live_now.get(key) {
       Some(now) => first.write_string(live_now_told(key,now,events_now()))
@@ -347,6 +353,7 @@ fn MemberEvents::gone_local(self : MemberEvents, token : Int64) -> Unit {
     let _ = self.local_clients.remove(token)
     if !c.noping { self.samples.followers.local_ping.drop_token(token) }
     unfollow_keys(self.samples.followers.local_live, token, c.live)
+    self.prune_unfollowed_live_deltas(c.live, false)
     self.listened = events_now()
   }
 }
@@ -381,6 +388,7 @@ fn MemberEvents::tell_live_at(self : MemberEvents, session : String, message : S
   // (kept whether or not a stream follows it now: one that comes to is told it first)
   let mut rate : Option[Int] = None
   let mut lightweight = false
+  let mut parsed_delta : Option[ParsedLiveDelta] = None
   match base_codec::json_parse(message) {
     Ok(m) => {
       lightweight = match base_codec::json_get(m,"type") { Some(Str(kind)) => kind == "clear" || kind == "rate"; _ => false }
@@ -398,10 +406,22 @@ fn MemberEvents::tell_live_at(self : MemberEvents, session : String, message : S
         }
         None => ()
       }
+      parsed_delta = parse_live_delta(session, m, message)
     }
     Err(_) => ()
   }
-  self.to_followers(session, "event: live\ndata: " + message + "\n\n", lightweight=lightweight)
+  match parsed_delta {
+    Some(delta) => {
+      if self.has_live_follower(session) {
+        self.buffer_live_delta(session, delta, at)
+        if rate.is_some() { self.flush_live_deltas(session) }
+      }
+    }
+    None => {
+      self.flush_live_deltas(session)
+      self.to_followers(session, "event: live\ndata: " + message + "\n\n", lightweight=lightweight)
+    }
+  }
   match rate { Some(r) => self.to_followers(session, "event: live\ndata: " + live_rate_message(session, r) + "\n\n", lightweight=true); None => () }
 }
 
@@ -467,6 +487,7 @@ fn MemberEvents::to_members(self : MemberEvents, tokens : Array[Int64], text : S
 // and its followers told so (`#live`'s `live_turn_end_k`: `{type:"clear"}`, its `key` beside it).
 fn MemberEvents::end_live(self : MemberEvents, session : String) -> Unit {
   self.notify_status()
+  self.flush_live_deltas(session)
   let _ = self.live_now.remove(session)
   self.tell_live(session, live_clear(session))
 }
@@ -519,7 +540,7 @@ fn MemberEvents::followed(self : MemberEvents) -> Bool { self.clients.length() >
 // The contents depend on the viewer, not on their device. Keep each device's
 // baseline, event number, wire compatibility and patch capabilities separate.
 fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Viewer) -> Option[String], now~ : Option[Int64] = None) -> Unit {
-  self.overviews.told_at = events_now()
+  self.overviews.told_at = overview_now()
   self.overviews.due = -1L
   // (one number for each thing told, however many devices are told the same: events.ts `emitOverviewBatch`)
   let numbered : Map[String,Int64] = Map::new()
@@ -539,7 +560,8 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
   }
   let made : Map[String,Option[String]] = Map::new()
   let views : Map[String, Option[String]] = Map::new()
-  let changes : Map[String, Map[String, OverviewChange]] = Map::new()
+  let view_of : Map[String, String] = Map::new()
+  let compare = OverviewCompare::new(now)
   let key_rows : Map[String, Bool] = Map::new()
   let key_table : Map[String, Bool] = Map::new()
   for token in self.clients.keys() {
@@ -549,6 +571,7 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
       let view = member_overview_projection(c.ask.viewer, c.lang)
       if !views.contains(view) { views.set(view, of(c.ask.viewer)) }
       made.set(key, views[view])
+      view_of.set(key, view)
     }
     if c.profile_patch { key_rows.set(key, true) } else { key_table.set(key, true) }
   }
@@ -558,13 +581,13 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
     let key = overview_key(c.ask.viewer,c.lang)
     match made[key] {
       Some(payload) => match self.told_overviews.get(key) {
-        Some(before) if before == payload || overview_change(changes, before, payload, now).equal => ()
+        Some(before) if before == payload || compare.change(view_of[key], before, payload).equal => ()
         Some(before) => {
           // A `profilePatch` stream is told only rows, whatever else its device has open (events.ts
           // `emitOverviewBatch`). Beside another kind of stream, every stream of the device takes the raw profile
           // stamps that moved too (a row stream as those rows), so all hold the same bytes.
           let mixed = key_rows.contains(key) && key_table.contains(key)
-          let change = overview_change(changes, before, payload, now)
+          let change = compare.change(view_of[key], before, payload)
           match change.patch(c.profile_patch, mixed) {
             Some((patch_json, applied)) => {
               let frame = project_sse_piece(c.compat, with_id(key, "event: overview-patch\ndata: " + patch_json + "\n\n", Some(patch_json), !mixed || c.profile_patch))
@@ -630,6 +653,7 @@ fn MemberEvents::gone(self : MemberEvents, token : Int64) -> Unit {
     Some(c) => {
       let _ = self.clients.remove(token)
       self.samples.followers.remove_member(token, c)
+      self.prune_unfollowed_live_deltas(c.live, c.running && !c.spare)
       self.overview_disconnected(overview_key(c.ask.viewer, c.lang), events_now())
       for unsub in c.live_subs { unsub() }
       self.listened = events_now()
@@ -719,11 +743,12 @@ fn MemberEvents::delay(self : MemberEvents, now : Int64) -> Int64 {
   }
   let rates = self.rates_delay(now)
   let mut best = if streams < 0L { rates } else if rates < 0L || streams < rates { streams } else { rates }
+  let deltas = self.live_deltas_delay(now)
+  if deltas >= 0L && (best < 0L || deltas < best) { best = deltas }
   let throttled = self.throttled_delay(now)
   if throttled >= 0L && (best < 0L || throttled < best) { best = throttled }
-  if self.overviews.due < 0L { return best }
-  let overview = if self.overviews.due <= now { 0L } else { self.overviews.due - now }
-  if best < 0L || overview < best { overview } else { best }
+  let overview = self.overviews.delay(overview_now())
+  if overview >= 0L && (best < 0L || overview < best) { overview } else { best }
 }
 
 fn MemberEvents::streams_delay(self : MemberEvents, now : Int64) -> Int64 {
@@ -739,6 +764,8 @@ fn MemberEvents::streams_delay(self : MemberEvents, now : Int64) -> Int64 {
 }
 
 fn MemberEvents::tick(self : MemberEvents, now : Int64) -> Unit {
+  // timer: burst debouncing (coalesce per-session live deltas for `LIVE_DELTA_WINDOW_MS`, live_coalesce.pion)
+  self.flush_due_live_deltas(now)
   // timer: a deadline (a session's output quiet for `RATE_WINDOW_MS`, live_now.pion)
   self.rates_quiet(now)
   self.tick_throttled(now)
@@ -906,12 +933,16 @@ fn EventSamples::clear_joined_ws(self : EventSamples) -> Unit {
 
 fn MemberEvents::invalidate_session_ws(self : MemberEvents, key : String) -> Unit {
   self.samples.clear_joined_ws()
-  if key != "" { let _ = self.samples.session_ws.remove(key) }
+  if key != "" {
+    let _ = self.samples.session_ws.remove(key)
+    self.flush_live_deltas(key)
+  }
 }
 
 fn MemberEvents::invalidate_all_session_ws(self : MemberEvents) -> Unit {
   self.samples.clear_joined_ws()
   self.samples.session_ws.clear()
+  self.flush_all_live_deltas()
   self.shared.sessions.overview_sig.clear()
   self.overview_soon()
 }
@@ -922,6 +953,7 @@ fn MemberEvents::invalidate_all_session_ws(self : MemberEvents) -> Unit {
 // for the next process to go on from; else nothing is left for it.
 fn MemberEvents::hand_over(self : MemberEvents) -> Unit {
   self.cancel_shared_waiters()
+  self.flush_all_live_deltas()
   for token in self.clients.keys() { let _ = self.clients[token].ask.try_more("",true) }
   for token in self.local_clients.keys() { self.local_clients[token].out.stop() }
   self.drain_pending_opens_503()

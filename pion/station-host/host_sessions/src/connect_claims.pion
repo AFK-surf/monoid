@@ -279,6 +279,8 @@ fn MoveHandle::merge_claims_with(self : MoveHandle, w : World, data : String, pl
       _ => ()
     }
   }
+  // (who holds each connect, for the overview: once what was let go here is told, which stops its worker)
+  if won.length() > 0 && box.send(Request::PublishOverview) { wake() }
   plugins_yielded?
   yielded
 }
@@ -544,6 +546,7 @@ fn MoveHandle::takeover(self : MoveHandle, w : World, s : Scope, data : String, 
         let _ = remote_connect_forget(data,local)
         if box.send(Request::ConnectsChanged) { wake() }
       }
+      overview_changed_by_person(box)
       // (the threads its chats on the stations that answer take part in, asked of all at once)
       let peers : Array[String] = []
       for p in full_stations_in(plane,ws) { if p != here { peers.push(p) } }
@@ -638,6 +641,7 @@ fn MoveHandle::drain(self : MoveHandle, w : World, data : String, plane : host_m
   for id in went { moved.push(base_codec::json_str(id)) }
   for x in stayed { failed.push(base_codec::json_obj([("id",base_codec::json_str(x.0)),("error",base_codec::json_str(x.1))])) }
   self.release_turn()
+  overview_changed_by_person(box)
   move_reply(200,base_codec::json_obj([("moved",base_codec::json_arr(moved)),("failed",base_codec::json_arr(failed))]))
 }
 

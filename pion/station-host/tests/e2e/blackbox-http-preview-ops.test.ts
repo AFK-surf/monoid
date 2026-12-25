@@ -546,11 +546,11 @@ test("blackbox HTTP: network-settings cloud-origin switch (RBAC, validation, 409
   ]);
   try {
     assert.equal((await s.ask(s.member, "POST", "/station/cloud-origin", { origin: "https://app.monoid.build" })).status, 403);
-    assert.equal((await s.ask(s.joined!, "POST", "/station/cloud-origin", { origin: "https://app.monoid.build" })).status, 403);
     for (const bad of ["{not-json", {}, { origin: "https://evil.example" }, { origin: "https://app.still.fail" }]) {
       assert.equal((await s.ask(s.owner, "POST", "/station/cloud-origin", bad)).status, 400, `bad=${JSON.stringify(bad)}`);
     }
-    const ok = await s.ask(s.admin, "POST", "/station/cloud-origin", { origin: "https://app.monoid.build" });
+    // (a joined workspace's manager may, as the home one's)
+    const ok = await s.ask(s.joined!, "POST", "/station/cloud-origin", { origin: "https://app.monoid.build" });
     assert.equal(ok.status, 200, ok.text);
     assert.deepEqual(ok.json, { origin: "https://app.monoid.build" });
     assert.equal(readJson(join(s.a.data, "mesh", "cloud.json")).origin, "https://app.monoid.build");

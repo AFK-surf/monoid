@@ -21,7 +21,7 @@ fn test_group_fallback_late_ack_preserves_card_raw(w : World, base : String) -> 
   let _ = fs_write(w, data + "/config.json", cfg_json)
   let bridge = host_connects::GroupBridge::new()
   let tr = host_connects::GroupShellTransport::new()
-  let on_change : Channel[Bool] = Channel::new(16)
+  let on_change : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(16)
   let stop = host_runtime::CancelToken::new()
   let sse_hold : Channel[Bool] = Channel::new(1)
   let card_raw_str = "{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}"

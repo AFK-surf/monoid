@@ -1,0 +1,49 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "station_sys"
+
+// What goes on from another station's answer with work of its own (the store, a file, the next thing asked of it): a
+// chat's post or the station's words in a thread of its connect, a platform call through it, a command with a grant. A pool's worker does each
+// piece and is free in between: `PeerForwards` keeps it until the station answered.
+enum PeerWork {
+  WorkPosting(RemotePost, RemotePosting)
+  WorkApi(ConnectApiAsked)
+  WorkVault(VaultAway, VaultAwaited)
+}
+
+// Asks `station` for what `work` goes on from. With no `forwards` it is waited for on this thread; with one that takes
+// no more (the station stopping) nothing is asked.
+fn peer_work_ask(w : World, work : PeerWork, stop : host_runtime::CancelToken, plane : host_mesh::PlaneInbox, station : String, ws : String, request : base_codec::Json, file : Option[station_sys::ReadOnlyFile], forwards : Option[PeerForwards]) -> Unit {
+  match forwards {
+    Some(f) => if !f.work(plane, station, ws, request, file, work) { work.next(w, Err("station stopping"), None) }
+    None => work.next(w, match file {
+      Some(f) => plane.ask_file(Some(ws), station, request, f, stop~).result
+      None => plane.ask_cancel(stop, Some(ws), station, request, None)
+    }, None)
+  }
+}
+
+fn PeerWork::next(self : PeerWork, w : World, got : Result[host_mesh::PeerAnswer, String], forwards : Option[PeerForwards]) -> Unit {
+  match self {
+    WorkPosting(post, posting) => posting.go_on(w, post.next(got), forwards)
+    WorkApi(asked) => asked.next(w, got, forwards)
+    WorkVault(away, awaited) => away.next(w, awaited, got, forwards)
+  }
+}
+
+// Whose post it is, and so what is still to be done once it was made.
+enum RemotePosting {
+  PostedChat(ConnectPostSent)
+  PostedSays(StationSaysSent)
+}
+
+fn RemotePosting::go_on(self : RemotePosting, w : World, step : RemotePostStep, forwards : Option[PeerForwards]) -> Unit {
+  match step {
+    RemotePosted(got) => match self {
+      PostedChat(sent) => sent.posted(w, posted_remotely(got), forwards)
+      PostedSays(sent) => sent.posted(w, posted_remotely(got))
+    }
+    RemotePostAsked(post, request, file) => peer_work_ask(w, WorkPosting(post, self), post.stop, post.plane, post.station, post.ws, tool_json(request), file, forwards)
+  }
+}

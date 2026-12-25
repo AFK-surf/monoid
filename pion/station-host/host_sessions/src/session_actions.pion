@@ -152,6 +152,30 @@ fn pending_newest_for(db : sql_db::Db, owner : TurnOwner, key : String, failed~ 
   }
 }
 
+// What `run` failed without reading is held as it stands (`failed_input`), whether its prompt went or not. `all`: given
+// up on, it may be at work still (`TurnFailKind::Unanswered`), so whatever waits is held with it, notices too, until a
+// person presses 重试 (`retry_failed_checked`) or says more, having read that it stopped.
+fn fail_unread(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, run : Running, all~ : Bool = false) -> Unit {
+  // Written steers are still in the inbox. Match the next delivery's complete
+  // input, including a batch that was waiting for its write when the turn failed.
+  if all {
+    let strays = owner.failover.strays.get(key).unwrap_or([]).copy()
+    strays.push(run.turn)
+    owner.failover.strays.set(key, strays)
+  }
+  if all || run.queue.written.length() > 0 {
+    match pending_newest_for(db, owner, key, failed=if all { None } else { Some(run) }) {
+      Ok(Some(newest)) => if all { hold_unanswered(owner, key, newest) } else { fail_input(owner, key, newest) }
+      // (nothing waits yet: a notice that comes while it may be at work is held too, `deliver_pending`)
+      Ok(None) if all => owner.failover.given_up.set(key, NOTHING_WAITED)
+      Err((_, why)) => match w_opt { Some(w) => io_eprintln(w, why); None => () }
+      _ => ()
+    }
+  } else if let Some(p) = run.pending {
+    fail_input(owner, key, p.newest)
+  }
+}
+
 // The person's stop: the turn under way ends as stopped (told once it has: `Ended`), else a wait or what was yet to be
 // taken is let go, said in the chat where something was.
 fn stop_session_at(
@@ -168,6 +192,7 @@ fn stop_session_at(
     Ok(None) => return Err((404, "unknown session " + key))
     Err(e) => return Err((500, e.message))
   }
+  owner.notices.forget_calls(key)
   if stop_suspended_auth_turn(db, owner, key, now_ms) {
     cancel_model_switch(owner,key)
     let _ = stop_waiting_session(db, owner, key)
@@ -297,6 +322,7 @@ fn peek_suspended_turn(owner : TurnOwner, key : String) -> Option[String] {
     Some((_, p)) => return Some(p.turn)
     None => ()
   }
+  if let Some(turn) = owner.failover.codex_updates.turn_of(key) { return Some(turn) }
   for pid in owner.failover.auth_recheck_waiters.keys() {
     for wt in owner.failover.auth_recheck_waiters[pid] {
       if wt.key == key {
@@ -436,13 +462,13 @@ fn stop_remote_connect_sessions(
               "UPDATE sessions SET running=0 WHERE key=?1 AND NOT EXISTS (SELECT 1 FROM turns WHERE session_key=?1 AND ended_at IS NULL)",
               [base_codec::json_str(key)],
             )?
-            let stopped_wait = stop_wait_in_tx(t, key, had_wait)?
+            let stopped_wait = stop_wait_in_tx(t, key, had_wait)? || kept_wait_stands(owner, key)
             let (dropped, left) = drop_pending_in_tx(t, key, now_ms)?
             let _ = post_session_notice_in_tx(t, notice_text, key, "station.notice.stopped", false, now_ms)?
             effects.push((key, stopped_wait, dropped, false, left, Some(turn_id), false, active_intent))
           }
           None => {
-            let stopped_wait = stop_wait_in_tx(t, key, had_wait)?
+            let stopped_wait = stop_wait_in_tx(t, key, had_wait)? || kept_wait_stands(owner, key)
             let stopped_tools_retry = !is_active && owner.failover.tools.retry_due.contains(key)
             let warming = match owner.warm.get(key) { Some(r) => !host_runtime::cancelled(r.stop); None => false }
             let held = owner.failover.cap_queue.is_queued(key) || owner.rooms.held(key) || owner.tiers.holds(key)
@@ -508,6 +534,7 @@ fn stop_remote_connect_sessions(
     // Apply idempotent in-memory / process cancellations strictly AFTER SQLite commit.
     for eff in effects {
       let (key, stopped_wait, _dropped, _stopped_tools_retry, left, suspended_turn, keep_failed_retry, active_intent) = eff
+      owner.notices.forget_calls(key)
       match suspended_turn {
         Some(_) => {
           let _ = take_suspended_turn(owner, key)
@@ -529,6 +556,7 @@ fn stop_remote_connect_sessions(
           let _ = owner.switching.remove(key)
           match owner.clearing.get(key) { Some((_, true)) => { let _ = owner.clearing.remove(key) }; _ => () }
           let _ = owner.afresh_pending.remove(key)
+          let _ = owner.failover.turn_ends.kept_waits.remove(key)
           cancel_waiting(owner, key)
           net_forget(owner, key)
           let _ = owner.failover.refill_failures.remove(key)
@@ -697,13 +725,13 @@ fn chosen_speed(run : base_codec::Json) -> String {
 
 // The turn `switch_now` stopped, ended: the work goes on at once on the new run (GO_ON_AFTER_SWITCH), unless a message
 // waiting already started the next turn, or the chat was archived or handed over meanwhile.
-fn switched_go_on(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, thread : Int64) -> Unit {
+fn switched_go_on(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, thread : Int64, unread~ : Bool = false) -> Unit {
   if thread <= 0L || owner.active.contains(key) || owner.rooms.held(key) || has_suspended_turn(owner, key) { return }
   let srow = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=key)", [base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     _ => return
   }
-  match resume_turn(w, s, e, db, owner, srow, key, thread, station_drivers::GO_ON_AFTER_SWITCH) {
+  match resume_turn(w, s, e, db, owner, srow, key, thread, with_unread_words(station_drivers::GO_ON_AFTER_SWITCH, unread)) {
     Err((_, err)) => io_eprintln(w, "going on with " + key + " on its new run failed: " + err)
     Ok(_) => ()
   }
@@ -712,7 +740,7 @@ fn switched_go_on(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owne
 // The turn a person's afresh stopped before it said a state, ended and its context rotated: the work goes on at once in
 // the new conversation, which reads it back (GO_ON_AFTER_AFRESH), unless a message waiting already started the next
 // turn, or the chat was archived or handed over meanwhile (`switched_go_on`; sessions_actors `afresh_go_on_k`).
-fn afresh_go_on(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, thread : Int64) -> Unit {
+fn afresh_go_on(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, thread : Int64, unread~ : Bool = false) -> Unit {
   if owner.active.contains(key) || owner.rooms.held(key) || has_suspended_turn(owner, key) { return }
   // (a turn a notice or a letter began has no thread of its own: gone on with in the one it is told in)
   let thread = afresh_thread(db, key, thread)
@@ -721,7 +749,7 @@ fn afresh_go_on(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
     Ok(Some(r)) => r
     _ => return
   }
-  match resume_turn(w, s, e, db, owner, srow, key, thread, station_drivers::GO_ON_AFTER_AFRESH) {
+  match resume_turn(w, s, e, db, owner, srow, key, thread, with_unread_words(station_drivers::GO_ON_AFTER_AFRESH, unread)) {
     Err((_, err)) => io_eprintln(w, "going on with " + key + " in its new conversation failed: " + err)
     Ok(_) => ()
   }
@@ -1117,9 +1145,9 @@ fn resume_interrupted(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, 
       Ok(Some(r)) => int_column(r,"thread")
       _ => continue
     }
-    match resume_turn(w,s,e,db,owner,srow,key,thread,station_drivers::RESUME_AFTER_RESTART) { Ok(_) => n = n + 1; Err(_) => () }
+    match resume_turn(w,s,e,db,owner,srow,key,thread,cut_off_words(db,key)) { Ok(_) => n = n + 1; Err(_) => () }
   }
-  if keys.length() > 0 && owner.box.try_send(Request::PublishOverview) { wake() }
+  if keys.length() > 0 && owner.box.try_send(Request::PersonChangedOverview) { wake() }
   n
 }
 
@@ -1129,6 +1157,6 @@ fn dismiss_interrupted(w : World, db : sql_db::Db, owner : TurnOwner, body : Str
   for key in keys { let _ = owner.interrupted.remove(key) }
   // (let be for good: a restart after does not offer it again, `seed_cut_off_kept`)
   let_cut_off_be(db,keys,clock_now_ms(w))
-  if keys.length() > 0 && owner.box.try_send(Request::PublishOverview) { wake() }
+  if keys.length() > 0 && owner.box.try_send(Request::PersonChangedOverview) { wake() }
   keys.length()
 }

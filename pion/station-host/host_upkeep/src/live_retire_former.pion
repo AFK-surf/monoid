@@ -6,7 +6,8 @@ import "station_sys"
 
 fn retire_former_live(db : sql_db::Db, data : String, client : station_replica::S3Client, ws : String, owner : String,
   backup : () -> station_replica::NormalizedBackupConfig, is_stopping : () -> Bool = fn() { false },
-  sink : Option[station_replica::ReplicaSink] = None) -> Result[Unit,String] {
+  sink : Option[station_replica::ReplicaSink] = None,
+  settled : (() -> Result[Unit,String]) -> Result[Unit,String] = fn(f) { f() }) -> Result[Unit,String] {
   let outcome = match station_sys::read_file_strict(data+"/replica/restored.json") {
     Ok(raw) => match base_codec::json_parse(raw.to_string()) { Ok(j) => j; Err(_) => return Ok(()) }
     Err(_) => return Ok(())
@@ -51,7 +52,7 @@ fn retire_former_live(db : sql_db::Db, data : String, client : station_replica::
       if !target.include_transcripts && heads[g].chunks.length() > 0 { return Ok(false) }
     }
     match heads.get(gen) {
-      None if cat.get("h:"+gen)? == Some("-") => cat.commit([])?
+      None if cat.get("h:"+gen)? == Some("-") => cat.commit([],publish=settled)?
       None => return Ok(false)
       Some(h) => {
         if h.key != jstr(source,"key") || h.digest != digest { return Ok(false) }
@@ -81,7 +82,7 @@ fn retire_former_live(db : sql_db::Db, data : String, client : station_replica::
           }
           Ok(())
         }) } else { None }
-        cat.commit([],before_publish=check_legacy)?
+        cat.commit([],before_publish=check_legacy,publish=settled)?
       }
     }
     Ok(true)

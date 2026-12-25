@@ -291,10 +291,7 @@ test "r3 P1-4: keep_person_sign_keys enforces last-said on personal chain and ne
   })
   let keys_missing = core.keep_person_sign_keys(LW_WS, "u-alice", root, in_lock_no_signer, 100.0)
   match keys_missing.get(dev_id) {
-    Some((_, sk, from_personal)) => {
-      r3_must(sk == key_b, "must pick last-said sign_key B, got: " + sk)
-      r3_must(from_personal, "must be marked from_personal=true")
-    }
+    Some((_, sk)) => r3_must(sk == key_b, "must pick last-said sign_key B, got: " + sk)
     None => panic("expected last-said sign_key B for device without existing signer")
   }
 }

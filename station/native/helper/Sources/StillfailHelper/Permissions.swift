@@ -4,10 +4,12 @@
 // every 0.8 s), and the window closes itself once all are. A grant taken while it was up starts this app again, the
 // grant then in effect (Daemon.restart). The words are the station's (`permissions.show` {words}), in its language.
 //
-// It shows the grants asked for (`grants`): the screen's two, or the drive's folders (Files.swift). A folder is granted
+// It shows the grants asked for (`grants`): the screen's two, QCC's three (the screen's and the microphone, which macOS
+// asks about itself), or the drive's folders (Files.swift). A folder is granted
 // by macOS's own prompt, not in System Settings' lists: its Allow has this app open the folder and macOS asks (or, refused
 // before, opens Files and Folders, where the app has a switch for it). Asked for more while it is up, it shows them too.
 import AppKit
+import AVFoundation
 import Combine
 import PermissionFlow
 import SwiftUI
@@ -15,6 +17,7 @@ import SwiftUI
 enum Grant: String, CaseIterable, Identifiable {
   case screenRecording = "capture"
   case accessibility = "control"
+  case microphone
   case documents, desktop, downloads, removable, network
   var id: String { rawValue }
   /// The System Settings pane it is dragged into; none for a folder (macOS asks).
@@ -26,10 +29,24 @@ enum Grant: String, CaseIterable, Identifiable {
     }
   }
   var folder: FileGrant? { FileGrant(rawValue: rawValue) }
+  /// How it is told once refused: which list of System Settings its Allow opens.
+  var deniedWord: (key: String, otherwise: String) {
+    self == .microphone
+      ? ("microphoneDeniedWhy", "Refused before: Allow opens System Settings › Microphone, to switch it on there")
+      : ("deniedWhy", "Refused before: Allow opens System Settings › Files and Folders, to switch it on there")
+  }
+  /// What `fresh` (`Status.fresh()`) says of it: granted, refused, or neither.
+  func state(in fresh: [String: Any]) -> (granted: Bool, denied: Bool) {
+    if self == .microphone { return (fresh[rawValue] as? String == "granted", fresh[rawValue] as? String == "denied") }
+    guard folder != nil else { return ((fresh[rawValue] as? Bool) ?? false, false) }
+    let files = fresh["files"] as? [String: String] ?? [:]
+    return (files["all"] == "granted" || files[rawValue] == "granted", files[rawValue] == "denied")
+  }
   var symbol: String {
     switch self {
     case .screenRecording: "rectangle.dashed.badge.record"
     case .accessibility: "figure.arms.open"
+    case .microphone: "mic"
     case .documents: "doc"
     case .desktop: "menubar.dock.rectangle"
     case .downloads: "arrow.down.circle"
@@ -74,6 +91,12 @@ final class Permissions {
         Files.ask(folder, path: model?.paths[grant.rawValue])
         return
       }
+      if grant == .microphone {
+        // (macOS asks by itself: the steps of the grant before it are over)
+        flow.closePanel(returnToPreviousApp: false)
+        Self.askMicrophone()
+        return
+      }
       guard let pane = grant.pane else { return }
       flow.resetDroppedApps()
       NSApp.yieldActivation(toApplicationWithBundleIdentifier: "com.apple.systempreferences")
@@ -85,7 +108,13 @@ final class Permissions {
       DispatchQueue.global().async { _ = CGRequestScreenCaptureAccess() }
     }
     // (the dialog comes a moment after the grant: the look that first finds the grant is too early to miss it)
-    model.isAnswering = { [weak flow] first in flow?.saysSteps == true && (first || Self.settingsHasDialogOpen()) }
+    model.isAnswering = { [weak flow] first in
+      flow?.saysSteps == true && (first || flow?.isFinishing == true || Self.settingsHasDialogOpen())
+    }
+    model.onChosenApps = { [weak flow] in flow?.hasChosenAppsOnly = $0 }
+    model.onLooked = { [weak flow] rows, ago in
+      flow?.grantsLooked(at: Dictionary(rows.compactMap { row in row.grant.pane.map { ($0, row.granted) } }) { $1 }, began: ago)
+    }
     model.isGuiding = { [weak flow] in flow?.isGuiding == true }
     model.onAllGranted = { [weak self] in self?.windowController?.window?.performClose(nil) }
 
@@ -150,12 +179,22 @@ final class Permissions {
     previous?.activate(options: [.activateIgnoringOtherApps])
     previous = nil
     DispatchQueue.main.async { _ = NSApp.setActivationPolicy(.accessory) }
-    // The station hears it is no longer asking (the page stops saying it waits on this Mac).
-    daemon?.notify(["event": "grants"])
+    // Whoever watches hears it is no longer asking (the page stops saying it waits on this Mac), and that a person shut
+    // it: macOS's Quit & Reopen, which ends this app with the window up, says neither, and the window is put up again.
+    daemon?.notify(["event": "grants", "asking": false])
     // A grant taken while it was up is had once this app starts again.
     let daemon = daemon
     DispatchQueue.global().async {
-      if daemon?.grantedSince() == true { DispatchQueue.main.async { daemon?.restart() } }
+      if daemon?.grantedSince() == true { daemon?.whenIdle(grant: true) }
+    }
+  }
+
+  /// macOS's own prompt for the microphone; its list in System Settings once it was refused, as macOS asks but once.
+  private static func askMicrophone() {
+    if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+      AVCaptureDevice.requestAccess(for: .audio) { _ in }
+    } else if let list = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
+      NSWorkspace.shared.open(list)
     }
   }
 }
@@ -192,6 +231,10 @@ final class PermissionsModel: ObservableObject {
   var onRowsShown: (([Row]) -> Void)? {
     didSet { onRowsShown?(rows) }
   }
+  /// Each look at the grants that was answered, and how many seconds ago it began.
+  var onLooked: (([Row], TimeInterval) -> Void)?
+  /// Each look: whether it may control the apps a person chose alone, which is not granted.
+  var onChosenApps: ((Bool) -> Void)?
   /// A look found a grant given or taken back.
   var onRowsChanged: (([Row]) -> Void)?
   var onAllGranted: (() -> Void)?
@@ -273,32 +316,32 @@ final class PermissionsModel: ObservableObject {
     looks += 1
     let round = looks
     looking = round
+    let began = ProcessInfo.processInfo.systemUptime
     look { [weak self] fresh in
       guard let self, looking == round else { return }
       looking = nil
       // (no answer is no word of the grants: the rows stay, and close nothing)
       guard let fresh else { return stopClosing() }
-      take(fresh)
+      take(fresh, ago: ProcessInfo.processInfo.systemUptime - began)
     }
   }
 
-  private func take(_ fresh: [String: Any]) {
-    let files = fresh["files"] as? [String: String] ?? [:]
-    let granted = { (grant: Grant) -> Bool in
-      grant.folder == nil ? (fresh[grant.rawValue] as? Bool) ?? false : files["all"] == "granted" || files[grant.rawValue] == "granted"
-    }
-    let next = asked.map { Row(grant: $0, granted: granted($0)) }
-    denied = Set(asked.filter { $0.folder != nil && files[$0.rawValue] == "denied" })
+  private func take(_ fresh: [String: Any], ago: TimeInterval) {
+    let next = asked.map { Row(grant: $0, granted: $0.state(in: fresh).granted) }
+    denied = Set(asked.filter { $0.state(in: fresh).denied })
     let first = next.contains { $0.granted && !isGranted($0.grant) }
     if next != rows {
       rows = next
       onRowsChanged?(next)
     }
+    onChosenApps?(fresh["controlChosen"] as? Bool == true)
+    onLooked?(next, ago)
     if isAnswering(first) { return stopClosing() }
-    // The one being granted is: on to the next missing one dragged in (a folder's prompt is a person's own click).
+    // The one being granted is: on to the next missing one (a folder's prompt is a person's own click).
     if let active, next.contains(where: { $0.grant == active && $0.granted }) {
       self.active = nil
-      if isGuiding(), let missing = next.first(where: { !$0.granted && $0.grant.pane != nil }) { authorize(missing.grant) }
+      // (the microphone's prompt has no guide a person could have closed)
+      if active.pane == nil || isGuiding(), let missing = next.first(where: { !$0.granted && $0.grant.folder == nil }) { authorize(missing.grant) }
     }
     closeWhenAllGranted()
   }
@@ -335,6 +378,8 @@ struct PermissionsView: View {
       VStack(spacing: 8) {
         Text(model.word("title", "Let \(Product.name) see and control this Mac"))
           .font(.system(size: 20, weight: .bold, design: .rounded))
+          .multilineTextAlignment(.center)
+          .fixedSize(horizontal: false, vertical: true)
         Text(model.word("subtitle", "Someone asked to see this Mac's screen from the \(Product.name) app."))
           .font(.system(size: 13))
           .foregroundStyle(.secondary)
@@ -376,7 +421,7 @@ private struct PermissionRow: View {
       VStack(alignment: .leading, spacing: 2) {
         Text(model.word(row.grant.rawValue, row.grant.rawValue.capitalized))
           .font(.system(size: 14, weight: .semibold))
-        Text(model.denied.contains(row.grant) ? model.word("deniedWhy", "Refused before: Allow opens System Settings › Files and Folders, to switch it on there") : model.word("\(row.grant.rawValue)Why", ""))
+        Text(model.denied.contains(row.grant) ? model.word(row.grant.deniedWord.key, row.grant.deniedWord.otherwise) : model.word("\(row.grant.rawValue)Why", ""))
           .font(.system(size: 11.5))
           .foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)

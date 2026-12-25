@@ -1,0 +1,582 @@
+// What is shown of a station taken for down (`cc_station_shown.pion`): its stream dialled once and one read let through,
+// the rest read once it answers or its stream opens; any other link asked as ever.
+
+import "base_codec"
+import "effect"
+
+struct ShownStation {
+  heads : Array[(Array[(String, String)]) -> Unit]
+  chunks : Array[(Bytes) -> Unit]
+  streams : Array[(effect::Exit[Unit]) -> Unit]
+  asked : Array[(String, (effect::Exit[HttpReply]) -> Unit)]
+  /// What each inbox write said, in order.
+  puts : Array[String]
+  /// What each request carried, beside `asked`.
+  sent : Array[(Array[(String, String)], String)]
+  /// The station as one that says digests keeps its inbox (none: one from before).
+  mut keeps : Option[DeltaStation]
+  mut next : Int
+}
+
+fn shown_must(ok : Bool, why : String) -> Unit { if !ok { panic("station_shown_test: " + why) } }
+
+fn ShownStation::count(self : ShownStation, path : String) -> Int {
+  let mut n = 0
+  for a in self.asked { if a.0 == path { n += 1 } }
+  n
+}
+
+fn ShownStation::reads(self : ShownStation) -> Int {
+  self.count("GET /screens") + self.count("GET /terminals") + self.count("GET /drive/transfers") + self.count("GET /inbox-state")
+}
+
+fn ShownStation::said(self : ShownStation) -> String {
+  let out : Array[String] = []
+  for a in self.asked { out.push(a.0) }
+  out.join(" | ") + " dials " + self.streams.length().to_string()
+}
+
+/// Every request out answered as `ok` says: the station's lists, or the way failing.
+fn ShownStation::answer(self : ShownStation, rt : effect::Runtime, ok : Bool) -> Unit {
+  let _ = rt.run_ready()
+  while self.next < self.asked.length() {
+    let (what, k) = self.asked[self.next]
+    self.next += 1
+    let body = match what {
+      "GET /screens" => "{\"screens\":[]}"
+      "GET /terminals" => "{\"terminals\":[]}"
+      "GET /drive/transfers" => "{\"transfers\":[]}"
+      "GET /inbox-state" => "{\"state\":null}"
+      _ => ""
+    }
+    if !ok {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    } else if body == "" {
+      k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{}".to_bytes() }))
+    } else {
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+    }
+    let _ = rt.run_ready()
+  }
+}
+
+struct ShownEnv {
+  rt : effect::Runtime
+  core : ClientCore
+  st : ShownStation
+  ev : StationEvents
+  at : String
+}
+
+fn sh_env() -> ShownEnv {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  let st = ShownStation::{ heads: [], chunks: [], streams: [], asked: [], puts: [], sent: [], keeps: None, next: 0 }
+  let at = ch_st("st2")
+  core.attach_station_transport(at, StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m + " " + p == "PUT /inbox-state" { st.puts.push(bytes_to_str(b)) }
+      st.sent.push((h, bytes_to_str(b)))
+      st.asked.push((m + " " + p, k))
+    },
+    stream_k: fn(_ : String, _ : Array[(String, String)], _ : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }, workspace=CH_WS, event_stream=Some(StationEventStream::{
+    open_live_k: None,
+    open_k: fn(_ : String, _ : Array[(String, String)], head : (Array[(String, String)]) -> Unit, c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      st.heads.push(head)
+      st.chunks.push(c)
+      st.streams.push(k)
+    },
+  }))
+  let ev = match core.station_events(at) { Some(e) => e; None => panic("station_shown_test: no stream") }
+  if !ev.is_running() { ev.start(rt) }
+  let _ = rt.run_ready()
+  shown_must(st.streams.length() == 1, "dialled at start: " + st.said())
+  ShownEnv::{ rt, core, st, ev, at }
+}
+
+fn ShownEnv::fail_dial(self : ShownEnv) -> Unit {
+  let k = self.st.streams[self.st.streams.length() - 1]
+  k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+  let _ = self.rt.run_ready()
+}
+
+fn ShownEnv::open(self : ShownEnv) -> Unit {
+  (self.st.heads[self.st.heads.length() - 1])([])
+  let c = self.st.chunks[self.st.chunks.length() - 1]
+  c(": ping\n\n".to_bytes())
+  let _ = self.rt.run_ready()
+}
+
+/// Dials failed till the station is taken for down and waits; what they asked is forgotten.
+fn ShownEnv::down(self : ShownEnv) -> Unit {
+  for _ in 0..<(LONG_MISSES + 4) {
+    self.fail_dial()
+    match self.ev.connection_state() {
+      ConnectionState::Reconnecting(d) => if d == OFFLINE_RETRY_MS { break } else { self.rt.advance(d) }
+      _ => panic("station_shown_test: no wait")
+    }
+  }
+  self.st.answer(self.rt, false)
+  shown_must(self.ev.link.state == "offline" && self.ev.woke.waiting_offline, "taken for down, waiting")
+  self.forget()
+}
+
+/// What was asked and dialled till now left out of the counts, all of it answered or ended.
+fn ShownEnv::forget(self : ShownEnv) -> Unit {
+  self.st.asked.clear()
+  self.st.sent.clear()
+  self.st.next = 0
+}
+
+fn ShownEnv::show(self : ShownEnv, id : Int, topic : String) -> Unit {
+  let body = if topic == "driveTransfers" { "\"workspace\":\"" + CH_WS } else { "\"station\":\"" + self.at }
+  let _ = ch_topic(self.core, id, "{\"topic\":\"" + topic + "\"," + body + "\"}")
+  let _ = self.rt.run_ready()
+}
+
+fn ShownEnv::hide(self : ShownEnv, id : Int) -> Unit {
+  let _ = self.core.handle_wire("{\"id\":" + id.to_string() + ",\"unsubscribe\":true}")
+}
+
+fn ShownEnv::show_all(self : ShownEnv, id : Int) -> Unit {
+  self.show(id, "screens")
+  self.show(id + 1, "terminals")
+  self.show(id + 2, "driveTransfers")
+}
+
+test "station shown: down for good, pages shown again and again in 30 s cost one dial and one read; after it one more" {
+  let env = sh_env()
+  env.down()
+  let dials = env.st.streams.length()
+  for i in 0..<5 {
+    env.show_all(10)
+    env.st.answer(env.rt, false)
+    if env.st.streams.length() > dials && i == 0 { env.fail_dial() }
+    for id in [10, 11, 12] { env.hide(id) }
+    env.rt.advance(1000)
+  }
+  shown_must(env.st.streams.length() == dials + 1 && env.st.reads() == 1, "one of each: " + env.st.said())
+  shown_must(env.ev.link.state == "offline", "down still")
+  env.rt.advance(SHOWN_RETRY_MS.to_int())
+  env.show_all(10)
+  shown_must(env.st.streams.length() == dials + 2 && env.st.reads() == 2, "one more of each: " + env.st.said())
+}
+
+test "station shown: down but back, one dial, the pages read once as its stream opens" {
+  let env = sh_env()
+  env.down()
+  let dials = env.st.streams.length()
+  env.show_all(10)
+  shown_must(env.st.streams.length() == dials + 1 && env.st.reads() == 1, "one of each: " + env.st.said())
+  // (the read let through and the stream at the same moment)
+  env.open()
+  // (the transfers wait on the station's lane behind what its opening reads)
+  for _ in 0..<20 {
+    env.st.answer(env.rt, true)
+    env.rt.advance(500)
+  }
+  shown_must(env.st.streams.length() == dials + 1, "one dial: " + env.st.said())
+  shown_must(env.st.count("GET /terminals") == 1 && env.st.count("GET /drive/transfers") == 1, "what was kept wanted read once: " + env.st.said())
+  shown_must(env.core.screens.wanted.length() == 0, "nothing left wanted")
+}
+
+test "station shown: a stream that never opens while reads are answered leaves no page empty" {
+  let env = sh_env()
+  env.down()
+  env.show_all(10)
+  shown_must(env.st.reads() == 1, "one let through: " + env.st.said())
+  env.st.answer(env.rt, true)
+  shown_must(env.st.count("GET /screens") == 1 && env.st.count("GET /terminals") == 1 && env.st.count("GET /drive/transfers") == 1, "all three read, each once: " + env.st.said())
+  for id in [10, 11, 12] { env.hide(id) }
+  // (its dial fails, a page shown right after: read all the same)
+  env.fail_dial()
+  env.core.screens.held.remove(screens_key("terminals", env.at))
+  env.show(20, "terminals")
+  shown_must(env.st.count("GET /terminals") == 2, "read again at once: " + env.st.said())
+  env.st.answer(env.rt, true)
+  shown_must(env.core.station_memory_now("terminals", env.at).is_some(), "shown")
+}
+
+test "station shown: a link that may answer is asked as ever, and its wait left be" {
+  let env = sh_env()
+  let ask = fn(why : String) -> Unit {
+    env.forget()
+    let dials = env.st.streams.length()
+    env.show_all(10)
+    shown_must(env.st.reads() == 3 && env.st.streams.length() == dials, why + ": " + env.st.said())
+    env.st.answer(env.rt, false)
+    for id in [10, 11, 12] { env.hide(id) }
+    env.core.screens.wanted.clear()
+  }
+  ask("dialling")
+  env.fail_dial()
+  ask("one miss")
+  let env = sh_env()
+  env.down()
+  let cases : Array[String] = ["costly", "asleep", "lock", "too old"]
+  for what in cases {
+    env.ev.woke.costly_streak = if what == "costly" { 2 } else { 0 }
+    env.ev.woke.hub_sleeping = what == "asleep"
+    env.ev.link.lock = what == "lock"
+    env.ev.link.state = if what == "too old" { "error" } else { "offline" }
+    env.forget()
+    let dials = env.st.streams.length()
+    env.show_all(10)
+    shown_must(env.st.reads() == 3 && env.st.streams.length() == dials, what + ": " + env.st.said())
+    env.st.answer(env.rt, false)
+    for id in [10, 11, 12] { env.hide(id) }
+    env.core.screens.wanted.clear()
+  }
+}
+
+test "station shown: the Hub serving it again ends what is held off at once, and lets no more through while it is still down" {
+  let env = sh_env()
+  env.down()
+  let dials = env.st.streams.length()
+  env.show_all(10)
+  env.st.answer(env.rt, false)
+  env.fail_dial()
+  shown_must(env.st.reads() == 1 && env.st.streams.length() == dials + 1, "tried once: " + env.st.said())
+  // (said to be back, and still not reached: the stream alone tries, each time it is said)
+  for i in 1..<4 {
+    env.rt.advance(1000)
+    env.core.hub_serves_again(env.at)
+    let _ = env.rt.run_ready()
+    shown_must(env.st.streams.length() == dials + 1 + i, "dialled at once: " + env.st.said())
+    env.show_all(20)
+    env.fail_dial()
+    env.show_all(30)
+    shown_must(env.st.reads() == 1, "no read more, told back " + i.to_string() + ": " + env.st.said())
+    for id in [20, 21, 22, 30, 31, 32] { env.hide(id) }
+  }
+  // (back: inside the 30 s of the one try, what waits is read as its stream opens and nothing is held off after)
+  env.rt.advance(1000)
+  env.core.hub_serves_again(env.at)
+  let _ = env.rt.run_ready()
+  env.open()
+  shown_must(env.ev.link.state == "online" && !env.ev.taken_down(), "up")
+  for _ in 0..<20 {
+    env.st.answer(env.rt, true)
+    env.rt.advance(100)
+  }
+  shown_must(env.st.count("GET /terminals") == 1 && env.st.count("GET /drive/transfers") == 1 && env.core.screens.wanted.length() == 0, "each read: " + env.st.said())
+  env.core.screens.held.remove(screens_key("terminals", env.at))
+  env.show(40, "terminals")
+  shown_must(env.st.count("GET /terminals") == 2, "asked as ever: " + env.st.said())
+}
+
+test "station shown: one refused for its lock is asked as ever, its wait left be" {
+  let env = sh_env()
+  env.down()
+  env.show_all(10)
+  env.st.answer(env.rt, false)
+  env.fail_dial()
+  for id in [10, 11, 12] { env.hide(id) }
+  // (safe mode turned off here, the station not told yet: its refusal heard, waited out by its stream)
+  env.ev.refused_for_lock(effect::EffectError::Custom("lock_unconfirmed:not approved"), Some(3000))
+  env.forget()
+  let dials = env.st.streams.length()
+  env.show_all(20)
+  shown_must(env.st.reads() == 3 && env.st.streams.length() == dials, "each asked, no dial for it: " + env.st.said())
+  env.st.answer(env.rt, true)
+  shown_must(env.core.station_memory_now("terminals", env.at).is_some(), "shown once let in, its stream not open yet")
+}
+
+test "station shown: the cloud's offline is taken while the cloud is reached, but for the station's own page" {
+  for down in [false, true] {
+    let env = sh_env()
+    env.down()
+    env.ev.woke.cloud_offline = true
+    env.ev.woke.cloud_down_getter = Some(fn() -> Bool { down })
+    let dials = env.st.streams.length()
+    let _ = ch_call(env.core, 40, "inbox.dismiss", "{\"workspace\":\"" + CH_WS + "\",\"key\":\"fail:x\"}")
+    let _ = env.rt.run_ready()
+    env.show(10, "driveTransfers")
+    let tried = if down { 1 } else { 0 }
+    shown_must(env.st.reads() == tried && env.st.streams.length() == dials + tried, "an edit, a page of every station: " + env.st.said())
+    env.st.answer(env.rt, false)
+    if down {
+      env.fail_dial()
+      env.show(12, "terminals")
+      shown_must(env.st.reads() == 1 && env.st.streams.length() == dials + 1, "no oftener than any taken for down: " + env.st.said())
+      env.rt.advance(SHOWN_RETRY_MS.to_int())
+    }
+    env.show(11, "screens")
+    shown_must(env.st.reads() == tried + 1 && env.st.streams.length() == dials + tried + 1, "its own page: " + env.st.said())
+  }
+}
+
+test "station shown: the read let through refused or unknown, the other pages are read all the same" {
+  for status in [404, 403] {
+    let env = sh_env()
+    env.down()
+    env.show_all(10)
+    shown_must(env.st.said().starts_with("GET /screens dials"), "one let through: " + env.st.said())
+    env.st.next = 1
+    (env.st.asked[0].1)(effect::Exit::Succeeded(HttpReply::{ status, headers: [], body: "{\"error\":\"no\"}".to_bytes() }))
+    env.st.answer(env.rt, true)
+    shown_must(env.st.count("GET /terminals") == 1 && env.st.count("GET /drive/transfers") == 1 && env.st.count("GET /screens") == 1, status.to_string() + ": " + env.st.said())
+    shown_must(env.core.station_memory_now("terminals", env.at).is_some() && env.core.screens.wanted.length() == 0, status.to_string() + ": shown")
+  }
+}
+
+test "station shown: a page closed before the station answers is not read, owed till shown again" {
+  let env = sh_env()
+  env.down()
+  env.show_all(10)
+  env.hide(11)
+  env.hide(12)
+  env.st.answer(env.rt, true)
+  shown_must(env.st.count("GET /terminals") == 0 && env.st.count("GET /drive/transfers") == 0, "no one looks: " + env.st.said())
+  shown_must(env.core.screens.owed.contains(screens_key("terminals", env.at)), "owed")
+  env.show(20, "terminals")
+  env.st.answer(env.rt, true)
+  shown_must(env.st.count("GET /terminals") == 1, "read as shown again: " + env.st.said())
+}
+
+test "station shown: a clock set back holds no page off" {
+  let env = sh_env()
+  env.down()
+  env.ev.woke.shown_at = Some(env.rt.now() + 3600000L)
+  let dials = env.st.streams.length()
+  env.show(10, "screens")
+  shown_must(env.st.reads() == 1 && env.st.streams.length() == dials + 1, "tried: " + env.st.said())
+  env.st.answer(env.rt, false)
+  env.show(11, "terminals")
+  shown_must(env.st.reads() == 1, "and held off from now: " + env.st.said())
+}
+
+test "station shown: the link's record tells a page's dial from the station come back" {
+  let env = sh_env()
+  let lines : Array[String] = []
+  env.ev.set_recorder(fn() -> Bool { true }, fn(line : String) -> Unit { if line.contains("link woke") { lines.push(line) } })
+  env.down()
+  while lines.length() > 0 { let _ = lines.pop() }
+  env.show(10, "screens")
+  shown_must(lines.length() == 1 && lines[0].contains("a page or an edit (shown)"), "a page's: " + lines.join(" | "))
+  env.st.answer(env.rt, false)
+  env.fail_dial()
+  env.rt.advance(1000)
+  env.ev.note_answered(env.rt.now())
+  let _ = env.rt.run_ready()
+  shown_must(lines.length() == 2 && lines[1].contains("the cloud or its pings (back)"), "back: " + lines.join(" | "))
+}
+
+test "station shown: a stream gone on resumed on a new connection reads the transfers only where a page waits on them" {
+  let env = sh_env()
+  // (its first stream, numbered, so the next goes on from it)
+  env.show(10, "driveTransfers")
+  let say = fn(head : Array[(String, String)], text : String) -> Unit {
+    (env.st.heads[env.st.heads.length() - 1])(head)
+    (env.st.chunks[env.st.chunks.length() - 1])(text.to_bytes())
+    for _ in 0..<20 {
+      env.st.answer(env.rt, true)
+      env.rt.advance(500)
+    }
+  }
+  say([], "id: abcdef.1\nevent: inboxState\ndata: {}\n\n")
+  for shown in [false, true, false] {
+    env.down()
+    // (as in an authorization the list was not read in yet)
+    env.core.transfer_reads_of(env.at).current = None
+    if shown {
+      env.hide(10)
+      env.show(10, "driveTransfers")
+      env.st.answer(env.rt, false)
+      shown_must(env.st.count("GET /drive/transfers") == 1, "let through, and lost: " + env.st.said())
+    } else {
+      env.rt.advance(OFFLINE_RETRY_MS)
+      let _ = env.rt.run_ready()
+    }
+    // (its lists read before, which this station never answered: one with a list owed is read whole, gone on or not)
+    for list in HEARD_LISTS { env.ev.heard_list_read(list, env.ev.heard_epoch(), true) }
+    shown_must(!env.ev.heard_needs_refresh(), "no list owed")
+    env.forget()
+    let conn = env.st.chunks.length()
+    say([("stillfail-resumed", "1")], "id: abcdef." + (conn + 1).to_string() + "\nevent: inboxState\ndata: {}\n\n")
+    shown_must(env.ev.last_stream_resumed && env.ev.link.state == "online", "gone on, on connection " + conn.to_string())
+    shown_must(env.st.count("GET /drive/transfers") == (if shown { 1 } else { 0 }), (if shown { "waited on: " } else { "not waited on: " }) + env.st.said())
+  }
+}
+
+test "station shown: an edit of the inbox while down is tried once, owed, and brought as the station answers" {
+  let env = sh_env()
+  env.down()
+  let dials = env.st.streams.length()
+  for i in 0..<4 {
+    let _ = ch_call(env.core, 40 + i, "inbox.dismiss", "{\"workspace\":\"" + CH_WS + "\",\"key\":\"fail:x" + i.to_string() + "\"}")
+    let _ = env.rt.run_ready()
+  }
+  shown_must(env.st.count("GET /inbox-state") == 1 && env.st.streams.length() == dials + 1, "one of each: " + env.st.said())
+  env.st.answer(env.rt, false)
+  shown_must(env.st.reads() == 1 && env.core.inbox_owed_to(env.at), "owed: " + env.st.said())
+  env.rt.advance(SHOWN_RETRY_MS.to_int())
+  env.show(10, "terminals")
+  env.st.answer(env.rt, true)
+  shown_must(env.st.count("GET /inbox-state") == 2 && env.st.count("PUT /inbox-state") == 1, "brought: " + env.st.said())
+}
+
+/// The oldest request out answered by a station that keeps its inbox (`keeps`, or the last written it).
+fn ShownEnv::serve_kept(self : ShownEnv) -> Unit {
+  let (what, k) = self.st.asked[self.st.next]
+  let (headers, sent) = self.st.sent[self.st.next]
+  self.st.next += 1
+  let kept = if self.st.puts.length() == 0 { "{\"state\":null}" } else { self.st.puts[self.st.puts.length() - 1] }
+  let (status, body) = match what {
+    "GET /inbox-state" if self.st.keeps is Some(d) => d.reply("GET", headers, sent)
+    "PUT /inbox-state" if self.st.keeps is Some(d) => d.reply("PUT", headers, sent)
+    "GET /screens" => (200, "{\"screens\":[]}")
+    "GET /terminals" => (200, "{\"terminals\":[]}")
+    "GET /drive/transfers" => (200, "{\"transfers\":[]}")
+    "GET /inbox-state" => (200, kept)
+    "PUT /inbox-state" => (200, kept)
+    _ => (404, "{}")
+  }
+  k(effect::Exit::Succeeded(HttpReply::{ status, headers: [], body: body.to_bytes() }))
+  let _ = self.rt.run_ready()
+}
+
+fn ShownEnv::serve_all(self : ShownEnv) -> Unit {
+  while self.st.next < self.st.asked.length() { self.serve_kept() }
+}
+
+fn ShownEnv::dismiss(self : ShownEnv, id : Int, key : String) -> Unit {
+  let _ = ch_call(self.core, id, "inbox.dismiss", "{\"workspace\":\"" + CH_WS + "\",\"key\":\"" + key + "\"}")
+  let _ = self.rt.run_ready()
+}
+
+/// Its stream opened, and all it asks answered.
+fn ShownEnv::back(self : ShownEnv, resumed : Bool) -> Unit {
+  if resumed { self.core.station_stream_opened(self.at, resumed=true) } else { self.open() }
+  for _ in 0..<20 {
+    self.serve_all()
+    self.rt.advance(500)
+    let _ = self.rt.run_ready()
+  }
+}
+
+test "station shown: an edit made while the one let through is out reaches the station and is owed no more, one sync over at most" {
+  for writing in [false, true] {
+    for resumed in [false, true] {
+      let why = (if writing { "its write out" } else { "its read out" }) + (if resumed { ", gone on resumed: " } else { ", opened anew: " })
+      let env = sh_env()
+      env.down()
+      env.dismiss(40, "fail:first")
+      shown_must(env.st.count("GET /inbox-state") == 1 && env.st.next == 0, why + "one let through: " + env.st.said())
+      if writing {
+        env.serve_kept()
+        shown_must(env.st.count("PUT /inbox-state") == 1, why + "written: " + env.st.said())
+      }
+      env.dismiss(41, "fail:second")
+      shown_must(env.st.count("GET /inbox-state") == 1, why + "the second waits: " + env.st.said())
+      shown_must(env.core.inbox_owed_to(env.at), why + "owed meanwhile")
+      env.serve_all()
+      // (before its stream opens at all)
+      let last = env.st.puts[env.st.puts.length() - 1]
+      shown_must(last.contains("fail:first") && last.contains("fail:second"), why + "both there: " + last)
+      shown_must(!env.core.inbox_owed_to(env.at), why + "owed no more")
+      let puts = env.st.count("PUT /inbox-state")
+      shown_must(env.st.count("GET /inbox-state") == 2 && puts == (if writing { 2 } else { 1 }), why + "one sync over: " + env.st.said())
+      env.back(resumed)
+      shown_must(!env.core.inbox_owed_to(env.at) && env.st.count("PUT /inbox-state") == puts, why + "nothing written again: " + env.st.said())
+      shown_must(env.st.count("GET /inbox-state") == (if resumed { 2 } else { 3 }), why + "read again only as a stream opened anew: " + env.st.said())
+    }
+  }
+}
+
+test "station shown: an edit made while the one let through is a change alone follows it as it is answered, never waiting for the stream" {
+  for ok in [true, false] {
+    let why = if ok { "answered: " } else { "failed: " }
+    let env = sh_env()
+    let d = DeltaStation::new("st2")
+    env.st.keeps = Some(d)
+    // (written whole, then read: what it holds is known here from then on)
+    env.dismiss(38, "fail:earlier")
+    env.serve_all()
+    env.dismiss(39, "fail:before")
+    env.serve_all()
+    shown_must(d.state is Some(s) && s.dismissed.contains("fail:before") && !env.core.inbox_owed_to(env.at), why + "met: " + env.st.said())
+    env.down()
+    let holds = fn(key : String) -> Bool { d.state is Some(s) && s.dismissed.contains(key) }
+    env.dismiss(40, "fail:first")
+    env.dismiss(41, "fail:second")
+    env.dismiss(42, "fail:third")
+    shown_must(env.st.count("GET /inbox-state") == 0 && env.st.count("PUT /inbox-state") == 1, why + "one let through, a write: " + env.st.said())
+    if ok {
+      env.serve_kept()
+      shown_must(holds("fail:first") && !holds("fail:second"), why + "the first alone was in it")
+      env.serve_all()
+      shown_must(holds("fail:second") && holds("fail:third") && !env.core.inbox_owed_to(env.at), why + "the rest once after it: " + env.st.said())
+      shown_must(env.st.count("GET /inbox-state") == 0 && env.st.count("PUT /inbox-state") == 2, why + "one more write: " + env.st.said())
+    } else {
+      env.st.answer(env.rt, false)
+      shown_must(env.st.reads() == 0 && env.st.count("PUT /inbox-state") == 1 && env.core.inbox_owed_to(env.at), why + "asked no more, owed: " + env.st.said())
+      env.back(false)
+      shown_must(holds("fail:first") && holds("fail:third") && !env.core.inbox_owed_to(env.at), why + "brought as its stream opens: " + env.st.said())
+    }
+  }
+}
+
+test "station shown: what was kept wanted is read as a stream goes on resumed too, once" {
+  let env = sh_env()
+  env.down()
+  // (its terminals said once this run, so a stream gone on resumed reads them for a page that waits alone)
+  env.core.screens.confirms.set(screens_key("terminals", env.at), 1L)
+  env.show_all(10)
+  shown_must(env.st.count("GET /terminals") == 0 && env.st.count("GET /drive/transfers") == 0, "kept wanted: " + env.st.said())
+  env.st.answer(env.rt, false)
+  for turn in 1..<3 {
+    env.core.station_stream_opened(env.at, resumed=true)
+    for _ in 0..<20 {
+      env.st.answer(env.rt, true)
+      env.rt.advance(100)
+    }
+    shown_must(env.st.count("GET /terminals") == 1 && env.st.count("GET /drive/transfers") == 1, "opening " + turn.to_string() + ": " + env.st.said())
+  }
+}
+
+/// What the same acts cost, and how many ways there and back (100 ms each) pass before each page is read of a station
+/// that is back.
+test "station shown: what pages and edits cost while a station is down, and as it is back" (w : World) {
+  let env = sh_env()
+  env.down()
+  let dials = env.st.streams.length()
+  for i in 0..<5 {
+    env.show_all(10)
+    let _ = ch_call(env.core, 40 + i, "inbox.dismiss", "{\"workspace\":\"" + CH_WS + "\",\"key\":\"fail:x" + i.to_string() + "\"}")
+    env.st.answer(env.rt, false)
+    for id in [10, 11, 12] { env.hide(id) }
+    env.rt.advance(5000)
+  }
+  let gone = "down 25 s: reads " + env.st.reads().to_string() + " dials " + (env.st.streams.length() - dials).to_string()
+  let env = sh_env()
+  env.down()
+  let dials = env.st.streams.length()
+  env.show_all(10)
+  let mut opened = false
+  let said : Array[String] = []
+  for turn in 1..<60 {
+    env.rt.advance(100)
+    // (what was asked before this turn is answered in it, the stream dialled before it opened)
+    let upto = env.st.asked.length()
+    let open = !opened && env.st.streams.length() > dials
+    while env.st.next < upto {
+      let (what, k) = env.st.asked[env.st.next]
+      env.st.next += 1
+      let body = match what {
+        "GET /screens" => "{\"screens\":[]}"
+        "GET /terminals" => "{\"terminals\":[]}"
+        "GET /drive/transfers" => "{\"transfers\":[]}"
+        _ => "{}"
+      }
+      if body != "{}" { said.push(what + " at " + turn.to_string()) }
+      k(effect::Exit::Succeeded(HttpReply::{ status: if body == "{}" { 404 } else { 200 }, headers: [], body: body.to_bytes() }))
+    }
+    if open { opened = true; env.open() }
+    let _ = env.rt.run_ready()
+  }
+  io_println(w, "SHOWN-COST " + gone + " | back: " + said.join(", ") + " dials " + (env.st.streams.length() - dials).to_string())
+}

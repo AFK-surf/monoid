@@ -32,7 +32,7 @@ test "a station's terminals are rows among its screens, 打开终端 after them;
 test "a terminal typed into by someone else: who, and 接管, on a wide window's bar and on a phone's" {
   for win in terminal_windows {
     let t = sfapptest::screen_in("terminal-taken", win, "zh", loc="src/sfapp_pages_test/terminal_test.mbt:29:13-29:51@stillfail")
-    if !(t.find("左子健 正在控制") is Some(_)) { panic("assertion failed at terminal_test.mbt:30: \{win.0}: who types not said") }
+    if !(t.find("周知远 正在控制") is Some(_)) { panic("assertion failed at terminal_test.mbt:30: \{win.0}: who types not said") }
     t.get(.Button, label=sfbase::tr("android-misc.screen.takeOver")) |> ignore
     // (its screen: what the station gave, drawn)
     if !(t.find("import { Effect }") is Some(_)) { panic("assertion failed at terminal_test.mbt:33: \{win.0}: the screen not drawn") }

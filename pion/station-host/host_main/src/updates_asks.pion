@@ -63,6 +63,7 @@ fn Updates::asked(self : Updates, w : World, s : Scope, ask : host_upkeep::Updat
       let _ = reply.send(self.cancel_runtime(w, id, words))
     }
     Hup => self.answer_asks(w, s)
+    OldCodex(ask) => self.update_old_codex(w, s, ask)
     ReleaseOut => self.check(w, s, true, false, None)
     Woken => ()
   }
@@ -228,7 +229,7 @@ fn Updates::repair_codex(self : Updates, w : World, s : Scope, words : host_upke
   if !item.repairable { return Err((400, words.tr("station.updates.codexRepairUnavailable", []), None)) }
   let path = path_with_own_nodes(self.logins.command_path(w, "codex"), self.data)
   let found = match find_command(path, "codex") { Some(f) => f; None => return Err((400, words.tr("station.updates.codexRepairUnavailable", []), None)) }
-  if !can_switch_codex(w, found) || !codex_needs_repair(w, self.stop, found) { return Err((400, words.tr("station.updates.codexRepairUnavailable", []), None)) }
+  if !can_switch_codex(w, found) || codex_missing_host(w, self.stop, found) is None { return Err((400, words.tr("station.updates.codexRepairUnavailable", []), None)) }
   let prefix = self.data + "/runtimes/codex/npm-" + station_sys::random_hex(8).unwrap_or(clock_now_ms(w).to_string())
   let own = own_node_for_app(w, self.data, self.app)
   let plan = match npm_install(path, own, ["install", "-g", "--prefix", prefix, "@openai/codex@latest"], "Codex") {
@@ -241,43 +242,58 @@ fn Updates::repair_codex(self : Updates, w : World, s : Scope, words : host_upke
   Ok(())
 }
 
+/// What was asked in the file `path`, taken by renaming it before it is read, so an ask written meanwhile stays for the
+/// next look; none where nothing was.
+fn take_ask(w : World, path : String) -> Option[Result[String, String]] {
+  if station_sys::lstat_raw(path).is_none() { return None }
+  let claim = path + "." + getpid().to_string()
+  if !fs_rename(w, path, claim) { return None }
+  let asked = fs_read(w, claim)
+  let _ = fs_remove(w, claim)
+  Some(asked)
+}
+
 /// `answerChannelAsk`: `stillfail-station channel` and `replace --wait` asked the running station through run/.
+/// Answered here alone: only the updates read the feed again after a change.
 fn Updates::answer_asks(self : Updates, w : World, s : Scope) -> Unit {
-  let dir = self.data + "/run"
-  match fs_read(w, dir + "/channel-ask") {
-    Ok(asked) => {
-      let _ = fs_remove(w, dir + "/channel-ask")
-      let c = asked.trim()
-      let answer = if c == "stable" || c == "beta" {
-        match self.keep_channel(w, c) {
-          Ok(_) => { self.check(w, s, true, false, None); "ok " + c }
-          Err(e) => "error " + e
-        }
-      } else { "error " + config_lang(w, self.data).tr("station.cli.unknownChannel", [("channel", c)]) }
-      let _ = station_sys::write_file_atomic(dir + "/channel-answer", (answer + "\n").to_bytes())
-    }
-    Err(_) => ()
+  let run = self.data + "/run/"
+  match take_ask(w, run + station_cli::CHANNEL_ASK) {
+    Some(asked) => self.answer_ask(run + station_cli::CHANNEL_ANSWER, self.channel_asked(w, s, asked))
+    None => ()
   }
-  match fs_read(w, dir + "/" + station_cli::WAIT_ASK) {
-    Ok(asked) => {
-      let _ = fs_remove(w, dir + "/" + station_cli::WAIT_ASK)
-      let answer = match base_codec::json_parse(asked) {
-        Ok(j) => match base_codec::json_get(j, "wait") {
-          Some(Null) => match self.keep_wait(w, None) { Ok(true) => { self.check(w, s, true, false, None); "ok" }; Ok(false) => "ok"; Err(e) => "error " + e }
-          Some(Arr(items)) => {
-            let parsed : Array[station_cli::WaitCondition] = []
-            let mut bad = false
-            for it in items { match station_cli::parse_wait_condition(it) { Some(c) => parsed.push(c); None => bad = true } }
-            if bad { "error invalid wait condition in wait-ask" } else { match self.keep_wait(w, Some(parsed)) { Ok(true) => { self.check(w, s, true, false, None); "ok" }; Ok(false) => "ok"; Err(e) => "error " + e } }
-          }
-          _ => "error wait-ask expects { wait: [...] | null }"
-        }
-        Err(e) => "error " + e
-      }
-      let _ = station_sys::write_file_atomic(dir + "/" + station_cli::WAIT_ANSWER, (answer + "\n").to_bytes())
-    }
-    Err(_) => ()
+  match take_ask(w, run + station_cli::WAIT_ASK) {
+    Some(asked) => self.answer_ask(run + station_cli::WAIT_ANSWER, self.wait_asked(w, s, asked))
+    None => ()
   }
+}
+
+fn Updates::answer_ask(self : Updates, path : String, result : Result[String, String]) -> Unit {
+  let _ = self
+  let answer = match result { Ok(said) => said; Err(e) => "error " + e }
+  let _ = station_sys::write_file_atomic(path, (answer + "\n").to_bytes())
+}
+
+fn Updates::channel_asked(self : Updates, w : World, s : Scope, asked : Result[String, String]) -> Result[String, String] {
+  let c = (asked?).trim()
+  if c != "stable" && c != "beta" { return Err(config_lang(w, self.data).tr("station.cli.unknownChannel", [("channel", c)])) }
+  self.keep_channel(w, c)?
+  self.check(w, s, true, false, None)
+  Ok("ok " + c)
+}
+
+fn Updates::wait_asked(self : Updates, w : World, s : Scope, asked : Result[String, String]) -> Result[String, String] {
+  let ask = match base_codec::json_parse(asked?) { Ok(j) => j; Err(e) => return Err(e) }
+  let wait = match base_codec::json_get(ask, "wait") {
+    Some(Null) => None
+    Some(Arr(items)) => {
+      let parsed : Array[station_cli::WaitCondition] = []
+      for it in items { match station_cli::parse_wait_condition(it) { Some(c) => parsed.push(c); None => return Err("invalid wait condition in wait-ask") } }
+      Some(parsed)
+    }
+    _ => return Err("wait-ask expects { wait: [...] | null }")
+  }
+  if self.keep_wait(w, wait)? { self.check(w, s, true, false, None) }
+  Ok("ok")
 }
 
 fn Updates::missing_runtime_gen(self : Updates, kind : String) -> Option[Int] {

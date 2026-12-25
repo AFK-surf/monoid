@@ -110,7 +110,13 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
   /// Text sharp to the pixel asked (`chroma: "444"`, an H.265 view's): captured whole-chroma (BGRA) and encoded HEVC
   /// 4:4:4 where this Mac's encoder takes it (`full`), else 4:2:0 as any (the encoder's name says which).
   let chroma444: Bool
-  var full = false
+  var full = false {
+    didSet { transferring.withLock { transferFull = full } }
+  }
+  /// Mirror of `full` guarded by `transferring` so `transferred()` reads it safely off `queue`
+  /// and keeps BGRA for 4:4:4 frames captured before `makeSession()` runs (every `full` assignment,
+  /// including a direct 4:2:0 fallback `false -> false`, updates `transferFull` via `didSet`).
+  private(set) var transferFull = false
   /// The pictures in Display P3 (`gamut: "p3"`, a video's only), else in sRGB: never the display's own space (a
   /// wide-gamut display's colours, shown as sRGB, come out washed out).
   let p3: Bool
@@ -217,6 +223,7 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     jpeg = (options["codec"] as? String) == "jpeg"
     hevc = (options["codec"] as? String) == "h265"
     chroma444 = hevc && (options["chroma"] as? String) == "444"
+    transferFull = chroma444
     p3 = !jpeg && (options["gamut"] as? String) == "p3"
     windowID = (options["window"] as? NSNumber).map { CGWindowID($0.uint32Value) }
     input = ScreenInput(channel: channel, displayID: displayID, gamepadMouse: (options["gamepadMouse"] as? Bool) == true)
@@ -460,7 +467,7 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
   }
 
   /// `crop` of `source` (all of it: nil) scaled into a buffer of the view's own `size`: NV12 for the video's encoder,
-  /// BGRA for a JPEG.
+  /// BGRA for a JPEG or HEVC 4:4:4.
   func transferred(_ source: CVPixelBuffer, crop: CGRect?, to size: (Int, Int)) -> CVPixelBuffer? {
     transferring.lock()
     defer { transferring.unlock() }
@@ -472,7 +479,7 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
         VTSessionSetProperty(transfer, key: kVTPixelTransferPropertyKey_DestinationYCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_709_2)
       }
     }
-    let format = jpeg || full ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+    let format = jpeg || transferFull ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
     if pool == nil || poolSize != size || poolFormat != format {
       let attributes: [CFString: Any] = [
         kCVPixelBufferPixelFormatTypeKey: format,
@@ -740,7 +747,7 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
 
   func stream(_ stream: SCStream, didStopWithError error: Error) {
     channel.sendJSON(4, ["stopped": error.localizedDescription])
-    shutdown(channel.fd, SHUT_RDWR)
+    channel.end()
   }
 
   /// A new picture: kept as the latest, encoded once one is wanted.

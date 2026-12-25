@@ -204,16 +204,25 @@ fn permission_words(words : host_upkeep::Words) -> base_codec::Json {
     ("permission_flow.pane.permission", translated("grant")),
     ("permission_flow.app.this_app", base_codec::json_str(helper_name(words.product))),
     // macOS 27.3 on: the app is chosen, its list taking no drop (`%@`: the app's name; a line a step).
-    ("permission_flow.picker.screen_recording.title", base_codec::json_str(words.tr(prefix + "pickCaptureTitle", [("app", "%@")]))),
+    ("permission_flow.picker.screen_recording.title", translated("guideCaptureTitle")),
     ("permission_flow.picker.screen_recording", base_codec::json_str(words.tr(prefix + "pickCapture", [("app", "%@")]))),
     ("permission_flow.picker.screen_recording.missing", translated("pickCaptureMissing")),
-    ("permission_flow.picker.accessibility.title", base_codec::json_str(words.tr(prefix + "pickControlTitle", [("app", "%@")]))),
+    ("permission_flow.picker.accessibility.title", translated("guideControlTitle")),
     ("permission_flow.picker.accessibility", base_codec::json_str(words.tr(prefix + "pickControl", [("app", "%@")]))),
+    // (the first step where macOS has it in the list for the apps a person chose alone)
+    ("permission_flow.picker.accessibility.chosen", base_codec::json_str(words.tr(prefix + "pickControlChosen", [("app", "%@")]))),
     ("permission_flow.picker.accessibility.missing", translated("pickControlMissing")),
     ("permission_flow.picker.copy", translated("copyPath")),
     ("permission_flow.picker.copied", translated("copied")),
     ("permission_flow.picker.failed", translated("copyFailed")),
     ("permission_flow.picker.paste", translated("pasteHint")),
+    // (`missing`, `copied` and `paste` are what a Helper from before these shows)
+    ("permission_flow.picker.copy_missing", translated("copyMissing")),
+    ("permission_flow.picker.copied_control", translated("copiedControl")),
+    ("permission_flow.picker.copied_list", translated("copiedList")),
+    ("permission_flow.picker.accessibility.astray", translated("astrayControl")),
+    ("permission_flow.picker.step_done", translated("stepDone")),
+    ("permission_flow.picker.close", translated("close")),
   ])))
   base_codec::json_obj(fields)
 }

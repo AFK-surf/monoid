@@ -183,7 +183,6 @@ struct GcStreamItem {
   turn_seq : Int64
   turn_id : String
   lines : Array[String]
-  files : Array[GardenWantedFile]
 }
 
 struct GcDeltaPlan {
@@ -191,7 +190,6 @@ struct GcDeltaPlan {
   idem_key : String
   next_state : GardenCursorState
   has_more : Bool
-  files : Array[GardenWantedFile]
 }
 
 fn gc_lines_bytes(lines : Array[String]) -> Int {
@@ -210,14 +208,13 @@ fn gc_build_delta(
   cur : GcThreadCursorRow,
   address : String,
   watches_cache : Option[GcWatchesCache] = None,
-  outcomes : GcFileOutcomes = GcFileOutcomes::new(),
 ) -> Result[Option[GcDeltaPlan], String] {
   station_db.read_snapshot_err(fn(e : sql_db::SqlError) -> String { e.message }, fn() -> Result[Option[GcDeltaPlan], String] {
     let thread = match gc_load_thread(station_db, caps.has_letters, home_ws, thread_id)? {
       Some(t) => t
       None => return Ok(None)
     }
-    gc_build_delta_loaded(station_db, sync_db, caps, b, home_ws, thread_id, thread, cur, address, watches_cache=watches_cache, outcomes=outcomes)
+    gc_build_delta_loaded(station_db, sync_db, caps, b, home_ws, thread_id, thread, cur, address, watches_cache=watches_cache)
   })
 }
 
@@ -232,7 +229,6 @@ fn gc_build_delta_loaded(
   cur : GcThreadCursorRow,
   address : String,
   watches_cache : Option[GcWatchesCache] = None,
-  outcomes : GcFileOutcomes = GcFileOutcomes::new(),
 ) -> Result[Option[GcDeltaPlan], String] {
   let tws = gc_str(thread, "ws")
   if tws != b.ws || !garden_eligible_ws(tws) { return Ok(None) }
@@ -316,7 +312,7 @@ fn gc_build_delta_loaded(
   }
 
   let parent = gc_parent_of(station_db, sync_db, caps, b.target_key, home_ws, thread_id, thread_home=Some(home))?
-  let (meta_line, meta_hash) = gc_monoid_meta_wire_and_hash(thread, parent, watches)
+  let (meta_line, meta_hash) = gc_monoid_meta_wire_and_hash(thread, parent, watches, page_base=b.page_base)
   let meta_changed = cur.state.meta_hash == "" || meta_hash != cur.state.meta_hash
   let links_text = gc_thread_links_text(station_db, caps, thread_id)?
   let links_hash = gc_sha256_str(links_text)
@@ -329,19 +325,6 @@ fn gc_build_delta_loaded(
   let chains : Map[String, Array[base_codec::Json]] = Map::new()
   let peers : Map[String, String] = Map::new()
 
-  // Names the files a record says, keeping in `named` those not in Drive yet.
-  let mut named : Array[GardenWantedFile] = []
-  let place = fn(path : String, name : String) -> Option[GardenFileObject] {
-    let bucket = match b.garden.bucket { Some(x) => x; None => return None }
-    let object = garden_file_object(bucket, address, path, name)
-    match outcomes.get(b.target_key, thread_id, object) {
-      Some(true) => ()
-      Some(false) => return None
-      None => named.push(GardenWantedFile::{ path, object })
-    }
-    Some(object)
-  }
-
   // Encode each stream independently with monotonic `eff_at = max(prev_eff_at, raw_at)`.
   let e_items : Array[GcStreamItem] = []
   let mut e_prev_at = 0L
@@ -353,9 +336,8 @@ fn gc_build_delta_loaded(
       gc_runtime_at(station_db, caps, chains, gc_str(row, "author"), raw_at)?
     } else { None }
     let lines : Array[String] = []
-    named = []
-    for l in gc_monoid_entry(row, session, place=Some(place)) { lines.push(garden_truncate_record(l)) }
-    e_items.push(GcStreamItem::{ eff_at: eff_at, entry_n: gc_i64(row, "n"), letter_n: 0L, turn_at: 0L, turn_seq: 0L, turn_id: "", lines: lines, files: named })
+    for l in gc_monoid_entry(row, session) { lines.push(garden_truncate_record(l)) }
+    e_items.push(GcStreamItem::{ eff_at: eff_at, entry_n: gc_i64(row, "n"), letter_n: 0L, turn_at: 0L, turn_seq: 0L, turn_id: "", lines: lines })
   }
 
   let l_items : Array[GcStreamItem] = []
@@ -366,7 +348,6 @@ fn gc_build_delta_loaded(
     l_prev_at = eff_at
     let letter_n = gc_i64(row, "n")
     let mut lines : Array[String] = []
-    named = []
     match gc_parse_json(gc_str(row, "letter")) {
       Some(letter) => {
         let whose = if gc_str(letter, "way") == "in" {
@@ -380,12 +361,12 @@ fn gc_build_delta_loaded(
         }
         let peer = gc_peer_address(station_db, caps.has_letters, peers, home_ws, gc_str(letter, "link"))?
         let rt = gc_runtime_at(station_db, caps, chains, whose, raw_at)?
-        let encoded = gc_monoid_letter(row, rt, peer, place=Some(place))
+        let encoded = gc_monoid_letter(row, rt, peer)
         if encoded != "" { lines = [garden_truncate_record(encoded)] }
       }
       None => ()
     }
-    l_items.push(GcStreamItem::{ eff_at: eff_at, entry_n: 0L, letter_n: letter_n, turn_at: 0L, turn_seq: 0L, turn_id: "", lines: lines, files: named })
+    l_items.push(GcStreamItem::{ eff_at: eff_at, entry_n: 0L, letter_n: letter_n, turn_at: 0L, turn_seq: 0L, turn_id: "", lines: lines })
   }
 
   let t_items : Array[GcStreamItem] = []
@@ -397,7 +378,7 @@ fn gc_build_delta_loaded(
     let rt = gc_runtime_at(station_db, caps, chains, gc_str(row, "session_key"), raw_at)?
     let encoded = gc_monoid_turn(row, rt)
     let lines : Array[String] = if encoded != "" { [garden_truncate_record(encoded)] } else { [] }
-    t_items.push(GcStreamItem::{ eff_at: eff_at, entry_n: 0L, letter_n: 0L, turn_at: raw_at, turn_seq: gc_i64(row, "sync_seq"), turn_id: gc_str(row, "id"), lines: lines, files: [] })
+    t_items.push(GcStreamItem::{ eff_at: eff_at, entry_n: 0L, letter_n: 0L, turn_at: raw_at, turn_seq: gc_i64(row, "sync_seq"), turn_id: gc_str(row, "id"), lines: lines })
   }
 
   // Strict 3-way monotonic prefix merge (`rank`: entry=0, letter=1, turn=2).
@@ -423,7 +404,6 @@ fn gc_build_delta_loaded(
   let mut new_hist_at = eff_hist_at
   let mut new_hist_id = eff_hist_id
   let mut packed_count = 0
-  let files : Array[GardenWantedFile] = []
   while ei < e_items.length() || li < l_items.length() || ti < t_items.length() {
     if (e_trunc && ei >= e_items.length()) || (l_trunc && li >= l_items.length()) || (t_trunc && ti >= t_items.length()) {
       break
@@ -446,7 +426,6 @@ fn gc_build_delta_loaded(
     let item_bytes = gc_lines_bytes(item.lines)
     if packed_count > 0 && total_bytes + item_bytes > GARDEN_SEGMENT_MAX_BYTES { break }
     for l in item.lines { sb.write_string(l + "\n") }
-    for f in item.files { files.push(f) }
     total_bytes = total_bytes + item_bytes
     packed_count = packed_count + 1
     if pick == 0 {
@@ -507,6 +486,5 @@ fn gc_build_delta_loaded(
       meta_seq: next_meta_seq,
     },
     has_more: has_more,
-    files: files,
   }))
 }

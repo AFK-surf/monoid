@@ -1,0 +1,34 @@
+import "json"
+
+/// A view's list: immutable, so a view crosses the bus as it is, written and read as a JSON array.
+pub struct Rows[T] {
+  pub items : ImmArray[T]
+}
+
+pub impl[T : Eq] Eq for Rows[T] {
+  fn equal(a : Rows[T], b : Rows[T]) -> Bool {
+    a.items == b.items
+  }
+}
+
+pub fn Rows::of[T](items : Array[T]) -> Rows[T] {
+  Rows::{ items: items.take_imm() }
+}
+
+// (inherent, found by `#derive(Json)` of a view: a trait cannot be implemented for a generic type yet)
+pub fn Rows::write_json[T : json::WriteJson](self : Rows[T], sb : StringBuilder) -> Unit {
+  sb.write_char('[')
+  for i in 0..<self.items.length() {
+    if i > 0 { sb.write_char(',') }
+    self.items[i].write_json(sb)
+  }
+  sb.write_char(']')
+}
+
+pub fn Rows::read_json[T : json::FromJson](r : json::Reader) -> Result[Rows[T], json::DecodeError] {
+  let got : Result[Array[T], json::DecodeError] = json::read_array(r)
+  match got {
+    Ok(xs) => Ok(Rows::of(xs))
+    Err(e) => Err(e)
+  }
+}

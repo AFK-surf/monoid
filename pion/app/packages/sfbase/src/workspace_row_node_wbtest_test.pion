@@ -94,7 +94,7 @@ test "an invitation: 加入 and 忽略 each pressed alone, waiting while asked" 
     ui::set_tree_theme(sf::ui_theme_now)
     root.box(fn(col) {
       col.width(.Is(Some(420.0)), loc="src/sfbase/workspace_row_node_wbtest.mbt:94:7-94:33@stillfail") |> ignore
-      invitation_line_node(col, fn() { "左子健 邀请你加入 Acme" }, fn() { "me@acme.dev" }, fn() { answered.push("join") }, fn() { answered.push("decline") }, joining=fn() { joining.get() }, ignoring=fn() { false }, loc="src/sfbase/workspace_row_node_wbtest.mbt:95:7-103:8@stillfail")
+      invitation_line_node(col, fn() { "周知远 邀请你加入 Acme" }, fn() { "me@acme.dev" }, fn() { answered.push("join") }, fn() { answered.push("decline") }, joining=fn() { joining.get() }, ignoring=fn() { false }, loc="src/sfbase/workspace_row_node_wbtest.mbt:95:7-103:8@stillfail")
     }, loc="src/sfbase/workspace_row_node_wbtest.mbt:93:5-104:7@stillfail")
     |> ignore
   })
@@ -143,12 +143,12 @@ fn invite_at(words : String, w : Double) -> (ui::Tester, (Double, Double, Double
 ///|
 test "an invitation of several lines: its buttons by its words' first line; narrow, under its words" {
   // (one line: its buttons by it, where they are beside a line of the body's)
-  let (t1, a, _, b, p) = invite_at("左子健 邀请你加入 Acme", 720.0); let (wx1, wy1, ww1, wh1) = a; let (jx1, jy1, jw1, jh1) = b; let (ix1, _, iw1, _) = p
+  let (t1, a, _, b, p) = invite_at("周知远 邀请你加入 Acme", 720.0); let (wx1, wy1, ww1, wh1) = a; let (jx1, jy1, jw1, jh1) = b; let (ix1, _, iw1, _) = p
   let one = jy1 + jh1 / 2.0 - wy1
   if !((one - wh1 / 2.0).abs() <= 1.0) { panic("assertion failed at workspace_row_node_wbtest.mbt:171: \{dmath::format_double_shortest(jy1)} \{dmath::format_double_shortest(jh1)} \{dmath::format_double_shortest(wy1)} \{dmath::format_double_shortest(wh1)} \{dmath::format_double_shortest(wx1)} \{dmath::format_double_shortest(ww1)} \{dmath::format_double_shortest(jx1)} \{dmath::format_double_shortest(jw1)} \{dmath::format_double_shortest(ix1)} \{dmath::format_double_shortest(iw1)}") }
   if !(t1.audit() == []) { panic("assert_eq failed at workspace_row_node_wbtest.mbt:175") }
   // (its words on several lines: its buttons where they are by one, by the first of them, not across their middle)
-  let long = "左子健 邀请你加入 Initech Research Lab 的工作区，一起处理还没合并的修复、本周的发布计划和下个月的路线图"
+  let long = "周知远 邀请你加入 Initech Research Lab 的工作区，一起处理还没合并的修复、本周的发布计划和下个月的路线图"
   let (t2, q, t, u, a2) = invite_at(long, 720.0); let (wx, wy, ww, wh) = q; let (_, ay, _, ah) = t; let (jx, jy, _, jh) = u; let (_, iy, _, _) = a2
   if !(wh >= 2.0 * wh1 - 1.0) { panic("assertion failed at workspace_row_node_wbtest.mbt:179: \{dmath::format_double_shortest(wh)} \{dmath::format_double_shortest(wh1)}") }
   if !(jx >= wx + ww) { panic("assertion failed at workspace_row_node_wbtest.mbt:180: \{dmath::format_double_shortest(jx)} \{dmath::format_double_shortest(wx)} \{dmath::format_double_shortest(ww)}") }

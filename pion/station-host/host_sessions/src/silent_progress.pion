@@ -14,6 +14,9 @@ struct ActiveProgress {
   turn : String
   mut open_tools : Array[String]
   mut checked_at : Int64
+  // Its open tool calls by name, and the platform threads told what it does (working_status.pion).
+  mut tools : Array[(String, String)]
+  working : Array[WorkingThread]
 }
 
 // How the person who started session `key` asks for progress (store.ts `progressOf`): by their sub where it is
@@ -130,22 +133,17 @@ fn active_progress_step_hint(payload : String) -> Bool {
 // workspace from disk, so it is asked only once every cheaper guard has passed.
 fn active_progress_live(db : sql_db::Db, owner : TurnOwner, key : String, home : () -> String, payload : String, now_wall : Int64) -> Unit {
   let run = match owner.active.get(key) { Some(r) => r; None => return }
+  owner.failover.spans.live(key, now_wall)
   if !active_progress_step_hint(payload) { return }
   let parsed = match base_codec::json_parse(payload) { Ok(j) => j; Err(_) => return }
   let ev = prop(parsed,"event")
   let kind = field(ev,"kind")
   let id = field(ev,"id")
   if id == "" { return }
-  let ap = match owner.active_progress.get(key) {
-    Some(cur) if cur.turn == run.turn => cur
-    _ => {
-      let fresh = ActiveProgress::{turn:run.turn,open_tools:[],checked_at:0L}
-      owner.active_progress.set(key,fresh)
-      fresh
-    }
-  }
+  let ap = active_progress_of(db,owner,key,run)
   if kind == "start" && field(ev,"step") == "tool" {
     let _ = slide_mid_turn_wait(owner, key, owner.mono_ms())
+    owner.failover.spans.tool(key)
     if !ap.open_tools.contains(id) { ap.open_tools.push(id) }
     return
   }

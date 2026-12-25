@@ -273,45 +273,14 @@ fn place_held_with(
   on_patch~ : (Bool) -> Unit = fn(_) { () },
   on_light~ : (Bool) -> Unit = fn(_) { () },
   on_manifest~ : (Bool) -> Unit = fn(_) { () },
+  in_step~ : (() -> Result[station_replica::Held, Failed]) -> Result[station_replica::Held, Failed] = fn(f) { f() },
 ) -> Result[station_replica::Held, Failed] {
   let got = ask(req("replica.held", ws, origin, [("whole",base_codec::json_bool(true)),("acceptEncoding",base_codec::json_str("zstd"))]), None)?
   on_patch(station_common::str_array_contains(json_strings(jget(got.json(), "heads")), "patch"))
   on_light(station_common::str_array_contains(json_strings(jget(got.json(), "heads")), "light"))
   on_manifest(station_common::str_array_contains(json_strings(jget(got.json(), "heads")), "manifest"))
   let raw_bytes = match got.bytes() { Some(b) => b; None => return Ok(station_replica::nothing_held()) }
-  let enc = jstr(got.json(), "encoding")
-  let advertised_zstd = station_common::str_array_contains(json_strings(jget(got.json(), "encodings")), "zstd")
-  let bytes = if enc == "" {
-    if raw_bytes.length() > PLACE_MOST { return Err(Failed::{refused: false, why:"too large",unreached:false}) }
-    on_zstd(advertised_zstd)
-    raw_bytes
-  } else if enc == "zstd" {
-    match replica_zstd_decompress_bounded(raw_bytes, PLACE_MOST) {
-      Ok(plain) => { on_zstd(true); plain }
-      Err(e) => return Err(Failed::{refused: false, why:"invalid compressed holdings: " + e,unreached:false})
-    }
-  } else {
-    return Err(Failed::{refused: false, why:"unsupported replica encoding: " + enc,unreached:false})
-  }
-  let held = match base_codec::json_parse(bytes.to_string()) { Ok(j) => j; Err(_) => return Err(Failed::{refused: false, why:"unreadable holdings",unreached:false}) }
-  let gens : Array[station_replica::Holding] = []
-  match jget(held, "gens") {
-    Arr(items) => { for g in items {
-      let gen = jstr(g, "gen")
-      if !station_replica::is_gen(gen) { continue }
-      let batches : Array[String] = []
-      for b in json_strings(jget(g, "batches")) { if station_replica::is_batch(b) { batches.push(b) } }
-      let head = match station_replica::as_head(jget(g, "head")) {
-        Some(h) if h.workspace == ws && h.origin == origin && h.gen == gen => Some(h)
-        _ => None
-      }
-      gens.push(station_replica::Holding::{gen:gen,head:head,batches:batches})
-    } }
-    _ => ()
-  }
-  let files : Array[String] = []
-  for f in json_strings(jget(held, "files")) { if station_replica::is_hash(f) { files.push(f) } }
-  Ok(station_replica::Held::{gens:gens,files:files,has_unverified_head:jtrue(held,"hasUnverifiedHead"),unverified_gens:json_strings(jget(held,"unverifiedGens"))})
+  in_step(fn() { held_answered(got, raw_bytes, ws, origin, on_zstd) })
 }
 
 fn place_held(plane : host_mesh::PlaneInbox, stop : AtomicInt, ws : String, peer : String, origin : String) -> Result[station_replica::Held, Failed] {
@@ -364,17 +333,19 @@ fn add_all(m : Map[String,Bool], files : Map[String,Int64]) -> Unit { for k in f
 // The transcripts a compact head names (manifest.ts `loadLocalTranscriptFiles`): from `<replica>/manifests`, else from
 // the own copy's `head.json` where it carries them inline and they encode to that very manifest (one naming them by the
 // manifest alone has nothing else).
-fn own_transcripts(data : String, head : station_replica::Head) -> Result[Option[Map[String,Int64]], String] {
+fn own_transcripts(data : String, head : station_replica::Head, stopped~ : () -> Bool = fn() { false }) -> Result[Option[Map[String,Int64]], String] {
   let root = match head.transcript_manifest { Some(m) => m; None => return Ok(head.transcript_files) }
   let mut missing = false
   let loaded = station_replica::load_transcript_manifest(root, fn(hash : String, most : Int) -> Result[Option[Bytes], String] {
     if !station_replica::is_hash(hash) { return Err("not a hash") }
+    if stopped() { return Err("station stopping") }
     match read_own(data + "/replica/manifests/" + hash, most) {
       Ok(None) => { missing = true; Ok(None) }
       other => other
     }
   })
   match loaded { Ok(r) => return Ok(Some(r.files)); Err(e) => if !missing { return Err(e) } }
+  if stopped() { return Err("station stopping") }
   let disk = match read_own(data + "/replica/own/" + head.workspace + "/" + head.gen + "/head.json", 268435456) {
     Ok(Some(b)) => match base_codec::json_parse(b.to_string()) { Ok(j) => station_replica::as_head(j); Err(_) => None }
     _ => None
@@ -503,6 +474,9 @@ fn answered_digest(a : host_mesh::PeerAnswer) -> Option[String] {
 // bytes where smaller (`head-patch`), else whole (`head-on`). A refusal for what it holds, a place that knows neither
 // kind (rolled back), or one answering no digest stops the levelling ("head moved") before anything is written
 // unconditionally: the next starts from what it holds. With no base, and to a place from before patches, whole.
+fn stopping_failed() -> Failed { Failed::{refused: false, why:"station stopping",unreached:true} }
+
+// (`stopped`: looked at between its steps, each of which reads or packs a head that may be tens of megabytes)
 fn put_head_known(
   ask : (base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed],
   ws : String,
@@ -512,8 +486,11 @@ fn put_head_known(
   on_patch : (Bool) -> Unit,
   peer_zstd~ : Bool = false,
   on_zstd~ : (Bool) -> Unit = fn(_) { () },
+  stopped~ : () -> Bool = fn() { false },
 ) -> Result[Unit, Failed] {
+  if stopped() { return Err(stopping_failed()) }
   let raw = station_replica::head_to_bytes(h)
+  if stopped() { return Err(stopping_failed()) }
   let most = station_replica::head_patch_most
   let had_base = k.head_digest != ""
   let base_hash = if peer_patch { k.head_digest } else { "" }
@@ -559,6 +536,7 @@ fn put_head_known(
     match base {
       Some(b) if raw.length() <= most => {
         let patch = station_replica::make_patch(b, raw)
+        if stopped() { return Err(stopping_failed()) }
         let (whole_body, _) = if peer_zstd { replica_zstd_compress_if_worth(raw) } else { (raw, false) }
         let (patch_body, patch_z) = if peer_zstd { replica_zstd_compress_if_worth(patch) } else { (patch, false) }
         if patch.length() <= most && patch_body.length() < whole_body.length() {
@@ -606,6 +584,7 @@ fn level_place_with(
   allow_encoding_fallback~ : Bool = true,
   manifests~ : ReadManifests = ReadManifests::new(),
   on_partial~ : (Int64, Int) -> Unit = fn(_to : Int64, _lacking : Int) -> Unit { () },
+  stopped~ : () -> Bool = fn() { false },
 ) -> Result[Levelled, Failed] {
   let own = original
   let origin = own.origin
@@ -686,6 +665,7 @@ fn level_place_with(
     }
     Ok(())
   }
+  if stopped() { return Err(stopping_failed()) }
   if !by_manifest { need_tf()? }
   let all_tf = tf.unwrap_or(Map::new())
   // Only targets with history enabled take transcript chunks.
@@ -767,7 +747,7 @@ fn level_place_with(
     for h in batch { if found.contains(h) { any = true } }
     if !partial_sent && any && k.to != own.to {
       partial_sent = true
-      put_head_known(ask, ws, wire_head(own, tf, Some(k.files)), k, use_patch, set_patch, peer_zstd=use_zstd, on_zstd=set_zstd)?
+      put_head_known(ask, ws, wire_head(own, tf, Some(k.files)), k, use_patch, set_patch, peer_zstd=use_zstd, on_zstd=set_zstd, stopped=stopped)?
       k.to = own.to
       k.made = -1L
       k.kept = Map::new()
@@ -853,7 +833,7 @@ fn level_place_with(
         wire_head(own, tf, None)
       }
     }
-    put_head_known(ask, ws, h, k, use_patch, set_patch, peer_zstd=use_zstd, on_zstd=set_zstd)?
+    put_head_known(ask, ws, h, k, use_patch, set_patch, peer_zstd=use_zstd, on_zstd=set_zstd, stopped=stopped)?
     k.to = own.to
     k.made = own.made
     k.kept = Map::new()
@@ -862,8 +842,8 @@ fn level_place_with(
       if k.unverified_gens.length() == 0 { k.unverified = false }
     }
   }
-  let old_batches : Array[String] = []
-  for b in k.batches.keys() { if !station_common::str_array_contains(own.batches, b) { old_batches.push(b) } }
+  let by = Comparing::new()
+  let old_batches = by.lacking(k.batches.keys(), by.names(own.batches))
   let old_files : Array[String] = []
   if !k.unverified && k.files.length() > (if originals { wanted - missing } else { 0 }) {
     let declared_light = original.light()

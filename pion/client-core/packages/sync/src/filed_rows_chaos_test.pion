@@ -1,0 +1,574 @@
+// The personal Arc list made with only the filed chats it shows read whole (`views::FiledAsk`) against the same list
+// with every filed chat read whole, over random command sequences (`prop::check_commands`). Two cores on real SQLite take
+// the same steps, one of them held to the whole reading (`ChatsWindows.filed_whole`): after every step what each told
+// its page (the subscription's deltas) and the list each answers must be the same bytes, and a list of nothing held too.
+// A list never falls back for a stub among its shown rows (`chats.path` `stub`): that is a guard, not a way to be right.
+// Each list is made the way its state calls for (`fc_path`), those asked under a filter compared too.
+// Every choice a step makes is in its `FcCmd`, so a case with steps cut still means what it said.
+
+import "base_codec"
+import "effect"
+import "present"
+import "prop"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+import "wire"
+
+let FC_TOLD : String = "told_the_same"
+let FC_LIST : String = "list_the_same"
+let FC_ANEW : String = "same_as_made_anew"
+let FC_STUB : String = "no_stub_shown"
+let FC_ROWS : String = "rows_as_read"
+let FC_FILTERED : String = "filtered_the_same"
+let FC_PATH : String = "made_the_way_it_should"
+
+/// Chats a station holds, and the folders a chat can be in: none, three live, one no record names.
+let FC_CHATS : Int = 24
+let FC_NOW : Int64 = 1790000000000L
+
+/// One step, each choice in it. A chat is `(station, which)`.
+enum FcCmd {
+  /// The station tells chat `(k, i)`: in folder `f`, at `state` (idle, running, asking, failed, waiting), `bits` its other marks
+  /// (`fc_row`), `at` seconds before now (even: the page asks once its burst is told).
+  Row(Int, Int, Int, Int, Int, Int)
+  /// The station tells it archived, or gone.
+  Gone(Int, Int, Bool)
+  /// The person renames, pins, unpins, archives, reads or files a chat (`fc_act`).
+  Act(Int, Int, Int)
+  /// The person sends a message in it.
+  Send(Int, Int)
+  /// The chat is taken as one made here (its station told of it).
+  Made(Int, Int)
+  /// The person's pin of it, as their station's marks say it, put or taken off.
+  Mark(Int, Int, Bool)
+  /// Station `k` answers its oldest write: taken, or refused.
+  Answer(Int, Bool)
+  /// The groups folded (a bit each: the three folders, the unclassified).
+  Fold(Int)
+  /// How folders are ordered (`FC_SORTS`).
+  Sort(Int)
+  /// Folder `f` ordered by hand: `(station, which, by the key it was asked under)`.
+  Hand(Int, Array[(Int, Int, Bool)])
+  /// The top's order by hand.
+  Top(Array[(Int, Int, Bool)])
+  /// A folder deleted, or made (again).
+  Folder(Int, Bool)
+  /// How many rows the page shows.
+  Window(Int)
+  /// The chat open.
+  Open(Int, Int)
+  /// A chat handed to another station.
+  Moved(Int, Int, Int)
+  /// What another writer does to the rows themselves (`FC_RAW`).
+  Raw(Int, Int, Int)
+  /// The key a chat was asked under given (its `ck-`), or taken away, as this core writes it: no other column of it moves.
+  Key(Int, Int, Bool)
+  /// A write whose deferred commit is lost.
+  Lost(Int, Int)
+  /// The folders' index not made yet (`true`), or made.
+  Later(Bool)
+  /// The database as an app from before `pin_folder` leaves it: the column of a chat at folder `f` whatever its record
+  /// says, and the open after it knowing no more than that the rows are to be looked through.
+  Older(Int, Int, Int)
+  /// The rows looked through (`chat.folders`), to the end.
+  Looked
+  /// The list asked under a filter (`FC_FILTERS`), then without.
+  Filter(Int)
+  Advance(Int)
+}
+
+let FC_SORTS : Array[String] = ["null", "\"created:asc\"", "\"created:desc\"", "\"active:asc\"", "\"active:desc\"", "\"status\""]
+
+let FC_FILTERS : Array[(String, base_codec::Json)] = [
+  ("unread", base_codec::json_bool(true)), ("mine", base_codec::json_bool(true)), ("tag", base_codec::json_str("bug")),
+  ("unclassified", base_codec::json_bool(true)), ("hidden", base_codec::json_bool(true)), ("watching", base_codec::json_bool(true)),
+]
+
+/// An older core's writes: the record alone (its columns left as they were made of the last), its columns to be made
+/// again, an unread not said, a mark no viewer has.
+let FC_RAW : Array[String] = [
+  "UPDATE chat SET made = NULL WHERE station = ?1 AND id = ?2", "UPDATE chat SET unread = NULL WHERE station = ?1 AND id = ?2",
+  "UPDATE chat SET json = json_remove(json, '$.mine') WHERE station = ?1 AND id = ?2",
+  "UPDATE chat SET json = json_set(json, '$.unread', json('true'), '$.mine', json('true')) WHERE station = ?1 AND id = ?2",
+  "UPDATE chat SET json = json_set(json, '$.title', 'said by another') WHERE station = ?1 AND id = ?2",
+  "DELETE FROM chat WHERE station = ?1 AND id = ?2",
+]
+
+fn fc_picks_show(ps : Array[(Int, Int, Bool)]) -> String {
+  let out : Array[String] = []
+  for p in ps { out.push("(" + p.0.to_string() + ", " + p.1.to_string() + ", " + p.2.to_string() + ")") }
+  "[" + out.join(", ") + "]"
+}
+
+fn fc_show(c : FcCmd) -> String {
+  let ints = fn(name : String, ns : Array[Int]) -> String {
+    let out : Array[String] = []
+    for n in ns { out.push(n.to_string()) }
+    "FcCmd::" + name + "(" + out.join(", ")
+  }
+  match c {
+    FcCmd::Row(k, i, f, s, b, at) => ints("Row", [k, i, f, s, b, at]) + ")"
+    FcCmd::Gone(k, i, a) => ints("Gone", [k, i]) + ", " + a.to_string() + ")"
+    FcCmd::Act(k, i, w) => ints("Act", [k, i, w]) + ")"
+    FcCmd::Send(k, i) => ints("Send", [k, i]) + ")"
+    FcCmd::Made(k, i) => ints("Made", [k, i]) + ")"
+    FcCmd::Mark(k, i, on) => ints("Mark", [k, i]) + ", " + on.to_string() + ")"
+    FcCmd::Answer(k, ok) => ints("Answer", [k]) + ", " + ok.to_string() + ")"
+    FcCmd::Fold(m) => ints("Fold", [m]) + ")"
+    FcCmd::Sort(n) => ints("Sort", [n]) + ")"
+    FcCmd::Hand(f, ps) => ints("Hand", [f]) + ", " + fc_picks_show(ps) + ")"
+    FcCmd::Top(ps) => "FcCmd::Top(" + fc_picks_show(ps) + ")"
+    FcCmd::Folder(f, on) => ints("Folder", [f]) + ", " + on.to_string() + ")"
+    FcCmd::Window(n) => ints("Window", [n]) + ")"
+    FcCmd::Open(k, i) => ints("Open", [k, i]) + ")"
+    FcCmd::Moved(k, i, to) => ints("Moved", [k, i, to]) + ")"
+    FcCmd::Raw(k, i, w) => ints("Raw", [k, i, w]) + ")"
+    FcCmd::Key(k, i, on) => ints("Key", [k, i]) + ", " + on.to_string() + ")"
+    FcCmd::Lost(k, i) => ints("Lost", [k, i]) + ")"
+    FcCmd::Later(b) => "FcCmd::Later(" + b.to_string() + ")"
+    FcCmd::Older(k, i, f) => ints("Older", [k, i, f]) + ")"
+    FcCmd::Looked => "FcCmd::Looked"
+    FcCmd::Filter(n) => ints("Filter", [n]) + ")"
+    FcCmd::Advance(ms) => ints("Advance", [ms]) + ")"
+  }
+}
+
+fn fc_simpler(c : FcCmd) -> Array[FcCmd] {
+  match c {
+    FcCmd::Row(k, i, f, s, b, at) => {
+      let out : Array[FcCmd] = []
+      if s > 0 { out.push(FcCmd::Row(k, i, f, 0, b, at)) }
+      for bit in [1, 2, 4, 8, 16, 32, 64, 128, 256] { if (b & bit) != 0 { out.push(FcCmd::Row(k, i, f, s, b - bit, at)) } }
+      if at > 0 { out.push(FcCmd::Row(k, i, f, s, b, 0)) }
+      out
+    }
+    FcCmd::Hand(f, ps) if ps.length() > 1 => [FcCmd::Hand(f, [ps[0]]), FcCmd::Hand(f, [ps[ps.length() - 1]])]
+    FcCmd::Top(ps) if ps.length() > 1 => [FcCmd::Top([ps[0]]), FcCmd::Top([ps[ps.length() - 1]])]
+    FcCmd::Fold(m) if m > 0 => [FcCmd::Fold(0)]
+    FcCmd::Sort(n) if n > 0 => [FcCmd::Sort(0)]
+    _ => []
+  }
+}
+
+fn fc_picks(rng : prop::Rng) -> Array[(Int, Int, Bool)] {
+  let out : Array[(Int, Int, Bool)] = []
+  for _i in 0..<(1 + rng.below(5)) {
+    // (a third of the chats have a key they were asked under: `fc_row`)
+    if rng.chance(0.5) { out.push((rng.below(3), 3 * rng.below(FC_CHATS / 3), true)) } else { out.push((rng.below(3), rng.below(FC_CHATS), false)) }
+  }
+  out
+}
+
+fn fc_cmds(rng : prop::Rng, steps : Int) -> Array[FcCmd] {
+  let out : Array[FcCmd] = []
+  for _i in 0..<steps {
+    let (k, i) = (rng.below(3), rng.below(FC_CHATS))
+    let a = rng.below(118)
+    // (a row told at the time it had, `fc_side`: then no column of the list's order says that it moved)
+    // (what one step seldom comes to alone, about one filed chat past what is shown)
+    if a >= 105 && a < 108 {
+      if rng.chance(0.7) { out.push(FcCmd::Sort(5)) }
+      out.push(FcCmd::Window(3 + rng.below(12)))
+      let (f, i) = (1 + rng.below(3), if i == FC_CHATS - 1 { 0 } else { i })
+      for c in match rng.below(6) {
+        0 => [FcCmd::Send(k, i), FcCmd::Answer(k, false)]
+        1 => [FcCmd::Made(k, i), FcCmd::Send(k, i)]
+        2 => [FcCmd::Row(k, i, f, 1, 1, 0), FcCmd::Row((k + 1) % 3, i, f, 4, 1, 0)]
+        // (shown, put past the page by another, told anew at the time it had, and back as that one goes)
+        3 | 4 => [
+          FcCmd::Window(1), FcCmd::Row(k, i, 1, 0, 3, 2), FcCmd::Row((k + 1) % 3, i, 1, 0, 1, 0), FcCmd::Row(k, i, 1, rng.below(2), 1, 2),
+          FcCmd::Gone((k + 1) % 3, i, false), FcCmd::Advance(400),
+        ]
+        _ => [FcCmd::Row(k, i, f, 1, 17, 0), FcCmd::Act(k, i + 1, 3)]
+      } { out.push(c) }
+      continue
+    }
+    // (one its folder's order names by a key, given or taken away after)
+    if a >= 114 {
+      let (j, on) = (3 * (i / 3), rng.chance(0.7))
+      if rng.chance(0.5) { for c in [FcCmd::Key(k, j, !on), FcCmd::Hand(1 + rng.below(3), [(k, j, true), (rng.below(3), rng.below(FC_CHATS), false)])] { out.push(c) } }
+      out.push(FcCmd::Key(k, j, on))
+      continue
+    }
+    out.push(
+      if a < 30 { FcCmd::Row(k, i, rng.below(5), if rng.chance(0.5) { 0 } else { 1 + rng.below(4) }, [0, 1, 1, 3][rng.below(4)] | (if rng.chance(0.4) { 1 << rng.below(9) } else { 0 }), if rng.chance(0.3) { i * 3 + k } else { rng.below(400) }) }
+      else if a < 34 { FcCmd::Gone(k, i, rng.chance(0.5)) }
+      else if a < 46 { FcCmd::Act(k, i, rng.below(6)) }
+      else if a < 50 { FcCmd::Send(k, i) }
+      else if a < 58 { FcCmd::Answer(k, rng.chance(0.6)) }
+      else if a < 64 { FcCmd::Fold(rng.below(16)) }
+      else if a < 68 { FcCmd::Sort(rng.below(FC_SORTS.length())) }
+      else if a < 73 { FcCmd::Hand(1 + rng.below(3), fc_picks(rng)) }
+      else if a < 76 { FcCmd::Top(fc_picks(rng)) }
+      else if a < 78 { FcCmd::Folder(1 + rng.below(3), rng.chance(0.6)) }
+      else if a < 84 { FcCmd::Window(if rng.chance(0.8) { 1 + rng.below(30) } else { 60 }) }
+      else if a < 89 { FcCmd::Open(k, i) }
+      else if a < 91 { FcCmd::Moved(k, i, (k + 1) % 3) }
+      else if a < 94 { FcCmd::Raw(k, i, rng.below(FC_RAW.length())) }
+      else if a < 96 { FcCmd::Lost(k, i) }
+      else if a < 97 { FcCmd::Later(rng.chance(0.5)) }
+      else if a < 98 { FcCmd::Filter(rng.below(FC_FILTERS.length())) }
+      else if a < 99 { FcCmd::Made(k, i) }
+      else if a < 103 { FcCmd::Mark(k, i, rng.chance(0.7)) }
+      else if a >= 112 { FcCmd::Older(k, i, rng.below(4)) }
+      else if a >= 110 { FcCmd::Looked }
+      else if a >= 108 { FcCmd::Filter(rng.below(FC_FILTERS.length())) }
+      else { FcCmd::Advance([50, 400, 6000, 70000][rng.below(4)]) },
+    )
+  }
+  out
+}
+
+fn fc_id(k : Int, i : Int) -> String { "s" + k.to_string() + "c" + i.to_string() }
+
+/// The chat as its station tells it. `bits`: 1 the viewer's, 2 unread, 4 whose it is not said, 8 pinned, 16 no thread of
+/// its own (begun in the next chat's),
+/// 32 a session of another name, 64 hidden, 128 led, 256 an agent of a runtime this app does not know (of two).
+fn fc_row(k : Int, i : Int, f : Int, state : Int, bits : Int, at : Int) -> base_codec::Json {
+  let id = fc_id(k, i)
+  let when = FC_NOW - at.to_int64() * 1000L
+  let mut row = personal_row(gp_chat(id, i + 1, if f == 0 { "" } else { "f" + f.to_string() }, when, running=state == 1, asking=state == 2, pinned=if (bits & 8) != 0 { Some(when) } else { None }, mine=(bits & 1) != 0, unread=(bits & 2) != 0, led=(bits & 128) != 0, tags=if i % 5 == 0 { ["bug"] } else { [] }))
+  if state > 2 {
+    row = present::cj_with(row, "agents", base_codec::json_arr([base_codec::json_obj([
+      ("key", base_codec::json_str("ag-" + id)), ("process", base_codec::json_str(if state == 3 { "cold" } else { "idle" })),
+      ("lastTurn", base_codec::json_obj([("ending", base_codec::json_str(if state == 3 { "failed" } else { "waiting" })), ("declared", base_codec::json_str(if state == 3 { "" } else { "waiting" })), ("outcome", base_codec::json_str(if state == 3 { "failed" } else { "completed" })), ("endedAt", base_codec::json_int64(when)), ("need", base_codec::json_str("CI"))])),
+    ])]))
+  }
+  if (bits & 256) != 0 {
+    let agents = present::cj_arr(row, "agents").copy()
+    agents.push(gp_parse(if i % 2 == 0 { "{\"key\":\"ag-nova\",\"runtime\":\"nova\",\"agentText\":\"Nova\"}" } else { "{\"key\":\"ag-vega\",\"runtime\":\"vega\",\"agentText\":\"Vega\"}" }))
+    row = present::cj_with(row, "agents", base_codec::json_arr(agents))
+  }
+  row = present::cj_with(row, "createdAt", base_codec::json_int64(FC_NOW - ((i * 7 + k) % 40).to_int64() * 60000L))
+  if i % 3 == 0 { row = present::cj_with(row, "clientKey", base_codec::json_str("ck-" + id)) }
+  if (bits & 4) != 0 { row = with_field(row, "mine", None) }
+  if (bits & 16) != 0 { row = present::cj_with(with_field(row, "thread", None), "origin", base_codec::json_obj([("thread", base_codec::json_int(i + 2))])) }
+  if (bits & 32) != 0 { row = with_field(row, "session", Some(base_codec::json_str("of-" + id))) }
+  if (bits & 64) != 0 { row = present::cj_with(row, "hidden", base_codec::json_bool(true)) }
+  row
+}
+
+/// One of the two cores, its stations and what its page was told.
+struct FcSide {
+  rt : effect::Runtime
+  core : ClientCore
+  shell : sqlite_shell::SqliteShell
+  stations : Array[FileStation]
+  mut window : Int
+  mut call : Int
+}
+
+fn fc_side(whole : Bool) -> FcSide {
+  let rt = effect::Runtime::new()
+  let (core, shell) = ok_core(rt, [])
+  core.chats_windows.filed_whole = whole
+  let _ = store::upsert_workspace(core.db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"rev\":2,\"members\":[],\"stations\":[{\"id\":\"st1\",\"online\":true},{\"id\":\"st2\",\"online\":true},{\"id\":\"st3\",\"online\":true}]}", confirmed=Some(2000L))
+  let stations : Array[FileStation] = []
+  for k in 0..<3 {
+    let st = FileStation::new()
+    stations.push(st)
+    core.attach_station_transport(pa_station(k), st.transport(), workspace=OPS_WS)
+    let rows : Array[base_codec::Json] = []
+    // (half of them filed, in the states a list holds; the last few are not told yet)
+    for i in 0..<(FC_CHATS - 4) { rows.push(fc_row(k, i, if i % 2 == 0 { 1 + i / 2 % 3 } else { 0 }, if i % 7 == 3 { 1 } else if i % 11 == 4 { 2 } else if i % 13 == 6 { 4 } else { 0 }, if i % 4 == 0 { 3 } else if i == 5 && k == 1 { 9 } else { 1 }, i * 3 + k)) }
+    match core.station_events(pa_station(k)) {
+      Some(ev) => { let _ = ev.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr(rows))])) }
+      None => panic("no station " + k.to_string())
+    }
+  }
+  core.set_online(true)
+  let side = FcSide::{ rt, core, shell, stations, window: 6, call: 100 }
+  for f in 1..<4 { side.folder(f, true) }
+  let _ = pa_subscribe(core, side.window)
+  side
+}
+
+fn FcSide::ask(self : FcSide, call : String, params : String) -> Unit {
+  self.call += 1
+  let _ = self.core.handle_wire("{\"id\":" + self.call.to_string() + ",\"call\":\"" + call + "\",\"params\":{" + params + "}}")
+}
+
+fn FcSide::folder(self : FcSide, f : Int, on : Bool) -> Unit {
+  let id = "\"scope\":\"" + OPS_WS + "\",\"id\":\"f" + f.to_string() + "\""
+  if on { self.ask("folder.create", id + ",\"name\":\"F" + f.to_string() + "\"") } else { self.ask("folder.delete", id) }
+}
+
+fn FcSide::told(self : FcSide, k : Int, name : String, data : String) -> Unit {
+  match self.core.station_events(pa_station(k)) {
+    Some(ev) => { let _ = ev.apply_sse_batch([wire::Event::{ id: None, name, data }]) }
+    None => panic("no stream")
+  }
+}
+
+fn FcSide::run(self : FcSide, q : String, params : Array[base_codec::Json]) -> Unit {
+  match self.core.db.run(q, params~) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(q + ": " + e.message) }
+}
+
+fn fc_keys(ps : Array[(Int, Int, Bool)]) -> String {
+  let out : Array[String] = []
+  for p in ps { out.push("\"" + pa_station(p.0) + "/" + (if p.2 { "ck-" } else { "" }) + fc_id(p.0, p.1) + "\"") }
+  "[" + out.join(",") + "]"
+}
+
+fn FcSide::step(self : FcSide, c : FcCmd) -> Unit {
+  let core = self.core
+  let chat = fn(k : Int, i : Int) -> String { "\"station\":\"" + pa_station(k) + "\",\"session\":\"" + fc_id(k, i) + "\",\"thread\":" + (i + 1).to_string() }
+  match c {
+    FcCmd::Row(k, i, f, s, b, at) => {
+      self.told(k, "chat-shared", base_codec::json_stringify(fc_row(k, i, f, s, b, at)))
+      // (asked again at once, or once its burst is told: then what is held of the folders is carried over it)
+      if at % 2 == 0 { self.rt.advance(200); let _ = core.db.flush_soon() }
+    }
+    FcCmd::Gone(k, i, archived) => if archived { self.told(k, "chat-shared", base_codec::json_stringify(present::cj_with(fc_row(k, i, 1, 0, 1, 5), "archived", base_codec::json_int64(FC_NOW)))) } else { self.told(k, "chat-shared-removed", "{\"id\":\"" + fc_id(k, i) + "\"}") }
+    FcCmd::Act(k, i, what) => match what {
+      0 => self.ask("chat.rename", chat(k, i) + ",\"title\":\"renamed\"")
+      1 => self.ask("chat.pin", chat(k, i) + ",\"pinned\":true")
+      2 => self.ask("chat.pin", chat(k, i) + ",\"pinned\":false")
+      3 => self.ask("chat.archive", chat(k, i) + ",\"archived\":true")
+      4 => self.ask("chat.read", "\"station\":\"" + pa_station(k) + "\",\"thread\":" + (i + 1).to_string() + ",\"n\":3")
+      _ => self.ask("folder.reorder", "\"scope\":\"" + OPS_WS + "\",\"move\":\"" + pa_station(k) + "/" + fc_id(k, i) + "\",\"folder\":\"f" + (1 + i % 3).to_string() + "\"")
+    }
+    FcCmd::Send(k, i) => self.ask("chat.send", "\"station\":\"" + pa_station(k) + "\",\"thread\":" + (i + 1).to_string() + ",\"text\":\"hello\",\"clientKey\":\"ck-m" + self.call.to_string() + "\"")
+    FcCmd::Answer(k, ok) => {
+      // (what it only read is not found: its writes are what a step answers)
+      let st = self.stations[k]
+      while st.waiting() > 0 {
+        let write = st.seen[st.next].starts_with("POST")
+        let (status, said) = if !write { (404, "{\"error\":\"not_found\"}") } else if ok { (200, "{\"ok\":true}") } else { (403, "{\"error\":\"forbidden\"}") }
+        st.reply(status, [], said.to_bytes())
+        if write { break }
+      }
+    }
+    FcCmd::Made(k, i) => core.local_outbox.remember_made_here(pa_station(k), i + 1, fc_id(k, i), "ck-" + fc_id(k, i))
+    FcCmd::Mark(k, i, on) => self.told(k, "pin", "{\"session\":\"" + fc_id(k, i) + "\",\"pinned\":" + on.to_string() + ",\"at\":" + (if on { "1790000001000" } else { "null" }) + ",\"folder\":null}")
+    FcCmd::Fold(m) => {
+      let on : Array[String] = []
+      for f in 1..<4 { if (m & (1 << (f - 1))) != 0 { on.push("\\\"folder:f" + f.to_string() + "\\\"") } }
+      if (m & 8) != 0 { on.push("\\\"unclassified\\\"") }
+      self.call += 1
+      pa_collapse(core, self.call, on.join(","))
+    }
+    FcCmd::Sort(n) => self.ask("prefs.set", "\"folderSort\":" + FC_SORTS[n])
+    FcCmd::Hand(f, ps) => self.ask("folder.reorder", "\"scope\":\"" + OPS_WS + "\",\"byFolder\":{\"f" + f.to_string() + "\":" + fc_keys(ps) + "}")
+    FcCmd::Top(ps) => self.ask("folder.reorder", "\"scope\":\"" + OPS_WS + "\",\"top\":" + fc_keys(ps))
+    FcCmd::Folder(f, on) => self.folder(f, on)
+    FcCmd::Window(n) => { self.window = n; self.ask("chats.window", "\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"arc\",\"rows\":" + n.to_string()) }
+    FcCmd::Open(k, i) => self.ask("client.focus", "\"visible\":true,\"chat\":{\"station\":\"" + pa_station(k) + "\",\"session\":\"" + fc_id(k, i) + "\"}")
+    FcCmd::Moved(k, i, to) => { let _ = store::put_moved(core.db, pa_station(k), fc_id(k, i), Some(store::MovedTo::{ station: pa_station(to), thread: Some(i + 1), there: None, at: Some(1L), came: false })) }
+    FcCmd::Raw(k, i, what) => self.run(FC_RAW[what], [base_codec::json_str(pa_station(k)), base_codec::json_str(fc_id(k, i))])
+    FcCmd::Key(k, i, on) => {
+      let key = if on { base_codec::json_str("ck-" + fc_id(k, i)) } else { base_codec::json_null() }
+      self.run("UPDATE chat SET client_key = ?3, json = CASE WHEN ?3 IS NULL THEN json_remove(json, '$.clientKey') ELSE json_set(json, '$.clientKey', ?3) END, made = -made WHERE station = ?1 AND id = ?2", [base_codec::json_str(pa_station(k)), base_codec::json_str(fc_id(k, i)), key])
+    }
+    FcCmd::Lost(k, i) => {
+      let _ = core.db.flush_soon()
+      let _ = core.db.run_soon("UPDATE chat SET pin_folder = NULL, unread = 1 WHERE station = ? AND id = ?", [base_codec::json_str(pa_station(k)), base_codec::json_str(fc_id(k, i))], fn(_go : () -> Unit) -> () -> Unit { fn() -> Unit {} })
+      let _ = self.value([])
+      // (`exec("ROLLBACK")` would commit the batch first)
+      gp_must(core.db.has_soon_open(), "nothing was left to lose")
+      core.db.rollback_soon()
+    }
+    FcCmd::Later(b) => if b { core.db.indexes_later.set("chat_pin_folder", true) } else { core.db.indexes_later.remove("chat_pin_folder") }
+    FcCmd::Older(k, i, f) => {
+      let _ = core.db.flush_soon()
+      let column = if f == 0 { base_codec::json_null() } else { base_codec::json_str("f" + f.to_string()) }
+      self.run("UPDATE chat SET pin_folder = ?3 WHERE station = ?1 AND id = ?2", [base_codec::json_str(pa_station(k)), base_codec::json_str(fc_id(k, i)), column])
+      self.run("DELETE FROM meta WHERE key = ?", [base_codec::json_str(store::CHAT_FOLDERS_KEY)])
+      core.db.verified_tables.set(store::CHAT_FOLDERS_TASK, false)
+    }
+    FcCmd::Looked => {
+      let _ = core.db.flush_soon()
+      let mut left = 1000
+      while left > 0 && store::maint_chat_folders_pending(core.db) { let _ = core.maint_step(maint_task(store::CHAT_FOLDERS_TASK, MaintJob::ChatFolders), None, 7); left -= 1 }
+      gp_must(store::folder_columns_ready(core.db), "the rows were not looked through")
+    }
+    // (asked of both by `fc_replay`, and compared)
+    FcCmd::Filter(_) => ()
+    FcCmd::Advance(ms) => self.rt.advance(ms)
+  }
+  self.rt.run_ready()
+}
+
+/// The list as its topic answers it now, beside `more`, and the way it was made (`ChatListWork.path`).
+fn FcSide::value(self : FcSide, more : Array[(String, base_codec::Json)]) -> (String, String) {
+  let params = [("scope", base_codec::json_str(OPS_WS)), ("groupBy", base_codec::json_str("arc"))]
+  for m in more { params.push(m) }
+  let work = ChatListWork::new(fn() -> Int64 { 0L })
+  match self.core.answer_chats_topic(0L, protocol::Topic::{ name: "chats", params }, self.core.own_topic_host(), window=Some(self.window), work=Some(work)) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => (base_codec::json_stringify(v), CHATS_PATHS[work.path])
+    _ => panic("no list")
+  }
+}
+
+/// What the page was told since asked last.
+fn FcSide::drained(self : FcSide) -> String {
+  let _ = self.core.drain_frame()
+  let out : Array[String] = []
+  for ev in self.core.drain_pending_wire_events() { if ev.0.contains("\"id\":9") { out.push(ev.0) } }
+  out.join("\n")
+}
+
+let FC_STATS : Array[Int] = [0, 0, 0, 0, 0, 0]
+
+/// The way a list has to be made as the account stands: `index` where its folders' columns cannot be gone by, `filter`
+/// under one, else `narrow`; `none` where no chat is in a folder there is, `other` where the list has no folders (`unclassified`).
+fn FcSide::path(self : FcSide, filter : String) -> String {
+  if filter == "unclassified" { return "other" }
+  let ws = [pa_station(0), pa_station(1), pa_station(2)]
+  let doc = self.core.folder_doc_now(OPS_WS)
+  let mut filed = 0
+  match store::query_personal_folder_rows(self.core.db, ws) {
+    sql::SqlResult::Ok(rows) => { for r in rows { if live_folder(doc, r.folder) { filed += 1 } } }
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  if filed == 0 { "none" } else if self.core.db.indexes_later.contains("chat_pin_folder") || !store::folder_columns_ready(self.core.db) { "index" } else if filter != "" { "filter" } else { "narrow" }
+}
+
+/// `a` and `b` where they first differ.
+fn fc_differ(a : String, b : String) -> String {
+  let mut at = 0
+  while at < a.length() && at < b.length() && a.slice(at, at + 1) == b.slice(at, at + 1) { at += 1 }
+  let from = if at > 160 { at - 160 } else { 0 }
+  let cut = fn(s : String) -> String { s.slice(from, if s.length() < from + 420 { s.length() } else { from + 420 }) }
+  "at " + at.to_string() + " narrow …" + cut(a) + "\n whole …" + cut(b)
+}
+
+fn fc_replay(cmds : Array[FcCmd]) -> Option[prop::PropFailure] {
+  let a = fc_side(false)
+  let b = fc_side(true)
+  let mut failed : Option[prop::PropFailure] = None
+  for at in 0..<cmds.length() {
+    a.step(cmds[at])
+    b.step(cmds[at])
+    let (ta, tb) = (a.drained(), b.drained())
+    if ta != tb { failed = Some(prop::failure(FC_TOLD, fc_differ(ta, tb), step_index=at)); break }
+    let (va, path) = a.value([])
+    let (vb, _) = b.value([])
+    for p in 0..<CHATS_PATHS.length() { if CHATS_PATHS[p] == path { FC_STATS[p] += 1 } }
+    if path == "stub" { failed = Some(prop::failure(FC_STUB, "the list was made again whole", step_index=at)); break }
+    if va != vb { failed = Some(prop::failure(FC_LIST, fc_differ(va, vb), step_index=at)); break }
+    if path != a.path("") { failed = Some(prop::failure(FC_PATH, path + ", not " + a.path(""), step_index=at)); break }
+    if cmds[at] is FcCmd::Filter(n) {
+      let (fa, by) = a.value([FC_FILTERS[n]])
+      let (fb, _) = b.value([FC_FILTERS[n]])
+      for p in 0..<CHATS_PATHS.length() { if CHATS_PATHS[p] == by { FC_STATS[p] += 1 } }
+      if fa != fb { failed = Some(prop::failure(FC_FILTERED, FC_FILTERS[n].0 + " " + fc_differ(fa, fb), step_index=at)); break }
+      if by != a.path(FC_FILTERS[n].0) { failed = Some(prop::failure(FC_PATH, FC_FILTERS[n].0 + " " + by + ", not " + a.path(FC_FILTERS[n].0), step_index=at)); break }
+      // (and the list without it after, as it was)
+      let (ca, _) = a.value([])
+      if ca != va { failed = Some(prop::failure(FC_LIST, "after a filter " + fc_differ(ca, va), step_index=at)); break }
+    }
+    if at % 5 == 4 || at == cmds.length() - 1 {
+      // (the folders' rows kept from write to write say of `whole` and the rest what `chat` does)
+      let ws = [pa_station(0), pa_station(1), pa_station(2)]
+      let held = match a.core.arc_folder_rows(ws) { sql::SqlResult::Ok(r) => r; sql::SqlResult::Err(e) => panic(e.message) }
+      let read = match store::query_personal_folder_rows(a.core.db, ws) { sql::SqlResult::Ok(r) => r; sql::SqlResult::Err(e) => panic(e.message) }
+      if !a.core.db.indexes_later.contains("chat_pin_folder") && !arc_apart_rows_eq(held, read) { failed = Some(prop::failure(FC_ROWS, "the folders' rows held are not those read", step_index=at)); break }
+      let kept = a.core.rows_memo
+      a.core.rows_memo = views::RowsMemo::new()
+      a.core.chats_windows.forget_made()
+      let (fresh, again) = a.value([])
+      a.core.rows_memo = kept
+      // (made for the page before it is asked here, a list made whole for a stub is then taken from memory)
+      if again == "stub" { failed = Some(prop::failure(FC_STUB, "the list made anew was made again whole", step_index=at)); break }
+      if va != fresh { failed = Some(prop::failure(FC_ANEW, fc_differ(va, fresh), step_index=at)); break }
+    }
+  }
+  a.shell.dispose()
+  b.shell.dispose()
+  failed
+}
+
+/// The random runs of twenty seeds from `first`, each on fresh state: seeds 1 to 60 are a test for each twenty, so they
+/// run beside each other. Each twenty make a list every way there is.
+fn fc_seeds(first : Int) -> Unit {
+  for p in 0..<FC_STATS.length() { FC_STATS[p] = 0 }
+  prop::check_commands("filed rows", prop::config(20, max_shrink_steps=200, first_seed=first), fn(rng : prop::Rng) -> Array[FcCmd] { fc_cmds(rng, 30) }, fc_replay, fc_show, simplify=Some(fc_simpler))
+  for want in ["narrow", "index", "filter"] {
+    for p in 0..<CHATS_PATHS.length() { if CHATS_PATHS[p] == want && FC_STATS[p] == 0 { panic("no list was made the way " + want) } }
+  }
+}
+
+test "filed rows: the list that reads those shown alone is the one that reads all, over random steps (seeds 1..20)" {
+  fc_seeds(1)
+}
+
+test "filed rows: the list that reads those shown alone is the one that reads all, over random steps (seeds 21..40)" {
+  fc_seeds(21)
+}
+
+test "filed rows: the list that reads those shown alone is the one that reads all, over random steps (seeds 41..60)" {
+  fc_seeds(41)
+}
+
+test "filed rows: what this device lays over a chat past those shown, one case each" {
+  for case in [
+    // (its message did not go: first where folders are ordered by state)
+    ("a message refused", [FcCmd::Sort(5), FcCmd::Window(5), FcCmd::Send(0, 18), FcCmd::Answer(0, false)]),
+    // (one waiting, put past those at work, which its columns do not tell)
+    ("one waiting", [FcCmd::Sort(5), FcCmd::Window(8), FcCmd::Row(0, 6, 1, 4, 1, 0), FcCmd::Row(0, 18, 1, 1, 1, 100)]),
+    // (a change of the thread it began in, which only its record says)
+    ("no thread of its own", [FcCmd::Row(0, 18, 1, 1, 17, 0), FcCmd::Act(0, 19, 3), FcCmd::Fold(1)]),
+    ("made here", [FcCmd::Window(3), FcCmd::Made(0, 18), FcCmd::Send(0, 18), FcCmd::Fold(1)]),
+    // (its record says no key: the one it was made under here puts it by hand)
+    ("made here, put by its key", [FcCmd::Window(3), FcCmd::Fold(1), FcCmd::Made(0, 14), FcCmd::Hand(2, [(0, 14, true)])]),
+    ("moved away", [FcCmd::Window(3), FcCmd::Moved(0, 18, 1), FcCmd::Row(0, 18, 1, 1, 1, 0), FcCmd::Fold(1), FcCmd::Fold(0)]),
+    ("pinned by its viewer", [FcCmd::Window(3), FcCmd::Mark(0, 18, true), FcCmd::Fold(1), FcCmd::Mark(0, 18, false)]),
+    ("pinned before it is told", [FcCmd::Window(3), FcCmd::Mark(0, 21, true), FcCmd::Row(0, 21, 1, 0, 1, 300)]),
+    ("open past the window", [FcCmd::Window(3), FcCmd::Open(0, 18), FcCmd::Fold(1), FcCmd::Open(0, 0)]),
+    // (every folder deleted: its chats are the time list's, none read apart)
+    ("no folder left", [FcCmd::Folder(1, false), FcCmd::Folder(3, false), FcCmd::Folder(2, false), FcCmd::Folder(1, true)]),
+    ("named by its key", [FcCmd::Window(3), FcCmd::Hand(1, [(0, 18, true), (2, 6, true)])]),
+    // (given it after its folder was ordered, and taken from it: nothing else of its row says so)
+    ("named by a key given after", [FcCmd::Window(3), FcCmd::Key(0, 18, false), FcCmd::Hand(1, [(0, 18, true)]), FcCmd::Key(0, 18, true), FcCmd::Key(0, 18, false)]),
+    // (told of only while a row shown has it: not in a folder folded, nor past the window)
+    ("a runtime not known", [FcCmd::Fold(1), FcCmd::Row(0, 18, 1, 0, 257, 0), FcCmd::Fold(0), FcCmd::Row(1, 19, 1, 0, 257, 0), FcCmd::Window(2), FcCmd::Window(60), FcCmd::Row(0, 18, 1, 0, 1, 0)]),
+    ("a runtime not known, in the chat open", [FcCmd::Window(2), FcCmd::Row(0, 18, 1, 0, 257, 390), FcCmd::Open(0, 18), FcCmd::Fold(1), FcCmd::Open(0, 0)]),
+    // (one the list leaves out takes no place among those shown)
+    ("the first of them hidden", [FcCmd::Window(1), FcCmd::Gone(1, 5, false), FcCmd::Row(0, 0, 1, 0, 65, 0), FcCmd::Filter(4)]),
+    ("the first of them led", [FcCmd::Window(1), FcCmd::Gone(1, 5, false), FcCmd::Row(0, 0, 1, 0, 129, 0), FcCmd::Filter(5)]),
+    // (its column says one folder and its record another, till the rows are looked through)
+    ("a column not its record's", [FcCmd::Fold(7), FcCmd::Older(0, 18, 2), FcCmd::Filter(0), FcCmd::Looked, FcCmd::Filter(0), FcCmd::Fold(0)]),
+    ("a column of none", [FcCmd::Window(3), FcCmd::Older(0, 0, 0), FcCmd::Older(1, 1, 3), FcCmd::Row(0, 0, 2, 0, 1, 0), FcCmd::Looked]),
+    // (shown, put past the page, read there, and back as those before it go: the row held of it is the old one)
+    ("read past the page", [
+      FcCmd::Gone(0, 0, false), FcCmd::Advance(400), FcCmd::Gone(1, 0, false), FcCmd::Advance(400), FcCmd::Row(0, 0, 1, 0, 3, 0),
+      FcCmd::Row(1, 0, 1, 0, 3, 1), FcCmd::Advance(400), FcCmd::Row(1, 12, 1, 0, 1, 37), FcCmd::Advance(400), FcCmd::Gone(0, 0, false),
+      FcCmd::Advance(400), FcCmd::Gone(1, 0, false), FcCmd::Advance(400),
+    ]),
+    // (a row read of a write that was lost, and told again as another chat moves)
+    ("a write lost", [FcCmd::Window(60), FcCmd::Window(16), FcCmd::Lost(1, 10), FcCmd::Row(0, 14, 2, 0, 0, 0)]),
+    // (a station says a pin by its time in a row; whether it is one, in the event beside its time)
+    ("pinned in its row", [FcCmd::Fold(7), FcCmd::Row(0, 18, 1, 0, 9, 0), FcCmd::Mark(0, 18, true), FcCmd::Window(2), FcCmd::Mark(0, 18, false), FcCmd::Row(0, 18, 1, 0, 1, 0)]),
+  ] { prop::replay_commands("filed rows: " + case.0, case.1, fc_replay, fc_show) }
+}
+
+test "filed rows: a row's columns say its tone where they leave nothing open, and its `tone` column does not" {
+  let side = fc_side(true)
+  side.step(FcCmd::Window(80))
+  for c in [FcCmd::Row(0, 2, 2, 0, 2, 0), FcCmd::Row(0, 8, 2, 0, 3, 0), FcCmd::Row(1, 2, 2, 1, 3, 0)] { side.step(c) }
+  let shown : Map[String, String] = Map::new()
+  for g in present::cj_arr(gp_parse(side.value([]).0), "groups") {
+    for row in present::cj_arr(g, "items") { shown.set(present::cj_string(row, "station").unwrap_or("") + "/" + present::cj_string(row, "id").unwrap_or(""), present::cj_string(row, "tone").unwrap_or("")) }
+  }
+  let rows = match store::query_personal_folder_rows(side.core.db, [pa_station(0), pa_station(1), pa_station(2)]) { sql::SqlResult::Ok(r) => r; sql::SqlResult::Err(e) => panic(e.message) }
+  let mut open = 0
+  let mut amiss = 0
+  for r in rows {
+    if r.whole { open += 1; continue }
+    let says = if r.run != 0 { "busy" } else if r.unread && r.mine { "done" } else { "" }
+    let tone = match shown.get(r.station + "/" + r.id) { Some(t) => t; None => panic("not shown: " + r.id) }
+    if tone != says { panic(r.id + " shows " + tone + ", its columns say " + says) }
+    let column = match side.core.db.all("SELECT tone FROM chat WHERE rowid = ?", params=[base_codec::json_int64(r.rowid)]) {
+      sql::SqlResult::Ok(got) => sql::col_opt_text(got[0], 0).unwrap_or("")
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    if column != tone { amiss += 1 }
+  }
+  side.shell.dispose()
+  gp_must(open > 0 && open < rows.length(), "some rows read whole, not all: " + open.to_string() + " of " + rows.length().to_string())
+  gp_must(amiss > 0, "the `tone` column says what each row shows: a stub could be made of it")
+}

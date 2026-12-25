@@ -1,0 +1,75 @@
+# What the Node station does and the Pion station does not, and why each stands (scripts/pion-station-gaps.ts).
+# One a line in key order: `<gap> | <date> | <why it stands>`. It only falls: a line that is no gap any more is refused.
+hook limitAfter | 2026-12-24 | a failure that names no limit is not checked against the allowance: a gap of the 2026-12-24 audit, being closed
+hook stoppedNotice | 2026-12-24 | a chat stopped by a move does not say why: a gap of the 2026-12-24 audit, being closed
+hook toolStatus | 2026-12-24 | the status line does not follow the agent's steps: a gap of the 2026-12-24 audit, being closed
+request close_stdin | 2026-12-24 | the Node station has the call and nothing of it uses it
+setting bootstrapAutoChatsRevision | 2026-12-24 | a mark that a change of config.json was made once, read and written in one function
+setting hostOff | 2026-12-24 | what a host turned off stays off: apply_borrowed_pause reads and writes it in one function
+setting poolName | 2026-12-24 | a name shown to people, with no effect in the Node station either
+suite station/test/accounts-config.test.ts 3 | 2026-12-24 | partial in the ledger, which names the 3 assertions missing
+suite station/test/accounts-login.test.ts 4 | 2026-12-24 | partial in the ledger, which names the 4 assertions missing
+suite station/test/accounts-quota.test.ts 6 | 2026-12-24 | partial in the ledger, which names the 6 assertions missing
+suite station/test/accounts-routes.test.ts 20 | 2026-12-24 | partial in the ledger, which names the 20 assertions missing
+suite station/test/adb.test.ts 2 | 2026-12-24 | partial in the ledger, which names the 2 assertions missing
+suite station/test/browser.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/chat-history-pending-card.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/claude-setup-token.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/cold-hub.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/comma.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/connect-directory.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/devices.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/door.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/drive-helper.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/events.test.ts 14 | 2026-12-24 | partial in the ledger, which names the 14 assertions missing
+suite station/test/group-connect.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/hub-routes.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/hub.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/jobs.test.ts 3 | 2026-12-24 | partial in the ledger, which names the 3 assertions missing
+suite station/test/load.test.ts 7 | 2026-12-24 | partial in the ledger, which names the 7 assertions missing
+suite station/test/log-export.test.ts 2 | 2026-12-24 | partial in the ledger, which names the 2 assertions missing
+suite station/test/managed-mcp.test.ts 3 | 2026-12-24 | partial in the ledger, which names the 3 assertions missing
+suite station/test/model-servers.test.ts 2 | 2026-12-24 | partial in the ledger, which names the 2 assertions missing
+suite station/test/model-tiers.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/permissions.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/projects-classification.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/relay.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/replica-retire.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/resources-watch.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/runtime-compat.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/screen-service.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/screens.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/search.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/slack-apps.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/usage-counter.test.ts 2 | 2026-12-24 | partial in the ledger, which names the 2 assertions missing
+suite station/test/vault-box-version-race.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/vault-personal-lock.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/vault-save.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/vault.test.ts 2 | 2026-12-24 | partial in the ledger, which names the 2 assertions missing
+suite station/test/weixin.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+suite station/test/workspace-connects.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+uncalled builders_search::block_filter_stats | 2026-12-24 | the tests of builders_search and host_sessions look with it at what is kept, as with history_prefilter_stats
+uncalled host_upkeep::build_otlp_logs_body | 2026-12-24 | a test writes with it the file an older station left
+words station.adb.serverDown | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.admin.badFast | 2026-12-24 | Fast is accepted where the runtime has none: a gap of the 2026-12-24 audit, being closed
+words station.cli.pair.unsupported | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.login.consoleUnreadable | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.login.kimiUnreadable | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.machine.unreadable | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.move.gone | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.move.noAnswer | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.move.previousStill | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.move.stoppedHeld | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.move.stoppedMidway | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.notice.cannotStart | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.proposal.confirmId | 2026-12-24 | the Node station's project_manage, which says it, has no caller there either
+words station.proposal.confirmLink | 2026-12-24 | the Node station's project_manage, which says it, has no caller there either
+words station.proposal.note | 2026-12-24 | the Node station's project_manage, which says it, has no caller there either
+words station.proposal.refs | 2026-12-24 | the Node station's project_manage, which says it, has no caller there either
+words station.proposal.refsSep | 2026-12-24 | the Node station's project_manage, which says it, has no caller there either
+words station.proposal.title | 2026-12-24 | the Node station's project_manage, which says it, has no caller there either
+words station.retire.askGone | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.retire.card.declineDetail | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.retire.moving | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.retire.ownersOnly | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
+words station.updates.notFinished | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all

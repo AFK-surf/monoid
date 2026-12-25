@@ -50,6 +50,8 @@ struct DsFaults {
   mut session_close_calls : Int
   mut bulk_active : Int
   mut bulk_max_concurrent : Int
+  // The peer methods not given to their station until `release_held`.
+  hold : Array[String]
   held : Array[DsHeldReq]
   held_no_bytes : Array[host_mesh::Reply]
   methods_seen : Array[String]
@@ -74,6 +76,7 @@ fn DsFaults::new() -> DsFaults {
     session_close_calls: 0,
     bulk_active: 0,
     bulk_max_concurrent: 0,
+    hold: [],
     held: [],
     held_no_bytes: [],
     methods_seen: [],
@@ -494,6 +497,10 @@ fn DsHarness::pump_plane(self : DsHarness, src : DsStation) -> Bool {
               self.faults.held.push(DsHeldReq::{ ws, from_peer: src.id, to_station: peer, req, raw_bytes, reply })
               continue
             }
+            if self.faults.hold.contains(method) {
+              self.faults.held.push(DsHeldReq::{ ws, from_peer: src.id, to_station: peer, req, raw_bytes, reply })
+              continue
+            }
             let target = if peer == "station-B" { self.b } else { self.a }
             self.dispatch_to_target(src.id, target, ws, req, raw_bytes, reply)
           }
@@ -517,7 +524,7 @@ fn DsHarness::pump_plane(self : DsHarness, src : DsStation) -> Bool {
               Ok(b) => { let _ = ro.close(); Some(b) }
               Err(e) => { let _ = ro.close(); reply.tell(Err(e)); continue }
             }
-            if method == "file.put" && self.faults.hold_file_put {
+            if (method == "file.put" && self.faults.hold_file_put) || self.faults.hold.contains(method) {
               self.faults.held.push(DsHeldReq::{ ws, from_peer: src.id, to_station: peer, req, raw_bytes, reply })
               continue
             }

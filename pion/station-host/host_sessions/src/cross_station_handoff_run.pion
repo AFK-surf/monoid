@@ -14,7 +14,7 @@ let HANDOFF_RUN_MARK_MESSAGES : String = "UPDATE deliveries INDEXED BY deliverie
 let HANDOFF_PERSON_MESSAGES : String = "SELECT t.channel, t.thread_ts, e.ts, e.author, e.text, e.attachments FROM deliveries d INDEXED BY deliveries_pending JOIN entries e ON e.thread=d.thread AND e.n=d.n JOIN threads t ON t.id=d.thread WHERE d.session=?1 AND d.delivered_at IS NULL AND e.kind='message' AND e.author_kind='person' ORDER BY d.n ASC LIMIT 50"
 let HANDOFF_THREAD_MESSAGES : String = "SELECT e.ts,e.author,e.text,e.attachments FROM deliveries d INDEXED BY deliveries_pending JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND d.thread=?2 AND d.delivered_at IS NULL AND e.kind='message' AND e.author_kind='person' ORDER BY e.n ASC"
 
-fn run_handoff_pool_job(w : World, job : HandoffPoolJob, sched_cache : host_plugins::CompiledSchedCache) -> Unit {
+fn run_handoff_pool_job(w : World, job : HandoffPoolJob, sched_cache : host_plugins::CompiledSchedCache, forwards : PeerForwards) -> Unit {
   match job {
     Start(j) => run_cross_station_handoff_job(w, j, sched_cache)
     Activate(j) => run_handoff_activate_job(j)
@@ -23,6 +23,7 @@ fn run_handoff_pool_job(w : World, job : HandoffPoolJob, sched_cache : host_plug
     Recover(j) => run_handoff_recover_job(j)
     VerifyPrepared(j) => run_handoff_verify_prepared_job(j)
     VerifyPreparedChat(j) => run_handoff_verify_prepared_chat_job(j)
+    TellMoved(j) => j.run(w, forwards)
   }
 }
 

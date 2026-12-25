@@ -118,6 +118,11 @@ pub fn ReplyQueue::recv_timeout(self : ReplyQueue, ms : Int64) -> Result[Option[
   self.replies.recv_timeout(ms)
 }
 
+/// `recv_timeout` that a stop ends too (`host_runtime::wait_until`).
+pub fn ReplyQueue::recv_until(self : ReplyQueue, stop : host_runtime::CancelToken, ms : Int64) -> host_runtime::Waited[PeerReply] {
+  host_runtime::wait_until(self.replies, stop, ms)
+}
+
 pub fn ReplyQueue::close(self : ReplyQueue) -> Unit {
   self.replies.close()
 }
@@ -250,6 +255,7 @@ pub enum HubHandlerOutcome {
   None
   ReceiptCommitted(Bool)
   Rejected(String)
+  NoRoom
 }
 
 fn hub_inbox_token_next() -> Int64 {
@@ -301,6 +307,15 @@ pub fn PeerRequest::reject(self : PeerRequest, why : String) -> Unit {
     HUB_HANDLER_OUTCOMES.with_lock(fn(outs) {
       outs.set(self.token, HubHandlerOutcome::Rejected(why))
     })
+  }
+  self.answer(Err(why))
+}
+
+/// Says there was no room here for a `PeerRequest`: nothing tried it, so a Hub mailbox message is kept to come again and
+/// this never counts toward giving it up. Other requests receive `Err(why)`.
+pub fn PeerRequest::no_room(self : PeerRequest, why : String) -> Unit {
+  if self.token <= HUB_INBOX_TOKEN_BASE {
+    HUB_HANDLER_OUTCOMES.with_lock(fn(outs) { outs.set(self.token, HubHandlerOutcome::NoRoom) })
   }
   self.answer(Err(why))
 }
@@ -524,6 +539,8 @@ let BIND_ANSWER_MS : Int64 = 45000L
 
 struct PeerTransport {
   mut endpoint : Int64
+  // Incremented each time an endpoint binds so `MeshDir` reconfigures scopes on a restarted front.
+  mut endpoint_gen : Int64
   mut binding : Int64
   // When the bind under way was asked, and the binds given up on for not answering: one that answers still is taken
   // while no other is bound or asked (`late_bind`).
@@ -551,7 +568,7 @@ struct PeerTransport {
   lan : MemberLan
 }
 fn PeerTransport::new() -> PeerTransport {
-  PeerTransport::{endpoint:-1L,binding:0L,bind_asked:0L,bind_late:[],accepting:0L,retry:0L,bind_wait:BIND_AGAIN_FIRST_MS,active:Map::new(),waiting:Map::new(),sinks:[],spool_budget:SpoolBudget::new(),data:"",rig_ips:Map::new(),relay_sample:RelaySample::new(),outside:None,bus:PeerBus::new(),storms:StormsState::new(),pool:PeerPool::new(),accept_loop:station_accept_loop(),lan:MemberLan::new()}
+  PeerTransport::{endpoint:-1L,endpoint_gen:0L,binding:0L,bind_asked:0L,bind_late:[],accepting:0L,retry:0L,bind_wait:BIND_AGAIN_FIRST_MS,active:Map::new(),waiting:Map::new(),sinks:[],spool_budget:SpoolBudget::new(),data:"",rig_ips:Map::new(),relay_sample:RelaySample::new(),outside:None,bus:PeerBus::new(),storms:StormsState::new(),pool:PeerPool::new(),accept_loop:station_accept_loop(),lan:MemberLan::new()}
 }
 
 // What keeps the stations level by itself, asked again after a backoff when refused: never in the ordinary slots.
@@ -608,6 +625,21 @@ fn Plane::on_outbound_freed(self : Plane, q : Exchange) -> Unit {
   }
 }
 
+// The stream of an exchange, let go. Its connection is kept for others, so nothing else closes it: each one left was a
+// socket to the front (or a native handle) held as long as the connection was in use.
+fn Plane::exchange_drop_stream(self : Plane, q : Exchange) -> Unit {
+  if q.stream < 0L { return }
+  let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED))
+  q.stream = -1L
+}
+
+// Whether the other station's answer came whole: such a stream ends by itself. A request heard here never is: one whose
+// answer went out whole ends at `End` (`peer_completed`), so any that comes to `end_exchange` or `end_unreached` was cut.
+fn Exchange::stream_over(self : Exchange) -> Bool {
+  self.priority.is_some() && self.frame.head.is_some() && (self.frame.eof || !self.frame.wants_body())
+}
+
+// Every exchange ends by `end_exchange` or `end_unreached`: they alone let go a stream cut short, whatever cut it.
 fn Plane::end_exchange(
   self : Plane,
   q : Exchange,
@@ -615,6 +647,7 @@ fn Plane::end_exchange(
   now : Int64,
   refused : Bool = false,
 ) -> Unit {
+  if !q.stream_over() { self.exchange_drop_stream(q) }
   q.let_go()
   self.on_outbound_freed(q)
   if q.pooled {
@@ -651,6 +684,7 @@ fn Plane::end_unreached(
   if q.connection < 0L && q.answer.is_some() {
     self.inbox.peer_rtts.on_dial_failed(q.peer)
   }
+  if !q.stream_over() { self.exchange_drop_stream(q) }
   q.let_go()
   self.on_outbound_freed(q)
   if q.pooled {

@@ -44,8 +44,31 @@ void pion_core_secure_set(int64_t id, const char *key, int64_t key_len, int32_t 
 void pion_core_secure_delete(int64_t id, const char *key, int64_t key_len);
 void pion_core_secure_past(int64_t id, const char *key, int64_t key_len);
 void pion_core_secure_ask(int64_t id, const char *reason, int64_t reason_len);
+void *pion_core_secure_check_user(int64_t *out_len);
 void *pion_core_secure_take(int64_t *out_len);
 void pion_core_secure_free(void *p, int64_t len);
+// Unified secure/v2 hooks (1 on Apple/Linux where Pion seals slots with ChaCha20-Poly1305, 0 elsewhere).
+int32_t pion_core_secure_v2_mode(void);
+// Legacy fallback mode: 0 disabled (reset on open), 1 read-only no-prompt (v2 migrating / Windows legacy), 2 legacy direct.
+void pion_core_secure_legacy_allow(int32_t allow);
+// Original pre-move data directory used for read-only legacy lookups when migrating after a directory move.
+void pion_core_secure_legacy_dir(const char *dir, int64_t dir_len);
+void *pion_core_secure_kek_backend(int64_t *out_len);
+int32_t pion_core_secure_kek_get(
+    const char *install_id, int64_t id_len,
+    const char *backend, int64_t backend_len,
+    uint8_t *out, int64_t out_cap, int64_t *out_len);
+int32_t pion_core_secure_kek_set(
+    const char *install_id, int64_t id_len,
+    const char *backend, int64_t backend_len,
+    const uint8_t *bytes, int64_t len);
+void *pion_core_secure_v2_canon(const char *path, int64_t path_len, int64_t *out_len);
+void *pion_core_secure_v2_read(const char *path, int64_t path_len, int64_t *out_status_or_len);
+int32_t pion_core_secure_v2_write(const char *path, int64_t path_len, const uint8_t *bytes, int64_t len);
+int32_t pion_core_secure_v2_remove(const char *path, int64_t path_len);
+int32_t pion_core_secure_v2_dir_nonempty(const char *path, int64_t path_len);
+int32_t pion_core_secure_v2_same_file(const char *a, int64_t a_len, const char *b, int64_t b_len);
+int32_t pion_core_secure_v2_secure_scan(const char *dir, int64_t dir_len);
 // Synchronous text.collate, with the answer allocated in this module and freed by pion_core_secure_free.
 void *pion_core_collate_names(const char *ask, int64_t ask_len, int64_t *out_len);
 int32_t pion_core_secure_test_asked(void);
@@ -67,8 +90,12 @@ __attribute__((unused))
 static pthread_mutex_t cs_keep_lock = PTHREAD_MUTEX_INITIALIZER;
 // Bumped by open and close: an answer to a call made under another is dropped.
 static uint64_t cs_gen = 1;
+// Reset to 0 (fail-closed) on every open: 0 disabled, 1 read-only no-prompt (migrating), 2 direct legacy tests.
+static int32_t cs_legacy_allow;
 // The data directory (malloc'd, NUL-ended), else NULL.
 static char *cs_dir;
+// Optional pre-move data directory for read-only legacy lookups (malloc'd, NUL-ended), reset on open/close.
+static char *cs_legacy_dir;
 
 static void cs_wipe(void *p, size_t n) {
   volatile uint8_t *b = (volatile uint8_t *)p;
@@ -80,6 +107,32 @@ static uint64_t cs_now_gen(void) {
   uint64_t g = cs_gen;
   pthread_mutex_unlock(&cs_lock);
   return g;
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((unused))
+#endif
+static int32_t cs_get_legacy_allow(void) {
+  pthread_mutex_lock(&cs_lock);
+  int32_t a = cs_legacy_allow;
+  pthread_mutex_unlock(&cs_lock);
+  return a;
+}
+
+void pion_core_secure_legacy_allow(int32_t allow) {
+  pthread_mutex_lock(&cs_lock);
+  cs_legacy_allow = (allow == 1 || allow == 2) ? allow : 0;
+  pthread_mutex_unlock(&cs_lock);
+}
+
+static char *cs_str(const char *p, int64_t n);
+
+void pion_core_secure_legacy_dir(const char *dir, int64_t dir_len) {
+  char *d = (dir && dir_len > 0) ? cs_str(dir, dir_len) : NULL;
+  pthread_mutex_lock(&cs_lock);
+  free(cs_legacy_dir);
+  cs_legacy_dir = d;
+  pthread_mutex_unlock(&cs_lock);
 }
 
 // The data directory (malloc'd, NUL-ended) and the generation together, as one call sees them: NULL when none is
@@ -95,6 +148,32 @@ static char *cs_snapshot(uint64_t *gen) {
     memcpy(d, cs_dir, n + 1);
   }
   pthread_mutex_unlock(&cs_lock);
+  return d;
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((unused))
+#endif
+static char *cs_snapshot_legacy(uint64_t *gen, char **legacy_out) {
+  pthread_mutex_lock(&cs_lock);
+  *gen = cs_gen;
+  char *d = NULL;
+  if (cs_dir && *cs_dir) {
+    size_t n = strlen(cs_dir);
+    d = (char *)malloc(n + 1);
+    if (!d) abort();
+    memcpy(d, cs_dir, n + 1);
+  }
+  char *ld = NULL;
+  if (cs_legacy_dir && *cs_legacy_dir) {
+    size_t n = strlen(cs_legacy_dir);
+    ld = (char *)malloc(n + 1);
+    if (!ld) abort();
+    memcpy(ld, cs_legacy_dir, n + 1);
+  }
+  pthread_mutex_unlock(&cs_lock);
+  if (legacy_out) *legacy_out = ld;
+  else free(ld);
   return d;
 }
 
@@ -202,6 +281,9 @@ static int32_t cs_open(const char *dir, int64_t dir_len) {
   cs_frame *left;
   pthread_mutex_lock(&cs_lock);
   cs_gen++;
+  cs_legacy_allow = 0;
+  free(cs_legacy_dir);
+  cs_legacy_dir = NULL;
   free(cs_dir);
   cs_dir = d;
   left = cs_first;
@@ -222,6 +304,8 @@ static void cs_close(void) {
   cs_frame *left;
   pthread_mutex_lock(&cs_lock);
   cs_gen++;
+  free(cs_legacy_dir);
+  cs_legacy_dir = NULL;
   left = cs_first;
   cs_first = cs_last = NULL;
   pthread_mutex_unlock(&cs_lock);

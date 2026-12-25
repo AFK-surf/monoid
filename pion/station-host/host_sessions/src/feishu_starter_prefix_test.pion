@@ -150,6 +150,8 @@ test "fb226: starter_email_waits and session_person recover legacy bare ou_... f
   debug_assert(job_new.kind == "feishu" && job_new.connect == "cf_new" && job_new.user == "ou_test_new", "new job fields")
   starter_email_settle(job_new, Some("Bob@Example.com"), now)
   debug_assert(session_person(db, new_row) == "bob@example.com", "new session_person resolved: " + session_person(db, new_row))
+  // (this also ends its wait, which another test of this process would find run out 3 s later)
+  debug_assert(!starter_email_waits(owner, db, new_row, now), "new resolved: no longer held")
   remote_meta_unbind_runtime(dir)
   station_store::platform_emails_drop("cf_leg")
   station_store::platform_emails_drop("cf_new")

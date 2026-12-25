@@ -45,17 +45,19 @@ fn sheet_foot_ver_new() -> signals::Signal[Int] {
 
 ///|
 /// How far open bottom sheets (`sheet_node`) cover the window's foot right now (`0.0` none .. `1.0` full),
-/// tracking scrim fade and 1:1 interactive drag on `v`'s frame clock.
+/// tracking scrim fade and 1:1 interactive drag on `v`'s frame clock: the sheets of the window whose binding asks.
 pub fn sheet_foot_cover(v : view::View) -> Double {
-  sheet_foot_ver.v.get() |> ignore
-  let mut cover = 0.0
-  { let it = collections::ordered_map_iter_lazy(sheet_foot_covers); while true { match (it.next)() { Some((_, f)) => {
-    let c = f(v)
-    if c > cover {
-      cover = c
-    }
-  }, None => break } } }
-  dclamp(cover, 0.0, 1.0)
+  presented_read(0.0, fn() {
+    sheet_foot_ver.v.get() |> ignore
+    let mut cover = 0.0
+    { let it = collections::ordered_map_iter_lazy(sheet_foot_covers); while true { match (it.next)() { Some((_, f)) => {
+      let c = f(v)
+      if c > cover {
+        cover = c
+      }
+    }, None => break } } }
+    dclamp(cover, 0.0, 1.0)
+  })
 }
 
 ///|
@@ -437,15 +439,28 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
     // the two; only what it holds come to another height keeps its foot at the window's. One a share of the window
     // tall, and an old body, has its foot at the window's all the way)
     let step_placed : signals::Ref[Bool] = signals::ref_new(false)
+    // Track sheet_box's laid height reactively so foot/body moved_by bindings re-run after layout changes,
+    // while back_of still reads drawn.v.1 so Tree::place stays in lockstep with sheet_box on frame 0.
+    let foot_own = fn() {
+      match sheet_box.v {
+        Some(b) if b.alive() =>
+        match b.laid_size_told() {
+          Some((_, h)) => dmax(0.0, h - reach.get())
+          Option::None => drawn.v.1
+        }
+        _ => drawn.v.1
+      }
+    }
     let back_of = fn(shows : () -> Bool, own : Bool, t : Double) {
       if shows() && !(own && step_placed.v) {
+        let _ = foot_own()
         foot_back(t, drawn.v.1)
       } else {
         0.0
       }
     }
     let foot_stays = fn(f : view::View, shows : () -> Bool, own : Bool) {
-      f.moved_by(fn(_, _, t) { (0.0, -back_of(shows, own, t)) }, fn(_, _) { foot_back_end(drawn.v.1) }, loc="src/controls/sheet_node.pion@ui") |> ignore
+      f.moved_by(fn(_, _, t) { (0.0, -back_of(shows, own, t)) }, fn(_, _) { foot_back_end(foot_own()) }, loc="src/controls/sheet_node.pion@ui") |> ignore
     }
     // (what a page holds over its foot, in `page` (`grows`: filling the room the page leaves it): cut off where its
     // foot drawn back stands over it, so none of it shows under the foot on that way (the host's sheet holds what it
@@ -473,9 +488,9 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
         .min_height(.Is(Some(0.0)), loc="src/controls/sheet_node.pion@ui")
         .clips(.Is(true), loc="src/controls/sheet_node.pion@ui")
         |> ignore
-        o.moved_by(fn(_, _, t) { (0.0, -dmax(0.0, back_of(shows, nodes, t))) }, fn(_, _) { foot_back_end(drawn.v.1) }, loc="src/controls/sheet_node.pion@ui") |> ignore
+        o.moved_by(fn(_, _, t) { (0.0, -dmax(0.0, back_of(shows, nodes, t))) }, fn(_, _) { foot_back_end(foot_own()) }, loc="src/controls/sheet_node.pion@ui") |> ignore
         o.box(fn(b) {
-          b.moved_by(fn(_, _, t) { (0.0, dmax(0.0, back_of(shows, nodes, t))) }, fn(_, _) { foot_back_end(drawn.v.1) }, loc="src/controls/sheet_node.pion@ui") |> ignore
+          b.moved_by(fn(_, _, t) { (0.0, dmax(0.0, back_of(shows, nodes, t))) }, fn(_, _) { foot_back_end(foot_own()) }, loc="src/controls/sheet_node.pion@ui") |> ignore
           make(b)
         }, loc="src/controls/sheet_node.pion@ui")
         |> ignore

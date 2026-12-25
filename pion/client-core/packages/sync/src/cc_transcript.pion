@@ -113,6 +113,8 @@ pub struct TranscriptState {
   detail_refused : Map[String, protocol::CoreError]
   // the stations whose sessions were listed this run (`data.listed(station, "sessions")`)
   sessions_listed : Map[String, Bool]
+  // the rows of the sessions a station lists, read once for the pages and what a link opening again offers of them
+  sessions_rows : store::SessionsListed
   sessions_reading : Map[String, Bool]
   // what waits on the read of each station's sessions out now, told as it lands (cc_history.pion's lists)
   sessions_waiters : Map[String, Array[(Bool) -> Unit]]
@@ -179,6 +181,7 @@ pub fn TranscriptState::new() -> TranscriptState {
     detail_seq: 0L,
     detail_refused: Map::new(),
     sessions_listed: Map::new(),
+    sessions_rows: store::SessionsListed::new(),
     sessions_reading: Map::new(),
     sessions_waiters: Map::new(),
     touched: Map::new(),
@@ -239,6 +242,7 @@ pub fn TranscriptState::clear(self : TranscriptState) -> Unit {
   self.detail_reading.clear()
   self.detail_refused.clear()
   self.sessions_listed.clear()
+  self.sessions_rows.clear()
   self.sessions_reading.clear()
   self.sessions_waiters.clear()
   self.touched.clear()
@@ -320,6 +324,7 @@ pub fn TranscriptState::drop_stations(self : TranscriptState, stations : Array[S
       _ => ()
     }
   }
+  self.sessions_rows.clear()
   for st in stations {
     self.slack_names_read.remove(st)
     self.slack_names_cache.remove(st)
@@ -621,7 +626,7 @@ fn ClientCore::transcript_read_k(self : ClientCore, st : String, key : String, r
     Some(empty) => empty
     None => self.transcript_ends_cached(st, key).is_none()
   }
-  let sent = self.station_get_k(st, transcript_path(key, read), "transcript", fn(got : StationGot) -> Unit {
+  let sent = self.station_get_reply_k(st, transcript_path(key, read), "transcript", fn(got : StationReply) -> Unit {
     if !self.tr_stands(st, fence) {
       k(Err(terr("auth_stale", "")))
       return
@@ -637,7 +642,7 @@ fn ClientCore::transcript_read_k(self : ClientCore, st : String, key : String, r
       return
     }
     match got {
-      StationGot::Answered(status, body) =>
+      StationReply::Answered(status, body) =>
       if status >= 200 && status < 300 {
         let items0 = transcript_items(body, read)
         let items : Array[(Int, base_codec::Json)] = []
@@ -670,7 +675,13 @@ fn ClientCore::transcript_read_k(self : ClientCore, st : String, key : String, r
         }
         k(Err(e))
       }
-      StationGot::NotAnswered(why) => {
+      StationReply::Refused(ce) => {
+        if !filter {
+          self.transcript_failed(st, key, ce, nothing)
+        }
+        k(Err(ce))
+      }
+      StationReply::NotAnswered(why) => {
         let msg = if why == "bad_station_response" {
           i18n::tr(self.lang, "station.core.invalidReply")
         } else if why == IDLE_TIMEOUT {

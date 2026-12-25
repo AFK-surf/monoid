@@ -249,7 +249,7 @@ fn Logins::on_sys(self : Logins, event : Int64, bytes : Bytes) -> Bool {
     let _ = p.child.close()
     let _ = station_sys::unlink(p.opened)
     // (one cancelled or out of time ended already, as it was told so)
-    if run.active() { match self.manager.finish_exit(id,p.code,p.signal,(self.now_fn)()) { Some(v) => self.ended(v); None => () } }
+    if run.active() { match self.manager.finish_exit(id,p.code,p.signal,(self.now_fn)(),fn(code : String) -> String { login_i18n(self.data,"station.machineLogin.exited",[("code",code)]) }) { Some(v) => self.ended(v); None => () } }
     p.hold.release()
     let _ = self.procs.remove(id)
   }
@@ -281,7 +281,7 @@ fn Logins::tick(self : Logins, now : Int64) -> Unit {
     let run = match self.manager.get_run(id) { Some(r) => r; None => continue }
     if run.active() && now >= run.expires_at {
       let _ = p.child.kill(station_sys::SIG_KILL,true)
-      match self.manager.finish_timeout(id,now) { Some(v) => self.ended(v); None => () }
+      match self.manager.finish_timeout(id,login_i18n(self.data,"station.machineLogin.timedOut",[]),now) { Some(v) => self.ended(v); None => () }
       continue
     }
     if run.active() && p.stall_at >= 0L && now >= p.stall_at {
@@ -518,10 +518,10 @@ fn Logins::again(self : Logins, id : String, inws : station_devices::InWorkspace
         let has_ended = prop(h,"endedAt") is Num(_,_)
         (has_ended, field(h,"state") == "failed", optional(field(h,"again")), words, st)
       }
-      None => return Err((404,"no such login"))
+      None => return Err((404,login_i18n(self.data,"station.machineLogin.unknown",[])))
     }
   }
-  if !ended || !failed { return Err((409,"only a failed login can be started again")) }
+  if !ended || !failed { return Err((409,login_i18n(self.data,"station.machineLogin.notAgain",[]))) }
   match prior_again {
     Some(next_id) => match self.manager.get_for(next_id,Some(inws)) { Some(v) => return Ok(v); None => () }
     None => ()
@@ -541,13 +541,13 @@ fn Logins::again(self : Logins, id : String, inws : station_devices::InWorkspace
 }
 
 fn Logins::to_code(self : Logins, id : String, inws : station_devices::InWorkspace, by : station_devices::LoginPerson) -> Result[station_devices::LoginView,(Int,String)] {
-  let view = match self.manager.get_for(id,Some(inws)) { Some(v) => v; None => return Err((404,"no such login")) }
+  let view = match self.manager.get_for(id,Some(inws)) { Some(v) => v; None => return Err((404,login_i18n(self.data,"station.machineLogin.unknown",[]))) }
   match view.again {
     Some(next_id) => match self.manager.get_for(next_id,Some(inws)) { Some(v) => return Ok(v); None => () }
     None => ()
   }
-  let run = match self.manager.get_run(id) { Some(r) => r; None => return Err((404,"no such login")) }
-  if !run.active() { return Err((409,"this login has ended")) }
+  let run = match self.manager.get_run(id) { Some(r) => r; None => return Err((404,login_i18n(self.data,"station.machineLogin.unknown",[]))) }
+  if !run.active() { return Err((409,login_i18n(self.data,"station.machineLogin.ended",[]))) }
   let by_code = match self.manager.entry_by_code(id) {
     Some(w) if run.state != station_devices::LoginState::Verifying => w
     _ => return Err((409,"this login has no code-pasting login to switch to"))

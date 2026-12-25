@@ -92,5 +92,5 @@ fn copies_cancel_deletes(w : World, root : String) -> Unit {
   let rows = match station_store::cloud_delete_queue_list(db, ready_only=true) { Ok(v) => v; Err(e) => panic(e.message) }
   db.close()
   debug_assert(rows.length() == 2 && rows[0].ws == "one" && rows[1].ws == "two", "both deletions must remain ready after reopen")
-  for row in rows { debug_assert(row.attempts == 1 && row.last_error != "", "keep each failed attempt") }
+  for row in rows { debug_assert(row.attempts == 0 && row.last_error == "", "a stop is no failed attempt") }
 }

@@ -271,22 +271,74 @@ pub fn garden_post_segments(
   Ok(())
 }
 
-/// `PUT <origin>/api/v1/buckets/<id>/objects?key=<key>` with the file's bytes; a slow line has a second for every 64 KB.
-pub fn garden_put_object(
+fn garden_files_url(origin : String, chat_id : String) -> String {
+  origin + "/api/v1/chats/" + garden_chat_id_encoded(chat_id) + "/files"
+}
+
+/// `PUT <origin>/api/v1/chats/<id>/files?uri=<uri>` with the file's bytes; a slow line has a second for every 64 KB.
+pub fn garden_put_file(
   w : World,
   origin : String,
   token : String,
-  object : GardenFileObject,
+  chat_id : String,
+  uri : String,
+  name : String,
   bytes : Bytes,
   stop : host_runtime::CancelToken,
 ) -> Result[Unit, GardenApiErr] {
-  let url = origin + "/api/v1/buckets/" + station_common::encode_uri_component(object.bucket_id) +
-  "/objects?key=" + station_common::encode_uri_component(object.key)
+  let url = garden_files_url(origin, chat_id) + "?uri=" + station_common::encode_uri_component(uri) +
+  "&content_type=" + station_common::encode_uri_component(station_common::mime_for_name(name))
   let timeout_ms = GARDEN_DEFAULT_HTTP_TIMEOUT_MS + (bytes.length() + 63) / 64
-  // (Drive previews an object by its type)
-  let resp = garden_http_do(w, url, "PUT", token, station_common::mime_for_name(object.key), "", bytes, stop, timeout_ms=timeout_ms)?
-  if resp.status < 200 || resp.status >= 300 {
-    return Err(garden_classify_err(resp))
+  let resp = garden_http_do(w, url, "PUT", token, "application/octet-stream", "", bytes, stop, timeout_ms=timeout_ms)?
+  if resp.status < 200 || resp.status >= 300 { Err(garden_classify_err(resp)) } else { Ok(()) }
+}
+
+/// `POST <origin>/api/v1/chats/<id>/files/missing`: why the file has no bytes (`gone`, `too_large`).
+pub fn garden_say_file_missing(
+  w : World,
+  origin : String,
+  token : String,
+  chat_id : String,
+  uri : String,
+  why : String,
+  stop : host_runtime::CancelToken,
+) -> Result[Unit, GardenApiErr] {
+  let body = base_codec::json_obj([("uri", base_codec::json_str(uri)), ("missing", base_codec::json_str(why))])
+  let resp = garden_http_do(w, garden_files_url(origin, chat_id) + "/missing", "POST", token, "application/json", "", base_codec::json_stringify(body).to_bytes(), stop)?
+  if resp.status < 200 || resp.status >= 300 { Err(garden_classify_err(resp)) } else { Ok(()) }
+}
+
+// Garden asks a model before it answers, 10 s in the middle and 21 s at most as measured. The day's first ask gathers the
+// history too: one cut off here still leaves it made for the next.
+let GARDEN_SUGGEST_TIMEOUT_MS : Int = 30000
+
+/// `POST <origin>/api/v1/prompts/suggest`: the next messages a person may want to send, made of the workspace's recent
+/// chats and `payload` (this chat's title and last messages). None where the workspace has
+/// suggestions off (409) or its Garden is from before them (404).
+pub fn garden_suggest(
+  w : World,
+  origin : String,
+  token : String,
+  payload : String,
+  stop : host_runtime::CancelToken,
+) -> Result[Array[String], GardenApiErr] {
+  let resp = garden_http_do(w, origin + "/api/v1/prompts/suggest", "POST", token, "application/json", "", payload.to_bytes(), stop, timeout_ms=GARDEN_SUGGEST_TIMEOUT_MS)?
+  if resp.status == 404 || resp.status == 409 { return Ok([]) }
+  if resp.status != 200 { return Err(garden_classify_err(resp)) }
+  garden_suggested(resp.body)
+}
+
+fn garden_suggested(body : String) -> Result[Array[String], GardenApiErr] {
+  let items = match gc_parse_json(body) {
+    Some(j) => match base_codec::json_get(j, "items") {
+      Some(base_codec::Json::Arr(xs)) => xs
+      _ => return Err(GardenApiErr::Retryable(200, "missing items in POST /prompts/suggest response", None))
+    }
+    None => return Err(GardenApiErr::Retryable(200, "invalid JSON from POST /prompts/suggest", None))
   }
-  Ok(())
+  let out : Array[String] = []
+  for x in items {
+    match x { base_codec::Json::Str(s) if s.trim() != "" => out.push(s.trim()); _ => () }
+  }
+  Ok(out)
 }

@@ -4,6 +4,7 @@
 import "base_codec"
 import "present"
 import "protocol"
+import "session_state"
 import "sql"
 import "store"
 import "vault_core"
@@ -277,11 +278,12 @@ fn profile_list_fit(profiles : Array[base_codec::Json], runtime : String, model 
       Some(r) => r
       None => continue
     }
-    let quota = present::cj_at(p, "quota")
+    let quota = present::profile_quota(p)
     if profile_quota_exhausted(quota, model, now_ms) {
       continue
     }
-    let left = profile_quota_left(quota, model, now_ms)
+    // (refused by Google till now: only a turn tells whether it is well again, never its quota)
+    let left = if present::team_refuses(p, model) { None } else { profile_quota_left(quota, model, now_ms) }
     let better = match best {
       Some(b) => rank < b.rank || (rank == b.rank && left.unwrap_or(-1.0) > b.left.unwrap_or(-1.0))
       None => true
@@ -347,8 +349,14 @@ fn ClientCore::chat_accounts_touched(self : ClientCore, st : String) -> Unit {
   }
 }
 
+/// Whether the session record `row` is at work again. Its `lastTurn` stays the failed one until its next turn is written
+/// down, so a chat gone on read as stuck by that alone.
+fn switch_gone_on(row : base_codec::Json) -> Bool {
+  session_state::raw_session(row).at_work()
+}
+
 /// `ChatView.refillsAt`: when the quota a chat's one agent is stuck on is given again. Its own account's, or, left to the
-/// station, the first of those it may go on on. None (and nothing read) for a chat not stuck on its quota.
+/// station, the first of those it may go on on. None (and nothing read) for a chat not stuck on its quota, or gone on.
 fn ClientCore::stuck_refills_at(self : ClientCore, station : String, out : base_codec::Json, row_agents : Array[base_codec::Json], now_ms : Double) -> Option[Double] {
   if present::cj_true(out, "archived") {
     return None
@@ -361,6 +369,9 @@ fn ClientCore::stuck_refills_at(self : ClientCore, station : String, out : base_
   let row = match switch_find_row_agent(row_agents, cj_string(sess, "key").unwrap_or("")) {
     Some(r) => r
     None => return None
+  }
+  if switch_gone_on(row) {
+    return None
   }
   let turn = present::cj_at(row, "lastTurn")
   match switch_station_stuck_reason(cj_string(turn, "outcome").unwrap_or(""), cj_string(turn, "detail").unwrap_or("")) {
@@ -387,7 +398,7 @@ fn ClientCore::stuck_refills_at(self : ClientCore, station : String, out : base_
   let mut at : Option[Double] = None
   for p in profiles {
     if cj_string(p, "id") == Some(own) {
-      at = profile_quota_refill(present::cj_at(p, "quota"), model, now_ms)
+      at = profile_quota_refill(present::profile_quota(p), model, now_ms)
     }
   }
   if at.is_none() || present::cj_true(sess, "profilePinned") || present::cj_true(row, "profilePinned") {
@@ -399,7 +410,7 @@ fn ClientCore::stuck_refills_at(self : ClientCore, station : String, out : base_
     if id == own || (kept.length() > 0 && !kept.contains(id)) || profile_runs_rank(p, runtime, model, ws=choose_scope_of(station)) != Some(0) {
       continue
     }
-    match (profile_quota_refill(present::cj_at(p, "quota"), model, now_ms), at) {
+    match (profile_quota_refill(present::profile_quota(p), model, now_ms), at) {
       (Some(r), Some(a)) if r < a => at = Some(r)
       _ => ()
     }
@@ -414,7 +425,7 @@ fn profile_list_refill(profiles : Array[base_codec::Json], runtime : String, mod
     if profile_runs_rank(p, runtime, model, ws~).is_none() {
       continue
     }
-    match (profile_quota_refill(present::cj_at(p, "quota"), model, now_ms), at) {
+    match (profile_quota_refill(present::profile_quota(p), model, now_ms), at) {
       (Some(r), Some(a)) => if r < a { at = Some(r) }
       (Some(r), None) => at = Some(r)
       _ => ()
@@ -473,7 +484,7 @@ fn without_station_auto(out : base_codec::Json) -> base_codec::Json {
 /// `store::station_switches_chats`):
 /// - live, non-archived, non-offline, non-moving native chat
 /// - session explicitly carries `stationAuto == false` (older stations omitting it yield `None`)
-/// - latest turn failed with local account unavailability
+/// - latest turn failed with local account unavailability, and the agent is not at work again since
 /// - workspace has >= 1 other online non-tasks station that can take a chat too (best-fit first)
 /// - `last_turn_at > switchStationDismissed(station, session)`
 fn ClientCore::switch_station_view(
@@ -550,6 +561,9 @@ fn ClientCore::switch_station_view(
       }
       let row_opt = switch_find_row_agent(row_agents, a_key)
       let row_j = row_opt.unwrap_or(base_codec::Json::Null)
+      if switch_gone_on(row_j) {
+        continue
+      }
       // Read `stationAuto` from shown agent first, then row agent.
       let mut st_auto = match switch_opt_bool(a, "stationAuto") {
         Some(b) => Some(b)
@@ -630,7 +644,7 @@ fn ClientCore::switch_station_view(
   } else {
     for r in row_agents {
       let r_key = cj_string(r, "key").unwrap_or("")
-      if r_key == "" {
+      if r_key == "" || switch_gone_on(r) {
         continue
       }
       let mut st_auto = switch_opt_bool(r, "stationAuto")

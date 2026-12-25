@@ -29,3 +29,6 @@ libs = ["pthread"]
 
 [link.windows]
 libs = ["ws2_32"]
+
+[native]
+allow_deps = ["crypto_accel", "fs", "ioerr", "os", "proc", "rand", "udp"]

@@ -1,5 +1,6 @@
 import "base_codec"
 import "fs"
+import "host_native"
 import "js_json"
 import "jscase"
 import "station_sys"
@@ -288,6 +289,8 @@ pub fn pool_login_apply_proxy_env(env : Array[(String, String)], local_proxy_url
 }
 
 let POOL_CGROUP_ENV_KEY : String = "STILLFAIL_POOL_CGROUP_PATH"
+let POOL_LAUNCH_SOCKET_ENV_KEY : String = "STILLFAIL_LAUNCH_SOCKET"
+let POOL_LAUNCH_KEY_ENV_KEY : String = "STILLFAIL_LAUNCH_KEY"
 
 let POOL_ALL_PROXY_ENV_KEYS : Array[String] = [
   "HTTPS_PROXY",
@@ -304,10 +307,20 @@ let POOL_ALL_PROXY_ENV_KEYS : Array[String] = [
 fn pool_egress_strip_proxy_env_pairs(env : Array[(String, String)]) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
   for kv in env {
-    if kv.0 == POOL_CGROUP_ENV_KEY || POOL_ALL_PROXY_ENV_KEYS.contains(kv.0) { continue }
+    if kv.0 == POOL_CGROUP_ENV_KEY || kv.0 == POOL_LAUNCH_SOCKET_ENV_KEY || kv.0 == POOL_LAUNCH_KEY_ENV_KEY || POOL_ALL_PROXY_ENV_KEYS.contains(kv.0) { continue }
     out.push(kv)
   }
   out
+}
+
+fn pool_launch_socket_check(sock : String) -> Result[Unit, String] {
+  if !host_upkeep::pool_is_launch_socket(sock) {
+    return Err("launch_socket refused: invalid socket path")
+  }
+  if !host_native::launch_socket_is_socket(sock) {
+    return Err("launch_socket unavailable (" + sock + "): not a Unix domain socket")
+  }
+  Ok(())
 }
 
 /// Strips all HTTP/HTTPS/ALL/NO proxy env vars from a `Map[String, String]` and optionally appends them to `env_unset`.
@@ -442,12 +455,43 @@ fn pool_cgroup_prepare_spawn(
   env_unset : Array[String],
   os_name~ : String = "",
   check_writable~ : Option[(String) -> Result[Unit, String]] = None,
+  check_socket~ : Option[(String) -> Result[Unit, String]] = None,
+  self_exe~ : Option[String] = None,
 ) -> Result[Array[String], String] {
+  let ls_sock_opt = env_set.get(POOL_LAUNCH_SOCKET_ENV_KEY)
+  let ls_key_opt = env_set.get(POOL_LAUNCH_KEY_ENV_KEY)
+  let _ = env_set.remove(POOL_LAUNCH_SOCKET_ENV_KEY)
+  let _ = env_set.remove(POOL_LAUNCH_KEY_ENV_KEY)
+  if !env_unset.contains(POOL_LAUNCH_SOCKET_ENV_KEY) { env_unset.push(POOL_LAUNCH_SOCKET_ENV_KEY) }
+  if !env_unset.contains(POOL_LAUNCH_KEY_ENV_KEY) { env_unset.push(POOL_LAUNCH_KEY_ENV_KEY) }
   let cg_opt = env_set.get(POOL_CGROUP_ENV_KEY)
   let _ = env_set.remove(POOL_CGROUP_ENV_KEY)
   if !env_unset.contains(POOL_CGROUP_ENV_KEY) { env_unset.push(POOL_CGROUP_ENV_KEY) }
   let effective_os = if os_name != "" { os_name } else { station_sys::os_name() }
   let argv = desktop_argv(w, argv, env_set, effective_os)
+  if effective_os == "linux" && (ls_sock_opt.is_some() || ls_key_opt.is_some()) {
+    let sock = ls_sock_opt.unwrap_or("")
+    let key = ls_key_opt.unwrap_or("")
+    if !host_upkeep::pool_is_launch_socket(sock) || key == "" {
+      return Err("launch_socket refused: invalid socket path or missing key")
+    }
+    match check_socket {
+      Some(f) => f(sock)?
+      None => pool_launch_socket_check(sock)?
+    }
+    pool_egress_strip_proxy_env_map(env_set, env_unset=Some(env_unset))
+    if argv.length() == 0 { return Err("launch_socket refused: empty argv") }
+    let exe = match self_exe {
+      Some(p) if p != "" => p
+      _ => match host_self_executable() {
+        Some(p) if p != "" => p
+        _ => return Err("launch_socket unavailable: cannot resolve station executable")
+      }
+    }
+    let out : Array[String] = [exe, "launch-socket", sock, key]
+    for a in argv { out.push(a) }
+    return Ok(out)
+  }
   let cg = match cg_opt {
     Some(p) if p != "" && effective_os == "linux" => p
     _ => return Ok(argv)
@@ -480,10 +524,48 @@ fn apply_pool_egress_route_to_launch(
   w~ : Option[World] = None,
   cgroup_path~ : Option[String] = None,
   timezone~ : Option[String] = None,
+  launch_socket~ : Option[(String, String)] = None,
   os_name~ : String = "",
   check_writable~ : Option[(String) -> Result[Unit, String]] = None,
+  check_socket~ : Option[(String) -> Result[Unit, String]] = None,
+  self_exe~ : Option[String] = None,
 ) -> Result[station_drivers::DriverLaunchSpec, String] {
   let effective_os = if os_name != "" { os_name } else { station_sys::os_name() }
+  if effective_os == "linux" {
+    if let Some((key, sock)) = launch_socket {
+      match route {
+        host_upkeep::PoolEgressRoute::EgressRefused(why) => return Err(why)
+        _ => ()
+      }
+      if key == "" || !host_upkeep::pool_is_launch_socket(sock) {
+        return Err("launch_socket refused: invalid socket path or key")
+      }
+      match check_socket {
+        Some(f) => f(sock)?
+        None => pool_launch_socket_check(sock)?
+      }
+      let stripped = pool_egress_strip_proxy_env_pairs(spec.env.to_array())
+      pool_egress_apply_tz_pairs(stripped, timezone)
+      if spec.pty_mode {
+        if spec.args.length() == 0 || spec.args[0] != "claude-tui" {
+          return Err("launch_socket requires native claude-tui mode on Linux")
+        }
+        env_put(stripped, POOL_LAUNCH_SOCKET_ENV_KEY, sock)
+        env_put(stripped, POOL_LAUNCH_KEY_ENV_KEY, key)
+        return Ok(station_drivers::DriverLaunchSpec::{ ..spec, env: stripped.to_imm() })
+      }
+      let exe = match self_exe {
+        Some(p) if p != "" => p
+        _ => match host_self_executable() {
+          Some(p) if p != "" => p
+          _ => return Err("launch_socket unavailable: cannot resolve station executable")
+        }
+      }
+      let wrapped_args : Array[String] = ["launch-socket", sock, key, spec.program]
+      for a in spec.args.to_array() { wrapped_args.push(a) }
+      return Ok(station_drivers::DriverLaunchSpec::{ ..spec, program: exe, args: wrapped_args.to_imm(), env: stripped.to_imm() })
+    }
+  }
   let effective_cg = match cgroup_path {
     Some(cg) if cg != "" => Some(cg)
     _ => match route {
@@ -550,6 +632,7 @@ fn apply_pool_egress_to_launch(
 ) -> Result[station_drivers::DriverLaunchSpec, String] {
   if data == "" || (profile_id == "" && share_id == "") { return Ok(spec) }
   let cg = host_upkeep::pool_egress_cgroup_for(Some(w), data, profile_id, share_id=share_id)?
+  let ls = host_upkeep::pool_egress_launch_socket_for(Some(w), data, profile_id, share_id=share_id)?
   let tz = host_upkeep::pool_egress_timezone_for(Some(w), data, profile_id, share_id=share_id)
   apply_pool_egress_route_to_launch(
     host_upkeep::pool_egress_for(Some(w), data, profile_id, share_id=share_id, pool_borrowed=pool_borrowed),
@@ -557,6 +640,7 @@ fn apply_pool_egress_to_launch(
     w=Some(w),
     cgroup_path=cg,
     timezone=tz,
+    launch_socket=ls,
   )
 }
 
@@ -571,13 +655,31 @@ fn apply_pool_egress_to_env_map(
   env_unset~ : Option[Array[String]] = None,
   os_name~ : String = "",
   check_writable~ : Option[(String) -> Result[Unit, String]] = None,
+  check_socket~ : Option[(String) -> Result[Unit, String]] = None,
 ) -> Result[Unit, String] {
   if data == "" || (profile_id == "" && share_id == "") { return Ok(()) }
   let route = host_upkeep::pool_egress_for(Some(w), data, profile_id, share_id=share_id, pool_borrowed=pool_borrowed)
+  let ls_opt = host_upkeep::pool_egress_launch_socket_for(Some(w), data, profile_id, share_id=share_id)?
   let cg_opt = host_upkeep::pool_egress_cgroup_for(Some(w), data, profile_id, share_id=share_id)?
   let tz = host_upkeep::pool_egress_timezone_for(Some(w), data, profile_id, share_id=share_id)
   let effective_os = if os_name != "" { os_name } else { station_sys::os_name() }
   if effective_os == "linux" {
+    if let Some((key, sock)) = ls_opt {
+      match route {
+        host_upkeep::PoolEgressRoute::EgressRefused(why) => return Err(why)
+        _ => ()
+      }
+      match check_socket {
+        Some(f) => f(sock)?
+        None => pool_launch_socket_check(sock)?
+      }
+      pool_egress_strip_proxy_env_map(env_map, env_unset=env_unset)
+      let _ = env_map.remove(POOL_CGROUP_ENV_KEY)
+      env_map.set(POOL_LAUNCH_SOCKET_ENV_KEY, sock)
+      env_map.set(POOL_LAUNCH_KEY_ENV_KEY, key)
+      if let Some(t) = tz { if t != "" { env_map.set("TZ", t) } }
+      return Ok(())
+    }
     if let Some(cg) = cg_opt {
       match route {
         host_upkeep::PoolEgressRoute::EgressRefused(why) => return Err(why)

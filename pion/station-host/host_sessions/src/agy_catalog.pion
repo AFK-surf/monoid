@@ -93,10 +93,10 @@ fn agy_catalog_apply(check : base_codec::Json, c : AgyCatalog) -> base_codec::Js
   clear_model_effort_error(base_codec::json_obj(out), "agy")
 }
 
-// Runs `agy acp` for `profile` (config.json's) in its home and reads what its session offers; Err with why where it
+// Runs `agy acp` for `profile` in its home and reads what its session offers; Err with why where it
 // read none.
 fn agy_catalog(w : World, stop : host_runtime::CancelToken, data : String, profile : base_codec::Json, program~ : String = "") -> Result[AgyCatalog, String] {
-  let p = profile_config(w, data, field(profile, "id"), "agy")?
+  let p = checked_profile(profile, data, "agy")?
   let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
   let cwd = station_drivers::agy_home(p.home, sep)
   let _ = station_sys::mkdir_p(cwd)

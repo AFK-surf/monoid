@@ -685,7 +685,9 @@ fn wake_spent(own : Int64, wake_from : Int64, wake_yielded : Array[Bool]) -> Boo
 /// only by a wake with its slice left and no message of the app's waiting, never inside one being taken (`spent`).
 fn telemetry_turn_noted(dev : RuntimeSession, steps : CoreSteps, next : Option[Int64], spent : Bool) -> Option[Int64] {
   let from = pion_core_mono_us()
-  let mut due = next
+  // (the device's one decision, once for every account; what of it was refused, tried again as it is due)
+  note_accounts_unread(dev)
+  let mut due = earlier_due(next, reports_again_due(dev))
   for slot in all_slots(dev) {
     due = client_telemetry_turn(slot, due, later=spent || app_waits())
   }
@@ -1174,8 +1176,15 @@ fn drain_slot_frame(
   if clean_archive_out is Some(out) && out.length() > 0 {
     out[0] = clean_archive
   }
-  if !defer_refreshes || !(clean_send || clean_archive) || sess.refreshes.left() > FRAME_REFRESHES_MOST {
+  let run_now = !defer_refreshes || !(clean_send || clean_archive) || sess.refreshes.left() > FRAME_REFRESHES_MOST
+  if run_now {
     let _ = run_frame_refreshes(sess, whole=whole, wake_from=wake_from, yield_first=yield_first)
+  }
+  // (after the frame's own refreshes: a page they made said its count already. Left to the turn that comes at once after
+  // this one, so what they gave way to goes first; made here only down to what may wait)
+  if sess.core.take_letter_counts_moved() is Some(threads) {
+    refresh_later(sess, "chat", touched_threads=Some(threads))
+    if sess.refreshes.left() > FRAME_REFRESHES_MOST { let _ = run_frame_refreshes(sess, whole=whole, wake_from=wake_from, yield_first=yield_first) }
   }
   if targets.length() > 0 { sess.core.end_focus_bindings() }
   true
