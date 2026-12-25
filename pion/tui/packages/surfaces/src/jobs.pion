@@ -91,7 +91,12 @@ pub fn Jobs::receive(self : Jobs, value : codec::Json) -> Unit {
       let entries = if value is codec::Json::Array(_) { value } else { get(value, "jobs") }
       for job in array(entries) { add(job, station) }
     }
-    JobsPage::Chat(station, _, _) => { for job in array(get(value, "jobs")) { add(job, station) } }
+    JobsPage::Chat(station, _, _) => {
+      for job in array(get(value, "jobs")) {
+        let exec_station = field(job, "station")
+        add(job, if exec_station == "" { station } else { exec_station })
+      }
+    }
     JobsPage::Watches(_) => {
       for group_key in ["groups", "otherGroups"] {
         for group in array(get(value, group_key)) {
