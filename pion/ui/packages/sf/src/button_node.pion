@@ -253,18 +253,44 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
       // (in Comma's look a card's foot's buttons stand on its words' line (card_foot_node), their words a button's in)
       Option::None => if compact { compact_button_padx } else if card_words && icon == "" && !across && !comma_made { card_foot_words_in(height) } else { button_padx }
     }
+    let dynamic_capsule = !chrome && !comma_made && corner is None && !wrap
     v
     .row(.Is(true), loc="src/controls/button_node.pion@ui")
     .min_height(.Is(Some(height)), loc="src/controls/button_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/button_node.pion@ui")
-    .alpha(.By(fn() { seen.shown(v) }), loc="src/controls/button_node.pion@ui")
     |> ignore
-    if !chrome {
-      let own_r = match corner { Some(r) => r, None => if wrap { row_corner } else { height / 2.0 } }
-      v.radius(.Is(if comma_made { comma_corner } else { own_r }), loc="src/controls/button_node.pion@ui") |> ignore
+    if dynamic_capsule {
+      // Fold the dynamic capsule radius into the existing alpha binding so default buttons add zero extra bindings.
+      let was : signals::Ref[Option[(Double, Double)]] = signals::ref_new(Option::None)
+      v
+      .sets_together(fn() { (seen.shown(v), if v.words_scale() > 1.0 { 1.0e6 } else { height / 2.0 }) }, fn(st) {
+        let (a, r) = st
+        match was.v {
+          Some((wa, wr)) => {
+            if a != wa {
+              v.alpha(.Is(a), loc="src/controls/button_node.pion@ui") |> ignore
+            }
+            if r != wr {
+              v.radius(.Is(r), loc="src/controls/button_node.pion@ui") |> ignore
+            }
+          }
+          Option::None => {
+            v.alpha(.Is(a), loc="src/controls/button_node.pion@ui").radius(.Is(r), loc="src/controls/button_node.pion@ui") |> ignore
+          }
+        }
+        was.v = Some(st)
+      })
+      |> ignore
+    } else {
+      v.alpha(.By(fn() { seen.shown(v) }), loc="src/controls/button_node.pion@ui") |> ignore
+      if !chrome {
+        let own_r = match corner { Some(r) => r, None => if wrap { row_corner } else { height / 2.0 } }
+        v.radius(.Is(if comma_made { comma_corner } else { own_r }), loc="src/controls/button_node.pion@ui") |> ignore
+      }
     }
     if glass_pill {
-      glass_capsule_node(v, min_height=Some(height), radius=Some(height / 2.0), sharing=true, interactive=true) |> ignore
+      let glass_r = if comma_made { Some(height / 2.0) } else { Option::None }
+      glass_capsule_node(v, min_height=Some(height), radius=glass_r, sharing=true, interactive=true) |> ignore
       hover_ground_node(v, color=fn() {
         if b.pressed() {
           bar_pill_press_ink(solid=v.glass_solid())

@@ -1224,11 +1224,52 @@ fn sp_narrow_drawer_node(body : view::View, list : StationPickList, role : Stati
     }
     out
   }, same=fn(a, b) { a == b }, loc="src/sfpages/station_picker_node.pion@stillfail")
-  let narrow_row_est = 56.0
+  let narrow_look = sf::look_node(body) is .Narrow
+  let compact_row_est = fn(online : Bool, running : Double) -> Double {
+    let py = 2.0 * ui::Space::px(.S2_5)
+    let mark_h = sf::theme().t.ui_line
+    let line_h = sf::node_sp(body, ui::tree_theme().leading.l5)
+    let state_h = sf::node_sp(body, ui::style_words(station_words()).line)
+    let head_h = if !online || running > 0.0 { sf::dmax(line_h, state_h) } else { line_h }
+    let col_h = if online { head_h + ui::Space::px(.S0_5) + line_h } else { head_h }
+    py + sf::dmax(mark_h, col_h)
+  }
+  let many_row_est = fn(has_note : Bool) -> Double {
+    let over = if narrow_look { ui::Space::px(.S2_5) } else { sf::menu_row_over }
+    let title_h = sf::node_sp(body, ui::style_words(if narrow_look { sf::pg_row_title } else { sf::desk_list_title }).line)
+    let note_h = sf::node_sp(body, ui::style_words(if narrow_look { sf::pg_link_note } else { sf::wide_list_note }).line)
+    let content_h = if has_note { title_h + ui::Space::px(.S0_5) + note_h } else { title_h }
+    sf::dmax(sf::theme().items.least, 2.0 * over + content_h)
+  }
+  let narrow_row_est_by = fn() -> Double {
+    if role.many { many_row_est(true) } else { compact_row_est(true, 0.0) }
+  }
+  let narrow_head_est = fn() -> Double {
+    if role.many {
+      2.0 * many_row_est(true)
+    } else {
+      let divider_h = if !visible_indices.untracked().is_empty() { 2.0 * ui::Space::px(.S1) + sf::rule_w } else { 0.0 }
+      compact_row_est(true, 0.0) + divider_h
+    }
+  }
+  let narrow_est_of = fn(k : String) -> Option[Double] {
+    if k == "__head__" {
+      return Some(narrow_head_est())
+    }
+    guard collections::ordered_map_get_mapkey(d.entry_by_row.untracked(), k) is Option::Some(idx) else { return Option::None }
+    let st = Some(entries.untracked()[idx].station)
+    if role.many {
+      Some(many_row_est(settings::text(st, "summary") != ""))
+    } else {
+      let online = settings::flag(st, "online")
+      let running = settings::number(settings::field(settings::field(st, "overview"), "counts"), "running")
+      Some(compact_row_est(online, running))
+    }
+  }
   body.reacts(fn() { list.highlighted_idx.get() }, at_start=false, fn(hi) {
     match hi {
       Some(idx) if idx >= 0 && idx < entries.untracked().length() =>
-      sf::list_place_reveal(narrow_place, narrow_keys_c.untracked(), entries.untracked()[idx].row_key, narrow_row_est, fallback_room=sp_table_body_max_h)
+      sf::list_place_reveal(narrow_place, narrow_keys_c.untracked(), entries.untracked()[idx].row_key, signals::untracked(narrow_row_est_by), fallback_room=sp_table_body_max_h)
       _ => ()
     }
   })
@@ -1274,7 +1315,7 @@ fn sp_narrow_drawer_node(body : view::View, list : StationPickList, role : Stati
         is_highlighted(idx)
       }, press)
     }
-  }, est=narrow_row_est, most=fn() { most.get().unwrap_or(sp_table_body_max_h) }, place=narrow_place, at_once=true, bleed=false, loc="src/sfpages/station_picker_node.pion@stillfail"))
+  }, est=signals::untracked(narrow_row_est_by), est_by=narrow_row_est_by, est_of=narrow_est_of, most=fn() { most.get().unwrap_or(sp_table_body_max_h) }, place=narrow_place, at_once=true, bleed=false, loc="src/sfpages/station_picker_node.pion@stillfail"))
 }
 
 // ── styles (constant top-level styles use @ui.css per the MoonBit app's AGENTS.md) ──

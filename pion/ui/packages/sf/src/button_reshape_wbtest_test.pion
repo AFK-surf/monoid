@@ -698,3 +698,241 @@ test "button_node with wrap=true and corner keeps concentric radius inside a 26/
   let au = t.audit()
   if !(au == []) { panic("corner wrapped button audit failed: " + au.join("; ")) }
 }
+
+///|
+test "button_node keeps a full capsule radius at 2.0x font scale inside a 26/24 card" {
+  let t = ui::Tester::new(fn(_c) { }, w=420.0, h=220.0, platform=0, loc="src/controls/button_reshape_wbtest_test.pion@ui")
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(ui_theme_now)
+    root.padding(.Is((20.0, 20.0, 20.0, 20.0)), loc="src/controls/button_reshape_wbtest_test.pion@ui") |> ignore
+    root.box(fn(card) {
+      card
+      .row(.Is(true), loc="src/controls/button_reshape_wbtest_test.pion@ui")
+      .width(.Is(Some(360.0)), loc="src/controls/button_reshape_wbtest_test.pion@ui")
+      .padding(.Is((24.0, 24.0, 24.0, 24.0)), loc="src/controls/button_reshape_wbtest_test.pion@ui")
+      .radius(.Is(26.0), loc="src/controls/button_reshape_wbtest_test.pion@ui")
+      .ground(.Is(0xFFFFFFFFL), loc="src/controls/button_reshape_wbtest_test.pion@ui")
+      .lines_up(.Is(Some(.Start)), loc="src/controls/button_reshape_wbtest_test.pion@ui")
+      |> ignore
+      card.box(fn(sp) {
+        sp.grow(.Is(1.0), loc="src/controls/button_reshape_wbtest_test.pion@ui") |> ignore
+      }, loc="src/controls/button_reshape_wbtest_test.pion@ui") |> ignore
+      button_node(card, fn() { "Check for updates" }, fn() { }, loc="src/controls/button_reshape_wbtest_test.pion@ui") |> ignore
+    }, loc="src/controls/button_reshape_wbtest_test.pion@ui")
+    |> ignore
+  })
+  t.draw()
+  let b1 = t.get(.Button, label="Check for updates").rect
+  let mut matched_1x = false
+  for rc in t.drawn_rect_corners() {
+    if (rc.0 - b1.0).abs() < 0.5 && (rc.1 - b1.1).abs() < 0.5 && (rc.2 - b1.2).abs() < 0.5 && (rc.3 - b1.3).abs() < 0.5 {
+      if (rc.5.0 - button_height() / 2.0).abs() < 0.01 {
+        matched_1x = true
+      } else {
+        panic("1.0x capsule button radius drifted from height/2: got \{dmath::format_double_shortest(rc.5.0)}, want \{dmath::format_double_shortest(button_height() / 2.0)}")
+      }
+    }
+  }
+  if !matched_1x { panic("button ground rect not found at 1.0x") }
+  t.set_font_scale(2.0)
+  t.draw()
+  let b = t.get(.Button, label="Check for updates").rect
+  if !(b.3 > button_height() + 1.0) { panic("expected button to grow at 2.0x: h=\{dmath::format_double_shortest(b.3)}") }
+  let want_r = b.3 / 2.0
+  let mut matched = false
+  for rc in t.drawn_rect_corners() {
+    if (rc.0 - b.0).abs() < 0.5 && (rc.1 - b.1).abs() < 0.5 && (rc.2 - b.2).abs() < 0.5 && (rc.3 - b.3).abs() < 0.5 {
+      if rc.5.0 >= want_r - 0.05 {
+        matched = true
+      } else {
+        panic("capsule button radius froze below half height: got \{dmath::format_double_shortest(rc.5.0)}, want >= \{dmath::format_double_shortest(want_r)}")
+      }
+    }
+  }
+  if !matched { panic("button ground rect not found at 2.0x") }
+  let cf = t.corner_faults()
+  if !(cf == []) { panic("2.0x capsule button corner faults: " + cf.join("; ")) }
+  let au = t.audit()
+  if !(au == []) { panic("2.0x capsule button audit failed: " + au.join("; ")) }
+  t.set_font_scale(1.0)
+  t.draw()
+  let b_back = t.get(.Button, label="Check for updates").rect
+  let mut matched_back = false
+  for rc in t.drawn_rect_corners() {
+    if (rc.0 - b_back.0).abs() < 0.5 && (rc.1 - b_back.1).abs() < 0.5 && (rc.2 - b_back.2).abs() < 0.5 && (rc.3 - b_back.3).abs() < 0.5 {
+      if (rc.5.0 - button_height() / 2.0).abs() < 0.01 {
+        matched_back = true
+      } else {
+        panic("restored 1.0x capsule button radius drifted from height/2: got \{dmath::format_double_shortest(rc.5.0)}")
+      }
+    }
+  }
+  if !matched_back { panic("button ground rect not found after returning to 1.0x") }
+}
+
+///|
+test "button_node glass_pill keeps look_corner(height/2) in Comma look and scales full capsule at 2.0x in still.fail look" {
+  ui::set_glass_solid(Some(true))
+  // 1. Touch Comma look: nav_pill_h() = 40.0, height/2 = 20.0 -> look_corner(20.0) = comma_float_corner (12.0)
+  let t_comma = ui::Tester::new(fn(_c) { }, w=390.0, h=200.0, platform=2, tree=fn(root) {
+    set_comma_look(true)
+    root.padding(.Is((24.0, 24.0, 24.0, 24.0)), loc="src/controls/button_reshape_wbtest_test.pion@ui") |> ignore
+    root.box(fn(bar) {
+      bar.row(.Is(true), loc="src/controls/button_reshape_wbtest_test.pion@ui").lends(back_bar_lent, true) |> ignore
+      button_node(bar, fn() { "Edit" }, fn() { }, loc="src/controls/button_reshape_wbtest_test.pion@ui") |> ignore
+    }, loc="src/controls/button_reshape_wbtest_test.pion@ui")
+    |> ignore
+  }, loc="src/controls/button_reshape_wbtest_test.pion@ui")
+  t_comma.draw()
+  let bc = t_comma.get(.Button, label="Edit").rect
+  let want_comma_r = look_corner(nav_pill_h() / 2.0)
+  if (want_comma_r - comma_float_corner).abs() >= 0.01 {
+    set_comma_look(false)
+    ui::set_glass_solid(Option::None)
+    panic("expected touch Comma glass_pill look_corner(nav_pill_h()/2) == comma_float_corner, got \{dmath::format_double_shortest(want_comma_r)}")
+  }
+  let mut matched_comma = false
+  for rc in t_comma.drawn_rect_corners() {
+    if (rc.0 - bc.0).abs() < 0.5 && (rc.1 - bc.1).abs() < 0.5 && (rc.2 - bc.2).abs() < 0.5 && (rc.3 - bc.3).abs() < 0.5 {
+      if (rc.5.0 - want_comma_r).abs() < 0.01 {
+        matched_comma = true
+      } else {
+        panic("Comma glass_pill button radius drifted: got \{dmath::format_double_shortest(rc.5.0)}, want \{dmath::format_double_shortest(want_comma_r)}")
+      }
+    }
+  }
+  set_comma_look(false)
+  if !matched_comma { panic("Comma glass_pill button rect not found") }
+  // 2. Desktop still.fail look: 1.0x keeps exact nav_pill_h()/2, 2.0x scales full capsule with zero corner faults
+  let t_sf = ui::Tester::new(fn(_c) { }, w=420.0, h=200.0, platform=0, tree=fn(root) {
+    set_comma_look(false)
+    root.padding(.Is((24.0, 24.0, 24.0, 24.0)), loc="src/controls/button_reshape_wbtest_test.pion@ui") |> ignore
+    root.box(fn(bar) {
+      bar.row(.Is(true), loc="src/controls/button_reshape_wbtest_test.pion@ui").lends(back_bar_lent, true) |> ignore
+      button_node(bar, fn() { "Edit" }, fn() { }, loc="src/controls/button_reshape_wbtest_test.pion@ui") |> ignore
+    }, loc="src/controls/button_reshape_wbtest_test.pion@ui")
+    |> ignore
+  }, loc="src/controls/button_reshape_wbtest_test.pion@ui")
+  t_sf.draw()
+  let b1 = t_sf.get(.Button, label="Edit").rect
+  let want_sf_1x = nav_pill_h() / 2.0
+  let mut matched_sf_1x = false
+  for rc in t_sf.drawn_rect_corners() {
+    if (rc.0 - b1.0).abs() < 0.5 && (rc.1 - b1.1).abs() < 0.5 && (rc.2 - b1.2).abs() < 0.5 && (rc.3 - b1.3).abs() < 0.5 {
+      if (rc.5.0 - want_sf_1x).abs() < 0.01 {
+        matched_sf_1x = true
+      } else {
+        panic("still.fail 1.0x glass_pill radius drifted: got \{dmath::format_double_shortest(rc.5.0)}, want \{dmath::format_double_shortest(want_sf_1x)}")
+      }
+    }
+  }
+  if !matched_sf_1x { panic("still.fail 1.0x glass_pill rect not found") }
+  t_sf.set_font_scale(2.0)
+  t_sf.draw()
+  let b2 = t_sf.get(.Button, label="Edit").rect
+  if !(b2.3 > nav_pill_h() + 1.0) { panic("expected desktop glass_pill button to grow at 2.0x: h=\{dmath::format_double_shortest(b2.3)}") }
+  let mut matched_sf_2x = false
+  for rc in t_sf.drawn_rect_corners() {
+    if (rc.0 - b2.0).abs() < 0.5 && (rc.1 - b2.1).abs() < 0.5 && (rc.2 - b2.2).abs() < 0.5 && (rc.3 - b2.3).abs() < 0.5 {
+      if rc.5.0 >= b2.3 / 2.0 - 0.05 {
+        matched_sf_2x = true
+      } else {
+        panic("still.fail 2.0x glass_pill radius froze: got \{dmath::format_double_shortest(rc.5.0)}, want >= \{dmath::format_double_shortest(b2.3 / 2.0)}")
+      }
+    }
+  }
+  ui::set_glass_solid(Option::None)
+  if !matched_sf_2x { panic("still.fail 2.0x glass_pill rect not found") }
+  let cf = t_sf.corner_faults()
+  if !(cf == []) { panic("still.fail 2.0x glass_pill corner faults: " + cf.join("; ")) }
+}
+
+///|
+test "button_node folds dynamic capsule radius into alpha binding without adding bindings" {
+  let off_fixed = signals::signal(false)
+  let t_fixed = ui::Tester::new(fn(_c) { }, w=320.0, h=120.0, platform=0, tree=fn(root) {
+    set_comma_look(false)
+    button_node(root, fn() { "Save" }, fn() { }, tone=Tone::Primary, disabled=fn() { off_fixed.get() }, corner=12.0, loc="src/controls/button_reshape_wbtest_test.pion@ui") |> ignore
+  }, loc="src/controls/button_reshape_wbtest_test.pion@ui")
+  t_fixed.check_looks(false)
+  t_fixed.draw()
+  let fixed_held = collections::opt_unwrap(ui::view_tree()).bindings_held()
+  let fixed_run = collections::arr_fold(t_fixed.tree_frames(), 0, fn(a, f) { collections::cmp_maximum(a, f.bindings) })
+
+  let off = signals::signal(false)
+  let t = ui::Tester::new(fn(_c) { }, w=320.0, h=120.0, platform=0, tree=fn(root) {
+    set_comma_look(false)
+    button_node(root, fn() { "Save" }, fn() { }, tone=Tone::Primary, disabled=fn() { off.get() }, loc="src/controls/button_reshape_wbtest_test.pion@ui") |> ignore
+  }, loc="src/controls/button_reshape_wbtest_test.pion@ui")
+  t.check_looks(false)
+  t.draw()
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let capsule_held = tree.bindings_held()
+  let capsule_run = collections::arr_fold(t.tree_frames(), 0, fn(a, f) { collections::cmp_maximum(a, f.bindings) })
+  if capsule_held != fixed_held {
+    panic("default capsule button added bindings: held=\{capsule_held}, fixed=\{fixed_held}")
+  }
+  if capsule_run != fixed_run {
+    panic("default capsule button ran extra bindings on cold open: run=\{capsule_run}, fixed=\{fixed_run}")
+  }
+
+  let find_btn = fn() -> (Double, Int64, Double) {
+    let b = t.get(.Button, label="Save").rect
+    for rc in t.drawn_rect_corners() {
+      if (rc.0 - b.0).abs() < 0.5 && (rc.1 - b.1).abs() < 0.5 && (rc.2 - b.2).abs() < 0.5 && (rc.3 - b.3).abs() < 0.5 {
+        return (rc.5.0, rc.4 & 0xFFL, b.3)
+      }
+    }
+    panic("button rect not found")
+  }
+
+  let (r0, a0, _) = find_btn()
+  if (r0 - button_height() / 2.0).abs() >= 0.01 {
+    panic("initial 1.0x radius mismatch: got \{dmath::format_double_shortest(r0)}")
+  }
+  if a0 != 0xFFL {
+    panic("initial enabled alpha mismatch: got \{a0}")
+  }
+
+  off.set(true)
+  t.run_for(dur_ms + 50.0)
+  let (r1, a1, _) = find_btn()
+  if (r1 - button_height() / 2.0).abs() >= 0.01 {
+    panic("disabled 1.0x radius drifted: got \{dmath::format_double_shortest(r1)}")
+  }
+  if !(a1 > 0L && a1 <= 125L) {
+    panic("disabled alpha did not fade: got \{a1}")
+  }
+  if tree.bindings_held() != capsule_held {
+    panic("bindings_held drifted after disable: got \{tree.bindings_held()}, want \{capsule_held}")
+  }
+
+  t.set_font_scale(2.0)
+  t.draw()
+  let (r2, a2, h2) = find_btn()
+  if !(r2 >= h2 / 2.0 - 0.05) {
+    panic("disabled 2.0x radius did not scale to full capsule: got \{dmath::format_double_shortest(r2)}, h=\{dmath::format_double_shortest(h2)}")
+  }
+  if !(a2 > 0L && a2 <= 125L) {
+    panic("disabled alpha lost on font scale change: got \{a2}")
+  }
+  if tree.bindings_held() != capsule_held {
+    panic("bindings_held drifted after 2.0x scale: got \{tree.bindings_held()}, want \{capsule_held}")
+  }
+
+  off.set(false)
+  t.run_for(dur_ms + 50.0)
+  t.set_font_scale(1.0)
+  t.draw()
+  let (r3, a3, _) = find_btn()
+  if (r3 - button_height() / 2.0).abs() >= 0.01 {
+    panic("restored 1.0x radius mismatch: got \{dmath::format_double_shortest(r3)}")
+  }
+  if a3 != 0xFFL {
+    panic("restored enabled alpha mismatch: got \{a3}")
+  }
+  if tree.bindings_held() != capsule_held {
+    panic("bindings_held drifted after restore: got \{tree.bindings_held()}, want \{capsule_held}")
+  }
+}
