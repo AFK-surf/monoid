@@ -58,7 +58,11 @@ fn stop_item(body : String) -> String {
 // `ws`. Chat `item` where one is named: taken out where it still waits for its turn, the turn under way left to go on;
 // never another's move where its own is over.
 pub fn MoveHandle::stop_reply(self : MoveHandle, lang : host_upkeep::Words, ws : String, by : String, item~ : String = "") -> host_http::Reply {
-  let stopped = if item == "" { self.stop_turn(ws,by) } else {
+  let stopped = if item == "" {
+    let cleared = self.drop_queued_ws(ws)
+    let turn = self.stop_turn(ws,by)
+    turn || cleared > 0
+  } else {
     self.drop_queued(ws,item) || (self.shown.in_turn(ws,item) && self.stop_turn(ws,by))
   }
   if stopped { move_reply(200,base_codec::json_obj([("ok",base_codec::json_bool(true))])) }
@@ -67,6 +71,8 @@ pub fn MoveHandle::stop_reply(self : MoveHandle, lang : host_upkeep::Words, ws :
 
 // station_move `stop` (tools/move.ts), for the asking session's workspace.
 fn MoveHandle::stop_tool(self : MoveHandle, lang : host_upkeep::Words, ws : String, session : String) -> Result[String,String] {
-  if !self.stop_turn(ws,session) { return Err(move_words(lang,"station.move.notRunning",[])) }
+  let cleared = self.drop_queued_ws(ws)
+  let turn = self.stop_turn(ws,session)
+  if !turn && cleared == 0 { return Err(move_words(lang,"station.move.notRunning",[])) }
   Ok(base_codec::json_stringify(base_codec::json_obj([("stopping",base_codec::json_bool(true)),("say",base_codec::json_str("The move under way stops: nothing further of it starts; a chat not yet gone goes on here, one already gone completes there. Its outcome is told as it ends."))])))
 }

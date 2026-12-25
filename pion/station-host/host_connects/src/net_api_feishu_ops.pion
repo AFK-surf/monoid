@@ -608,12 +608,13 @@ fn feishu_card_ended_text(msg_id : String, said : String) -> Option[String] {
   })
 }
 
-fn feishu_answered_card_json(question_text : String, who : String, said : String, sent~ : String = "Sent") -> base_codec::Json {
+/// A question's card once answered (feishu/cards.ts `answeredCard`): its text, and who answered what.
+fn feishu_answered_card_json(question_text : String, who : String, said : String, words : host_upkeep::Words) -> base_codec::Json {
   let els : Array[base_codec::Json] = []
   if question_text.trim() != "" {
     els.push(base_codec::json_obj([("tag", base_codec::json_str("markdown")), ("content", base_codec::json_str(question_text))]))
   }
-  let note_txt = if who != "" { who + ": " + said } else { said }
+  let note_txt = if who != "" { words.tr("station.feishu.answered", [("name", who), ("answer", said)]) } else { said }
   els.push(base_codec::json_obj([("tag", base_codec::json_str("markdown")), ("content", base_codec::json_str("<font color='grey'>" + note_txt + "</font>"))]))
   base_codec::json_obj([
     ("schema", base_codec::json_str("2.0")),
@@ -622,7 +623,7 @@ fn feishu_answered_card_json(question_text : String, who : String, said : String
       ("enable_forward", base_codec::json_bool(true)),
     ])),
     ("header", base_codec::json_obj([
-      ("title", base_codec::json_obj([("tag", base_codec::json_str("plain_text")), ("content", base_codec::json_str(sent))])),
+      ("title", base_codec::json_obj([("tag", base_codec::json_str("plain_text")), ("content", base_codec::json_str(words.tr("station.feishu.sent", [])))])),
       ("template", base_codec::json_str("green")),
     ])),
     ("body", base_codec::json_obj([("elements", base_codec::json_arr(els))])),
@@ -897,11 +898,12 @@ fn feishu_run_card_action(data : String, cfg : LiveConnectConfig, hdr : base_cod
       m2.set(msg_id, FeishuAskedCard::{ text: question_text, thread_ts, answered: true })
     })
   }
+  let who = namebook_known_person(data, "feishu", cfg.id, user).unwrap_or("")
   Some(base_codec::json_stringify(base_codec::json_obj([
     ("toast", base_codec::json_obj([("type", base_codec::json_str("success")), ("content", base_codec::json_str(w_i18n.tr("station.feishu.sent", [])))])),
     ("card", base_codec::json_obj([
       ("type", base_codec::json_str("raw")),
-      ("data", feishu_answered_card_json(question_text, "", said, sent=w_i18n.tr("station.feishu.sent", []))),
+      ("data", feishu_answered_card_json(question_text, who, said, w_i18n)),
     ])),
   ])))
 }

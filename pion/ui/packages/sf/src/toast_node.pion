@@ -311,13 +311,16 @@ pub fn toaster_node(parent : view::View, toasts : () -> Array[Toast], duration :
     }
     let sync_cover = fn() {
       if !alive.v || row_sizes.is_empty() {
+        match tall {
+          Some(s) => s.set(0.0)
+          None => ()
+        }
         cover_sig.set(Option::None)
         return
       }
       let (_, right, foot, left) = signals::untracked(fn() { v.clear() })
       let ww = signals::untracked(fn() { v.window_w() })
       let wh = signals::untracked(fn() { v.window_h() })
-      let b = signals::untracked(bottom)
       let mut max_w = 0.0
       let mut total_h = 0.0
       let mut count = 0
@@ -333,6 +336,10 @@ pub fn toaster_node(parent : view::View, toasts : () -> Array[Toast], duration :
         }
       }
       if count == 0 || total_h <= 0.0 {
+        match tall {
+          Some(s) => s.set(0.0)
+          None => ()
+        }
         cover_sig.set(Option::None)
         return
       }
@@ -341,6 +348,7 @@ pub fn toaster_node(parent : view::View, toasts : () -> Array[Toast], duration :
         Some(s) => s.set(stack_h)
         None => ()
       }
+      let b = signals::untracked(bottom)
       let stack_bottom = wh - foot - b
       let stack_top = stack_bottom - stack_h
       let avail_w = dmax(0.0, ww - left - right)
@@ -391,6 +399,10 @@ pub fn toaster_node(parent : view::View, toasts : () -> Array[Toast], duration :
     v.owns(fn() {
       alive.v = false
       row_sizes.clear()
+      match tall {
+        Some(s) => s.set(0.0)
+        None => ()
+      }
       cover_sig.set(Option::None)
     }) |> ignore
     // (while one is given, and as the last given goes out: none, nothing of it)

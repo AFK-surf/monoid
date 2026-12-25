@@ -686,6 +686,38 @@ fn replica_level_attrs(fields : base_codec::Json) -> Array[(String, TraceAttr)] 
   attrs
 }
 
+// The attributes a session's spans (`turn.run`, `agent.open`) carry, and no other: a word of a kind the station made,
+// a count, a time or a model's name.
+fn session_span_attrs(fields : base_codec::Json) -> Array[(String, TraceAttr)] {
+  let attrs : Array[(String, TraceAttr)] = []
+  let pairs = match fields {
+    Obj(kvs) => kvs
+    _ => return attrs
+  }
+  let seen : Array[String] = []
+  for kv in pairs {
+    let key = kv.0
+    if seen.contains(key) { continue }
+    let attr : Option[TraceAttr] = match (key, kv.1) {
+      ("stillfail.runtime", Str(v)) if v != "" && v.length() <= 32 => Some(StrAttr(v))
+      ("stillfail.model", Str(v)) if v != "" && v.length() <= 128 => Some(StrAttr(v))
+      ("stillfail.outcome", Str(v)) if ["done", "failed", "stopped", "cap"].contains(v) => Some(StrAttr(v))
+      ("stillfail.kind", Str(v)) if ["kick", "recover", "warm", "other"].contains(v) => Some(StrAttr(v))
+      ("error.type", Str(v)) if ["timeout", "abort", "cap", "auth", "model_unsupported", "missing", "spawn", "rpc"].contains(v) => Some(StrAttr(v))
+      ("stillfail.take_across", Bool(b)) => Some(BoolAttr(b))
+      ("stillfail.open_timeout", Bool(b)) => Some(BoolAttr(b))
+      ("stillfail.tools_count", Num(n, _)) if n >= 0.0 && n <= 9007199254740991.0 => Some(IntAttr(n.to_int64()))
+      ("stillfail.ttft_ms", Num(n, _)) if n >= 0.0 && n <= 9007199254740991.0 => Some(IntAttr(n.to_int64()))
+      _ => None
+    }
+    match attr {
+      Some(x) => { seen.push(key); attrs.push((key, x)) }
+      None => ()
+    }
+  }
+  attrs
+}
+
 /// #remote's terminal tasks and directory syncs, and the copies' `replica.level`, have separate attribute and
 /// sampling policies.
 pub fn record_trace_payload(traces : Option[Traces], payload : base_codec::Json) -> Unit {
@@ -693,8 +725,10 @@ pub fn record_trace_payload(traces : Option[Traces], payload : base_codec::Json)
     Some(t) if t.enabled && !t.closed => t
     _ => return
   }
+  let mut session = ""
   let (sync, level) = match base_codec::json_get(payload, "name") {
     Some(Str("station.task")) => (false, false)
+    Some(Str(n)) if n == "turn.run" || n == "agent.open" => { session = n; (false, false) }
     Some(Str("station.task.sync")) => (true, false)
     Some(Str("replica.level")) => (false, true)
     _ => return
@@ -722,6 +756,11 @@ pub fn record_trace_payload(traces : Option[Traces], payload : base_codec::Json)
   if level {
     let fields = base_codec::json_get(payload, "attributes").unwrap_or(base_codec::json_null())
     tr.record_internal(start_ms * 1000000L, end_ms * 1000000L, "replica.level", replica_level_attrs(fields), failed, always_keep=always_keep, slow_ms=slow_ms)
+    return
+  }
+  if session != "" {
+    let fields = base_codec::json_get(payload, "attributes").unwrap_or(base_codec::json_null())
+    tr.record_internal(start_ms * 1000000L, end_ms * 1000000L, session, session_span_attrs(fields), failed, always_keep=always_keep, slow_ms=slow_ms)
     return
   }
   let attrs : Array[(String, TraceAttr)] = []

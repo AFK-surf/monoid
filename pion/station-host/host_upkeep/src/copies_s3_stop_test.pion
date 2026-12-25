@@ -1,0 +1,128 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "station_replica"
+import "station_sys"
+
+// The S3 copies' thread as the station stops: its store connection takes the stop, what was published is noted all the
+// same, and what it is at has a name.
+
+struct SstRig {
+  rig : CaRig
+  target : station_replica::NormalizedS3Target
+  backup : station_replica::NormalizedBackupConfig
+  head : station_replica::Head
+}
+
+fn sst_rig(w : World) -> SstRig {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let config = "{\"backup\":{\"s3\":[{\"id\":\"r2\",\"name\":\"R2\",\"endpoint\":\"http://127.0.0.1:9000\",\"bucket\":\"kept\",\"prefix\":\"stillfail-backup\"," +
+  "\"accessKeyId\":\"ak\",\"secretAccessKey\":\"sk\",\"encryptionKey\":\"" + CB_KEY_HEX + "\",\"includeTranscripts\":false}]}}"
+  ca_round_must(station_sys::write_file_atomic(rig.root + "/config.json", config.to_bytes()), "config")
+  let backup = station_replica::read_backup_config(json_of(config))
+  let head = station_replica::Head::{ ..test_head(1L, [], Map::new()), workspace: "ws", origin: CA_ORIGIN, chats: 0, messages: 0 }
+  SstRig::{ rig, target: backup.s3[0], backup, head }
+}
+
+// One sync on a connection of its own, `at_put` run as the target has taken the fence for the `n`-th time in it.
+fn SstRig::sync(self : SstRig, w : World, stop : host_runtime::CancelToken, store : CloudStoreStop, at_put : (Int) -> Unit, seen : Array[String] = []) -> (Result[Int, S3Failure], Int64) {
+  let send = self.rig.bucket.send(self.target.bucket)
+  let mut puts = 0
+  let client = station_replica::S3Client::new(self.target, fn() { 1700000000000L }, fn(method, url, headers, body) {
+    for n in host_mesh::owner_threads().still_running() { seen.push(n) }
+    let got = send(method, url, headers, body)
+    if method == "PUT" && url.contains("fence.enc") { puts += 1; at_put(puts) }
+    got
+  })
+  let key = base_codec::hex_decode(self.target.encryption_key).unwrap_or(Bytes::new(0))
+  let level = S3Level::{ client: client, key: key, base: station_replica::s3_known_base(self.target.prefix, key, "ws", CA_ORIGIN), stop: stop, sink: None }
+  let stamp = live_ok(live_stamp(self.rig.db, "ws", self.target, CA_ORIGIN, fn() { self.backup }))
+  let mut told = 0L
+  let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(1)
+  let got = live_sync(w, self.rig.root, level, self.head, stamp, exports, fn(to : Int64) -> Unit { told = to }, fn(_ : Int64) -> Unit { () }, None, fn(_ : LiveReceipt) -> Unit { () }, store)
+  (got, told)
+}
+
+// The first sync there: it claims the origin, which the next one publishes under.
+fn SstRig::claim(self : SstRig, w : World) -> Unit {
+  let (got, told) = self.sync(w, host_runtime::CancelToken::new(), CloudStoreStop::new(), fn(_) { () })
+  ca_round_must(got is Err(e) && e.reason == "refresh" && told == 0L && self.pins() == 1, "claimed: " + sst_said(got))
+}
+
+fn SstRig::pins(self : SstRig) -> Int { cb_count(self.rig.db, "SELECT COUNT(*) AS c FROM cloud_fence_pins") }
+
+fn sst_said(r : Result[Int, S3Failure]) -> String { match r { Ok(n) => "ok " + n.to_string(); Err(e) => e.reason + ": " + e.why } }
+
+test "copies s3 stop: the store is written no more once it is said, and the next process publishes" (w : World) {
+  let r = sst_rig(w)
+  let stop = host_runtime::CancelToken::new()
+  let store = CloudStoreStop::new()
+  // (the origin claimed there, nothing of the copy published: its pin is found again from the target)
+  let (got, told) = r.sync(w, stop, store, fn(_) { host_runtime::cancel(stop); store.say() })
+  ca_round_must(got.is_err() && told == 0L, "cut short: " + sst_said(got))
+  ca_round_must(r.pins() == 0, "a write after the stop")
+  let said : Array[String] = []
+  for _ in 0..<2 {
+    let (next, to) = r.sync(w, host_runtime::CancelToken::new(), CloudStoreStop::new(), fn(_) { () })
+    said.push(sst_said(next) + " " + to.to_string())
+  }
+  ca_round_must(said[1] == "ok 0 1", "the next process: " + said.join(", "))
+  r.rig.db.close()
+  ca_cleanup(r.rig.root)
+}
+
+test "copies s3 stop: a copy published as the stop comes is noted here, so the next process need not read it back" (w : World) {
+  let r = sst_rig(w)
+  r.claim(w)
+  let stop = host_runtime::CancelToken::new()
+  let store = CloudStoreStop::new()
+  let (got, told) = r.sync(w, stop, store, fn(n) { if n == 1 { host_runtime::cancel(stop); store.say() } })
+  ca_round_must(told == 1L, "published, and said so: " + sst_said(got))
+  let (next, to) = r.sync(w, host_runtime::CancelToken::new(), CloudStoreStop::new(), fn(_) { () })
+  ca_round_must(sst_said(next) == "ok 0" && to == 1L, "gone on from what was published: " + sst_said(next))
+  r.rig.db.close()
+  ca_cleanup(r.rig.root)
+}
+
+test "copies s3 stop: what a sync asks of its target is always within a named step" (w : World) {
+  let r = sst_rig(w)
+  r.claim(w)
+  let seen : Array[String] = []
+  let (got, _) = r.sync(w, host_runtime::CancelToken::new(), CloudStoreStop::new(), fn(_) { () }, seen=seen)
+  ca_round_must(sst_said(got) == "ok 0", sst_said(got))
+  let names = seen.join(",")
+  for step in ["catalog", "commit"] { ca_round_must(names.contains("copies_s3:" + step), step + " in " + names) }
+  ca_round_must(COPIES_S3_STEPS.during("again", fn() { host_mesh::owner_threads().still_running() }).join(",").contains("copies_s3:again"), "and out of them")
+  r.rig.db.close()
+  ca_cleanup(r.rig.root)
+}
+
+test "copies s3 stop: a cut upload's parts are let go of with the rest of the stop's cleanup, by name" (w : World) {
+  station_sys::set_world(w)
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  ca_round_must(lfd >= 0, "listen")
+  let url = "http://127.0.0.1:" + tcp_local_port(w, lfd).to_string() + "/kept/a?uploadId=u"
+  let store = CloudStoreStop::new()
+  let done : Channel[Unit] = Channel::new(1)
+  let running : Mutex[String] = Mutex::new("")
+  let mut got : Result[station_replica::S3HttpResponse, String] = Err("")
+  scope(w, fn(s) -> Unit {
+    // (a target that takes the request and never answers)
+    spawn(s, fn() -> Unit {
+      let fd = tcp_accept(w, lfd)
+      let _ = running.lock()
+      running.set(host_mesh::owner_threads().still_running().join(","))
+      running.unlock()
+      store.say_now()
+      let _ = done.recv()
+      let _ = tcp_close(w, fd)
+    })
+    got = s3_sync_abort(w, Some(store), "DELETE", url, Map::new(), Bytes::new(0))
+    let _ = done.send(())
+  })
+  let _ = tcp_close(w, lfd)
+  let named = running.with_lock(fn(n) { n })
+  ca_round_must(named.contains("copies_s3:abort"), "named: " + named)
+  ca_round_must(got is Err(e) && e == "S3 request cancelled", "it ended before its own limit: " + (match got { Err(e) => e; Ok(a) => a.status.to_string() }))
+}

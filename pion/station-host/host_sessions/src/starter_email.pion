@@ -121,14 +121,14 @@ fn starter_email_settle(job : StarterEmailJob, got : Option[String], now_ms : In
 
 // What a Comma Task's message says of its author (comma/surface.ts `learn`), kept where whose a session is is read: a
 // person (`user` their Comma id) by the email it gives, or none when it gives none; an agent (`agent:<id>`) is no one.
-// When `data` is non-empty, also persists the person/agent to `<data>/comma-names.json`.
-fn comma_learn_author(connect : String, user : String, author : base_codec::Json, data~ : String = "", now~ : Int64 = 0L) -> Unit {
+// `member`: what a person it says no name of is called. When `data` is non-empty, also persists the person/agent to `<data>/comma-names.json`.
+fn comma_learn_author(connect : String, user : String, author : base_codec::Json, data~ : String = "", now~ : Int64 = 0L, member~ : String = "") -> Unit {
   if connect == "" || user == "" { return }
   let raw_kind = field(author, "kind").trim()
   let email = if raw_kind == "person" { field(author, "email").trim() } else { "" }
   if data != "" {
     let raw_name = field(author, "name").trim()
-    let name = if raw_name != "" { raw_name } else if raw_kind == "person" { "Member" } else { "Comma" }
+    let name = if raw_name != "" { raw_name } else if raw_kind == "person" { member } else { "Comma" }
     let picture = field(author, "picture").trim()
     let ts_now = if now > 0L { now } else { host_shim::wall_ms() }
     host_connects::comma_learn_person(data, connect, user, name, email, picture, ts_now)

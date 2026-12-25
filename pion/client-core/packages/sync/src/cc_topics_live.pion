@@ -293,7 +293,7 @@ fn ClientCore::evaluate_sessions_topic(self : ClientCore, id : Int64, topic : pr
   let c = self.station_clock()
   let out : Array[base_codec::Json] = []
   let profile = self.chat_profile_reader(st)
-  for s in store::sessions_listed(self.db, st) {
+  for s in self.transcripts.sessions_rows.list(self.db, st) {
     out.push(present::as_shaped("Session", present::present_times(self.session_shown_of(s, c, profile), c)))
   }
   Some(protocol::CoreEvent::Value(id, base_codec::json_arr(out), None))

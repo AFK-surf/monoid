@@ -753,7 +753,8 @@ fn pace_v2_answer(v1 : base_codec::Json, since_rev : String) -> base_codec::Json
 }
 
 // P1-2 R5: Build canonical `station_drivers::Profile` from config.json object and delegate runtime derivation to `station_drivers::profile_runtimes`.
-fn driver_profile_of_json(p : base_codec::Json) -> station_drivers::Profile {
+fn driver_profile_of_json(entry : base_codec::Json) -> station_drivers::Profile {
+  let p = host_upkeep::pool_run_profile(entry)
   let id = field(p, "id")
   let raw_rt = field(p, "runtime").trim()
   let access = prop(p, "access")
@@ -776,6 +777,7 @@ fn driver_profile_of_json(p : base_codec::Json) -> station_drivers::Profile {
     acp: station_drivers::acp_spec(prop(p,"acp")),
     models: string_items(prop(p, "models")),
     allowed_models: station_drivers::profile_allowed_models(p),
+    models_off_here: station_drivers::profile_models_off_here(p),
     borrowed: is_borrowed(p),
     access_kind: station_drivers::access_kind_from_str(kind),
     access_key: field(access, "key"),
@@ -902,6 +904,19 @@ fn release_profile_slot(box : host_runtime::Mailbox[Request], ask : host_mesh::M
   if reserved { if box.send(Request::ProfileCreated("", ask, true, "")) { wake() } }
 }
 
+// What a profile added with no name is called (accounts/index.ts `newProfile`), in the asker's words.
+fn unnamed_profile_label(words : host_upkeep::Words, runtime : String, kind : String, access : base_codec::Json) -> String {
+  match kind {
+    "opencode-go" => "OpenCode Go"
+    "anthropic-api" => "Anthropic API"
+    "api-provider" => {
+      let dp = driver_profile_of_json(base_codec::json_obj([("id", base_codec::json_str("cand")), ("access", access)]))
+      match station_drivers::api_source(station_drivers::profile_via(dp)) { Some((src, _)) => src.name; None => field(access, "provider").trim() }
+    }
+    _ => words.tr("station.profile.envName", [("runtime", machine_runtime_label(runtime))])
+  }
+}
+
 fn ProfileCreateJob::run(self : ProfileCreateJob, w : World) -> Unit {
   if host_runtime::cancelled(self.stop) {
     release_profile_slot(self.box, self.ask, self.reserved)
@@ -918,8 +933,9 @@ fn ProfileCreateJob::run(self : ProfileCreateJob, w : World) -> Unit {
     }
     false
   }
+  let words = words_in(w,self.data,machine_lang(self.ask))
   // The same machine login must not gain a second set of workspace permissions.
-  let duplicate = if edition == "" { "" } else { words_in(w,self.data,machine_lang(self.ask)).tr("station.machine.alreadyUsed", []) }
+  let duplicate = if edition == "" { "" } else { words.tr("station.machine.alreadyUsed", []) }
   if edition != "" {
     let refused = match open_local_config(w, self.data) {
       Ok(cfg) if in_use(values(prop(cfg, "profiles"))) => Some((409, duplicate))
@@ -946,7 +962,7 @@ fn ProfileCreateJob::run(self : ProfileCreateJob, w : World) -> Unit {
     ("home", base_codec::json_str("homes/" + trial_id)),
     ("access", access),
   ]
-  let mut label = self.label
+  let mut label = if field(body,"name").trim() != "" { self.label } else { unnamed_profile_label(words,self.runtime,self.kind,access) }
   let mut initial_check = ""
   if self.runtime == "acp" {
     candidate_fields.push(("acp",prop(body,"acp")))
@@ -960,13 +976,13 @@ fn ProfileCreateJob::run(self : ProfileCreateJob, w : World) -> Unit {
       Err(detail) => {
         let _ = (station_jobs::sys_fs().remove_dir_all)(trial_home)
         release_profile_slot(self.box, self.ask, self.reserved)
-        self.ask.answer(400,"application/json",base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(detail))])))
+        self.ask.answer(400,"application/json",base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(words.tr("station.profile.checkFailed",[("detail",detail)])))])))
         return
       }
     }
   }
   let candidate = base_codec::json_obj(candidate_fields)
-  let (stored_access, served_models) = match profile_create_preflight(w, self.stop, self.data, self.kind, candidate, access) {
+  let (stored_access, served_models) = match profile_create_preflight(w, self.stop, self.data, self.kind, candidate, access, words) {
     Ok(v) => v
     Err(detail) => {
       // P2-3: Always clean up temporary homes/new-* directory on probe failure.

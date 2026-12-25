@@ -102,6 +102,38 @@ fn MoveHandle::drop_queued(self : MoveHandle, ws : String, item : String) -> Boo
   }
 }
 
+// All chats waiting in `ws` taken out of the queue: how many were dropped.
+fn MoveHandle::drop_queued_ws(self : MoveHandle, ws : String) -> Int {
+  let dropped = self.shown.queued.with_lock(fn(xs) {
+    let gone : Array[QueuedMove] = []
+    let kept : Array[QueuedMove] = []
+    for q in xs {
+      if q.ws == ws {
+        self.shown.end(queued_key(q.item))
+        gone.push(q)
+      } else {
+        kept.push(q)
+      }
+    }
+    if gone.length() > 0 {
+      xs.clear()
+      for q in kept { xs.push(q) }
+    }
+    gone.to_imm()
+  })
+  for q in dropped {
+    match q.wait_done {
+      Some(ch) => {
+        let _ = ch.send(base_codec::json_stringify(base_codec::json_obj([
+          ("done",base_codec::json_arr([])),("refused",base_codec::json_arr([])),("stopped",base_codec::json_arr([named(q.item)])),("failed",base_codec::json_null()),
+        ])))
+      }
+      None => ()
+    }
+  }
+  dropped.length()
+}
+
 // Whether `key`, as shown moving, has session `session` going with it.
 fn MovingOut::holds(self : MovingOut, key : String, session : String) -> Bool {
   self.chats.with_lock(fn(m) { match m.get(key) { Some(c) => c.sessions.contains(session); None => false } })

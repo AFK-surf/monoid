@@ -966,22 +966,7 @@ fn fdesk_holding(hold : Array[Bool], held : Array[(Bool) -> Unit]) -> (ui::Teste
     guard name == "wsRecords" else { return tp }
     let over = slots.get()
     guard !over.is_empty() else { return tp }
-    let rows : Array[codec::Json] = match settings::field(tp.value, "rows") { Some(codec::Json::Array(a)) => a.copy(); _ => [] }
-    let mut out = rows
-    for sl in over {
-      out = collections::arr_filter(out, fn(r) { frow_key(r) != sl.1 })
-      if settings::text(Some(sl.2), "op") == "upsert" {
-        match sl.2 {
-          codec::Json::Object(m) => {
-            let c = m.copy()
-            c.remove("op") |> ignore
-            out.push(codec::Json::Object(c))
-          }
-          _ => ()
-        }
-      }
-    }
-    let v = match tp.value { Some(codec::Json::Object(m)) => { let c = m.copy(); c.set("rows", codec::Json::Array(out)); codec::Json::Object(c) }; _ => codec::Json::Object(collections::ordered_map_from_array([("rows", codec::Json::Array(out))])) }
+    let v = sffixture::fix_records_topic(params, going=collections::arr_map(over, fn(sl) { sl.2 }))
     sfbase::Topic::{ ..tp, value: Some(v), version: tp.version * 1000 + writes[0] * 10 + over.length() }
   }, call: fn(name, params, done) {
     if hold[0] && name == "wsRecords.batch" && settings::text(Some(params), "workspace") == "ws1" {
@@ -1848,5 +1833,28 @@ test "大屏 远程's band under a mouse at 1.3x, 1.5x and 2x, in either look: i
       t.set_font_scale(1.0)
       sf::set_comma_look(false)
     }
+  }
+}
+
+///|
+test "the made-up records are listed by the kinds asked as the core lists them" {
+  sffixture::fix_records_seed("")
+  let op = fn(kind : String, id : String, body : Array[(String, codec::Json)]) {
+    settings::obj([("op", settings::str("upsert")), ("kind", settings::str(kind)), ("scope", settings::str("team")), ("id", settings::str(id)), ("rank", settings::str("V")), ("body", settings::obj(body))])
+  }
+  let going = [
+    op("station_folder", "sf1", [("name", settings::str("GPU"))]), op("station_item", "st1", [("folderId", settings::str("sf1")), ("station", settings::str("st1"))]),
+    op("remote_folder", "rf1", [("name", settings::str("Ops"))]),
+  ]
+  for c in [
+    ("station_folder,station_item", "sf1 st1"), ("station_folder", "sf1"), ("station_folder,other_kind", "sf1"), ("remote_folder,remote_item", "rf1"), ("", "rf1"),
+    ("station_folder,remote_folder", "rf1"), ("other_kind", ""), ("Not a kind", ""),
+  ] {
+    let v = Some(sffixture::fix_records_topic(collections::ordered_map_from_array([("kinds", settings::str(c.0))]), going~))
+    let ids : Array[String] = []
+    for k in ["folders", "items"] {
+      if settings::field(v, k) is Some(codec::Json::Array(rows)) { for r in rows { ids.push(settings::text(Some(r), "id")) } }
+    }
+    if ids.join(" ") != c.1 { panic("kinds=" + c.0 + ": " + ids.join(" ")) }
   }
 }

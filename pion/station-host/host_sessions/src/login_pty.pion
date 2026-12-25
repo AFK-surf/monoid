@@ -135,6 +135,19 @@ fn spawn_login_child(
   }
 }
 
+// What station_devices refuses a login's request for, as Node says it (logins/index.ts), in `lang` ("" the station's);
+// what Node says otherwise, as it is.
+fn login_said(data : String, lang : String, why : String) -> String {
+  let key = match why {
+    "no such login" => "station.machineLogin.unknown"
+    "only a failed login can be started again" => "station.machineLogin.notAgain"
+    "this login has ended" | "login has ended" => "station.machineLogin.ended"
+    "bad command" => "station.machineLogin.badCommand"
+    _ => return why
+  }
+  if lang == "" { login_i18n(data, key, []) } else { host_upkeep::words_for(lang).tr(key, []) }
+}
+
 fn login_i18n(data : String, key : String, vars : Array[(String, String)]) -> String {
   let lang = match host_native::config_snapshot(data) {
     Ok(raw) => match base_codec::json_parse(raw.raw) {

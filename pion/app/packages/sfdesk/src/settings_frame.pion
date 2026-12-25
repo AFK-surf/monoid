@@ -125,7 +125,7 @@ pub fn settings_fixture(src : sfbase::Source, core : settings::Core) -> Unit {
     // (Willow's 全部迁移 asked: its ⋯'s, over its page of 迁移, Maple chosen)
     // (Willow's 全部迁移 asked: its ⋯'s, over its page of 迁移, Maple chosen)
     "move-all" =>
-    sfpages::station_move_all_confirm(core, "ws1/st1", settings::move_of(core, "ws1/st1", "st2", "").value, false)
+    sfpages::station_move_all_confirm(core, "ws1/st1", sfbase::station_move_of(settings::move_of(core, "ws1/st1", "st2", "").value), false)
     _ => ()
   }
 }

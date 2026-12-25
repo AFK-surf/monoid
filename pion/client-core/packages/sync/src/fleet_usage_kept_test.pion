@@ -117,22 +117,11 @@ fn fuk_key(core : ClientCore) -> String {
 fn fuk_mark(core : ClientCore) -> Unit {
   let key = fuk_key(core)
   let kept = match core.usage_memo.view_cache.get(key) { Some(k) => k; None => panic("kept") }
-  let tiles = present::cj_arr(kept.core.view, "tiles")
-  let marked : Array[base_codec::Json] = []
-  for i in 0..<tiles.length() {
-    marked.push(if i == 0 { present::cj_with(tiles[i], "value", base_codec::json_str("FUK-MARK")) } else { tiles[i] })
-  }
+  let marked = kept.view.tiles.items.to_array()
+  marked[0] = core_bus::TypedUsageTile::{ ..marked[0], value: "FUK-MARK" }
   core.usage_memo.view_cache.set(key, UsageViewKept::{
-    days: kept.days,
-    today: kept.today,
-    offset: kept.offset,
-    lang: kept.lang,
-    me_sig: kept.me_sig,
-    members_rev: kept.members_rev,
-    account_meta_sig: kept.account_meta_sig,
-    sources_sig: kept.sources_sig,
-    allowances_kept: None,
-    core: present::UsageViewCore::{ view: present::cj_with(kept.core.view, "tiles", base_codec::json_arr(marked)), spent_by: kept.core.spent_by },
+    ..kept,
+    view: core_bus::TypedUsageView::{ ..kept.view, tiles: core_bus::Rows::of(marked) },
   })
 }
 

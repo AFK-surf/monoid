@@ -39,7 +39,7 @@ test "share(pre-renew): a Claude login asked to renew ahead with 60m 30s left is
         Err(_) => Err("missing creds")
       }
     },
-    fn(_kc : Bool, text : String) -> Bool { station_sys::write_file_atomic(dir + "/.credentials.json", text.to_bytes(), mode=384) },
+    fn(_kc : Bool, text : String) -> Result[Unit, String] { if station_sys::write_file_atomic(dir + "/.credentials.json", text.to_bytes(), mode=384) { Ok(()) } else { Err(CLAUDE_UNSAVED) } },
     fn(_hdrs : Array[(String, String)], body : String) -> Result[(Int, String), String] {
       posts += 1
       debug_assert(body.contains("ref-ok"), "the refresh token is sent")

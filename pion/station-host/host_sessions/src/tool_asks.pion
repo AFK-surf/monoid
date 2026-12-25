@@ -29,8 +29,8 @@ enum ToolAnswer {
   AnswerRead(String,String,String,String,String)
   // (who the chat is to answer to from now on: kept here before it is told)
   AnswerLeader(String)
-  // (the chat as it was named, and the grant that goes with a message to one another workspace shares)
-  AnswerSent(String,XshareSending)
+  // (the chat as it was named, its key there, and the grant that goes with a message to one another workspace shares)
+  AnswerSent(String,String,XshareSending)
   AnswerOpened(PeerOpening)
   // (to the first message of a chat opened there, and what its station said as it opened it)
   AnswerFirst(PeerOpening,String)
@@ -75,9 +75,9 @@ fn ToolAsk::told(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String]) -> 
       remember_peer_leader(self.call,self.station,mode,answer.json())?
       text_from_peer(answer)
     }
-    AnswerSent(to,sending) => {
+    AnswerSent(to,key,sending) => {
       match self.call.xshare { Some(x) => x.sent(sending,got.is_ok(),stop=self.call.stop); None => () }
-      match got { Ok(_) => Ok("Sent to "+to+"."); Err(e) => Err(asked_unheard(e)) }
+      match got { Ok(a) => { letter_kept(self.call,to,key,a.json()); Ok("Sent to "+to+".") }; Err(e) => Err(asked_unheard(e)) }
     }
     AnswerFirst(opening,made) => match got { Ok(_) => Ok(opening.told(tool_json(made))); Err(e) => Err(opening.unsent(tool_json(made),e)) }
     AnswerOpened(_) => Err(got?.result)
@@ -94,14 +94,14 @@ fn ToolAsk::next(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String], sto
 
 // Whether the answer changes what is kept here, so it is taken in even with nobody left to tell.
 fn ToolAsk::keeps(self : ToolAsk) -> Bool {
-  match self.answer { AnswerLeader(_) | AnswerSent(_,_) | AnswerOpened(_) => true; _ => false }
+  match self.answer { AnswerLeader(_) | AnswerSent(_,_,_) | AnswerOpened(_) => true; _ => false }
 }
 
 // Whether `told` may ask for more or writes what it was answered, and so is a worker's.
 fn ToolAsk::for_worker(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String]) -> Bool {
   match (self.answer, got) {
     (AnswerLeader(_), Ok(_)) | (AnswerOpened(_), Ok(_)) => true
-    (AnswerSent(_,sending), _) => sending.grant != ""
+    (AnswerSent(_,_,sending), _) => sending.grant != ""
     (AnswerRead(_,_,_,_,args), Ok(a)) => values(prop(a.json(),"files")).length() > 0 || string_items(prop(tool_json(args),"fetch")).length() > 0
     _ => false
   }

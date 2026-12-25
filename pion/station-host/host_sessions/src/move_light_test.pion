@@ -243,6 +243,30 @@ test "light move stop and timeout send CancelHandoff pre-commit, preserve Unknow
   )
   debug_assert(out_moved is LightMoveOutcome::Moved, "unknown resolves to Moved when left() confirms commit")
 
+  // A cancelled handoff that replies with an error while stopping (and not left) settles Stopped, not Failed.
+  let out_stopped_reply = run_light_move_outcome(
+    lang,
+    fn() -> Result[Unit, String] { Ok(()) },
+    fn() -> Result[Unit, String] { Ok(()) },
+    fn() -> Unit { () },
+    fn() -> LightMoveSendResult { LightMoveSendResult::Replied(host_http::Reply::{ status: 500, body: "{\"error\":\"station stopping\"}" }) },
+    fn() -> Bool { false },
+    fn() -> Unit { () },
+    stopping=fn() -> Bool { true },
+  )
+  debug_assert(out_stopped_reply is LightMoveOutcome::Stopped, "error reply while stopping and !left() settles Stopped")
+  let out_failed_reply = run_light_move_outcome(
+    lang,
+    fn() -> Result[Unit, String] { Ok(()) },
+    fn() -> Result[Unit, String] { Ok(()) },
+    fn() -> Unit { () },
+    fn() -> LightMoveSendResult { LightMoveSendResult::Replied(host_http::Reply::{ status: 500, body: "{\"error\":\"station stopping\"}" }) },
+    fn() -> Bool { false },
+    fn() -> Unit { () },
+    stopping=fn() -> Bool { false },
+  )
+  debug_assert(out_failed_reply is LightMoveOutcome::Failed(_), "error reply when not stopping settles Failed")
+
   // cancel_in_flight_handoff cancels pre-commit token and is a no-op once cleared post-commit.
   let owner = wt_test_owner(dir)
   let ctok = host_runtime::CancelToken::child(owner.stop)

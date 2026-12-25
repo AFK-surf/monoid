@@ -6,6 +6,7 @@
 // (e) workspace drop clears in-memory cache and state.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "present"
 import "protocol"
@@ -68,8 +69,11 @@ fn csr_eval_recap(core : ClientCore, ws : String) -> base_codec::Json {
     params: [("scope", base_codec::json_str(ws)), ("year", base_codec::json_int(2026))],
   }
   match core.evaluate_usage_recap_topic(99L, t) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
-    _ => panic("evaluate_usage_recap_topic returned no Value")
+    Some(protocol::CoreEvent::View(_, v)) => match base_codec::json_parse(core_bus::view_text(v).1) {
+      base_codec::JsonParseResult::Ok(j) => j
+      _ => panic("the recap's text")
+    }
+    _ => panic("evaluate_usage_recap_topic returned no View")
   }
 }
 

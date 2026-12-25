@@ -1,6 +1,7 @@
 import "host_runtime"
 import "host_upkeep"
 import "proc"
+import "station_sys"
 
 // A runner (an agent's, a Codex app-server's, a model server's) spawned in the agents' cgroup scope where there is one,
 // as station/src/agents/runner.ts `startRunner` does: the same pid, group and stdout, its marker in the runner's
@@ -40,7 +41,8 @@ fn scoped_runner(w : World, data : String, dir : String, id : String, argv : Arr
 /// one is spawned again as before.
 fn runner_spawn_attach(w : World, data : String, dir : String, id : String, argv : Array[String], options : proc::SpawnOptions, stop : host_runtime::CancelToken, still : () -> Bool) -> Result[(proc::Child, AttachOutcome), String] {
   let start_key = host_upkeep::runner_start_begin(dir, id)
-  let res = runner_spawn_attach_inner(w, data, dir, id, move argv, move options, stop, still)
+  // (lower than the station, the runtime it starts and what that starts too: station_sys nice.pion)
+  let res = runner_spawn_attach_inner(w, data, dir, id, station_sys::niced(argv), move options, stop, still)
   host_upkeep::runner_start_end(start_key)
   res
 }

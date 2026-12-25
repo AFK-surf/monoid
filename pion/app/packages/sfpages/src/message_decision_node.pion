@@ -1157,7 +1157,7 @@ fn chat_move_failed_node(v : view::View, src : sfbase::Source, here : MessageNod
       r.show(light, at_once=true, fn(l) { link(l, false) }, loc="src/sfpages/message_decision_node.pion@stillfail")
       link(r, true)
     }, loc="src/sfpages/message_decision_node.pion@stillfail")
-    sfbase::toast_keeps_off(card)
+    sfbase::toast_keeps_off(card, chat=Some((here.station, here.session)))
   }, loc="src/sfpages/message_decision_node.pion@stillfail")
   |> ignore
 }

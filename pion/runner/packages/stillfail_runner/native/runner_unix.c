@@ -365,7 +365,8 @@ typedef struct {
   uint8_t *p;
   size_t off, end, cap;
 } Queue;
-static Queue in, rx, tx;
+static Queue in, rx, tx, late;
+static const uint8_t *message;
 static int length;
 static bool lost, rx_eof;
 static int append(Queue *q, const void *p, size_t n) {
@@ -434,7 +435,26 @@ int rr_send(const uint8_t *b, int n) {
   }
   return k == n ? 0 : 1;
 }
+// Lets the connection go, keeping what had arrived of it for LATE: up to its last whole line. Only what is there now is
+// read, so a station that still writes holds up nothing.
 static void reset(void) {
+  int there = 0;
+  if (client >= 0 && ioctl(client, FIONREAD, &there))
+    there = 0;
+  while (there > 0) {
+    uint8_t b[4096];
+    ssize_t n = read(client, b, there < (int)sizeof b ? (size_t)there : sizeof b);
+    if (n < 0 && errno == EINTR)
+      continue;
+    if (n <= 0 || append(&rx, b, n))
+      break;
+    there -= n;
+  }
+  while (rx.end > rx.off && rx.p[rx.end - 1] != '\n')
+    rx.end--;
+  Queue spare = late;
+  late = rx;
+  rx = spare;
   closefd(&client);
   rx.end = rx.off = tx.end = tx.off = 0;
   lost = rx_eof = false;
@@ -485,16 +505,17 @@ static int reap(void) {
 int rr_code(void) { return WIFSIGNALED(status) ? -1 : WEXITSTATUS(status); }
 const char *rr_sig(void) { return sig_name(WTERMSIG(status)); }
 int rr_len(void) { return length; }
-const uint8_t *rr_data(void) { return rx.p + rx.off - length; }
-static int line(bool end) {
-  if (rx.end == rx.off)
+const uint8_t *rr_data(void) { return message; }
+static int line(Queue *from, bool end) {
+  if (from->end == from->off)
     return 0;
-  uint8_t *p = rx.p + rx.off, *q = memchr(p, '\n', rx.end - rx.off);
+  uint8_t *p = from->p + from->off, *q = memchr(p, '\n', from->end - from->off);
   if (!q && !end)
     return 0;
-  length = q ? (size_t)(q - p) + 1 : rx.end - rx.off;
-  rx.off += length;
-  return MESSAGE;
+  length = q ? (size_t)(q - p) + 1 : from->end - from->off;
+  from->off += length;
+  message = p;
+  return from == &late ? LATE : MESSAGE;
 }
 static int keep(int i, uint8_t *b, int n, uint64_t at) {
   for (int k = 0; k < n;) {
@@ -548,6 +569,8 @@ static int pump(int i, uint8_t *b, uint64_t at) {
 }
 int rr_poll(uint8_t *b, uint64_t out, uint64_t err, int ms) {
   static int turn;
+  if (line(&late, false))
+    return LATE;
   if (lost) {
     reset();
     return DISCONNECT;
@@ -566,7 +589,7 @@ int rr_poll(uint8_t *b, uint64_t out, uint64_t err, int ms) {
     if (ms < 0 || left < ms)
       ms = left;
   }
-  // Give a replacement connection and child exit priority over buffered requests.
+  // Give a replacement connection and child exit priority over buffered requests, which reset() then keeps.
   enum { RX_DRAIN_CAP = 1024 * 1024 };
   bool buffered = !tx.end && (rx_eof || (rx.end > rx.off && memchr(rx.p + rx.off, '\n', rx.end - rx.off)));
   // Keep draining client control frames while tx is backpressured so a small Unix socket buffer
@@ -600,7 +623,7 @@ int rr_poll(uint8_t *b, uint64_t out, uint64_t err, int ms) {
   if (p[4].revents)
     feed();
   if (buffered) {
-    if (line(rx_eof))
+    if (line(&rx, rx_eof))
       return MESSAGE;
     if (rx_eof) {
       reset();
@@ -647,12 +670,12 @@ int rr_poll(uint8_t *b, uint64_t out, uint64_t err, int ms) {
       if (k < 0 && (errno == EAGAIN || errno == EINTR))
         return TICK;
       if (k <= 0 || append(&rx, b, k)) {
-        if (!k && line(true))
+        if (!k && line(&rx, true))
           return MESSAGE;
         reset();
         return DISCONNECT;
       }
-      if (line(false))
+      if (line(&rx, false))
         return MESSAGE;
     }
   }

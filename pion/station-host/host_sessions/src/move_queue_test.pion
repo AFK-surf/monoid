@@ -79,3 +79,28 @@ test "move queue: it is bounded, and one that waited keeps its workspace" (w : W
   debug_assert(mq_move(m,"more") == 409 && mq_stage(m,"more") == "none","full")
   debug_assert(m.stop_reply(w18s_en_words(),"ws-2","sam@example.com",item="q1").status == 409 && mq_stage(m,"q1") == "queued","another workspace stops none of it")
 }
+
+test "move queue: stop without item clears queued items for the same workspace only" (w : World) {
+  station_sys::set_world(w)
+  let m = idle_mover()
+  let lang = w18s_en_words()
+  let ch2 : Channel[String] = Channel::new(1)
+  let ch_other : Channel[String] = Channel::new(1)
+  debug_assert(mq_move(m,"k1") == 202 && mq_next(m) == "k1","k1 runs")
+  debug_assert(mq_move(m,"k2",wait_done=ch2) == 202,"k2 waits in ws")
+  let other_turn = MoveTurn::Go("st-b","Birch","ws-2","chats","other","sam@example.com",false,false,Some(ch_other),false,"without",false,true)
+  let other_q = QueuedMove::{data:station_sys::tmpdir() + "/move-queue-test",ws:"ws-2",item:"other",to:"st-b",to_name:"Birch",turn:other_turn,wait_done:Some(ch_other),cut:"cut"}
+  debug_assert(m.take_or_queue(lang,other_q,["other"]).status == 202,"other waits in ws-2")
+  // stop_reply without item drops k2, stops k1, leaves ws-2's queued item intact.
+  debug_assert(m.stop_reply(lang,"ws","lin@example.com").status == 200,"stop ws")
+  debug_assert(m.stopping(),"k1 turn marked stopping")
+  debug_assert(mq_stage(m,"k2") == "none","k2 cleared")
+  debug_assert(ch2.try_recv() is Ok(Some(s)) && s.contains("\"stopped\""),"k2 waiter notified")
+  // stop_tool for ws-2 (which has only a queued item while ws holds the turn) succeeds and drops ws-2's queue.
+  debug_assert(m.stop_tool(lang,"ws-2","s-2") is Ok(_),"stop_tool clears ws-2 queue")
+  debug_assert(ch_other.try_recv() is Ok(Some(s)) && s.contains("\"stopped\""),"ws-2 waiter notified")
+  debug_assert(m.stop_tool(lang,"ws-2","s-2") is Err(_),"nothing left in ws-2")
+  m.shown.forget_asked("ws")
+  m.release_turn()
+  debug_assert(mq_next(m) == "","no queued move started after stop")
+}

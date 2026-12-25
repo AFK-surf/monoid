@@ -181,7 +181,8 @@ fn TranscriptLengthsGatherer::note(self : TranscriptLengthsGatherer, db : sql_db
 /// Applies an off-actor `TranscriptLengthsReader` result if its monotonic `version` is still current
 /// (drops stale reads superseded by newer refreshes, `note()`, or `clear`).
 fn TranscriptLengthsGatherer::apply_read(self : TranscriptLengthsGatherer, db : sql_db::Db, key : String, version : Int64, n : Int64, now_mono : Int64, w~ : Option[World] = None) -> Bool {
-  if self.versions.get(key) != Some(version) { return false }
+  // (0: a length made up for as the station began, still right while nothing was asked of the session here)
+  if self.versions.get(key).unwrap_or(0L) != version { return false }
   let immediate = self.flush_on_read.contains(key)
   if immediate { let _ = self.flush_on_read.remove(key) }
   if immediate || self.counts.get(key) != Some(n) || !self.written_value.contains(key) {
@@ -269,6 +270,8 @@ fn is_live_step_refresh_payload(payload : String) -> Bool {
 struct TranscriptLengthsPending {
   items : Map[String, Int64]
   mut wake_pending : Bool
+  // (`catch_up` asked, not begun)
+  mut owed : Bool
 }
 
 struct TranscriptLengthsReader {
@@ -276,15 +279,18 @@ struct TranscriptLengthsReader {
   undelivered : Mutex[Map[String, (Int64, Int64)]]
   wake : Channel[Bool]
   done : Channel[UsageCompletion]
+  // (what its own connection and its look-ups are stopped on: `stop_reads`)
+  reads : IndexStop
   sep : String
 }
 
 fn TranscriptLengthsReader::new(sep~ : String = transcript_path_sep()) -> TranscriptLengthsReader {
   TranscriptLengthsReader::{
-    pending: Mutex::new(TranscriptLengthsPending::{ items: Map::new(), wake_pending: false }),
+    pending: Mutex::new(TranscriptLengthsPending::{ items: Map::new(), wake_pending: false, owed: false }),
     undelivered: Mutex::new(Map::new()),
     wake: Channel::new(1),
     done: Channel::new(1),
+    reads: IndexStop::new(),
     sep: sep,
   }
 }
@@ -323,13 +329,14 @@ fn TranscriptLengthsReader::complete_shell(self : TranscriptLengthsReader, d : h
 }
 
 fn TranscriptLengthsReader::close(self : TranscriptLengthsReader) -> Unit {
+  self.reads.say()
   self.wake.close()
   self.done.close()
 }
 
 fn TranscriptLengthsReader::routed_client(self : TranscriptLengthsReader, stop : host_runtime::CancelToken) -> builders_core::ShellClient {
   builders_core::ShellClient::new(routed=Some(fn(op : String, raw : String, payload : Option[Bytes]) -> Result[host_shim::ShellDone, builders_core::ShellError] {
-    if host_runtime::cancelled(stop) { return Err(builders_core::shell_error("station stopping")) }
+    if self.told_to_stop(stop) { return Err(builders_core::shell_error("station stopping")) }
     host_shim::shell_call(lengths_shell_id, op, raw, payload)
     match self.done.recv() {
       Some(d) => Ok(host_shim::ShellDone::{
@@ -340,7 +347,11 @@ fn TranscriptLengthsReader::routed_client(self : TranscriptLengthsReader, stop :
       })
       None => Err(builders_core::shell_error("station stopping"))
     }
-  }), stopped=fn() -> Bool { host_runtime::cancelled(stop) })
+  }), stopped=fn() -> Bool { self.told_to_stop(stop) }, stops_sync=true, tells=true)
+}
+
+fn TranscriptLengthsReader::told_to_stop(self : TranscriptLengthsReader, stop : host_runtime::CancelToken) -> Bool {
+  host_runtime::cancelled(stop) || self.reads.said()
 }
 
 fn TranscriptLengthsReader::record_undelivered(self : TranscriptLengthsReader, session : String, ver : Int64, n : Int64) -> Unit {
@@ -394,10 +405,60 @@ fn TranscriptLengthsReader::drain_undelivered_into(self : TranscriptLengthsReade
   }
 }
 
-fn attach_lengths_reader(data : String) -> Result[sql_db::Db, sql_db::SqlError] {
-  let db = sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000)?
+fn attach_lengths_reader(data : String, stop~ : Option[IndexStop] = None) -> Result[sql_db::Db, String] {
+  let db = stopped_store_open(data, 5000, stop)?
   let _ = db.set_read_pragmas()
   Ok(db)
+}
+
+/// Nothing more is read for its own sake once nobody takes what it brings: no statement begins, the one running and any
+/// wait for a lock end at SQLite's next look, and the search for a transcript's files ends. What was read then is never
+/// said. The next process makes up for it (`catch_up`).
+fn TranscriptLengthsReader::stop_reads(self : TranscriptLengthsReader) -> Unit { self.reads.say() }
+
+/// Asked once as the station begins to serve: the lengths the process before did not come to say (a stop cut them short,
+/// or it was killed). No row tells which: a length is refreshed as its session's turn ends, and else only as the chat is
+/// opened. So the sessions of the turns that ended last are read again, on the reader's thread, each after what was asked
+/// meanwhile: those within `OWED_MS` of the newest, `OWED_TURNS` at most. One whose file did not change is told by its
+/// kept marks, not read. The turns this process ended as it started, cut off with the one before, are read too but are
+/// not that newest: they end now, however long the station was down. Not made up for: a length that had waited longer
+/// than `OWED_MS` for its read, left as it was until its chat is opened or its next turn ends.
+fn TranscriptLengthsReader::catch_up(self : TranscriptLengthsReader) -> Unit {
+  let notify = self.pending.with_lock(fn(p) {
+    p.owed = true
+    let notify = !p.wake_pending
+    if notify { p.wake_pending = true }
+    notify
+  })
+  if notify { let _ = self.wake.send(true) }
+}
+
+let OWED_TURNS : Int = 200
+let OWED_MS : Int64 = 600000L
+let OWED_SQL : String =
+"SELECT t.session_key AS key, COALESCE(tl.n, 0) AS n FROM (SELECT session_key, MAX(ended_at) AS at FROM " +
+"(SELECT session_key, ended_at FROM turns WHERE ended_at >= COALESCE((SELECT ended_at FROM turns WHERE ended_at IS NOT NULL AND detail IS NOT 'other: cut off by restart' " +
+"ORDER BY ended_at DESC LIMIT 1), 0) - ?2 ORDER BY ended_at DESC LIMIT ?1) GROUP BY session_key) t " +
+"JOIN sessions s ON s.key = t.session_key LEFT JOIN transcript_lengths tl ON tl.session = t.session_key " +
+"WHERE s.cloud_evicted_at IS NULL ORDER BY t.at"
+
+/// The sessions to read again and the length kept of each, the one whose turn ended last at the end.
+fn owed_lengths(db : sql_db::Db) -> Array[(String, Int64)] {
+  let out : Array[(String, Int64)] = []
+  match db.all(OWED_SQL, [base_codec::json_int(OWED_TURNS), base_codec::json_int64(OWED_MS)]) {
+    Ok(rows) => { for r in rows { out.push((text_column(r, "key"), int_column(r, "n"))) } }
+    Err(_) => ()
+  }
+  out
+}
+
+// The next of `owed`, said only where it grew: files gone since say nothing.
+fn TranscriptLengthsReader::make_up(self : TranscriptLengthsReader, db : sql_db::Db, state : readops_core::ReaderState, data : String, owed : Array[(String, Int64)]) -> Unit {
+  let (session, kept) = match owed.pop() { Some(o) => o; None => return }
+  match readops_local::session_transcript_length(db, state, data, session) {
+    Some(n) if n > kept => self.record_undelivered(session, 0L, n)
+    _ => ()
+  }
 }
 
 fn TranscriptLengthsReader::serve(self : TranscriptLengthsReader, w : World, data : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request]) -> Unit {
@@ -410,13 +471,16 @@ fn TranscriptLengthsReader::serve(self : TranscriptLengthsReader, w : World, dat
   // allocator caches its reads left: `host_runtime::recv_trim_idle`)
   let held : Array[readops_core::ReaderState] = []
   let mut trimmed_idle = true
-  while !host_runtime::cancelled(stop) {
-    let (awake, woke_from_chan) = if !self.has_undelivered() {
+  let mut owed : Array[(String, Int64)] = []
+  while !self.told_to_stop(stop) {
+    let (awake, woke_from_chan) = if owed.length() > 0 {
+      (true, false)
+    } else if !self.has_undelivered() {
       let (got, idle) = host_runtime::recv_trim_idle(
         trimmed_idle,
         fn() -> Option[Bool] { self.wake.recv() },
         fn(ms : Int64) -> Result[Option[Bool], Unit] { self.wake.recv_timeout(ms) },
-        on_idle=fn() -> Unit { held.clear() },
+        on_idle=fn() -> Unit { held.clear(); match db_opt { Some(db) => db.rest(); None => () } },
       )
       trimmed_idle = idle
       let ok = got.is_some()
@@ -429,14 +493,19 @@ fn TranscriptLengthsReader::serve(self : TranscriptLengthsReader, w : World, dat
         Err(_) => (true, false)
       }
     }
-    if !awake || host_runtime::cancelled(stop) { break }
+    if !awake || self.told_to_stop(stop) { break }
     let batch = self.drain_pending(clear_wake=woke_from_chan)
-    if batch.length() > 0 {
+    let begin = self.pending.with_lock(fn(p) {
+      let asked = p.owed
+      p.owed = false
+      asked
+    })
+    if batch.length() > 0 || begin || owed.length() > 0 {
       if db_opt.is_none() && !attach_failed {
-        match attach_lengths_reader(data) {
+        match attach_lengths_reader(data, stop=Some(self.reads)) {
           Ok(d) => db_opt = Some(d)
           Err(e) => {
-            io_eprintln(w, "transcript_lengths reader db attach: " + e.message)
+            if !self.told_to_stop(stop) { io_eprintln(w, "transcript_lengths reader db attach: " + e) }
             attach_failed = true
           }
         }
@@ -445,13 +514,16 @@ fn TranscriptLengthsReader::serve(self : TranscriptLengthsReader, w : World, dat
         if held.length() == 0 { held.push(readops_core::ReaderState::new(self.routed_client(stop), self.sep)) }
         let state = held[0]
         for item in batch {
-          if host_runtime::cancelled(stop) { break }
+          if self.told_to_stop(stop) { break }
           let (session, ver) = item
           match readops_local::session_transcript_length(db, state, data, session) {
             Some(n) => self.record_undelivered(session, ver, n)
             None => ()
           }
         }
+        if begin { owed = owed_lengths(db) }
+        // (one a round, so what is asked meanwhile goes first)
+        if batch.length() == 0 && !self.told_to_stop(stop) { self.make_up(db, state, data, owed) }
         host_runtime::trim_thread_if_due()
       }
     }

@@ -11,9 +11,15 @@ fn cm_menu(full_only : Bool, full : signals::Signal[Bool]) -> Array[Option[sf::M
   let src = sfbase::made_source(topic=fn(name, _) {
     if name != "stationMove" { return None }
     Some(obj([
-      ("active", codec::Json::False), ("fullOnly", if full_only { codec::Json::True } else { codec::Json::False }),
-      ("targets", codec::Json::Array([obj([("station", codec::Json::String("st2")), ("name", codec::Json::String("Cedar"))])])),
-      ("modules", codec::Json::Array([])),
+      ("to", codec::Json::String("")), ("toName", codec::Json::String("")),
+      ("targets", codec::Json::Array([obj([("station", codec::Json::String("st2")), ("name", codec::Json::String("Cedar")), ("free", codec::Json::String("")), ("why", codec::Json::String(""))])])),
+      ("canMove", codec::Json::True), ("moving", codec::Json::Null),
+      ("active", codec::Json::False), ("title", codec::Json::String("")),
+      ("count", codec::Json::String("")), ("note", codec::Json::String("")),
+      ("allThere", codec::Json::False), ("allMove", codec::Json::Null), ("allBack", codec::Json::Null),
+      ("modules", codec::Json::Array([])), ("nothing", codec::Json::String("")),
+      ("fullOnly", if full_only { codec::Json::True } else { codec::Json::False }),
+      ("size", codec::Json::Null),
     ]))
   })
   let item = sfbase::chat_item(obj([("station", codec::Json::String("ws1/st1")), ("session", codec::Json::String("s-1")), ("title", codec::Json::String("A"))]))

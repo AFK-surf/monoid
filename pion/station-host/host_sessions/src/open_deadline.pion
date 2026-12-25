@@ -76,6 +76,8 @@ fn open_deadlines_due(db : sql_db::Db, owner : TurnOwner, now_mono_ms : Int64) -
     let (key, turn) = item
     let _ = opens.remove(key)
     host_runtime::cancel(owner.active[key].stop)
+    // (one that does not end when told is not taken up by the next try, which would wait on it again)
+    if let Some(r) = owner.warm.get(key) { cmft_mark_stale(owner, key, r) }
     detach_warm_for_retry(owner, key)
   }
   due

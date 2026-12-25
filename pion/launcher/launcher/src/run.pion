@@ -62,6 +62,10 @@ fn ended(w : World, s : State, a : Child, t : Int64, status : Int) -> Unit {
   if !next { route_current(s) }
   if s.stopping { return }
   if next && !a.ending { failure(w, s, "next " + engine_label(a.engine.kind) + " exited before it was ready") }
+  // (one ended by the launcher said so already, `abandon`; a stall's trial is no release to put back, `postpone`)
+  if !next && a.handed && !a.taken && !a.ending && !a.trial {
+    not_taken_over(w, s, a, t, engine_label(a.engine.kind) + " did not take over: " + how(status))
+  }
   let slow = slow_start(a)
   // (a trial that never served is no crash of the engine, nor a stall: what served before goes on)
   let tried = a.trial && !a.taken
@@ -82,7 +86,7 @@ fn ended(w : World, s : State, a : Child, t : Int64, status : Int) -> Unit {
     for p in s.abandoned {
       if p.by != never { s.cold = true }
     }
-    s.restart = t
+    restart_at(s, t)
     return
   }
   if a.taken && t >= a.ready + s.times.stable { s.delay = s.times.backoff }
@@ -188,7 +192,17 @@ fn tick(w : World, s : State, a : Child, t : Int64, buf : Ptr) -> Unit {
   }
 }
 
+// The clocks looked at again: before a deadline is checked, whatever slept since, a poll or a probe. `late`: how much
+// longer than planned the poll took.
+fn catch_up(s : State, at : Clocks, late : Int64) -> Unit {
+  let was = s.seen
+  s.seen = at
+  let mono = at.mono - was.mono
+  apply_poll_wake(s, at.mono, at.wall - was.wall, at.up - was.up, mono, mono - late)
+}
+
 fn apply_poll_wake(s : State, t : Int64, wall_delta : Int64, up_delta : Int64, mono_delta : Int64, planned : Int64) -> Unit {
+  put_off(s, t - mono_delta, mono_delta - up_delta)
   if sleep_wake(wall_delta, up_delta) {
     s.mesh_since = never
     extend_sleep(s.current, t, s.times.heartbeat)
@@ -201,7 +215,6 @@ fn apply_poll_wake(s : State, t : Int64, wall_delta : Int64, up_delta : Int64, m
 fn poll_until(w : World, s : State) -> Unit {
   let start = now()
   let wall = clock_now_ms(w)
-  let up = uptime_ms()
   let mut by = earlier(s.parent_at, s.drained)
   if s.checking.id > 1 {
     by = earlier(by, s.checking.deadline)
@@ -239,14 +252,12 @@ fn poll_until(w : World, s : State) -> Unit {
   }
   let ms = if by <= start { 0L } else { earlier(by - start, 2147483647L) }
   if wait_io(ms.to_int()) < 0 { stop(s, now(), 1) }
-  let t = now()
-  let wall_delta = clock_now_ms(w) - wall
-  let mono_delta = t - start
-  let up_delta = uptime_ms() - up
-  apply_poll_wake(s, t, wall_delta, up_delta, mono_delta, ms)
+  let at = clocks(w)
+  catch_up(s, at, at.mono - start - ms)
 }
 
 fn serve(w : World, s : State, buf : Ptr) -> Int {
+  s.seen = clocks(w)
   while true {
     for a in [s.current, s.next, s.retiring] { receive(w, s, a, buf) }
     let mut sig = process_ops(s)
@@ -266,7 +277,9 @@ fn serve(w : World, s : State, buf : Ptr) -> Int {
       }
       sig = process_ops(s)
     }
-    let t = now()
+    let at = clocks(w)
+    catch_up(s, at, 0L)
+    let t = at.mono
     if t >= s.parent_at {
       s.parent_at = t + s.times.parent
       if ppid() != s.ports.parent { parent_ended(s, t) }
@@ -342,6 +355,7 @@ fn initial(c : Config, p : Ports, tm : Times, own : String, parent_at : Int64) -
     exit : 0,
     stopping : false,
     restart : never,
+    restart_after_rollback : false,
     heal_at : never,
     heal_delay : tm.heal_backoff,
     heal_retry_at : never,
@@ -373,7 +387,8 @@ fn initial(c : Config, p : Ports, tm : Times, own : String, parent_at : Int64) -
     stall_trips : -1,
     stall_clean : 0L,
     stall_at : -1L,
-    stall_trial : false
+    stall_trial : false,
+    seen : Clocks::{ wall : 0L, mono : 0L, up : 0L }
   }
 }
 

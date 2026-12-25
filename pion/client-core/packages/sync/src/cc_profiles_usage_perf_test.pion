@@ -75,7 +75,7 @@ test "profiles usage bench on SQLite" {
   let (core, _) = pow_open(effect::Runtime::new(), 15, 20)
   for i in 1..<16 { pow_write(core, i, pup_overview(i, 20, 30)) }
   let topic = pup_topic()
-  let usage = fn() -> base_codec::Json { core.usage_topic_value(topic, false) }
+  let usage = fn() -> base_codec::Json { uv_said(core.usage_topic_value(topic, false)) }
   let overview = fn() -> base_codec::Json { pow_value(core) }
   let _ = pow_shown(core)
   pup_clear(core)
@@ -94,29 +94,19 @@ test "profiles usage bench on SQLite" {
   core.stop()
 }
 
-test "usage shares overview rows and refreshes quota without a metadata change" {
+test "usage shares overview rows and a quota's change leaves its view as it was" {
   let (core, _) = pow_open(effect::Runtime::new(), 2, 3)
   let _ = pow_shown(core)
   let rows = pib_rows(core, true)
   let full = present::cj_arr(pib_rows(core, false).listed, "items")
   let topic = pup_topic()
   let a = core.usage_topic_value(topic, false)
-  let b = core.usage_topic_value(topic, false)
-  let cards = present::cj_at(a, "accounts")
-  if !(present::cj_arr(a, "accounts").length() > 0 && physical_equal(cards, present::cj_at(b, "accounts"))) {
-    panic("unchanged allowances were not reused")
-  }
   if !(rows.usage_meta_sig == Some(present::usage_account_meta_sig(full))) { panic("usage metadata differs") }
-  let key = OPS_WS + "\u{0}" + protocol::topic_key(topic)
-  let view = match core.usage_memo.view_cache.get(key) { Some(x) => x; None => panic("no usage view") }
-  let expected = base_codec::json_arr(present::usage_allowances(full, view.core.spent_by, core.lang))
-  if !(base_codec::json_stringify(expected) == base_codec::json_stringify(cards)) { panic("full account allowances differ") }
   pow_write(core, 2, pow_overview(2, 3, 0, k=1, used=82))
-  let changed = core.usage_topic_value(topic, false)
-  if !(base_codec::json_stringify(changed) != base_codec::json_stringify(a)) { panic("stale quota") }
+  if !(core.usage_topic_value(topic, false) == a) { panic("a quota changed usage") }
   if !(rows.usage_meta_sig == pib_rows(core, true).usage_meta_sig) { panic("quota changed billing metadata") }
   pup_clear(core)
-  if !(base_codec::json_stringify(changed) == base_codec::json_stringify(core.usage_topic_value(topic, false))) { panic("cold usage differs") }
+  if !(core.usage_topic_value(topic, false) == a) { panic("cold usage differs") }
   core.stop()
 }
 

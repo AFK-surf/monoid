@@ -1,0 +1,87 @@
+import "base_codec"
+import "host_runtime"
+import "net"
+import "station_drivers"
+import "station_sys"
+
+// A process of another's making whose end is waited for: its pid and when it began, so that one its pid was given to
+// since is not taken for it.
+struct SeenProcess {
+  pid : Int
+  // As the system tells it, the same however the clock is set (None: it does not)
+  began : Option[Int64]
+}
+
+fn process_began(pid : Int) -> Option[Int64] {
+  // (on Linux the time is made of the boot's, which moves with the clock: the ticks do not)
+  match station_sys::proc_start_ticks(pid) { Some(t) => Some(t); None => station_sys::proc_start_time_ms(pid) }
+}
+
+fn SeenProcess::of(pid : Int) -> SeenProcess { SeenProcess::{ pid, began: process_began(pid) } }
+
+// The agent the runner `pid` of `id` runs, the leader of a process group of its own, as `<id>.json` says. The runner
+// writes both before it says it is ready and removes the file as it ends, so None is a file that cannot be read or is
+// another runner's, one of a runner that ended just now, or a pid another process has since.
+fn runner_agent(runners : String, id : String, pid : Int) -> Option[SeenProcess] {
+  let doc = match station_sys::read_file_strict(runners + "/" + id + ".json") {
+    Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(j) => j; Err(_) => return None }
+    Err(_) => return None
+  }
+  let agent = json_int64_field(doc, "pid").to_int()
+  if agent < 2 || json_int64_field(doc, "runner").to_int() != pid || json_int64_field(doc, "pgid").to_int() != agent { return None }
+  let info = station_drivers::RunnerInfo::{ id: id, runner_pid: agent, pid: agent, pgid: agent, started_at: json_int64_field(doc, "startedAt"), program: "", args: [], socket: "", keeps: false, pty: false, cwd: None }
+  match station_sys::proc_start_time_ms(agent) {
+    Some(t) if !station_drivers::is_runner_live_strict(info, true, Some(t)) => None
+    _ => Some(SeenProcess::of(agent))
+  }
+}
+
+// Whether it has ended (`group`: and every process of the group it leads). A pid is not given to another process while a
+// group of that number is left, so one that began at another time says the group is gone too.
+fn SeenProcess::over(self : SeenProcess, group~ : Bool = false) -> Bool {
+  if wait_pid_exited(self.pid, 0L, group~).is_ok() { return true }
+  match (self.began, process_began(self.pid)) { (Some(then), Some(now)) => then != now; _ => false }
+}
+
+// The same, waited for however long it takes; false once `stop` is told.
+fn SeenProcess::ended(self : SeenProcess, w : World, stop : host_runtime::CancelToken, group~ : Bool = false) -> Bool {
+  if self.over(group~) { return true }
+  let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w, stop)
+  let reactor = match opened { Ok(r) => r; Err(_) => return false }
+  let exit = host_agent_exit_handle(self.pid)
+  let mut told = exit >= 0 && reactor.add(w, exit, 1, net::EV_READ)
+  let mut ended : Option[Bool] = None
+  while ended.is_none() {
+    // (timer: only where the system does not tell of a process's exit, or it went just now, or some of its group
+    // outlive it, which no system tells of)
+    match reactor.wait(w, if told { -1 } else { 1000 }) {
+      Ok(events) => {
+        for ev in events {
+          match ev {
+            Cancelled => ended = Some(false)
+            Source(_, _) => {
+              reactor.remove(w, exit)
+              told = false
+              if !group || self.over(group=true) { ended = Some(true) }
+            }
+            Timeout => if self.over(group~) { ended = Some(true) }
+          }
+        }
+      }
+      Err(_) => ended = Some(false)
+    }
+  }
+  reactor.close(w)
+  if exit >= 0 { tcp_close(w, exit) }
+  ended == Some(true)
+}
+
+// Whether `ms` went by before `stop` was told.
+fn deadline_passed(w : World, stop : host_runtime::CancelToken, ms : Int) -> Bool {
+  let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w, stop)
+  let reactor = match opened { Ok(r) => r; Err(_) => return false }
+  // (timer: a deadline)
+  let went = match reactor.wait(w, ms) { Ok(events) => events.length() > 0 && events[0] is Timeout; Err(_) => false }
+  reactor.close(w)
+  went
+}

@@ -35,6 +35,9 @@ public final class PermissionFlowController: ObservableObject {
 
     /// stillfail: how far the 27.3 steps are.
     @Published private(set) var progress = GuideProgress(pane: .accessibility)
+    /// stillfail: the app is in the control list for the apps a person chose alone. macOS offers every app only as one is
+    /// added to it: the first step has it taken out before.
+    @Published public var hasChosenAppsOnly = false
     /// stillfail: the time the steps are followed by; a test's own.
     var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
 

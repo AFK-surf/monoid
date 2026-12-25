@@ -1,0 +1,20 @@
+// A start given up (open_deadline.pion) is made again on a new process: the one that got stuck is never taken up, even
+// where it did not end when told.
+
+import "host_runtime"
+import "station_drivers"
+
+test "a process whose start took too long is not taken up by the next try" (w : World) {
+  let d = plt_open(w, "open-stuck", [])
+  let owner = d.owner
+  let (id, taken_up) = rrt_chat(w, d, "c-1", station_drivers::RuntimeKind::Claude)
+  let r = we_mk_runner(id, -1L)
+  owner.warm.set("c-1", r)
+  owner.active.set("c-1", oo_opening("p", "t-1"))
+  let limit = open_limit_ms(d.db, "c-1")
+  debug_assert(open_deadlines_due(d.db, owner, 0L).length() == 0 && taken_up(), "not before its deadline")
+  debug_assert(open_deadlines_due(d.db, owner, limit) == [("c-1", "t-1")], "given up")
+  debug_assert(host_runtime::cancelled(r.stop) && owner.left.contains(id), "told to end, and followed until it has")
+  debug_assert(!taken_up(), "the next try starts another")
+  d.db.close()
+}

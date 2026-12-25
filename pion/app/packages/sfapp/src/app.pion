@@ -2268,9 +2268,11 @@ fn toast_bottom_now(v : view::View, src : sfbase::Source, tall : Double) -> Doub
   } else if wide {
     base
   } else {
-    // (over a card it would lie on with something to press)
-    let foot = v.window_h() - v.clear().2
-    foot - sfbase::toast_over_cards(v.tree_id(), foot - base, tall, v.window_h() * 0.3)
+    // (over a card it would lie on with something to press, without pushing its top into the top safe area)
+    let (top_safe, _, foot_safe, _) = v.clear()
+    let foot = v.window_h() - foot_safe
+    let top_min = dmath::max(top_safe + ui::Space::px(.S2), 0.0)
+    foot - sfbase::toast_over_cards(v.tree_id(), foot - base, tall, top_min)
   }
 }
 

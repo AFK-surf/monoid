@@ -378,6 +378,7 @@ fn search_summary_fields(
   kind_ms~ : (Int64, Int64, Int64, Int64, Int64, Int64) = (0L, 0L, 0L, 0L, 0L, 0L),
   extra_cpu_ns~ : Int64 = 0L,
   hist_stats~ : Option[builders_search::HistStats] = None,
+  file_stats~ : Option[FileSearchStats] = None,
 ) -> Array[(String, base_codec::Json)] {
   let elapsed_us = clock_monotonic_us() - t0_us
   let ms = if elapsed_us > 0L { elapsed_us / 1000L } else { 0L }
@@ -440,6 +441,22 @@ fn search_summary_fields(
           ("collectBytes", base_codec::json_int64(hs.collect_bytes)),
           ("collectFastLines", base_codec::json_int(hs.collect_fast_lines)),
           ("collectFallbackLines", base_codec::json_int(hs.collect_fallback_lines)),
+        ]),
+      ))
+    }
+    None => ()
+  }
+  match file_stats {
+    Some(fs) => {
+      fields.push((
+        "fileStats",
+        base_codec::json_obj([
+          ("visited", base_codec::json_int(fs.visited)),
+          ("maxDepth", base_codec::json_int(fs.max_depth)),
+          ("readBytes", base_codec::json_int64(fs.read_bytes)),
+          ("complete", base_codec::json_bool(fs.complete)),
+          ("fromCache", base_codec::json_bool(fs.from_cache)),
+          ("cachedIncomplete", base_codec::json_bool(fs.cached_incomplete)),
         ]),
       ))
     }

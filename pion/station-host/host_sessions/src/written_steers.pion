@@ -1,0 +1,116 @@
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_store"
+
+// The messages written to a running Claude Code that has not said it read them. Its own queue holds them, and only its
+// process knows them: they are kept here so whoever takes the turn up, after a hand-over or a crash, neither writes them
+// again to the process that has them nor loses them with it. A hand-over marks them delivered as well (a station from
+// before reads that alone), so what is given back is unmarked. Their row goes in the transaction that takes them as
+// read. The table is made with the first one kept.
+let WRITTEN_STEERS_DDL : String = "CREATE TABLE IF NOT EXISTS written_steers (session TEXT NOT NULL, turn TEXT NOT NULL, kind INTEGER NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (session, kind, thread, n)) WITHOUT ROWID"
+
+let WRITTEN_KINDS : Array[(String, String)] = [("deliveries", "delivered_at"), ("letter_deliveries", "delivered_at"), ("card_choices", "told_at")]
+
+fn written_steers_kept(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] { db.has_schema("table", "written_steers") }
+
+// What `p` holds, by kind: a message 0, a letter 1, a choice on a card 2.
+fn written_refs(p : PendingInput) -> Array[(Int, base_codec::Json, base_codec::Json)] {
+  let out : Array[(Int, base_codec::Json, base_codec::Json)] = []
+  for m in p.deliveries { out.push((if m.letter { 1 } else { 0 }, m.thread, m.n)) }
+  for c in p.choices { out.push((2, sql_db::row_val(c, "thread"), sql_db::row_val(c, "n"))) }
+  out
+}
+
+fn written_steers_keep(db : sql_db::Db, key : String, turn : String, p : PendingInput) -> Result[Unit, sql_db::SqlError] {
+  let refs = written_refs(p)
+  if refs.length() == 0 { return Ok(()) }
+  db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    if !written_steers_kept(t)? { t.exec(WRITTEN_STEERS_DDL)? }
+    for r in refs {
+      let (table, mark) = WRITTEN_KINDS[r.0]
+      // (one a person's stop let go of before its write was told is not kept: `written_steers_let_go`)
+      let _ = t.run("INSERT OR REPLACE INTO written_steers(session,turn,kind,thread,n) SELECT ?1,?2,?3,?4,?5 WHERE NOT EXISTS (SELECT 1 FROM " + table + " WHERE session=?1 AND thread=?4 AND n=?5 AND " + mark + " IS NOT NULL)", [base_codec::json_str(key), base_codec::json_str(turn), base_codec::json_int(r.0), r.1, r.2])?
+    }
+    Ok(())
+  })
+}
+
+// Read: in the transaction that marks them delivered.
+fn written_steers_read_in_tx(t : sql_db::Db, key : String, p : PendingInput) -> Result[Unit, sql_db::SqlError] {
+  if !written_steers_kept(t)? { return Ok(()) }
+  for r in written_refs(p) {
+    let _ = t.run("DELETE FROM written_steers WHERE session=?1 AND kind=?2 AND thread=?3 AND n=?4", [base_codec::json_str(key), base_codec::json_int(r.0), r.1, r.2])?
+  }
+  Ok(())
+}
+
+// A person's stop let go of what `key` had yet to take, marked delivered in `t`: those among them that its process holds
+// unread, or had as a hand-over marked them, are never given back as the turn ends, or they would begin a new one.
+// `upto`: as `drop_pending`'s, one that came after it still goes back.
+fn written_steers_let_go(t : sql_db::Db, key : String, upto~ : Option[station_store::HandedBound] = None) -> Result[Unit, sql_db::SqlError] {
+  if !written_steers_kept(t)? { return Ok(()) }
+  let whose = [base_codec::json_str(key)]
+  let mut within = ""
+  match upto { Some(b) => { within = " AND (e.at,e.thread,e.n)<=(?2,?3,?4)"; for v in [b.at, b.thread, b.n] { whose.push(sql_db::int64_to_json(v)) } }; None => () }
+  for kind in 0..<2 {
+    let (table, mark) = WRITTEN_KINDS[kind]
+    let _ = t.run("DELETE FROM written_steers AS w WHERE w.session=?1 AND w.kind=" + kind.to_string() + " AND EXISTS (SELECT 1 FROM " + table + " d JOIN " + (if kind == 0 { "entries" } else { "letters" }) + " e ON e.thread=d.thread AND e.n=d.n WHERE d.session=w.session AND d.thread=w.thread AND d.n=w.n AND d." + mark + " IS NOT NULL" + within + ")", whose)?
+  }
+  Ok(())
+}
+
+// The turn is over, or its process gone, with these never read: undelivered, to be given again. `undeliver` false: only
+// forgotten.
+fn written_steers_back(db : sql_db::Db, key : String, turn : String, undeliver~ : Bool = true) -> Result[Unit, sql_db::SqlError] {
+  if !written_steers_kept(db)? { return Ok(()) }
+  let whose = [base_codec::json_str(key), base_codec::json_str(turn)]
+  if db.first("SELECT 1 FROM written_steers WHERE session=?1 AND turn=?2 LIMIT 1", whose)?.is_none() { return Ok(()) }
+  db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    if undeliver {
+      for kind in 0..<WRITTEN_KINDS.length() {
+        let (table, mark) = WRITTEN_KINDS[kind]
+        let _ = t.run("UPDATE " + table + " SET " + mark + "=NULL WHERE session=?1 AND " + mark + " IS NOT NULL AND (thread,n) IN (SELECT thread,n FROM written_steers WHERE session=?1 AND turn=?2 AND kind=" + kind.to_string() + ")", whose)?
+      }
+    }
+    let _ = t.run("DELETE FROM written_steers WHERE session=?1 AND turn=?2", whose)?
+    Ok(())
+  })
+}
+
+fn written_steers_ended(db : sql_db::Db, key : String, turn : String, log_err : (String) -> Unit) -> Unit {
+  match written_steers_back(db, key, turn) { Ok(_) => (); Err(e) => log_err("messages not read not given back: " + e.message) }
+}
+
+// A turn taken up with its process: what that process holds unread is in flight in it. The empty line tells the runner's
+// thread to wait for it to be read, with nothing to write.
+fn written_steers_taken_up(db : sql_db::Db, key : String, run : Running, steer : host_runtime::Mailbox[String]) -> Result[Unit, sql_db::SqlError] {
+  if !run.queue.exact || run.compact || !written_steers_kept(db)? { return Ok(()) }
+  let deliveries : Array[InputMark] = []
+  let choices : Array[Map[String, base_codec::Json]] = []
+  for r in db.all("SELECT kind,thread,n FROM written_steers WHERE session=?1 AND turn=?2", [base_codec::json_str(key), base_codec::json_str(run.turn)])? {
+    let kind = int_column(r, "kind")
+    if kind == 2L { choices.push(r) } else { deliveries.push(InputMark::{ letter: kind == 1L, thread: sql_db::row_val(r, "thread"), n: sql_db::row_val(r, "n") }) }
+  }
+  if deliveries.length() + choices.length() == 0 || !steer.send("seq:1\n") { return Ok(()) }
+  run.queue.seq = 1
+  if deliveries.length() > 0 { run.queue.said = true }
+  run.queue.written.push(WrittenInput::{ seq: 1, pending: PendingInput::{ deliveries, notices_upto: 0L, choices, widgets: [], moved: false, newest: "" }, text: "" })
+  run.refresh_unread()
+  Ok(())
+}
+
+// As the station starts, the turns left on a runner taken up: every other turn's process is gone. One another station
+// saw to its end meanwhile had its messages read there.
+fn written_steers_left(db : sql_db::Db, owner : TurnOwner, log_err : (String) -> Unit) -> Unit {
+  if !written_steers_kept(db).unwrap_or(false) { return }
+  let rows = match db.all("SELECT DISTINCT w.session, w.turn, t.id IS NOT NULL AND (t.ended_at IS NULL OR t.detail='other: cut off by restart') AS cut FROM written_steers w LEFT JOIN turns t ON t.id=w.turn AND t.session_key=w.session", []) {
+    Ok(rows) => rows
+    Err(e) => { log_err("messages not read not looked at: " + e.message); return }
+  }
+  for r in rows {
+    let (key, turn) = (text_column(r, "session"), text_column(r, "turn"))
+    match owner.active.get(key) { Some(run) if run.turn == turn => continue; _ => () }
+    match written_steers_back(db, key, turn, undeliver=int_column(r, "cut") > 0L) { Ok(_) => (); Err(e) => log_err("messages not read not given back: " + e.message) }
+  }
+}

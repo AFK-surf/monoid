@@ -140,7 +140,16 @@ fn admin_delete_connect_begin(
 // ── Presets on the station's own door (api/routes/presets.ts for the home workspace) ──
 
 fn find_preset_by_name_or_id(w : World, data : String, wanted : String, ws : Option[String] = None) -> Option[base_codec::Json] {
-  match presets_at(w,data,ws) { Ok(at) => preset_named(at,wanted); Err(_) => None }
+  match presets_at(w,data,ws) {
+    Ok(at) => match preset_named(at,wanted) { Some(p) => Some(preset_dirs_named(p,station_names_of(w,data))); None => None }
+    Err(_) => None
+  }
+}
+
+// A station's name as this one knows it from its rosters, else its id.
+fn station_names_of(w : World, data : String) -> (String) -> String {
+  let cloud = disk_json(w,data + "/mesh/cloud.json").unwrap_or(base_codec::json_null())
+  fn(station : String) -> String { local_device_station_name(cloud,station) }
 }
 
 fn admin_presets(w : World, data : String, events : MemberEvents, method : String, path : String, body : String) -> host_http::Reply {

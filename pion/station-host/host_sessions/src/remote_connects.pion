@@ -1866,7 +1866,8 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
     } else {
       filter_connect_bound_profiles_in(eff_cfg, raw_bound, ws=ws, home=home, console_only=console_only)
     }
-    check_peer_runtime("", "", connect_run(Some(w), self.db, owner, ws, None, fn() -> InboundRun { inbound_run(self.data, ev, bind, None, ws=ws, home=home, console_only=console_only) }, owner.wall_ms(w), bound=eff_bound))
+    let picked = if bind is Null && ev.explicit_runtime == "" && ev.explicit_model == "" { None } else { connect_picked(Some(w), self.db, owner, eff_cfg, ws, home, ev, None, said_bind=Some(bind)) }
+    check_peer_runtime("", "", connect_run(Some(w), self.db, owner, ws, picked, fn() -> InboundRun { inbound_run(self.data, ev, bind, None, ws=ws, home=home, console_only=console_only) }, owner.wall_ms(w), bound=eff_bound))
   }
   let made : Array[String] = []
   let hub_dup : Array[Bool] = []

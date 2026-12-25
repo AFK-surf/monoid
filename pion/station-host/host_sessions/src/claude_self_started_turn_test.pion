@@ -134,6 +134,7 @@ test "claude_self_started_turn live runner admits an idle turn, accepts state an
   "echo '{\"type\":\"system\",\"subtype\":\"init\"}'\n" +
   "echo '{\"type\":\"system\",\"subtype\":\"status\",\"status\":\"requesting\"}'\n" +
   "read -r steer\ncase $steer in *followup*) ;; *) exit 3 ;; esac\n" +
+  "echo '{\"type\":\"system\",\"subtype\":\"status\",\"status\":\"requesting\"}'\n" +
   "echo '{\"type\":\"result\",\"result\":\"steered\"}'\n" +
   "echo '{\"type\":\"user\"}'\n" +
   "echo '{\"type\":\"result\",\"result\":\"stale\"}'\n" +
@@ -194,7 +195,7 @@ test "claude_self_started_turn live runner admits an idle turn, accepts state an
           debug_assert(self_started(w,engine,db,owner,k,stamp).is_none())
           debug_assert(reply.send(Some(t)))
         }
-        LiveEvent(_,step) if step.contains("requesting") => {
+        LiveEvent(_,step) if !live && step.contains("requesting") => {
           live = true
           let args = base_codec::json_obj([("kind",base_codec::json_str("all_done")),("done",base_codec::json_str("finished"))])
           let result = post_state_at(db,owner,key,args,false,owner.wall_ms(w))

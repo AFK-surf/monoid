@@ -52,6 +52,8 @@ test "a detail already led by a reason is kept as it came" {
   fd_is(TurnFailKind::Other, "rate_limit: You've hit your limit", "rate_limit: You've hit your limit")
   fd_is(TurnFailKind::Auth, "other: session_cap", "other: session_cap")
   fd_is(TurnFailKind::Other, "limit:5h: You've hit your limit", "limit:5h: You've hit your limit")
+  // (a limit is one whatever word its message begins with)
+  fd_is(TurnFailKind::RateLimit, "network: 429 rate limit", "rate_limit: network: 429 rate limit")
   // A word before a colon that is no reason is the message's own.
   fd_is(TurnFailKind::Auth, "Authentication failed: bad key", "auth: Authentication failed: bad key")
 }

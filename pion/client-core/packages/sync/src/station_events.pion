@@ -669,7 +669,8 @@ pub struct StationEvents {
   mut last_entry_write_stmts : Int
   mut on_entry_numbers : (Int64, Int64, Array[(Int, Int)], Array[Int]) -> Unit
   mut on_entries_committed : (Int64, Int64, Array[Int]) -> Unit
-  mut on_entry_written : (Int, Int) -> Unit
+  // (its thread, its number, the entry it edits: 0 for no edit, `None` where the writer does not know)
+  mut on_entry_written : (Int, Int, Option[Int]) -> Unit
   mut on_sse_md : (Array[(Int, String)], Array[Int], Array[Int]) -> Unit
   mut burst_eligible_md : Option[Map[Int, Bool]]
   mut log_indices : Option[LogIndices]
@@ -817,7 +818,7 @@ pub fn StationEvents::new(
     last_entry_write_stmts: -1,
     on_entry_numbers: fn(_, _, _, _) -> Unit {},
     on_entries_committed: fn(_, _, _) -> Unit {},
-    on_entry_written: fn(_ : Int, _ : Int) -> Unit { },
+    on_entry_written: fn(_ : Int, _ : Int, _ : Option[Int]) -> Unit { },
     on_sse_md: fn(_texts, _scans, _removed) -> Unit {},
     burst_eligible_md: None,
     log_indices: None,
@@ -1284,7 +1285,7 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.on_entry_numbers = fn(_, _, _, _) -> Unit {}
   self.on_revision_due = fn(_) {}
   self.on_entries_committed = fn(_, _, _) -> Unit {}
-  self.on_entry_written = fn(_ : Int, _ : Int) -> Unit { }
+  self.on_entry_written = fn(_ : Int, _ : Int, _ : Option[Int]) -> Unit { }
   self.on_sse_md = fn(_texts, _scans, _removed) -> Unit {}
   self.burst_eligible_md = None
   self.clear_row_callbacks()
@@ -1451,7 +1452,7 @@ pub fn StationEvents::set_event_stream(
   self : StationEvents,
   stream : Option[StationEventStream],
   mesh_lock_retry_at : Option[() -> Option[Int64]] = None,
-  mesh_lock_wait_k : Option[((effect::Exit[Unit]) -> Unit) -> Unit] = None,
+  mesh_lock_wait_k : Option[((effect::EffectError, Option[Int]) -> Unit, (effect::Exit[Unit]) -> Unit) -> Unit] = None,
 ) -> Unit {
   self.event_stream = stream
   self.woke.mesh_lock_retry_at = mesh_lock_retry_at

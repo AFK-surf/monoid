@@ -111,6 +111,7 @@ final class Permissions {
     model.isAnswering = { [weak flow] first in
       flow?.saysSteps == true && (first || flow?.isFinishing == true || Self.settingsHasDialogOpen())
     }
+    model.onChosenApps = { [weak flow] in flow?.hasChosenAppsOnly = $0 }
     model.onLooked = { [weak flow] rows, ago in
       flow?.grantsLooked(at: Dictionary(rows.compactMap { row in row.grant.pane.map { ($0, row.granted) } }) { $1 }, began: ago)
     }
@@ -232,6 +233,8 @@ final class PermissionsModel: ObservableObject {
   }
   /// Each look at the grants that was answered, and how many seconds ago it began.
   var onLooked: (([Row], TimeInterval) -> Void)?
+  /// Each look: whether it may control the apps a person chose alone, which is not granted.
+  var onChosenApps: ((Bool) -> Void)?
   /// A look found a grant given or taken back.
   var onRowsChanged: (([Row]) -> Void)?
   var onAllGranted: (() -> Void)?
@@ -331,6 +334,7 @@ final class PermissionsModel: ObservableObject {
       rows = next
       onRowsChanged?(next)
     }
+    onChosenApps?(fresh["controlChosen"] as? Bool == true)
     onLooked?(next, ago)
     if isAnswering(first) { return stopClosing() }
     // The one being granted is: on to the next missing one (a folder's prompt is a person's own click).

@@ -3,6 +3,7 @@
 
 import "base_codec"
 import "host_runtime"
+import "host_shim"
 import "station_sys"
 
 test "codex left: a thread it may have loaded is resumed elsewhere only once it answered letting go of it" (w : World) {
@@ -98,5 +99,107 @@ test "codex left: of two left on one account, the one that serves waits for the 
     match codex_open_held(write, codex.state, serving, held, 1L) { Ok(_) => (); Err(e) => panic(e) }
     debug_assert(sent == ["thread/resume"], said + ": resumed once it let go: " + sent.join(","))
   }
+  rl_rm_tree(dir)
+}
+
+// Its runner does not take the word to end and runs on: what the turn given up on there held waits for its app-server's
+// own end, its whole process group's, however late; where its process is not known, a while past its runner's.
+test "codex left: a turn given up on is over only once the app-server told to end is seen to have" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  for how in ["runner told to end", "runner gone first", "not known", "not known, station stops", "station stops"] {
+    let dir = rl_temp_dir("codex-unended-" + how.replace(" ", "-"))
+    let child = fn(id : Int64, script : String) -> Int {
+      let c = match station_sys::proc_spawn(id, station_sys::SpawnOptions::{
+        program: "/bin/sh",
+        args: ["-c", script],
+        env: None,
+        cwd: dir,
+        new_pgid: true,
+        strip_malloc_space_efficient: false,
+        pipe_stdin: false,
+        pipe_stdout: false,
+        pipe_stderr: false,
+      }) { Ok(c) => c; Err(e) => panic("spawn: " + e) }
+      let pid = c.pid
+      let _ = c.close()
+      pid
+    }
+    let pid = child(933001L, "exec /bin/sleep 600")
+    // (a tool of its own outlives it, begun once the pipe is read)
+    let begun = dir + "/begun"
+    debug_assert(mkfifo(begun.as_cstr(), 384) == 0, "mkfifo")
+    let agent = child(933002L, "/bin/sleep 600 & : > '" + begun + "'; wait")
+    let f = fopen(begun.as_cstr(), "r".as_cstr())
+    let _ = fclose(f)
+    let kill = fn(p : Int, group : Bool) -> Unit { let _ = station_sys::proc_kill(p, station_sys::SIG_KILL, group) }
+    let end_runner = fn() -> Unit { kill(pid, false); debug_assert(wait_pid_exited(pid, 3000L).is_ok(), "its runner gone") }
+    let rig = cp_rig()
+    let gone = fn() -> Int { let mut n = 0; for r in rdl_drain_requests(rig.sessions) { match r { TurnGone("chat:a", "a-1") => n = n + 1; _ => () } }; n }
+    rig.state.waits.stray_turns.set("thr-1", ("chat:a", "a-1"))
+    host_runtime::cancel(rig.account.stop)
+    if !how.starts_with("not known") {
+      let info = "{\"runner\":" + pid.to_string() + ",\"pid\":" + agent.to_string() + ",\"pgid\":" + agent.to_string() + ",\"startedAt\":" + station_sys::proc_start_time_ms(agent).unwrap_or(0L).to_string() + "}"
+      debug_assert(station_sys::write_file_atomic(dir + "/" + rig.account.id + ".json", info.to_bytes()), "written")
+    }
+    if how == "runner gone first" { end_runner() }
+    let link = RunnerSocket::{ ..unheard_link(w), pid: pid }
+    let (_, left) = codex_hosted(w, rig.account, rig.state, None, link, CodexRun::none(), dir)
+    if how == "runner gone first" {
+      // (what a runner that is gone left is ended with all it ran, `old_app_server_gone`: over at once)
+      debug_assert(!left && gone() == 1 && wait_pid_exited(agent, 0L, group=true).is_ok(), how + ": all it left ended, and told once")
+      codex_strays_wait(w, rig.state, host_runtime::CancelToken::new())
+      debug_assert(gone() == 0, how + ": not told again")
+      rl_rm_tree(dir)
+      continue
+    }
+    debug_assert(!left && gone() == 0 && rig.state.waits.unended is Some((r, a)) && r.pid == pid && (match a { Some(p) => p.pid == agent; None => how.starts_with("not known") }), how + ": it may be at work still")
+    if how == "runner told to end" { end_runner() }
+    // (looked at once: a wait told to stop says what it sees as it begins)
+    let look = fn() -> Unit { let now = host_runtime::CancelToken::new(); host_runtime::cancel(now); codex_strays_wait(w, rig.state, now) }
+    look()
+    debug_assert(gone() == 0, how + ": its runner's end says nothing of it")
+    if how.starts_with("not known") {
+      end_runner()
+      look()
+      debug_assert(gone() == 0, how + ": not at once with its runner")
+      if how == "not known" { codex_strays_wait(w, rig.state, host_runtime::CancelToken::new(), alone_ms=1) }
+      debug_assert(gone() == (if how == "not known" { 1 } else { 0 }), how + ": told a while after its runner's end, once, but not as the station stops")
+    } else if how != "station stops" {
+      kill(agent, false)
+      debug_assert(wait_pid_exited(agent, 3000L).is_ok(), "itself gone")
+      look()
+      debug_assert(gone() == 0, how + ": what it ran is at work still")
+      scope(w, fn(s : Scope) -> Unit {
+        spawn(s, fn() -> Unit { let _ = station_sys::proc_kill(agent, station_sys::SIG_KILL, true) })
+        codex_strays_wait(w, rig.state, host_runtime::CancelToken::new())
+      })
+      debug_assert(gone() == 1, how + ": told as all of it ended, once")
+    }
+    kill(agent, true)
+    kill(pid, false)
+    let _ = wait_pid_exited(pid, 3000L)
+    let _ = wait_pid_exited(agent, 3000L)
+    rl_rm_tree(dir)
+  }
+}
+
+test "codex left: a process its pid was given to since is not taken for the one waited for" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let me = SeenProcess::of(host_shim::pid())
+  debug_assert(me.began.is_some() && !me.over(), "it runs")
+  let before = SeenProcess::{ ..me, began: Some(me.began.unwrap_or(0L) - 1L) }
+  debug_assert(before.over() && before.over(group=true), "that one ended, or its pid would not be another's")
+  debug_assert(!SeenProcess::{ ..me, began: None }.over(), "not known when it began: it may be the same")
+  let dir = rl_temp_dir("codex-agent")
+  let says = fn(runner : Int, pgid : Int, at : Int64) -> Bool {
+    let info = "{\"runner\":" + runner.to_string() + ",\"pid\":" + me.pid.to_string() + ",\"pgid\":" + pgid.to_string() + ",\"startedAt\":" + at.to_string() + "}"
+    debug_assert(station_sys::write_file_atomic(dir + "/r.json", info.to_bytes()), "written")
+    runner_agent(dir, "r", 7).is_some()
+  }
+  let at = station_sys::proc_start_time_ms(me.pid).unwrap_or(0L)
+  debug_assert(says(7, me.pid, at), "as its runner says")
+  debug_assert(!says(8, me.pid, at) && !says(7, 0, at) && !says(7, me.pid, at - 60000L), "another runner's, one with no group of its own, one begun at another time")
   rl_rm_tree(dir)
 }

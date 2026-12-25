@@ -628,7 +628,7 @@ test "replica handover parity: unfinished_gen_covered approves folded same-gen h
     gens: [station_replica::Holding::{ gen: gen, head: Some(head_other), batches: [other_batch, orphan] }],
     files: [], has_unverified_head: false, unverified_gens: [],
   }
-  debug_assert(!unfinished_gen_covered(g_unf, held_unreferenced), "unreferenced orphan batch on target must not satisfy coverage")
+  debug_assert(!unfinished_gen_covered(g_unf, Comparing::new().held(held_unreferenced)), "unreferenced orphan batch on target must not satisfy coverage")
 
   // (b) partial head referencing exact batch -> false
   let head_partial = station_replica::Head::{
@@ -641,7 +641,7 @@ test "replica handover parity: unfinished_gen_covered approves folded same-gen h
     gens: [station_replica::Holding::{ gen: gen, head: Some(head_partial), batches: [orphan] }],
     files: [], has_unverified_head: false, unverified_gens: [],
   }
-  debug_assert(!unfinished_gen_covered(g_unf, held_partial), "partial head must not satisfy coverage")
+  debug_assert(!unfinished_gen_covered(g_unf, Comparing::new().held(held_partial)), "partial head must not satisfy coverage")
 
   // (c) same-range different-hash batch -> false
   let head_diff_hash = station_replica::Head::{
@@ -654,7 +654,7 @@ test "replica handover parity: unfinished_gen_covered approves folded same-gen h
     gens: [station_replica::Holding::{ gen: gen, head: Some(head_diff_hash), batches: [same_range_diff_hash] }],
     files: [], has_unverified_head: false, unverified_gens: [],
   }
-  debug_assert(!unfinished_gen_covered(g_unf, held_diff_hash), "same-range different-hash batch must not satisfy coverage")
+  debug_assert(!unfinished_gen_covered(g_unf, Comparing::new().held(held_diff_hash)), "same-range different-hash batch must not satisfy coverage")
 
   // (d) positive: target keepers hold a complete non-partial head directly referencing the exact batch.
   let head = station_replica::Head::{

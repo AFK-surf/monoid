@@ -77,3 +77,23 @@ test "crash_pending respects reporting, the crash bit, host details and other pl
     check_crash_pending(platform, 1, 1, 1, [("native_crash", "host detail")])
   }
 }
+
+///|
+test "a value the app could not read is reported by its topic and field, and not at all where reports are off" {
+  for on in [true, false] {
+    let t = ui::Tester::new(fn(_) { () }, w=390.0, h=844.0, platform=2)
+    let sent : Array[String] = []
+    let _ = core::serve(fn(json) { sent.push(json) })
+    let had_reports = host_has_reports.v
+    host_has_reports.v = true
+    crash_begin(0, if on { 1 } else { 0 }, 0)
+    report_view_unread("usage", "tiles.value")
+    report_view_unread("usage", "")
+    let _ = crash_end()
+    host_has_reports.v = had_reports
+    core::serve_end()
+    t.dispose()
+    let want = if on { [("view_unread", "usage: tiles.value"), ("view_unread", "usage: not read")] } else { [] }
+    if client_errors(sent) != want { panic("got " + sent.join(" | ")) }
+  }
+}

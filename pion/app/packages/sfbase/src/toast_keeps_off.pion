@@ -9,7 +9,9 @@ import "view"
 ///|
 struct ToastCard {
   tree : Int
-  // Its top and its foot in the window; None before it is laid out.
+  // Which chat owns this card; None for non-chat cards always considered in the same window tree.
+  chat : Option[(String, String)]
+  // Its visible top and foot in the window; None while hidden, scrolled out, parked, or not yet laid out.
   at : signals::Signal[Option[(Double, Double)]]
 }
 
@@ -29,9 +31,10 @@ fn toast_keeps_off_reset() -> Unit {
 }
 
 ///|
-/// Card `v` is one its window's toast keeps off, as long as it is there.
-pub fn toast_keeps_off(v : view::View) -> Unit {
-  let card = ToastCard::{ tree: v.tree_id(), at: signals::signal(Option::None, same=fn(a, b) { a == b }) }
+/// Card `v` is one its window's toast keeps off, as long as it is visible in the window.
+/// Pass `chat=Some((station, session))` for cards inside a chat page so obscured pages on the nav stack do not lift toasts.
+pub fn toast_keeps_off(v : view::View, chat~ : Option[(String, String)] = Option::None) -> Unit {
+  let card = ToastCard::{ tree: v.tree_id(), chat, at: signals::signal(Option::None, same=fn(a, b) { a == b }) }
   toast_cards.push(card)
   toast_cards_told.set(toast_cards_told.untracked() + 1)
   v.owns_while(fn() {
@@ -42,23 +45,38 @@ pub fn toast_keeps_off(v : view::View) -> Unit {
     for c in kept { toast_cards.push(c) }
     toast_cards_told.set(toast_cards_told.untracked() + 1)
   }) |> ignore
-  v.on_layout(fn(_, y, _, h) { card.at.set(if h > 0.0 { Some((y, y + h)) } else { Option::None }) }) |> ignore
+  // Track visibility (not just layout) so parked pages and scrolled-out cards clear their bounds.
+  v.on_visibility(fn(visible, part) {
+    card.at.set(match (visible, part) {
+      (true, Some((_, y, _, h))) if h > 0.0 => Some((y, y + h))
+      _ => Option::None
+    })
+  }, every_rect=true) |> ignore
 }
 
 ///|
 /// Where the foot of tree `tree`'s toast, `tall` high, stands in its window: at `line`, or over the cards it would lie on there,
-/// never higher than `least` (then where it was: a card as tall as the window leaves no room over it).
-pub fn toast_over_cards(tree : Int, line : Double, tall : Double, least : Double) -> Double {
+/// never with its top higher than `top_min` (then where it was: a card leaving no room over it under the safe area).
+pub fn toast_over_cards(tree : Int, line : Double, tall : Double, top_min : Double) -> Double {
   toast_cards_told.get() |> ignore
+  let top_page = app.nav.top()
   let gap = ui::Space::px(.S2)
   let mut at = line
   for _ in toast_cards {
     let from = at
     for c in toast_cards {
-      guard c.tree == tree && c.at.get() is Some((top, foot)) && top < at && foot + gap > at - tall else { continue }
+      if c.tree != tree { continue }
+      match c.chat {
+        Some((st, sess)) => match top_page {
+          Page::Chat(open) if open.station == st && open.session == sess => ()
+          _ => continue
+        }
+        None => ()
+      }
+      guard c.at.get() is Some((top, foot)) && foot > 0.0 && top < line && top < at && foot + gap > at - tall else { continue }
       at = top - gap
     }
     if at == from { break }
   }
-  if at < least { line } else { at }
+  if at - tall < top_min { line } else { at }
 }

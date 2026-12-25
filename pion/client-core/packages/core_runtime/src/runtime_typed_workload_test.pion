@@ -2,85 +2,75 @@ import "base_codec"
 import "core_bus"
 import "protocol"
 
-fn rtw_value(label : String, hidden : String, reading : Bool) -> base_codec::Json {
-  let row = base_codec::json_obj([("label", base_codec::json_str(label)), ("hidden", base_codec::json_str(hidden))])
-  base_codec::json_obj([("buckets", base_codec::json_arr([row])), ("reading", base_codec::json_bool(reading))])
+/// The machines' load as one machine's answer says it: one bucket, labelled `label`.
+fn rtw_view(label : String) -> core_bus::TypedView {
+  let row = "{\"title\":\"t\",\"peakLabel\":\"p\",\"peakValue\":\"1\",\"avgLabel\":\"a\",\"avgValue\":\"1\",\"top\":1000,\"topLabel\":\"1\",\"zeroLabel\":\"0\",\"empty\":false}"
+  match core_bus::view_read("usageWorkload", "{\"title\":\"load\",\"station\":\"\",\"stationName\":\"\",\"empty\":false,\"concurrent\":" + row + ",\"cpu\":" + row + ",\"memory\":" + row + ",\"series\":[],\"buckets\":[{\"at\":1796997600000,\"label\":\"" + label + "\",\"agent\":1,\"job\":0,\"task\":0}],\"stations\":[],\"notes\":[]}") {
+    Some(v) => v
+    None => panic("made-up load")
+  }
 }
 
-fn rtw_head(reading : Bool) -> base_codec::Json {
-  base_codec::json_obj([("reading", base_codec::json_bool(reading))])
-}
-
-fn rtw_frames(whole : base_codec::Json, stage : String) -> String {
+/// What the bus was handed of it: the struct itself (its bucket's label), never a JSON tree of it.
+fn rtw_frames(stage : String) -> String {
   let out = StringBuilder::new()
   for f in rtc_frames() {
     if core_bus::frame_id(f) != 43L { continue }
     match f.kind {
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::UsageWorkload(v)) => {
-        if v.buckets.length() != 1 { panic("buckets") }
-        let cut = core_bus::bus_json_equal(v.head, core_bus::from_base(rtw_head(true)))
-        if !cut && !core_bus::bus_json_equal(v.head, core_bus::from_base(rtw_head(false))) { panic("head") }
-        out.write_string(v.buckets[0].label + (if cut { "!" } else { "" }))
+        if v.buckets.items.length() != 1 { panic(stage + ": buckets") }
+        out.write_string(v.buckets.items[0].label)
       }
-      core_bus::CoreFrameKind::Value(_, v) => {
-        if !core_bus::bus_json_equal(v, core_bus::from_base(whole)) { panic("partial value") }
-        out.write_string("whole")
-      }
-      core_bus::CoreFrameKind::Waiting(_) => panic(stage + ": Waiting")
-      core_bus::CoreFrameKind::Same(_) => panic(stage + ": Same")
-      core_bus::CoreFrameKind::Delta(_, _, _, _) => panic(stage + ": Delta")
-      core_bus::CoreFrameKind::Unsubscribed(_, _) => panic(stage + ": Unsubscribed")
-      core_bus::CoreFrameKind::Err(_, _) => panic(stage + ": Err")
-      core_bus::CoreFrameKind::Ok(_, _) => panic(stage + ": Ok")
-      core_bus::CoreFrameKind::Typed(_, _) => panic(stage + ": another Typed view")
+      core_bus::CoreFrameKind::Same(_) => out.write_string("same")
+      _ => panic(stage + ": another frame")
     }
   }
   out.to_string()
 }
 
-test "runtime: a workload goes whole and typed, nothing where only what no page shows changed" {
+test "runtime: a workload crosses the bus as the struct it was made as, and as text where the app takes none" {
   let h = Harness::new()
   let sess = rtc_session(h, 1)
-  let now = [rtw_value("t1", "viewer", false)]
+  let now = [rtw_view("t1")]
   sess.core.router.set_topic_evaluator(fn(id, topic) {
-    if topic.name == "usageWorkload" { Some(protocol::CoreEvent::Value(id, now[0], None)) } else { None }
+    if topic.name == "usageWorkload" { Some(protocol::CoreEvent::View(id, now[0])) } else { None }
   })
   let ask = fn() {
     pion_rt_test_emitted_clear()
     send(h, sess, "{\"id\":43,\"subscribe\":{\"topic\":\"usageWorkload\",\"scope\":\"" + IT_WS1 + "\",\"days\":7},\"keyed\":true}")
     let _ = drain_and_emit(sess)
   }
-  let refresh = fn(v : base_codec::Json) {
-    now[0] = v
+  let refresh = fn(label : String) {
+    now[0] = rtw_view(label)
     pion_rt_test_emitted_clear()
     emit_topic_refresh(sess, "usageWorkload")
     let _ = h.rt.run_ready()
     h.rt.advance(50)
     let _ = h.rt.run_ready()
     let _ = drain_and_emit(sess)
-    rtw_frames(v, "refresh " + base_codec::json_stringify(v))
   }
   let _ = core_bus::enable(typed=true)
   ask()
-  if rtw_frames(now[0], "first subscription") != "t1" || sess.router_typed.views.length() != 1 { panic("first usageWorkload value: " + emitted_text()) }
-  if refresh(rtw_value("t1", "viewer", false)) != "" { panic("unchanged") }
-  if refresh(rtw_value("t1", "edit", false)) != "" { panic("hidden field changed alone") }
-  if refresh(rtw_value("t2", "edit", false)) != "t2" { panic("label changed") }
-  if refresh(rtw_value("t2", "edit", true)) != "t2!" { panic("reading changed") }
+  if rtw_frames("first") != "t1" { panic("first: " + emitted_text()) }
+  refresh("t1")
+  if rtw_frames("alike") != "" { panic("said again alike") }
+  refresh("t2")
+  if rtw_frames("changed") != "t2" { panic("changed") }
+  // (no struct taken: its text)
   let _ = core_bus::enable(typed=false)
-  let off = rtw_value("t3", "edit", true)
-  if refresh(off) != "whole" || sess.router_typed.views.length() != 0 { panic("typed off") }
+  refresh("t3")
+  if emitted("\"id\":43,\"value\":{\"title\":") != 1 || emitted("\"t3\"") != 1 || emitted("\"view\":\"usageWorkload\"") != 1 { panic("typed off: " + emitted_text()) }
   let _ = core_bus::enable(typed=true)
-  if refresh(rtw_value("t4", "edit", false)) != "t4" || sess.router_typed.views.length() != 1 { panic("typed on") }
+  refresh("t4")
+  if rtw_frames("typed on") != "t4" { panic("typed on") }
   send(h, sess, "{\"id\":43,\"unsubscribe\":true}")
   let _ = drain_and_emit(sess)
-  if sess.router_typed.views.length() != 0 { panic("unsubscribe") }
   ask()
-  if rtw_frames(now[0], "resubscribe") != "t4" || sess.router_typed.views.length() != 1 { panic("resubscribe") }
+  if rtw_frames("asked again") != "t4" { panic("asked again") }
   sess.core.router.switch_db(sess.core.db)
-  if sess.router_typed.views.length() != 0 { panic("switch db") }
-  if refresh(rtw_value("refill", "edit", false)) != "refill" || sess.router_typed.views.length() != 1 { panic("refill") }
+  refresh("refill")
+  if rtw_frames("another database") != "refill" { panic("another database") }
   core_bus::disable()
-  let _ = refresh(rtw_value("t5", "edit", false))
-  if emitted("\"buckets\":[") != 1 || emitted("\"t5\"") != 1 || sess.router_typed.views.length() != 0 { panic("bus off: " + emitted_text()) }
+  refresh("t5")
+  if emitted("\"id\":43,") != 1 || emitted("\"t5\"") != 1 { panic("bus off: " + emitted_text()) }
 }
