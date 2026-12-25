@@ -1252,13 +1252,18 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
       _ => false
     }
   }
+  // (a chat's gone as its field takes the cursor: a capsule opens to a box then, its hint never carried along. A new
+  // chat's, whose cursor is in it from the first, says what to write till something is written, and nothing on its way out)
   let hint_away = fn() {
-    (!status_hint() && (focused() || composer_field_parked(w.field))) || (own is Some(_) && sf::presenting())
+    match own {
+      Some(m) => (m.away)() || sf::presenting()
+      None => !status_hint() && (focused() || composer_field_parked(w.field))
+    }
   }
   // (and while anything is written in it; kept a box a moment after the cursor left it, while it holds no quote and no
   // file, to be let go to a capsule)
   let has_extras = fn() { w.files.get().length() > 0 || w.quotes.get().length() > 0 }
-  let hint_hidden = fn() { hint_away() || w.text.get() != "" || w.field.composing() || (!status_hint() && held() && !has_extras()) }
+  let hint_hidden = fn() { hint_away() || w.text.get() != "" || w.field.composing() || (own is Option::None && !status_hint() && held() && !has_extras()) }
   let narrow_fresh = over_in is Some(_) && from_at is Option::None
   let hint_in = motion::NodeWay::new(if from_at is Some(_) || narrow_fresh || signals::untracked(fn() { hint_hidden() }) {
     0.0
@@ -2010,11 +2015,14 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
           shape_state.field_mounted = m
         }, on_focus_wait_done=fn() {
           guard foot.alive() else { return }
-          if !w.field.focused() {
+          let landed = w.field.focused()
+          if !landed {
             shape_state.quiet_focus_pending = false
-            // Invar clears pending_focus_field via a plain Ref without bumping hand.focus_id;
-            // bump focus_wait_rev so pre-mount layout/hint/multiline readers re-evaluate as unfocused.
-            shape_state.focus_wait_rev.set(shape_state.focus_wait_rev.untracked() + 1)
+          }
+          // Invar clears pending_focus_field via a plain Ref without bumping hand.focus_id; bump focus_wait_rev so what
+          // read it meanwhile reads it again: unfocused, or (made after the field, before the cursor landed) focused.
+          shape_state.focus_wait_rev.set(shape_state.focus_wait_rev.untracked() + 1)
+          if !landed {
             if !signals::untracked(multiline) {
               (stop_shape_ways.v)()
               morph.put(0.0, loc="src/sfpages/composer_node.pion@stillfail")

@@ -685,7 +685,7 @@ pub fn panel_said_row_node(parent : view::View, words : () -> Array[text::Run], 
       .ink(.By(fn() {
         if chosen() {
           if in_overlay && t().dark {
-            ui::tree_theme().color(.Over(.AccentText, .A(.Fg, .O10)))
+            ui::tree_theme().color(.Over(.AccentText, .A(.Fg, .O40)))
           } else {
             t().p.accent_text
           }
