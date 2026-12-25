@@ -310,6 +310,7 @@ pub fn ShareHandle::start(w : World, s : Scope, data : String, plane : host_mesh
     // (before any claim or this station's own turns: what the process before had granted counts from the start)
     sharing.load_slots(sh_now(Some(w)))
     let _ = ready.send(true)
+    sharing.settle_skills(Some(w))
     sharing.run(Some(w),h)
   }) })
   let _ = ready.recv()
@@ -472,7 +473,7 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
       Fresh(Asked(req,_,_)) => req.answer(Err("station stopping"))
       Fresh(Waited(pl)) => pl.req.answer(Err("station stopping"))
       Borrow(_,_,_,_,_,reply) | BorrowPolicy(_,_,_,_,_,_,reply,_) => { let _ = reply.send(Err("station stopping")) }
-      TakeAsked(m) => { let _ = m.reply.send(Err("station stopping")) }
+      TakeAsked(m) => { let _ = m.reply.send(Err("station stopping")); for req in m.said { req.answer(Err("station stopping")) } }
       TakePolicyDescribed(_,_,_,reply,_) => { let _ = reply.send(Err("station stopping")) }
       Status(_,reply) => { let _ = reply.send(Err("station stopping")) }
       CopilotLeaseAsked(_,_,_,reply) => { let _ = reply.send(Err("station stopping")) }
@@ -919,7 +920,11 @@ fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : 
       }
       return
     }
-    TakeAsked(m) => { self.took(w,m,result,unreached); return }
+    TakeAsked(m) => {
+      self.took(w,m,result,unreached)
+      for req in m.said { match take_peer_if_live(req) { Some(r) => self.serve(w,r); None => () } }
+      return
+    }
     TakePolicyDescribed(profile,to,ws,reply,restore_id) => {
       match result {
         Ok(answer) if policy_capable(answer.json()) => self.move_host(w,profile,to,ws,reply,restore_id,policy_checked=true)

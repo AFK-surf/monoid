@@ -21,7 +21,7 @@ for (const reachable of [true, false]) {
     const b = w.get(B);
     const { key, thread } = await stillfailChat(a);
     const bucket = new Bucket();
-    const backup = () => readBackupConfig(targetConfig());
+    const backup = () => readBackupConfig(targetConfig(), WS);
     a.rig.store.cloudDeleteRoutes = () => deleteRoutes(backup(), A, [], WS);
     const cloud = new CloudArchive({
       store: a.rig.store, config: () => a.rig.config, backup, home: () => WS, origin: () => A,

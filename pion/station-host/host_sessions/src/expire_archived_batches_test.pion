@@ -22,23 +22,6 @@ fn eab_rm_rf(path : String) -> Unit {
   let _ = (station_jobs::sys_fs().remove_dir_all)(path)
 }
 
-test "archived_workspace_days_from_cfg defaults to 7, disables on <=0, and respects positive values" {
-  let missing = base_codec::json_obj([])
-  debug_assert(archived_workspace_days_from_cfg(missing) == 7.0, "missing archivedWorkspaceDays defaults to 7")
-
-  let non_num = base_codec::json_obj([("archivedWorkspaceDays", base_codec::json_str("invalid"))])
-  debug_assert(archived_workspace_days_from_cfg(non_num) == 7.0, "non-number archivedWorkspaceDays defaults to 7")
-
-  let zero = base_codec::json_obj([("archivedWorkspaceDays", base_codec::json_num(0.0))])
-  debug_assert(archived_workspace_days_from_cfg(zero) == 0.0, "0 disables workspace expiry")
-
-  let neg = base_codec::json_obj([("archivedWorkspaceDays", base_codec::json_num(-5.0))])
-  debug_assert(archived_workspace_days_from_cfg(neg) == 0.0, "negative disables workspace expiry")
-
-  let pos = base_codec::json_obj([("archivedWorkspaceDays", base_codec::json_num(14.0))])
-  debug_assert(archived_workspace_days_from_cfg(pos) == 14.0, "positive archivedWorkspaceDays respected")
-}
-
 test "next_expire_archived_at reschedules None at +1h and clamps >1h Some to +1h" {
   let now : Int64 = 1000000L
   debug_assert(

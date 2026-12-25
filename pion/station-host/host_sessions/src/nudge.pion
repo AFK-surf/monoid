@@ -89,6 +89,8 @@ fn nudge_undeclared(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     }
   }
   if !unposted_all_done && !owes_state(row,run.progress_post) { let _ = owner.nudging.remove(key); clear_said_turn(owner, key); return false }
+  // (one its monoid.link room alone woke says nothing of its chat: link_rooms.pion)
+  if !unposted_all_done && !link_turn_owes(db, owner, key, run.turn, owner.wall_ms(w)) { let _ = owner.nudging.remove(key); clear_said_turn(owner, key); return false }
   // A turn that ended with no state on a card it posted (since started_at), still waiting:
   // end it need_help on that card without nudging (mb-actor.ts `cardAsks`, hub-tools.test.ts:289).
   if text_column(row,"declared") == "" {

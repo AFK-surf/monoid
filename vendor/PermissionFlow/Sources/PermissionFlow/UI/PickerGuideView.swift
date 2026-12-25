@@ -30,7 +30,7 @@ struct PickerGuideView: View {
             .fixedSize(horizontal: false, vertical: true)
             .background(RoundedRectangle(cornerRadius: GuideLook.corner, style: .continuous).fill(GuideLook.ground))
             .overlay(
-                RoundedRectangle(cornerRadius: GuideLook.corner, style: .continuous).strokeBorder(GuideLook.edge, lineWidth: 0.5)
+                RoundedRectangle(cornerRadius: GuideLook.corner, style: .continuous).strokeBorder(GuideLook.edge, lineWidth: 1)
             )
         }
     }
@@ -41,7 +41,7 @@ struct PickerGuideView: View {
                 if let app = controller.preferredAppURL {
                     Image(nsImage: NSWorkspace.shared.icon(forFile: app.path)).resizable().interpolation(.high)
                         .overlay {
-                            // A dark icon on the dark ground: its edge is drawn, where macOS's grid for icons has it.
+                            // A dark icon on a dark ground: its edge is drawn, where macOS's grid for icons has it.
                             if colorScheme == .dark {
                                 RoundedRectangle(cornerRadius: GuideLook.mark * 0.18, style: .continuous)
                                     .strokeBorder(GuideLook.edge, lineWidth: 1)
@@ -132,12 +132,12 @@ struct GuideStepRow: View {
             ZStack {
                 Text(number.map(String.init) ?? "")
                     .font(.system(size: GuideLook.text, weight: state == .now ? .semibold : .regular).monospacedDigit())
-                    .foregroundStyle(state == .now ? GuideLook.accent : GuideLook.textTertiary)
+                    .foregroundStyle(state == .now ? GuideLook.accent : GuideLook.textSecondary)
                     .opacity(isDone ? 0 : 1)
                     .animation(reduceMotion ? nil : GuideLook.change, value: state)
                 Image(systemName: "checkmark")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(state == .granted ? GuideLook.granted : GuideLook.textTertiary)
+                    .foregroundStyle(state == .granted ? GuideLook.granted : GuideLook.textSecondary)
                     .scaleEffect(isDone || reduceMotion ? 1 : GuideLook.checkFrom)
                     .opacity(isDone ? 1 : 0)
                     .animation(reduceMotion ? nil : GuideLook.check, value: state)
@@ -147,7 +147,7 @@ struct GuideStepRow: View {
             ZStack(alignment: .leading) {
                 line(words, .medium, .semibold).foregroundStyle(GuideLook.textPrimary).shown(state == .now && !isOther)
                 line(words, .regular, .regular)
-                    .foregroundStyle(state == .ahead ? GuideLook.textSecondary : GuideLook.textTertiary)
+                    .foregroundStyle(GuideLook.textSecondary)
                     .shown(state != .now)
                 if let other {
                     line(other, .medium, .semibold).foregroundStyle(GuideLook.textPrimary).shown(isOther)
@@ -201,7 +201,7 @@ struct AppPathCopyView: View {
                     .id(copied)
                     .transition(.opacity)
             }
-            .foregroundStyle(GuideLook.textTertiary)
+            .foregroundStyle(GuideLook.textSecondary)
             .padding(.vertical, 6)
         }
         .buttonStyle(GuideRowStyle())

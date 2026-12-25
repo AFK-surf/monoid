@@ -1,0 +1,796 @@
+// A runner that could not write its `<id>.json` in time, with the real `stillfail-runner` (`STILLFAIL_RUNNER`): ended
+// with its agent whoever finds it, its chat started anew at once; one left with no socket's file by a station from
+// before ended too, and none that is not surely that.
+// The slow disk is a gate: the runner is started with a `rename` of its own (`RS_GATE_C`) that waits on a FIFO before it
+// gives `<id>.json` its name, so it stands exactly there, detached, listening and its agent started, until it is told; or
+// (`SF_TEST_GATE_READ`) with an `open` that waits before it reads the `<id>.json` of one before. The runner alone has it,
+// never its agent: a Mac with System Integrity Protection off (GitHub's) gives it to `/bin/sh` too, which is arm64e and
+// ends at once over a library that is arm64.
+
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "host_upkeep"
+import "pieces"
+import "proc"
+import "sql_db"
+import "station_drivers"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+let RS_GATE_C : String = "#define _GNU_SOURCE\n#include <fcntl.h>\n#include <stdarg.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\n__attribute__((constructor)) static void alone(void) { unsetenv(\"DYLD_INSERT_LIBRARIES\"); unsetenv(\"LD_PRELOAD\"); }\nstatic void gate(const char *of, const char *to) {\n  const char *g = getenv(of);\n  size_t n = strlen(to);\n  if (!g || n < 5 || strcmp(to + n - 5, \".json\")) return;\n  char at[4096];\n  snprintf(at, sizeof at, \"%s.at\", g);\n  int f = openat(AT_FDCWD, at, O_CREAT | O_WRONLY, 0600);\n  if (f >= 0) close(f);\n  f = openat(AT_FDCWD, g, O_RDONLY);\n  if (f >= 0) close(f);\n}\nstatic int opens(const char *p, int flags, int mode) {\n  if ((flags & O_ACCMODE) == O_RDONLY) gate(\"SF_TEST_GATE_READ\", p);\n  return openat(AT_FDCWD, p, flags, mode);\n}\n#define OPEN(name) int name(const char *p, int flags, ...) { va_list a; va_start(a, flags); int mode = flags & O_CREAT ? va_arg(a, int) : 0; va_end(a); return opens(p, flags, mode); }\n#ifdef __APPLE__\nstatic OPEN(gated_open)\n__attribute__((used, section(\"__DATA,__interpose\"))) static struct { const void *by, *of; } swap_open = { (const void *)gated_open, (const void *)open };\nstatic int gated(const char *a, const char *b) { gate(\"SF_TEST_GATE\", b); return renameat(AT_FDCWD, a, AT_FDCWD, b); }\n__attribute__((used, section(\"__DATA,__interpose\"))) static struct { const void *by, *of; } swap = { (const void *)gated, (const void *)rename };\n#else\nOPEN(open)\nOPEN(open64)\nint rename(const char *a, const char *b) { gate(\"SF_TEST_GATE\", b); return renameat(AT_FDCWD, a, AT_FDCWD, b); }\n#endif\n"
+
+struct Stuck {
+  bin : String
+  data : String
+  runners : String
+  id : String
+  gate : String
+}
+
+fn rs_new(w : World, tag : String) -> Option[Stuck] {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return None }
+  let bin = match rl_runner_bin() { Some(b) => b; None => return None }
+  let data = rl_temp_dir(tag)
+  let runners = station_drivers::runners_dir(data, "/")
+  debug_assert(station_sys::mkdir_p(runners), "mkdir runners")
+  let gate = data + "/gate"
+  debug_assert(mkfifo(gate.as_cstr(), 384) == 0, "mkfifo")
+  debug_assert(station_sys::write_file_mode(gate + ".c", RS_GATE_C.to_bytes(), 384, false), "write the gate")
+  match host_upkeep::command(w, host_runtime::CancelToken::new(), ["cc", "-shared", "-fPIC", "-o", gate + ".so", gate + ".c"], 60000) {
+    Ok(_) => ()
+    Err(e) => panic("cc: " + e.to_string())
+  }
+  debug_assert(station_sys::stat_raw_err(gate + ".so").is_ok(), "the gate is built")
+  Some(Stuck::{ bin: bin, data: data, runners: runners, id: station_drivers::runner_id(station_drivers::RuntimeKind::Claude, tag), gate: gate })
+}
+
+// How it is started: an agent that says its pid, with a program of its own beside it in its group.
+fn Stuck::launch(self : Stuck, gated : Bool, id~ : Option[String] = None, at~ : String = "SF_TEST_GATE") -> (Array[String], proc::SpawnOptions) {
+  let env : Map[String, String] = Map::new()
+  env.set("PATH", "/usr/bin:/bin")
+  // (told by `env`, which becomes the runner: a Mac takes it away from any program of its own, as the `nice` that a
+  // runner is started through)
+  let argv = if gated {
+    env.set(at, self.gate)
+    ["/usr/bin/env", (if station_sys::os_name() == "darwin" { "DYLD_INSERT_LIBRARIES" } else { "LD_PRELOAD" }) + "=" + self.gate + ".so"]
+  } else { [] }
+  let said = self.data + "/agent"
+  let script = "sleep 300 & echo $$ $! > '" + said + ".new'; mv '" + said + ".new' '" + said + "'; exec sleep 300"
+  for a in [self.bin, "--dir", self.runners, "--id", id.unwrap_or(self.id), "--cwd", self.data, "--", "/bin/sh", "-c", script] { argv.push(a) }
+  (
+    argv,
+    proc::SpawnOptions::{ ..proc::spawn_options(), cwd: self.data, env_set: env, clear_env: true },
+  )
+}
+
+fn rs_there(path : String) -> Bool { station_sys::lstat_raw(path).is_some() }
+
+fn rs_wait(what : String, done : () -> Bool) -> Unit {
+  let by = host_shim::now_ms() + 10000L
+  while !done() {
+    if host_shim::now_ms() >= by { panic("not in time: " + what) }
+    let _ = host_shim::wait(10L)
+  }
+}
+
+// It stands at the gate, its agent running.
+fn Stuck::stands(self : Stuck) -> Bool { rs_there(self.gate + ".at") && rs_there(self.data + "/agent") }
+
+// The agent's pid and that of the program beside it.
+fn Stuck::agents(self : Stuck) -> (Int, Int) {
+  let said = match station_sys::read_file_strict(self.data + "/agent") { Ok(b) => b.to_string().trim().split(" "); Err(_) => panic("no agent") }
+  let pid = fn(s : String) -> Int { match base_codec::json_parse(s) { Ok(Num(n, _)) if n > 1.0 => n.to_int(); _ => panic("agent pid " + s) } }
+  (pid(said[0]), pid(said[1]))
+}
+
+fn rs_lives(pid : Int) -> Bool {
+  station_sys::proc_start_time_ms(pid).is_some() && host_proc_is_live(pid) == 1
+}
+
+extern "C" fn host_proc_is_live(pid : Int) -> Int
+
+fn Stuck::running(self : Stuck) -> Int {
+  match host_upkeep::runner_processes(self.runners, self.id) { Some(n) => n; None => panic("runners not listed") }
+}
+
+fn Stuck::files(self : Stuck) -> Array[String] {
+  let names = station_sys::read_dir(self.runners).unwrap_or([])
+  names.sort()
+  names
+}
+
+// Nothing of it is left: no runner, no agent, no file.
+fn Stuck::gone(self : Stuck, agents : (Int, Int), when : String) -> Unit {
+  debug_assert(self.running() == 0, when + ": no runner lives")
+  debug_assert(!rs_lives(agents.0), when + ": its agent is over")
+  debug_assert(!rs_lives(agents.1), when + ": what its agent ran is over")
+  debug_assert(self.files() == [] && !rs_there(self.sock()), when + ": no file is left: " + self.files().join(" "))
+}
+
+// What a test that failed on its way leaves is ended by the next `rs_end` of its directory alone.
+fn Stuck::end(self : Stuck) -> Unit {
+  debug_assert(self.running() == 0, "the test left no runner")
+  rl_rm_tree(self.data)
+}
+
+// Started and left at the gate as a station that gave up on it left it: only the launcher it started was ended.
+fn Stuck::left_at_gate(self : Stuck, w : World) -> (Int, Int) {
+  let (argv, options) = self.launch(true)
+  let child = match proc::child_spawn(w, argv, options) { Ok(c) => c; Err(e) => panic(e.to_string()) }
+  rs_wait("the runner at the gate", fn() -> Bool { self.stands() })
+  let _ = proc::child_kill_tree(w, child)
+  let _ = proc::child_wait(w, child)
+  proc::child_close(w, child)
+  debug_assert(self.running() == 1, "the runner outlives its launcher")
+  self.agents()
+}
+
+fn Stuck::open_gate(self : Stuck, w : World) -> Unit {
+  let _ = host_upkeep::command(w, host_runtime::CancelToken::new(), ["/bin/sh", "-c", ": > '" + self.gate + "'"], 10000)
+}
+
+fn Stuck::starts(self : Stuck, w : World, gated : Bool, id~ : Option[String] = None, at~ : String = "SF_TEST_GATE") -> (proc::Child, AttachOutcome) {
+  let (argv, options) = self.launch(gated, id~, at~)
+  let give_up : Option[() -> Bool] = if gated { Some(fn() -> Bool { if at == "SF_TEST_GATE" { self.stands() } else { rs_there(self.gate + ".at") } }) } else { None }
+  match runner_spawn_attach(w, "", self.runners, id.unwrap_or(self.id), argv, options, host_runtime::CancelToken::new(), fn() -> Bool { true }, give_up~) {
+    Ok(r) => r
+    Err(e) => panic("spawn: " + e)
+  }
+}
+
+// One ready, and the connection to it, which the runner answered: one it has not taken yet is on its way alone, and no
+// station is seen connected to it.
+fn Stuck::ready(self : Stuck, w : World, id~ : Option[String] = None) -> RunnerSocket {
+  let _ = station_sys::unlink(self.data + "/agent")
+  let (child, outcome) = self.starts(w, false, id~)
+  let link = match outcome { Attached(l) => l; TimedOut(e) => panic(e); NaturalEof(e) => panic(e); CancelledAttached(_) => panic("cancelled") }
+  let _ = proc::child_wait(w, child)
+  proc::child_close(w, child)
+  rs_wait("the agent", fn() -> Bool { rs_there(self.data + "/agent") })
+  rs_wait("its answer", fn() -> Bool { link.read(w) is Ok(_) && link.out_from >= 0L })
+  link
+}
+
+fn Stuck::left_doc(self : Stuck) -> String {
+  match station_sys::read_file_strict(self.runners + "/" + self.id + ".json") { Ok(b) => b.to_string(); Err(_) => panic("no .json") }
+}
+
+// Its socket, wherever that is (a long path has a short one of its own), whether it said so yet or not.
+fn Stuck::sock(self : Stuck) -> String {
+  let real = station_sys::realpath(self.runners).unwrap_or(self.runners)
+  match station_drivers::derive_short_runner_socket(self.runners, real, self.id, station_sys::geteuid(), "/") {
+    Some((_, short)) => short
+    None => self.runners + "/" + self.id + ".sock"
+  }
+}
+
+fn Stuck::write_doc(self : Stuck, text : String) -> Unit {
+  debug_assert(station_sys::write_file_mode(self.runners + "/" + self.id + ".json", text.to_bytes(), 384, false), "write .json")
+}
+
+fn rs_with(doc : String, key : String, value : base_codec::Json) -> String {
+  match base_codec::json_parse(doc) {
+    Ok(Obj(fs)) => { base_codec::json_obj_set(fs, key, value); base_codec::json_stringify(base_codec::json_obj(fs)) }
+    _ => panic("no object: " + doc)
+  }
+}
+
+// The patrol's sweep an hour (`later`) on, as the station `procs` is of wires it.
+fn Stuck::sweep(self : Stuck, procs : StatusProcesses, before_remove~ : Option[(String) -> Unit] = None, later~ : Int64 = 3600000L) -> Array[String] {
+  host_upkeep::sweep_runners(
+    self.data,
+    host_shim::wall_ms() + later,
+    end_live_orphan=Some(fn(dir : String, id : String, started_at : Int64, now_ms : Int64) -> Bool { procs.end_live_orphan(dir, id, started_at, now_ms) }),
+    is_live_orphan=Some(fn(id : String, started_at : Int64, now_ms : Int64) -> Bool { procs.should_end_live_orphan(id, started_at, now_ms) }),
+    is_owned=Some(fn(id : String) -> Bool { procs.is_owned_runner(id) }),
+    before_remove~,
+  )
+}
+
+fn Stuck::end_hard(self : Stuck) -> Result[Unit, String] { end_left_runner_hard(self.runners, self.id, term_grace_ms=200L) }
+
+test "a runner whose .json did not come in time is ended with its agent, and its chat starts anew at once" (w : World) {
+  let s = match rs_new(w, "stuck-start") { Some(s) => s; None => return }
+  let (child, outcome) = s.starts(w, true)
+  debug_assert(outcome is TimedOut(_), "it did not get ready")
+  let agents = s.agents()
+  let _ = proc::child_kill_tree(w, child)
+  let waited = proc::child_wait(w, child).is_ok()
+  proc::child_close(w, child)
+  s.gone(agents, "after its time")
+  debug_assert(!finalize_spawned_exit(SpawnedOutcome::ForcedKill, waited, s.runners, s.id), "looked at again")
+  debug_assert(read_left_runner(s.runners, s.id, true) is Ok(None), "nothing in the way of a new one")
+  let link = s.ready(w)
+  let next = s.agents()
+  debug_assert(s.running() == 1 && next.0 != agents.0, "the same id runs anew")
+  debug_assert(link.close(w), "ended over its socket")
+  rs_wait("the new one's files", fn() -> Bool { s.files().length() == 0 })
+  s.end()
+}
+
+test "a detached runner with no .json is never taken for none: found by what it was started with, ended before its files go" (w : World) {
+  let s = match rs_new(w, "stuck-left") { Some(s) => s; None => return }
+  let agents = s.left_at_gate(w)
+  let sock = s.sock()
+  debug_assert(rs_there(sock) && !rs_there(s.runners + "/" + s.id + ".json"), "listening, with no .json")
+  // (the sweep, long after: a runner lives on these)
+  debug_assert(host_upkeep::sweep_runners(s.data, host_shim::wall_ms() + 3600000L) == [] && rs_there(sock), "the sweep leaves a live runner's files")
+  // The sessions actor looks for nobody and waits for nobody: left to the next start, or the sweep.
+  debug_assert(end_left_on_actor(s.runners, s.id) is OutOfReach && s.running() == 1 && rs_there(sock), "the actor leaves it, files and all, and says so")
+  debug_assert(s.end_hard().is_ok(), "ended")
+  s.gone(agents, "ended with no .json")
+  // The next station starts its chat with one still there: never two of an id.
+  let _ = station_sys::unlink(s.gate + ".at")
+  let _ = station_sys::unlink(s.data + "/agent")
+  let before = s.left_at_gate(w)
+  let link = s.ready(w)
+  debug_assert(!rs_lives(before.0) && s.running() == 1, "the one before was ended first")
+  debug_assert(rs_there(s.runners + "/" + s.id + ".json"), "the new one's .json")
+  debug_assert(link.close(w), "ended over its socket")
+  rs_wait("its files", fn() -> Bool { s.files().length() == 0 })
+  s.end()
+}
+
+test "a runner whose socket's file a station removed and whose .json came late is ended, and its chat goes on" (w : World) {
+  let s = match rs_new(w, "stuck-lost") { Some(s) => s; None => return }
+  let agents = s.left_at_gate(w)
+  debug_assert(station_sys::unlink(s.sock()), "the socket's file removed, as stations did")
+  s.open_gate(w)
+  rs_wait("the late .json", fn() -> Bool { rs_there(s.runners + "/" + s.id + ".json") })
+  let ended = s.end_hard()
+  debug_assert(ended.is_ok(), "ended: " + match ended { Err(e) => e; Ok(_) => "" })
+  s.gone(agents, "no socket's file")
+  // As the chat's next message finds it: nothing of it is waited for on the sessions actor, and the thread that starts
+  // the new one ends it first.
+  let _ = station_sys::unlink(s.gate + ".at")
+  let _ = station_sys::unlink(s.data + "/agent")
+  let before = s.left_at_gate(w)
+  debug_assert(station_sys::unlink(s.sock()), "its socket's file removed too")
+  s.open_gate(w)
+  rs_wait("its late .json", fn() -> Bool { rs_there(s.runners + "/" + s.id + ".json") })
+  debug_assert(end_left_on_actor(s.runners, s.id) is OutOfReach && s.running() == 1, "the actor leaves it, and says so")
+  let link = s.ready(w)
+  debug_assert(!rs_lives(before.0) && !rs_lives(before.1) && s.running() == 1, "ended before the new one started")
+  debug_assert(link.close(w), "ended over its socket")
+  rs_wait("its files", fn() -> Bool { s.files().length() == 0 })
+  s.end()
+}
+
+test "a start that did not get ready ends its own runner alone: one of the same id from before lives on, its files kept" (w : World) {
+  let s = match rs_new(w, "stuck-own") { Some(s) => s; None => return }
+  let link = s.ready(w)
+  let agents = s.agents()
+  let files = s.files()
+  let doc = s.left_doc()
+  // (a new one waits for the disk before it reads that the id is taken)
+  let (child, outcome) = s.starts(w, true, at="SF_TEST_GATE_READ")
+  debug_assert(outcome is TimedOut(_), "the new one did not get ready")
+  let _ = proc::child_wait(w, child)
+  proc::child_close(w, child)
+  debug_assert(rs_lives(link.pid) && rs_lives(agents.0) && rs_lives(agents.1), "the one before lives, with its agent")
+  debug_assert(s.running() == 1, "the new one alone was ended")
+  debug_assert(s.files() == files && s.left_doc() == doc, "its files are kept: " + s.files().join(" "))
+  // So too one no station is connected to now.
+  link.leave(w)
+  let _ = station_sys::unlink(s.gate + ".at")
+  let (child, outcome) = s.starts(w, true, at="SF_TEST_GATE_READ")
+  debug_assert(outcome is TimedOut(_), "nor the next")
+  let _ = proc::child_wait(w, child)
+  proc::child_close(w, child)
+  debug_assert(rs_lives(link.pid) && rs_lives(agents.0) && s.running() == 1 && s.files() == files, "nobody connected: it lives on all the same")
+  debug_assert(s.end_hard().is_ok(), "ended over its socket")
+  s.gone(agents, "ended over its socket")
+  s.end()
+}
+
+// A program of the runner's name that says it was started with nothing (`blank`), or with what it was given.
+let RS_MUTE_C : String = "#include <string.h>\n#include <unistd.h>\nint main(int n, char **v) {\n  if (!strcmp(v[1], \"blank\")) for (int i = n - 1; i >= 0; i--) memset(v[i], 0, strlen(v[i]));\n  write(1, \"x\", 1);\n  sleep(300);\n}\n"
+
+test "a runner whose command line cannot be read is not known to be none: its files are kept" (w : World) {
+  let s = match rs_new(w, "stuck-mute") { Some(s) => s; None => return }
+  let mute = s.data + "/stillfail-runner"
+  debug_assert(station_sys::write_file_mode(mute + ".c", RS_MUTE_C.to_bytes(), 384, false), "write it")
+  debug_assert(host_upkeep::command(w, host_runtime::CancelToken::new(), ["cc", "-o", mute, mute + ".c"], 60000).is_ok(), "cc")
+  let runs = fn(args : Array[String]) -> proc::Child {
+    let argv = [mute]
+    for a in args { argv.push(a) }
+    let child = match proc::child_spawn(w, argv, proc::spawn_options()) { Ok(c) => c; Err(e) => panic(e.to_string()) }
+    debug_assert(proc::child_read_stdout_timeout(w, child, 1, 10000) is Ok(Data(_)), "it runs")
+    child
+  }
+  let over = fn(child : proc::Child) -> Unit {
+    let _ = proc::child_kill_tree(w, child)
+    let _ = proc::child_wait(w, child)
+    proc::child_close(w, child)
+  }
+  // (for a moment alone, and ended before anything is asserted: whoever looks for a runner of any id meets it)
+  let child = runs(["blank", "--dir", s.runners, "--id", s.id, "--", "/bin/sh"])
+  let known = host_upkeep::is_runner_process(s.runners, s.id, proc::child_pid(child))
+  over(child)
+  debug_assert(known.is_none(), "one that says nothing of itself: not known")
+  let out = s.runners + "/" + s.id + ".out"
+  debug_assert(station_sys::write_file_mode(out, "x".to_bytes(), 384, false), "what a runner left")
+  // More than is read of a command line (Linux alone lets one be that long).
+  if station_sys::os_name() != "darwin" {
+    let mut long = "x"
+    while long.length() < 60000 { long = long + long }
+    let many : Array[String] = []
+    for _ in 0..<20 { many.push(long) }
+    let given = ["--dir", s.runners, "--id", s.id, "--"]
+    for a in many { given.push(a) }
+    let child = runs(given)
+    let counted = host_upkeep::runner_processes(s.runners, s.id)
+    over(child)
+    debug_assert(counted == Some(1), "cut short after its `--`: read as it is")
+    let given = ["--dir", s.runners, "--id", s.id]
+    for a in many { given.push(a) }
+    let child = runs(given)
+    let counted = host_upkeep::runner_processes(s.runners, s.id)
+    let other = host_upkeep::runner_processes(s.runners, s.id + "-b")
+    let refused = s.end_hard().is_err() && host_upkeep::runner_start_clear(s.runners, s.id).is_err()
+    let swept = host_upkeep::sweep_runners(s.data, host_shim::wall_ms() + 3600000L)
+    let left = rs_there(out)
+    over(child)
+    debug_assert(counted.is_none(), "cut short before its `--`: not known")
+    debug_assert(other == Some(0), "it is no other's, as it says")
+    debug_assert(refused && swept == [] && left, "nothing is started nor swept, the files kept")
+    debug_assert(host_upkeep::runner_processes(s.runners, s.id) == Some(0), "known once it is over")
+  }
+  debug_assert(s.end_hard().is_ok() && s.files() == [], "nothing runs: its files removed")
+  s.end()
+}
+
+test "the sweep ends an old runner its .json does not name, and only where no station has it" (w : World) {
+  let s = match rs_new(w, "stuck-swept") { Some(s) => s; None => return }
+  let agents = s.left_at_gate(w)
+  let procs = StatusProcesses::new()
+  let orphan = fn(id : String, started_at : Int64, now_ms : Int64) -> Bool { procs.should_end_live_orphan(id, started_at, now_ms) }
+  debug_assert(s.sweep(procs) == [] && s.running() == 1, "not before this station took up what is its own")
+  procs.mark_taken_up()
+  debug_assert(host_upkeep::sweep_runners(s.data, host_shim::wall_ms(), is_live_orphan=Some(orphan)) == [] && s.running() == 1, "a new one is left")
+  let leaving = StatusProcesses::new()
+  leaving.mark_taken_up()
+  leaving.mark_handing_over()
+  debug_assert(s.sweep(leaving) == [] && s.running() == 1, "the next station's is left")
+  let owner = mbw_make_owner(s.data)
+  owner.keep_left(s.id, 0L)
+  procs.sync_runners(owner)
+  debug_assert(s.sweep(procs) == [] && s.running() == 1, "one of this station's is left")
+  owner.left_drop(s.id)
+  procs.moved()
+  procs.sync_runners(owner)
+  debug_assert(s.sweep(procs).length() > 0, "an old one is ended")
+  s.gone(agents, "swept")
+  s.end()
+}
+
+test "the sweep looks again under its lock before it ends a runner its .json did not name" (w : World) {
+  let s = match rs_new(w, "stuck-looked") { Some(s) => s; None => return }
+  let json = s.runners + "/" + s.id + ".json"
+  let procs = StatusProcesses::new()
+  procs.mark_taken_up()
+  let owner = mbw_make_owner(s.data)
+  let tell = fn() -> Unit { procs.moved(); procs.sync_runners(owner) }
+  let mut doc = ""
+  let meanwhile : Array[(String, () -> Unit, () -> Unit)] = [
+    ("it became this station's", fn() -> Unit { () }, fn() -> Unit { owner.keep_left(s.id, 0L); tell() }),
+    ("its .json came", fn() -> Unit { () }, fn() -> Unit { s.open_gate(w); rs_wait("the late .json", fn() -> Bool { rs_there(json) || s.running() == 0 }) }),
+    ("its .json is whole again", fn() -> Unit { s.open_gate(w); rs_wait("the .json", fn() -> Bool { rs_there(json) }); doc = s.left_doc(); s.write_doc(doc.slice(0, doc.length() / 2)) }, fn() -> Unit { s.write_doc(doc) }),
+  ]
+  let wrong : Array[String] = []
+  for m in meanwhile {
+    let (what, before, during) = m
+    let _ = station_sys::unlink(s.gate + ".at")
+    let _ = station_sys::unlink(s.data + "/agent")
+    let agents = s.left_at_gate(w)
+    before()
+    let swept = s.sweep(procs, before_remove=Some(fn(_id : String) -> Unit { during() }))
+    if swept != [] || s.running() != 1 || !rs_lives(agents.0) || !rs_lives(agents.1) { wrong.push(what) }
+    owner.left_drop(s.id)
+    tell()
+    let _ = s.end_hard()
+    s.gone(agents, what)
+  }
+  debug_assert(wrong == [], "ended though meanwhile " + wrong.join(", "))
+  s.end()
+}
+
+test "a runner with no socket's file is kept wherever it is not surely one no station can reach" (w : World) {
+  let s = match rs_new(w, "stuck-kept") { Some(s) => s; None => return }
+  let link = s.ready(w)
+  let runner = link.pid
+  let agents = s.agents()
+  let sock = s.sock()
+  let doc = s.left_doc()
+  let kept = fn(why : String) -> Unit {
+    debug_assert(s.end_hard().is_err(), why + ": refused")
+    debug_assert(rs_lives(runner) && rs_lives(agents.0) && rs_there(s.runners + "/" + s.id + ".json"), why + ": lives, its .json kept")
+  }
+  debug_assert(station_sys::unlink(sock), "remove the socket's file")
+  kept("a turn runs over a connection from before")
+  // A second one, with its own id: whatever names it by another's is no proof.
+  let other = s.id + "-b"
+  let link_b = s.ready(w, id=Some(other))
+  let runner_b = link_b.pid
+  let agents_b = s.agents()
+  link_b.leave(w)
+  link.leave(w)
+  let started = station_sys::proc_start_time_ms(runner).unwrap_or(0L)
+  // (a file there that is no socket is refused, not missing)
+  debug_assert(station_sys::write_file_mode(sock, "x".to_bytes(), 384, false), "a file in its place")
+  kept("its socket's file is there and refuses")
+  debug_assert(station_sys::unlink(sock), "remove it again")
+  // (its time said well after it began, as below: a reused pid's process begins later, never before)
+  let early = rs_with(doc, "startedAt", base_codec::json_int64(started + 40000L))
+  debug_assert(station_sys::write_file_mode(sock, "x".to_bytes(), 384, false), "a file in its place again")
+  s.write_doc(early)
+  debug_assert(end_left_on_actor(s.runners, s.id) is Kept(_) && s.left_doc() == early, "one that began before its .json says is no reused pid, on the actor too")
+  debug_assert(station_sys::unlink(sock) && end_left_on_actor(s.runners, s.id) is OutOfReach && s.left_doc() == early, "nor with its socket's file gone")
+  s.write_doc(rs_with(doc, "socket", base_codec::json_str(s.data + "/elsewhere.sock")))
+  kept("a socket that is not its own place")
+  // (as the clock set forward after it began has it look: the actor asks what that process was started as)
+  let late = rs_with(doc, "startedAt", base_codec::json_int64(started - 60000L))
+  let wrong : Array[String] = []
+  for refuses in [true, false] {
+    let _ = if refuses { station_sys::write_file_mode(sock, "x".to_bytes(), 384, false) } else { station_sys::unlink(sock) }
+    s.write_doc(late)
+    let as_said = match end_left_on_actor(s.runners, s.id) { Kept(_) => refuses; OutOfReach => !refuses; Ended => false }
+    if !as_said || !rs_there(s.runners + "/" + s.id + ".json") { wrong.push(if refuses { "its socket refuses" } else { "its socket's file is gone" }) }
+  }
+  debug_assert(wrong == [], "one that is this very runner was taken for a reused pid on the actor: " + wrong.join(", "))
+  kept("started after its .json says")
+  s.write_doc(rs_with(doc, "startedAt", base_codec::json_int(0)))
+  kept("no start time")
+  s.write_doc(rs_with(rs_with(doc, "runner", base_codec::json_int(runner_b)), "startedAt", base_codec::json_int64(station_sys::proc_start_time_ms(runner_b).unwrap_or(0L))))
+  kept("the process it names is another id's runner")
+  debug_assert(rs_lives(runner_b) && rs_lives(agents_b.0), "the other runner is let be")
+  // It named itself, and no station is connected any more: ended. (Its time said well after it began, as a runner from
+  // before did once its first files waited for the disk.)
+  s.write_doc(early)
+  rs_wait("it is let go of", fn() -> Bool { s.end_hard().is_ok() })
+  debug_assert(!rs_lives(runner) && !rs_lives(agents.0) && !rs_lives(agents.1), "ended with its agent")
+  debug_assert(rs_lives(runner_b), "the other runner lives on")
+  debug_assert(end_left_runner_hard(s.runners, other).is_ok() && !rs_lives(agents_b.0), "the other ended over its socket")
+  s.end()
+}
+
+test "a .json cut short is no dead end: its runner is found and ended, or its files removed where none runs" (w : World) {
+  let s = match rs_new(w, "stuck-cut") { Some(s) => s; None => return }
+  let link = s.ready(w)
+  let agents = s.agents()
+  let doc = s.left_doc()
+  s.write_doc(doc.slice(0, doc.length() / 2))
+  debug_assert(s.end_hard().is_err() && rs_lives(agents.0) && rs_there(s.sock()), "a connected one is kept")
+  link.leave(w)
+  rs_wait("it is let go of", fn() -> Bool { s.end_hard().is_ok() })
+  s.gone(agents, "a cut .json of a live runner")
+  for text in ["", "{", doc.slice(0, doc.length() - 2), "\u{0}\u{0}\u{0}\u{0}"] {
+    s.write_doc(text)
+    debug_assert(read_left_runner(s.runners, s.id, true) is Ok(None), "no runner: nothing in the way of a new one")
+    debug_assert(host_upkeep::runner_start_clear(s.runners, s.id).is_ok() && s.files() == [], "the cut file is removed as the new one starts")
+  }
+  // The sweep takes one nobody asks for, once old.
+  s.write_doc("{\"id\":")
+  debug_assert(host_upkeep::sweep_runners(s.data, host_shim::wall_ms()) == [] && s.files().length() == 1, "a new one is left")
+  debug_assert(host_upkeep::sweep_runners(s.data, host_shim::wall_ms() + 3600000L) == [s.id] && s.files() == [], "an old one is removed")
+  s.end()
+}
+
+test "a turn is not given again while the runner it was left on may still run, whatever id the next runs under" (w : World) {
+  let s = match rs_new(w, "stuck-again") { Some(s) => s; None => return }
+  let json = s.runners + "/" + s.id + ".json"
+  let other = s.id + "-b"
+  let count = fn(id : String) -> Int { match host_upkeep::runner_processes(s.runners, id) { Some(n) => n; None => panic("runners not listed") } }
+  let left : Array[(String, () -> Unit)] = [
+    ("its socket's file is gone", fn() -> Unit { debug_assert(station_sys::unlink(s.sock()), "the socket's file removed") }),
+    ("its .json is cut short", fn() -> Unit { s.write_doc("{\"id\":") }),
+    ("its .json is gone", fn() -> Unit { let _ = station_sys::unlink(json) }),
+  ]
+  for l in left {
+    let (what, lose) = l
+    let link = s.ready(w)
+    let agents = s.agents()
+    link.leave(w)
+    lose()
+    let given = retire_for_recovery(w, mbw_make_owner(s.data), s.runners, s.id)
+    if given { s.ready(w, id=Some(other)).leave(w) }
+    let (old, new) = (count(s.id), count(other))
+    if given { let _ = end_left_runner_hard(s.runners, other) }
+    rs_wait("it is let go of", fn() -> Bool { s.end_hard().is_ok() })
+    debug_assert(old + new == 1, what + ": " + old.to_string() + " old and " + new.to_string() + " new ran the turn at once")
+    s.gone(agents, what)
+  }
+  debug_assert(retire_for_recovery(w, mbw_make_owner(s.data), s.runners, s.id), "nothing of it is left: given again")
+  s.end()
+}
+
+test "a refused downgrade or recovery lets go of a runner no station can reach, and the next sweep ends it" (w : World) {
+  let s = match rs_new(w, "stuck-refused") { Some(s) => s; None => return }
+  let refused : Array[(String, (TurnOwner) -> Bool)] = [
+    ("a downgrade", fn(owner : TurnOwner) -> Bool { end_left_for_downgrade(owner, s.runners, s.id).is_err() }),
+    ("a recovery", fn(owner : TurnOwner) -> Bool { !retire_for_recovery(w, owner, s.runners, s.id) }),
+  ]
+  let kept : Array[String] = []
+  for r in refused {
+    let (what, asks) = r
+    s.ready(w).leave(w)
+    let agents = s.agents()
+    debug_assert(station_sys::unlink(s.sock()), "the socket's file removed")
+    let owner = mbw_make_owner(s.data)
+    owner.keep_left(s.id, 0L)
+    let procs = StatusProcesses::new()
+    procs.mark_taken_up()
+    debug_assert(asks(owner) && s.running() == 1, what + " is refused while it may run")
+    procs.sync_runners(owner)
+    if s.sweep(procs) != [s.id] || s.running() != 0 { kept.push(what) }
+    let _ = s.end_hard()
+    s.gone(agents, what)
+    debug_assert(!asks(owner), what + " goes on")
+  }
+  debug_assert(kept == [], "the sweep passed over the runner that stood in the way of " + kept.join(", "))
+  s.end()
+}
+
+// Its station changed to a task-only one, whole or for a workspace of it (`rig_only`): whether that was written.
+fn Stuck::downgrades(self : Stuck) -> (TurnOwner, Bool) -> Bool {
+  let db = match sql_db::Db::create(self.data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let made = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.exec(station_store::core_schema_ddl())?
+    let _ = t.run("INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at,ws) VALUES('" + self.id.slice(7, self.id.length()) + "','chat','s','claude','cc','m','/tmp','tok',1,1000,1000,'ws-a')", [])?
+    // (as a station's store has it: a workspace's sessions, running or not)
+    let _ = t.exec("CREATE INDEX sessions_of_ws ON sessions (COALESCE(ws, ''), key)")?
+    Ok(())
+  })
+  debug_assert(made.is_ok(), "its session")
+  let jobs = station_jobs::JobManager::new(self.data, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  fn(owner : TurnOwner, rig_only : Bool) -> Bool { apply_rig_downgrade_in_actor(db, jobs, owner, self.data, ["ws-a"], "ws-a", rig_only, "{\"ws-a\":\"p1\"}", warm_wait_ms=20L).is_ok() }
+}
+
+test "no downgrade is written while a runner with no .json may run, however often it is asked for" (w : World) {
+  let s = match rs_new(w, "stuck-again") { Some(s) => s; None => return }
+  let downgrades = s.downgrades()
+  let wrong : Array[String] = []
+  for mode in [("the whole station", true), ("a workspace of it", false)] {
+    let (what, rig_only) = mode
+    s.ready(w).leave(w)
+    let agents = s.agents()
+    debug_assert(station_sys::unlink(s.runners + "/" + s.id + ".json"), "its .json is gone")
+    let owner = mbw_make_owner(s.data)
+    owner.keep_left(s.id, 0L)
+    let asks = fn() -> Bool { downgrades(owner, rig_only) }
+    for time in ["first", "second"] { if asks() || s.running() != 1 { wrong.push(what + ", the " + time + " time") } }
+    let procs = StatusProcesses::new()
+    procs.mark_taken_up()
+    procs.sync_runners(owner)
+    if s.sweep(procs) != [s.id] { wrong.push(what + ", the sweep passed over it") }
+    let _ = s.end_hard()
+    s.gone(agents, what)
+    if !asks() { wrong.push(what + ", refused once it was over") }
+  }
+  debug_assert(wrong == [], "written while it ran, or not once it was over: " + wrong.join("; "))
+  s.end()
+}
+
+test "an old .json.tmp says nothing of a new runner of its id: the sweep leaves it and its files" (w : World) {
+  let s = match rs_new(w, "stuck-tmp") { Some(s) => s; None => return }
+  s.ready(w).leave(w)
+  let agents = s.agents()
+  let json = s.runners + "/" + s.id + ".json"
+  debug_assert(station_sys::unlink(json) && station_sys::write_file_mode(json + ".tmp", "{".to_bytes(), 384, false), "one from before")
+  debug_assert(host_upkeep::command(w, host_runtime::CancelToken::new(), ["touch", "-t", "202001010000", json + ".tmp"], 10000).is_ok(), "it is old")
+  let files = s.files()
+  let procs = StatusProcesses::new()
+  procs.mark_taken_up()
+  let swept = s.sweep(procs, later=0L)
+  let kept = swept == [] && s.running() == 1 && s.files() == files
+  if kept { debug_assert(s.sweep(procs) == [s.id], "ended once all it left is old") }
+  s.gone(agents, "swept")
+  debug_assert(kept, "a runner just started was ended for an old file: " + swept.join(" "))
+  s.end()
+}
+
+// Until what starts now is counted by the system as begun later than `pid`: Linux counts in steps of 10 ms, and two of one
+// step cannot be told apart.
+fn rs_later_than(w : World, pid : Int) -> Unit {
+  rs_wait("a later start", fn() -> Bool {
+    let child = match proc::child_spawn(w, ["/bin/sh", "-c", "exit 0"], proc::spawn_options()) { Ok(c) => c; Err(e) => panic(e.to_string()) }
+    let later = hu_proc_start(proc::child_pid(child)) > hu_proc_start(pid)
+    let _ = proc::child_wait(w, child)
+    proc::child_close(w, child)
+    later
+  })
+}
+
+test "a session's start that did not get ready leaves the runner of its id from before alone to its very end" (w : World) {
+  let s = match rs_new(w, "stuck-whole") { Some(s) => s; None => return }
+  let link = s.ready(w)
+  let runner = link.pid
+  let agents = s.agents()
+  let files = s.files()
+  link.leave(w)
+  rs_later_than(w, runner)
+  let (argv, options) = s.launch(true, at="SF_TEST_GATE_READ")
+  // (stopped as it starts: given up on before it is ready)
+  let stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(stop)
+  let box_r : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(2)
+  let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
+  let first = WarmTurn::{ mar: None, input: warm_input("11111111-1111-4111-8111-111111111111"), prompt: "", warm_only: false }
+  let (ran, exited) = spawned(w, "warm-stuck", "", s.runners, s.id, argv, options, stop, host_runtime::CancelToken::new(), box, first, Channel::new(1), fn(_link : RunnerSocket) -> Result[WarmAgent, String] { Err("not attached") })
+  debug_assert(rs_there(s.gate + ".at") && ran is Done(Err(_)) && !exited, "the new one did not get ready")
+  let after = "runner " + rs_lives(runner).to_string() + ", agent " + rs_lives(agents.0).to_string() + ", running " + s.running().to_string() + ", files " + s.files().join(" ")
+  let _ = s.end_hard()
+  debug_assert(after == "runner true, agent true, running 1, files " + files.join(" "), "the one before lives, its files kept: " + after)
+  s.gone(agents, "ended")
+  s.end()
+}
+
+// Its pid is `sleep`'s now, as after a restart of the machine.
+test "a pid that is another process's now is in nobody's way: not a new runner's, nor a turn's given again" (w : World) {
+  let s = match rs_new(w, "stuck-reused") { Some(s) => s; None => return }
+  let other = match proc::child_spawn(w, ["/bin/sleep", "300"], proc::spawn_options()) { Ok(c) => c; Err(e) => panic(e.to_string()) }
+  let pid = proc::child_pid(other)
+  let link = s.ready(w)
+  let doc = s.left_doc()
+  debug_assert(link.close(w), "ended over its socket")
+  rs_wait("its files", fn() -> Bool { s.files().length() == 0 })
+  let at = station_sys::proc_start_time_ms(pid).unwrap_or(0L)
+  let named = rs_with(doc, "runner", base_codec::json_int(pid))
+  s.write_doc(rs_with(named, "startedAt", base_codec::json_int64(at - 60000L)))
+  let again = retire_for_recovery(w, mbw_make_owner(s.data), s.runners, s.id)
+  // (started as the runner said it was, as near as a runner itself tells)
+  s.write_doc(rs_with(named, "startedAt", base_codec::json_int64(at)))
+  let (argv, options) = s.launch(false)
+  let (child, outcome) = match runner_spawn_attach(w, "", s.runners, s.id, argv, options, host_runtime::CancelToken::new(), fn() -> Bool { true }) { Ok(r) => r; Err(e) => panic(e) }
+  let _ = proc::child_wait(w, child)
+  proc::child_close(w, child)
+  let lives = rs_lives(pid)
+  let _ = proc::child_kill_tree(w, other)
+  let _ = proc::child_wait(w, other)
+  proc::child_close(w, other)
+  let wrong : Array[String] = []
+  match outcome { Attached(link) => { let _ = link.close(w) }; _ => wrong.push("the new runner was refused") }
+  if !again { wrong.push("the turn was not given again") }
+  if !lives { wrong.push("the other process was ended") }
+  debug_assert(wrong == [], wrong.join(", "))
+  rs_wait("its files", fn() -> Bool { s.files().length() == 0 })
+  s.end()
+}
+
+extern "C" fn hu_runner_end(dir : Ptr, id : Ptr, launcher : Int, since : UInt64, wait_ms : Int) -> Int
+extern "C" fn hu_proc_start(pid : Int) -> UInt64
+
+// A program of the runner's name, in a session of its own as one is, that says its pid and holds more sockets than are
+// looked through.
+let RS_FULL_C : String = "#include <stdio.h>\n#include <sys/socket.h>\n#include <unistd.h>\nint main(void) {\n  setsid();\n  for (int i = 0; i < 300; i++) if (socket(AF_UNIX, SOCK_STREAM, 0) < 0) return 1;\n  dprintf(1, \"%d\\n\", getpid());\n  sleep(300);\n}\n"
+
+// It started as the runner `s` by the shell script `by` ("": by itself), and its pid.
+fn Stuck::full(self : Stuck, w : World, by : String) -> (proc::Child, Int) {
+  let bin = self.data + "/stillfail-runner"
+  if !rs_there(bin) {
+    debug_assert(station_sys::write_file_mode(bin + ".c", RS_FULL_C.to_bytes(), 384, false), "write it")
+    debug_assert(host_upkeep::command(w, host_runtime::CancelToken::new(), ["cc", "-o", bin, bin + ".c"], 60000).is_ok(), "cc")
+  }
+  let argv = if by == "" { [] } else { ["/bin/sh", "-c", by, "sh"] }
+  for a in [bin, "--dir", self.runners, "--id", self.id, "--", "/bin/sh"] { argv.push(a) }
+  let child = match proc::child_spawn(w, argv, proc::spawn_options()) { Ok(c) => c; Err(e) => panic(e.to_string()) }
+  match proc::child_read_stdout_timeout(w, child, 64, 10000) {
+    Ok(Data(b)) => match base_codec::json_parse(b.to_string().trim()) { Ok(Num(n, _)) if n > 1.0 => (child, n.to_int()); _ => panic("no pid") }
+    _ => panic("it does not run")
+  }
+}
+
+fn rs_over(w : World, child : proc::Child, runner : Int) -> Unit {
+  if rs_lives(runner) { let _ = station_sys::proc_kill(runner, station_sys::SIG_KILL, false) }
+  let _ = proc::child_kill_tree(w, child)
+  let _ = proc::child_wait(w, child)
+  proc::child_close(w, child)
+}
+
+test "a start's own launcher and its child are ended whatever the clock says" (w : World) {
+  let s = match rs_new(w, "stuck-clock") { Some(s) => s; None => return }
+  let wrong : Array[String] = []
+  for how in [("the launcher itself", ""), ("its child", "\"$@\" & wait")] {
+    let (child, runner) = s.full(w, how.1)
+    let pid = proc::child_pid(child)
+    // (the clock set back as they started: each says a time before its launcher's)
+    let ended = hu_runner_end(s.runners.as_cstr(), s.id.as_cstr(), pid, hu_proc_start(pid) + 1000000UL, 3000)
+    if ended != 1 || rs_lives(runner) { wrong.push(how.0) }
+    rs_over(w, child, runner)
+  }
+  debug_assert(wrong == [], "passed over: " + wrong.join(", "))
+  s.end()
+}
+
+test "a runner of which it cannot be read whether a station is connected is not said to be over" (w : World) {
+  let s = match rs_new(w, "stuck-unread") { Some(s) => s; None => return }
+  // (Linux: more sockets than are looked through; no such bound on macOS)
+  if station_sys::os_name() != "darwin" {
+    let (child, runner) = s.full(w, "\"$@\" &")
+    let launcher = proc::child_pid(child)
+    rs_wait("the launcher's end", fn() -> Bool { host_proc_is_live(launcher) != 1 })
+    let ended = host_upkeep::end_unready_runner(w, child, s.runners, s.id)
+    let (lives, unended) = (rs_lives(runner), host_upkeep::runner_unended(s.runners, s.id))
+    rs_over(w, child, runner)
+    rs_wait("its end", fn() -> Bool { s.running() == 0 })
+    debug_assert(lives && ended.is_err() && unended, "not known to be over")
+  }
+  s.end()
+}
+
+test "a .json of one that is over hides no other of its id whose end was not seen: kept, refused and not started again until it is over" (w : World) {
+  let s = match rs_new(w, "stuck-hidden") { Some(s) => s; None => return }
+  // (Linux: of one that holds more sockets than are looked through it is not known whether a station is connected)
+  if station_sys::os_name() != "darwin" {
+    let link = s.ready(w)
+    let agents = s.agents()
+    let _ = station_sys::proc_kill(link.pid, station_sys::SIG_KILL, false)
+    let _ = station_sys::proc_kill(agents.0, station_sys::SIG_KILL, true)
+    debug_assert(wait_pid_exited(link.pid, 3000L).is_ok(), "the one its .json names is over")
+    link.leave(w)
+    let doc = s.left_doc()
+    let (child, runner) = s.full(w, "\"$@\" &")
+    let launcher = proc::child_pid(child)
+    rs_wait("the launcher's end", fn() -> Bool { host_proc_is_live(launcher) != 1 })
+    let unseen = host_upkeep::end_unready_runner(w, child, s.runners, s.id).is_err() && host_upkeep::runner_unended(s.runners, s.id)
+    let downgrades = s.downgrades()
+    let owner = mbw_make_owner(s.data)
+    owner.keep_left(s.id, 0L)
+    let procs = StatusProcesses::new()
+    procs.mark_taken_up()
+    let wrong : Array[String] = []
+    let kept = fn(what : String, done : Bool) -> Unit { if done || !rs_lives(runner) || !rs_there(s.runners + "/" + s.id + ".json") || s.left_doc() != doc { wrong.push(what) } }
+    for rig_only in [true, false] { for time in ["", " again"] { kept((if rig_only { "a downgrade" } else { "a workspace's downgrade" }) + time, downgrades(owner, rig_only)) } }
+    kept("a new start", host_upkeep::runner_start_clear(s.runners, s.id).is_ok())
+    kept("its end", s.end_hard().is_ok())
+    procs.sync_runners(owner)
+    kept("the sweep", s.sweep(procs) != [])
+    rs_over(w, child, runner)
+    rs_wait("its end", fn() -> Bool { s.running() == 0 })
+    if s.sweep(procs) != [s.id] || s.files() != [] || host_upkeep::runner_unended(s.runners, s.id) { wrong.push("the sweep, once it was over") }
+    if !downgrades(owner, true) { wrong.push("a downgrade, once it was over") }
+    debug_assert(unseen, "its end was not seen")
+    debug_assert(wrong == [], "not as it is: " + wrong.join(", "))
+  }
+  s.end()
+}
+
+test "a runner told it is done goes, though its agent's group was over before the station's last word to it" (w : World) {
+  let s = match rs_new(w, "stuck-done") { Some(s) => s; None => return }
+  let link = s.ready(w)
+  let agents = s.agents()
+  let runner = link.pid
+  link.leave(w)
+  let fd = host_runner_connect(s.sock().as_cstr(), runner)
+  debug_assert(fd >= 0, "connect")
+  let exit = host_runner_exit_handle(fd)
+  let parts = pieces::Pieces::new()
+  // The runner stands still while the last words are written, and reads them once the station waits for its end.
+  let ended = close_runner_via_socket_with(
+    fn(line : String) -> Bool {
+      if line.contains("KILL") {
+        rs_wait("the agent's group is over", fn() -> Bool { station_sys::proc_kill_is_esrch(station_sys::proc_kill(agents.0, station_sys::SIG_PROBE, true)) })
+        let _ = station_sys::proc_kill(runner, if station_sys::os_name() == "darwin" { 17 } else { 19 }, false)
+      }
+      host_runner_write(fd, line.as_cstr(), line.to_bytes().length().to_int64()) >= 0
+    },
+    fn() -> Unit { let _ = close(fd) },
+    fn() -> Unit { let _ = close(exit) },
+    fn() -> Result[Unit, String] {
+      let _ = station_sys::proc_kill(runner, if station_sys::os_name() == "darwin" { 19 } else { 18 }, false)
+      host_runner_wait_exit(exit)
+      wait_pid_exited(runner, 3000L)
+    },
+    wait_exit_frame=Some(fn(ms : Int64) -> RunnerExitWait { wait_runner_socket_exit_frame(fd, parts, ms) }),
+    // (as it looks while what the agent ran is over and not reaped)
+    group_alive=Some(fn() -> Bool { true }),
+    term_grace_ms=10000L,
+  )
+  if ended.is_err() { let _ = s.end_hard() }
+  debug_assert(ended.is_ok(), "it went: " + match ended { Err(e) => e; Ok(_) => "" })
+  rs_wait("its files", fn() -> Bool { s.files().length() == 0 })
+  s.end()
+}

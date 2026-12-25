@@ -306,9 +306,9 @@ pub fn absent_plain_request(db : sql_db::Db, ws : String, id : String, why : Str
   }
 }
 
-pub fn decide_plain(db : sql_db::Db, ws : String, home : String, member_email : String, id : String, d : Decision, now : Int64, plain_allowed : () -> Bool) -> Result[Unit, GrantError] {
+pub fn decide_plain(db : sql_db::Db, ws : String, home : String, member_email : String, id : String, d : Decision, now : Int64, plain_allowed : () -> Bool, sub~ : String = "") -> Result[Unit, GrantError] {
   if !valid_workspace(ws) { return Err(Refused(400, "invalid workspace")) }
-  db.tx_err(fn(tx : sql_db::Db) -> Result[Unit, GrantError] {
+  library_write(db, ws, jscase::lower(member_email), sub, fn(tx : sql_db::Db) -> Result[Unit, GrantError] {
     let row = match tx.first("SELECT r.body,r.session FROM vault_requests r JOIN sessions s ON s.key=r.session WHERE r.ws=? AND r.id=? AND r.status='pending' AND s.archived_at IS NULL AND COALESCE(s.ws,?)=r.ws", [text(ws), text(id), text(home)]) {
       Ok(Some(r)) => r
       Ok(None) => {
@@ -392,5 +392,5 @@ pub fn decide_plain(db : sql_db::Db, ws : String, home : String, member_email : 
     }
     enqueue_vault_outcome_in_tx(tx, now * 1000L, ws, id, session, base_codec::json_obj(outcome_fields))?
     Ok(())
-  }, storage)
+  })
 }

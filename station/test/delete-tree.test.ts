@@ -176,7 +176,7 @@ test("deleteCascade: 4 subchats + root chunking, re-parenting guard, held/moving
     cancelConversation: async () => {},
     releaseConversation: () => {},
   } as never;
-  r.store.cloudDeleteRoutes = () => ({ home: "ws-home", owner: "st-1", origins: ["st-1"], targets: [["t1", "physical"]] });
+  r.store.cloudDeleteRoutes = () => ({ home: "ws-home", owner: "st-1", origins: ["st-1"], targets: [["t1", "physical", "ws-home"]] });
 
   makeSession(r, "root");
   makeSession(r, "other-parent");

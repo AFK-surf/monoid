@@ -768,4 +768,77 @@ test("a chat the policy places on its connect's own station, which then has no a
     await w.stopAll();
   }
 });
+
+test("a policy an agent proposes on one station stands nowhere until an owner confirms its card there, then on both; one the other station wrote over voids the card, and the one before is proposed again", { skip, timeout: 120_000 }, async () => {
+  const profiles = [account("acct-main", "egress-east")];
+  const w = await workspace(false, [{ maxNudges: 0, profiles }, { maxNudges: 0, profiles: [account("acct-standby", "egress-east")] }], true);
+  try {
+    const [ra, rb] = await Promise.all([w.start(w.a), w.start(w.b)]);
+    const [toA, toB, member] = await Promise.all([w.door(w.a, ra.port), w.door(w.b, rb.port), w.door(w.a, ra.port, "member")]);
+    const made = await adminCall(toA, "POST", "/sessions", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ runtime: "claude", title: "Policy" })));
+    assert.equal(made.status, 200, made.body);
+    const { key, thread } = JSON.parse(made.body) as { key: string; thread: { id: number } };
+    // The chat's agent, by its own token on the agents' door.
+    const tool = async (args: object) => {
+      const token = rows<{ token: string }>(w.a.data, `SELECT token FROM sessions WHERE key = '${key}'`)[0]!.token;
+      const res = await fetch(`http://127.0.0.1:${ra.up.door}/mcp`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "scheduling_policy", arguments: args } }),
+      });
+      const said: any = await res.json();
+      return { refused: said.error !== undefined || said.result?.isError === true, text: String(said.result?.content?.[0]?.text ?? JSON.stringify(said)) };
+    };
+    const cards = () => rows<{ n: number; card: string; text: string }>(w.a.data, `SELECT n, card, text FROM entries WHERE thread = ${thread.id} AND card LIKE '%schedulingPolicy%' ORDER BY n`);
+    const press = (conn: Connection, n: number, optionId: string) => {
+      const { options } = JSON.parse(cards().find((c) => c.n === n)!.card) as { options: { id: string; label: string }[] };
+      const option = options.find((o) => o.id === optionId)!.label;
+      return adminCall(conn, "PUT", `/threads/${thread.id}/closed-card`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ n, option, optionId })));
+    };
+    const everyKind = (id: string) => ({
+      ...policyOf(id),
+      rules: ["chat_placement", "turn_account_route", "compute_task"].map((kind) => ({ id: `${id}-${kind}`, match: { kind }, tiers: [{ name: "any" }], spilloverOn: ["any"] })),
+    });
+
+    const read = await tool({ action: "read" });
+    assert.equal(read.refused, false, read.text);
+    const proposed = await tool({ action: "propose", policy: everyKind("first"), hash: "", note: "Try the edge first" });
+    assert.equal(proposed.refused, false, proposed.text);
+    const [first] = cards();
+    assert.ok(first, w.detail());
+    assert.match(first.text, /first-chat_placement/, "the card names what changes");
+    assert.deepEqual([(await kept(toA)).epoch, (await kept(toB)).epoch], [0, 0], "proposed, not written");
+    assert.equal((await press(member, first.n, "confirm")).status, 403, "a member confirms nothing");
+    assert.equal((await kept(toA)).epoch, 0);
+
+    const confirmed = await press(toA, first.n, "confirm");
+    assert.equal(confirmed.status, 200, confirmed.body);
+    const onA = await kept(toA);
+    assert.deepEqual([onA.epoch, onA.policy.rules[0].id], [1, "first-chat_placement"]);
+    await given("B keeps what was confirmed on A", async () => (await kept(toB)).policyHash === onA.policyHash, w.detail);
+
+    // Proposed over the one that stands, which the other station then writes over: the card is void, and says so.
+    assert.equal((await tool({ action: "propose", policy: everyKind("second"), hash: onA.policyHash, note: "" })).refused, false);
+    const second = cards().at(-1)!;
+    assert.notEqual(second.n, first.n);
+    const over = await write(toB, everyKind("other"), 1);
+    assert.equal(over.status, 200, over.body);
+    await given("A keeps B's", async () => (await kept(toA)).epoch === 2, w.detail);
+    const stale = await press(toA, second.n, "confirm");
+    assert.deepEqual([stale.status, JSON.parse(stale.body).errorCode?.key], [409, "station.refused.scheduling.changed"], stale.body);
+    assert.deepEqual([(await kept(toA)).epoch, (await kept(toB)).epoch], [2, 2], "nothing written by a void card");
+
+    // Back to the one before, whichever station wrote over it.
+    const back = await tool({ action: "revert", note: "Back" });
+    assert.equal(back.refused, false, back.text);
+    const again = await press(toA, cards().at(-1)!.n, "confirm");
+    assert.equal(again.status, 200, again.body);
+    const reverted = await kept(toA);
+    assert.deepEqual([reverted.epoch, reverted.policyHash], [3, onA.policyHash]);
+    await given("B is back too", async () => { const k = await kept(toB); return k.epoch === 3 && k.policyHash === onA.policyHash; }, w.detail);
+  } finally {
+    writeFileSync(join(w.out, "release"), "");
+    await w.stopAll();
+  }
+});
 });

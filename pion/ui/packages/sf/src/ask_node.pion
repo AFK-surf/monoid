@@ -46,7 +46,7 @@ pub fn ask_node(parent : view::View, open : () -> Bool, title : String, line : u
       .width(.By(fn() { Some(dmin(dialog_w, over_room(layer).0 - dialog_margin)) }), loc="src/controls/ask_node.pion@ui")
       // (no taller than the window leaves it, dialog_room: what it holds scrolls in itself past that, its title and its
       // buttons staying)
-      .max_height(.By(fn() { Some(dmax(0.0, over_room(layer).1 - dialog_room)) }), loc="src/controls/ask_node.pion@ui")
+      .max_height(.By(fn() { Some(dmax(0.0, over_room(layer).1 - panel_centred_room(layer, dmin(dialog_w, over_room(layer).0 - dialog_margin)))) }), loc="src/controls/ask_node.pion@ui")
       // (dialog_box: 24 over its title; 24 in at its sides, each part's own, what it holds scrolling out to them)
       .padding(.Is((0.0, dialog_pad, 0.0, 0.0)), loc="src/controls/ask_node.pion@ui")
       .radius(.Is(r), loc="src/controls/ask_node.pion@ui")

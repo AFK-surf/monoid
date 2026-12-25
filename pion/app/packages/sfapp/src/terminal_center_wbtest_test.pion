@@ -1,0 +1,151 @@
+import "codec"
+import "collections"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+import "utf16"
+import "view"
+
+/// A terminal's page as wide as a desktop's window, just opened: what its station has (its screens, its terminals and
+/// whether the person may type here, `open`) first told `late` ms after it is asked, all else at once.
+fn terminal_center_late(late : Double, open? : Bool) -> ui::Tester {
+  let base = fixture_app("terminal")
+  let told = if open is Some(may) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      let t = (base.topic_read)(name, params)
+      match t.value {
+        Some(codec::Json::Object(o)) if name == "terminals" => {
+          let said : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+          let it = collections::ordered_map_iter_lazy(o)
+          while true {
+            match (it.next)() {
+              Some((k, v)) => said.set(k, v)
+              None => break
+            }
+          }
+          said.set("open", if may { codec::Json::True } else { codec::Json::False })
+          sfbase::Topic::{ ..t, value: Some(codec::Json::Object(said)) }
+        }
+        _ => t
+      }
+    } }
+  } else {
+    base
+  }
+  let src = sffixture::round_trip_by(told, fn() { late }, delay_topic=fn(name, _) { name == "terminals" || name == "screens" })
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/terminal_center_wbtest_test.pion:32@stillfail")
+  t.draw()
+  t
+}
+
+/// Where the panel's rows are now, each its name and top.
+fn terminal_center_rows(t : ui::Tester) -> Array[(String, Double)] {
+  let out : Array[(String, Double)] = []
+  for w in t.words() {
+    if w.1 > 880.0 && w.2 > 48.0 { out.push((w.0, w.2)) }
+  }
+  out
+}
+
+fn terminal_center_press(t : ui::Tester) -> Unit {
+  t.click(.Button, label=sf::t("web-pages.screen.panel"))
+  t.run_for(ui::move_most_ms)
+}
+
+/// 新建终端 and 结束会话 are there, both able to be pressed or neither (`can`).
+fn terminal_center_acts(t : ui::Tester, can : Bool, at : String) -> Unit {
+  for key in ["web-pages.terminal.new", "web-pages.terminal.end"] {
+    match t.query(.Button, label=sf::t(key)) {
+      Some(row) => if row.disabled == can { panic("\{at}: \{sf::t(key)}: pressable: \{!row.disabled}") }
+      None => panic("\{at}: no \{sf::t(key)}")
+    }
+  }
+}
+
+test "a terminal's 控制中心 opens whole, its station's screens read while the page is open" {
+  let t = terminal_center_late(800.0)
+  t.run_for(3000.0)
+  terminal_center_press(t)
+  let opened = terminal_center_rows(t)
+  if !collections::arr_iter(opened).any(fn(r) { r.0 == "Willow 的屏幕" }) { panic("the station's screen is not there as the panel opens") }
+  t.run_for(3000.0)
+  if terminal_center_rows(t) != opened { panic("the panel's rows changed after it opened") }
+}
+
+/// 控制中心 pressed before its station answers: its two acts in place and quiet, and once it is answered (`open`: they
+/// may be done or not) no row come, gone or moved. The page.
+fn terminal_center_early(open : Bool) -> ui::Tester {
+  let t = terminal_center_late(3000.0, open=open)
+  t.run_for(1000.0)
+  terminal_center_press(t)
+  let opened = terminal_center_rows(t)
+  terminal_center_acts(t, false, "before the answer")
+  t.run_for(5000.0)
+  if terminal_center_rows(t) != opened { panic("rows came, went or moved in the open panel") }
+  terminal_center_acts(t, open, "after the answer")
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  terminal_center_press(t)
+  t
+}
+
+test "a terminal's 控制中心 pressed before its station answers: 新建终端 and 结束会话 wait in place, and light there as they may be done" {
+  let t = terminal_center_early(true)
+  if !collections::arr_iter(terminal_center_rows(t)).any(fn(r) { r.0 == "Willow 的屏幕" }) { panic("the station's screen is not there as it opens again") }
+  if !(t.query(.Button, label=sf::t("web-pages.terminal.end")) is Some(row) && !row.disabled) { panic("no 结束会话 as it opens again") }
+}
+
+test "a terminal's 控制中心 pressed before its station answers that nothing may be done: the two stay quiet, gone as it opens again" {
+  let t = terminal_center_early(false)
+  for key in ["web-pages.terminal.new", "web-pages.terminal.end"] {
+    if t.query(.Button, label=sf::t(key)) is Some(_) { panic("still there as it opens again: \{sf::t(key)}") }
+  }
+}
+
+test "a terminal's 控制中心 whose station never answers: 新建终端 and 结束会话 stay quiet in place" {
+  let t = terminal_center_late(600000.0)
+  t.run_for(1000.0)
+  terminal_center_press(t)
+  let opened = terminal_center_rows(t)
+  t.run_for(10000.0)
+  if terminal_center_rows(t) != opened { panic("rows came, went or moved in the open panel") }
+  terminal_center_acts(t, false, "never answered")
+}
+
+test "a remote desktop's 控制中心 opens with its latency in it, read once as the picture came and followed only while the panel is open" {
+  new_run()
+  let held : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  let asked = signals::ref_new(0)
+  let heard = fn(h : String) {
+    guard h.starts_with("out ") else { return }
+    guard codec::parse_json(utf16::exact_view(h, start=4)) is Ok(codec::Json::Object(m)) else { return }
+    guard collections::ordered_map_get_mapkey(m, "id") is Some(codec::Json::Number(n, _)) else { return }
+    if collections::ordered_map_get_mapkey(m, "unsubscribe") is Some(.True) { held.remove(n.to_int()) }
+    guard collections::ordered_map_get_mapkey(m, "subscribe") is Some(.Object(sub)) else { return }
+    if collections::ordered_map_get_mapkey(sub, "topic") is Some(.String("stationNet")) {
+      held.set(n.to_int(), true)
+      asked.v += 1
+    }
+  }
+  let src = sffixture::round_trip_again(sffixture::round_trip(fixture_app("place-remote"), 400.0), 0.0, heard=heard, late=fn(_, _) { 400.0 })
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/terminal_center_wbtest_test.pion:134@stillfail")
+  t.draw()
+  t.run_for(8000.0)
+  if asked.v == 0 || held.length() != 0 { panic("before the press: asked \{asked.v} times, \{held.length()} still held") }
+  t.click(.Button, label=sf::t("web-pages.screen.panel"))
+  t.run_for(ui::move_most_ms)
+  let opened = terminal_center_rows(t)
+  if !collections::arr_iter(opened).any(fn(r) { r.0.contains("ms") }) { panic("no latency as the panel opens") }
+  if held.length() == 0 { panic("not followed while the panel is open") }
+  t.run_for(3000.0)
+  // (the time connected runs on beside the latency, in its place)
+  let still = fn(rows : Array[(String, Double)]) {
+    collections::arr_map(rows, fn(r) { (if r.0.contains(" ms · ") { "ms" } else { r.0 }, r.1) })
+  }
+  if still(terminal_center_rows(t)) != still(opened) { panic("the panel's words changed after it opened") }
+  t.key(ui::key_escape)
+  t.run_for(3000.0)
+  if held.length() != 0 { panic("still followed once the panel is closed") }
+}

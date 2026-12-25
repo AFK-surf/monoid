@@ -620,6 +620,30 @@ fn ensure_session_poster(work : PosterWork, video : String, thumbs_dir : String)
   }, wait=work.deadline == 0L)
 }
 
+// The same, telling a movie no poster comes of (`Ok(None)`: each maker tried ran to its end with none, or is not here)
+// from one whose poster is not known (`Err`: a maker cut off by its time or a stop, one made but not kept, another's
+// making waited on that gave none).
+fn session_poster_known(work : PosterWork, video : String, thumbs_dir : String) -> Result[Option[String],String] {
+  let tried = [false]
+  let unknown = [false]
+  let seen = PosterWork::{ ..work, run: fn(args : Array[String], ms : Int) -> Result[String,String] {
+    let r = (work.run)(args,ms)
+    tried[0] = true
+    match r {
+      // (sips and ffmpeg name what they write last, qlmanage the movie: a whole JPEG written and no poster after is one
+      // that could not be kept)
+      Ok(_) => { let out = args[args.length() - 1]; if out != video && poster_ready(out) { unknown[0] = true } }
+      // (`run_output`'s words: one that exited by itself, one not installed)
+      Err(e) => if !e.starts_with("exit ") && !e.starts_with("ENOENT: ") { unknown[0] = true }
+    }
+    r
+  } }
+  match ensure_session_poster(seen, video, thumbs_dir) {
+    Some(p) => Ok(Some(p))
+    None => if tried[0] && !unknown[0] && !host_runtime::cancelled(work.stop) { Ok(None) } else { Err("the poster could not be made") }
+  }
+}
+
 fn run_session_poster(w : World, stop : host_runtime::CancelToken, flight : PosterFlight, uploads_dir : String, base : String, thumbs_dir : String, ask : host_mesh::MemberAsk) -> Unit {
   let video = uploads_dir + "/" + base
   let poster_path = match ensure_session_poster(poster_work(w, host_runtime::CancelToken::any(stop, ask.cancel), flight, 0L), video, thumbs_dir) {

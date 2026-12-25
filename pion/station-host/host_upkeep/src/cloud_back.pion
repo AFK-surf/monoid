@@ -189,6 +189,13 @@ fn cloud_home_ws(w : World, data : String) -> Option[String] {
   }
 }
 
+/// The backup settings as they stand in config.json, whose each target is told by the home workspace where it is not
+/// written down yet.
+pub fn backup_config(w : World, data : String) -> station_replica::NormalizedBackupConfig {
+  station_replica::read_backup_config(read_json(w, data + "/config.json").unwrap_or(base_codec::json_null()),
+    home=cloud_home_ws(w, data).unwrap_or(""))
+}
+
 /// store.ts `cloudEvict`'s (and `cloudChatBack`'s, `cloudTranscriptsBack`'s) changes: its chats `quiet`, said as they
 /// were, so devices are not told to read them again (`chat-changed`), which brought them straight back from the archive.
 pub fn cloud_evicted_changes_json(threads : Array[Int64], sessions : Array[String]) -> String {
@@ -308,16 +315,17 @@ fn archive_locator(data : String) -> (Array[locate::Source], Array[String]) -> R
 
 fn worker_archive(
   w : World, data : String, origin : String, stop : host_runtime::CancelToken,
-  on_evicted : (String) -> Unit, interactive : Bool,
+  on_evicted : (String) -> Unit, interactive : Bool, changed : () -> Unit = fn() -> Unit {},
 ) -> CloudArchive {
   let holder : Array[CloudArchive] = []
   let archive = CloudArchive::new(CloudArchiveConfig::{
     data: data,
     origin: origin,
     home: fn() -> Option[String] { cloud_home_ws(w, data) },
+    joined: fn() -> Option[Array[String]] { station_workspaces(data) },
     formerly: fn() -> Array[String] { formerly_of(data) },
     backup: fn() -> station_replica::NormalizedBackupConfig {
-      station_replica::read_backup_config(read_json(w, data + "/config.json").unwrap_or(base_codec::json_null()))
+      backup_config(w, data)
     },
     now: fn() -> Int64 { clock_now_ms(w) },
     send: fn(method : String, url : String, headers : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
@@ -330,7 +338,7 @@ fn worker_archive(
       holder[0].during("abort", fn() { send(late) })
     }),
     pace: fn() -> Option[station_replica::S3Pace] {
-      let mbps = station_replica::read_backup_config(read_json(w, data + "/config.json").unwrap_or(base_codec::json_null())).upload_mbps
+      let mbps = backup_config(w, data).upload_mbps
       Some(s3_pace(Some(w), stop, upload_pace(), mbps, fn() -> Array[station_replica::RttSample] { upload_rtts() }))
     },
     config_held: fn(f : () -> Result[Bool, String]) -> Result[Bool, String] {
@@ -359,6 +367,9 @@ fn worker_archive(
     evict_most: CLOUD_EVICT_MOST,
     evict_every_ms: CLOUD_EVICT_EVERY_MS,
     disk_low: fn() -> Bool { read_disk_low_paused(data) || station_ops::is_disk_soft_or_low(data) },
+    disk: fn() -> Option[station_ops::DiskSpace] { station_ops::disk_space(data) },
+    changed: changed,
+    home_again_most: CLOUD_HOME_AGAIN_MOST,
     disk_low_evict_most: CLOUD_DISK_LOW_EVICT_MOST,
     disk_low_evict_every_ms: CLOUD_DISK_LOW_EVICT_EVERY_MS,
   })
@@ -377,8 +388,9 @@ pub fn run_cloud_back(
   stop : host_runtime::CancelToken,
   on_evicted : (String) -> Unit = fn(_ : String) -> Unit {},
   threads : Option[host_mesh::ShutdownTracker] = None,
+  overview_changed : () -> Unit = fn() -> Unit {},
 ) -> Unit {
-  with_store_stop(w, stop, fn(store) { run_cloud_back_on(w, data, origin, stop, on_evicted, threads, store) })
+  with_store_stop(w, stop, fn(store) { run_cloud_back_on(w, data, origin, stop, on_evicted, threads, overview_changed, store) })
 }
 
 fn run_cloud_back_on(
@@ -388,6 +400,7 @@ fn run_cloud_back_on(
   stop : host_runtime::CancelToken,
   on_evicted : (String) -> Unit,
   threads : Option[host_mesh::ShutdownTracker],
+  overview_changed : () -> Unit,
   store : CloudStoreStop,
 ) -> Unit {
   let wake : Channel[Bool] = Channel::new(CLOUD_ASKS_MOST)
@@ -395,7 +408,10 @@ fn run_cloud_back_on(
     wakes.clear()
     wakes.push(wake)
   })
-  let archive = worker_archive(w, data, origin, stop, on_evicted, true)
+  let archive = worker_archive(w, data, origin, stop, on_evicted, true, changed=fn() -> Unit {
+    settle_left_backups(w, data)
+    overview_changed()
+  })
   archive.store_stop = Some(store)
   archive.threads = threads
   archive.thread = "cloud_back"
@@ -421,6 +437,8 @@ fn run_cloud_back_on(
               Err(e) => io_eprintln(w, "WARN: cloud-archive upkeep failed: " + e)
             }
             db.close()
+            // (a clean-up that kept the target of a workspace this station left may be done)
+            settle_left_backups(w, data)
           }
           Err(e) => io_eprintln(w, "WARN: cloud-archive upkeep db attach failed: " + e)
         }
@@ -481,7 +499,7 @@ fn cloud_back_answer(w : World, stop : host_runtime::CancelToken, data : String,
       None => ()
     }
     let now = clock_now_ms(w)
-    let targets = station_replica::read_backup_config(read_json(w, data + "/config.json").unwrap_or(base_codec::json_null())).s3
+    let targets = backup_config(w, data).s3
     let send = fn(method : String, url : String, headers : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] { s3_send(w, stop, method, url, headers, b) }
     // (what comes back told its copies, as what was let go: the archive's `on_evicted`)
     let on_back = match archive { Some(arch) => arch.cfg.on_evicted; None => fn(_ : Array[Int64], _ : Array[String]) -> Unit {} }
@@ -568,25 +586,28 @@ fn cloud_source(
   deleted_set : Array[String],
 ) -> Result[Option[CloudSource], String] {
   let receipts = match station_store::cloud_receipts(db, anchor) { Ok(r) => r; Err(e) => return Err(e.message) }
-  for r in receipts {
-    for t in targets {
-      if !archive_matches(t,r.target_id,receipt_target_scope(db,r)?) { continue }
-      let client = station_replica::S3Client::new(t, fn() -> Int64 { now }, send)
-      let sink = station_replica::sink_for_target(t, client, fn() -> Int64 { now }, send)?
-      if r.evicted_at.is_none() { continue }
-      assert_receipt_target(db,r,t,origin)?
-      if replay_key!="" {
-        if pending_cloud_replay(db,r.ws,delete_target_scope(t),r.origin,replay_key).is_none() { continue }
-        let cat = Catalog::open(client,r.ws,r.origin,None,sink=Some(sink))?
-        if cat.get("a:"+r.archive_id)? is None {
-          let snapshot = replay_member_set(db,r.conversation_key)?
-          let _ = replay_archive_owners(db,r,cat,None,replay_key)?
-          deleted_set.push(snapshot)
-          return Ok(None)
+  // (its workspace's own target before another's it was let go to once)
+  for own in [true, false] {
+    for r in receipts {
+      for t in targets {
+        if !station_replica::reads_ws(t, r.ws) || station_replica::takes_ws(t, r.ws) != own || !archive_matches(t,r.target_id,receipt_target_scope(db,r)?) { continue }
+        let client = station_replica::S3Client::new(t, fn() -> Int64 { now }, send)
+        let sink = station_replica::sink_for_target(t, client, fn() -> Int64 { now }, send)?
+        if r.evicted_at.is_none() { continue }
+        assert_receipt_target(db,r,t,origin)?
+        if replay_key!="" {
+          if pending_cloud_replay(db,r.ws,delete_target_scope(t),r.origin,replay_key).is_none() { continue }
+          let cat = Catalog::open(client,r.ws,r.origin,None,sink=Some(sink))?
+          if cat.get("a:"+r.archive_id)? is None {
+            let snapshot = replay_member_set(db,r.conversation_key)?
+            let _ = replay_archive_owners(db,r,cat,None,replay_key)?
+            deleted_set.push(snapshot)
+            return Ok(None)
+          }
         }
-      }
-      return Ok(Some(archive_source(db,client,r,origin,replay_key=replay_key,sink=Some(sink))?))
+        return Ok(Some(archive_source(db,client,r,origin,replay_key=replay_key,sink=Some(sink))?))
 
+      }
     }
   }
   let named : Array[String] = []

@@ -1706,6 +1706,9 @@ pub let notice_state : NoticeState = NoticeState::{
   withdrawn_seq: 0.0,
 }
 
+// monoid-process-global: the system answers a link opened for the app, not for a window. The ways to monoid not tried yet.
+let monoid_ways : signals::Ref[MonoidWays] = signals::ref_new(monoid_ways_none())
+
 // origin: open_links.mbt:73:1:36:48
 let link_workspace : signals::Ref[String] = signals::ref_new("")
 
@@ -4548,21 +4551,9 @@ let words_keys : String =
 "web-main.model.unstar\u{1e}" +
 "web-main.model.unstarModel\u{1e}" +
 "web-main.model.unstarred\u{1e}" +
-"web-main.monoidHint.actionDownload\u{1e}" +
-"web-main.monoidHint.actionOpenWeb\u{1e}" +
-"web-main.monoidHint.actionSite\u{1e}" +
 "web-main.monoidHint.body\u{1e}" +
-"web-main.monoidHint.dialogBody\u{1e}" +
-"web-main.monoidHint.dialogTitle\u{1e}" +
 "web-main.monoidHint.dismiss\u{1e}" +
-"web-main.monoidHint.mixedBody\u{1e}" +
-"web-main.monoidHint.mixedTitle\u{1e}" +
-"web-main.monoidHint.pointAvoidBody\u{1e}" +
-"web-main.monoidHint.pointAvoidTitle\u{1e}" +
-"web-main.monoidHint.pointKeepBody\u{1e}" +
-"web-main.monoidHint.pointKeepTitle\u{1e}" +
-"web-main.monoidHint.pointStepsBody\u{1e}" +
-"web-main.monoidHint.pointStepsTitle\u{1e}" +
+"web-main.monoidHint.now\u{1e}" +
 "web-main.monoidHint.title\u{1e}" +
 "web-main.newChat.addProfile\u{1e}" +
 "web-main.newChat.addProfileFor\u{1e}" +
@@ -7529,10 +7520,6 @@ let words_keys : String =
 "web-pages.security.deviceCodeText\u{1e}" +
 "web-pages.security.devicesWhich\u{1e}" +
 "web-pages.security.memberDevicesTitle\u{1e}" +
-"web-pages.security.mixedBrandsBodyMonoid\u{1e}" +
-"web-pages.security.mixedBrandsBodyStillfail\u{1e}" +
-"web-pages.security.mixedBrandsGuide\u{1e}" +
-"web-pages.security.mixedBrandsTitle\u{1e}" +
 "web-pages.security.needsAppDownload\u{1e}" +
 "web-pages.security.needsAppPlatforms\u{1e}" +
 "web-pages.security.newcomerCooled\u{1e}" +
@@ -7856,6 +7843,13 @@ let words_keys : String =
 "web-pages.stations.copies.s3Heading\u{1e}" +
 "web-pages.stations.copies.s3HomeOnly\u{1e}" +
 "web-pages.stations.copies.s3KeyFp\u{1e}" +
+"web-pages.stations.copies.s3OthersHeld\u{1e}" +
+"web-pages.stations.copies.s3Returning\u{1e}" +
+"web-pages.stations.copies.s3ReturningShort\u{1e}" +
+"web-pages.stations.copies.s3ReturningTitle\u{1e}" +
+"web-pages.stations.copies.s3Stopped\u{1e}" +
+"web-pages.stations.copies.s3StoppedMember\u{1e}" +
+"web-pages.stations.copies.s3StoppedTitle\u{1e}" +
 "web-pages.stations.copies.s3Test\u{1e}" +
 "web-pages.stations.copies.s3TestConditionalFail\u{1e}" +
 "web-pages.stations.copies.s3TestFail\u{1e}" +
@@ -10148,21 +10142,9 @@ let en_packed : String =
 "Unstar\u{1e}" +
 "Unstar {model}\u{1e}" +
 "Unstarred\u{1e}" +
-"Download {name}\u{1e}" +
-"Open {host}\u{1e}" +
-"Visit {host}\u{1e}" +
-"Vault keys and grants stay on your Stations. Verify every workspace in monoid before removing the old app. Tap for steps.\u{1e}" +
-"Vault secrets, grants, and model accounts stay on your Stations and work right away in monoid. Avoid using both apps side by side.\u{1e}" +
-"Move to monoid\u{1e}" +
-"Dismiss\u{1e}" +
-"You already have a monoid device. Mixing {legacy} and monoid routes approvals to the wrong app—once every workspace works in monoid, stop using {legacy}.\u{1e}" +
-"Don't mix both apps\u{1e}" +
-"Only after every workspace opens normally in monoid, remove old {legacy} devices under Settings › Security and stop using or uninstall {legacy} to avoid misrouted approvals and duplicate notifications.\u{1e}" +
-"Do not mix both apps\u{1e}" +
-"Vault secrets, grants, CLI logins, and model accounts live on Stations and work immediately.\u{1e}" +
-"Nothing to migrate\u{1e}" +
-"Install and sign in to monoid, then approve it from this {legacy} device. If you have multiple safe-mode workspaces, switch into each one in monoid to finish its approval and make sure every workspace opens normally before removing {legacy}.\u{1e}" +
-"Approve and verify every workspace\u{1e}" +
+"Your chats are all there. Just sign in once.\u{1e}" +
+"Don’t show again\u{1e}" +
+"Switch now\u{1e}" +
 "Switch to monoid\u{1e}" +
 "Add profile\u{1e}" +
 "Add a profile for {name}\u{1e}" +
@@ -13129,10 +13111,6 @@ let en_packed : String =
 "device code {code}\u{1e}" +
 "Signed in within the last 30 days\u{1e}" +
 "Member devices\u{1e}" +
-"Your account has trusted devices on both {legacy} and monoid. Mixing can route approval prompts to the wrong app or cause duplicate notifications. Once every workspace opens normally in monoid, remove old {legacy} devices below.\u{1e}" +
-"Your account has trusted devices on both {legacy} and monoid. Mixing can route approval prompts to the wrong app or cause duplicate notifications. Once every workspace opens normally in monoid, remove old {legacy} devices below and stop using or uninstall this app.\u{1e}" +
-"View migration guide\u{1e}" +
-"Mixing {legacy} and monoid devices\u{1e}" +
 "Download the app\u{1e}" +
 "The app runs on macOS, Windows and Android\u{1e}" +
 "Your request is recorded. The admins can see it when they open the app, or you can contact them directly\u{1e}" +
@@ -13456,6 +13434,13 @@ let en_packed : String =
 "R2 / S3 storage\u{1e}" +
 "Backup to your own storage bucket can be set up only in the home workspace for now.\u{1e}" +
 "Key {fp}\u{1e}" +
+"{n} archived chats from other workspaces are only stored here and are being moved back. Until then, you cannot remove this target or change its encryption key, bucket, or prefix.\u{1f}{n} archived chat from another workspace is only stored here and is being moved back. Until then, you cannot remove this target or change its encryption key, bucket, or prefix.\u{1e}" +
+"{n} archived chats still to move back from the previous bucket\u{1f}{n} archived chat still to move back from the previous bucket\u{1e}" +
+"Not enough disk space: {size} more needed. The remaining {n} archived chats will move back once there is room.\u{1f}Not enough disk space: {size} more needed. {n} archived chat will move back once there is room.\u{1e}" +
+"Moving archived chats back\u{1e}" +
+"Chats in this workspace stopped backing up to a storage bucket on {when}. To continue, add your own bucket.\u{1e}" +
+"Chats in this workspace stopped backing up to a storage bucket on {when}. To continue, ask an owner or admin to add a bucket.\u{1e}" +
+"Bucket backup stopped\u{1e}" +
 "Test connection\u{1e}" +
 "Write test failed. {help} A test file may remain under .stillfail-test/.\u{1e}" +
 "Connection failed: {error}\u{1e}" +
@@ -15736,22 +15721,10 @@ let ja_packed : String =
 "スターを外す\u{1e}" +
 "{model} のスターを外す\u{1e}" +
 "スターを外しました\u{1e}" +
-"{name} をダウンロード\u{1e}" +
-"{host} を開く\u{1e}" +
-"{host} を開く\u{1e}" +
-"シークレットと権限は Station にあります。古いアプリを削除する前に、monoid で全ワークスペースの動作と承認を確認してください。手順を見る。\u{1e}" +
-"シークレット・権限・モデルアカウントは Station に保存されており、monoid でそのまま使えます。2 つのアプリを同時に併用しないでください。\u{1e}" +
-"monoid へ移行\u{1e}" +
-"今は表示しない\u{1e}" +
-"すでに monoid 端末があります。{legacy} と monoid を併用すると承認通知が別のアプリに届きます。すべてのワークスペースが monoid で正常に動くことを確認してから、{legacy} の利用を停止してください。\u{1e}" +
-"2 つのアプリを併用中\u{1e}" +
-"すべてのワークスペースが monoid で正常に開けることを確認してから、「設定 › セキュリティ」で古い {legacy} 端末を削除し、{legacy} の利用を停止またはアンインストールしてください。承認の誤配信や重複通知を防げます。\u{1e}" +
-"2 つのアプリを併用しない\u{1e}" +
-"シークレット、権限、CLI ログイン、モデルアカウントはすべて Station 上にあり、そのまま利用できます。\u{1e}" +
-"データ移行は不要\u{1e}" +
-"monoid をインストールしてサインインし、この {legacy} 端末から承認します。複数のセーフモードワークスペースがある場合は、monoid で各ワークスペースに切り替えて承認を完了し、すべて開けることを確認してから {legacy} の利用を停止または削除してください。\u{1e}" +
-"すべてのワークスペースを確認・承認\u{1e}" +
-"monoid へ移行\u{1e}" +
+"チャットはそのまま。ログインは一度だけです。\u{1e}" +
+"今後表示しない\u{1e}" +
+"今すぐ切り替える\u{1e}" +
+"monoid に切り替える\u{1e}" +
 "Profile を追加\u{1e}" +
 "{name} に Profile を追加\u{1e}" +
 "自動割り当ての許可リストにオンラインの station がありません\u{1e}" +
@@ -18717,10 +18690,6 @@ let ja_packed : String =
 "デバイスコード {code}\u{1e}" +
 "過去 30 日以内にサインイン\u{1e}" +
 "メンバーのデバイス\u{1e}" +
-"このアカウントには {legacy} と monoid の両方の信頼済み端末があります。併用すると承認通知が別のアプリに届いたり、通知が重複したりする原因になります。すべてのワークスペースが monoid で正常に開けることを確認してから、下の一覧から古い {legacy} 端末を削除してください。\u{1e}" +
-"このアカウントには {legacy} と monoid の両方の信頼済み端末があります。併用すると承認通知が別のアプリに届いたり、通知が重複したりする原因になります。すべてのワークスペースが monoid で正常に開けることを確認してから、下の一覧から古い {legacy} 端末を削除してこのアプリの利用を停止またはアンインストールしてください。\u{1e}" +
-"移行手順を見る\u{1e}" +
-"{legacy} と monoid の端末が混在しています\u{1e}" +
 "アプリをダウンロード\u{1e}" +
 "アプリは macOS・Windows・Android に対応しています\u{1e}" +
 "リクエストを記録しました。管理者はアプリを開くと確認できます。直接連絡することもできます\u{1e}" +
@@ -19044,6 +19013,13 @@ let ja_packed : String =
 "R2 / S3 ストレージ\u{1e}" +
 "自分のストレージバケットへのバックアップは、現在ホームワークスペースでのみ設定できます。\u{1e}" +
 "キーのフィンガープリント {fp}\u{1e}" +
+"他のワークスペースのアーカイブ済みチャット {n} 件がここにだけ残っており、取り戻しています。終わるまで、この保存先の削除や、暗号化キー、バケット、プレフィックスの変更はできません。\u{1e}" +
+"元のバケットからこの Station に戻すアーカイブ済みチャットが、あと {n} 件あります\u{1e}" +
+"ディスクの空きが {size} 足りません。空きができると、残り {n} 件のアーカイブ済みチャットの取り戻しを再開します。\u{1e}" +
+"アーカイブ済みチャットを取り戻しています\u{1e}" +
+"{when} から、このワークスペースのチャットはストレージバケットにバックアップされていません。続けるには、自分のバケットを追加してください。\u{1e}" +
+"{when} から、このワークスペースのチャットはストレージバケットにバックアップされていません。続けるには、オーナーか管理者にバケットの追加を依頼してください。\u{1e}" +
+"バケットへのバックアップは停止しました\u{1e}" +
 "接続テスト\u{1e}" +
 "書き込みテストに失敗しました。{help}テストファイルが .stillfail-test/ に残っている場合があります。\u{1e}" +
 "接続に失敗しました：{error}\u{1e}" +
@@ -21324,22 +21300,10 @@ let ko_packed : String =
 "별표 해제\u{1e}" +
 "{model} 별표 해제\u{1e}" +
 "별표를 해제했습니다\u{1e}" +
-"{name} 다운로드\u{1e}" +
-"{host} 열기\u{1e}" +
-"{host} 열기\u{1e}" +
-"시크릿과 권한은 Station에 있습니다. 기존 앱을 제거하기 전에 monoid에서 모든 워크스페이스의 승인과 동작을 확인하세요. 안내 보기.\u{1e}" +
-"시크릿, 권한, 모델 계정은 Station에 저장되어 monoid에서 바로 사용할 수 있습니다. 두 앱을 동시에 함께 사용하지 마세요.\u{1e}" +
-"monoid로 이동\u{1e}" +
-"나중에 보기\u{1e}" +
-"이미 monoid 기기가 있습니다. {legacy}와 monoid를 함께 사용하면 승인 요청이 다른 앱으로 전송됩니다. 모든 워크스페이스가 monoid에서 정상 동작하는지 확인한 뒤 {legacy} 사용을 중단하세요.\u{1e}" +
-"두 앱을 함께 사용 중\u{1e}" +
-"모든 워크스페이스가 monoid에서 정상적으로 열리는지 확인한 뒤에만 설정 › 보안에서 기존 {legacy} 기기를 제거하고 {legacy} 사용을 중단하거나 삭제하세요. 승인 오발송과 중복 알림을 방지합니다.\u{1e}" +
-"두 앱을 함께 사용하지 마세요\u{1e}" +
-"시크릿, 권한, CLI 로그인, 모델 계정은 모두 Station에 있어 전환 후 바로 사용할 수 있습니다.\u{1e}" +
-"데이터 이전 불필요\u{1e}" +
-"monoid를 설치해 로그인한 뒤 이 {legacy} 기기에서 승인하세요. 안전 모드 워크스페이스가 여러 개라면 monoid에서 각 워크스페이스로 전환해 승인을 완료하고 모두 정상적으로 열리는지 확인한 뒤 {legacy} 사용을 중단하거나 제거하세요.\u{1e}" +
-"모든 워크스페이스 승인 및 확인\u{1e}" +
-"monoid로 전환\u{1e}" +
+"채팅은 그대로예요. 로그인만 한 번 하면 돼요.\u{1e}" +
+"다시 보지 않기\u{1e}" +
+"지금 바꾸기\u{1e}" +
+"monoid로 바꾸기\u{1e}" +
 "Profile 추가\u{1e}" +
 "{name}에 Profile 추가\u{1e}" +
 "자동 배정 허용 목록에 온라인 상태인 station이 없습니다\u{1e}" +
@@ -24305,10 +24269,6 @@ let ko_packed : String =
 "기기 코드 {code}\u{1e}" +
 "최근 30일 이내 로그인\u{1e}" +
 "멤버 기기\u{1e}" +
-"계정에 {legacy}와 monoid의 신뢰 기기가 모두 등록되어 있습니다. 함께 사용하면 승인 요청이 다른 앱으로 전송되거나 알림이 중복될 수 있습니다. 모든 워크스페이스가 monoid에서 정상적으로 열리는지 확인한 뒤 아래에서 기존 {legacy} 기기를 제거하세요.\u{1e}" +
-"계정에 {legacy}와 monoid의 신뢰 기기가 모두 등록되어 있습니다. 함께 사용하면 승인 요청이 다른 앱으로 전송되거나 알림이 중복될 수 있습니다. 모든 워크스페이스가 monoid에서 정상적으로 열리는지 확인한 뒤 아래에서 기존 {legacy} 기기를 제거하고 이 앱 사용을 중단하거나 삭제하세요.\u{1e}" +
-"이전 안내 보기\u{1e}" +
-"{legacy}와 monoid 기기가 혼용되고 있습니다\u{1e}" +
 "앱 다운로드\u{1e}" +
 "앱은 macOS, Windows, Android를 지원합니다\u{1e}" +
 "요청이 기록되었습니다. 관리자가 앱을 열면 확인할 수 있으며, 직접 연락할 수도 있습니다\u{1e}" +
@@ -24632,6 +24592,13 @@ let ko_packed : String =
 "R2 / S3 오브젝트 스토리지\u{1e}" +
 "내 스토리지 버킷으로의 백업은 현재 홈 워크스페이스에서만 설정할 수 있습니다.\u{1e}" +
 "키 지문 {fp}\u{1e}" +
+"다른 워크스페이스의 보관된 채팅 {n}개가 여기에만 있어 가져오는 중입니다. 끝날 때까지 이 대상을 삭제하거나 암호화 키, 버킷, 접두사를 바꿀 수 없습니다.\u{1e}" +
+"이전 버킷에서 이 Station으로 가져올 보관된 채팅이 {n}개 남았습니다\u{1e}" +
+"디스크 공간이 {size} 부족합니다. 공간을 확보하면 남은 보관된 채팅 {n}개를 이어서 가져옵니다.\u{1e}" +
+"보관된 채팅을 가져오는 중\u{1e}" +
+"{when}부터 이 워크스페이스의 채팅은 스토리지 버킷에 백업되지 않습니다. 계속하려면 자체 버킷을 추가하세요.\u{1e}" +
+"{when}부터 이 워크스페이스의 채팅은 스토리지 버킷에 백업되지 않습니다. 계속하려면 소유자나 관리자에게 버킷 추가를 요청하세요.\u{1e}" +
+"버킷 백업이 중지됨\u{1e}" +
 "연결 테스트\u{1e}" +
 "쓰기 테스트에 실패했습니다. {help} .stillfail-test/ 아래에 테스트 파일이 남아 있을 수 있습니다.\u{1e}" +
 "연결 실패: {error}\u{1e}" +
@@ -26912,22 +26879,10 @@ let zh_packed : String =
 "取消收藏\u{1e}" +
 "取消收藏 {model}\u{1e}" +
 "已取消收藏\u{1e}" +
-"下载 {name}\u{1e}" +
-"打开 {host}\u{1e}" +
-"前往 {host}\u{1e}" +
-"密钥与授权都在 Station 上；请先在 monoid 逐个确认所有工作区可用，再停用或卸载旧客户端。点击查看指引。\u{1e}" +
-"密钥库、授权与模型账号都保存在 Station 上，切到 monoid 可直接使用；请勿同时混用两个客户端。\u{1e}" +
-"迁移至 monoid\u{1e}" +
-"暂不提示\u{1e}" +
-"检测到你已有 monoid 设备，混用 {legacy} 与 monoid 会导致审批发错应用。确认所有工作区在 monoid 均正常后，再停用或卸载 {legacy}。\u{1e}" +
-"请勿混用两个客户端\u{1e}" +
-"务必确认每个工作区在 monoid 都能正常打开后，再到「设置 › 安全」移除旧的 {legacy} 设备并停用或卸载 {legacy}，避免审批弹窗发错应用或重复推送。\u{1e}" +
-"不要混用两个客户端\u{1e}" +
-"密钥库密文、授权、CLI 登录与模型账号都在 Station 上，切过去直接可用。\u{1e}" +
-"无需迁移数据\u{1e}" +
-"安装并登录 monoid，用当前 {legacy} 设备完成批准。若你有多个安全模式工作区，请在 monoid 中逐个切换并完成批准，确认全部可正常打开后再停用或卸载 {legacy}。\u{1e}" +
-"逐个确认全部工作区\u{1e}" +
-"迁移至 monoid\u{1e}" +
+"聊天都在，登录一次就好。\u{1e}" +
+"不再提示\u{1e}" +
+"现在换\u{1e}" +
+"换到 monoid\u{1e}" +
 "添加 Profile\u{1e}" +
 "为 {name} 添加 Profile\u{1e}" +
 "自动分配白名单中暂无在线 station\u{1e}" +
@@ -29893,10 +29848,6 @@ let zh_packed : String =
 "设备码 {code}\u{1e}" +
 "最近 30 天内登录过\u{1e}" +
 "成员设备\u{1e}" +
-"你的账号同时存在 {legacy} 与 monoid 受信任设备，长期混用会导致审批弹窗发错应用、重复推送或设备状态割裂。确认所有工作区在 monoid 都能正常打开后，建议在下方移除旧的 {legacy} 设备。\u{1e}" +
-"你的账号同时存在 {legacy} 与 monoid 受信任设备，长期混用会导致审批弹窗发错应用、重复推送或设备状态割裂。确认所有工作区在 monoid 都能正常打开后，建议在下方移除旧的 {legacy} 设备并停用或卸载当前客户端。\u{1e}" +
-"查看迁移指引\u{1e}" +
-"检测到混用 {legacy} 与 monoid\u{1e}" +
 "下载客户端\u{1e}" +
 "客户端支持 macOS、Windows 和安卓\u{1e}" +
 "申请已记录，管理员打开 app 后可以看到，你也可以直接联系他们\u{1e}" +
@@ -30220,6 +30171,13 @@ let zh_packed : String =
 "R2 / S3 对象存储\u{1e}" +
 "备份到自己的存储桶，目前只能在主工作区里设置。\u{1e}" +
 "密钥指纹 {fp}\u{1e}" +
+"其他工作区还有 {n} 个归档对话只存在这里，正在取回。取回完之前，不能删除它，也不能改加密密钥、桶名或前缀。\u{1e}" +
+"还有 {n} 个归档对话要从原来的存储桶取回本机\u{1e}" +
+"磁盘空间不够，还差 {size}。腾出空间后会接着取回剩下的 {n} 个归档对话。\u{1e}" +
+"正在取回归档对话\u{1e}" +
+"从 {when} 起，本工作区的对话不再备份到存储桶。要继续备份，请添加自己的存储桶。\u{1e}" +
+"从 {when} 起，本工作区的对话不再备份到存储桶。要继续备份，请让所有者或管理员添加存储桶。\u{1e}" +
+"已停止备份到存储桶\u{1e}" +
 "测试连接\u{1e}" +
 "写入测试失败。{help}测试文件可能残留在 .stillfail-test/ 下。\u{1e}" +
 "连接失败：{error}\u{1e}" +
@@ -32500,22 +32458,10 @@ let zh_tw_packed : String =
 "取消收藏\u{1e}" +
 "取消收藏 {model}\u{1e}" +
 "已取消收藏\u{1e}" +
-"下載 {name}\u{1e}" +
-"開啟 {host}\u{1e}" +
-"前往 {host}\u{1e}" +
-"金鑰與授權都在 Station 上；請先在 monoid 逐個確認所有工作區可用，再停用或解除安裝舊用戶端。點擊查看指引。\u{1e}" +
-"金鑰庫、授權與模型帳號都儲存在 Station 上，切到 monoid 即可直接使用；請勿同時混用兩個用戶端。\u{1e}" +
-"遷移至 monoid\u{1e}" +
-"暫不提示\u{1e}" +
-"偵測到你已有 monoid 裝置，混用 {legacy} 與 monoid 會導致核准發錯應用程式。確認所有工作區在 monoid 均正常後，再停用或解除安裝 {legacy}。\u{1e}" +
-"請勿混用兩個用戶端\u{1e}" +
-"務必確認每個工作區在 monoid 都能正常開啟後，再到「設定 › 安全」移除舊的 {legacy} 裝置並停用或解除安裝 {legacy}，避免核准視窗發錯應用程式或重複推播。\u{1e}" +
-"請勿混用兩個用戶端\u{1e}" +
-"金鑰庫密文、授權、CLI 登入與模型帳號都在 Station 上，切過去即可使用。\u{1e}" +
-"無須遷移資料\u{1e}" +
-"安裝並登入 monoid，用目前 {legacy} 裝置完成核准。若你有多個安全模式工作區，請在 monoid 中逐個切換並完成核准，確認全部可正常開啟後再停用或解除安裝 {legacy}。\u{1e}" +
-"逐個確認全部工作區\u{1e}" +
-"遷移至 monoid\u{1e}" +
+"聊天都在，登入一次就好。\u{1e}" +
+"不再提示\u{1e}" +
+"現在換\u{1e}" +
+"換到 monoid\u{1e}" +
 "新增 Profile\u{1e}" +
 "為 {name} 新增 Profile\u{1e}" +
 "自動分配白名單中尚無線上 station\u{1e}" +
@@ -35481,10 +35427,6 @@ let zh_tw_packed : String =
 "裝置碼 {code}\u{1e}" +
 "最近 30 天內登入過\u{1e}" +
 "成員裝置\u{1e}" +
-"你的帳號同時存在 {legacy} 與 monoid 受信任裝置，長期混用會導致核准視窗發錯應用程式、重複推播或裝置狀態割裂。確認所有工作區在 monoid 都能正常開啟後，建議在下方移除舊的 {legacy} 裝置。\u{1e}" +
-"你的帳號同時存在 {legacy} 與 monoid 受信任裝置，長期混用會導致核准視窗發錯應用程式、重複推播或裝置狀態割裂。確認所有工作區在 monoid 都能正常開啟後，建議在下方移除舊的 {legacy} 裝置並停用或解除安裝目前用戶端。\u{1e}" +
-"查看遷移指引\u{1e}" +
-"偵測到混用 {legacy} 與 monoid\u{1e}" +
 "下載用戶端\u{1e}" +
 "用戶端支援 macOS、Windows 和 Android\u{1e}" +
 "申請已記錄，管理員打開 app 後可以看到，你也可以直接聯絡他們\u{1e}" +
@@ -35808,6 +35750,13 @@ let zh_tw_packed : String =
 "R2 / S3 物件儲存\u{1e}" +
 "備份到自己的儲存桶，目前只能在主工作區裡設定。\u{1e}" +
 "金鑰指紋 {fp}\u{1e}" +
+"其他工作區還有 {n} 個封存對話只存在這裡，正在取回。取回完之前，不能刪除它，也不能改加密金鑰、儲存貯體名稱或前綴。\u{1e}" +
+"還有 {n} 個封存對話要從原來的儲存貯體取回本機\u{1e}" +
+"磁碟空間不足，還差 {size}。騰出空間後會繼續取回剩下的 {n} 個封存對話。\u{1e}" +
+"正在取回封存對話\u{1e}" +
+"從 {when} 起，本工作區的對話不再備份到儲存貯體。要繼續備份，請新增自己的儲存貯體。\u{1e}" +
+"從 {when} 起，本工作區的對話不再備份到儲存貯體。要繼續備份，請讓擁有者或管理員新增儲存貯體。\u{1e}" +
+"已停止備份到儲存貯體\u{1e}" +
 "測試連線\u{1e}" +
 "寫入測試失敗。{help}測試檔可能留在 .stillfail-test/ 下。\u{1e}" +
 "連線失敗：{error}\u{1e}" +

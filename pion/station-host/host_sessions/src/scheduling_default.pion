@@ -113,10 +113,12 @@ fn sched_default_connects(w : World, data : String, cfg : base_codec::Json, ws :
 }
 
 // `GET /scheduling/policy`'s answer: `{ok, epoch, policyHash, policy}`, the compiled default (`defaultPolicy`) where
-// it stands (none kept, or the one kept off) and one is given, then `shadowStats`.
-fn sched_policy_fields(p : SchedPolicy, stats : base_codec::Json, default : Option[base_codec::Json]) -> Array[(String,base_codec::Json)] {
+// it stands (none kept, or the one kept off) and one is given, then `canEdit` (whether who asks may change it, by the
+// one rule every write is held to: `sched_manager`) and `shadowStats`.
+fn sched_policy_fields(p : SchedPolicy, stats : base_codec::Json, default : Option[base_codec::Json], can_edit : Bool) -> Array[(String,base_codec::Json)] {
   let fields = p.fields(before=[("ok",base_codec::json_bool(true))])
   match default { Some(d) if p.by_default() => fields.push(("defaultPolicy",d)); _ => () }
+  fields.push(("canEdit",base_codec::json_bool(can_edit)))
   fields.push(("shadowStats",stats))
   fields
 }

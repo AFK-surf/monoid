@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { REBOX_LEGACY, REBOX_READY } from "../src/vault/rebox-index.ts";
 import { Secrets } from "../src/vault/secrets.ts";
+import { noPlain } from "./vault-no-plain.ts";
 
 async function visited(others: number) {
   const db = new DatabaseSync(":memory:");
@@ -29,7 +30,7 @@ async function visited(others: number) {
   try {
     const secrets = new Secrets({ db: observed, data: ".", now: () => 0, home: () => "w", lock: () => null,
       hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-      proxy: {} as never, vaults: {} as never, plain: {} as never });
+      proxy: {} as never, vaults: {} as never, plain: noPlain });
     const insert = db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w',?,'s',?,?)");
     const put = (id: string, status: string) => insert.run(id, status, JSON.stringify({
       ws: "w", id, session: "s", vault: "vault", at: 0, item: "i", mode: "env", status, box: "old-box",
@@ -74,7 +75,7 @@ test("an older carried save finds its workspace without reading prepared history
     try {
       const secrets = new Secrets({ db: observed, data: ".", now: () => 0, home: () => "w", lock: () => null,
         hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-        proxy: {} as never, vaults: {} as never, plain: {} as never });
+        proxy: {} as never, vaults: {} as never, plain: noPlain });
       const insert = db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w',?,'s',?,?)");
       const put = (id: string, status: string) => insert.run(id, status, JSON.stringify({ ws: "w", id, session: "s", vault: "plain",
         owner: "alice@example.test", at: 0, item: "i", mode: "env", status, box: "", save: { typed: false } }));
@@ -111,7 +112,7 @@ test("an old database can still recover a waiting box while its new index is bei
   try {
     const secrets = new Secrets({ db: observed, data: ".", now: () => 0, home: () => "w", lock: () => null,
       hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-      proxy: {} as never, vaults: {} as never, plain: {} as never });
+      proxy: {} as never, vaults: {} as never, plain: noPlain });
     secrets.reboxed();
     assert.equal(usedLegacy, true);
     const row = db.prepare("SELECT body FROM vault_requests WHERE ws='w' AND id='waiting'").get() as { body: string };
@@ -124,7 +125,7 @@ test("recovering boxes keeps their existing order across workspaces", async () =
   try {
     const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "a", lock: () => null,
       hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-      proxy: {} as never, vaults: {} as never, plain: {} as never });
+      proxy: {} as never, vaults: {} as never, plain: noPlain });
     const insert = db.prepare("INSERT INTO vault_requests(rowid,ws,id,session,status,body) VALUES(?,?,?,'s','pending',?)");
     for (const [rowid, ws, id] of [[9007199254740993n, "b", "first"], [9007199254740994n, "a", "second"]] as const) {
       insert.run(rowid, ws, id, JSON.stringify({ ws, id, session: "s", vault: "v", item: "i", mode: "env", at: 0, status: "pending", box: "old" }));
@@ -161,7 +162,7 @@ test("recovering boxes sees one snapshot even while the previous process writes"
   try {
     const secrets = new Secrets({ db: observed, data: ".", now: () => 0, home: () => "a", lock: () => null,
       hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-      proxy: {} as never, vaults: {} as never, plain: {} as never });
+      proxy: {} as never, vaults: {} as never, plain: noPlain });
     const insert = db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES(?,?,'s','pending',?)");
     insert.run("a", "first", request("a", "first"));
     insert.run("b", "second", request("b", "second"));

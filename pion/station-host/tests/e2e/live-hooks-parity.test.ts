@@ -362,7 +362,7 @@ test("a whole station: the plane's models read at once, config.json and cloud.js
   const plain = { ws: "w1", id: "p2", owner: "u2", version: 1, kind: "token", name: "theirs", fields: {}, notes: "" };
   const kept = { ws: "w1", id: "v2", owner: "u2", seq: 1, name: "their vault" };
   const item = { ws: "w1", vault: "v2", id: "i2", version: 1 };
-  const put = await ask(door, `/parts/peer/move.vault.put?from=${peer}`, { body: { method: "move.vault.put", workspace: "w1", ws: "w1", owner: "u2", plain: [plain], vault: kept, items: [item] } });
+  const put = await ask(door, `/parts/peer/move.vault.put?from=${peer}`, { body: { method: "move.vault.put", workspace: "w1", ws: "w1", owner: "u2", plainNone: true, plain: [plain], vault: kept, items: [item] } });
   assert.equal(put.status, 200, put.body);
   const counted = () => {
     const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });

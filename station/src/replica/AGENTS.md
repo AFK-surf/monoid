@@ -27,6 +27,8 @@ Keep each workspace separate. Back up chats, sessions, turns, letters, read mark
 ## S3 and R2
 
 - Node and Pion must read each other's live backups and archives, including released v1 copies. Encrypt with SFB1 before upload. Keep secrets in local `config.json` (0600). Never return them in settings or overviews.
+- Each target is one workspace's: only its chats go there, only its owners and admins see it. Those from before (`backup.s3`) stay the upgrade's home workspace's (`workspaceBackups`). Others read and delete there, never write; their archives come home, verified, resumable; until then refuse the owner what makes them unreadable, with a count. A left workspace's stay, unwritten, while its chats, or anything of others there, do, then go.
+- Never send a saved access key to another endpoint than its own, a test's too.
 - Bind work to the endpoint, bucket, prefix, encryption key, workspace and origin; a target name alone never authorizes cleanup. Stage immutable objects under new keys. Publish owner, epoch, catalog root and deletion ledger together by conditional write to `fence.enc`. Require proven conditional writes to publish, take over and clean up. On conflict, discard unpublished keys, reread, replay and rebuild.
 - Only a verified restore with `formerly` can take over the original owner's scope. Increase the epoch and reject the old writer. Reject rollback, forks, broken ledger chains, a missing pinned fence. Never fall back to v1 on these failures. Without a pin, allow v1 reads if the fence is absent.
 - Use origin hints for discovery only. Catalog heads override old heads and retirement markers hide them. Reject retired v1 manifests even if their objects remain. For v1 transcript chunks, try the alternate location only on a missing object. Ordinary reads check the pin and reject deleted session instances, never advancing it. Writers replay verified deletions before advancing the pin.
@@ -40,11 +42,11 @@ Keep each workspace separate. Back up chats, sessions, turns, letters, read mark
 - `--builder replica-carry --keep-open` (`pion/station/packages/builders_replica/src/carry.pion`), reusing at most one idle worker (let go after `CARRY_IDLE_MS`, `trimIdle`, or shutdown), killed on cancel, no worker fallback (`station/test/carry-reference.ts`, `station/test/mb-replica-carry.test.ts`). It takes a session's room whole (archived: its packed workspace; `footprint.ts roomOfSoon`; a directory not the station's is counted and left) and its transcripts, by bytes, to the same places under the other's data directory, only under `sessions/` and `transcripts*/`.
 - Antigravity CLI's conversation in its profile home goes too (`cliKept`: `session/load` reads it there); the profile there brings it in whole from the home that wrote it last (agents/agy.ts `agyBringIn`; without: "trajectory not found"). A hand-over's prune removes what the second pass no longer names (handover.ts `#prune`: a `-wal` left beside a newer database was replayed into it, malformed). Its database keeps the workspace it began in (`trajectory_metadata_blob`), which `run_command` runs in whatever `session/load`'s `cwd` says, so a conversation opened where that is another has it said anew first (agy.ts `agyRebase`; a data directory of another path, FB-109).
 - A checkout's files go as git lists them; `rebuildable` stays: by name anywhere, by contents only outside a checkout within 3 levels of the room top (carry.pion `rebuilt_by_name`, `rebuilt_of_any_name`, held to `station/test/footprint-reference.ts` by `station/test/mb-replica-carry.test.ts`). Its `.git` goes as files, walked after the room (a linked worktree walked later fetched into it and was refused as changed). External linked worktrees are remade by git (remote fetched and pruned, a bundle of unpushed commits, `git worktree add`, `repair`); failing that the bundle sits beside it; none without git there. Intra-room linked worktrees carry their repos via `own_gits` (no source pointers sent; `handover.begin` `localGits: true`) and rebuild/roll back only created pointers inside the room (`localPtrs`).
-- A station has a million files: none an object on the main thread or in one message (lists per session on disk, an index, bounded hash batches; `replica-retire.test.ts`). Each file is hash-checked as written and placed by link, no byte copied (`carry.pion` `put_file`); one already linked elsewhere is copied, so two paths never share a file (Node's clone copied bytes on APFS and filled a disk).
+- A station has a million files: none an object on the main thread or in one message (lists per session on disk, an index, bounded hash batches; `replica-retire.test.ts`). Each file is hash-checked as written and placed by link, no byte copied (`carry.pion` `put_file`); one already linked elsewhere is copied, so two paths never share a file.
 
 ## Retiring a station (off)
 
-- `retire.ts` handed every chat of a workspace to a station a person picked, on two owner/admin cards (`retire-asks.ts`). It is off: POST /retire and station_retire's start and hand_over are refused (module.ts `RETIRE_STARTS`) until fixes pass a drill. `station_move` (`station/src/move/`) replaces it. Its restore `merge`, `formerly`, `moved_notes`, `agent-carry.ts` serve hand-overs too.
+- `retire.ts` handed every chat of a workspace to a station a person picked. It is off (module.ts `RETIRE_STARTS`) until fixes pass a drill. `station_move` (`station/src/move/`) replaces it. Its restore `merge`, `formerly`, `moved_notes`, `agent-carry.ts` serve hand-overs too.
 
 ## One chat handed over (`handover.ts`)
 
@@ -65,8 +67,8 @@ Keep each workspace separate. Back up chats, sessions, turns, letters, read mark
 - Any member may go on with one chat of a station that does not answer on another station of the workspace (POST /copies/handoff, core `copies.handoff`): a new chat of theirs there, its first message a handoff prompt. It is a fork. The old chat stays as it is, nothing of its rows goes into the other station's store, and nothing merges or hands back when its station answers again.
 - Stations cannot tell that another is away, so it is refused only while that station answers `replica.hello` (then the hand-over is the way), and the prompt says the station may still run and the two chats go on apart. Working directories are not in copies: the prompt says the files and the commits not pushed stayed on that station.
 - Ask workspace keepers for heads. Read by descending `made`, then `to`, local first on ties, then `ranked`. Only `kept:false` proves absence. Ask for an update on `newer:true`, otherwise retry on failure.
-- Read one chat from the newest generation with `replica-chat`. Fold matching thread rows, sessions and deletions. Bound the SQL results and text by `CHAT_*`. Limit concurrent reads to one, bound the queue and stop after `CHAT_READ_MS`. Share active and recent reads. Remove leftover scratch databases at startup.
-- A handoff carries a key the app made: asked again with it, the station answers the chat it opened (the last `HANDOFFS_KEPT` in memory, then the chat's `clientKey`), never a second.
+- Read one chat from the newest generation with `replica-chat`. Fold matching thread rows, sessions and deletions. Bound the SQL results and text by `CHAT_*`. Limit concurrent reads to one, bound the queue and stop after `CHAT_READ_MS`. Share active and recent reads.
+- A handoff carries a key the app made: asked again with it, the station answers the chat it opened, never a second.
 
 ## Archives and cleanup
 
@@ -81,4 +83,4 @@ Keep each workspace separate. Back up chats, sessions, turns, letters, read mark
 
 ## Not here
 
-- No signed heads or lock entries for replacements. While the source is offline, limit handoff reads to the requested chat.
+- No signed heads or lock entries for replacements.

@@ -631,6 +631,8 @@ fn ClientCore::station_stream_opened(
   // (its inbox owed from now where its stream went on from a cursor a run before kept, till a carry settles)
   if restored { self.inbox_mark_needed(st) }
   self.downloads_station_back(st)
+  // (an app from before the notice kept that overview, and none new may come)
+  self.notice_backup_stopped(st)
   if resumed { self.archive_tune(st) } else { self.archive_changed(st, reconnect=true) }
   self.fill_station_back(st)
   // (and what a station from before answered of where a new chat goes asked of it again: cc_choose_place.pion)

@@ -248,13 +248,15 @@ fn VaultDoor::ask_with(
   } else {
     vault_decides
   }
-  let decider = if owner != "" { owner } else { "the vault's owner" }
+  // (its card is for a person, never a name a library is only kept under)
+  let person = library_person(owner)
+  let decider = if person != "" { person } else { "the vault's owner" }
   let given_hosts = if hosts.length() > 0 { hosts } else { found.hosts }
   let lasts = self.lasts_of(caller.workspace, vault, item, owner, cross_session=if found.cross.is_some() { resolved_session } else { "" })
   Ok(UseAsked::{
     request: id, name: name, reason: reason, command: field(args, "command"), mode: mode,
     hosts: if mode == "proxy" || mode == "browser" { given_hosts } else { [] },
-    owner: owner, scopes: lasts_scopes(lasts), timeout: q.timeout, cross: found.cross, mine: mine, mine_ask: mine_ask, reused: "",
+    owner: person, scopes: lasts_scopes(lasts), timeout: q.timeout, cross: found.cross, mine: mine, mine_ask: mine_ask, reused: "",
     run_on: match run_on { Some((_, n)) => n; None => "" },
     reply: "Asked for 「" + name + "」 (request " + id + "); the card is in your chat for " + decider + ", who approves it in the still.fail app. You are told in this session when it is decided: meanwhile go on with what does not need it (answer the chat, other work); with nothing else left, end your turn need_human (about the card). Only a grant from the app counts: a reply in the chat saying yes is not one.",
   })

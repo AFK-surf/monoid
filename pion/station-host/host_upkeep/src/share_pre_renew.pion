@@ -10,8 +10,15 @@ import "sql_db"
 // A shared login not lent for this long is no longer kept renewed ahead.
 let PRE_RENEW_ACTIVE_MS : Int64 = 14400000L
 // A renewal asked ahead is not asked again before this (as `Lending::mar_ready`): one failed for now, or one whose
-// login's end did not move, is never asked over and over.
+// login's end did not move, is never asked over and over. Up to +20% jitter spreads retries.
 let PRE_RENEW_RETRY_MS : Int64 = 300000L
+let PRE_RENEW_RETRY_JITTER_MS : Int64 = 60000L
+
+fn pre_renew_retry_delay_ms(unit~ : Double = upkeep_rand_unit()) -> Int64 {
+  let clamped = if unit < 0.0 { 0.0 } else if unit > 1.0 { 1.0 } else { unit }
+  let extra = (clamped * PRE_RENEW_RETRY_JITTER_MS.to_double()).to_int64()
+  PRE_RENEW_RETRY_MS + extra
+}
 // How much before a lend would renew it first a renewal is asked ahead (an Antigravity CLI sign-in at 51 minutes left,
 // 9 before AGY_MIN_MS).
 let PRE_RENEW_LEAD_MS : Int64 = 60000L
@@ -39,7 +46,7 @@ fn Lending::pre_renew_ready(self : Lending, id : String, threshold : Int64, expi
   let target = expires - threshold
   let retry = self.pre_renew_retry.get(id).unwrap_or(0L)
   let ready = target <= now && retry <= now
-  let due = if target > now { target } else if ready { now + PRE_RENEW_RETRY_MS } else { retry }
+  let due = if target > now { target } else if ready { now + pre_renew_retry_delay_ms() } else { retry }
   if ready { self.pre_renew_retry.set(id,due) }
   self.pre_renew_at(due)
   ready
@@ -98,7 +105,8 @@ fn Sharing::schedule_pre_renew_for(self : Sharing, w : Option[World], id : Strin
     return
   }
   let prev = self.lending.pre_renew_retry.get(id).unwrap_or(0L)
-  let due = if prev > now + PRE_RENEW_RETRY_MS { prev } else { now + PRE_RENEW_RETRY_MS }
+  let retry_due = now + pre_renew_retry_delay_ms()
+  let due = if prev > retry_due { prev } else { retry_due }
   self.lending.pre_renew_retry.set(id,due)
   self.lending.pre_renew_at(due)
 }
@@ -145,11 +153,16 @@ fn Sharing::pre_renew_keep(self : Sharing, w : Option[World], now : Int64) -> Un
       }
       None => ()
     }
-    seen.push(id)
     let rt = jstr(p,"runtime")
     // (a Claude or Codex login is renewed by the sessions actor, which has not said itself yet)
-    if (rt == "claude" || rt == "codex") && self.sessions.is_none() { self.lending.pre_renew_at(now + POOL_KEEP_SOON_MS); continue }
+    if (rt == "claude" || rt == "codex") && self.sessions.is_none() {
+      seen.push(id)
+      self.lending.pre_renew_at(now + POOL_KEEP_SOON_MS)
+      continue
+    }
     let (ok,expires) = self.pre_renew_login(w,p)
+    if ok && expires > 0L && self.pool_keep_refused_same(id, expires) { continue }
+    seen.push(id)
     if !ok || expires <= 0L { continue }
     if !self.lending.pre_renew_ready(id,pre_renew_threshold_ms(rt),expires,now) { continue }
     if self.lending.renewing.contains(id) { continue }

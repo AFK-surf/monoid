@@ -398,7 +398,7 @@ const R23_TABLE_GEN_MOST = {
   "packages/store/src/session_agent_reads.pion": 2,
   "packages/store/src/station_doc_vals.pion": 5,
   "packages/store/src/station_link_previews.pion": 1,
-  "packages/store/src/station_parts.pion": 23,
+  "packages/store/src/station_parts.pion": 22,
   "packages/store/src/station_parts_project.pion": 4,
   "packages/store/src/station_parts_slim.pion": 3,
   "packages/store/src/station_usage_store.pion": 2,

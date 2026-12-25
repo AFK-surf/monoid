@@ -26,7 +26,7 @@ async function workers() {
     }));
   });
   assert.equal(hub.config().archivedWorkspaceMs, 0);
-  store.cloudDeleteRoutes = () => deleteRoutes(readBackupConfig(targetConfig()), ORIGIN, [], "ws");
+  store.cloudDeleteRoutes = () => deleteRoutes(readBackupConfig(targetConfig(), "ws"), ORIGIN, [], "ws");
   const server = "https://example.com";
   const cmft = new CmftConnectRuntime({ hub, store, dataDir: r.dir, sendNotification: () => true, connectServerUrl: () => server });
   cmft.start();

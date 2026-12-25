@@ -2075,6 +2075,7 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
     "vault_pending_deadline_seeded" | "vault_pending_duplicates_v2" | "vault_pending_lookup" => true
     "vault_pending_nul_audit_v3" | "vault_pending_nul_v3" | "vault_pending_owner_v4" => true
     "vault_pending_session_v5" | "vault_plain" | "vault_plain_lasts" | "vault_rebox_backfill" => true
+    "vault_plain_emails" | "vault_plain_owners" => true
     "vault_rebox_lookup" | "vault_renewals" | "vault_requests" | "vault_resets" | "vault_revocations" => true
     "vault_use_ambiguous_audit_v2" => true
     "vault_use_ambiguous_v2" | "vault_use_backfill" | "vault_use_backfill_all" | "vault_use_lookup" => true
@@ -2094,7 +2095,7 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
     "preset_projects" | "processes" | "profiles" | "progress_last_post" | "progress_prefs" => true
     "project_rename_events" | "project_rename_op_keys" | "proposal_outcomes" | "relayed_to" => true
     "replica_retire_old_gens" | "restate_guard" | "restate_guard_meta" | "runtime_sessions" => true
-    "said_state_guard" | "scheduling_policy" | "shown_chats" | "sidebar_orders" | "sidebar_said" => true
+    "said_state_guard" | "sched_policies_before" | "scheduling_policy" | "scheduling_proposals" | "shown_chats" | "sidebar_orders" | "sidebar_said" => true
     "slack_stops" | "station_home_ws" | "station_said" | "stats_index" | "task_index" | "tg_pass_probe" => true
     "thread_mentions" | "transcript_lengths" | "user_folders" | "vaults" | "written_steers" | "ws_records" => true
     _ => false

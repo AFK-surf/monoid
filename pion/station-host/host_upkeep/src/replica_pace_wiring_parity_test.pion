@@ -122,6 +122,7 @@ test "parity(replica-pace): S3Backup::sync top-level wires self.sample_rtts() in
     runs: [],
   }
   let target = station_replica::NormalizedS3Target::{
+    ws: "ws1", legacy: true,
     include_attachments: true,
     id: "t1",
     name: "test-s3",

@@ -117,6 +117,9 @@ struct ScreenSess {
   mut part_was : Option[Part]
   mut size_was : Option[(Int, Int)]
   failure : signals::Signal[Option[String]]
+  /// What its station's `stationNet` first said as the picture came (center_button_node): what the page shows until it
+  /// reads it again.
+  net_told : signals::Signal[Option[codec::Json]]
   finished : signals::Signal[Bool]
   audio_ready : signals::Signal[Bool]
   audio_muted : signals::Signal[Bool]
@@ -290,6 +293,7 @@ fn screen_sess(src : sfbase::Source, station : String, screen : String) -> Scree
         part_was: Option::None,
         size_was: Option::None,
         failure: signals::signal(Option::None),
+        net_told: signals::signal(Option::None, same=fn(a, b) { a == b }),
         finished: signals::signal(false),
         audio_ready: signals::signal(false, same=fn(a, b) { a == b }),
         audio_muted: signals::signal(false, same=fn(a, b) { a == b }),

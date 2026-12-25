@@ -670,6 +670,7 @@ test "replica-manifest: bring-phase leaf tamper fails closed, missing chunk stag
   let key_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   let key_bytes = base_codec::hex_decode(key_hex).unwrap_or(Bytes::new(0))
   let target = station_replica::NormalizedS3Target::{
+    ws: "ws", legacy: true,
     include_attachments: true,
     id: "t1", name: "t1", kind: "s3", endpoint: "http://127.0.0.1:9", bucket: "b", broker_domain: "", broker_token: "", region: "us-east-1",
     prefix: "p/", access_key_id: "ak", secret_access_key: "sk", encryption_key: key_hex,

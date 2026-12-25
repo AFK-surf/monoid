@@ -46,12 +46,14 @@ fn rs_item(n : Int, text : String) -> base_codec::Json {
   ])
 }
 
-/// An account's database to put rows in, on a connection closed before anything is counted: it keeps no journal, which
-/// nothing here reads and which would write each page twice. The next `sn_open` keeps one again, as an app's does.
+/// An account's database to put rows in, on a connection closed before anything is counted: it keeps its journal in
+/// memory, as nothing here reads one and a file of it would write each page twice. Not `OFF`: a SQLite with
+/// `SQLITE_DBCONFIG_DEFENSIVE` on, as macOS's own is, refuses that one. The next `sn_open` keeps a file again, as an
+/// app's does.
 fn rs_open_to_fill(r : Rig) -> sql::Sql {
   let db = sn_open(r)
-  let said = ok(db.all("PRAGMA journal_mode = OFF"))
-  must(said.length() == 1 && sql::col_text(said[0], 0) == "off", "no journal while the rows are put in")
+  let said = ok(db.all("PRAGMA journal_mode = MEMORY"))
+  must(said.length() == 1 && sql::col_text(said[0], 0) == "memory", "the journal in memory while the rows are put in")
   db
 }
 

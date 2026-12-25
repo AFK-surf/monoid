@@ -142,7 +142,7 @@ enum GrantJob {
 fn GrantJob::refuse(self : GrantJob, why : String) -> Unit {
   match self {
     List(_,_,_,rid,done) => answer(rid,Err(why),done)
-    Run(ask,box,rooms,rid,done) => { release_room(box,rooms,ask.session); answer(rid,Err(why),done) }
+    Run(ask,box,rooms,rid,done) => { release_room(box,rooms,ask.session,"secret_run"); answer(rid,Err(why),done) }
     Ask(_,_,_,_,rid,done,_) => answer(rid,Err(why),done)
     Mutate(_,_,_,_,_,rid,done,_) => answer(rid,Err(why),done)
     Cancel(_,_,_,rid,done) => answer(rid,Err(why),done)
@@ -156,7 +156,7 @@ fn GrantJob::refuse(self : GrantJob, why : String) -> Unit {
 // What a command came to, told to its agent.
 fn VaultRuns::run_said(self : VaultRuns, ask : RunAsk, box : host_runtime::Mailbox[Request], rooms : RoomUses, rid : String, done : host_http::Pending, ran : Result[String,String]) -> Unit {
   self.end_run_stop(ask.session, ask.stop_id)
-  release_room(box,rooms,ask.session)
+  release_room(box,rooms,ask.session,"secret_run")
   answer(rid,ran,done)
 }
 
@@ -445,13 +445,13 @@ fn vault_command(w : Option[World],waits : WaitPool,pool : WaitPool,box : host_r
   // Register per-request token BEFORE pool enqueue so archiving/evicting before worker start cancels it.
   let stop_id = match stops { Some(s) => s.begin(session, req_stop); None => 0L }
   let ask = RunAsk::{caller:caller,home:home,session:session,grant:field(args,"grant"),command:field(args,"command"),cwd:cwd,under:if cwd == root { "" } else { cwd.slice(root.length()+1,cwd.length()) },station:field(args,"station"),env:field(args,"env"),seconds:seconds,req_stop:Some(req_stop),stop_id:stop_id}
-  if !rooms.start(session,false) {
+  if !rooms.start(session,false,what="secret_run") {
     match stops { Some(s) => s.end(session, stop_id); None => () }
     return Err("workspace maintenance in progress")
   }
   if !pool.submit(Grant(Run(ask,box,rooms,rid,done))) {
     match stops { Some(s) => s.end(session, stop_id); None => () }
-    rooms.end(session)
+    rooms.end_shared(session,"secret_run")
     return Err("the station is busy with grant commands; ask again shortly")
   }
   Ok(())

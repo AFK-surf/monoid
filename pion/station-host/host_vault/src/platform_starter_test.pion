@@ -9,7 +9,7 @@ test "vault(platform-starter): a platform starter's email their platform said ma
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
   p3_ok_sql(db.exec(
     "CREATE TABLE sessions(key TEXT PRIMARY KEY, ws TEXT, token TEXT, created_by TEXT, archived_at INTEGER);" +
-    "CREATE TABLE session_creators(session_key TEXT PRIMARY KEY, email_lower TEXT NOT NULL);" +
+    "CREATE TABLE session_creators(session_key TEXT PRIMARY KEY, email_lower TEXT NOT NULL, sub TEXT NOT NULL DEFAULT '');" +
     "CREATE TABLE threads(id INTEGER PRIMARY KEY, surface TEXT);" +
     "CREATE TABLE thread_sessions(thread INTEGER, session TEXT);" +
     "CREATE TABLE entries(thread INTEGER, n INTEGER, kind TEXT, author_kind TEXT, author TEXT, at INTEGER);" +

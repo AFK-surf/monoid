@@ -1,0 +1,346 @@
+// A workspace's chats go to its own target alone; what lies in another's from when every workspace's went to each is
+// brought back whole (cloud_home_again.pion), as station/test/backup-owners.test.ts holds the Node station to.
+
+import "base_codec"
+import "station_ops"
+import "station_replica"
+import "station_store"
+import "station_sys"
+
+// A station in `ws` (its home one, whose target `r2` was every workspace's) and `other`.
+struct HaRig {
+  rig : CaRig
+  /// Whose the target is taken for: a station from before took it for any workspace's. "": as it is written.
+  mut as_of : String
+  mut second : Bool
+  mut joined : Array[String]
+  mut free : Int64
+  mut changes : Int
+}
+
+fn HaRig::new() -> HaRig {
+  let rig = CaRig::new()
+  rig.now_ref[0] = 3L * CLOUD_DAY_MS
+  HaRig::{ rig: rig, as_of: "", second: false, joined: ["ws", "other"], free: 1000000000000L, changes: 0 }
+}
+
+fn HaRig::backup(self : HaRig) -> station_replica::NormalizedBackupConfig {
+  let cfg = ca_backup_cfg(true, true, 7, "kept", owner=if self.as_of == "" { "ws" } else { self.as_of })
+  if self.second { cfg.s3.push(station_replica::NormalizedS3Target::{ ..cfg.s3[0], id: "theirs", bucket: "second", ws: "other", legacy: false }) }
+  cfg
+}
+
+// (made anew: as after a restart, it knows only what the store does)
+fn HaRig::cloud(self : HaRig) -> CloudArchive {
+  let kept = self.rig.bucket.send("kept")
+  let second = self.rig.bucket.send("second")
+  CloudArchive::new(CloudArchiveConfig::{
+    ..self.rig.cloud().cfg,
+    backup: fn() -> station_replica::NormalizedBackupConfig { self.backup() },
+    joined: fn() -> Option[Array[String]] { Some(self.joined) },
+    disk: fn() -> Option[station_ops::DiskSpace] { Some(station_ops::DiskSpace::{ free: self.free, total: 1000000000L }) },
+    changed: fn() -> Unit { self.changes += 1 },
+    send: fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      if url.starts_with("http://127.0.0.1:9000/second") { second(method, url, h, body) } else { kept(method, url, h, body) }
+    },
+  })
+}
+
+fn HaRig::add(self : HaRig, key : String, tid : Int64, ws : String) -> (String, String) {
+  let (tr, up, _) = self.rig.add_archived(key, tid, 1000L, "rt-" + key)
+  if ws != "ws" { cb_run(self.rig.db, "UPDATE sessions SET ws='" + ws + "' WHERE key='" + key + "'") }
+  (tr, up)
+}
+
+// Chat `key` let go to the home one's target by a station from before.
+fn HaRig::let_go(self : HaRig, key : String, ws : String) -> Unit {
+  self.as_of = ws
+  let cloud = self.cloud()
+  let _ = live_ok(cloud.seal(self.rig.db, key, "r2"))
+  debug_assert(live_ok(cloud.evict_now(self.rig.db, key)), "let go " + key)
+  self.as_of = ""
+}
+
+fn HaRig::round(self : HaRig, cloud : CloudArchive) -> CloudUpkeepResult { live_ok(cloud.upkeep(self.rig.db, self.rig.now_ref[0])) }
+
+fn HaRig::evicted(self : HaRig, key : String) -> Bool { live_ok(catalog_sql(station_store::cloud_conversation(self.rig.db, key))).evicted }
+
+fn HaRig::whole(self : HaRig, key : String, tid : Int, files : (String, String)) -> Bool {
+  !self.evicted(key) && station_sys::lstat_raw(files.0).is_some() && station_sys::lstat_raw(files.1).is_some() &&
+  cb_count(self.rig.db, "SELECT COUNT(*) AS c FROM entries WHERE thread = " + tid.to_string()) == 2
+}
+
+fn HaRig::close(self : HaRig) -> Unit {
+  self.rig.db.close()
+  ca_cleanup(self.rig.root)
+}
+
+fn ha_receipts(r : HaRig, key : String) -> String {
+  let ids : Array[String] = []
+  for x in live_ok(catalog_sql(station_store::cloud_receipts(r.rig.db, key))) { ids.push(x.target_id) }
+  ids.join(",")
+}
+
+test "a workspace's chats go to its own target alone, and none of another's" (w : World) {
+  station_sys::set_world(w)
+  let r = HaRig::new()
+  let _ = r.add("mine", 1L, "ws")
+  let _ = r.add("theirs", 2L, "other")
+  let cloud = r.cloud()
+  debug_assert(r.round(cloud).sealed == 1 && ha_receipts(r, "mine") == "r2" && ha_receipts(r, "theirs") == "", "the home one's alone")
+  debug_assert(live_ok(catalog_sql(station_store::cloud_pinned_ws(r.rig.db, delete_target_scope(r.backup().s3[0])))) == ["ws"], "no fence of the other there")
+  debug_assert(cloud.seal(r.rig.db, "theirs", "r2").is_err() && !live_ok(cloud.evict_now(r.rig.db, "theirs")), "nor when asked")
+  let kept = r.rig.bucket.objects.length()
+  r.second = true
+  debug_assert(r.round(cloud).sealed == 1 && ha_receipts(r, "theirs") == "theirs", "its own: " + ha_receipts(r, "theirs"))
+  debug_assert(r.rig.bucket.objects.length() == kept && r.rig.bucket.objects_in("second").length() > 0, "in its own bucket")
+  // A workspace this station left: nothing more goes to its own target, which stays readable.
+  let _ = r.add("late", 3L, "other")
+  r.joined = ["ws"]
+  debug_assert(r.round(cloud).sealed == 0 && ha_receipts(r, "late") == "", "none once left")
+  r.close()
+}
+
+test "what lies in another workspace's target comes back whole, goes on after a failure and a restart, and is counted" (w : World) {
+  station_sys::set_world(w)
+  let r = HaRig::new()
+  let data = r.rig.root
+  let _ = r.add("mine", 1L, "ws")
+  r.let_go("mine", "ws")
+  let theirs : Array[(String, String)] = []
+  for i in 1..<4 {
+    theirs.push(r.add("t" + i.to_string(), i.to_int64() + 1L, "other"))
+    r.let_go("t" + i.to_string(), "other")
+  }
+  let cloud = r.cloud()
+  let _ = live_ok(recount_away(data, r.rig.db, r.backup().s3))
+  debug_assert(away_of(data, "other") is Some((3, 0L)) && away_of(data, "ws").is_none() && others_held(data, "r2") == 3, "counted")
+  // Bytes that are not those sealed: nothing of it is taken for back.
+  let good : Array[(String, Bytes)] = []
+  for key in r.rig.bucket.objects.keys() {
+    if key.contains("/objects/") {
+      let b = r.rig.bucket.objects[key]
+      let bad = b.slice(0, b.length())
+      bad[b.length() / 2] = (bad[b.length() / 2].to_int() ^ 1).to_byte()
+      good.push((key, b))
+      r.rig.bucket.objects.set(key, bad)
+    }
+  }
+  debug_assert(good.length() > 0 && r.round(cloud).returned == 0, "none taken")
+  for i in 0..<3 { debug_assert(r.evicted("t" + (i + 1).to_string()) && station_sys::lstat_raw(theirs[i].0).is_none(), "still away") }
+  debug_assert(away_of(data, "other") is Some((3, _)), "still counted")
+  for pair in good { r.rig.bucket.objects.set(pair.0, pair.1) }
+  debug_assert(r.round(cloud).returned == 0, "not tried again before its time")
+  // One came back, then the station stopped: the next one goes on with the rest.
+  debug_assert(cloud_bring_back(data, CA_ORIGIN, r.rig.db, r.backup().s3, r.rig.bucket.send("kept"), r.rig.now_ref[0], "t1", true, true).is_ok(), "one back")
+  let next = r.cloud()
+  debug_assert(r.round(next).returned == 2, "the rest")
+  for i in 0..<3 { debug_assert(r.whole("t" + (i + 1).to_string(), i + 2, theirs[i]), "whole") }
+  debug_assert(away_of(data, "other").is_none() && others_held(data, "r2") == 0 && r.evicted("mine"), "the owner's own stay where they are")
+  // Read by its workspace yet, but let go there no more.
+  r.rig.now_ref[0] += 30L * CLOUD_DAY_MS
+  let _ = r.round(next)
+  for i in 0..<3 { debug_assert(r.whole("t" + (i + 1).to_string(), i + 2, theirs[i]), "stays") }
+  r.close()
+}
+
+test "nothing comes back to a disk without the room, and how much it lacks is said" (w : World) {
+  station_sys::set_world(w)
+  let r = HaRig::new()
+  let files = r.add("t1", 1L, "other")
+  r.let_go("t1", "other")
+  let cloud = r.cloud()
+  r.free = 0L
+  debug_assert(r.round(cloud).returned == 0 && r.evicted("t1") && r.changes > 0, "none, and told")
+  match away_of(r.rig.root, "other") {
+    Some((1, short)) => debug_assert(short > 100000000L, "what it lacks, over the low mark: " + short.to_string())
+    _ => panic("not counted")
+  }
+  r.free = 1000000000L
+  r.rig.now_ref[0] += CLOUD_HOME_AGAIN_MS
+  debug_assert(r.round(cloud).returned == 1 && r.whole("t1", 1, files) && away_of(r.rig.root, "other").is_none(), "back with the room")
+  r.close()
+}
+
+test "a chat deleted after its workspace stopped backing up is deleted in the other's target too" (w : World) {
+  station_sys::set_world(w)
+  let r = HaRig::new()
+  let _ = r.add("t1", 1L, "other")
+  r.let_go("t1", "other")
+  let cloud = r.cloud()
+  debug_assert(r.round(cloud).returned == 1, "back")
+  let store = station_store::Store::{ db: r.rig.db, path: r.rig.root + "/stillfail.db", schema_version: 0, tracker: station_store::TimedTracker::new(), efforts_index: false }
+  debug_assert(store.delete_session("t1", routes=Some(delete_routes(CA_ORIGIN, "ws", [], r.backup())), now=r.rig.now_ref[0]) is Ok(true), "deleted")
+  let queued = live_ok(catalog_sql(station_store::cloud_delete_queue_list(r.rig.db)))
+  debug_assert(queued.length() == 1 && queued[0].ws == "other" && queued[0].target_id == "r2", "queued there")
+  debug_assert(live_ok(catalog_sql(station_store::cloud_has_of(r.rig.db, "other", false))), "a deletion waits: the target is not let go")
+  debug_assert(live_ok(cloud.drain_delete_queue(r.rig.db)) == 1 && !live_ok(catalog_sql(station_store::cloud_has_of(r.rig.db, "other", false))), "done")
+  r.close()
+}
+
+test "the target others are read from is not removed or moved until they are back, its owner told how many" (w : World) {
+  station_sys::set_world(w)
+  let r = HaRig::new()
+  for i in 1..<3 {
+    let _ = r.add("t" + i.to_string(), i.to_int64(), "other")
+    r.let_go("t" + i.to_string(), "other")
+  }
+  let t = r.backup().s3[0]
+  let put = removal_settings(r.rig, [t])
+  for next in [[], [station_replica::NormalizedS3Target::{ ..t, bucket: "elsewhere" }], [station_replica::NormalizedS3Target::{ ..t, prefix: "elsewhere" }],
+    [station_replica::NormalizedS3Target::{ ..t, encryption_key: rw3_str_repeat("ab", 32) }], [station_replica::NormalizedS3Target::{ ..t, endpoint: "http://127.0.0.1:9001" }]] {
+    debug_assert(put(next, "") == (409, 2) && put(next, "true") == (409, 2), "held, and not forced")
+  }
+  // (another key: only one shown to read it, `try_reached`)
+  let rekeyed = station_replica::NormalizedS3Target::{ ..t, secret_access_key: "another" }
+  debug_assert(put([rekeyed], "") == (409, 0), "not tried")
+  let config = base_codec::json_obj([("backup", station_replica::backup_raw(r.backup()))])
+  let body = base_codec::json_obj([("s3", base_codec::json_arr([station_replica::s3_target_raw(rekeyed)]))])
+  match try_reached(r.rig.root, config, body, "ws", "ws", fn(_ : station_replica::NormalizedS3Target) -> Bool { false }) {
+    Err(HeldOthers(_, 2, key)) => debug_assert(key.contains("heldUnreachable"), key)
+    _ => panic("a key that does not read them was taken")
+  }
+  match try_reached(r.rig.root, config, body, "ws", "ws", fn(_ : station_replica::NormalizedS3Target) -> Bool { true }) {
+    Ok(tried) => debug_assert(tried == [tried_key(rekeyed)], "taken as it was tried")
+    Err(_) => panic("a key that reads them was refused")
+  }
+  debug_assert(put([station_replica::NormalizedS3Target::{ ..t, name: "Renamed" }], "") == (200, 0), "its name alone")
+  debug_assert(r.round(r.cloud()).returned == 2 && put([], "") == (200, 0), "gone once they are back")
+  r.close()
+}
+
+test "a Live copy no newer one takes the place of is let go whole from another workspace's target" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  rig.now_ref[0] = 1700000000000L
+  let backup = rig.cloud(include_transcripts=false).cfg.backup
+  let target = backup().s3[0]
+  let client = station_replica::S3Client::new(target, fn() { rig.now_ref[0] }, rig.bucket.send(target.bucket))
+  let log_dir = rig.root + "/replica/own/w1/" + GEN + "/log"
+  debug_assert(station_sys::mkdir_p(log_dir) && station_sys::write_file_atomic(log_dir + "/" + S3_BATCH, "log".to_bytes()), "a log")
+  debug_assert(former_test_publish(rig, client, test_head(1L, [S3_BATCH], Map::new()), Map::new()) == 0, "publish")
+  let (_, held) = live_ok(live_restore(client, "w1", ORIGIN, GEN))
+  // (another workspace's, nor another station's, is none of it)
+  live_ok(retire_stale_live(rig.db, rig.root, client, "w2", ORIGIN, backup))
+  live_ok(retire_stale_live(rig.db, rig.root, client, "w1", OTHER, backup))
+  debug_assert(rig.bucket.objects.contains(held.key), "still there")
+  live_ok(retire_stale_live(rig.db, rig.root, client, "w1", ORIGIN, backup))
+  debug_assert(!rig.bucket.objects.contains(held.key) && !rig.bucket.objects.contains(held.logs[S3_BATCH]), "its head and log are gone")
+  debug_assert(live_restore(client, "w1", ORIGIN, GEN).is_err(), "nothing to restore")
+  live_ok(retire_stale_live(rig.db, rig.root, client, "w1", ORIGIN, backup))
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+// The home one's workspace left this station, which is in `other` alone: its target as config.json names it.
+fn HaRig::owner_left(self : HaRig, w : World) -> Unit {
+  let root = self.rig.root
+  let second = if self.second { ",\"s3\":{\"other\":[" + base_codec::json_stringify(station_replica::s3_target_raw(self.backup().s3[1])) + "]}" } else { "" }
+  let config = "{\"backup\":{\"s3\":[" + base_codec::json_stringify(station_replica::s3_target_raw(self.backup().s3[0])) + "]},\"workspaceBackups\":{\"owners\":{\"r2\":\"ws\"}" + second + "}}"
+  debug_assert(station_sys::mkdir_p(root + "/mesh") && station_sys::write_file_atomic(root + "/mesh/cloud.json",
+    ("{\"station\":\"" + CA_ORIGIN + "\",\"workspace\":\"other\",\"joined\":[]}").to_bytes()), "in the other alone")
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", config.to_bytes()), "config")
+  self.left_with(w, "r2:ws", "as it left")
+}
+
+fn HaRig::left_with(self : HaRig, w : World, want : String, why : String) -> Unit {
+  settle_backup_owners(w, self.rig.root)
+  let out : Array[String] = []
+  for t in backup_config(w, self.rig.root).s3 { if t.ws != "other" { out.push(t.id + ":" + t.ws) } }
+  debug_assert(out.join(",") == want, why + ": " + out.join(","))
+}
+
+fn HaRig::deleted(self : HaRig, key : String) -> Unit {
+  let store = station_store::Store::{ db: self.rig.db, path: self.rig.root + "/stillfail.db", schema_version: 0, tracker: station_store::TimedTracker::new(), efforts_index: false }
+  debug_assert(store.delete_session(key, routes=Some(delete_routes(CA_ORIGIN, "other", [], self.backup())), now=self.rig.now_ref[0]) is Ok(true), "deleted " + key)
+}
+
+// Nothing of `other` waits in the target any more: its Live copy there goes, then the target with its keys.
+fn HaRig::cleared(self : HaRig, w : World) -> Unit {
+  let all = self.backup().s3
+  let at = all[0]
+  self.left_with(w, "r2:ws", "a Live copy of another's may be there yet")
+  let left = left_there(self.rig.root, at, all)
+  debug_assert(left.length() == 1 && left[0].0 == "other", "the other's is to go")
+  let client = station_replica::S3Client::new(at, fn() { self.rig.now_ref[0] }, self.rig.bucket.send("kept"))
+  live_ok(retire_stale_live(self.rig.db, self.rig.root, client, "other", CA_ORIGIN, fn() { self.backup() }))
+  debug_assert(forget_left(self.rig.root, at, "other") && left_there(self.rig.root, at, all).length() == 0, "nothing of it there")
+  self.left_with(w, "", "gone")
+  match read_json(w, self.rig.root + "/config.json") {
+    Ok(j) => debug_assert(!base_codec::json_stringify(j).contains("\"kept\""), "its place and keys went too")
+    Err(e) => panic(e)
+  }
+}
+
+test "a target whose workspace left keeps a chat that is back here deletable there, its deletion waiting or yet to come, then goes" (w : World) {
+  station_sys::set_world(w)
+  for before in [true, false] {
+    let r = HaRig::new()
+    let _ = r.add("t1", 1L, "other")
+    r.let_go("t1", "other")
+    let cloud = r.cloud()
+    debug_assert(r.round(cloud).returned == 1 && others_held(r.rig.root, "r2") == 0, "back")
+    if before { r.deleted("t1") }
+    r.owner_left(w)
+    debug_assert(left_there(r.rig.root, r.backup().s3[0], r.backup().s3).length() == 0, "its Live copy waits for what else is there")
+    debug_assert(!forget_left(r.rig.root, r.backup().s3[0], "other"), "nor is it forgotten")
+    if !before { r.deleted("t1") }
+    r.left_with(w, "r2:ws", "a deletion waits")
+    debug_assert(live_ok(cloud.drain_delete_queue(r.rig.db)) == 1, "deleted there")
+    r.cleared(w)
+    r.close()
+  }
+}
+
+test "a chat let go to its workspace's own target too is not held by the other's, which stays until its copy there is deleted" (w : World) {
+  station_sys::set_world(w)
+  let r = HaRig::new()
+  let _ = r.add("t1", 1L, "other")
+  r.let_go("t1", "other")
+  debug_assert(r.round(r.cloud()).returned == 1, "back")
+  r.second = true
+  let cloud = r.cloud()
+  let _ = live_ok(cloud.seal(r.rig.db, "t1", "theirs"))
+  debug_assert(live_ok(cloud.evict_now(r.rig.db, "t1")), "let go")
+  let ids = ha_receipts(r, "t1")
+  debug_assert(ids.contains("r2") && ids.contains("theirs"), "in both: " + ids)
+  let _ = live_ok(recount_away(r.rig.root, r.rig.db, r.backup().s3))
+  debug_assert(others_held(r.rig.root, "r2") == 0, "not held there")
+  r.owner_left(w)
+  r.deleted("t1")
+  while live_ok(cloud.drain_delete_queue(r.rig.db)) > 0 { }
+  debug_assert(live_ok(catalog_sql(station_store::cloud_delete_queue_list(r.rig.db))).length() == 0, "deleted in both")
+  r.cleared(w)
+  r.close()
+}
+
+test "a workspace with its own target in the same place keeps none of the one that left" {
+  let r = HaRig::new()
+  let at = r.backup().s3[0]
+  let held = delete_target_scope(at)
+  let _ = r.add("t1", 1L, "other")
+  r.let_go("t1", "other")
+  let own = station_replica::NormalizedS3Target::{ ..at, id: "theirs", ws: "other", legacy: false }
+  debug_assert(live_ok(catalog_sql(station_store::cloud_left_there(r.rig.db, "r2", held, "ws", takers_at([at], held)))), "with none of its own")
+  debug_assert(!live_ok(catalog_sql(station_store::cloud_left_there(r.rig.db, "r2", held, "ws", takers_at([at, own], held)))), "with its own")
+  debug_assert(left_there(r.rig.root, at, [at, own]).length() == 0, "nor is its Live copy let go")
+  r.close()
+}
+
+test "a target of a workspace this station is in stays, its members taken now or not, and with its removal said; it goes once left" (w : World) {
+  station_sys::set_world(w)
+  let r = HaRig::new()
+  let root = r.rig.root
+  let target = station_replica::NormalizedS3Target::{ ..r.backup().s3[0], legacy: false }
+  let config = "{\"backup\":{\"s3\":[]},\"workspaceBackups\":{\"s3\":{\"ws\":[" + base_codec::json_stringify(station_replica::s3_target_raw(target)) + "]}}}"
+  debug_assert(station_sys::mkdir_p(root + "/mesh") && station_sys::write_file_atomic(root + "/config.json", config.to_bytes()), "config")
+  let locked = "{\"workspace\":\"ws\",\"workspace_name\":\"ws\",\"name\":\"s0\",\"peers\":[],\"revocations\":[],\"locked\":true}"
+  for step in [(locked, "", "r2:ws"), ("", ",\"removed_at\":1", "r2:ws"), ("", "", "")] {
+    let cloud = "{\"station\":\"" + CA_ORIGIN + "\",\"workspace\":\"other\",\"joined\":[" + step.0 + "]" + step.1 + "}"
+    debug_assert(station_sys::write_file_atomic(root + "/mesh/cloud.json", cloud.to_bytes()), "cloud")
+    r.left_with(w, step.2, cloud)
+    let told = left_targets(root, [target]).length()
+    debug_assert(told == (if step.2 == "" { 1 } else { 0 }), "what is let go of there: " + told.to_string())
+  }
+  r.close()
+}

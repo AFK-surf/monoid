@@ -1320,8 +1320,22 @@ test "finder search phone timestamps share a trailing edge with or without a sub
   if !collections::arr_iter(u.words()).any(fn(b) { b.0 == "Willow" && b.1 == job.0 && b.2 > job.1 && b.2 < job.1 + 35.0 }) { panic("Station without time must stay left") }
 }
 
+///|
+test "finder search phone, what is found and who said it at their longest: every time whole at its row's end" {
+  for win in corner_windows {
+    if win.0 != "phone" { continue }
+    let t = screen_in("search-results", win, "zh", said=true, loc="src/sfapp/finder_wbtest_test.pion:1331@stillfail")
+    let times = collections::arr_filter(t.words(), fn(b) { b.0.contains("分钟前") && b.2 > 120.0 })
+    if times.length() != 6 { panic("times: " + times.length().to_string()) }
+    let faults = t.squeeze_faults()
+    if !(faults == []) { panic(faults.join("\n")) }
+    return
+  }
+  panic("no phone")
+}
+
 // The topic and commands can arrive in either order, even between two layouts.
-fn finder_stream(reloads? : Array[String], h? : Double, chat_count? : Int, delay_files? : Bool, start? : String, remote? : Bool, history? : Bool, partial? : Bool, comma? : Bool, dark? : Bool) -> (ui::Tester, signals::Signal[Int], () -> Unit) {
+fn finder_stream(reloads? : Array[String], h? : Double, chat_count? : Int, delay_files? : Bool, start? : String, remote? : Bool, history? : Bool, partial? : Bool, comma? : Bool, dark? : Bool, delay_chats? : Bool) -> (ui::Tester, signals::Signal[Int], () -> Unit) {
   new_run()
   let wave = signals::signal(0)
   let calls : Array[Made] = []
@@ -1343,6 +1357,9 @@ fn finder_stream(reloads? : Array[String], h? : Double, chat_count? : Int, delay
             return sfbase::Topic::{ value: Some(settings::obj([("items", codec::Json::Array([recent])), ("recentQueries", .Array(queries))])), version: n + 1, error: None }
           }
           if query == "" || n == 0 || (query == "qzxy" && n < 3) {
+            return sfbase::Topic::{ value: None, error: None, version: 0 }
+          }
+          if delay_chats.unwrap_or(false) && settings::text(args, "kind") == "chat" && n == 2 {
             return sfbase::Topic::{ value: None, error: None, version: 0 }
           }
           let chats : Array[codec::Json] = []
@@ -1535,7 +1552,7 @@ test "finder search streaming hover does not hide new chats above messages" {
   finder_stream_selected(t, "Chat1")
 }
 
-test "finder search streaming switching tabs resets before files arrive" {
+test "finder search streaming switching tabs keeps the results as they stand till files arrive, then starts at their top" {
   let (t, wave, _) = finder_stream(delay_files=true)
   wave.set(2)
   t.run_for(sfpages::finder_local_batch_ms)
@@ -1545,10 +1562,105 @@ test "finder search streaming switching tabs resets before files arrive" {
   if finder_stream_offset(t) <= 100.0 { panic("Expected a scrolled list") }
   tap_word(t, "文件")
   t.draw()
-  if sfpages::finder_kind() != "file" || finder_stream_offset(t).abs() >= 0.5 { panic("Tab did not reset before files arrived") }
+  if sfpages::finder_kind() != "file" { panic("Tab not switched at once") }
+  t.run_for(sfpages::finder_local_batch_ms * 2.0)
+  if finder_stream_offset(t) <= 100.0 { panic("The results moved before files arrived") }
   wave.set(1)
   t.draw()
+  if finder_stream_offset(t).abs() >= 0.5 { panic("Files did not start at their top") }
   finder_stream_selected(t, "File_Old1")
+}
+
+test "finder search streaming switching tabs says it is reading in the old results' place once that has taken a while" {
+  let (t, wave, _) = finder_stream(delay_files=true)
+  wave.set(2)
+  t.run_for(ui::move_most_ms)
+  tap_word(t, "文件")
+  t.run_for(sf::later_ms - 50.0)
+  if board_words_at(t, "Chat1").is_none() { panic("The old results went before their time") }
+  t.run_for(100.0)
+  if board_words_at(t, "Chat1").is_some() { panic("The old results stayed past their time") }
+  if board_words_at(t, sf::t("common.reading")).is_none() { panic("Nothing says files are being read") }
+  wave.set(1)
+  t.run_for(ui::move_most_ms)
+  finder_stream_selected(t, "File_Old1")
+  if board_words_at(t, sf::t("common.reading")).is_some() { panic("Still said to be reading") }
+}
+
+test "finder search streaming Enter waits for the tab just pressed, a press on an old result does not" {
+  let over_all = fn() {
+    let (t, wave, _) = finder_stream(delay_chats=true)
+    wave.set(2)
+    t.run_for(ui::move_most_ms)
+    finder_stream_selected(t, "Chat1")
+    t.click(.Tab, label="对话")
+    (t, wave)
+  }
+  let (t, wave) = over_all()
+  t.enter()
+  t.draw()
+  if !sfdesk::switcher_open() { panic("Enter with the press opened the old tab's first result") }
+  t.run_for(sf::later_ms / 2.0)
+  if board_words_at(t, "Chat1").is_none() { panic("The old results are not on screen") }
+  t.enter()
+  t.run_for(ui::move_most_ms)
+  if !sfdesk::switcher_open() { panic("Enter opened the old tab's first result") }
+  t.run_for(sf::later_ms)
+  t.enter()
+  t.draw()
+  if !sfdesk::switcher_open() { panic("Enter opened something while the chats are being read") }
+  wave.set(3)
+  t.draw()
+  t.enter()
+  t.run_for(ui::move_most_ms)
+  match sfbase::app.nav.top() {
+    .Chat(r) if r.title == "Updated1" => ()
+    _ => panic("Enter did not open the new tab's first result")
+  }
+  let (pressed, _) = over_all()
+  pressed.run_for(sf::later_ms / 2.0)
+  tap_word(pressed, "Chat2")
+  pressed.run_for(ui::move_most_ms)
+  match sfbase::app.nav.top() {
+    .Chat(r) if r.title == "Chat2" => ()
+    _ => panic("A press on an old result did not open it")
+  }
+}
+
+test "finder search streaming a tab pressed and left at once ends on the first tab's results" {
+  // (the files never answer in the first; in the second they answer after the way back)
+  for answers in [2, 4] {
+    let (t, wave, _) = finder_stream(delay_files=true)
+    wave.set(2)
+    t.run_for(ui::move_most_ms)
+    finder_stream_selected(t, "Chat1")
+    let still = fn(ms : Double) {
+      let mut left = ms
+      while left > 0.0 {
+        t.run_for(20.0)
+        left = left - 20.0
+        if board_words_at(t, "Chat1").is_none() { panic("The first tab's results went") }
+        if board_words_at(t, sf::t("common.reading")).is_some() { panic("Said to be reading") }
+        if collections::arr_iter(t.words()).any(fn(b) { b.0.starts_with("File_") }) { panic("The files came up under the first tab") }
+      }
+    }
+    for _ in 0..<2 {
+      t.click(.Tab, label="文件")
+      still(100.0)
+      t.click(.Tab, label="全部")
+      still(100.0)
+    }
+    if sfpages::finder_kind() != "" { panic("Not back on the first tab") }
+    wave.set(answers)
+    still(sf::later_ms * 2.0)
+    finder_stream_selected(t, "Chat1")
+    t.enter()
+    t.run_for(ui::move_most_ms)
+    match sfbase::app.nav.top() {
+      .Chat(r) if r.title == "Chat1" => ()
+      _ => panic("Enter did not open the first tab's first result")
+    }
+  }
 }
 
 test "finder search streaming preserves the hovered message below the top" {

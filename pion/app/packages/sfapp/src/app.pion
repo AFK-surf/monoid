@@ -1073,6 +1073,8 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     // (a browser's tab: the workspace it kept in view from the start, before anything reads the workspace in view;
     // sfbase's tab_workspace_begin)
     sfbase::tab_workspace_begin()
+    // (before anything opens a link: whose failure Android says late)
+    sfbase::monoid_ways_watch()
   }
   // (how it looks and what it is set in, told first of all, before any page of nodes is made: app_looks_told; its shell
   // as its own width lays it out, each window's)

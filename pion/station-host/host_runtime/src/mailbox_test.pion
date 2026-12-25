@@ -11,3 +11,15 @@ test "a mailbox says a message waits until the last one sent is received" {
   box.stop()
   debug_assert(!box.waiting(), "a stopped empty mailbox has none waiting")
 }
+
+test "a bounded channel with no receiver yet takes every send, and is bounded again once opened" {
+  let ch : BoundedChan[Int] = BoundedChan::new_unopened(2)
+  for i in 0..<5 { debug_assert(ch.send(i), "sent with nobody to receive") }
+  debug_assert(ch.queued_extra() == 5, "five queued without room")
+  debug_assert(ch.try_send(5) && ch.try_send(6) && !ch.try_send(7), "a try keeps the bound")
+  ch.open()
+  for i in 0..<7 { debug_assert(ch.try_recv() is Ok(Some(n)) && n == i, "in order: " + i.to_string()) }
+  debug_assert(ch.queued_extra() == 0, "none without room left")
+  debug_assert(ch.try_send(8) && ch.try_send(9) && !ch.try_send(10), "room for two again, no more")
+  debug_assert(ch.try_recv() is Ok(Some(8)) && ch.try_send(11) && !ch.try_send(12), "one received gives room for one")
+}

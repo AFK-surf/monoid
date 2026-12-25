@@ -1,0 +1,95 @@
+// A chat list made for some keys keeps its other rows unread (`KnownRows`). What it then holds is given again only where
+// every write since is known (`KnownTaken`): a row written here may be told to the list after the list was made for
+// something else, and each read from then on must show what the database says.
+
+import "base_codec"
+import "sql"
+import "sqlite_shell"
+import "effect"
+
+fn ckr_read(db : sql::Sql, memo : RowsMemo, keys : Option[Array[(String, String)]], grouped : Bool, header : Bool = false) -> String {
+  let filter = if grouped { ChatFilter::{ ..chat_filter_none(), group_by_project: true } } else { chat_filter_none() }
+  let shown : Map[String, Int] = Map::new()
+  shown.set("project:alpha", 6)
+  let paging = if grouped { Some(group_paging_of("", None, shown)) } else { None }
+  let stations = [make_station("w/s0", "s0", "Main"), make_station("w/s1", "s1", "Other")]
+  base_codec::json_stringify(w208_ok(project_chats(db, "w", stations, 2000L, memo, ViewerMarks::new("lin@example.com"),
+    window_limit=6, lang="en", filter~, paging~, changed_keys=keys, header_only=header)))
+}
+
+/// Chat `id` of `w/s0` renamed: only its title moves, so its place, its counts and its index columns stand.
+fn ckr_rename(db : sql::Sql, id : String, at : Int64, title : String) -> (base_codec::Json, base_codec::Json) {
+  let doc = fn(t : String) -> String { w208_chat_json(id, at, t, extra=",\"project\":\"alpha\"") }
+  pic_run(db, "UPDATE chat SET json=? WHERE station='w/s0' AND id=?", [base_codec::json_str(doc(title)), base_codec::json_str(id)])
+  (parse_json_or_null(doc("before")), parse_json_or_null(doc(title)))
+}
+
+fn ckr_each(name : String, run : (sqlite_shell::SqliteShell, sql::Sql, RowsMemo, Bool) -> Unit) -> Unit {
+  for grouped in [false, true] {
+    let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+    let db = pic_open(sh, name + (if grouped { "-grouped" } else { "-flat" }))
+    w208_seed(db, "w/s0", 3, project="alpha")
+    w208_seed(db, "w/s1", 2, project="alpha")
+    let memo = RowsMemo::new()
+    let _ = ckr_read(db, memo, None, grouped)
+    run(sh, db, memo, grouped)
+    sh.dispose()
+  }
+}
+
+test "a chat renamed as its list is made for other rows shows its new title in every read after" {
+  let others : Array[(Array[(String, String)], Bool)] = [([], true), ([], false), ([("w/s0", "c0")], false), ([("w/s1", "c1")], false)]
+  for i in 0..<others.length() {
+    let (other, header) = others[i]
+    ckr_each("ckr-race-" + i.to_string(), fn(_sh, db, memo, grouped) {
+      // (told on a list held without its body, as a header asked before the row's own refresh finds it)
+      let gen = memo.row_gen_to
+      let (was, now) = ckr_rename(db, "c1", 990L, "Renamed")
+      memo.count_commit(Some((gen, gen + 1L)))
+      vt_told(memo, "w/s0", "c1", Some(was), Some(now), prev_ord=1.0, next_ord=1.0)
+      let _ = ckr_read(db, memo, Some(other), grouped, header~)
+      let how = (if grouped { ", grouped" } else { ", flat" }) + ", case " + i.to_string()
+      let cold = ckr_read(db, RowsMemo::new(), None, grouped)
+      w208_must(cold.contains("Renamed"), "the database says the new title" + how)
+      w208_must(ckr_read(db, memo, Some([("w/s0", "c1")]), grouped) == cold, "the row's own refresh after other keys" + how)
+      w208_must(ckr_read(db, memo, None, grouped) == cold, "a page opened after" + how)
+    })
+  }
+}
+
+test "a chat list made for other rows after a write it was not told of is not given again as current" {
+  ckr_each("ckr-untold", fn(_sh, db, memo, grouped) {
+    let _ = ckr_rename(db, "c1", 990L, "Renamed")
+    let _ = ckr_read(db, memo, Some([("w/s0", "c0")]), grouped)
+    // (twice: what the first could not prove, a second made of it proves no more)
+    let _ = ckr_read(db, memo, Some([("w/s0", "c0")]), grouped)
+    let cold = ckr_read(db, RowsMemo::new(), None, grouped)
+    w208_must(cold.contains("Renamed"), "the database says the new title")
+    w208_must(ckr_read(db, memo, Some([("w/s0", "c1")]), grouped) == cold, "the row's own refresh after an untold write")
+    w208_must(ckr_read(db, memo, None, grouped) == cold, "a page opened after an untold write")
+  })
+  ckr_each("ckr-station", fn(_sh, db, memo, grouped) {
+    let gen = memo.row_gen_to
+    let _ = ckr_rename(db, "c1", 990L, "Renamed")
+    memo.count_commit(Some((gen, gen + 1L)), rows_complete=false, touched_station=Some("w/s0"))
+    let _ = ckr_read(db, memo, Some([("w/s1", "c1")]), grouped)
+    let cold = ckr_read(db, RowsMemo::new(), None, grouped)
+    w208_must(ckr_read(db, memo, None, grouped) == cold, "a page opened after a write that named only its station")
+  })
+}
+
+test "a chat list told every write reads only the rows written and is given again without SQL" {
+  ckr_each("ckr-cost", fn(sh, db, memo, grouped) {
+    let gen = memo.row_gen_to
+    let (was, now) = ckr_rename(db, "c1", 990L, "Renamed")
+    memo.count_commit(Some((gen, gen + 1L)))
+    vt_told(memo, "w/s0", "c1", Some(was), Some(now), prev_ord=1.0, next_ord=1.0)
+    let reads = memo.json_reads
+    let body = ckr_read(db, memo, Some([]), grouped, header=true)
+    w208_must(memo.json_reads - reads <= 1, "at most the renamed row is read again")
+    let ran = sh.ran.length()
+    w208_must(ckr_read(db, memo, Some([("w/s0", "c1")]), grouped) == body, "its own refresh finds it shown")
+    w208_must(ckr_read(db, memo, None, grouped) == body, "a page opened after")
+    w208_must(sh.ran.length() == ran, "given again without SQL")
+  })
+}

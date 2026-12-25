@@ -17,6 +17,7 @@ import { loadKey } from "./key.ts";
 import { type BodyRefused, LockBodies } from "./lock-bodies.ts";
 import { type Kept, type LogRules, type OffChain, hashOf, keep, rechoose } from "../../../shared/log-keep.ts";
 import { PersonChains, isRetiredChain, subOf as personSubOf } from "../mesh/person-chains.ts";
+import type { RigWait } from "../mesh/rig-gate.ts";
 import { SeenDevices } from "../mesh/seen-devices.ts";
 import { PreRegDeviceKeys } from "../mesh/device-keys.ts";
 import { type VaultsHeld, lockOffSafeRoots, personalOwnVaultChains, personalVaultChainPaths, personalVaultChains, personalVaultLock } from "./vault-lock.ts";
@@ -769,6 +770,9 @@ export class Cloud {
   /// Which of a locked workspace's rigs its person signed for (rigs/adds.ts sets it): until then none of them is
   /// taken, the control plane's word counting for nothing there.
   rigVouched: (workspace: string, rig: Rig) => boolean = () => false;
+  /// What a rig of `workspace` must have before anything under a grant goes to it (rigs/module.ts sets it): null when
+  /// nothing waits for it, else resolved once it got there, rejected with why nothing may be sent.
+  rigFirst: (workspace: string, rig: string, wait: RigWait) => Promise<void> | null = () => null;
   /// The plane's chain of a workspace this station joined and pins no lock of (`leftOut` "unpinned"), where that chain
   /// moved: what this station may come to keep once the state the logs and bodies make names it (mesh/moved-pin.ts),
   /// never by the plane's word alone (cloud/presence.ts `takeFromPlane`). By workspace; let go once pinned.
@@ -1966,6 +1970,14 @@ export class Cloud {
   isRigOnly(): boolean {
     const all = this.memberships();
     return all.length > 0 && all.every((m) => m.rig !== undefined);
+  }
+
+  /// Every workspace this station is in as a full station, its home one first, those it takes no members of now too
+  /// (`leftOut`), as cloud.json says; none once removed. Whether it left one goes by this, never by `fullMemberships`.
+  joinedWorkspaces(): string[] {
+    const home = this.home();
+    if (home === null) return [];
+    return [...new Set([home, ...(this.state?.joined ?? []).flatMap((j) => (j.rig === undefined ? [j.workspace] : []))])];
   }
 
   /// The full (non-rig) workspaces this station is in.

@@ -607,7 +607,9 @@ export type CloudReplay = {
   targetScope: string; origin: string; targetId: string; base: string;
 };
 
-export type DeleteRoutes = { home: string; owner: string; origins: string[]; targets: [string, string][] };
+/// `targets`: each one's id, scope and the workspace whose chats go there. What another workspace's chats left there is
+/// found by its fence's pin and its receipts.
+export type DeleteRoutes = { home: string; owner: string; origins: string[]; targets: [id: string, scope: string, ws: string][] };
 
 export function enqueueCloudDeletesOnDeleteInTx(
   db: DatabaseSync,
@@ -622,10 +624,10 @@ export function enqueueCloudDeletesOnDeleteInTx(
 ): void {
   if (!tableExists(db, "cloud_archives")) return;
   {
-    const destinations = routes.targets.flatMap(([id, scope]) => routes.origins.map((origin) => [id, scope, origin]));
+    const destinations = routes.targets.flatMap(([id, scope, ws]) => routes.origins.map((origin) => [id, scope, origin, ws]));
     db.prepare(`WITH configured AS (
         SELECT min(json_extract(value,'$[0]')) AS target_id,json_extract(value,'$[1]') AS scope,json_extract(value,'$[2]') AS origin
-        FROM json_each(?1) GROUP BY scope,origin
+        FROM json_each(?1) WHERE json_extract(value,'$[3]')=(SELECT COALESCE(ws,?3) FROM sessions WHERE key=?6) GROUP BY scope,origin
       ), routes AS (
         SELECT target_id,scope,origin FROM configured
         UNION ALL
@@ -807,6 +809,79 @@ function ensureRetireOldGensTable(db: DatabaseSync): void {
   if (!tableExists(db, "replica_retire_old_gens")) {
     db.exec("CREATE TABLE IF NOT EXISTS replica_retire_old_gens (ws TEXT NOT NULL, target_id TEXT NOT NULL, requested_at INTEGER NOT NULL, PRIMARY KEY (ws, target_id))");
   }
+}
+
+/// A target and the workspace whose it is, as `cloudAway` tells what lies in another workspace's.
+export type OwnedTarget = [id: string, scope: string, ws: string];
+
+/// The conversations let go to one of `targets` alone that is another workspace's, and to none of their own: they are read
+/// back from there until they are brought back (replica/cloud-archive.ts `#homeAgain`). One row a conversation, the
+/// smallest first, but those of `except`; `bytes`: what its receipt says it takes (0: not known).
+export function cloudAway(db: DatabaseSync, targets: readonly OwnedTarget[], except: readonly string[], limit: number): { anchor: string; ws: string; bytes: number }[] {
+  if (targets.length === 0) return [];
+  return all(db, `${AWAY_SQL} AND c.conversation_key NOT IN (SELECT value FROM json_each(?2))
+    GROUP BY c.conversation_key ORDER BY bytes, anchor LIMIT ?3`, JSON.stringify(targets), JSON.stringify(except), limit)
+    .map((r) => ({ anchor: String(r.anchor), ws: String(r.ws), bytes: Number(r.bytes) }));
+}
+
+/// How many such conversations each workspace has in each target, and what they take.
+export function cloudAwayCounts(db: DatabaseSync, targets: readonly OwnedTarget[]): { targetId: string; ws: string; n: number; bytes: number }[] {
+  if (targets.length === 0) return [];
+  return all(db, `SELECT target_id, ws, COUNT(*) AS n, SUM(bytes) AS bytes FROM (${AWAY_SQL}
+    GROUP BY t.id, c.conversation_key) GROUP BY target_id, ws`, JSON.stringify(targets))
+    .map((r) => ({ targetId: String(r.target_id), ws: String(r.ws), n: Number(r.n), bytes: Number(r.bytes) }));
+}
+
+// (the evicted receipts alone, by their partial index: a station's archived conversations, never its chats)
+const AWAY_SQL = `WITH t AS (SELECT json_extract(value,'$[0]') AS id, json_extract(value,'$[1]') AS scope, json_extract(value,'$[2]') AS ws FROM json_each(?1))
+  SELECT t.id AS target_id, c.conversation_key AS anchor, c.ws AS ws, MAX(c.bytes_chat + c.bytes_transcripts + c.bytes_uploads) AS bytes
+  FROM cloud_archives c INDEXED BY cloud_archives_evicted CROSS JOIN t
+  WHERE c.evicted_at IS NOT NULL AND c.ws <> t.ws AND (c.target_scope = t.scope OR (c.target_scope = '' AND c.target_id = t.id))
+    AND NOT EXISTS (SELECT 1 FROM cloud_archives o JOIN t k ON o.target_scope = k.scope OR (o.target_scope = '' AND o.target_id = k.id)
+      WHERE o.conversation_key = c.conversation_key AND o.evicted_at IS NOT NULL AND k.ws = c.ws)`;
+
+/// Whether this station still has anything of workspace `ws`: a session (one put out of sight as it was retired too), an
+/// archive or a deletion waiting. `home`: whether it is the home one, whose sessions say none.
+export function cloudHasOf(db: DatabaseSync, ws: string, home: boolean): boolean {
+  return one(db, `SELECT 1 FROM sessions WHERE ws IN (?1, 'retired:' || ?1) OR (?2 AND ws IS NULL)
+    UNION ALL SELECT 1 FROM cloud_archives WHERE ws = ?1
+    UNION ALL SELECT 1 FROM cloud_delete_queue WHERE ws = ?1 LIMIT 1`, ws, home ? 1 : 0) !== undefined;
+}
+
+// (a receipt from before scopes were kept names its target alone)
+const THERE = "(target_scope = ?2 OR (target_scope = '' AND target_id = ?1))";
+
+/// Whether anything of another workspace than `owner` is still in target `id` (of `scope`): a receipt, its conversation
+/// back on the disk or not, a deletion waiting, or a fence (its Live copy, `cloudForgetThere`). `takers`: the workspaces
+/// with a target of their own in the same place, whose copies are theirs to keep.
+export function cloudLeftThere(db: DatabaseSync, id: string, scope: string, owner: string, takers: readonly string[]): boolean {
+  const others = `ws > '' AND ws <> ?3 AND ((target_scope = ?2 AND ws NOT IN (SELECT value FROM json_each(?4))) OR (target_scope = '' AND target_id = ?1))`;
+  return one(db, `SELECT 1 FROM cloud_archives INDEXED BY cloud_archives_ws_evicted WHERE ${others}
+    UNION ALL SELECT 1 FROM cloud_delete_queue INDEXED BY cloud_delete_domain WHERE ${others}
+    UNION ALL SELECT 1 FROM cloud_fence_pins INDEXED BY cloud_pin_targets WHERE target_scope = ?2 AND ws <> ?3
+      AND ws NOT IN (SELECT value FROM json_each(?4)) LIMIT 1`, id, scope, owner, JSON.stringify(takers)) !== undefined;
+}
+
+/// Whether a receipt or a waiting deletion of workspace `ws` is in target `id` (of `scope`).
+export function cloudOwedThere(db: DatabaseSync, id: string, scope: string, ws: string): boolean {
+  return one(db, `SELECT 1 FROM cloud_archives WHERE ws = ?3 AND ${THERE}
+    UNION ALL SELECT 1 FROM cloud_delete_queue WHERE ws = ?3 AND ${THERE} LIMIT 1`, id, scope, ws) !== undefined;
+}
+
+/// Workspace `ws`'s Live copy was let go from target `id` (of `scope`), one written for it no more: with nothing else of
+/// it there nor any clean-up waiting, its fence there is forgotten, so nothing keeps the target for it. Whether it was.
+export function cloudForgetInTx(db: DatabaseSync, id: string, scope: string, ws: string): boolean {
+  if (cloudOwedThere(db, id, scope, ws)) return false;
+  if (one(db, "SELECT 1 FROM cloud_catalog_upkeep WHERE target_scope = ? AND ws = ? AND (pending_legacy <> 0 OR pending_compaction <> 0) LIMIT 1", scope, ws)) return false;
+  for (const table of ["cloud_fence_pins", "cloud_catalog_upkeep", "cloud_compactions"]) {
+    db.prepare(`DELETE FROM ${table} WHERE target_scope = ? AND ws = ?`).run(scope, ws);
+  }
+  return true;
+}
+
+/// The workspaces whose chats this station has written to the target of `scope` (a fence there).
+export function cloudPinnedWs(db: DatabaseSync, scope: string): string[] {
+  return all(db, "SELECT DISTINCT ws FROM cloud_fence_pins INDEXED BY cloud_pin_targets WHERE target_scope = ?1 LIMIT 1024", scope).map((r) => String(r.ws));
 }
 
 /// Records a privacy-delete request watermark for workspace `ws` (`''` = home/all) so each S3 target

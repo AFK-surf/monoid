@@ -1,0 +1,73 @@
+import "host_runtime"
+import "sqlite_ffi"
+
+// Which queued changes a rig must have before it is sent anything that needs a grant.
+let RIG_ENDS_SQL : String = "kind IN ('revoke', 'release')"
+
+fn rig_change_ends(kind : String) -> Bool { kind == "revoke" || kind == "release" }
+
+// Queues a change for a rig. An end of a grant is marked before anyone is answered, so nothing asked after goes first.
+fn rig_change_queue(store : DevicesStore, ws : String, rig : String, kind : String, body : String) -> Bool {
+  if rig_change_ends(kind) { store.rig_unsent.mark(ws, rig) }
+  let ok = rig_outbox_queue(store.db, ws, rig, kind, body)
+  if !ok { rig_unsent_look(store, ws, rig) }
+  ok
+}
+
+fn rig_change_done(store : DevicesStore, ws : String, rig : String, n : Int64) -> Unit {
+  rig_outbox_delete(store.db, n)
+  rig_unsent_look(store, ws, rig)
+}
+
+// Clears the rig's mark once no end of a grant is queued for it; a queue that cannot be read keeps it.
+fn rig_unsent_look(store : DevicesStore, ws : String, rig : String) -> Unit {
+  if !store.rig_unsent.waits(ws, rig) { return }
+  match store.db.prepare("SELECT 1 FROM rig_outbox WHERE ws = ?1 AND rig = ?2 AND " + RIG_ENDS_SQL + " LIMIT 1") {
+    Ok(s) => {
+      let _ = s.bind_text(1, ws)
+      let _ = s.bind_text(2, rig)
+      if s.step() == sqlite_ffi::SQLITE_DONE { store.rig_unsent.clear(ws, rig) }
+      s.finalize()
+    }
+    Err(_) => ()
+  }
+}
+
+// Marks the rigs an earlier process, or the one handing over, left an end of a grant queued for.
+fn rig_unsent_load(store : DevicesStore) -> Unit {
+  ensure_rig_outbox_schema(store.db)
+  match store.db.prepare("SELECT DISTINCT ws, rig FROM rig_outbox WHERE " + RIG_ENDS_SQL) {
+    Ok(s) => {
+      while s.step() == sqlite_ffi::SQLITE_ROW { store.rig_unsent.mark(s.column_text(0), s.column_text(1)) }
+      s.finalize()
+    }
+    Err(_) => ()
+  }
+}
+
+pub fn DevicesService::rig_unsent(self : DevicesService) -> host_runtime::RigUnsent { self.rig_unsent }
+
+/// Brings what waits for a rig now, whatever its retries wait for; `RigNote::Tried` once that ended. With a try under
+/// way it is tried once more after, however that one ends, and only then told.
+pub fn DevicesService::rig_bring(self : DevicesService, ws : String, rig : String, asked : Int64) -> Bool {
+  self.mailbox.send(DeviceCommand::RigBring(ws, rig, asked))
+}
+
+fn handle_rig_bring_with(
+  store : DevicesStore,
+  rig_reqs : RigReqHostState,
+  ws : String,
+  rig : String,
+  asked : Int64,
+  dispatch_fn : (String, String, ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant], Channel[RigHostOp]) -> Unit,
+) -> Unit {
+  let outbox = rig_reqs.outbox
+  let k = rig_pair_key(ws, rig)
+  match outbox.carry.get(k) {
+    Some(e) if e.over => { let _ = outbox.carry.remove(k) }
+    _ => ()
+  }
+  outbox.bring_asked.set(k, (ws, rig, asked))
+  dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig, dispatch_fn)
+  if !outbox.in_flight.contains(k) { finish_rig_flush(store, outbox, k, Ok(true)) }
+}
