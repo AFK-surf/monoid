@@ -200,6 +200,7 @@ HOST_ENGINES_TESTS_EXACT = frozenset({
     "pion/station-host/tests/e2e/cross-engine-front.test.ts",
     "pion/station-host/tests/e2e/cross-engine-front-stall.test.ts",
     "pion/station-host/tests/e2e/inbound-taken-engines.test.ts",
+    "pion/station-host/tests/e2e/launcher-no-node.test.ts",
     "pion/station-host/tests/e2e/whole-move-workspaces.test.ts",
     "pion/station-host/tests/e2e/waiting-timers-handover.test.ts",
     "pion/station-host/tests/e2e/warm-runners-handover.test.ts",

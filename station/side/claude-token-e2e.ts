@@ -23,6 +23,7 @@ import { createServer, type Server } from "node:http";
 import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { stationProgram } from "../test/node-engine.ts";
 // The core, as the desktop app runs it (still.fail's Pion core in a process of its own, e2e/pion-core-driver.ts):
 // imported by its path at run time (see lock-e2e.ts).
 const CORE = "../../e2e/pion-core-driver.ts";
@@ -310,7 +311,6 @@ async function main() {
     `import { spawn } from "node:child_process";
 import { openSync } from "node:fs";
 import readline from "node:readline";
-import { stationProgram } from "../test/node-engine.ts";
 const args = process.argv.slice(2);
 if (args[0] === "auth" && args[1] === "status") {
   console.log(JSON.stringify({ loggedIn: true, authMethod: "oauth_token" }));

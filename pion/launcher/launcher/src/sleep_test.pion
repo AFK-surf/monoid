@@ -18,7 +18,7 @@ fn sleep_child(version : String) -> Child {
 
 // The new station has just said it is ready at SLEEP_AT, and the old one was asked to hand over.
 fn sleep_handover(w : World, name : String) -> State {
-  let s = stall_state(w, "sleep-" + name, true)
+  let s = stall_state(w, "sleep-" + name)
   let old = sleep_child("0.1.1")
   old.taken = true
   old.saved = true
