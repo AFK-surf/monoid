@@ -17,7 +17,7 @@ Every channel ships it: the betas, the previews and stable (`stable.yml`, each a
 
 ## Pinned baselines
 
-- `AFK-surf/invar`: one repo-wide pin shared with `pion/ui/pion.toml` (`sh pion/app/scripts/check-invar-pin.sh`).
+- `AFK-surf/invar`: one UI pin (`sh pion/app/scripts/check-invar-pin.sh`); `pion/updater` pins it alone.
 - `AFK-surf/pion-packages`: official release tags only.
 - `packages/app_state` stays aligned with `pion/client-core` (`sync::ClientCore` / `store::MdStore`) compile and test contracts across `60 / 120 / 24 / 7` FPS (`Tester::set_frame_period`).
 

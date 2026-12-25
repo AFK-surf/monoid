@@ -1,0 +1,330 @@
+// Unit tests for `station_apply.pion` pure helpers, PE parsing, ZIP extraction, locking, and swap/rollback.
+
+fn make_fake_pe(pe_offset : Int, machine : Int, subsystem : Int, opt_magic : Int) -> Bytes {
+  let total = pe_offset + 128
+  let b = Bytes::new(total)
+  b[0] = 0x4D as Byte // 'M'
+  b[1] = 0x5A as Byte // 'Z'
+  b[0x3C] = (pe_offset & 0xFF) as Byte
+  b[0x3D] = ((pe_offset >> 8) & 0xFF) as Byte
+  b[0x3E] = ((pe_offset >> 16) & 0xFF) as Byte
+  b[0x3F] = ((pe_offset >> 24) & 0xFF) as Byte
+  // PE\0\0
+  b[pe_offset] = 0x50 as Byte
+  b[pe_offset + 1] = 0x45 as Byte
+  b[pe_offset + 2] = 0 as Byte
+  b[pe_offset + 3] = 0 as Byte
+  // Machine
+  b[pe_offset + 4] = (machine & 0xFF) as Byte
+  b[pe_offset + 5] = ((machine >> 8) & 0xFF) as Byte
+  // SizeOfOptionalHeader = 0x70 (112)
+  b[pe_offset + 20] = 0x70 as Byte
+  b[pe_offset + 21] = 0 as Byte
+  // Optional header magic
+  b[pe_offset + 24] = (opt_magic & 0xFF) as Byte
+  b[pe_offset + 25] = ((opt_magic >> 8) & 0xFF) as Byte
+  // Subsystem at PE + 92
+  b[pe_offset + 92] = (subsystem & 0xFF) as Byte
+  b[pe_offset + 93] = ((subsystem >> 8) & 0xFF) as Byte
+  b
+}
+
+test "pe_machine and pe_subsystem parse x64, ARM64, PE32+, and reject invalid inputs" {
+  let dir = join_path(default_work_dir(), "sa-pe-" + updater_sys::random_hex(6))
+  debug_assert(updater_sys::mkdir_p(dir), "mkdir pe test dir")
+
+  let p_x64_gui = join_path(dir, "x64-gui.exe")
+  let p_arm_con = join_path(dir, "arm-con.exe")
+  let p_far_pe = join_path(dir, "far-pe.exe")
+  let p_bad = join_path(dir, "bad.exe")
+  let p_short = join_path(dir, "short.exe")
+
+  debug_assert(updater_sys::write_file_atomic(p_x64_gui, make_fake_pe(0x80, 0x8664, 2, 0x020B)), "write x64")
+  debug_assert(updater_sys::write_file_atomic(p_arm_con, make_fake_pe(0xF8, 0xAA64, 3, 0x020B)), "write arm64")
+  debug_assert(updater_sys::write_file_atomic(p_far_pe, make_fake_pe(1200, 0xAA64, 2, 0x020B)), "write far pe")
+  debug_assert(updater_sys::write_text_atomic(p_bad, "not a pe binary at all"), "write bad")
+  debug_assert(updater_sys::write_file_atomic(p_short, Bytes::new(16)), "write short")
+
+  debug_assert(pe_machine(p_x64_gui) == 0x8664, "x64 machine")
+  debug_assert(pe_subsystem(p_x64_gui) == 2, "gui subsystem")
+  debug_assert(pe_machine(p_arm_con) == 0xAA64, "arm64 machine")
+  debug_assert(pe_subsystem(p_arm_con) == 3, "console subsystem")
+  debug_assert(pe_machine(p_far_pe) == 0xAA64, "far e_lfanew machine")
+  debug_assert(pe_subsystem(p_far_pe) == 2, "far e_lfanew subsystem")
+  debug_assert(pe_machine(p_bad) == 0, "invalid pe machine 0")
+  debug_assert(pe_subsystem(p_bad) == 0, "invalid pe subsystem 0")
+  debug_assert(pe_machine(p_short) == 0, "truncated pe machine 0")
+  debug_assert(pe_subsystem(p_short) == 0, "truncated pe subsystem 0")
+  debug_assert(pe_machine(join_path(dir, "missing.exe")) == 0, "missing pe machine 0")
+
+  let _ = updater_sys::rm_rf(dir)
+}
+
+test "rescue_needs_takeover_values handles console-to-GUI and arch/build boundaries" {
+  debug_assert(rescue_needs_takeover_values(3, 2, 0x8664, 0x8664, Some("0.1.999"), Some("1")), "3->2 takes over")
+  debug_assert(!rescue_needs_takeover_values(2, 2, 0x8664, 0x8664, Some("0.1.100"), Some("200")), "same machine stays")
+  debug_assert(!rescue_needs_takeover_values(2, 2, 0x8664, 0, Some("0.1.100"), Some("200")), "src machine 0 stays")
+  debug_assert(!rescue_needs_takeover_values(2, 2, 0x8664, 0xAA64, Some("0.1.500\n"), Some("499\n")), "older incoming stays")
+  debug_assert(rescue_needs_takeover_values(2, 2, 0x8664, 0xAA64, Some("0.1.500\n"), Some("500\n")), "equal incoming takes over")
+  debug_assert(rescue_needs_takeover_values(2, 2, 0x8664, 0xAA64, Some("0.1.500\n"), Some("501\n")), "newer incoming takes over")
+  debug_assert(rescue_needs_takeover_values(2, 2, 0x8664, 0xAA64, None, Some("100")), "missing version takes over")
+  debug_assert(rescue_needs_takeover_values(2, 2, 0x8664, 0xAA64, Some("0.1.500"), None), "missing build takes over")
+}
+
+test "extract_zip_archive extracts STORE and DEFLATE entries and enforces total size cap" {
+  let dir = join_path(default_work_dir(), "sa-zip-ok-" + updater_sys::random_hex(6))
+  debug_assert(updater_sys::mkdir_p(dir), "mkdir zip ok dir")
+
+  let zw = zip::ZipWriter::new()
+  debug_assert(zw.add_dir("stillfail/station/").is_ok(), "add dir")
+  let stored_text = "0.1.42\n"
+  debug_assert(zw.add_file_stored("stillfail/VERSION", stored_text.to_bytes()).is_ok(), "add stored")
+  let sb = StringBuilder::new()
+  for i in 0..<200 {
+    sb.write_string("station-payload-line-" + i.to_string() + "\n")
+  }
+  let deflated_text = sb.to_string()
+  debug_assert(zw.add_file("stillfail/station/payload.txt", deflated_text.to_bytes()).is_ok(), "add deflated")
+  let archive_bytes = match zw.finish() {
+    Ok(b) => b
+    Err(e) => {
+      debug_assert(false, "zip finish failed: " + e.to_string())
+      Bytes::new(0)
+    }
+  }
+  let zip_path = join_path(dir, "release.zip")
+  let out_dir = join_path(dir, "out")
+  debug_assert(updater_sys::write_file_atomic(zip_path, archive_bytes), "write zip")
+  match extract_zip_archive(zip_path, out_dir) {
+    Ok(_) => ()
+    Err(e) => debug_assert(false, "extract_zip_archive failed: " + e)
+  }
+  debug_assert(updater_sys::read_file_text(join_path(out_dir, "stillfail/VERSION")).unwrap_or("") == stored_text, "stored match")
+  debug_assert(updater_sys::read_file_text(join_path(out_dir, "stillfail/station/payload.txt")).unwrap_or("") == deflated_text, "deflated match")
+
+  let cap_dir = join_path(dir, "out-cap")
+  match extract_zip_archive(zip_path, cap_dir, max_total_bytes=64L) {
+    Ok(_) => debug_assert(false, "extract_zip_archive must enforce max_total_bytes")
+    Err(e) => debug_assert(e.contains("max total size"), "expected max total size error, got: " + e)
+  }
+
+  let zw_multi = zip::ZipWriter::new()
+  let forty = "0123456789012345678901234567890123456789".to_bytes()
+  debug_assert(forty.length() == 40, "entry size is 40")
+  debug_assert(zw_multi.add_file_stored("stillfail/a.bin", forty).is_ok(), "add entry a")
+  debug_assert(zw_multi.add_file_stored("stillfail/b.bin", forty).is_ok(), "add entry b")
+  let multi_bytes = match zw_multi.finish() {
+    Ok(b) => b
+    Err(e) => {
+      debug_assert(false, "multi zip finish failed: " + e.to_string())
+      Bytes::new(0)
+    }
+  }
+  let multi_zip = join_path(dir, "multi.zip")
+  let multi_out = join_path(dir, "out-multi")
+  debug_assert(updater_sys::write_file_atomic(multi_zip, multi_bytes), "write multi zip")
+  match extract_zip_archive(multi_zip, multi_out, max_total_bytes=64L) {
+    Ok(_) => debug_assert(false, "extract_zip_archive must accumulate size across entries")
+    Err(e) => debug_assert(e.contains("max total size"), "expected multi-entry max total size error, got: " + e)
+  }
+
+  let _ = updater_sys::rm_rf(dir)
+}
+
+test "extract_zip_archive rejects ZipSlip, absolute paths, drive letters, NUL, and Windows reserved names" {
+  let bad_names = [
+    "../escape.txt",
+    "stillfail/../../escape.txt",
+    "/abs/evil.txt",
+    "C:\\evil.txt",
+    "dir/bad\u{0000}name.txt",
+    "CON",
+    "stillfail/NUL.txt",
+    "COM1",
+  ]
+  for i in 0..<bad_names.length() {
+    let dir = join_path(default_work_dir(), "sa-zip-bad-" + i.to_string() + "-" + updater_sys::random_hex(4))
+    debug_assert(updater_sys::mkdir_p(dir), "mkdir bad zip dir")
+    let zw = zip::ZipWriter::new()
+    let add_res = zw.add_file_stored(bad_names[i], "evil".to_bytes())
+    if add_res.is_ok() {
+      match zw.finish() {
+        Ok(bytes) => {
+          let zip_path = join_path(dir, "bad.zip")
+          let out_dir = join_path(dir, "out")
+          debug_assert(updater_sys::write_file_atomic(zip_path, bytes), "write bad zip")
+          debug_assert(extract_zip_archive(zip_path, out_dir).is_err(), "must reject: " + bad_names[i])
+        }
+        Err(_) => ()
+      }
+    } else {
+      debug_assert(zip::clean_extract_path(bad_names[i]).is_err(), "clean_extract_path must reject: " + bad_names[i])
+    }
+    let _ = updater_sys::rm_rf(dir)
+  }
+}
+
+test "acquire_install_lock and release_install_lock enforce mutual exclusion and clean up directory" {
+  let is_win = updater_sys::os_name() == "windows"
+  let dir = join_path(default_work_dir(), "sa-lock-" + updater_sys::random_hex(6))
+  let run_dir = join_path(dir, "run")
+  debug_assert(updater_sys::mkdir_p(run_dir), "mkdir lock run dir")
+
+  let lk = match acquire_install_lock(run_dir, is_win) {
+    LockAcquire::Acquired(l) => l
+    LockAcquire::TimedOut => {
+      debug_assert(false, "unexpected lock timeout")
+      InstallLock::{ handle: -1L, pid_handle: -1L, lock_dir: "", lock_pid_file: "", self_pid: 0L, is_win }
+    }
+    LockAcquire::Failed(e) => {
+      debug_assert(false, "unexpected lock failure: " + e)
+      InstallLock::{ handle: -1L, pid_handle: -1L, lock_dir: "", lock_pid_file: "", self_pid: 0L, is_win }
+    }
+  }
+  let lock_dir = join_path(run_dir, "install.lock")
+  let pid_file = join_path(lock_dir, "pid")
+  debug_assert(updater_sys::is_dir(lock_dir), "install.lock dir created")
+  debug_assert(updater::trim_ascii(updater_sys::read_file_text(pid_file).unwrap_or("")) == updater_sys::pid().to_string(), "pid written")
+  if is_win {
+    let second = updater_sys::file_write_open(pid_file)
+    if second > 0L {
+      let _ = updater_sys::file_write_close(second)
+      debug_assert(false, "Windows install.lock/pid must reject concurrent write open while held")
+    }
+  }
+  release_install_lock(lk)
+  debug_assert(!updater_sys::exists(lock_dir), "install.lock dir removed completely on release")
+  let _ = updater_sys::rm_rf(dir)
+}
+
+test "swap_staged_into_app and rollback_app swap and restore directories cleanly" {
+  let is_win = updater_sys::os_name() == "windows"
+  let dir = join_path(default_work_dir(), "sa-swap-" + updater_sys::random_hex(6))
+  let app = join_path(dir, "app")
+  let staged = join_path(dir, "staged")
+  debug_assert(updater_sys::mkdir_p(app), "mkdir app")
+  debug_assert(updater_sys::mkdir_p(staged), "mkdir staged")
+  debug_assert(updater_sys::write_text_atomic(join_path(app, "VERSION"), "0.1.100\n"), "write old version")
+  debug_assert(updater_sys::write_text_atomic(join_path(staged, "VERSION"), "0.1.101\n"), "write new version")
+
+  let old_path = match swap_staged_into_app(staged, app, is_win) {
+    Ok(p) => p
+    Err(e) => {
+      debug_assert(false, "swap_staged_into_app failed: " + e)
+      ""
+    }
+  }
+  debug_assert(old_path.length() > 0, "old_path returned")
+  debug_assert(updater_sys::read_file_text(join_path(app, "VERSION")).unwrap_or("") == "0.1.101\n", "swapped new version")
+  debug_assert(updater_sys::read_file_text(join_path(old_path, "VERSION")).unwrap_or("") == "0.1.100\n", "old kept aside")
+
+  debug_assert(rollback_app(app, old_path, is_win), "rollback_app succeeded")
+  debug_assert(updater_sys::read_file_text(join_path(app, "VERSION")).unwrap_or("") == "0.1.100\n", "restored old version")
+  debug_assert(!updater_sys::exists(old_path), "old_path cleaned on rollback")
+  let _ = updater_sys::rm_rf(dir)
+}
+
+test "parse_station_receipt, is_valid_run_id, stand_down, and rollback predicate enforce exact contracts" {
+  let rec = parse_station_receipt("{\"pid\":12345,\"startedAt\":1700000000,\"handoff\":1,\"renew\":1}")
+  match rec {
+    Some(r) => debug_assert(r.pid == 12345L && r.started_at == 1700000000L && r.handoff == 1L && r.renew == 1L, "parsed receipt")
+    None => debug_assert(false, "expected receipt")
+  }
+  debug_assert(parse_station_receipt("{bad json").is_none(), "bad json rejected")
+
+  debug_assert(is_valid_run_id(""), "empty run_id allowed")
+  debug_assert(is_valid_run_id("123456"), "digits run_id allowed")
+  debug_assert(!is_valid_run_id("run-1"), "hyphenated run_id rejected")
+  debug_assert(!is_valid_run_id("../1"), "traversal run_id rejected")
+  debug_assert(!is_valid_run_id("12a"), "alpha run_id rejected")
+
+  let dir = join_path(default_work_dir(), "sa-exit-" + updater_sys::random_hex(6))
+  let run_dir = join_path(dir, "run")
+  let app = join_path(dir, "app")
+  debug_assert(updater_sys::mkdir_p(run_dir), "mkdir run dir")
+  debug_assert(updater_sys::mkdir_p(app), "mkdir app dir")
+  debug_assert(updater_sys::write_text_atomic(join_path(app, "VERSION"), "0.1.100\n"), "write version")
+  debug_assert(updater_sys::write_text_atomic(join_path(app, "BUILD"), "100\n"), "write build")
+  let fp = app_fingerprint(app)
+
+  debug_assert(should_write_main_exit(run_dir, "101"), "missing update.started allows main exit")
+  debug_assert(should_write_main_exit(run_dir, ""), "empty run_id allows main exit")
+  debug_assert(!is_superseded(run_dir, app, "101", fp), "matching fingerprint not superseded")
+
+  debug_assert(updater_sys::write_text_atomic(join_path(run_dir, "update.started"), "{\"run\":\"202\",\"ts\":1}\n"), "write started")
+  debug_assert(!should_write_main_exit(run_dir, "101"), "different run must not overwrite main exit")
+  debug_assert(should_write_main_exit(run_dir, "202"), "matching run writes main exit")
+  debug_assert(is_superseded(run_dir, app, "101", fp), "different run is superseded")
+  debug_assert(!is_superseded(run_dir, app, "202", fp), "current run with same fp not superseded")
+
+  debug_assert(updater_sys::write_text_atomic(join_path(app, "VERSION"), "0.1.101\n"), "change version")
+  debug_assert(is_superseded(run_dir, app, "202", fp), "modified app fingerprint is superseded")
+  debug_assert(!is_superseded(run_dir, app, "", fp), "empty run_id never superseded")
+
+  debug_assert(should_rollback_after_handoff_failure("pipe err", false, false, 0L, 100L), "notify err rolls back")
+  debug_assert(should_rollback_after_handoff_failure("", true, true, 100L, 100L), "handoff-failed on same live launcher rolls back")
+  debug_assert(!should_rollback_after_handoff_failure("", false, true, 100L, 100L), "noAnswer timeout skips rollback")
+  debug_assert(!should_rollback_after_handoff_failure("", true, false, 100L, 100L), "dead launcher skips rollback")
+  debug_assert(!should_rollback_after_handoff_failure("", true, true, 101L, 100L), "replaced launcher skips rollback")
+
+  debug_assert(is_prelaunch_spawn_err("CreateProcessW failed (2)"), "win createprocess prelaunch")
+  debug_assert(is_prelaunch_spawn_err("No such file or directory"), "posix enoent prelaunch")
+  debug_assert(is_prelaunch_spawn_err("Permission denied"), "posix eacces prelaunch")
+  debug_assert(is_prelaunch_spawn_err("ENOENT"), "enoent prelaunch")
+  debug_assert(is_prelaunch_spawn_err("EACCES"), "eacces prelaunch")
+  debug_assert(is_prelaunch_spawn_err("Exec format error"), "exec format prelaunch")
+  debug_assert(is_prelaunch_spawn_err("spawn failed"), "generic spawn prelaunch")
+  debug_assert(!is_prelaunch_spawn_err("child timed out"), "timeout not prelaunch")
+  debug_assert(!is_prelaunch_spawn_err("waitpid failed"), "wait error not prelaunch")
+  debug_assert(!is_prelaunch_spawn_err("spawn_wait failed"), "spawn_wait fallback not prelaunch")
+  debug_assert(!is_prelaunch_spawn_err("No child processes"), "echild not prelaunch")
+  debug_assert(!is_prelaunch_spawn_err(""), "empty err not prelaunch")
+
+  let _ = updater_sys::rm_rf(dir)
+}
+
+test "prune_legacy_node_dirs deletes only stale v[0-9]* and preserves node-v* and global" {
+  let dir = join_path(default_work_dir(), "sa-node-" + updater_sys::random_hex(6))
+  let keep = join_path(dir, "v22.14.0")
+  let stale = join_path(dir, "v20.11.0")
+  let owned = join_path(dir, "node-v24.22.1")
+  let global_dir = join_path(dir, "global")
+  let vendor = join_path(dir, "vendor")
+  debug_assert(updater_sys::mkdir_p(keep), "mkdir keep")
+  debug_assert(updater_sys::mkdir_p(stale), "mkdir stale")
+  debug_assert(updater_sys::mkdir_p(owned), "mkdir owned")
+  debug_assert(updater_sys::mkdir_p(global_dir), "mkdir global")
+  debug_assert(updater_sys::mkdir_p(vendor), "mkdir vendor")
+
+  prune_legacy_node_dirs(dir, "v22.14.0")
+
+  debug_assert(updater_sys::is_dir(keep), "current v* kept")
+  debug_assert(!updater_sys::exists(stale), "stale v* removed")
+  debug_assert(updater_sys::is_dir(owned), "node-v24.22.1 preserved")
+  debug_assert(updater_sys::is_dir(global_dir), "global preserved")
+  debug_assert(updater_sys::is_dir(vendor), "vendor preserved")
+  let _ = updater_sys::rm_rf(dir)
+}
+
+test "path helpers, station exe ownership, node version validation, and stage root guard" {
+  debug_assert(path_basename("/a/b/stillfail-station-pion") == "stillfail-station-pion", "unix basename")
+  debug_assert(path_basename("C:\\Users\\x\\stillfail-station.exe") == "stillfail-station.exe", "win basename")
+  debug_assert(is_station_exe_path("/tmp/d/app/station/stillfail-station-pion", "/tmp/d", "/tmp/d/app", false), "valid unix station exe")
+  debug_assert(!is_station_exe_path("/tmp/d2/app/station/stillfail-station-pion", "/tmp/d", "/tmp/d/app", false), "prefix confusion rejected")
+  debug_assert(!is_station_exe_path("/other/app/stillfail-station-pion", "/tmp/d", "/tmp/d/app", false), "foreign dir rejected")
+  debug_assert(!is_station_exe_path("/tmp/d/app/bash", "/tmp/d", "/tmp/d/app", false), "non-station name rejected")
+  debug_assert(is_station_exe_path("C:\\Users\\x\\data\\app\\stillfail-station.exe", "c:\\users\\x\\data", "C:\\Users\\x\\data\\app", true), "windows case-insensitive match")
+
+  debug_assert(is_valid_node_version("22.14.0"), "valid node version")
+  debug_assert(!is_valid_node_version("../22"), "dotdot rejected")
+  debug_assert(!is_valid_node_version("22/14"), "slash rejected")
+  debug_assert(is_own_stage_root("/tmp/d", "/tmp/d/run/.stage-a1b2c3d4e5f6"), "own stage accepted")
+  debug_assert(!is_own_stage_root("/tmp/d", "/tmp/other/run/.stage-a1b2c3d4e5f6"), "other data rejected")
+  debug_assert(!is_own_stage_root("/tmp/d", "/tmp/d/run/custom"), "non-stage name rejected")
+  debug_assert(is_handed_archive_dir_name("stillfail-handed.abc123"), "unix handed dir")
+  debug_assert(is_handed_archive_dir_name("stillfail-handed-deadbeef"), "win handed dir")
+  debug_assert(!is_handed_archive_dir_name("downloads"), "normal dir not handed")
+  debug_assert(is_old_app_dir_name("app", "app.old"), "app.old")
+  debug_assert(is_old_app_dir_name("app", "app.old-12345"), "app.old-ts")
+  debug_assert(!is_old_app_dir_name("app", "app.older"), "app.older ignored")
+}

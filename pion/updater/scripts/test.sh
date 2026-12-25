@@ -1617,4 +1617,333 @@ grep -Fq '"badBuilds":[1701]' "$T21/state/state.json"
 grep -q 'stage-slot: cleared quarantine for build=1702' "$T21/state/updater.log"
 echo "E2E 4t PASS: stage-slot --clear-quarantine unblocks target build, preserves other badBuilds and downgrade guard"
 
+# 4u. Native `station-apply` E2E (Unix): hot handoff (4n-1), failure auto-rollback (4n-2),
+# SHA-256 fail-closed (4n-3), clean exit-75 fallback (4n-4), same-version fast exit (4n-5).
+case "$(uname -s)" in
+  Linux|Darwin)
+    echo "=== [4u] E2E: station-apply (4n-1..4n-5) ==="
+    (
+      set -euo pipefail
+      SA_PID=""
+      sa_cleanup() {
+        if [ -n "${SA_PID:-}" ] && [ "$SA_PID" -gt 0 ] 2>/dev/null; then
+          kill "$SA_PID" 2>/dev/null || true
+          wait "$SA_PID" 2>/dev/null || true
+        fi
+        SA_PID=""
+      }
+      trap sa_cleanup EXIT
+
+      sa_sha256() {
+        if command -v sha256sum >/dev/null 2>&1; then
+          sha256sum "$1" | awk '{print $1}'
+        else
+          shasum -a 256 "$1" | awk '{print $1}'
+        fi
+      }
+
+      sa_assert_clean() {
+        local d="$1"
+        [ ! -e "$d/run/install.lock" ] || { echo "FAIL: install.lock leaked in $d" >&2; exit 1; }
+        local left
+        left="$(find "$d/run" -maxdepth 1 -name '.stage-*' 2>/dev/null || true)"
+        [ -z "$left" ] || { echo "FAIL: stage dir leaked: $left" >&2; exit 1; }
+      }
+
+      make_fake_rescue() {
+        local d="$1"
+        mkdir -p "$d/rescue/bin/current"
+        printf '#!/bin/sh\nexit 0\n' > "$d/rescue/bin/current/stillfail-rescue"
+        chmod +x "$d/rescue/bin/current/stillfail-rescue"
+      }
+
+      start_fake_launcher() {
+        local src_c="$1" data_dir="$2" run_dir="$3" started="$4" mode="$5" sig_mark="${6:-}"
+        local fake_bin="$data_dir/app/stillfail-station-fake"
+        mkdir -p "$data_dir/app"
+        cat > "$src_c" <<'EOF'
+#include <errno.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static volatile sig_atomic_t g_usr2 = 0;
+static volatile sig_atomic_t g_stop = 0;
+
+static void on_usr2(int sig) { (void)sig; g_usr2 = 1; }
+static void on_stop(int sig) { (void)sig; g_stop = 1; }
+
+static void write_file_atomic(const char *path, const char *body) {
+  char tmp[4096];
+  int n = snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+  if (n <= 0 || (size_t)n >= sizeof(tmp)) return;
+  FILE *fp = fopen(tmp, "wb");
+  if (!fp) return;
+  fputs(body, fp);
+  fclose(fp);
+  rename(tmp, path);
+}
+
+static void write_receipt(const char *run_dir, long long started) {
+  char path[4096];
+  char body[256];
+  snprintf(path, sizeof(path), "%s/station.json", run_dir);
+  snprintf(body, sizeof(body), "{\"pid\":%ld,\"startedAt\":%lld,\"handoff\":1,\"renew\":1}\n",
+           (long)getpid(), started);
+  write_file_atomic(path, body);
+}
+
+int main(int argc, char **argv) {
+  if (argc < 4) return 2;
+  const char *run_dir = argv[1];
+  long long init_started = atoll(argv[2]);
+  const char *mode = argv[3];
+  const char *sig_mark = (argc >= 5 && argv[4][0] != '\0') ? argv[4] : NULL;
+  struct sigaction sa_u, sa_s;
+  memset(&sa_u, 0, sizeof(sa_u));
+  sa_u.sa_handler = on_usr2;
+  sigaction(SIGUSR2, &sa_u, NULL);
+  memset(&sa_s, 0, sizeof(sa_s));
+  sa_s.sa_handler = on_stop;
+  sigaction(SIGTERM, &sa_s, NULL);
+  sigaction(SIGINT, &sa_s, NULL);
+  write_receipt(run_dir, init_started);
+  while (!g_stop) {
+    if (g_usr2) {
+      g_usr2 = 0;
+      if (sig_mark) write_file_atomic(sig_mark, "usr2\n");
+      if (strcmp(mode, "ok") == 0) {
+        write_receipt(run_dir, init_started + 1);
+      } else if (strcmp(mode, "fail") == 0) {
+        char p_err[4096], p_fail[4096];
+        snprintf(p_err, sizeof(p_err), "%s/handoff-error", run_dir);
+        snprintf(p_fail, sizeof(p_fail), "%s/handoff-failed", run_dir);
+        write_file_atomic(p_err, "port busy\n");
+        write_file_atomic(p_fail, "new station failed to start\n");
+      }
+    }
+    usleep(20000);
+  }
+  return 0;
+}
+EOF
+        "${CC:-cc}" -O2 -Wall -Wextra -Werror -o "$fake_bin" "$src_c"
+        "$fake_bin" "$run_dir" "$started" "$mode" "$sig_mark" &
+        SA_PID=$!
+        wait_file_grep "$run_dir/station.json" "\"startedAt\":$started" 40 0.05
+      }
+
+      sa_work="$(cd "$work" && pwd -P)"
+
+      make_station_tar() {
+        local src="$1" out="$2" ver="$3" node_ver="${4:-}"
+        rm -rf "$src"
+        mkdir -p "$src/stillfail/station"
+        printf '%s\n' "$ver" > "$src/stillfail/VERSION"
+        printf '#!/bin/sh\nexit 0\n' > "$src/stillfail/station/stillfail-station-pion"
+        chmod +x "$src/stillfail/station/stillfail-station-pion"
+        if [ -n "$node_ver" ]; then
+          printf '%s\n' "$node_ver" > "$src/stillfail/NODE_VERSION"
+        fi
+        tar -cf "$out" -C "$src" stillfail
+      }
+
+      # 4n-1: Happy hot handoff + NODE_VERSION symlink + handed archive cleanup + prune_node + sweep .stage-* + update.exit=0
+      T22="$sa_work/e2e-sa-ok"
+      mkdir -p "$T22/data/app" "$T22/data/run/.stage-stale123" "$T22/data/node/v22.14.0/bin" \
+        "$T22/data/node/v20.11.0" "$T22/data/node/node-v24.22.1" "$T22/data/node/global" \
+        "$T22/stillfail-handed.e2e"
+      make_fake_rescue "$T22/data"
+      printf '0.1.100\n' > "$T22/data/app/VERSION"
+      printf 'canary\n' > "$T22/data/app/CHANNEL"
+      printf '#!/bin/sh\nexit 0\n' > "$T22/data/node/v22.14.0/bin/node"
+      chmod +x "$T22/data/node/v22.14.0/bin/node"
+      make_station_tar "$T22/src" "$T22/stillfail-handed.e2e/stillfail.tar" "0.1.101" "22.14.0"
+      SHA1="$(sa_sha256 "$T22/stillfail-handed.e2e/stillfail.tar")"
+      start_fake_launcher "$T22/launcher.c" "$T22/data" "$T22/data/run" 1000 "ok" "$T22/sig1"
+      "$BIN" station-apply \
+        --data "$T22/data" --app "$T22/data/app" \
+        --archive "$T22/stillfail-handed.e2e/stillfail.tar" --sha256 "$SHA1" \
+        --channel stable --run 1001 --handoff-wait-ms 5000 --poll-ms 25 \
+        --log "$T22/data/run/update.log" --write-exit
+      sa_cleanup
+      [ "$(cat "$T22/data/run/update.exit")" = "0" ]
+      [ "$(cat "$T22/data/run/update.exit.1001")" = "0" ]
+      [ "$(cat "$T22/data/app/VERSION")" = "0.1.101" ]
+      [ "$(cat "$T22/data/app/CHANNEL")" = "stable" ]
+      [ -L "$T22/data/app/node" ]
+      [ "$(readlink "$T22/data/app/node")" = "$T22/data/node/v22.14.0" ]
+      [ ! -e "$T22/data/app.old" ]
+      [ ! -e "$T22/stillfail-handed.e2e" ]
+      [ ! -e "$T22/data/run/.stage-stale123" ]
+      [ ! -e "$T22/data/node/v20.11.0" ]
+      [ -d "$T22/data/node/v22.14.0" ]
+      [ -d "$T22/data/node/node-v24.22.1" ]
+      [ -d "$T22/data/node/global" ]
+      sa_assert_clean "$T22/data"
+      echo "E2E 4n-1 PASS: station-apply happy hot handoff verified"
+
+      # 4n-2: Handoff failure on same live launcher -> automatic atomic rollback + log detail + clean app.failed
+      T23="$sa_work/e2e-sa-rb"
+      mkdir -p "$T23/data/app" "$T23/data/run"
+      make_fake_rescue "$T23/data"
+      printf '0.1.100\n' > "$T23/data/app/VERSION"
+      make_station_tar "$T23/src" "$T23/release.tar" "0.1.101"
+      SHA2="$(sa_sha256 "$T23/release.tar")"
+      start_fake_launcher "$T23/launcher.c" "$T23/data" "$T23/data/run" 2000 "fail"
+      set +e
+      "$BIN" station-apply \
+        --data "$T23/data" --app "$T23/data/app" \
+        --archive "$T23/release.tar" --sha256 "$SHA2" \
+        --channel stable --run 1002 --handoff-wait-ms 5000 --poll-ms 25 \
+        --log "$T23/data/run/update.log" --write-exit
+      rc2=$?
+      set -e
+      sa_cleanup
+      [ "$rc2" = "1" ] || { echo "FAIL 4n-2: expected rc=1, got $rc2" >&2; exit 1; }
+      [ "$(cat "$T23/data/run/update.exit")" = "1" ]
+      [ "$(cat "$T23/data/app/VERSION")" = "0.1.100" ]
+      [ ! -e "$T23/data/app.failed" ]
+      [ ! -e "$T23/data/app.old" ]
+      grep -q 'port busy' "$T23/data/run/update.log"
+      grep -q 'rolled back' "$T23/data/run/update.log"
+      sa_assert_clean "$T23/data"
+      echo "E2E 4n-2 PASS: station-apply handoff failure auto-rollback verified"
+
+      # 4n-2b: Handoff timeout (noAnswer) -> do NOT rollback new app, exit 76
+      T23B="$sa_work/e2e-sa-noans"
+      mkdir -p "$T23B/data/app" "$T23B/data/run"
+      make_fake_rescue "$T23B/data"
+      printf '0.1.100\n' > "$T23B/data/app/VERSION"
+      make_station_tar "$T23B/src" "$T23B/release.tar" "0.1.101"
+      SHA2B="$(sa_sha256 "$T23B/release.tar")"
+      start_fake_launcher "$T23B/launcher.c" "$T23B/data" "$T23B/data/run" 2100 "ignore"
+      set +e
+      "$BIN" station-apply \
+        --data "$T23B/data" --app "$T23B/data/app" \
+        --archive "$T23B/release.tar" --sha256 "$SHA2B" \
+        --channel stable --run 1022 --handoff-wait-ms 250 --poll-ms 25 \
+        --log "$T23B/data/run/update.log" --write-exit
+      rc2b=$?
+      set -e
+      sa_cleanup
+      [ "$rc2b" = "76" ] || { echo "FAIL 4n-2b: expected rc=76, got $rc2b" >&2; exit 1; }
+      [ "$(cat "$T23B/data/run/update.exit")" = "76" ]
+      [ "$(cat "$T23B/data/app/VERSION")" = "0.1.101" ]
+      grep -q 'skipping rollback (exit 76)' "$T23B/data/run/update.log"
+      sa_assert_clean "$T23B/data"
+      echo "E2E 4n-2b PASS: station-apply noAnswer skips rollback (exit 76) and preserves new app"
+
+      # 4n-3: SHA-256 mismatch fail-closed (no extraction, app untouched)
+      T24="$sa_work/e2e-sa-sha"
+      mkdir -p "$T24/data/app" "$T24/data/run"
+      make_fake_rescue "$T24/data"
+      printf '0.1.100\n' > "$T24/data/app/VERSION"
+      make_station_tar "$T24/src" "$T24/release.tar" "0.1.101"
+      start_fake_launcher "$T24/launcher.c" "$T24/data" "$T24/data/run" 3000 "ok"
+      set +e
+      "$BIN" station-apply \
+        --data "$T24/data" --app "$T24/data/app" \
+        --archive "$T24/release.tar" \
+        --sha256 "0000000000000000000000000000000000000000000000000000000000000000" \
+        --channel stable --run 1003 --log "$T24/data/run/update.log" --write-exit
+      rc3=$?
+      set -e
+      sa_cleanup
+      [ "$rc3" = "1" ] || { echo "FAIL 4n-3: expected rc=1, got $rc3" >&2; exit 1; }
+      [ "$(cat "$T24/data/run/update.exit")" = "1" ]
+      [ "$(cat "$T24/data/app/VERSION")" = "0.1.100" ]
+      sa_assert_clean "$T24/data"
+      echo "E2E 4n-3 PASS: station-apply SHA-256 mismatch fail-closed verified"
+
+      # 4n-4: Clean exit 75 fallback (OVERRIDE without/with --write-exit, missing Node, handoff=0, missing rescue)
+      T25="$sa_work/e2e-sa-fb"
+      mkdir -p "$T25/data/app" "$T25/data/run"
+      make_fake_rescue "$T25/data"
+      printf '0.1.100\n' > "$T25/data/app/VERSION"
+      make_station_tar "$T25/src" "$T25/release.tar" "0.1.101" "99.0.0"
+      SHA4="$(sa_sha256 "$T25/release.tar")"
+      start_fake_launcher "$T25/launcher.c" "$T25/data" "$T25/data/run" 4000 "ok"
+      # 4n-4a: app/OVERRIDE without --write-exit -> rc=75, update.exit NOT written
+      touch "$T25/data/app/OVERRIDE"
+      set +e
+      "$BIN" station-apply \
+        --data "$T25/data" --app "$T25/data/app" --archive "$T25/release.tar" --sha256 "$SHA4"
+      rc4a=$?
+      set -e
+      [ "$rc4a" = "75" ] || { echo "FAIL 4n-4a: expected rc=75, got $rc4a" >&2; exit 1; }
+      [ ! -e "$T25/data/run/update.exit" ]
+      # 4n-4a': app/OVERRIDE with --write-exit -> rc=75, update.exit == 75
+      set +e
+      "$BIN" station-apply \
+        --data "$T25/data" --app "$T25/data/app" --archive "$T25/release.tar" --sha256 "$SHA4" --run 1004 --write-exit
+      rc4a2=$?
+      set -e
+      [ "$rc4a2" = "75" ] || { echo "FAIL 4n-4a': expected rc=75, got $rc4a2" >&2; exit 1; }
+      [ "$(cat "$T25/data/run/update.exit")" = "75" ]
+      [ "$(cat "$T25/data/run/update.exit.1004")" = "75" ]
+      rm -f "$T25/data/app/OVERRIDE" "$T25/data/run/update.exit" "$T25/data/run/update.exit.1004"
+      # 4n-4b: missing cached Node -> rc=75, update.exit == 75
+      set +e
+      "$BIN" station-apply \
+        --data "$T25/data" --app "$T25/data/app" --archive "$T25/release.tar" --sha256 "$SHA4" --write-exit
+      rc4b=$?
+      set -e
+      [ "$rc4b" = "75" ] || { echo "FAIL 4n-4b: expected rc=75, got $rc4b" >&2; exit 1; }
+      [ "$(cat "$T25/data/run/update.exit")" = "75" ]
+      [ "$(cat "$T25/data/app/VERSION")" = "0.1.100" ]
+      rm -f "$T25/data/run/update.exit"
+      # 4n-4d: Unix missing stillfail-rescue -> rc=75, update.exit == 75
+      make_station_tar "$T25/src-no-node" "$T25/release-no-node.tar" "0.1.101"
+      SHA4D="$(sa_sha256 "$T25/release-no-node.tar")"
+      rm -rf "$T25/data/rescue"
+      set +e
+      "$BIN" station-apply \
+        --data "$T25/data" --app "$T25/data/app" --archive "$T25/release-no-node.tar" --sha256 "$SHA4D" --write-exit
+      rc4d=$?
+      set -e
+      [ "$rc4d" = "75" ] || { echo "FAIL 4n-4d: expected rc=75, got $rc4d" >&2; exit 1; }
+      [ "$(cat "$T25/data/run/update.exit")" = "75" ]
+      [ "$(cat "$T25/data/app/VERSION")" = "0.1.100" ]
+      rm -f "$T25/data/run/update.exit"
+      make_fake_rescue "$T25/data"
+      sa_assert_clean "$T25/data"
+      sa_cleanup
+      # 4n-4c: handoff=0 in station.json -> rc=75, update.exit == 75
+      printf '{"pid":%s,"startedAt":4001,"handoff":0,"renew":1}\n' "$$" > "$T25/data/run/station.json"
+      set +e
+      "$BIN" station-apply \
+        --data "$T25/data" --app "$T25/data/app" --archive "$T25/release.tar" --sha256 "$SHA4" --write-exit
+      rc4c=$?
+      set -e
+      [ "$rc4c" = "75" ] || { echo "FAIL 4n-4c: expected rc=75, got $rc4c" >&2; exit 1; }
+      [ "$(cat "$T25/data/run/update.exit")" = "75" ]
+      [ "$(cat "$T25/data/app/VERSION")" = "0.1.100" ]
+      sa_assert_clean "$T25/data"
+      echo "E2E 4n-4 PASS: station-apply clean exit 75 fallbacks (incl. missing rescue & --write-exit) verified"
+
+      # 4n-5: Same-version fast exit 0 updates CHANNEL without sending SIGUSR2
+      T26="$sa_work/e2e-sa-same"
+      mkdir -p "$T26/data/app" "$T26/data/run"
+      make_fake_rescue "$T26/data"
+      printf '0.1.101\n' > "$T26/data/app/VERSION"
+      printf 'beta\n' > "$T26/data/app/CHANNEL"
+      make_station_tar "$T26/src" "$T26/release.tar" "0.1.101"
+      SHA5="$(sa_sha256 "$T26/release.tar")"
+      start_fake_launcher "$T26/launcher.c" "$T26/data" "$T26/data/run" 5000 "ok" "$T26/sig5"
+      "$BIN" station-apply \
+        --data "$T26/data" --app "$T26/data/app" --archive "$T26/release.tar" --sha256 "$SHA5" \
+        --channel stable --run 1005 --write-exit
+      sa_cleanup
+      [ "$(cat "$T26/data/run/update.exit")" = "0" ]
+      [ "$(cat "$T26/data/app/CHANNEL")" = "stable" ]
+      [ ! -e "$T26/sig5" ] || { echo "FAIL 4n-5: SIGUSR2 must not be sent on same version" >&2; exit 1; }
+      sa_assert_clean "$T26/data"
+      echo "E2E 4n-5 PASS: station-apply same-version fast exit verified"
+    )
+    ;;
+esac
+
 echo "ALL pion/updater TESTS PASSED"
