@@ -3,11 +3,10 @@
 // go on, the process the station started for them gone.
 // Usage: node pion/station-host/tests/windows_model_server.mjs <stillfail-station-pion.exe> <stillfail-runner.exe>
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { inTask, launcher, processes, program, within } from "./windows_station.mjs";
+import { end, inTask, launcher, processes, program, within } from "./windows_station.mjs";
 
 const { args: [binary, runner], passed } = await inTask();
 assert.ok(binary && runner, "usage: windows_model_server.mjs <stillfail-station-pion.exe> <stillfail-runner.exe>");
@@ -80,7 +79,7 @@ try {
 } finally {
   await stations.close();
   const own = await kept().catch(() => null);
-  if (own) execFileSync("powershell.exe", ["-NoProfile", "-Command", `foreach ($p in ${own.runner}, ${own.pid}) { $p = Get-Process -Id $p -ErrorAction SilentlyContinue; if ($p) { $p.Kill(); $p.WaitForExit() } }; exit 0`], { stdio: "inherit" });
+  if (own) await within((late) => end(runner, [own.runner, own.pid], late));
   await rm(root, { recursive: true, force: true }).catch((e) => console.log(`left ${root}: ${e.message}`));
 }
 await passed();

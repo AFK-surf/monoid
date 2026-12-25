@@ -26,6 +26,22 @@ export function within(run, ms = 60000) {
 /** Every process there is, by its pid: the one that started it and its program's path, as `stillfail-runner --ps` lists them. */
 export const processes = (runner) => new Map(JSON.parse(execFileSync(runner, ["--ps"], { encoding: "utf8", maxBuffer: 1 << 24 })).map((p) => [p.pid, p]));
 
+/** Back once no process of `pids` is there, or its case is over, as `late` says (each look starts a process of its own). */
+export async function gone(runner, pids, late) {
+  while (pids.some((pid) => processes(runner).has(pid))) await again(late);
+}
+/** Ends those of `pids` that still run, and is back once all are over. (PowerShell takes 20 s to start on ARM64.) */
+export async function end(runner, pids, late) {
+  // (one that ends by itself meanwhile refuses it)
+  for (const pid of pids) try { process.kill(pid, "SIGKILL"); } catch {}
+  await gone(runner, pids, late);
+}
+/** Lets the rest go on before another look, unless its case is over. */
+export async function again(late) {
+  await new Promise((go) => setImmediate(go));
+  late.throwIfAborted();
+}
+
 const TASK = "--in-task";
 /**
  * This program's arguments, once it runs in a scheduled task of the person signed in, as the installer's task runs the

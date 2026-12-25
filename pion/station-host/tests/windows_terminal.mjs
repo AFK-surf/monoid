@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { loadAddon } from "../../../station/test/support/mesh/endpoint.ts";
 import { adminRaw, LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./e2e/member-door.ts";
-import { inTask, launcher, processes, within } from "./windows_station.mjs";
+import { again, gone, inTask, launcher, processes, within } from "./windows_station.mjs";
 
 const { args: [binary, given, native], passed } = await inTask();
 assert.ok(binary && given && native, "usage: windows_terminal.mjs <stillfail-station-pion.exe> <stillfail-runner.exe> <mesh.node>");
@@ -72,7 +72,7 @@ async function place(name, env, late) {
     async end({ id, view, pids }) {
       const ended = await here.ask("POST", `/terminals/${id}/end`, {});
       assert.equal(ended.status, 200, ended.text);
-      await gone(pids, late);
+      await gone(given, pids, late);
       // (one that ended is listed for as long as somebody views it)
       await view.stream.finish();
       while (await view.reader.chunk());
@@ -146,15 +146,6 @@ async function lived(late, name, leave) {
   while (ours().length) await again(late);
 }
 
-/** Back once no process of `pids` is there (each look starts a process of its own). */
-async function gone(pids, late) {
-  while (pids.some((pid) => processes(given).has(pid))) await again(late);
-}
-/** Lets the rest go on before another look, unless its case is over. */
-async function again(late) {
-  await new Promise((go) => setImmediate(go));
-  late.throwIfAborted();
-}
 const ours = () => [...processes(given).values()].filter((p) => p.command.toLowerCase().endsWith(`-term-${process.pid}.exe`));
 
 const cases = {

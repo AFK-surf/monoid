@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
-import { launcher, program, within } from "./windows_station.mjs";
+import { end, launcher, program, within } from "./windows_station.mjs";
 
 const [binary, runner, only] = process.argv.slice(2);
 assert.ok(binary && runner, "usage: windows_turns.mjs <stillfail-station-pion.exe> <stillfail-runner.exe> [case]");
@@ -112,8 +112,7 @@ async function agents(name) {
   };
 }
 
-/** Ends `pid`, where it still runs, and is back once it is over. */
-const kill = (pid) => execFileSync("powershell.exe", ["-NoProfile", "-Command", `$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue; if ($p) { $p.Kill(); $p.WaitForExit() }; exit 0`], { stdio: "inherit" });
+const kill = (pid, late) => end(runner, [pid], late);
 
 /**
  * Leaves nobody a right to open `pid`, as Windows does its own processes: no entry in its access list, and the right to
@@ -203,7 +202,7 @@ async function place(name) {
     async close() {
       await stations.close();
       const left = await at.runner().catch(() => null);
-      if (left) kill(left.runner);
+      if (left) await within((late) => kill(left.runner, late));
       await fixture.close();
     },
   };
@@ -248,24 +247,24 @@ const cases = {
     await at.first.ended;
     await wentOn(at, await at.door(await at.start()));
   },
-  async "killed with its runner"(at) {
+  async "killed with its runner"(at, late) {
     const before = at.fixture.all();
     const { runner: pid } = await at.runner();
     at.first.child.kill("SIGKILL");
     await at.first.ended;
-    kill(pid);
+    await kill(pid, late);
     // (all of it: what the agent started works on in the same files)
     await Promise.all(before.map((p) => p.ended));
     await begunAgain(at, await at.door(await at.start()));
   },
   // Windows started again, and the runner's pid went to a service, which nobody may open.
-  async "its runner's pid a service's since"(at) {
+  async "its runner's pid a service's since"(at, late) {
     const before = at.fixture.all();
     const { file, runner: pid } = await at.runner();
     at.first.child.kill("SIGKILL");
     await at.first.ended;
     const kept = await readFile(file, "utf8");
-    kill(pid);
+    await kill(pid, late);
     await Promise.all(before.map((p) => p.ended));
     const service = spawn("ping.exe", ["-n", "600", "127.0.0.1"], { stdio: "ignore" });
     try {
@@ -278,12 +277,12 @@ const cases = {
     }
   },
   // A release from before: its runner ended with it, its agent did not.
-  async "left by a release from before"(at) {
+  async "left by a release from before"(at, late) {
     const { file, runner: pid, ...said } = await at.runner();
     at.first.child.kill("SIGKILL");
     await at.first.ended;
     const kept = await readFile(file, "utf8");
-    kill(pid);
+    await kill(pid, late);
     const startedAt = Date.now();
     // (its parent starts it and is gone, as that runner)
     const parent = spawnSync(process.execPath, ["-e", `require("node:child_process").spawn(process.argv[1], ["--left"], { detached: true, stdio: "ignore" }).unref(); console.log(process.pid)`, join(bin, "claude.exe")], {
@@ -304,7 +303,7 @@ for (const [name, run] of Object.entries(cases)) {
   const dir = name.replaceAll(" ", "-");
   const at = await place(dir);
   try {
-    await within(() => at.begin().then(() => run(at)));
+    await within((late) => at.begin().then(() => run(at, late)));
     assert.deepEqual(at.fixture.second, [], "agents started beside another of their chat");
     console.log(`windows_turns: ok ${name} (${Math.round(performance.now() - from)} ms)`);
   } catch (e) {
