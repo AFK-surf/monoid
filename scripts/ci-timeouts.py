@@ -115,6 +115,8 @@ LONGER = {
     ("pitr-drill-link.yml", "drill"): 10,
     # Manual workflow_dispatch signing the monoid-link command line waits for the verdict of Apple's notary.
     ("release-link-cli.yml", "sign"): 10,
+    # Manual workflow_dispatch streams bounded 30-600s fault-only tail lines for monoid-link-server.
+    ("tail-link-faults.yml", "tail"): 15,
     # Only the 4-hourly schedule gets 5 minutes. After a dependency change, building both motion variants
     # can leave less than the 25 seconds needed to save the new objects on a 3-minute push.
     ("pion-ui.yml", "pion-ui-check"): 5,
