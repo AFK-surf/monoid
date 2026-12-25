@@ -1013,6 +1013,7 @@ export class Upkeep {
   /// The shared clones whose maintenance keeps failing (keepAllSharedClonePacks `failures`), kept in upkeep-state.json
   /// so a restart does not run again what failed: loaded with the rest of it.
   readonly #gcFailures = new Map<string, RepoGcFailure>();
+  #closing = false;
 
   constructor(parts: UpkeepParts) {
     this.#parts = parts;
@@ -1138,6 +1139,7 @@ export class Upkeep {
         now,
         failures: this.#gcFailures,
         clonesActive: this.#parts.clonesActive,
+        cancelled: () => this.#closing,
         git: this.#parts.repoGit,
         cursor: this.#gcCursor,
       }),
@@ -1171,6 +1173,7 @@ export class Upkeep {
   }
 
   close(): Promise<void> {
+    this.#closing = true;
     return this.#time.close();
   }
 }

@@ -21,6 +21,8 @@ pub struct DiscoveredRepo {
   pub path : String
   /// Raw path under `<data>/repos`.
   pub raw_path : String
+  /// Where its objects are kept: `<path>/.git`, or `path` itself for a bare repo.
+  pub git_dir : String
 }
 
 // `sort_strings_asc` is defined in `remote.pion` (O(N log N) in-place heapsort).
@@ -39,7 +41,9 @@ struct RepoBfsItem {
 /// - emits directories whose `.git` child is a real directory (`!is_symlink`) and stops descending;
 /// - skips worktree/submodule directories (`.git` is a file/symlink) and bare repos (`HEAD` file + `objects` dir)
 ///   and stops descending.
-pub fn discover_shared_clones(fs : FsPort, data_dir : String) -> Array[DiscoveredRepo] {
+/// `with_bare` emits the bare repos too, for pack maintenance alone (`keep_all_shared_clone_packs`): a bare repo's
+/// branches, worktrees and place on disk are never the station's to clean.
+pub fn discover_shared_clones(fs : FsPort, data_dir : String, with_bare : Bool = false) -> Array[DiscoveredRepo] {
   let out : Array[DiscoveredRepo] = []
   let raw_repos = nodepath::join(fs.sep, [data_dir, "repos"])
   match (fs.lstat)(raw_repos) {
@@ -120,7 +124,7 @@ pub fn discover_shared_clones(fs : FsPort, data_dir : String) -> Array[Discovere
       match (fs.lstat)(git_entry) {
         Some(gst) => {
           if gst.is_dir() && !gst.is_symlink() {
-            out.push(DiscoveredRepo::{ name: child_rel, path: real_child, raw_path: child_raw })
+            out.push(DiscoveredRepo::{ name: child_rel, path: real_child, raw_path: child_raw, git_dir: git_entry })
           }
           // Either valid `.git` dir or worktree/submodule `.git` file/symlink: never descend into repo trees.
           continue
@@ -136,6 +140,7 @@ pub fn discover_shared_clones(fs : FsPort, data_dir : String) -> Array[Discovere
         _ => false
       }
       if is_bare {
+        if with_bare { out.push(DiscoveredRepo::{ name: child_rel, path: real_child, raw_path: child_raw, git_dir: real_child }) }
         continue
       }
       let next_depth = cur.depth + 1
@@ -266,10 +271,10 @@ pub fn is_temp_pack_name(name : String) -> Bool {
   i > 0 && rest.slice(i, rest.length()).starts_with("-pack")
 }
 
-/// Counts `pack-*.pack` files in `<repo>/.git/objects/pack` without a matching `.keep` file (`#8900`, `#8901`).
+/// Counts `pack-*.pack` files in `<git_dir>/objects/pack` without a matching `.keep` file (`#8900`, `#8901`).
 /// Temporary packs from a killed repack are excluded so they never force a 30-minute gc every round.
-pub fn packs_counted(fs : FsPort, repo_path : String) -> Int {
-  let pack_dir = nodepath::join(fs.sep, [repo_path, ".git", "objects", "pack"])
+pub fn packs_counted(fs : FsPort, git_dir : String) -> Int {
+  let pack_dir = nodepath::join(fs.sep, [git_dir, "objects", "pack"])
   let names = match (fs.read_dir)(pack_dir) {
     Some(ns) => ns
     None => return 0
@@ -302,19 +307,24 @@ fn path_within_root(path : String, root : String, sep : String) -> Bool {
   path.starts_with(prefix)
 }
 
+fn git_dir_or(fs : FsPort, repo_path : String, git_dir : Option[String]) -> String {
+  match git_dir { Some(d) => d; None => nodepath::join(fs.sep, [repo_path, ".git"]) }
+}
+
 let STALE_PACK_PREFIX : String = ".sf-stale-pack-"
 
 /// Removes temporary pack files (`.tmp-<digits>-pack*` / `tmp_*`) and quarantined stale pack files (`.sf-stale-pack-*`
-/// left by an interrupted or partially failed `remove_pack`) in `<repo>/.git/objects/pack` untouched for `max_age_ms`
+/// left by an interrupted or partially failed `remove_pack`) in `<git_dir>/objects/pack` untouched for `max_age_ms`
 /// (`#8901`), never touching any `pack-*.*` file in Git's public namespace and never following a symlink or a
-/// `.git/objects` resolving outside `repo_path`.
+/// `<git_dir>/objects` resolving outside `repo_path` (`git_dir`: `<repo_path>/.git` unless given).
 pub fn prune_stale_temp_packs_in(
   fs : FsPort,
   repo_path : String,
   now_ms : Int64,
   max_age_ms : Int64 = DAY_MS,
+  git_dir : Option[String] = None,
 ) -> Array[String] {
-  let pack_path = nodepath::join(fs.sep, [repo_path, ".git", "objects", "pack"])
+  let pack_path = nodepath::join(fs.sep, [git_dir_or(fs, repo_path, git_dir), "objects", "pack"])
   match (fs.lstat)(pack_path) {
     Some(st) => if !st.is_dir() || st.is_symlink() { return [] }
     None => return []
@@ -381,6 +391,7 @@ fn non_empty_trimmed_lines(text : String) -> Array[String] {
 fn ensure_shared_clone_config_and_temp_packs(
   fs : FsPort,
   repo_path : String,
+  git_dir : String,
   daily : Bool,
   git : (String, Array[String], Int64, Bool, String) -> (Bool, String),
   now_ms : Int64,
@@ -393,7 +404,7 @@ fn ensure_shared_clone_config_and_temp_packs(
     if ok_get && lines.length() == 1 && lines[0] == expected { continue }
     let _ = git(repo_path, ["config", "--local", "--replace-all", key, expected], 15000L, false, "")
   }
-  if daily { let _ = prune_stale_temp_packs_in(fs, repo_path, now_ms, DAY_MS) }
+  if daily { let _ = prune_stale_temp_packs_in(fs, repo_path, now_ms, DAY_MS, git_dir=Some(git_dir)) }
 }
 
 /// The memory a repack the station runs may take (`repo-branches.ts` `REPACK_MEMORY_ARGS`): `pack-objects` maps every
@@ -463,8 +474,8 @@ pub fn repo_gc_failures_to_json(failures : Map[String, RepoGcFailure]) -> base_c
 }
 
 /// Loose objects as git's `gc --auto` estimates them: those in `objects/17`, times 256 (SHA-1: 38 hex, SHA-256: 62 hex).
-pub fn loose_estimated(fs : FsPort, repo_path : String) -> Int {
-  let names = match (fs.read_dir)(nodepath::join(fs.sep, [repo_path, ".git", "objects", "17"])) {
+pub fn loose_estimated(fs : FsPort, git_dir : String) -> Int {
+  let names = match (fs.read_dir)(nodepath::join(fs.sep, [git_dir, "objects", "17"])) {
     Some(ns) => ns
     None => return 0
   }
@@ -565,8 +576,8 @@ pub fn parse_pack_index_oids(data : Bytes) -> Option[Array[String]] {
   None
 }
 
-fn list_loose_object_oids(fs : FsPort, repo_path : String) -> Array[String] {
-  let objects = nodepath::join(fs.sep, [repo_path, ".git", "objects"])
+fn list_loose_object_oids(fs : FsPort, git_dir : String) -> Array[String] {
+  let objects = nodepath::join(fs.sep, [git_dir, "objects"])
   let ids : Array[String] = []
   for dir in (fs.read_dir)(objects).unwrap_or([]) {
     if dir.length() != 2 || !is_lower_hex(dir) { continue }
@@ -615,8 +626,8 @@ fn sorted_names(names : Array[String]) -> Array[String] {
 }
 
 /// Whether the clone holds any loose object.
-fn has_loose(fs : FsPort, repo_path : String) -> Bool {
-  let objects = nodepath::join(fs.sep, [repo_path, ".git", "objects"])
+fn has_loose(fs : FsPort, git_dir : String) -> Bool {
+  let objects = nodepath::join(fs.sep, [git_dir, "objects"])
   for dir in (fs.read_dir)(objects).unwrap_or([]) {
     if dir.length() != 2 || !is_lower_hex(dir) { continue }
     for n in (fs.read_dir)(nodepath::join(fs.sep, [objects, dir])).unwrap_or([]) {
@@ -692,19 +703,22 @@ fn remove_pack(fs : FsPort, pack_dir : String, base : String) -> PackRemoveResul
 /// [--unpacked]`, as git's geometric repack does, which git before 2.53 refuses in a partial clone), then
 /// `prune-packed`. Every promisor object stays in a promisor pack throughout: a group's packs go only once its new pack
 /// and index are written and marked, and never the new one where it bears an old one's name; a step failing removes
-/// nothing more. Whether it succeeded, with what failed (the clone still past the pack limit too).
+/// nothing more. Whether it succeeded, with what failed (the clone still past the pack limit too). `git_dir` is
+/// `<repo_path>/.git` unless given.
 pub fn roll_up_packs(
   fs : FsPort,
   repo_path : String,
   git : (String, Array[String], Int64, Bool, String) -> (Bool, String),
   timeout_ms : Int64,
   read_clock : Option[() -> Int64] = None,
+  git_dir : Option[String] = None,
 ) -> (Bool, String) {
+  let git_dir = git_dir_or(fs, repo_path, git_dir)
   let clock = match read_clock { Some(f) => f; None => fn() -> Int64 { 0L } }
   let deadline_ms = clock() + timeout_ms
-  let pack_dir = nodepath::join(fs.sep, [repo_path, ".git", "objects", "pack"])
+  let pack_dir = nodepath::join(fs.sep, [git_dir, "objects", "pack"])
   let (promisor_packs, other_packs) = packs_to_roll_up(fs, pack_dir)
-  let loose = has_loose(fs, repo_path)
+  let loose = has_loose(fs, git_dir)
   let mut failed = ""
   let mut use_stdin_packs = true
   let published : Map[String, Bool] = Map::new()
@@ -761,7 +775,7 @@ pub fn roll_up_packs(
       }
       if failed != "" { break }
       if !promisor {
-        for oid in list_loose_object_oids(fs, repo_path) { list.write_string(oid + "\n") }
+        for oid in list_loose_object_oids(fs, git_dir) { list.write_string(oid + "\n") }
       }
       let input = list.to_string()
       if input == "" {
@@ -847,7 +861,7 @@ pub fn roll_up_packs(
     }
   }
   if failed == "" {
-    let left = packs_counted(fs, repo_path)
+    let left = packs_counted(fs, git_dir)
     if left > GC_PACKS_MOST { failed = "fatal: still " + left.to_string() + " packs after rolling them up" }
   }
   (failed == "", failed)
@@ -856,11 +870,13 @@ pub fn roll_up_packs(
 /// Keeps one clone's objects in bounds when past git's limits (`daily`: a whole clone's `gc --auto` checks them
 /// itself) (`repo-branches.ts` `keepCloneObjects`). A clone whose maintenance failed (`failures`) is tried again only
 /// on the daily round; a whole one past the limits is meanwhile kept by the roll-up (`roll_up_packs`). Whether it ran, and
-/// whether it succeeded (`failures` updated).
+/// whether it succeeded (`failures` updated). What the station's stop cut short (`cancelled`) is no failure of the clone's:
+/// kept as one, it held the clone's packs back until the next daily round.
 fn keep_clone_objects(
   fs : FsPort,
   repo_name : String,
   repo_path : String,
+  git_dir : String,
   daily : Bool,
   git : (String, Array[String], Int64, Bool, String) -> (Bool, String),
   deadline_ms : Int64,
@@ -869,9 +885,10 @@ fn keep_clone_objects(
   failures : Map[String, RepoGcFailure],
   on_warn : Option[(String) -> Unit],
   on_error : Option[(String) -> Unit],
+  cancelled : () -> Bool,
 ) -> (Bool, Bool) {
-  let packs = packs_counted(fs, repo_path)
-  let loose = loose_estimated(fs, repo_path)
+  let packs = packs_counted(fs, git_dir)
+  let loose = loose_estimated(fs, git_dir)
   let over = packs > GC_PACKS_MOST || loose > GC_LOOSE_MOST
   let partial = is_partial_clone(repo_path, git)
   let failing = failures.contains(repo_path)
@@ -880,12 +897,12 @@ fn keep_clone_objects(
     if partial || !over { return (false, false) }
     let rem = deadline_ms - read_clock()
     if rem <= 0L { return (true, false) }
-    let (kept, _) = roll_up_packs(fs, repo_path, git, rem, read_clock=Some(read_clock))
+    let (kept, _) = roll_up_packs(fs, repo_path, git, rem, read_clock=Some(read_clock), git_dir=Some(git_dir))
     return (true, kept)
   }
   let (ok, out, what) = if partial {
     let rem = deadline_ms - read_clock()
-    let (k, o) = if rem <= 0L { (false, "fatal: roll-up timed out") } else { roll_up_packs(fs, repo_path, git, rem, read_clock=Some(read_clock)) }
+    let (k, o) = if rem <= 0L { (false, "fatal: roll-up timed out") } else { roll_up_packs(fs, repo_path, git, rem, read_clock=Some(read_clock), git_dir=Some(git_dir)) }
     (k, o, "rolling up the packs failed in shared clone ")
   } else {
     let rem = deadline_ms - read_clock()
@@ -900,9 +917,9 @@ fn keep_clone_objects(
         "",
       )
     }
-    if !k {
+    if !k && !cancelled() {
       let rem_after = deadline_ms - read_clock()
-      if rem_after > 0L { let _ = roll_up_packs(fs, repo_path, git, rem_after, read_clock=Some(read_clock)) }
+      if rem_after > 0L { let _ = roll_up_packs(fs, repo_path, git, rem_after, read_clock=Some(read_clock), git_dir=Some(git_dir)) }
     }
     (k, o, "git gc --auto failed in shared clone ")
   }
@@ -910,6 +927,7 @@ fn keep_clone_objects(
     let _ = failures.remove(repo_path)
     return (true, true)
   }
+  if cancelled() { return (true, false) }
   let summary = summarize_git_error(out)
   let failure = match failures.get(repo_path) {
     Some(was) => RepoGcFailure::{ count: was.count + 1, first_at: was.first_at, error: summary, error_at: was.error_at }
@@ -928,8 +946,8 @@ fn keep_clone_objects(
       match tell {
         Some(f) => f(
           "shared clone maintenance keeps failing: " + repo_name + " failures=" + failure.count.to_string() +
-          " since=" + failure.first_at.to_string() + " packs=" + packs_counted(fs, repo_path).to_string() +
-          " loose=" + loose_estimated(fs, repo_path).to_string() + (if summary != "" { ": " + summary } else { "" }),
+          " since=" + failure.first_at.to_string() + " packs=" + packs_counted(fs, git_dir).to_string() +
+          " loose=" + loose_estimated(fs, git_dir).to_string() + (if summary != "" { ": " + summary } else { "" }),
         )
         None => ()
       }
@@ -939,11 +957,13 @@ fn keep_clone_objects(
   (true, false)
 }
 
-/// Runs `keep_shared_clone_packs` for every shared clone under `<data>/repos` (up to depth 4):
+/// Runs `keep_shared_clone_packs` for every shared clone and bare repo under `<data>/repos` (up to depth 4):
 /// - Pass 1 enforces `SHARED_REPO_CONFIG` and prunes day-old temp packs across all clones;
 /// - Pass 2 keeps each clone's objects in bounds (`keep_clone_objects`) within `round_budget_ms` with a round-robin
 ///   `cursor` and `daily_pending` so budget-truncated rounds resume without starving later clones or re-running
 ///   finished daily clones. `failures` (kept in `upkeep-state.json` by the caller) drops clones no longer found.
+/// `clones_active` (a clone being made) ends the round between clones; `cancelled` (the station stopping, which ends
+/// git under way too) also leaves the clone at hand as it was: its daily turn still pending, no failure kept or told.
 pub fn keep_all_shared_clone_packs(
   fs : FsPort,
   data_dir : String,
@@ -959,10 +979,11 @@ pub fn keep_all_shared_clone_packs(
   elapsed_ms : Option[() -> Int64] = None,
   daily_seed_pending : Option[Array[Bool]] = None,
   on_error : Option[(String) -> Unit] = None,
+  cancelled : () -> Bool = fn() -> Bool { false },
 ) -> Unit {
   if daily { match daily_seed_pending { Some(p) if p.length() > 0 => p[0] = true; _ => () } }
-  if clones_active() { return () }
-  let clones = discover_shared_clones(fs, data_dir)
+  if cancelled() || clones_active() { return () }
+  let clones = discover_shared_clones(fs, data_dir, with_bare=true)
   let found : Map[String, Bool] = Map::new()
   for c in clones { found.set(c.path, true) }
   for path in failures.keys() {
@@ -979,9 +1000,9 @@ pub fn keep_all_shared_clone_packs(
     match daily_seed_pending { Some(p) if p.length() > 0 => p[0] = false; _ => () }
   }
   for i in 0..<clones.length() {
-    if clones_active() { return () }
+    if cancelled() || clones_active() { return () }
     let c_daily = match daily_pending { Some(dp) => seed_daily || dp.contains(clones[i].path); None => seed_daily }
-    ensure_shared_clone_config_and_temp_packs(fs, clones[i].path, c_daily, git, now_ms)
+    ensure_shared_clone_config_and_temp_packs(fs, clones[i].path, clones[i].git_dir, c_daily, git, now_ms)
   }
   let read_clock = match elapsed_ms { Some(f) => f; None => fn() -> Int64 { 0L } }
   let start_wall = read_clock()
@@ -989,7 +1010,7 @@ pub fn keep_all_shared_clone_packs(
   let start_idx = match cursor { Some(c) if c.length() > 0 => c[0] % clones.length(); _ => 0 }
   let mut gc_ran = 0
   for offset in 0..<clones.length() {
-    if clones_active() { return () }
+    if cancelled() || clones_active() { return () }
     let idx = (start_idx + offset) % clones.length()
     let clone = clones[idx]
     let c_daily = match daily_pending { Some(dp) => dp.contains(clone.path); None => seed_daily }
@@ -1000,7 +1021,8 @@ pub fn keep_all_shared_clone_packs(
       return ()
     }
     let clone_deadline = if rem < REPO_GC_TIMEOUT_MS { round_deadline } else { now_clock + REPO_GC_TIMEOUT_MS }
-    let (ran, _) = keep_clone_objects(fs, clone.name, clone.path, c_daily, git, clone_deadline, read_clock, now_ms, failures, on_warn, on_error)
+    let (ran, _) = keep_clone_objects(fs, clone.name, clone.path, clone.git_dir, c_daily, git, clone_deadline, read_clock, now_ms, failures, on_warn, on_error, cancelled)
+    if cancelled() { return () }
     if ran { gc_ran = gc_ran + 1 }
     match daily_pending { Some(dp) => { let _ = dp.remove(clone.path) }; None => () }
     match cursor { Some(c) if c.length() > 0 => c[0] = (idx + 1) % clones.length(); _ => () }
