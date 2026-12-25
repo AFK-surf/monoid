@@ -282,6 +282,46 @@ test "overview paced: the copies are made once for a workspace's managers and on
   lw_rm(data)
 }
 
+test "overview paced: in one publication each workspace is told of its own S3 targets alone" (w : World) {
+  station_sys::set_world(w)
+  let data = lw_temp_dir(w, "paced-copies-own")
+  let db = b2_setup_db(data)
+  debug_assert(station_sys::mkdir_p(data + "/replica"), "mkdir replica")
+  let target = fn(id : String, bucket : String) -> String {
+    "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"endpoint\":\"https://s3.example.com\",\"region\":\"auto\",\"bucket\":\"" + bucket + "\",\"accessKeyId\":\"AKIA1234\",\"secretAccessKey\":\"secret\",\"encryptionKey\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"}"
+  }
+  // (w1 owns one kept from before targets had owners, w2 one of its own)
+  b2_write_json(data + "/config.json", "{\"backup\":{\"s3\":[" + target("old", "bucket-of-w1") + "]},\"workspaceBackups\":{\"owners\":{\"old\":\"w1\"},\"s3\":{\"w2\":[" + target("own", "bucket-of-w2") + "]}}}")
+  scope(w, fn(s : Scope) -> Unit {
+    let plane = host_mesh::PlaneInbox::new()
+    let exports : host_runtime::BoundedChan[host_upkeep::ExportAsk] = host_runtime::BoundedChan::new(4)
+    let copies = host_upkeep::CopiesHandle::start(w, s, data, plane, exports)
+    let owner = TurnOwner::{ ..wt_test_owner(data), copies: Some(copies) }
+    // (whichever is told first, and told again of what the publication kept)
+    for order in [["w1", "w2"], ["w2", "w1"]] {
+      let batch = overview_batch(w, db, data, base_codec::json_obj([]), None, Map::new())
+      for _ in 0..<2 {
+        for ws in order {
+          let other = if ws == "w1" { "w2" } else { "w1" }
+          for role in ["owner", "admin", "member"] {
+            let text = match build_overview_json(w, db, data, Some(ws), None, owner, viewer=Some(b2_viewer(role, ws, true)), batch=Some(batch)) {
+              Ready(ov) => base_codec::json_stringify(prop(ov, "copies"))
+              _ => panic("not ready")
+            }
+            if text.contains("bucket-of-" + other) { panic(ws + "'s " + role + " is told of " + other + "'s: " + text) }
+            if role != "member" && !text.contains("bucket-of-" + ws) { panic(ws + "'s " + role + " is not told of its own: " + text) }
+          }
+        }
+      }
+    }
+    copies.stop()
+    exports.close()
+    plane.input.close()
+  })
+  db.close()
+  lw_rm(data)
+}
+
 test "overview paced: what stands still is seen without the whole comparison, and never otherwise" {
   let base = "{\"a\":\"q\\\"},{\\\\\",\"disk\":{\"freeBytes\":500000000000,\"totalBytes\":651000000000},\"processes\":[{\"pid\":1,\"rssMb\":5}],\"profiles\":[{\"id\":\"p\",\"enabled\":true,\"check\":{\"checkedAt\":10}},{\"id\":\"q\"}],\"n\":[1,[2,{\"x\":\"]\"}]],\"last\":null}"
   let cases = [
