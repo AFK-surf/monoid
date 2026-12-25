@@ -1023,7 +1023,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             if i == 1 { register_local_door(routes,plane,local_token) }
             let door_tok = if i == 0 { agents_token } else { token }
             let drain_dl = if i == 0 { Some(agents_drain_deadlines) } else { None }
-            let result = host_http::serve_routes(w,carry,door_tok,fd,door,box,report,ready,routes,shown=shown,drain_deadlines=drain_dl,on_left=log_agents_left(w,"tcp"),write_carry=write_volatile_run_file)
+            let result = host_http::serve_routes(w,carry,door_tok,fd,door,box,report,ready,routes,shown=shown,drain_deadlines=drain_dl,on_left=log_agents_left(w,"tcp"),write_carry=write_volatile_run_file,on_idle=rest_status_db(db,door))
             match result { Err(e) => { host_upkeep::station_log_error(w, "http", "http door failed", [("error", base_codec::json_str(e))]); failed.store(1); host_runtime::cancel(token) }; Ok(_) => () }
             box.stop()
             if i == 0 { let _ = agents_done.send(true) }
