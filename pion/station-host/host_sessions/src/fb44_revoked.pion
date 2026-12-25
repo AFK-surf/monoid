@@ -395,6 +395,8 @@ fn try_switch_missing_profile_locally(
   key : String,
   now_ms : Int64,
   tried~ : Array[String] = [],
+  allow_cross_station~ : Bool = false,
+  skip_preturn~ : Bool = false,
 ) -> Option[Map[String, base_codec::Json]] {
   let pinned = !(sql_db::row_val(row, "profile_pinned") is Num(n, _) && n == 0.0)
   if pinned { return None }
@@ -411,17 +413,28 @@ fn try_switch_missing_profile_locally(
   let home = failover_home_ws(w_opt, owner.data)
   let (eff_listed, strict) = resolve_pool_scope(w_opt, db, cfg, owner.data, rt, model, listed, ws, home, console_only=is_console_only_mode(owner.borrow.share))
   let speed = text_column(row, "speed")
-  // Prefer a healthy local profile with free concurrency headroom; if all healthy local profiles are
-  // at their concurrency cap, fall back to `uncapped=true` (still enforcing ws, console_only, model,
-  // listed, strict, tried, login, quota, and circuit) so callers can queue cleanly on `cap_queue`
-  // instead of surfacing a misleading `noProfile` error.
-  let picked = match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, eff_tried, strict, exclude_key=key, moving=false, speed~) {
-    Ok(v) => Ok(v)
-    Err(_) => select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, eff_tried, strict, exclude_key=key, moving=false, uncapped=true, speed~)
+  let sub_first = allow_cross_station && !skip_preturn && handoff_auto_eligible(db, owner, row, key, false, now_ms) && !handoff_profile_is_billed_api(w_opt, cfg, owner.data, prof_id, rt)
+  // Prefer a healthy local subscription (free headroom first, then `uncapped=true` so callers queue
+  // cleanly on `cap_queue` instead of spending a billed key or surfacing `noProfile`). When
+  // `sub_first` is true, return `None` if no local subscription exists so the caller tries
+  // cross-station handoff for a free subscription before falling back to a local billed-per-use key.
+  let pick_pass = fn(only_paid : Bool) -> Result[(String, station_drivers::Profile), String] {
+    match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, eff_tried, strict, only_paid~, exclude_key=key, moving=false, speed~) {
+      Ok(v) => Ok(v)
+      Err(_) => select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, eff_tried, strict, only_paid~, exclude_key=key, moving=false, uncapped=true, speed~)
+    }
+  }
+  let picked = if sub_first {
+    pick_pass(true)
+  } else {
+    match pick_pass(true) {
+      Ok(v) => Ok(v)
+      Err(_) => pick_pass(false)
+    }
   }
   match picked {
     Ok((next_rt, next_p)) if next_rt != rt || next_p.id != prof_id => {
-      if next_rt != rt {
+      let switched = if next_rt != rt {
         match switch_session_runtime(db, cfg, key, row, next_rt, next_p.id, now_ms, from=Some(prof_id)) {
           Ok(1) => {
             row_switched(db, key, row, next_rt, next_p.id)
@@ -435,6 +448,15 @@ fn try_switch_missing_profile_locally(
           Some((updated, _)) => Some(updated)
           None => None
         }
+      }
+      match switched {
+        Some(updated) => {
+          if station_drivers::billed_per_use(next_p) {
+            cloud_notify_billed_fallback_for(w_opt, db, cfg, owner, key, ws, rt, prof_id, next_rt, next_p, now_ms)
+          }
+          Some(updated)
+        }
+        None => None
       }
     }
     _ => None
@@ -496,54 +518,69 @@ fn handle_open_failure_failover_outcome(
   for t in prior_tried { tried.push(t) }
   if !has_name(tried, prof_id) { tried.push(prof_id) }
   if is_missing_or_disabled_profile_error(err) {
-    match try_switch_missing_profile_locally(w_opt, db, owner, row, key, now_ms, tried~) {
-      Some(updated) => {
-        // Respect account concurrency caps when the rescued profile is currently full: enqueue on
-        // `cap_queue` and settle the unstarted turn instead of bypassing the cap via `begin_failover`.
-        let cfg = failover_disk_json(w_opt, owner.data + "/config.json").unwrap_or(base_codec::json_obj([]))
-        let home = failover_home_ws(w_opt, owner.data)
-        let next_rt = text_column(updated, "runtime")
-        let next_prof = text_column(updated, "profile")
-        let trig_t = if tid_live > 0L { Some(tid_live) } else { None }
-        match cap_check_and_enqueue(w_opt, db, owner, cfg, home, updated, key, next_rt, next_prof, false, now_ms, mirror_external=pending.is_some(), trigger_thread=trig_t) {
-          Some(admitted_prof) => {
-            let launch_row = if admitted_prof != next_prof {
-              match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
-                Ok(Some(r)) => r
-                _ => {
-                  updated.set("profile", base_codec::json_str(admitted_prof))
-                  updated
-                }
+    let skip_mark = owner.failover.handoff_skip_preturn.get(key).unwrap_or("")
+    let finish_local_switch = fn(updated : Map[String, base_codec::Json]) -> OpenFailoverOutcome {
+      // Respect account concurrency caps when the rescued profile is currently full: enqueue on
+      // `cap_queue` and settle the unstarted turn instead of bypassing the cap via `begin_failover`.
+      let cfg = failover_disk_json(w_opt, owner.data + "/config.json").unwrap_or(base_codec::json_obj([]))
+      let home = failover_home_ws(w_opt, owner.data)
+      let next_rt = text_column(updated, "runtime")
+      let next_prof = text_column(updated, "profile")
+      let trig_t = if tid_live > 0L { Some(tid_live) } else { None }
+      match cap_check_and_enqueue(w_opt, db, owner, cfg, home, updated, key, next_rt, next_prof, false, now_ms, mirror_external=pending.is_some(), trigger_thread=trig_t) {
+        Some(admitted_prof) => {
+          let launch_row = if admitted_prof != next_prof {
+            match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+              Ok(Some(r)) => r
+              _ => {
+                updated.set("profile", base_codec::json_str(admitted_prof))
+                updated
               }
-            } else {
-              updated
             }
-            let launch = PendingFailover::{ row: launch_row, turn, prompt, tried, pending, thread_id: tid_live, trigger_ts, on_start, unsupported_from }
-            return if begin_failover(w_opt, s_opt, engine, db, owner, key, launch, now_ms) { OpenFailoverOutcome::Launched } else { OpenFailoverOutcome::NotHandled }
+          } else {
+            updated
           }
-          None => {
-            settle_waiting_turn(db, owner, key, turn, "aborted", "queued: account at session cap", now_ms)
-            remember_cap_group(owner, updated, key)
-            if pending.is_none() && tid_live > 0L {
-              keep_auto(owner, key, text_column(updated, "profile"), ResumeWake(tid_live, station_drivers::GO_ON_AFTER_FAILOVER, false, None, ""))
-            }
-            return OpenFailoverOutcome::DeferredWithoutPrompt
+          let launch = PendingFailover::{ row: launch_row, turn, prompt, tried, pending, thread_id: tid_live, trigger_ts, on_start, unsupported_from }
+          if begin_failover(w_opt, s_opt, engine, db, owner, key, launch, now_ms) { OpenFailoverOutcome::Launched } else { OpenFailoverOutcome::NotHandled }
+        }
+        None => {
+          settle_waiting_turn(db, owner, key, turn, "aborted", "queued: account at session cap", now_ms)
+          remember_cap_group(owner, updated, key)
+          if pending.is_none() && tid_live > 0L {
+            keep_auto(owner, key, text_column(updated, "profile"), ResumeWake(tid_live, station_drivers::GO_ON_AFTER_FAILOVER, false, None, ""))
           }
+          OpenFailoverOutcome::DeferredWithoutPrompt
         }
       }
+    }
+    match try_switch_missing_profile_locally(w_opt, db, owner, row, key, now_ms, tried~, allow_cross_station=true, skip_preturn=skip_mark == "skip") {
+      Some(updated) => return finish_local_switch(updated)
       None => ()
     }
     let pinned = !(sql_db::row_val(row, "profile_pinned") is Num(n, _) && n == 0.0)
     if pinned || tried.length() > station_sessions::MODEL_UNSUPPORTED_TRIED_MOST { return OpenFailoverOutcome::NotHandled }
-    let skip_mark = owner.failover.handoff_skip_preturn.get(key).unwrap_or("")
-    if skip_mark != "skip" && handoff_auto_eligible(db, owner, row, key, false, now_ms) {
-      match try_submit_cross_station_handoff(w_opt, db, owner, key, "pre_turn_exhausted", "", now_ms, turn, err, fail_kind, None, subscription_only=true) {
-        Ok(_) => {
-          owner.release_slot(key)
-          settle_waiting_turn(db, owner, key, turn, "aborted", "handoff: profile unavailable locally", now_ms)
-          return OpenFailoverOutcome::DeferredWithoutPrompt
+    let mut handoff_submit_failed = false
+    if skip_mark != "skip" {
+      if handoff_auto_eligible(db, owner, row, key, false, now_ms) {
+        match try_submit_cross_station_handoff(w_opt, db, owner, key, "pre_turn_exhausted", "", now_ms, turn, err, fail_kind, None, subscription_only=true) {
+          Ok(_) => {
+            owner.release_slot(key)
+            settle_waiting_turn(db, owner, key, turn, "aborted", "handoff: profile unavailable locally", now_ms)
+            return OpenFailoverOutcome::DeferredWithoutPrompt
+          }
+          Err(e) => {
+            log_handoff_refusal(w_opt, key, "pre_turn_profile_unavailable", e)
+            handoff_submit_failed = true
+          }
         }
-        Err(e) => log_handoff_refusal(w_opt, key, "pre_turn_profile_unavailable", e)
+      } else if handoff_session_has_active_jobs(db, key) {
+        log_handoff_refusal(w_opt, key, "pre_turn_profile_unavailable", "active_jobs")
+      }
+    }
+    if handoff_submit_failed {
+      match try_switch_missing_profile_locally(w_opt, db, owner, row, key, now_ms, tried~, allow_cross_station=false) {
+        Some(updated) => return finish_local_switch(updated)
+        None => ()
       }
     }
     return OpenFailoverOutcome::NotHandled

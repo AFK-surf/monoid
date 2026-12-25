@@ -1100,7 +1100,7 @@ fn handle_cross_station_handoff_done(
                   } else {
                     outcome.error
                   }
-                  let _ = post_retry_failure_notice_checked(w, db, outcome.key, tid, user_err, fail_kind=outcome.fail_kind, language=Some(host_upkeep::config_lang(w, data)))
+                  let _ = post_retry_failure_notice_checked(w, db, outcome.key, tid, user_err, fail_kind=outcome.fail_kind, language=Some(host_upkeep::config_lang(w, data)), failed_turn=outcome.turn)
                 }
               }
               _ => ()
