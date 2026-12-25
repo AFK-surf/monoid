@@ -701,6 +701,8 @@ pub fn session_transcript_length(
   data : String,
   key : String,
 ) -> Option[Int64] {
+  let unread = state.client.unread()
+  let whole = fn() -> Bool { state.client.going().is_ok() && state.client.unread() == unread }
   match transcripts_of(db, state, data, base_codec::json_str(key)) {
     Ok(Some((_, paths))) => match builders_search::chain_of(
       state.tx_cache,
@@ -709,10 +711,11 @@ pub fn session_transcript_length(
       paths,
       Some(builders_search::marks_dir(state.sep, data)),
     ) {
-      Ok(chain) => Some(builders_search::length_of(chain).to_int64())
-      Err(_) => None
+      // (files a stop kept from being found, or that could not be read, are no transcript of no entries)
+      Ok(chain) if whole() => Some(builders_search::length_of(chain).to_int64())
+      _ => None
     }
-    Ok(None) => Some(0L)
-    Err(_) => None
+    Ok(None) if whole() => Some(0L)
+    _ => None
   }
 }

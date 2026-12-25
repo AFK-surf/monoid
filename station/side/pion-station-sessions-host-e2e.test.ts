@@ -1683,7 +1683,7 @@ rl.on("line", async (line) => {
       step = `create_${runtime}`;
       const bodyObj: Record<string, unknown> = { title: `Wave4 ${runtime}`, runtime };
       if (opts?.model) bodyObj.model = opts.model;
-      if (opts?.effort) bodyObj.effort = opts.effort;
+      // (its level is put in the store below: a mock account reports none, and a level no account offers is refused)
       const cr = await adminCall(admin1, "POST", "/sessions", { "content-type": "application/json" }, Buffer.from(JSON.stringify(bodyObj)));
       assert.ok(cr.status === 200 || cr.status === 201, `${runtime} create failed: ${cr.body}`);
       const obj = JSON.parse(cr.body);

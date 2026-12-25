@@ -1,4 +1,5 @@
 import "host_native"
+import "host_upkeep"
 import "base_codec"
 import "crypto"
 import "host_connects"
@@ -422,14 +423,18 @@ fn decision_transport(c : DecisionConn, model : String) -> DecisionConfig {
   }
 }
 
-fn decision_fingerprint_fs(data : String, profile : base_codec::Json) -> String {
+fn decision_fingerprint_fs(data : String, entry : base_codec::Json) -> String {
+  let profile = host_upkeep::pool_run_profile(entry)
   let c = decision_connection_fs(data, profile)
   let c_json = match c {
     Some(conn) => base_codec::json_arr([base_codec::json_str(conn.base), base_codec::json_str(conn.key), base_codec::json_str(conn.provider)])
     None => base_codec::json_null()
   }
   let disabled = if field(profile, "modelPolicy") == "allowlist" {
-    base_codec::json_arr([base_codec::json_str("allowlist"), strs_json(station_drivers::profile_allowed_models(profile).unwrap_or([]))])
+    let list = [base_codec::json_str("allowlist"), strs_json(station_drivers::profile_allowed_models(profile).unwrap_or([]))]
+    let off = station_drivers::profile_models_off_here(profile)
+    if off.length() > 0 { list.push(strs_json(off)) }
+    base_codec::json_arr(list)
   } else { match prop(profile, "disabledModels") { Arr(xs) => base_codec::json_arr(xs); _ => base_codec::json_arr([]) } }
   let named = match prop(profile, "models") { Arr(xs) if xs.length() > 0 => base_codec::json_arr(xs); _ => base_codec::json_arr([]) }
   let payload = base_codec::json_arr([
@@ -477,7 +482,7 @@ fn dec_model_disabled(profile : base_codec::Json, model : String) -> Bool {
   if field(profile, "modelPolicy") == "allowlist" {
     return station_drivers::profile_model_disabled_for(driver_profile_of_json(profile), "", model)
   }
-  string_items(prop(profile, "disabledModels")).contains(model)
+  string_items(prop(host_upkeep::pool_run_profile(profile), "disabledModels")).contains(model)
 }
 
 fn capability_json(state : String, detail : String, reason : String, model : Option[String], provider : Option[String], models : Array[String], fp : String) -> base_codec::Json {

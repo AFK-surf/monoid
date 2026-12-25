@@ -365,6 +365,7 @@ fn profile_runtimes(p : base_codec::Json) -> Array[String] {
 // over its last check): its access whole (an API provider's catalog is its provider's), the models it lists and its
 // own, none disabled, a closed catalog's no longer run left out, what its check found added.
 fn connect_profile(p : base_codec::Json, runtime : String, checks : Map[String,base_codec::Json]) -> station_drivers::Profile {
+  let p = host_upkeep::pool_run_profile(p)
   let named = field(p,"model")
   let prof = station_drivers::Profile::{..driver_profile_of_json(p),runtime:profile_own_runtime(p,runtime),models:string_items(prop(p,"models")),disabled_models:string_items(prop(p,"disabledModels")),model:if named == "" { None } else { Some(named) }}
   live_catalog_of(prof,checks.get(field(p,"id")).unwrap_or(base_codec::json_null()))

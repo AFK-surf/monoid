@@ -493,7 +493,8 @@ fn stats_row_day_ge(row : base_codec::Json, from_day : String) -> Result[Bool, S
 // `valid()` before applying, and streams `stats_age_each_candidate` inside the write transaction. `usage_scope`: the stations
 // whose usage was read when not every station's was (stats.ts `spentBy`): a usage row of another is kept.
 // `write_cache`: what the builder's kept connection keeps of the index between builds (comma_index_write_cache.pion),
-// taken only while it stands and changed only by a transaction that commits.
+// taken only while it stands and changed only by a transaction that commits. `settled`: the rows given found unchanged as
+// they came, their bodies let go (comma_index_settled.pion).
 fn comma_prepare_and_apply_stats(
   idb : sql_db::Db,
   stats : RevIndex,
@@ -509,6 +510,7 @@ fn comma_prepare_and_apply_stats(
   task_drop : Option[CommaTaskDrop] = None,
   usage_scope : Option[Array[String]] = None,
   write_cache : Option[IndexDbWriteCache] = None,
+  settled : Option[BuildSettled] = None,
 ) -> Result[Option[(Int, Int)], String] {
   let read_ok = fn(row : base_codec::Json) -> Bool { !unread.contains(field(row, "station")) }
   let usage_read = fn(row : base_codec::Json) -> Bool { match usage_scope { None => read_ok(row); Some(sc) => sc.contains(field(row, "station")) } }
@@ -517,8 +519,9 @@ fn comma_prepare_and_apply_stats(
   // (`task_gone` told by a row's station alone, where that settles it)
   let task_station_decision = match task_drop {
     Some(d) => d.station_decision
-    None => fn(at : String, _hex : String, _task_eq_key : Bool) -> Option[Bool] { Some(!unread.contains(at)) }
+    None => fn(at : String, _named : Option[Bool]) -> Option[Bool] { Some(!unread.contains(at)) }
   }
+  let task_named = match task_drop { Some(d) => d.named; None => [] }
   let mut installed = false
   let mut retry_ms : Int64 = 25L
   let mut version : Option[Int64] = None
@@ -563,17 +566,18 @@ fn comma_prepare_and_apply_stats(
               Ok(ge && usage_read(row))
             }),
             cache=match cache { Some(c) => Some(c.stats); None => None },
+            settled=match settled { Some(s) => Some(s.stats); None => None },
           )?
         } else {
-          stats.write(stats_rows, fn(_row : base_codec::Json) -> Bool { false }, scan=false, cache=match cache { Some(c) => Some(c.stats); None => None })?
+          stats.write(stats_rows, fn(_row : base_codec::Json) -> Bool { false }, scan=false, cache=match cache { Some(c) => Some(c.stats); None => None }, settled=match settled { Some(s) => Some(s.stats); None => None })?
         }
         let gone = match task_drop { Some(d) => d.candidates(t)?; None => None }
         // (every active Task row looked at: kept as the one scope of the tasks' cache)
         let walk_task = match (cache, gone) {
-          (Some(c), None) => task_scope_each(t, tasks, c.tasks, task_station_decision)?
+          (Some(c), None) => task_scope_each(t, tasks, c.tasks, task_station_decision, task_named)?
           _ => None
         }
-        let tc = tasks.write(task_rows, task_gone, candidates=gone, scope_candidates=walk_task, cache=match cache { Some(c) => Some(c.tasks); None => None })?
+        let tc = tasks.write(task_rows, task_gone, candidates=gone, scope_candidates=walk_task, cache=match cache { Some(c) => Some(c.tasks); None => None }, settled=match settled { Some(s) => Some(s.tasks); None => None })?
         Ok(Some((sc, tc)))
       }, index_db_err)
       match (res, write_cache, seen) {
@@ -673,7 +677,7 @@ fn stats_scope_each(
   from_day : String,
   usage_scope : Option[Array[String]],
   unread : Array[String],
-) -> Result[(Option[(Map[String, Bool], (String) -> Unit, (String, () -> String) -> Unit, () -> Bool) -> Result[Unit, String]], Option[((String, () -> String) -> Unit) -> Result[Unit, String]]), String] {
+) -> Result[(Option[(GivenKeys, (String) -> Unit, (String, () -> String) -> Unit, () -> Bool) -> Result[Unit, String]], Option[((String, () -> String) -> Unit) -> Result[Unit, String]]), String] {
   let selected = stats_age_scope(usage_scope)
   let key = index_scope_key(from_day, selected)
   let day_key = stats_age_day_key(from_day)
@@ -688,7 +692,7 @@ fn stats_scope_each(
   match cache.covering_scope(key, day_key, selected) {
     Some(s) => {
       if own && (usage_scope is Some(_) || unread.length() == 0) { return Ok((Some(cache.each_of(t, stats.name, s)), None)) }
-      return Ok((Some(cache.each_of(t, stats.name, s, age_skip=Some(skip), places=s.places_from(day_key))), None))
+      return Ok((Some(cache.each_of(t, stats.name, s, age_skip=Some(skip), places=s.places_from(cache.names, day_key))), None))
     }
     None => ()
   }
@@ -698,7 +702,7 @@ fn stats_scope_each(
   if !cache.is_overflow_scope(key) {
     if cache.load_scope(t, stats_age_candidates_sql(which, true), params, key, false, selected, day_key, track_stats_age=true)? {
       match cache.scope_of(key) {
-        Some(s) => return Ok((Some(if usage_scope is None && unread.length() > 0 { cache.each_of(t, stats.name, s, age_skip=Some(skip), places=s.places_from(day_key)) } else { cache.each_of(t, stats.name, s) }), None))
+        Some(s) => return Ok((Some(if usage_scope is None && unread.length() > 0 { cache.each_of(t, stats.name, s, age_skip=Some(skip), places=s.places_from(cache.names, day_key)) } else { cache.each_of(t, stats.name, s) }), None))
         None => ()
       }
     }
@@ -708,9 +712,8 @@ fn stats_scope_each(
       let hex = cur.str(1)
       look(hex, fn() -> String {
         let body = cur.str(2)
-        if !cache.digests.contains(hex) && cache.digests.length() < cache.digest_most {
-          cache.keep_digest(hex, cache.digest_of(body))
-        }
+        let k = cache.seeds.key_of_hex(hex)
+        if cache.digest(k) is None { cache.keep_digest(k, cache.digest_of(body)) }
         body
       })
     }))
@@ -724,10 +727,11 @@ fn task_scope_each(
   t : sql_db::Db,
   tasks : RevIndex,
   cache : TableWriteCache,
-  station_decision : (String, String, Bool) -> Option[Bool],
-) -> Result[Option[(Map[String, Bool], (String) -> Unit, (String, () -> String) -> Unit, () -> Bool) -> Result[Unit, String]], String] {
+  station_decision : (String, Option[Bool]) -> Option[Bool],
+  named : Array[String],
+) -> Result[Option[(GivenKeys, (String) -> Unit, (String, () -> String) -> Unit, () -> Bool) -> Result[Unit, String]], String] {
   match cache.scope_of(INDEX_TASK_SCOPE) {
-    Some(s) => return Ok(Some(cache.each_of(t, tasks.name, s, station_decision=Some(station_decision))))
+    Some(s) => return Ok(Some(cache.each_of(t, tasks.name, s, station_decision=Some(station_decision), refs=named)))
     None => ()
   }
   if cache.is_overflow_scope(INDEX_TASK_SCOPE) {
@@ -735,7 +739,7 @@ fn task_scope_each(
   }
   let sql = "SELECT rowid AS id, lower(hex(CAST(key AS BLOB))) AS k, json FROM " + tasks.name + " WHERE removed IS 0 ORDER BY rowid"
   if cache.load_scope(t, sql, [], INDEX_TASK_SCOPE, true, None, "", track_station=true)? {
-    match cache.scope_of(INDEX_TASK_SCOPE) { Some(s) => return Ok(Some(cache.each_of(t, tasks.name, s, station_decision=Some(station_decision)))); None => () }
+    match cache.scope_of(INDEX_TASK_SCOPE) { Some(s) => return Ok(Some(cache.each_of(t, tasks.name, s, station_decision=Some(station_decision), refs=named))); None => () }
   }
   Ok(None)
 }

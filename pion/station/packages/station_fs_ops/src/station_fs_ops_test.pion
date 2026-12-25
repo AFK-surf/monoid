@@ -806,3 +806,21 @@ test "lstat keeps whole milliseconds when Node time rounds up" (w : World) {
   check(js(field(st, "mtimeMs")) == "1797952595111", "Node mtime")
   check(js(field(st, "mtimeFloorMs")) == "1797952595110", "whole milliseconds")
 }
+
+test "with tell, what is there and cannot be looked at says why, and what is not there is null" (w : World) {
+  if is_win() { return }
+  let dir = tmp(w)
+  // (a link to itself: no one looks through it, root neither)
+  let loop_ = p(dir, "loop")
+  let _ = ok(w, "fs.symlink", args([("target", jstr(loop_)), ("path", jstr(loop_))]))
+  for op in ["fs.stat", "fs.meta", "fs.readdir", "fs.realpath", "fs.read", "fs.bytes"] {
+    let ask = fn(path : String, tell : Bool) -> Result[base_codec::Json, String] {
+      run(w, z(), op, args([("path", jstr(path)), ("tell", base_codec::json_bool(tell))]), None)
+    }
+    check(ask(loop_, false) is Ok(Null), op + " as it was")
+    check(ask(loop_, true) is Err(_), op + " says why")
+    check(ask(p(dir, "none"), true) is Ok(Null), op + " of nothing")
+    check(ask(p(p(dir, "none"), "none"), true) is Ok(Null), op + " under nothing")
+  }
+  let _ = fs::remove_all(w, dir)
+}

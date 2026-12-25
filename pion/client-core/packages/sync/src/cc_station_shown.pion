@@ -1,0 +1,75 @@
+// What a page or an edit asks of a station taken for down: its stream dialled again at once and one read let through,
+// the rest kept (`ScreensStore.wanted`) till the station answers anything or its stream opens. Any other link, one that
+// may answer, is asked as ever. The cloud's word that it is offline is taken while the cloud is reached: then only the
+// station's own page tries it.
+
+/// How long after a try that nothing answered a station taken for down is asked nothing more for what is shown.
+pub let SHOWN_RETRY_MS : Int64 = 30000L
+
+/// Whether its station is taken for down and only a dial can tell: not one refused for a lock, answered no, asleep on
+/// the Hub or costly to open again, nor one whose stream does not run.
+fn StationEvents::taken_down(self : StationEvents) -> Bool {
+  let down = self.link.state == "offline" || (self.link.state == "connecting" && self.link.last == Some("offline"))
+  down && self.is_running() && !self.stopped && !self.paused_for_admission && !self.link.lock && !self.woke.hub_sleeping && self.woke.costly_streak <= 1
+}
+
+/// Whether something shown may be read of its station now. One taken for down is tried: its stream's wait ended and this
+/// read let through, once in `SHOWN_RETRY_MS` unless that try was answered.
+fn StationEvents::shown_may_read(self : StationEvents, now : Int64) -> Bool {
+  if !self.taken_down() { return true }
+  match self.woke.shown_at {
+    Some(at) => {
+      let answered = match self.woke.answered_at { Some(heard) => heard >= at; None => false }
+      // (a clock set back since: that try is no word on now)
+      if !answered && now >= at && now - at < SHOWN_RETRY_MS { return false }
+    }
+    None => ()
+  }
+  self.woke.shown_at = Some(now)
+  self.woke.shown_woke = true
+  self.wake_back_wait()
+  true
+}
+
+/// Whether `kind` (`screens`, `terminals`, `transfers`, `inbox`) may be read of `st` now, else kept wanted.
+/// `named`: the page is this station's own, so tried though the cloud says it is offline. One let through stays wanted
+/// till it is answered, so one that fails is read as the stream opens.
+fn ClientCore::station_shown_read(self : ClientCore, kind : String, st : String, named : Bool = false) -> Bool {
+  let events = match self.station_events(st) {
+    Some(ev) if ev.taken_down() && self.station_read_open(st) && self.station_transport_of(st).is_some() => ev
+    _ => return true
+  }
+  self.screens.wanted.set(screens_key(kind, st), true)
+  (named || !events.is_cloud_offline() || events.cloud_is_down()) && events.shown_may_read(self.rt.now())
+}
+
+/// The person's edit of the inbox brought to station `address`, `sub`'s in `ws`. One taken for down is asked for an edit
+/// no oftener than for a page: owed meanwhile, as a carry that failed is, and carried once that one is answered, which may
+/// have been sent before this edit (`wanted` said false).
+fn ClientCore::inbox_carry_edit(self : ClientCore, ws : String, sub : String, address : String) -> Unit {
+  if self.station_shown_read("inbox", address) { return self.inbox_carry(address) }
+  self.inbox_mark_needed(address)
+  self.inbox_mark(ws, sub, true, present::choose_station_id(address), true)
+  self.screens.wanted.set(screens_key("inbox", address), false)
+}
+
+/// Station `st`, taken for down, answered `path`: what else was kept wanted of it and is shown still is read now, its
+/// stream open or not.
+fn ClientCore::station_shown_answered(self : ClientCore, st : String, path : String) -> Unit {
+  match self.station_events(st) {
+    Some(ev) if ev.taken_down() => ()
+    _ => return
+  }
+  for each in [("screens", "/screens"), ("terminals", "/terminals"), ("transfers", "/drive/transfers"), ("inbox", "/inbox-state")] {
+    let (kind, asked) = each
+    let k = screens_key(kind, st)
+    let let_through = match self.screens.wanted.get(k) { Some(on) => on; None => continue }
+    self.screens.wanted.remove(k)
+    if path == asked && let_through { continue }
+    match kind {
+      "transfers" => if self.drive_transfers_in_use(st) { self.read_drive_transfers(st) }
+      "inbox" => self.inbox_carry(st)
+      _ => self.station_memory_read_or_owe(kind, st)
+    }
+  }
+}

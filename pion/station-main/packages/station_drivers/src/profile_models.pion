@@ -14,6 +14,15 @@ pub fn profile_allowed_models(config : base_codec::Json) -> Option[Array[String]
   Some(out)
 }
 
+/// Where a profile as it runs here says `Profile::models_off_here` (sessions/config.ts `poolLocalDisabledModels`):
+/// never written to config.json.
+pub let MODELS_OFF_HERE : String = "poolLocalDisabledModels"
+
+pub fn profile_models_off_here(config : base_codec::Json) -> Array[String] {
+  if station_common::json_str_field(config, "modelPolicy") != Some("allowlist") { return [] }
+  station_common::json_str_list(config, MODELS_OFF_HERE)
+}
+
 fn concrete_keys(p : Profile, runtime : String, model : String) -> Array[String] {
   let runtimes = profile_runtimes(p)
   station_sessions::concrete_model_keys(model,
@@ -58,6 +67,7 @@ pub fn profile_model_disabled_for(p : Profile, runtime : String, model : String)
   match p.allowed_models {
     Some(allowed) => {
       let keys = concrete_keys(p, runtime, model)
+      for id in p.models_off_here { if keys.contains(station_sessions::concrete_model_key(id)) { return true } }
       for id in allowed { if keys.contains(station_sessions::concrete_model_key(id)) { return false } }
       return true
     }

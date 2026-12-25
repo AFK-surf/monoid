@@ -442,8 +442,12 @@ pub fn resolve_profile_models(subscription : Bool, profile_json : base_codec::Js
   if station_common::json_str_field(profile_json, "modelPolicy") == Some("allowlist") {
     let permitted : Map[String, Bool] = Map::new()
     for m in station_common::json_str_list(profile_json, "allowedModels") { permitted.set(concrete_model_key(m), true) }
+    let off_here : Map[String, Bool] = Map::new()
+    for m in station_common::json_str_list(profile_json, "poolLocalDisabledModels") { off_here.set(concrete_model_key(m), true) }
     let accepts = fn(m : String) -> Bool {
-      for k in concrete_model_keys(m, is_acp, is_agy, is_devin) { if permitted.contains(k) { return true } }
+      let keys = concrete_model_keys(m, is_acp, is_agy, is_devin)
+      for k in keys { if off_here.contains(k) { return false } }
+      for k in keys { if permitted.contains(k) { return true } }
       false
     }
     let kept : Array[String] = []

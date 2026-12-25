@@ -170,7 +170,7 @@ fn live_catalog_of(prof : station_drivers::Profile, check : base_codec::Json) ->
   let as_json = fn(xs : Array[String]) -> base_codec::Json { let out : Array[base_codec::Json] = []; for x in xs { out.push(base_codec::json_str(x)) }; base_codec::json_arr(out) }
   let fields = [("models", as_json(prof.models)), ("disabledModels", as_json(prof.disabled_models))]
   match prof.allowed_models {
-    Some(models) => { fields.push(("modelPolicy", base_codec::json_str("allowlist"))); fields.push(("allowedModels", as_json(models))) }
+    Some(models) => { fields.push(("modelPolicy", base_codec::json_str("allowlist"))); fields.push(("allowedModels", as_json(models))); fields.push((station_drivers::MODELS_OFF_HERE, as_json(prof.models_off_here))) }
     None => ()
   }
   let resolved = station_sessions::resolve_profile_models(

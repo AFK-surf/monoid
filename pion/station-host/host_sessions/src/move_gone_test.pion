@@ -6,9 +6,10 @@ import "host_upkeep"
 import "station_ops"
 import "station_sys"
 
-// The mesh of st-a, whose `st-b` ends the asks numbered in `ends` (from 0) as said there and answers the others.
-fn mgt_mesh(s : Scope, plane : host_mesh::PlaneInbox, asked : Channel[String], ends : Array[String]) -> Unit {
+// The mesh of st-a, whose `st-b` ends the asks in turn as `said` says (words by spaces) and answers the others.
+fn mgt_mesh(s : Scope, plane : host_mesh::PlaneInbox, asked : Channel[String], said : String) -> Unit {
   spawn(s, fn() -> Unit {
+    let ends = said.split(" ")
     let ok = fn(raw : String) -> Result[host_mesh::PeerAnswer, String] {
       Ok(host_mesh::PeerAnswer::of(match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) }, None))
     }
@@ -46,15 +47,15 @@ fn MgtCase::ask(self : MgtCase, plane : host_mesh::PlaneInbox, method : String) 
 
 fn MgtCase::asks(self : MgtCase) -> String {
   let out : Array[String] = []
-  while true { match self.asked.try_recv() { Some(m) => out.push(m); None => break } }
+  while true { match self.asked.try_recv() { Ok(Some(m)) => out.push(m); _ => break } }
   out.join(" ")
 }
 
-fn mgt(w : World, ends : Array[String], body : (MgtCase) -> Unit) -> Unit {
+fn mgt(w : World, said : String, body : (MgtCase) -> Unit) -> Unit {
   station_sys::set_world(w)
-  scope(fn(s) {
+  scope(w, fn(s : Scope) -> Unit {
     let c = MgtCase::{ plane: host_mesh::PlaneInbox::new(), asked: Channel::new(32) }
-    mgt_mesh(s, c.plane, c.asked, ends)
+    mgt_mesh(s, c.plane, c.asked, said)
     body(c)
     c.plane.input.close()
   })
@@ -63,7 +64,7 @@ fn mgt(w : World, ends : Array[String], body : (MgtCase) -> Unit) -> Unit {
 let MGT_GONE : String = "There does not answer: nothing more is asked of it in this move. Move again once it is up."
 
 test "move-gone: a station whose connection is gone twice in a turn is asked nothing more until the turn ends, and is said so by name" (w : World) {
-  mgt(w, ["gone", "gone"], fn(c) {
+  mgt(w, "gone gone", fn(c) {
     let turn = c.plane.in_turn()
     debug_assert(c.ask(turn, "handover.begin") == MGT_GONE, "the chat under way: the station's own words")
     debug_assert(c.asks() == "handover.begin handover.begin", "dialed anew once")
@@ -77,7 +78,7 @@ test "move-gone: a station whose connection is gone twice in a turn is asked not
 }
 
 test "move-gone: a request whose connection was gone once is sent again and the turn goes on" (w : World) {
-  mgt(w, ["gone", "ok", "stopping", "ok", "refused"], fn(c) {
+  mgt(w, "gone ok stopping ok refused", fn(c) {
     let turn = c.plane.in_turn()
     debug_assert(c.ask(turn, "handover.begin") == "ok", "sent again")
     debug_assert(c.ask(turn, "handover.rows") == "ok", "its process handing over: asked again")
@@ -88,7 +89,7 @@ test "move-gone: a request whose connection was gone once is sent again and the 
 }
 
 test "move-gone: out of a turn a request is asked once and the next one goes out as ever" (w : World) {
-  mgt(w, ["gone"], fn(c) {
+  mgt(w, "gone", fn(c) {
     debug_assert(c.ask(c.plane, "move.open") == "the other station did not answer: try again once it answers", "said so")
     debug_assert(c.ask(c.plane, "move.open") == "ok", "asked again")
     debug_assert(c.asks() == "move.open move.open", "one ask each")

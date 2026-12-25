@@ -1,0 +1,63 @@
+// The station's Chrome, a Farview host and a member's terminal run at a lower CPU priority than the station; a Chrome a
+// person signs in with runs as the station does (chrome.ts `chromeLaunchCommand`). Each fake here says its niceness.
+
+import "host_runtime"
+import "proc"
+import "station_sys"
+
+fn bnt_script(path : String, text : String) -> String {
+  debug_assert(station_sys::write_file_atomic(path, ("#!/bin/sh\n" + text + "\n").to_bytes(), 493), "script " + path)
+  path
+}
+
+// What `ps -o nice=` said: below 0 where the tests themselves run above the usual priority, as GitHub's Macs run a job.
+fn bnt_nice_of(said : String) -> Int {
+  let text = said.trim()
+  let below = text.starts_with("-")
+  let digits = (if below { text.slice(1, text.length()) } else { text }).to_bytes()
+  debug_assert(digits.length() > 0, "no niceness: " + said)
+  let mut n = 0
+  for i in 0..<digits.length() {
+    let d = digits[i].to_int() - 0x30
+    debug_assert(d >= 0 && d <= 9, "no niceness: " + said)
+    n = n * 10 + d
+  }
+  if below { -n } else { n }
+}
+
+fn bnt_said(path : String) -> Int {
+  match station_sys::read_file_strict(path) { Ok(b) => bnt_nice_of(b.to_string()); Err(_) => panic("nothing said at " + path) }
+}
+
+test "a niceness is read with its sign" {
+  debug_assert(bnt_nice_of("-10\n") == -10 && bnt_nice_of("  0\n") == 0 && bnt_nice_of(" 10\n") == 10, "as ps says it")
+}
+
+test "the station's browser and members' terminals run lower than the station, a sign-in's browser as it does" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let dir = make_temp_dir("nice")
+  let own_child = match proc::child_spawn(w, ["/bin/sh", "-c", "ps -o nice= -p $$ >" + dir + "/own"], proc::spawn_options()) { Ok(c) => c; Err(e) => panic(e.to_string()) }
+  let _ = proc::child_wait(w, own_child)
+  let own = bnt_said(dir + "/own")
+  let lower = if own + 10 > 19 { 19 } else { own + 10 }
+  for at in [("station", true, lower), ("account", false, own)] {
+    let (name, is_lower, want) = at
+    let home = dir + "/" + name
+    debug_assert(station_sys::mkdir_p(home + "/profile"), "profile")
+    let said = home + "/said"
+    let bin = bnt_script(home + "/chrome", "ps -o nice= -p $$ >" + said + "\nprintf '9222\\n/devtools/browser/a1\\n' >" + home + "/profile/DevToolsActivePort\nexec sleep 60")
+    // (seen, then refused: ended)
+    let got = chrome_launch(w, home, home, "profile", home + "/profile", bin, [], true, host_runtime::CancelToken::new(), fn(_p : ChromeProcess, _port : Int) -> Result[Unit, String] { Err("seen") }, lower=is_lower)
+    debug_assert(got is Err("seen"), name + "'s browser came up: " + (match got { Ok(_) => "kept"; Err(e) => e }))
+    debug_assert(bnt_said(said) == want, name + "'s browser: " + bnt_said(said).to_string() + ", wanted " + want.to_string())
+  }
+  let host = bnt_script(dir + "/farview", "ps -o nice= -p $$ >" + dir + "/farview.said")
+  let opts = station_sys::SpawnOptions::{ program: host, args: [], cwd: dir, env: None, new_pgid: true, strip_malloc_space_efficient: false, pipe_stdin: false, pipe_stdout: false, pipe_stderr: false }
+  let marker = Mutex::new([""])
+  farview_scoped(w, "", dir, opts, host_runtime::CancelToken::new(), host_runtime::CancelToken::new(), clock_monotonic_us() + 10000000L, None, AtomicInt::new(0), marker, AtomicInt::new(0))
+  debug_assert(bnt_said(dir + "/farview.said") == lower, "Farview's host")
+  let term = bnt_script(dir + "/runner", "ps -o nice= -p $$ >" + dir + "/term.said")
+  debug_assert(spawn_term_runner_inner(w, "", dir, "term-1", dir, [term], fn() -> Bool { true }).is_err(), "a runner that says no ready line")
+  debug_assert(bnt_said(dir + "/term.said") == lower, "a member's terminal")
+}

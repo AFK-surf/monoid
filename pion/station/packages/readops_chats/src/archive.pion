@@ -966,6 +966,21 @@ fn num_arg(v : Option[base_codec::Json]) -> Double {
   }
 }
 
+/// `store.ts` `recentConversations`.
+pub fn recent_conversations(
+  db : sql_db::Db,
+  home : Option[String],
+  keep : Int,
+) -> Result[Map[String, Bool], readops_core::ReadError] {
+  if keep <= 0 {
+    return Ok(Map::new())
+  }
+  match db.all(readops_core::SHOWN_SESSIONS_SQL, []) {
+    Ok(rs) => Ok(recent_conversations_of(rs, home, keep))
+    Err(e) => Err(readops_core::map_sql_err(e))
+  }
+}
+
 /// `store.ts` `recentConversations` of the live sessions' rows, in any order: read in their keys' order, as the
 /// store reads them, the first of a conversation giving its workspace.
 pub fn recent_conversations_of(

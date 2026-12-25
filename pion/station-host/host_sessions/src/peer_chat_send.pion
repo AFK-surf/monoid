@@ -216,7 +216,13 @@ fn peer_opening(
   let row = source?
   let opener_by = resolved_opener?
   let copy = if preset=="" { base_codec::json_null() } else {
-    match preset_row { Some(p) => peer_preset_copy(p,field(cloud,"station")); None => return Err("unknown preset: "+preset) }
+    match preset_row {
+      Some(p) => {
+        if preset_station_refusal(p,station) is Some(why) { return Err(why) }
+        preset_copy_for(p,field(cloud,"station"),station,fn(id : String) -> String { local_device_station_name(cloud,id) })
+      }
+      None => return Err("unknown preset: "+preset)
+    }
   }
   let speed = field(args,"speed")
   let method = if copy is Null {

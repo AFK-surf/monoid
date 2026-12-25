@@ -464,6 +464,7 @@ pub fn AutoArchiveTimer::fire(
   now : Int64,
   start_prep : (host_runtime::CancelToken) -> Bool,
   slack_days~ : Double = 0.0,
+  keep~ : ArchiveKeep = KEEP_NONE,
 ) -> Unit {
   if self.stopped { return }
   self.next_delay_ms = None
@@ -471,7 +472,7 @@ pub fn AutoArchiveTimer::fire(
   let mem_keys : Array[String] = []
   let mem_seen : Map[String, Bool] = Map::new()
   let mut mem_overflow = false
-  let more = autoarchive_pass_core(db, jobs, owner, days, now, fn() -> Unit { needed = true }, slack_days=slack_days, on_mem_blocked=fn(k : String) -> Unit {
+  let more = autoarchive_pass_core(db, jobs, owner, days, now, fn() -> Unit { needed = true }, slack_days=slack_days, keep=keep, on_mem_blocked=fn(k : String) -> Unit {
     if k == "" || mem_seen.contains(k) { return }
     if mem_keys.length() >= AUTO_ARCHIVE_MEM_WAIT_CAP {
       mem_overflow = true
