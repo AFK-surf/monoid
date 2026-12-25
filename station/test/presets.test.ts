@@ -5,7 +5,8 @@ import { readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { Presets, RepoIndex, candidates, presetCopyInput, presetCopyOf, presetInput, repoName } from "../src/sessions/presets.ts";
+import { Presets, RepoIndex, candidates, originIn, presetCopyInput, presetCopyOf, presetInput, repoName } from "../src/sessions/presets.ts";
+import { worktreeRemote } from "../src/move/repos.ts";
 import { type Clones, NoCloneUrl } from "../src/sessions/clones.ts";
 import { tr } from "../src/ops/i18n.ts";
 import { routes } from "../src/api/routes/presets.ts";
@@ -326,4 +327,82 @@ test("preset clone routes return localized error and structured errorCode in en 
     assert.equal(badUrl.status, 400);
     assert.deepEqual(badUrl.body, { error: tr(lang, "station.presets.clone.invalid"), errorCode: { key: "station.presets.clone.invalid" } });
   }
+});
+
+test("originIn stops at INI section boundaries and follows git config syntax", () => {
+  // Section-boundary bleed: [remote "origin"] without url must not read a later section's url.
+  assert.equal(
+    originIn('[remote "origin"]\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[remote "upstream"]\n\turl = https://github.com/other/repo.git\n'),
+    null,
+  );
+  assert.equal(
+    originIn('[remote "origin"]\n\tprune = true\n[submodule "vendor/x"]\n\turl = https://github.com/vendor/x.git\n'),
+    null,
+  );
+  assert.equal(
+    originIn('[remote "origin"]\n\turl =   \n[remote "upstream"]\n\turl = https://github.com/other/repo.git\n'),
+    null,
+  );
+
+  // Commented-out headers and keys must not match.
+  assert.equal(
+    originIn('# [remote "origin"]\n[remote "upstream"]\n\turl = https://github.com/other/repo.git\n'),
+    null,
+  );
+  assert.equal(
+    originIn('; [remote "origin"]\n\turl = https://github.com/other/repo.git\n'),
+    null,
+  );
+  assert.equal(
+    originIn('[remote "origin"]\n\t# url = https://github.com/old/repo.git\n\t; url = https://github.com/older/repo.git\n\turl = https://github.com/acme/app.git\n'),
+    "github.com/acme/app",
+  );
+
+  // pushurl must not match url; repeated [remote "origin"] sections still resolve.
+  assert.equal(
+    originIn('[remote "origin"]\n\tpushurl = git@github.com:fork/app.git\n\turl = https://github.com/acme/app.git\n'),
+    "github.com/acme/app",
+  );
+  assert.equal(
+    originIn('[remote "origin"]\n\tprune = true\n[core]\n\tbare = false\n[remote "origin"]\n\turl = https://github.com/acme/app.git\n'),
+    "github.com/acme/app",
+  );
+
+  // CRLF, case-insensitive section/key names, tabs, quotes, inline comments, brackets in values, and BOM.
+  assert.equal(
+    originIn('\uFEFF[REMOTE\t"origin"] # main\r\n\tfetch = +refs/heads/[a-z]*:refs/remotes/origin/*\r\n\tURL = "https://github.com/acme/app.git" # primary\r\n'),
+    "github.com/acme/app",
+  );
+  assert.equal(
+    originIn('[remote "origin"] url = https://github.com/acme/inline.git\n'),
+    "github.com/acme/inline",
+  );
+
+  // Subsection name in git config is case-sensitive.
+  assert.equal(
+    originIn('[remote "Origin"]\n\turl = https://github.com/other/repo.git\n'),
+    null,
+  );
+});
+
+test("worktreeRemote ignores pushurl, comments, and brackets inside origin section values", async () => {
+  const base = mkdtempSync(join(tmpdir(), "repos-origin-"));
+  const repo = join(base, "repo");
+  const wt = join(base, "wt");
+  mkdirSync(join(repo, ".git", "worktrees", "wt"), { recursive: true });
+  mkdirSync(wt, { recursive: true });
+  writeFileSync(join(wt, ".git"), `gitdir: ${join(repo, ".git", "worktrees", "wt")}\n`);
+  writeFileSync(join(repo, ".git", "worktrees", "wt", "gitdir"), `${join(wt, ".git")}\n`);
+
+  writeFileSync(
+    join(repo, ".git", "config"),
+    '[remote "origin"]\n\tpushurl = git@github.com:fork/app.git\n\t# url = https://github.com/old/app.git\n\tfetch = +refs/heads/[a-z]*:refs/remotes/origin/*\n\turl = https://github.com/acme/app.git\n',
+  );
+  assert.deepEqual(await worktreeRemote(wt), { repo: realpathSync(repo), url: "https://github.com/acme/app.git" });
+
+  writeFileSync(
+    join(repo, ".git", "config"),
+    '[remote "origin"]\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[remote "upstream"]\n\turl = https://github.com/other/repo.git\n',
+  );
+  assert.equal(await worktreeRemote(wt), null);
 });

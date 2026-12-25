@@ -273,11 +273,120 @@ export async function originOf(path: string): Promise<string | null> {
   return originIn(config);
 }
 
+function findGitHeaderClose(line: string): number {
+  let inQuotes = false;
+  for (let i = 1; i < line.length; i++) {
+    const c = line[i]!;
+    if (inQuotes) {
+      if (c === "\\" && i + 1 < line.length) {
+        i++;
+        continue;
+      }
+      if (c === '"') inQuotes = false;
+    } else if (c === '"') {
+      inQuotes = true;
+    } else if (c === "]") {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function isOriginRemoteHeader(inner: string): boolean {
+  const s = inner.trim();
+  let i = 0;
+  while (i < s.length && s[i] !== " " && s[i] !== "\t") i++;
+  if (s.slice(0, i).toLowerCase() !== "remote") return false;
+  const wsStart = i;
+  while (i < s.length && (s[i] === " " || s[i] === "\t")) i++;
+  if (i === wsStart || i >= s.length || s[i] !== '"') return false;
+  i++;
+  let sub = "";
+  let closed = false;
+  while (i < s.length) {
+    const c = s[i]!;
+    if (c === "\\" && i + 1 < s.length) {
+      sub += s[i + 1]!;
+      i += 2;
+      continue;
+    }
+    if (c === '"') {
+      closed = i === s.length - 1;
+      break;
+    }
+    sub += c;
+    i++;
+  }
+  return closed && sub === "origin";
+}
+
+function parseOriginUrlLine(line: string): string | null {
+  const eq = line.indexOf("=");
+  if (eq <= 0) return null;
+  if (line.slice(0, eq).trim().toLowerCase() !== "url") return null;
+  const raw = line.slice(eq + 1);
+  let out = "";
+  let inQuotes = false;
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw[i]!;
+    if (inQuotes) {
+      if (c === "\\" && i + 1 < raw.length) {
+        out += raw[i + 1]!;
+        i++;
+        continue;
+      }
+      if (c === '"') {
+        inQuotes = false;
+        continue;
+      }
+      out += c;
+    } else {
+      if (c === "#" || c === ";") break;
+      if (c === '"') {
+        inQuotes = true;
+        continue;
+      }
+      out += c;
+    }
+  }
+  const url = out.trim();
+  return url !== "" ? url : null;
+}
+
+/// The raw URL of `[remote "origin"]` in a git config, stopping at section boundaries.
+export function originUrlIn(config: string): string | null {
+  const text = config.startsWith("\uFEFF") ? config.slice(1) : config;
+  let inOrigin = false;
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (line === "" || line.startsWith("#") || line.startsWith(";")) continue;
+    if (line.startsWith("[")) {
+      const close = findGitHeaderClose(line);
+      if (close < 0) {
+        inOrigin = false;
+        continue;
+      }
+      inOrigin = isOriginRemoteHeader(line.slice(1, close));
+      if (inOrigin) {
+        const rest = line.slice(close + 1).trim();
+        if (rest !== "" && !rest.startsWith("#") && !rest.startsWith(";")) {
+          const url = parseOriginUrlLine(rest);
+          if (url !== null) return url;
+        }
+      }
+      continue;
+    }
+    if (inOrigin) {
+      const url = parseOriginUrlLine(line);
+      if (url !== null) return url;
+    }
+  }
+  return null;
+}
+
 /// The origin a git config names, as `host/owner/name`.
 export function originIn(config: string): string | null {
-  const at = config.search(/\[remote "origin"\]/);
-  if (at < 0) return null;
-  const url = /^\s*url\s*=\s*(.+)$/m.exec(config.slice(at))?.[1]?.trim();
+  const url = originUrlIn(config);
   return url ? repoName(url) : null;
 }
 

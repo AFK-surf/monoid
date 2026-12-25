@@ -76,21 +76,7 @@ fn room_of_workspace(wd : String) -> String {
 
 // Parses `[remote "origin"] ... url = ...` from a git config file (Node `repos.ts:79-81`).
 fn parse_origin_url(config : String) -> String {
-  let mut in_origin = false
-  for raw in config.split("\n") {
-    let line = raw.trim()
-    if line.starts_with("[") {
-      in_origin = line == "[remote \"origin\"]"
-      continue
-    }
-    if in_origin {
-      let eq = line.index_of("=")
-      if eq > 0 && line.slice(0, eq).trim() == "url" {
-        return line.slice(eq + 1, line.length()).trim()
-      }
-    }
-  }
-  ""
+  git_origin_url_in(config).unwrap_or("")
 }
 
 fn is_abs_path(p : String) -> Bool {

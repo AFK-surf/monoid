@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_upkeep"
 import "http"
 import "js_json"
 import "nodepath"
@@ -289,6 +290,14 @@ fn repo_name_of(url : String) -> String {
   u
 }
 
+// The origin a git config names, as `host/owner/name` (`originIn`).
+fn origin_in(config : String) -> Option[String] {
+  match host_upkeep::git_origin_url_in(config) {
+    Some(url) => Some(repo_name_of(url))
+    None => None
+  }
+}
+
 // The origin a clone at `path` is of (`originOf`): its config's, a worktree's clone's for a worktree.
 fn repo_origin_of(path : String) -> Option[String] {
   let dot = path + "/.git"
@@ -305,14 +314,5 @@ fn repo_origin_of(path : String) -> Option[String] {
     None => return None
   }
   let config = match station_sys::read_file_strict(git + "/config") { Ok(b) => b.to_string(); Err(_) => return None }
-  let start = config.index_of("[remote \"origin\"]")
-  if start < 0 { return None }
-  for line in config.slice(start,config.length()).split("\n") {
-    let t = line.trim()
-    if t.starts_with("url") {
-      let eq = t.index_of("=")
-      if eq > 0 && t.slice(0,eq).trim() == "url" { let u = t.slice(eq + 1,t.length()).trim(); if u != "" { return Some(repo_name_of(u)) } }
-    }
-  }
-  None
+  origin_in(config)
 }

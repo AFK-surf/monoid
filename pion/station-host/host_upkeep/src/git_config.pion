@@ -1,0 +1,181 @@
+// Git config `[remote "origin"]` URL parser (station/src/sessions/presets.ts `originUrlIn`, station/src/move/repos.ts).
+
+fn git_eq_ascii_ci(a : String, lower_b : String) -> Bool {
+  if a.length() != lower_b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    let ca = a.code_unit_at(i)
+    let la = if ca >= 65 && ca <= 90 { ca + 32 } else { ca }
+    if la != lower_b.code_unit_at(i) {
+      return false
+    }
+  }
+  true
+}
+
+fn find_git_header_close(line : String) -> Int {
+  let mut in_q = false
+  let mut i = 1
+  while i < line.length() {
+    let c = line.code_unit_at(i)
+    if in_q {
+      if c == 92 && i + 1 < line.length() {
+        i += 2
+        continue
+      }
+      if c == 34 {
+        in_q = false
+      }
+    } else if c == 34 {
+      in_q = true
+    } else if c == 93 {
+      return i
+    }
+    i += 1
+  }
+  -1
+}
+
+fn is_origin_remote_header(inner : String) -> Bool {
+  let s = inner.trim()
+  let mut i = 0
+  while i < s.length() {
+    let c = s.code_unit_at(i)
+    if c == 32 || c == 9 {
+      break
+    }
+    i += 1
+  }
+  if !git_eq_ascii_ci(s.slice(0, i), "remote") {
+    return false
+  }
+  let ws_start = i
+  while i < s.length() {
+    let c = s.code_unit_at(i)
+    if c != 32 && c != 9 {
+      break
+    }
+    i += 1
+  }
+  if i == ws_start || i >= s.length() || s.code_unit_at(i) != 34 {
+    return false
+  }
+  i += 1
+  let sb = StringBuilder()
+  let mut seg = i
+  let mut closed = false
+  while i < s.length() {
+    let c = s.code_unit_at(i)
+    if c == 92 && i + 1 < s.length() {
+      if i > seg {
+        sb.write_string(s.slice(seg, i))
+      }
+      sb.write_string(s.slice(i + 1, i + 2))
+      i += 2
+      seg = i
+      continue
+    }
+    if c == 34 {
+      if i > seg {
+        sb.write_string(s.slice(seg, i))
+      }
+      closed = i == s.length() - 1
+      break
+    }
+    i += 1
+  }
+  closed && sb.to_string() == "origin"
+}
+
+fn parse_origin_url_line(line : String) -> Option[String] {
+  let eq = line.index_of("=")
+  if eq <= 0 || !git_eq_ascii_ci(line.slice(0, eq).trim(), "url") {
+    return None
+  }
+  let raw = line.slice(eq + 1, line.length())
+  let sb = StringBuilder()
+  let mut in_q = false
+  let mut seg = 0
+  let mut i = 0
+  while i < raw.length() {
+    let c = raw.code_unit_at(i)
+    if in_q {
+      if c == 92 && i + 1 < raw.length() {
+        if i > seg {
+          sb.write_string(raw.slice(seg, i))
+        }
+        sb.write_string(raw.slice(i + 1, i + 2))
+        i += 2
+        seg = i
+        continue
+      }
+      if c == 34 {
+        if i > seg {
+          sb.write_string(raw.slice(seg, i))
+        }
+        in_q = false
+        i += 1
+        seg = i
+        continue
+      }
+    } else {
+      if c == 35 || c == 59 {
+        break
+      }
+      if c == 34 {
+        if i > seg {
+          sb.write_string(raw.slice(seg, i))
+        }
+        in_q = true
+        i += 1
+        seg = i
+        continue
+      }
+    }
+    i += 1
+  }
+  if i > seg {
+    sb.write_string(raw.slice(seg, i))
+  }
+  let url = sb.to_string().trim()
+  if url != "" { Some(url) } else { None }
+}
+
+/// Parses the raw `url` of `[remote "origin"]` in a git config, stopping at section boundaries.
+pub fn git_origin_url_in(config : String) -> Option[String] {
+  let bom = "\u{FEFF}"
+  let text = if config.starts_with(bom) { config.slice(bom.length(), config.length()) } else { config }
+  let mut in_origin = false
+  for raw in text.split("\n") {
+    let line = raw.trim()
+    if line == "" || line.starts_with("#") || line.starts_with(";") {
+      continue
+    }
+    if line.starts_with("[") {
+      let close = find_git_header_close(line)
+      if close < 0 {
+        in_origin = false
+        continue
+      }
+      in_origin = is_origin_remote_header(line.slice(1, close))
+      if in_origin {
+        let rest = line.slice(close + 1, line.length()).trim()
+        if rest != "" && !rest.starts_with("#") && !rest.starts_with(";") {
+          match parse_origin_url_line(rest) {
+            Some(url) => return Some(url)
+            None => ()
+          }
+        }
+      }
+      continue
+    }
+    if in_origin {
+      match parse_origin_url_line(line) {
+        Some(url) => return Some(url)
+        None => ()
+      }
+    }
+  }
+  None
+}

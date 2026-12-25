@@ -15,6 +15,7 @@ import { code, type NoticeCode, render } from "../ops/notice-code.ts";
 import { type Item, type ItemState, type Module, type PlanReads, type Progress, unanswered, notAnswered } from "./module.ts";
 import type { Told } from "./told.ts";
 import { SHARED_REPO_CLONE_CONFIG_ARGS } from "../ops/repo-branches.ts";
+import { originUrlIn } from "../sessions/presets.ts";
 
 type Json = any;
 
@@ -97,10 +98,10 @@ async function worktreeInfo(dir: string): Promise<{ repo: string; url: string; r
   const realCommon = await realpath(common).catch(() => null);
   if (realCommon === null) return null;
   const config = await readFile(join(realCommon, "config"), "utf8").catch(() => "");
-  const m = /\[remote "origin"\][^[]*?url\s*=\s*(.+)/.exec(config);
-  if (m === null) return null;
+  const url = originUrlIn(config);
+  if (url === null) return null;
   const repo = basename(realCommon) === ".git" ? dirname(realCommon) : realCommon;
-  return { repo, url: m[1]!.trim(), realGitdir, realCommon };
+  return { repo, url, realGitdir, realCommon };
 }
 
 /// The remote of the canonical clone a linked worktree at `dir` hangs on (its `.git` a file naming it), as its config
@@ -146,9 +147,8 @@ export async function worktreesOfClones(reposDir: string, elsewhere: string[], d
   const inCache = (await readdir(reposDir).catch(() => [] as string[])).sort().map((name) => join(reposDir, name));
   for (const repo of [...new Set([...inCache, ...elsewhere])]) {
     const config = await readFile(join(repo, ".git", "config"), "utf8").catch(() => "");
-    const m = /\[remote "origin"\][^[]*?url\s*=\s*(.+)/.exec(config);
-    if (m === null) continue;
-    const url = m[1]!.trim();
+    const url = originUrlIn(config);
+    if (url === null) continue;
     for (const wt of (await readdir(join(repo, ".git", "worktrees")).catch(() => [] as string[])).sort()) {
       const at = join(repo, ".git", "worktrees", wt, "gitdir");
       let gitdir = gitdirs.get(at);

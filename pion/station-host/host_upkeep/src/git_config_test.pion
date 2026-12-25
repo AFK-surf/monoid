@@ -1,0 +1,72 @@
+test "git_origin_url_in stops at section boundaries and follows git config syntax" {
+  let check = fn(label : String, cfg : String, want : Option[String]) -> Unit {
+    let got = git_origin_url_in(cfg)
+    debug_assert(got == want, label + ": got=" + got.unwrap_or("None") + " want=" + want.unwrap_or("None"))
+  }
+
+  check(
+    "bleed-upstream",
+    "[remote \"origin\"]\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[remote \"upstream\"]\n\turl = https://github.com/other/repo.git\n",
+    None,
+  )
+  check(
+    "bleed-submodule",
+    "[remote \"origin\"]\n\tprune = true\n[submodule \"vendor/x\"]\n\turl = https://github.com/vendor/x.git\n",
+    None,
+  )
+  check(
+    "empty-url-bleed",
+    "[remote \"origin\"]\n\turl =   \n[remote \"upstream\"]\n\turl = https://github.com/other/repo.git\n",
+    None,
+  )
+  check(
+    "comment-hash-header",
+    "# [remote \"origin\"]\n[remote \"upstream\"]\n\turl = https://github.com/other/repo.git\n",
+    None,
+  )
+  check(
+    "comment-semi-header",
+    "; [remote \"origin\"]\n\turl = https://github.com/other/repo.git\n",
+    None,
+  )
+  check(
+    "commented-url-before-real",
+    "[remote \"origin\"]\n\t# url = https://github.com/old/repo.git\n\t; url = https://github.com/older/repo.git\n\turl = https://github.com/acme/app.git\n",
+    Some("https://github.com/acme/app.git"),
+  )
+  check(
+    "pushurl-before-url",
+    "[remote \"origin\"]\n\tpushurl = git@github.com:fork/app.git\n\turl = https://github.com/acme/app.git\n",
+    Some("https://github.com/acme/app.git"),
+  )
+  check(
+    "repeated-origin-section",
+    "[remote \"origin\"]\n\tprune = true\n[core]\n\tbare = false\n[remote \"origin\"]\n\turl = https://github.com/acme/app.git\n",
+    Some("https://github.com/acme/app.git"),
+  )
+  check(
+    "bom-crlf-upper-quoted-brackets",
+    "\u{FEFF}[REMOTE\t\"origin\"] # main\r\n\tfetch = +refs/heads/[a-z]*:refs/remotes/origin/*\r\n\tURL = \"https://github.com/acme/app.git\" # primary\r\n",
+    Some("https://github.com/acme/app.git"),
+  )
+  check(
+    "inline-header-url",
+    "[remote \"origin\"] url = https://github.com/acme/inline.git\n",
+    Some("https://github.com/acme/inline.git"),
+  )
+  check(
+    "quoted-hash-in-url",
+    "[remote \"origin\"]\n\turl = \"https://example.com/a#b.git\" # comment\n",
+    Some("https://example.com/a#b.git"),
+  )
+  check(
+    "case-sensitive-subsection",
+    "[remote \"Origin\"]\n\turl = https://github.com/other/repo.git\n",
+    None,
+  )
+  check(
+    "bracket-in-other-header",
+    "[url \"https://[::1]/\"]\n\tinsteadOf = git://[::1]/\n[remote \"origin\"]\n\turl = git@github.com:acme/app.git\n",
+    Some("git@github.com:acme/app.git"),
+  )
+}
