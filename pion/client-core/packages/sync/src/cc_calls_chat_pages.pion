@@ -187,18 +187,19 @@ fn ClientCore::page_entries(self : ClientCore, p : ChatPage, st : String, th : I
 
 /// The edits held past the end of `raw` (`p`'s entries) of what it shows: none looked for where nothing is held past it,
 /// read again only as its entries are read anew or its chat is written to past them (`invalidate_chat_entry`). A read
-/// that fails leaves the page as its own entries say, and is made again with its next value.
+/// that fails, or that `entry_edit` is not made for yet, leaves the page as its own entries say, and is made again with
+/// its next value.
 fn ClientCore::page_edits_past(self : ClientCore, p : ChatPage, st : String, thread : Option[Int], entries : Option[Array[(Int, base_codec::Json)]]) -> Array[(Int, base_codec::Json)] {
   if p.last.is_none() && !p.has_gap { return [] }
   guard thread is Some(th) else { return [] }
   guard entries is Some(raw) else { return [] }
   if p.edits_past is Some((of, edits)) && physical_equal(of, raw) { return edits }
   match store::chat_edits_past(self.md_store_for(st), th, raw) {
-    sql::SqlResult::Ok(edits) => {
+    sql::SqlResult::Ok(Some(edits)) => {
       p.edits_past = Some((raw, edits))
       edits
     }
-    sql::SqlResult::Err(_) => []
+    _ => []
   }
 }
 

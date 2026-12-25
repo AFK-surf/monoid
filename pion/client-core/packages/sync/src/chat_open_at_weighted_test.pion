@@ -169,6 +169,26 @@ test "many unread open a screen from the place, newer on after it, older above i
   o.s.dispose()
 }
 
+test "a page opened before entry_edit is made shows the edits past it once it is, no entry come or read again" {
+  let edit = base_codec::json_obj([
+    ("n", base_codec::json_int(200)), ("thread", base_codec::json_int(40)), ("kind", base_codec::json_str("edit")), ("target", base_codec::json_int(101)),
+    ("authorKind", base_codec::json_str("agent")), ("author", base_codec::json_str("parent-0")), ("text", base_codec::json_str("edited past the page")),
+  ])
+  let o = ow_open("acct-ow-noindex", 200, 99, ow_range(1, 199), Some(30), extra=[edit], before=fn(c : ClientCore, _ : sqlite_shell::SqliteShell) { c.db.indexes_later.set("entry_edit", true) })
+  ow_must(ow_page(o).shown_last() < 200 && o.past == 0 && !o.out.contains("edited past the page"), "not looked for without its index")
+  o.core.db.indexes_later.remove("entry_edit")
+  let from = o.s.ran.length()
+  let out = match o.core.answer_chat_topic(1L, ow_topic(), o.core.own_topic_host()) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+    _ => ""
+  }
+  ow_must(out.contains("edited past the page"), "shown once the index is made")
+  for i in from..<o.s.ran.length() {
+    ow_must(o.s.ran[i] == store::SQL_EDITS_PAST || !o.s.ran[i].contains("SELECT n, json FROM entry"), "its entries not read again: " + o.s.ran[i])
+  }
+  o.s.dispose()
+}
+
 test "a hole where it reads is asked of the station as the window was; one above what it reads is not" {
   // (a hole after the place: its window asked, a gap shown)
   let o = ow_open("acct-ow-hole", 200, 99, ow_join(ow_range(1, 103), ow_range(105, 200)), Some(30))

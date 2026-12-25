@@ -27,7 +27,10 @@ fn cep_window(first : Int, last : Int) -> Array[(Int, base_codec::Json)] {
 
 fn cep_read(db : sql::Sql, first : Int, last : Int) -> String {
   let out : Array[String] = []
-  for e in w204_ok(store::chat_edits_past(store::MdStore::new(db, "ws/a"), 7, cep_window(first, last)), "past") { out.push(e.0.to_string()) }
+  match w204_ok(store::chat_edits_past(store::MdStore::new(db, "ws/a"), 7, cep_window(first, last)), "past") {
+    Some(edits) => { for e in edits { out.push(e.0.to_string()) } }
+    None => return "not looked for"
+  }
   out.join(" ")
 }
 
@@ -48,7 +51,7 @@ test "the edits past a page are searched by entry_edit, at one cost however long
     w204_must(plan.length() == 1 && plan[0].contains("USING INDEX entry_edit (station=? AND thread=? AND <expr>>? AND <expr><?)"), "plan: " + plan.join(" | "))
     // (`entry_edit` not made yet: nothing read rather than the whole log)
     db.indexes_later.set("entry_edit", true)
-    w204_must(cep_read(db, 100, 150) == "", "no index, no search")
+    w204_must(cep_read(db, 100, 150) == "not looked for", "no index, no search")
     w204_wal_close(s, db, dir, path)
   }
   w204_must(steps[0] == steps[1] && steps[0] < 40L, "steps: " + steps[0].to_string() + " " + steps[1].to_string())
