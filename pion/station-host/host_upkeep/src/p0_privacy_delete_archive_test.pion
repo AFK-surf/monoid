@@ -489,7 +489,7 @@ test "seal removes unpublished objects and restores a commit after lost PUT resp
           orphans.set(mode, path)
           return Err("lost " + lost + " PUT response")
         }
-        if mode == "final check" && path.contains("/idx/") && !cancelled {
+        if mode == "final check" && path.contains("/idx/") && catalog_write_locks_held() > 0 && !cancelled {
           cancelled = true
           cloud_deleting_begin("s1")
         }

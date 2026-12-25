@@ -1,0 +1,847 @@
+// Tests for Issue #15721: zero-output rate_limit / borrow_not_lent failed turns re-queue their
+// consumed inputs (messages, session_send letters, station notices, job_runs bindings, CMFT frames),
+// emit explicit structured warning logs, never duplicate inputs after real output or tool calls,
+// and promptly fail over onto another eligible account instead of sitting until quota reset.
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "job_runs"
+import "sql_db"
+import "station_drivers"
+import "station_store"
+import "station_sys"
+
+struct RequeueLaunch {
+  key : String
+  runtime : String
+  profile_home : String
+  prompt : String
+}
+
+fn rq_launcher(s : Scope, launches : Channel[ActorRunnerRequest], told : Channel[RequeueLaunch]) -> Unit {
+  spawn(s, fn() -> Unit {
+    while true {
+      match launches.recv() {
+        Some(r) => {
+          let _ = told.send(RequeueLaunch::{ key: r.launch.key, runtime: r.launch.runtime, profile_home: r.launch.profile_home, prompt: r.launch.prompt })
+          let _ = r.reply.send(Ok(()))
+        }
+        None => break
+      }
+    }
+  })
+}
+
+fn rq_drain_launches(told : Channel[RequeueLaunch]) -> Array[RequeueLaunch] {
+  let out : Array[RequeueLaunch] = []
+  while true {
+    match told.try_recv() {
+      Ok(Some(item)) => out.push(item)
+      _ => break
+    }
+  }
+  out
+}
+
+fn rq_field_str(fields : Array[(String, base_codec::Json)], name : String) -> String {
+  for f in fields {
+    if f.0 == name { return base_codec::json_stringify(f.1) }
+  }
+  "null"
+}
+
+fn rq_make_station(
+  w : World,
+  name : String,
+  cfg_json : String,
+  clock : ActorClock,
+  launches : Channel[ActorRunnerRequest],
+) -> (String, SessionEngine, sql_db::Db, TurnOwner) {
+  station_sys::set_world(w)
+  let dir = scratch("requeue-" + name)
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_json.to_bytes()), "write config")
+  debug_assert(station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"station\":\"station-a\",\"workspace\":\"ws-1\"}".to_bytes(), 384), "write cloud")
+  match station_store::Store::open(dir + "/stillfail.db") { Ok(st) => st.close(); Err(e) => panic(e.message) }
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = match attach(dir, admin) { Ok(e) => e; Err(e) => panic(e) }
+  let db = match engine.app.gen().resources.db { Some(d) => d; None => panic("db") }
+  debug_assert(open_station_said(db).is_ok(), "open_station_said")
+  debug_assert(cmft_ensure_tables(db).is_ok(), "cmft_ensure_tables")
+  let base = wt_test_owner(dir)
+  let owner = TurnOwner::{
+    ..base,
+    port: 39998,
+    hooks: Some(ActorHooks::{ clock: Some(clock), runner_launches: Some(launches), suppress_host_daemons: true }),
+  }
+  (dir, engine, db, owner)
+}
+
+fn rq_seed_session(db : sql_db::Db, dir : String, key : String, runtime : String, profile : String, model : String, pinned : Int, tid : Int64) -> Unit {
+  let k = base_codec::json_str(key)
+  let workdir = dir + "/sessions/" + key.replace(":", "_")
+  debug_assert(station_sys::mkdir_p(workdir), "mkdir session ws")
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,running,created_at,last_active_at,ws) VALUES(?1,'ember',?1,?2,?3,?4,?5,?6,?7,0,1,1,'ws-1')",
+      [k, base_codec::json_str(runtime), base_codec::json_str(profile), base_codec::json_int(pinned), base_codec::json_str(model), base_codec::json_str(workdir), base_codec::json_str("tok-" + key)],
+    ).is_ok(),
+    "insert session",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(?1,'chat','CHAT',?2,?3,1)",
+      [sql_db::int64_to_json(tid), base_codec::json_str("ts-" + tid.to_string()), k],
+    ).is_ok(),
+    "insert thread",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'ember',1)",
+      [sql_db::int64_to_json(tid), k],
+    ).is_ok(),
+    "join thread",
+  )
+}
+
+fn rq_seed_inputs(db : sql_db::Db, owner : TurnOwner, key : String, tid : Int64, now_ms : Int64) -> String {
+  let k = base_codec::json_str(key)
+  let t = sql_db::int64_to_json(tid)
+  // User message (deliveries)
+  debug_assert(
+    db.run(
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,1,'message','frame-1','person','lin@example.com','user message alpha',?2)",
+      [t, sql_db::int64_to_json(now_ms)],
+    ).is_ok(),
+    "insert user entry",
+  )
+  debug_assert(db.run("INSERT INTO deliveries(thread,n,session) VALUES(?1,1,?2)", [t, k]).is_ok(), "insert delivery")
+  // session_send letter (letters + letter_deliveries)
+  debug_assert(
+    db.run(
+      "INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) VALUES(?1,2,'letter-1','agent','other:agent','worker letter beta',?2,'{}')",
+      [t, sql_db::int64_to_json(now_ms + 1L)],
+    ).is_ok(),
+    "insert letter",
+  )
+  debug_assert(db.run("INSERT INTO letter_deliveries(thread,n,session) VALUES(?1,2,?2)", [t, k]).is_ok(), "insert letter delivery")
+  // Station notice + job_run bound to it
+  let job_id = "job-" + tid.to_string()
+  let job_tok = "jt-" + tid.to_string()
+  debug_assert(
+    db.run(
+      "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES(?1,?2,'watcher','true','/tmp',?3,'running',?4,'/tmp/j.log')",
+      [base_codec::json_str(job_id), k, base_codec::json_str(job_tok), sql_db::int64_to_json(now_ms)],
+    ).is_ok(),
+    "insert job",
+  )
+  let run_id = match db.tx(fn(tx : sql_db::Db) -> Result[String, sql_db::SqlError] {
+    job_runs::job_run_open_in_tx(tx, job_id, "notify", now_ms + 2L, "station notice gamma")
+  }) {
+    Ok(id) => id
+    Err(e) => panic(e.message)
+  }
+  owner.notices.waking = run_id
+  debug_assert(owner.notices.push(db, key, "station notice gamma", now_ms + 2L) is Ok(true), "push station notice")
+  owner.notices.waking = ""
+  run_id
+}
+
+fn rq_pending_counts(db : sql_db::Db, owner : TurnOwner, key : String) -> (Int, Int, Int) {
+  let k = base_codec::json_str(key)
+  let d = match db.first("SELECT COUNT(*) AS c FROM deliveries WHERE session=?1 AND delivered_at IS NULL", [k]) { Ok(Some(r)) => int_column(r, "c").to_int(); _ => -1 }
+  let l = match db.first("SELECT COUNT(*) AS c FROM letter_deliveries WHERE session=?1 AND delivered_at IS NULL", [k]) { Ok(Some(r)) => int_column(r, "c").to_int(); _ => -1 }
+  let n = owner.notices.pending.get(key).unwrap_or([]).length()
+  (d, l, n)
+}
+
+fn rq_step_start(id : String, step : String) -> String {
+  "{\"type\":\"step\",\"event\":{\"kind\":\"start\",\"step\":\"" + step + "\",\"id\":\"" + id + "\"}}"
+}
+
+fn rq_step_delta(id : String, text : String) -> String {
+  "{\"type\":\"step\",\"event\":{\"kind\":\"delta\",\"field\":\"text\",\"id\":\"" + id + "\",\"text\":" + base_codec::json_stringify(base_codec::json_str(text)) + "}}"
+}
+
+test "requeue: zero-output rate_limit restores message, letter, notice, job_run, and CMFT frame and re-delivers whole" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  let cfg = "{\"language\":\"en\",\"profiles\":[{\"id\":\"ag1\",\"name\":\"Agy1\",\"runtime\":\"agy\",\"home\":\"homes/ag1\",\"models\":[\"gemini-helium\"],\"access\":{\"kind\":\"subscription\"}}]}"
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "rate-limit-cmft", cfg, clock, launches)
+    let key = "channel:c:cc:router"
+    rq_seed_session(db, dir, key, "agy", "ag1", "gemini-helium", 1, 1L)
+    fo_set_status(db, "ag1", "{\"state\":\"ok\",\"checkedAt\":100}", "{\"state\":\"ok\",\"checkedAt\":100,\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"scope\":\"gemini\",\"usedPercent\":10,\"resetsAt\":" + (now + 7_200_000L).to_string() + "}]}")
+    // Seed CMFT ordinary router session + staged frame token for message 1
+    debug_assert(
+      db.run(
+        "INSERT INTO cloud_channel_sessions(chat_key,outbound_mode,connect_id,transport,thread_key,meta_json,updated_at) VALUES(?1,'cmft','cc','connect','cmft:router:tk-1','{\"role\":\"router\",\"project_id\":\"p1\",\"agent_id\":\"a1\"}',1)",
+        [base_codec::json_str(key)],
+      ).is_ok(),
+      "cmft session",
+    )
+    let run_id = rq_seed_inputs(db, owner, key, 1L, now)
+    let frame = CmftFrameToken::{
+      frame_id: "frame-1", thread: 1L, n: 1L, metadata: base_codec::json_obj([("source_message_id", base_codec::json_str("src-msg-1"))]),
+      source_message_id: "src-msg-1", cft_url: "https://cft.test/mcp", cft_headers: [("Authorization", "Bearer tok")],
+    }
+    owner.cmft.stage_frame(key, frame)
+
+    let logs : Array[Array[(String, base_codec::Json)]] = []
+    owner.failover.on_zero_output_failed = Some(fn(fields) { logs.push(fields) })
+
+    // 1. Start turn 1 and acknowledge via Written (before LLM replies).
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver 1")
+    let first = rq_drain_launches(told)
+    debug_assert(first.length() == 1 && owner.active[key].profile == "ag1", "launched on ag1")
+    let turn1 = owner.active[key].turn
+    debug_assert(handle_turn_written(db, owner, key, turn1, clock.now_wall()) is Ok(_), "written 1")
+    debug_assert(rq_pending_counts(db, owner, key) == (0, 0, 0), "all inputs marked delivered on Written")
+    debug_assert(owner.cmft.staged.get(key).is_none(), "CMFT frame consumed from staged")
+    match owner.cmft.turns.get(key) {
+      Some(t) => debug_assert(t.first50_ids == ["src-msg-1"], "CMFT turn confirmed src-msg-1")
+      None => panic("expected active cmft turn")
+    }
+
+    // 2. Agy streams ONLY its quota warning notice as a text step + MCP tools/list discovery (NOT tools/call).
+    mcp_note_method_heard(owner, key, "tools/list")
+    let quota_notice = "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4h46m59s."
+    note_live_said(owner, key, rq_step_start("step-1", "text"))
+    note_live_said(owner, key, rq_step_delta("step-1", quota_notice + "\n"))
+
+    // 3. Turn ends failed with rate_limit and zero real output/tool calls.
+    let mut finished_cb = false
+    let _ = actor_handle_ended_with(
+      Some(w), Some(s), engine, db, owner, key, turn1, Some(quota_notice), dir, clock.now_wall(), clock.now_mono(),
+      fail_kind=TurnFailKind::RateLimit,
+      on_finished=fn() {
+        finished_cb = true
+        // Before cmft_turn_ended sends idle, first50_ids must already be cleared!
+        match owner.cmft.turns.get(key) {
+          Some(t) => debug_assert(t.first50_ids.length() == 0 && t.preview == "", "CMFT idle must not report requeued frame")
+          None => ()
+        }
+        cmft_turn_ended(w, db, owner, key, turn1, 0L)
+        let _ = deliver_pending(w, s, engine, db, owner)
+      },
+    )
+    debug_assert(finished_cb, "turn finished")
+    debug_assert(rq_drain_launches(told).length() == 0, "failed_input prevents immediate tight retry loop")
+
+    // Verify full rollback + structured warning log!
+    debug_assert(rq_pending_counts(db, owner, key) == (1, 1, 1), "message, letter, and notice restored to pending")
+    match db.first("SELECT turn_id, outcome FROM job_runs WHERE id=?1", [base_codec::json_str(run_id)]) {
+      Ok(Some(r)) => debug_assert(text_column(r, "turn_id") == "" && text_column(r, "outcome") == "running", "job_run unbound back to running")
+      _ => panic("missing job_run")
+    }
+    match owner.cmft.staged.get(key) {
+      Some(xs) => debug_assert(xs.length() == 1 && xs[0].frame_id == "frame-1", "CMFT frame restored to staged")
+      None => panic("expected CMFT frame restored to staged")
+    }
+    debug_assert(owner.failed_input.contains(key) && owner.waiting.contains(key), "held by failed_input while waiting for refill")
+    debug_assert(logs.length() == 1, "structured warning log emitted once")
+    debug_assert(rq_field_str(logs[0], "reason") == "\"rate_limit\"", "reason=rate_limit")
+    debug_assert(rq_field_str(logs[0], "requeued") == "true", "requeued=true")
+    debug_assert(rq_field_str(logs[0], "requeuedDeliveries") == "1", "requeuedDeliveries=1")
+    debug_assert(rq_field_str(logs[0], "requeuedLetters") == "1", "requeuedLetters=1")
+    debug_assert(rq_field_str(logs[0], "requeuedNotices") == "1", "requeuedNotices=1")
+    debug_assert(rq_field_str(logs[0], "requeuedFrames") == "1", "requeuedFrames=1")
+
+    // 4. Quota recovers later (new reading with room) and waiting timer fires -> re-delivers ALL 3 inputs whole!
+    clock.advance(70_000L)
+    owner.failover.reset_allowance(db, "ag1")
+    fo_set_status(db, "ag1", "{\"state\":\"ok\",\"checkedAt\":" + clock.now_wall().to_string() + "}", "{\"state\":\"ok\",\"checkedAt\":" + clock.now_wall().to_string() + ",\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"scope\":\"gemini\",\"usedPercent\":5,\"resetsAt\":" + (clock.now_wall() + 7_200_000L).to_string() + "}]}")
+    debug_assert(quota_read_wake_waiting(Some(w), db, owner, "ag1", clock.now_wall(), clock.now_mono(), flush=fn() { () }) == 1, "quota read wakes waiting chat")
+    // Clear CMFT settling entry so next turn launches cleanly
+    owner.cmft.settling.clear()
+    fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+    let second = rq_drain_launches(told)
+    debug_assert(second.length() == 1, "launched retry turn after refill")
+    let p = second[0].prompt
+    debug_assert(p.contains("user message alpha") && p.contains("worker letter beta") && p.contains("station notice gamma"), "all 3 inputs re-delivered whole: " + p)
+    debug_assert(p.index_of("user message alpha") < p.index_of("worker letter beta") && p.index_of("worker letter beta") < p.index_of("station notice gamma"), "input order preserved")
+
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}
+
+test "requeue: zero-output borrow_not_lent (mid-turn and deferred failover) restores inputs and redelivers on retry" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  let cfg = "{\"language\":\"en\",\"profiles\":[{\"id\":\"copy\",\"name\":\"Copy\",\"runtime\":\"codex\",\"home\":\"homes/copy\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"},\"share\":{\"borrowed\":true,\"host\":\"peer\",\"hostName\":\"office-mac\"}}]}"
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "borrow-not-lent", cfg, clock, launches)
+    let key = "chat:borrow-1"
+    rq_seed_session(db, dir, key, "codex", "copy", "gpt-6.2-astra", 1, 1L)
+    owner.borrow.slot_ready.set(key, ("copy", Ok("{}")))
+    owner.borrow.lent.set(lend_key("copy", "ws-1"), Ok("{}"))
+    owner.borrow.lent_at.set(lend_key("copy", "ws-1"), clock_now_ms(w))
+    let _ = rq_seed_inputs(db, owner, key, 1L, now)
+    let logs : Array[Array[(String, base_codec::Json)]] = []
+    owner.failover.on_zero_output_failed = Some(fn(fields) { logs.push(fields) })
+
+    // Deliver and commit inputs via Written
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver 1")
+    let _ = rq_drain_launches(told)
+    let turn1 = owner.active[key].turn
+    debug_assert(handle_turn_written(db, owner, key, turn1, clock.now_wall()) is Ok(_), "written 1")
+    debug_assert(rq_pending_counts(db, owner, key) == (0, 0, 0), "inputs marked delivered")
+
+    // Turn fails with transient borrow_not_lent and zero output
+    let outage = host_upkeep::not_lent_in(station_ops::Lang::En)
+    let handled = actor_handle_ended_with(
+      Some(w), Some(s), engine, db, owner, key, turn1, Some(outage), dir, clock.now_wall(), clock.now_mono(),
+    )
+    debug_assert(handled, "borrow_open_failed accepted transient retry")
+    debug_assert(rq_pending_counts(db, owner, key) == (1, 1, 1), "message, letter, and notice restored to pending")
+    debug_assert(owner.retries.borrow_queue_contains(BorrowQueueKind::Redeliver, key), "queued on BorrowQueueKind::Redeliver")
+    debug_assert(owner.failed_input.contains(key) && !owner.waiting.contains(key), "held by failed_input until borrow redeliver fires")
+    debug_assert(logs.length() == 1 && rq_field_str(logs[0], "reason") == "\"borrow_not_lent\"" && rq_field_str(logs[0], "requeued") == "true", "structured borrow_not_lent log emitted once")
+
+    // Advance 15s (borrowed host recovered and grants a fresh slot + loan) -> fire_due_waiting runs borrow_redeliver_due -> delivers all 3 inputs whole!
+    owner.borrow.slot_ready.set(key, ("copy", Ok("{}")))
+    owner.borrow.lent.set(lend_key("copy", "ws-1"), Ok("{}"))
+    owner.borrow.lent_at.set(lend_key("copy", "ws-1"), clock_now_ms(w))
+    clock.advance(15_000L)
+    fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+    let retry_launches = rq_drain_launches(told)
+    debug_assert(retry_launches.length() == 1, "borrow redeliver launched next turn")
+    let p = retry_launches[0].prompt
+    debug_assert(p.contains("user message alpha") && p.contains("worker letter beta") && p.contains("station notice gamma"), "borrow retry delivered all 3 inputs whole: " + p)
+
+    // Case 2: Deferred borrowed failover (`resume_deferred_failover` with `launch.pending == None` after Written)
+    let turn2 = owner.active[key].turn
+    debug_assert(handle_turn_written(db, owner, key, turn2, clock.now_wall()) is Ok(_), "written 2")
+    let _ = owner.active.remove(key)
+    let srow = ma_row(db, "SELECT * FROM sessions WHERE key='chat:borrow-1'")
+    let launch = PendingFailover::{
+      row: srow, turn: turn2, prompt: p, tried: ["copy"], pending: None, thread_id: 1L, trigger_ts: "",
+      unsupported_from: None, on_start: Some(fn(_, _, _, _) { Err(outage) }),
+    }
+    resume_deferred_failover(Some(w), Some(s), engine, db, owner, key, launch, clock.now_wall())
+    debug_assert(rq_pending_counts(db, owner, key) == (1, 1, 1), "deferred borrow failure also requeued committed inputs")
+    debug_assert(owner.retries.borrow_queue_contains(BorrowQueueKind::Redeliver, key), "deferred borrow queued on Redeliver")
+    debug_assert(logs.length() == 2, "structured log emitted for deferred borrow failure too")
+
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}
+
+test "requeue negative: turns with real output, tool calls, or posted messages before rate_limit do NOT re-deliver inputs" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let cfg = "{\"language\":\"en\",\"profiles\":[{\"id\":\"ag1\",\"name\":\"Agy1\",\"runtime\":\"agy\",\"home\":\"homes/ag1\",\"models\":[\"gemini-helium\"],\"access\":{\"kind\":\"subscription\"}}]}"
+  for mode in ["text_then_notice", "live_tool", "mcp_tool_call", "posted_msg", "adopted"] {
+    let clock = ActorClock::new(now, 10_000L)
+    scope(w, fn(s : Scope) -> Unit {
+      let launches : Channel[ActorRunnerRequest] = Channel::new(4)
+      let told : Channel[RequeueLaunch] = Channel::new(8)
+      rq_launcher(s, launches, told)
+      let (dir, engine, db, owner) = rq_make_station(w, "neg-" + mode, cfg, clock, launches)
+      let key = "chat:neg-" + mode
+      rq_seed_session(db, dir, key, "agy", "ag1", "gemini-helium", 1, 1L)
+      let _ = rq_seed_inputs(db, owner, key, 1L, now)
+      let logs : Array[Array[(String, base_codec::Json)]] = []
+      owner.failover.on_zero_output_failed = Some(fn(fields) { logs.push(fields) })
+
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver " + mode)
+      let _ = rq_drain_launches(told)
+      let turn = owner.active[key].turn
+      debug_assert(handle_turn_written(db, owner, key, turn, clock.now_wall()) is Ok(_), "written " + mode)
+      debug_assert(rq_pending_counts(db, owner, key) == (0, 0, 0), "inputs delivered " + mode)
+
+      let quota_notice = "⚠ Individual quota reached. Resets in 4h46m59s."
+      if mode == "text_then_notice" {
+        note_live_said(owner, key, rq_step_start("s1", "text"))
+        note_live_said(owner, key, rq_step_delta("s1", "I checked the build logs.\n" + quota_notice))
+      } else if mode == "live_tool" {
+        active_progress_live(db, owner, key, fn() { "ws-1" }, rq_step_start("tool-1", "tool"), clock.now_wall())
+      } else if mode == "mcp_tool_call" {
+        mcp_note_method_heard(owner, key, "tools/call")
+      } else if mode == "posted_msg" {
+        note_turn_posted(owner, key, turn)
+      } else if mode == "adopted" {
+        ledger_mark_adopted(owner, key, turn)
+      }
+
+      let _ = actor_handle_ended_with(
+        Some(w), Some(s), engine, db, owner, key, turn, Some(quota_notice), dir, clock.now_wall(), clock.now_mono(),
+        fail_kind=TurnFailKind::RateLimit,
+      )
+      debug_assert(rq_pending_counts(db, owner, key) == (0, 0, 0), mode + ": must NOT re-queue inputs after real work")
+      debug_assert(!owner.failed_input.contains(key), mode + ": no failed_input hold when inputs were not requeued")
+      debug_assert(logs.length() == 0, mode + ": no zero-output warning log when turn produced output/tools")
+
+      launches.close()
+      engine.close()
+      let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+    })
+  }
+}
+
+test "requeue + failover: Team-limited session moves to another eligible account (even <5% left) and re-delivers inputs instead of waiting for quota reset" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  let cfg = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"team\",\"name\":\"Team\",\"runtime\":\"agy\",\"home\":\"homes/team\",\"models\":[\"gemini-helium\"],\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"alt\",\"name\":\"Alt\",\"runtime\":\"agy\",\"home\":\"homes/alt\",\"models\":[\"gemini-helium\"],\"access\":{\"kind\":\"subscription\"}}" +
+  "]}"
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "team-failover-alt", cfg, clock, launches)
+    let key = "channel:c:cc:router"
+    rq_seed_session(db, dir, key, "agy", "team", "gemini-helium", 0, 1L)
+    let reset_4h = now + 14_400_000L
+    fo_set_status(db, "team", "{\"state\":\"ok\",\"checkedAt\":100}", "{\"state\":\"ok\",\"checkedAt\":100,\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"scope\":\"gemini\",\"usedPercent\":10,\"resetsAt\":" + reset_4h.to_string() + "}]}")
+    // Initially `alt` is at 100% so no account is available when `team` hits its Team limit.
+    fo_set_status(db, "alt", "{\"state\":\"ok\",\"checkedAt\":100}", "{\"state\":\"ok\",\"checkedAt\":100,\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"scope\":\"gemini\",\"usedPercent\":100,\"resetsAt\":" + reset_4h.to_string() + "}]}")
+    let _ = rq_seed_inputs(db, owner, key, 1L, now)
+
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver 1")
+    let _ = rq_drain_launches(told)
+    let turn1 = owner.active[key].turn
+    debug_assert(handle_turn_written(db, owner, key, turn1, clock.now_wall()) is Ok(_), "written 1")
+
+    let team_err = "⚠ Your usage limit has been reached. Contact your administrator to enable overages."
+    note_live_said(owner, key, rq_step_start("s1", "text"))
+    note_live_said(owner, key, rq_step_delta("s1", team_err))
+    let _ = actor_handle_ended_with(
+      Some(w), Some(s), engine, db, owner, key, turn1, Some(team_err), dir, clock.now_wall(), clock.now_mono(),
+      fail_kind=TurnFailKind::RateLimit,
+      on_finished=fn() { let _ = deliver_pending(w, s, engine, db, owner) },
+    )
+    debug_assert(rq_pending_counts(db, owner, key) == (1, 1, 1), "inputs requeued after Team limit")
+    debug_assert(owner.waiting.contains(key) && owner.failed_input.contains(key), "armed waiting and held failed_input")
+    debug_assert(rq_drain_launches(told).length() == 0, "no immediate spin")
+
+    // 90s later (well before 4h reset!), `alt` reports 97% used (3% left — below 5% room_to_move!).
+    clock.advance(90_000L)
+    fo_set_status(db, "alt", "{\"state\":\"ok\",\"checkedAt\":" + clock.now_wall().to_string() + "}", "{\"state\":\"ok\",\"checkedAt\":" + clock.now_wall().to_string() + ",\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"scope\":\"gemini\",\"usedPercent\":97,\"resetsAt\":" + reset_4h.to_string() + "}]}")
+    debug_assert(quota_read_wake_waiting(Some(w), db, owner, "alt", clock.now_wall(), clock.now_mono(), flush=fn() { () }) == 1, "alt quota read wakes waiting Team session")
+    debug_assert(owner.waiting[key].due_mono_ms <= clock.now_mono(), "due now, not waiting 4h for team reset")
+
+    // Fire due waiting -> resolve_due_refill(any_room) + refill_failover(leave_team_account) switches to `alt` and re-delivers inputs whole!
+    fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+    debug_assert(fo_session_profile(db, key) == "alt", "switched from team to alt with 3% left")
+    let next = rq_drain_launches(told)
+    debug_assert(next.length() == 1 && owner.active[key].profile == "alt", "launched on alt")
+    debug_assert(next[0].prompt.contains("user message alpha") && next[0].prompt.contains("worker letter beta") && next[0].prompt.contains("station notice gamma"), "all inputs delivered whole on alt: " + next[0].prompt)
+
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}
+
+test "requeue + failover: capped alternative account wakes requeued session once slot opens, and restart preserves hold" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  let cfg = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"p1\",\"name\":\"P1\",\"runtime\":\"claude\",\"home\":\"homes/p1\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p2\",\"name\":\"P2\",\"runtime\":\"claude\",\"home\":\"homes/p2\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":1}" +
+  "]}"
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "cap-failover", cfg, clock, launches)
+    let key = "chat:cap-rq"
+    rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+    let reset_4h = now + 14_400_000L
+    fo_set_status(db, "p1", "{\"state\":\"ok\",\"checkedAt\":100}", "{\"state\":\"ok\",\"checkedAt\":100,\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"usedPercent\":10,\"resetsAt\":" + reset_4h.to_string() + "}]}")
+    fo_set_status(db, "p2", "{\"state\":\"ok\",\"checkedAt\":100}", "{\"state\":\"ok\",\"checkedAt\":100,\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"usedPercent\":10,\"resetsAt\":" + reset_4h.to_string() + "}]}")
+    // Occupy p2's only slot so p1 failure cannot switch immediately.
+    owner.active.set("chat:busy", r2_make_run("p2", "t-busy", ["p2"]))
+    let _ = rq_seed_inputs(db, owner, key, 1L, now)
+
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver 1")
+    let _ = rq_drain_launches(told)
+    let turn1 = owner.active[key].turn
+    debug_assert(handle_turn_written(db, owner, key, turn1, clock.now_wall()) is Ok(_), "written 1")
+
+    // p1 hits rate limit (0 output) while p2 is capped -> requeued, held by failed_input, and queued on cap_queue!
+    fo_set_status(db, "p1", "{\"state\":\"ok\",\"checkedAt\":" + clock.now_wall().to_string() + "}", "{\"state\":\"ok\",\"checkedAt\":" + clock.now_wall().to_string() + ",\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"usedPercent\":100,\"resetsAt\":" + reset_4h.to_string() + "}]}")
+    let _ = actor_handle_ended_with(
+      Some(w), Some(s), engine, db, owner, key, turn1, Some("You've hit your 5-hour limit"), dir, clock.now_wall(), clock.now_mono(),
+      fail_kind=TurnFailKind::RateLimit,
+      on_finished=fn() { let _ = deliver_pending(w, s, engine, db, owner) },
+    )
+    debug_assert(rq_pending_counts(db, owner, key) == (1, 1, 1), "inputs requeued")
+    debug_assert(owner.failover.cap_queue.is_queued(key), "cap_queue preserved despite requeued pending inputs")
+    debug_assert(owner.waiting.contains(key), "fallback waiting timer preserved")
+    debug_assert(rq_drain_launches(told).length() == 0, "no spin while p2 is full")
+
+    // Now p2's busy session finishes -> deliver_pending drains cap_queue -> switches to p2 and delivers inputs whole!
+    let _ = owner.active.remove("chat:busy")
+    clock.advance(5_000L)
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver after p2 frees")
+    debug_assert(fo_session_profile(db, key) == "p2", "moved immediately to p2 when slot opened")
+    let next = rq_drain_launches(told)
+    debug_assert(next.length() == 1 && owner.active[key].profile == "p2", "launched on p2")
+    debug_assert(next[0].prompt.contains("user message alpha") && next[0].prompt.contains("worker letter beta") && next[0].prompt.contains("station notice gamma"), "all inputs delivered whole on p2: " + next[0].prompt)
+
+    // Verify restart/handover safety: startup recovery never reads deliveries, yet the first
+    // deliver_pending pass lazily holds pre-failure requeued inputs in failed_input without spinning.
+    let restarted_base = wt_test_owner(dir)
+    let restarted = TurnOwner::{ ..restarted_base, port: 39998, hooks: owner.hooks }
+    let key2 = "chat:restart-rq"
+    rq_seed_session(db, dir, key2, "claude", "p1", "opus", 1, 2L)
+    debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(2,1,'message','m2','person','lin@example.com','saved across restart',?1)", [sql_db::int64_to_json(now)]).is_ok(), "entry 2")
+    debug_assert(db.run("INSERT INTO deliveries(thread,n,session) VALUES(2,1,?1)", [base_codec::json_str(key2)]).is_ok(), "deliv 2")
+    b5_insert_turn(db, "t-r1", key2, "failed", "rate_limit: 5h", None, None, ended_at=now + 100L)
+    let mut touched_deliv = false
+    db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _st : Int) -> Unit {
+      if sql.contains("deliveries") { touched_deliv = true }
+    }))
+    restore_waiting_timers(db, restarted, Map::new(), now + 5000L, 20_000L)
+    overload_inputs_taken(db, restarted)
+    db.set_query_observer(None)
+    debug_assert(!touched_deliv, "startup restore must not query deliveries for rate_limit waits")
+    debug_assert(restarted.waiting.contains(key2) && restarted.failover.restored_retry_waits.contains(key2), "restart restores waiting and defers hold hydration")
+    debug_assert(deliver_pending(w, s, engine, db, restarted, only_keys=Some([key2])).is_ok(), "deliver_pending after restart")
+    debug_assert(restarted.failed_input.contains(key2) && rq_drain_launches(told).length() == 0, "first deliver_pending holds requeued inputs without spinning")
+
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}
+
+test "requeue + failover: unreachable borrowed host switches to eligible alt on redeliver, and exhausted borrow retry preserves inputs for manual retry" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  let cfg = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"copy\",\"name\":\"Copy\",\"runtime\":\"codex\",\"home\":\"homes/copy\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-off\",\"borrowed\":true,\"host\":\"peer\",\"hostName\":\"office-mac\",\"workspaces\":[\"ws-1\"]}}," +
+  "{\"id\":\"alt\",\"name\":\"Alt\",\"runtime\":\"codex\",\"home\":\"homes/alt\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"}}" +
+  "]}"
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, base_owner) = rq_make_station(w, "borrow-host-down", cfg, clock, launches)
+    debug_assert(station_sys::mkdir_p(dir + "/share") && station_sys::write_file_atomic(dir + "/share/state.json", "{\"borrowed\":{\"sh-off\":{\"host\":\"peer\",\"workspace\":\"ws-1\"}}}".to_bytes()), "share state")
+    let plane = host_mesh::PlaneInbox::new()
+    let ready : Channel[Bool] = Channel::new(1)
+    spawn(s, fn() -> Unit {
+      let mut announced = false
+      while true {
+        match plane.input.recv() {
+          None => break
+          Some(host_mesh::PlaneMessage::Rosters(reply)) => {
+            let roster = "{\"current\":true,\"station\":\"station-a\",\"home\":\"ws-1\",\"workspaces\":[{\"workspace\":\"ws-1\",\"stations\":[\"station-a\",\"peer\"]}]}"
+            reply.tell(Ok(host_mesh::PeerAnswer::of(match base_codec::json_parse(roster) { Ok(j) => j; Err(e) => panic(e) }, None)))
+          }
+          Some(host_mesh::PlaneMessage::Ask(_ws, _peer, raw, _, _, reply)) => {
+            let body = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => base_codec::json_null() }
+            reply.tell_unreached("peer request timed out")
+            if !announced && field(body, "method") == "share.version" {
+              announced = true
+              let _ = ready.send(true)
+            }
+          }
+          _ => ()
+        }
+      }
+    })
+    let share = host_upkeep::ShareHandle::start(w, s, dir, plane)
+    debug_assert(ready.recv_timeout(10000L) == Ok(Some(true)), "share announced")
+    let owner = TurnOwner::{ ..base_owner, borrow: Borrowing::{ ..base_owner.borrow, share: Some(share) } }
+    let key = "chat:borrow-alt"
+    rq_seed_session(db, dir, key, "codex", "copy", "gpt-6.2-astra", 0, 1L)
+    fo_set_status(db, "copy", "{\"state\":\"ok\",\"checkedAt\":100}", "{\"state\":\"ok\",\"checkedAt\":100,\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"usedPercent\":10,\"resetsAt\":" + (now + 7_200_000L).to_string() + "}]}")
+    // Start with alt exhausted so initial borrow_not_lent cannot switch immediately.
+    fo_set_status(db, "alt", "{\"state\":\"ok\",\"checkedAt\":100}", "{\"state\":\"ok\",\"checkedAt\":100,\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"usedPercent\":100,\"resetsAt\":" + (now + 7_200_000L).to_string() + "}]}")
+    owner.borrow.slot_ready.set(key, ("copy", Ok("{}")))
+    owner.borrow.lent.set(lend_key("copy", "ws-1"), Ok("{}"))
+    owner.borrow.lent_at.set(lend_key("copy", "ws-1"), clock_now_ms(w))
+    let _ = rq_seed_inputs(db, owner, key, 1L, now)
+
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver 1")
+    let _ = rq_drain_launches(told)
+    let turn1 = owner.active[key].turn
+    debug_assert(handle_turn_written(db, owner, key, turn1, clock.now_wall()) is Ok(_), "written 1")
+
+    // Wait via a round-trip ShareMsg::Status probe so ShareHandle has processed the timeout and marked peer unreachable.
+    let probe : Channel[Result[String, String]] = Channel::new(1)
+    debug_assert(share.send(host_upkeep::ShareMsg::Status("copy", false, "", probe)), "send status probe")
+    let _ = probe.recv_timeout(10000L)
+    debug_assert(owner.borrow.is_host_unreachable("peer"), "peer marked unreachable")
+
+    let outage = host_upkeep::not_lent_in(station_ops::Lang::En)
+    debug_assert(actor_handle_ended_with(Some(w), Some(s), engine, db, owner, key, turn1, Some(outage), dir, clock.now_wall(), clock.now_mono()), "borrow retry armed")
+    debug_assert(rq_pending_counts(db, owner, key) == (1, 1, 1), "requeued on borrow_not_lent")
+
+    // Give `alt` room: when BorrowQueueKind::Redeliver fires (120s unreachable wait), preturn switches directly off unreachable `copy` onto `alt`!
+    fo_set_status(db, "alt", "{\"state\":\"ok\",\"checkedAt\":" + clock.now_wall().to_string() + "}", "{\"state\":\"ok\",\"checkedAt\":" + clock.now_wall().to_string() + ",\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"usedPercent\":10,\"resetsAt\":" + (now + 7_200_000L).to_string() + "}]}")
+    clock.advance(BORROW_UNREACHABLE_MS)
+    fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+    debug_assert(fo_session_profile(db, key) == "alt", "switched off unreachable borrowed host onto alt")
+    let moved = rq_drain_launches(told)
+    debug_assert(moved.length() == 1 && owner.active[key].profile == "alt", "launched on alt")
+    debug_assert(moved[0].prompt.contains("user message alpha") && moved[0].prompt.contains("worker letter beta") && moved[0].prompt.contains("station notice gamma"), "all 3 inputs delivered on alt")
+
+    // Exhausted borrow_not_lent retries still requeue inputs, log once with requeued=true, and hold in failed_input.
+    let key2 = "chat:borrow-exhausted"
+    rq_seed_session(db, dir, key2, "codex", "copy", "gpt-6.2-astra", 1, 2L)
+    owner.borrow.slot_ready.set(key2, ("copy", Ok("{}")))
+    owner.borrow.lent.set(lend_key("copy", "ws-1"), Ok("{}"))
+    owner.borrow.lent_at.set(lend_key("copy", "ws-1"), clock_now_ms(w))
+    let _ = rq_seed_inputs(db, owner, key2, 2L, clock.now_wall())
+    let logs : Array[Array[(String, base_codec::Json)]] = []
+    owner.failover.on_zero_output_failed = Some(fn(fields) { logs.push(fields) })
+    debug_assert(deliver_pending(w, s, engine, db, owner, only_keys=Some([key2])).is_ok(), "deliver key2")
+    let _ = rq_drain_launches(told)
+    let turn2 = owner.active[key2].turn
+    debug_assert(handle_turn_written(db, owner, key2, turn2, clock.now_wall()) is Ok(_), "written key2")
+    // Clear unreachable so BorrowStarts budget exhaustion is tested cleanly (not 120s unreachable loop).
+    let owner2 = TurnOwner::{ ..owner, borrow: Borrowing::new(None) }
+    owner2.retries.set_count(RetryCountKind::BorrowStarts, key2, BORROW_DELAYS.length())
+    let _ = actor_handle_ended_with(Some(w), Some(s), engine, db, owner2, key2, turn2, Some(outage), dir, clock.now_wall(), clock.now_mono())
+    debug_assert(rq_pending_counts(db, owner2, key2) == (1, 1, 1), "exhausted borrow failure still requeues inputs")
+    debug_assert(owner2.failed_input.contains(key2), "exhausted borrow failure holds inputs in failed_input")
+    debug_assert(logs.length() == 1 && rq_field_str(logs[0], "reason") == "\"borrow_not_lent\"" && rq_field_str(logs[0], "requeued") == "true", "logged once with requeued=true on exhaustion")
+
+    // Manual retry on the exhausted borrow_not_lent session delivers all 3 requeued inputs via deliver_pending (not 409).
+    owner2.borrow.slot_ready.set(key2, ("copy", Ok("{}")))
+    owner2.borrow.lent.set(lend_key("copy", "ws-1"), Ok("{}"))
+    owner2.borrow.lent_at.set(lend_key("copy", "ws-1"), clock_now_ms(w))
+    let notice_row = ma_row(db, "SELECT about_thread, about_n FROM turns WHERE id='" + turn2 + "'")
+    let retry_body = "{\"thread\":" + int_column(notice_row, "about_thread").to_string() + ",\"seq\":" + int_column(notice_row, "about_n").to_string() + "}"
+    match retry_failed_checked(w, s, engine, db, owner2, key2, retry_body) {
+      Ok(RetryFailedOutcome::ViaDeliverPending) => ()
+      Ok(_) => panic("expected ViaDeliverPending on requeued manual retry")
+      Err(RetryFailedErr::RetryStale(_, m)) | Err(RetryFailedErr::RetryBusy(_, m)) | Err(RetryFailedErr::RetryTransient(_, m)) => panic("manual retry failed: " + m)
+    }
+    let retried = rq_drain_launches(told)
+    debug_assert(retried.length() == 1, "manual retry launched turn")
+    debug_assert(retried[0].prompt.contains("user message alpha") && retried[0].prompt.contains("worker letter beta") && retried[0].prompt.contains("station notice gamma"), "manual retry delivered all 3 inputs")
+
+    share.stop()
+    plane.input.close()
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}
+
+test "requeue: run_waiting_wake releases concurrency slot before handing off to deliver_pending" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  let cfg = "{\"language\":\"en\",\"profiles\":[{\"id\":\"p1\",\"name\":\"P1\",\"runtime\":\"claude\",\"home\":\"homes/p1\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":1}]}"
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "wake-slot-release", cfg, clock, launches)
+    let key1 = "chat:wake-slot-1"
+    let key2 = "chat:wake-slot-2"
+    rq_seed_session(db, dir, key1, "claude", "p1", "opus", 1, 1L)
+    rq_seed_session(db, dir, key2, "claude", "p1", "opus", 1, 2L)
+    let reset = now + 7_200_000L
+    fo_set_status(db, "p1", "{\"state\":\"ok\",\"checkedAt\":" + (now + 500L).to_string() + "}", "{\"state\":\"ok\",\"checkedAt\":" + (now + 500L).to_string() + ",\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"usedPercent\":10,\"resetsAt\":" + reset.to_string() + "}]}")
+    debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','m1','person','lin@example.com','saved input 1',?1)", [sql_db::int64_to_json(now)]).is_ok(), "entry 1")
+    debug_assert(db.run("INSERT INTO deliveries(thread,n,session) VALUES(1,1,?1)", [base_codec::json_str(key1)]).is_ok(), "deliv 1")
+    b5_insert_turn(db, "t-rl-slot", key1, "failed", "rate_limit: 5h", None, None, ended_at=now + 100L)
+    let newest1 = match pending_newest_for(db, owner, key1) { Ok(Some(n)) => n; _ => panic("newest1") }
+    fail_input(owner, key1, newest1)
+    owner.waiting.set(key1, WaitingTimer::{ due_mono_ms: clock.now_mono(), seconds: 60L })
+    // Hold key1 in handoff_prepared so deliver_pending skips key1 after run_waiting_wake hands off.
+    owner.failover.handoff_prepared.set(key1, true)
+    clock.advance(1_000L)
+    fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+    debug_assert(rq_drain_launches(told).length() == 0, "skipped key1 must not launch")
+    debug_assert(!owner.failover.in_flight_claims.contains(key1), "run_waiting_wake must release concurrency slot before deliver_pending handoff")
+    // Sibling key2 on the same maxConcurrentSessions=1 profile must NOT be blocked by a leaked slot.
+    debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(2,1,'message','m2','person','lin@example.com','sibling input 2',?1)", [sql_db::int64_to_json(clock.now_wall())]).is_ok(), "entry 2")
+    debug_assert(db.run("INSERT INTO deliveries(thread,n,session) VALUES(2,1,?1)", [base_codec::json_str(key2)]).is_ok(), "deliv 2")
+    debug_assert(deliver_pending(w, s, engine, db, owner, only_keys=Some([key2])).is_ok(), "deliver key2")
+    let sib = rq_drain_launches(told)
+    debug_assert(sib.length() == 1 && sib[0].key == key2, "sibling key2 must acquire p1 slot without being blocked by leaked claim")
+
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}
+
+test "requeue: requeue_steered_on_switch retains opening-batch CMFT turn frames for idle while restaging steered frames" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  let cfg = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"p1\",\"name\":\"P1\",\"runtime\":\"claude\",\"home\":\"homes/p1\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p2\",\"name\":\"P2\",\"runtime\":\"claude\",\"home\":\"homes/p2\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"}}" +
+  "]}"
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "cmft-switch-keep-opening", cfg, clock, launches)
+    let key = "channel:c:cc:router"
+    rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+    debug_assert(
+      db.run(
+        "INSERT INTO cloud_channel_sessions(chat_key,outbound_mode,connect_id,transport,thread_key,meta_json,updated_at) VALUES(?1,'cmft','cc','connect','cmft:router:tk-1','{\"role\":\"router\",\"project_id\":\"p1\",\"agent_id\":\"a1\"}',1)",
+        [base_codec::json_str(key)],
+      ).is_ok(),
+      "cmft session",
+    )
+    // Seed opening batch message (n=1, frame-1, src-msg-1).
+    debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','frame-1','person','lin@example.com','opening msg',?1)", [sql_db::int64_to_json(now)]).is_ok(), "entry 1")
+    debug_assert(db.run("INSERT INTO deliveries(thread,n,session) VALUES(1,1,?1)", [base_codec::json_str(key)]).is_ok(), "deliv 1")
+    let f1 = CmftFrameToken::{
+      frame_id: "frame-1", thread: 1L, n: 1L, metadata: base_codec::json_obj([("source_message_id", base_codec::json_str("src-msg-1"))]),
+      source_message_id: "src-msg-1", cft_url: "https://cft.test/mcp", cft_headers: [("Authorization", "Bearer tok-1")],
+    }
+    owner.cmft.stage_frame(key, f1)
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver opening")
+    let _ = rq_drain_launches(told)
+    let turn1 = owner.active[key].turn
+    debug_assert(handle_turn_written(db, owner, key, turn1, clock.now_wall()) is Ok(_), "written opening")
+
+    // Steer two CMFT messages mid-turn (n=2 distinct src-msg-2, n=3 colliding src-msg-1) and commit via Through.
+    debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,2,'message','frame-2','person','lin@example.com','steered msg 2',?1)", [sql_db::int64_to_json(now + 100L)]).is_ok(), "entry 2")
+    debug_assert(db.run("INSERT INTO deliveries(thread,n,session) VALUES(1,2,?1)", [base_codec::json_str(key)]).is_ok(), "deliv 2")
+    debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,3,'message','frame-3','person','lin@example.com','steered msg 3',?1)", [sql_db::int64_to_json(now + 105L)]).is_ok(), "entry 3")
+    debug_assert(db.run("INSERT INTO deliveries(thread,n,session) VALUES(1,3,?1)", [base_codec::json_str(key)]).is_ok(), "deliv 3")
+    let f2 = CmftFrameToken::{
+      frame_id: "frame-2", thread: 1L, n: 2L, metadata: base_codec::json_obj([("source_message_id", base_codec::json_str("src-msg-2"))]),
+      source_message_id: "src-msg-2", cft_url: "https://cft.test/mcp", cft_headers: [("Authorization", "Bearer tok-2")],
+    }
+    let f3 = CmftFrameToken::{
+      frame_id: "frame-3", thread: 1L, n: 3L, metadata: base_codec::json_obj([("source_message_id", base_codec::json_str("src-msg-1"))]),
+      source_message_id: "src-msg-1", cft_url: "https://cft.test/mcp", cft_headers: [("Authorization", "Bearer tok-3")],
+    }
+    owner.cmft.stage_frame(key, f2)
+    owner.cmft.stage_frame(key, f3)
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "steer msgs 2+3")
+    debug_assert(owner.active[key].input.try_recv() is Ok(Some(_)), "drain steer")
+    debug_assert(batch_receipt(db, owner, key, turn1, 1, BatchReceipt::Wrote, now + 110L).is_ok(), "wrote steer")
+    debug_assert(batch_receipt(db, owner, key, turn1, 1, BatchReceipt::Through, now + 120L).is_ok(), "through steer")
+    match owner.cmft.turns.get(key) {
+      Some(t) => debug_assert(t.first50_ids == ["src-msg-1", "src-msg-2"] && t.id_counts.get("src-msg-1") == Some(2) && t.first50_tokens.get("src-msg-1").is_none(), "both frames confirmed and duplicate sid evicted token before switch")
+      None => panic("missing cmft turn")
+    }
+
+    // Account switch carries run.prompt (opening batch), rolling back only steered batches[1..].
+    requeue_steered_on_switch(db, owner, key, turn1, "", true)
+    match owner.cmft.turns.get(key) {
+      Some(t) => {
+        debug_assert(t.first50_ids == ["src-msg-1"], "opening-batch CMFT source_message_id must remain on CmftTurn: " + t.first50_ids.join(","))
+        debug_assert(t.id_counts.get("src-msg-1") == Some(1) && t.id_counts.get("src-msg-2").is_none(), "id_counts must retain only opening batch")
+        debug_assert(match t.first50_tokens.get("src-msg-1") { Some(f) => f.frame_id == "frame-1"; None => false }, "first50_tokens must restore frame-1")
+        debug_assert(match t.last_confirmed { Some(f) => f.frame_id == "frame-1"; None => false }, "last_confirmed must revert to frame-1")
+        debug_assert(t.confirmed_keys.contains("1:1") && !t.confirmed_keys.contains("1:2") && !t.confirmed_keys.contains("1:3"), "confirmed_keys must keep 1:1 and drop 1:2/1:3")
+      }
+      None => panic("missing cmft turn after switch")
+    }
+    match owner.cmft.staged.get(key) {
+      Some(xs) => debug_assert(xs.length() == 2 && xs[0].frame_id == "frame-2" && xs[1].frame_id == "frame-3", "only steered frames returned to staged")
+      None => panic("expected steered frames restored to staged")
+    }
+    // When the switched turn later ends, cmft_turn_ended emits idle with src-msg-1 (and NOT src-msg-2).
+    cmft_turn_ended(w, db, owner, key, turn1, 0L)
+    match owner.cmft.pending_idle.get(key) {
+      Some((_, raw)) => debug_assert(raw.contains("\"src-msg-1\"") && !raw.contains("\"src-msg-2\""), "idle must report opening src-msg-1 only: " + raw)
+      None => panic("expected pending_idle draft payload")
+    }
+
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}
+
+test "requeue: zero-output rate_limit with unacknowledged mid-turn steer (gives_again) holds until refill and delivers both" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  let cfg = "{\"language\":\"en\",\"profiles\":[{\"id\":\"p1\",\"name\":\"P1\",\"runtime\":\"claude\",\"home\":\"homes/p1\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"}}]}"
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "gives-again-hold", cfg, clock, launches)
+    let key = "chat:gives-again-1"
+    rq_seed_session(db, dir, key, "claude", "p1", "opus", 1, 1L)
+    let reset = now + 7_200_000L
+    fo_set_status(db, "p1", "{\"state\":\"ok\",\"checkedAt\":100}", "{\"state\":\"ok\",\"checkedAt\":100,\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"usedPercent\":10,\"resetsAt\":" + reset.to_string() + "}]}")
+    debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','m1','person','lin@example.com','opening msg alpha',?1)", [sql_db::int64_to_json(now)]).is_ok(), "entry 1")
+    debug_assert(db.run("INSERT INTO deliveries(thread,n,session) VALUES(1,1,?1)", [base_codec::json_str(key)]).is_ok(), "deliv 1")
+
+    // 1. Start turn 1 and commit batches[0] on Written.
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver 1")
+    let _ = rq_drain_launches(told)
+    let turn1 = owner.active[key].turn
+    debug_assert(handle_turn_written(db, owner, key, turn1, clock.now_wall()) is Ok(_), "written 1")
+
+    // 2. Mid-turn steer (n=2) is written (BatchReceipt::Wrote -> written_steers) but NOT acknowledged.
+    debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,2,'message','m2','person','lin@example.com','mid-turn steer beta',?1)", [sql_db::int64_to_json(now + 100L)]).is_ok(), "entry 2")
+    debug_assert(db.run("INSERT INTO deliveries(thread,n,session) VALUES(1,2,?1)", [base_codec::json_str(key)]).is_ok(), "deliv 2")
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "steer 2")
+    debug_assert(owner.active[key].input.try_recv() is Ok(Some(_)), "drain steer 2")
+    debug_assert(batch_receipt(db, owner, key, turn1, 1, BatchReceipt::Wrote, now + 110L).is_ok(), "wrote steer 2")
+    // Mark runner lost (already dead) so written_steers_ended returns gives_again == true.
+    owner.active[key].queue.lost = "dead-runner-1"
+
+    // 3. Turn ends with zero-output rate_limit on exhausted p1.
+    fo_set_status(db, "p1", "{\"state\":\"ok\",\"checkedAt\":" + clock.now_wall().to_string() + "}", "{\"state\":\"ok\",\"checkedAt\":" + clock.now_wall().to_string() + ",\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"usedPercent\":100,\"resetsAt\":" + reset.to_string() + "}]}")
+    let _ = actor_handle_ended_with(
+      Some(w), Some(s), engine, db, owner, key, turn1, Some("You've hit your 5-hour limit"), dir, clock.now_wall(), clock.now_mono(),
+      fail_kind=TurnFailKind::RateLimit,
+      on_finished=fn() { let _ = deliver_pending(w, s, engine, db, owner) },
+    )
+    debug_assert(owner.failed_input.contains(key) && owner.waiting.contains(key), "failed_input must hold even when gives_again == true")
+    debug_assert(rq_drain_launches(told).length() == 0, "must not immediately relaunch on exhausted account when gives_again == true")
+    debug_assert(rq_pending_counts(db, owner, key) == (2, 0, 0), "both opening batch and unacknowledged steer remain pending")
+
+    // 4. Quota recovers and waiting timer fires -> delivers BOTH messages together cleanly!
+    clock.advance(70_000L)
+    owner.failover.reset_allowance(db, "p1")
+    fo_set_status(db, "p1", "{\"state\":\"ok\",\"checkedAt\":" + clock.now_wall().to_string() + "}", "{\"state\":\"ok\",\"checkedAt\":" + clock.now_wall().to_string() + ",\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"usedPercent\":5,\"resetsAt\":" + (clock.now_wall() + 7_200_000L).to_string() + "}]}")
+    debug_assert(quota_read_wake_waiting(Some(w), db, owner, "p1", clock.now_wall(), clock.now_mono(), flush=fn() { () }) == 1, "quota wake")
+    fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+    let relaunched = rq_drain_launches(told)
+    debug_assert(relaunched.length() == 1, "refill wake launches once")
+    debug_assert(relaunched[0].prompt.contains("opening msg alpha") && relaunched[0].prompt.contains("mid-turn steer beta"), "both opening batch and steer delivered: " + relaunched[0].prompt)
+
+    // 5. Sub-case B: runner still held in held_runners when rate_limit ends -> HeldEnded refreshes failed_input hold instead of spinning.
+    let key2 = "chat:gives-again-held"
+    rq_seed_session(db, dir, key2, "claude", "p1", "opus", 1, 2L)
+    debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(2,1,'message','h1','person','lin@example.com','held opening',?1)", [sql_db::int64_to_json(clock.now_wall())]).is_ok(), "h1")
+    debug_assert(db.run("INSERT INTO deliveries(thread,n,session) VALUES(2,1,?1)", [base_codec::json_str(key2)]).is_ok(), "hd1")
+    debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(2,2,'message','h2','person','lin@example.com','held steer',?1)", [sql_db::int64_to_json(clock.now_wall() + 10L)]).is_ok(), "h2")
+    debug_assert(db.run("INSERT INTO deliveries(thread,n,session) VALUES(2,2,?1)", [base_codec::json_str(key2)]).is_ok(), "hd2")
+    debug_assert(db.run("INSERT INTO written_steers(session,turn,kind,thread,n) VALUES(?1,'t-held',0,2,2)", [base_codec::json_str(key2)]).is_ok(), "ws2")
+    b5_insert_turn(db, "t-held", key2, "failed", "rate_limit: 5h", None, None, ended_at=clock.now_wall() + 20L)
+    written_hold(owner, key2, "live-runner-2", None)
+    let held_newest = match pending_newest_for(db, owner, key2) { Ok(Some(n)) => n; _ => panic("held_newest") }
+    fail_input(owner, key2, held_newest)
+    owner.waiting.set(key2, WaitingTimer::{ due_mono_ms: clock.now_mono() + 60_000L, seconds: 60L })
+    debug_assert(written_held_ended(db, owner, key2, "live-runner-2", true, fn(e : String) -> Unit { panic(e) }), "held runner ended")
+    debug_assert(deliver_pending(w, s, engine, db, owner, only_keys=Some([key2])).is_ok(), "deliver after HeldEnded")
+    debug_assert(rq_drain_launches(told).length() == 0, "HeldEnded must keep retry hold instead of spinning on exhausted account")
+    // When refill timer later wakes key2, both held opening and held steer are delivered together.
+    clock.advance(70_000L)
+    fo_set_status(db, "p1", "{\"state\":\"ok\",\"checkedAt\":" + clock.now_wall().to_string() + "}", "{\"state\":\"ok\",\"checkedAt\":" + clock.now_wall().to_string() + ",\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"usedPercent\":5,\"resetsAt\":" + (clock.now_wall() + 7_200_000L).to_string() + "}]}")
+    fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+    let relaunched2 = rq_drain_launches(told)
+    debug_assert(relaunched2.length() == 1 && relaunched2[0].prompt.contains("held opening") && relaunched2[0].prompt.contains("held steer"), "refill wake after HeldEnded delivers both inputs")
+
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}

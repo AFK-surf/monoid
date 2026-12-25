@@ -149,6 +149,9 @@ pub enum Route {
   /// A workspace plugin's sidebar applet as a page of its own (a narrow screen's): its plugin as `.Plugin` names it
   /// (`<station>#<id>`) and the view's id.
   WorkspacePluginView(String, String)
+  /// The second page of a workspace plugin's view, over its first (`.WorkspacePluginView` of the same two): put on the
+  /// stack by it alone, and gone with it (sfbase's plugin_view_pages.pion).
+  WorkspacePluginLayer(String, String)
   NewProfile(String)
   ProfileAccount(String)
   VaultItems
@@ -673,7 +676,7 @@ pub fn reset() -> Unit {
 /// Whether every frame makes `r`'s page once as nodes of the window's tree (narrow_made, pane_made, tape_made), as a page
 /// of the stack and as a place: its old view gone.
 pub fn made_once(r : Route) -> Bool {
-  (match r { .About | .Changelog | .Members | .WsPlugins | .Memories | .McpServers | .Jobs | .Presets | .Memory(_) | .MemoryDoc(_, _, _) | .Archive | .Archiving | .StationArchiving(_) | .Backup | .StationBackup(_) | .StationMove(_) | .Progress | .Usage | .UsagePrices(_) | .Shortcuts | .General | Route::Network | .Notifications | .Permissions | .Appearance | .Experimental | .Classic | .Tags | .LocalStation | .Skydive | .Security | .SecurityOpen | .Workspace | .Vault | .VaultItems | .VaultItem(_, _) | .VaultGrants | .AdbShare(_) | .Plugins | .Plugin(_) | .WorkspacePluginView(_, _) | .KeptFiles | .KeptChat(_, _) | .Connects(_) | .Connect(_, _) | .Profile(_, _) | .NewProfile(_) | .Station(_) | .Me | .Fonts | .BarSettings | .Home | .Stations | .StationsOverview | .Hub | .Scheduling | .Profiles(_) | .ProfilesOverview | .ProfilesManage(_) | .ProfileAccount(_) => true, _ => false })
+  (match r { .About | .Changelog | .Members | .WsPlugins | .Memories | .McpServers | .Jobs | .Presets | .Memory(_) | .MemoryDoc(_, _, _) | .Archive | .Archiving | .StationArchiving(_) | .Backup | .StationBackup(_) | .StationMove(_) | .Progress | .Usage | .UsagePrices(_) | .Shortcuts | .General | Route::Network | .Notifications | .Permissions | .Appearance | .Experimental | .Classic | .Tags | .LocalStation | .Skydive | .Security | .SecurityOpen | .Workspace | .Vault | .VaultItems | .VaultItem(_, _) | .VaultGrants | .AdbShare(_) | .Plugins | .Plugin(_) | .WorkspacePluginView(_, _) | .WorkspacePluginLayer(_, _) | .KeptFiles | .KeptChat(_, _) | .Connects(_) | .Connect(_, _) | .Profile(_, _) | .NewProfile(_) | .Station(_) | .Me | .Fonts | .BarSettings | .Home | .Stations | .StationsOverview | .Hub | .Scheduling | .Profiles(_) | .ProfilesOverview | .ProfilesManage(_) | .ProfileAccount(_) => true, _ => false })
 }
 
 ///|

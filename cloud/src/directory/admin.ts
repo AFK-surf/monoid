@@ -6,6 +6,7 @@ import { b64url, digest, nowSeconds } from "../auth";
 import type { AccountEvent, AddedView, ProvisionKeyView, WorkspaceTransportMode, WorkspaceUiPolicy, AdminAuditEntry, AdminKeyScope, AdminKeyView, AdminList, AdminLocksInventory, AdminPending, AdminUser, AdminWorkspace, Admission, InviteCodeView, RigView, Role, StationView } from "../types";
 import { capsOf, standardOf, workspaceCapsOf } from "./caps";
 import type { DirectoryDb, DirectoryHost } from "./db";
+import { backfillFeedbackChatWorkspace } from "./schema";
 import { allReferralSteps } from "./referrals";
 import { insertProvisionKey, mintProvisionKey, provisionKeyMade, provisionKeyNote, provisionKeyTerms } from "./stations";
 import { workspaceLatestSeen } from "./schema";
@@ -117,6 +118,8 @@ export class DirectoryAdmin {
       }
       // (made again of the email where it is taken in: schema.ts emailLowers; a cloud from before has no such column)
       if (t === "users") for (const row of rows) delete row.email_lower;
+      // (made again of the context where it is taken in: schema.ts backfillFeedbackChatWorkspace; a cloud from before has no such column)
+      if (t === "feedback") for (const row of rows) delete row.chat_workspace;
       return [t, rows];
     }));
   }
@@ -142,6 +145,7 @@ export class DirectoryAdmin {
         }
         counts[table] = rows.length;
       }
+      if ("feedback" in tables) backfillFeedbackChatWorkspace(this.#db);
       return counts;
     });
   }

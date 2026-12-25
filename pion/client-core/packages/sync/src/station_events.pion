@@ -761,6 +761,8 @@ pub struct StationEvents {
   // where the device is in the station's log, written down with what its events changed (`station_events_heard.pion`)
   mut cursor : store::EventCursor
   mut heard_commit_timer : Option[(() -> Unit) -> (() -> Unit)]
+  mut heard_soon_batch : Int64
+  mut heard_soon_commits : Int64
   mut heard_soon_losses : Int64
   mut heard_pending_commit : Bool
   mirror : MirrorSoon
@@ -944,6 +946,8 @@ pub fn StationEvents::new(
     link: StreamLink::new(),
     cursor: store::EventCursor::new(None),
     heard_commit_timer: None,
+    heard_soon_batch: 0L,
+    heard_soon_commits: db.soon_commit_count(),
     heard_soon_losses: db.soon_rollback_count(),
     heard_pending_commit: false,
     mirror: MirrorSoon::new(db),

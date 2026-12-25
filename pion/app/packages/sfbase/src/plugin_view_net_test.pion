@@ -218,6 +218,38 @@ test "plugin view net: in a browser a sign-in says where it can be had till clos
   pvn_must(v.signin.untracked() == PluginSigninShown::None && pvn_who(v) == "没有登录：signin_unavailable", "closed: " + pvn_who(v))
 }
 
+test "plugin view net: a browser's build asks the core nothing, and says where to sign in as the core's refusal does" {
+  let calls : Array[PvnCall] = []
+  let v = pvn_signed_out(calls)
+  let said : Array[String] = []
+  let ask = fn(e : proto::Effect) {
+    pv_ask_nowhere(v, e, fn(r) {
+      said.push(match r {
+        proto::AsyncResult::Failed(id, code, _) => id.to_string() + " " + code
+        proto::AsyncResult::RpcReply(id, j) => id.to_string() + " " + proto::json_text(j)
+        _ => "an answer"
+      })
+    })
+  }
+  ask(proto::Effect::HttpRequest(1L, "GET", "https://api.example.com/me", [], "", "account", proto::BODY_UTF8))
+  ask(proto::Effect::UiSignin(2L, "account", "status"))
+  pvn_must(said.join("; ") == "1 network; 2 {\"signedIn\":false,\"available\":false}", said.join("; "))
+  ask(proto::Effect::UiSignin(3L, "account", "begin"))
+  pvn_must(said.length() == 2 && v.signin.untracked() == PluginSigninShown::Elsewhere("example.com"), "said till closed")
+  sf::set_words(fill)
+  let t = ui::Tester::new(fn(_) { }, tree=fn(b) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    plugin_view_signin_node(b, v)
+  }, w=390.0, h=700.0, platform=2, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfbase/plugin_view_net_test.pion:240@stillfail")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  pvn_must(t.find("请在电脑或手机 app 里打开") is Some(_), "where to: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|"))
+  t.tap_text("关闭")
+  t.run_for(ui::move_most_ms)
+  pvn_must(v.signin.untracked() == PluginSigninShown::None && said.length() == 3 && said[2] == "3 signin_unavailable", "closed: " + said.join("; "))
+  pvn_must(calls.length() == 1, "the core asked nothing more: " + calls.length().to_string())
+}
+
 test "plugin view net: stopped or loaded again, what it asked for reaches nothing and a sign-in is cancelled" {
   let calls : Array[PvnCall] = []
   let v = pvn_signed_out(calls)

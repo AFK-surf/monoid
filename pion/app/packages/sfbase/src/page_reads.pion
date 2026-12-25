@@ -299,7 +299,7 @@ pub fn route_reads(src : Source, ws : String, r : settings::Route) -> OpenReads 
     }
     // (a plugin's view as a page: its plugin of the station its route names, and the stations it is read with; its
     // module is the view's own, asked as it is shown)
-    .WorkspacePluginView(arg, _) =>
+    .WorkspacePluginView(arg, _) | .WorkspacePluginLayer(arg, _) =>
     match plugin_route_of(arg) {
       Some((station, id)) if signals::untracked(fn() { plugins_on(ws) }) => reads_of([plugin_ask(ws, station, id), stations])
       _ => reads_of([stations])

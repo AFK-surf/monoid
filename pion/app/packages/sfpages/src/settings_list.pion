@@ -390,7 +390,7 @@ pub fn settings_row_of(r : settings::Route) -> settings::Route {
     .SecurityOpen => .Security
     .VaultItems | .VaultItem(_, _) | .VaultGrants => settings::Route::Vault
     .AdbShare(_) => .AdbShare("")
-    .WorkspacePluginView(_, _) => .WsPlugins
+    .WorkspacePluginView(_, _) | .WorkspacePluginLayer(_, _) => .WsPlugins
     .Plugin(arg) => if sfbase::plugin_route_of(arg) is Some(_) { .WsPlugins } else { .Plugins }
     .Station(_) | .StationMove(_) | .StationsOverview | .Hub | .Scheduling => .Stations
     .Profile(_, _) | .NewProfile(_) | .ProfileAccount(_) | .ProfilesOverview | .ProfilesManage(_) => .Profiles("")

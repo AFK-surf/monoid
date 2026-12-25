@@ -1,0 +1,258 @@
+// Speculative unlocked P1 leaf prewriting for `seal_batch_stage`.
+// Simulates the exact row mutations `seal_commit_pass` will apply to cached leaf pages,
+// compresses/seals/uploads each dirty P1 leaf outside `with_catalog_write_lock` through
+// normal `S3Pace`, and records content-addressed digests so `Catalog::commit` adopts
+// unchanged leaves with zero CPU compression or S3 PUT under the catalog write lock.
+import "crypto"
+import "station_replica"
+
+struct PrewrittenLeaf {
+  base_page_id : Option[String]
+  rows_sha256 : String
+  children : Array[(String, String)]
+  paths : Array[String]
+  uploaded_at_ms : Int64
+}
+
+fn catalog_rows_digest(rows : Map[String, String]) -> String {
+  let keys = rows.keys()
+  keys.sort()
+  let h = crypto::Sha256::new()
+  for k in keys {
+    let v = rows.get(k).unwrap_or("")
+    let kb = k.to_bytes()
+    let vb = v.to_bytes()
+    h.update((kb.length().to_string() + ":").to_bytes())
+    h.update(kb)
+    h.update(("=" + vb.length().to_string() + ":").to_bytes())
+    h.update(vb)
+    h.update("\n".to_bytes())
+  }
+  h.finalize_hex()
+}
+
+fn prewrite_ensure_bucket(
+  cat : Catalog,
+  sim_pages : Map[String, Map[String, String]],
+  skipped : Map[String, Bool],
+  p : String,
+) -> Bool {
+  if skipped.contains(p) { return false }
+  if sim_pages.contains(p) { return true }
+  match cat.loaded.get(p) {
+    Some(src) => {
+      let copy : Map[String, String] = Map::new()
+      for k in src.keys() { copy.set(k, src[k]) }
+      sim_pages.set(p, copy)
+      true
+    }
+    None => {
+      if cat.pages.contains(p) {
+        skipped.set(p, true)
+        return false
+      }
+      sim_pages.set(p, Map::new())
+      true
+    }
+  }
+}
+
+fn prewrite_is_cancel(arch : CloudArchive, e : String) -> Bool {
+  arch.is_stopping() || e == "Archive cancelled" || e == s3_error_text(station_replica::S3ErrorKind::Cancelled)
+}
+
+fn SealStagedPass::prewrite_split_page(
+  self : SealStagedPass,
+  arch : CloudArchive,
+  carry : SealCarry,
+  prefix : String,
+  rows : Map[String, String],
+  oversized : Bool,
+  children : Array[(String, String)],
+  paths : Array[String],
+) -> Result[Unit, String] {
+  if rows.length() == 0 { return Ok(()) }
+  if !oversized && catalog_leaf_fits(rows) {
+    let wire = catalog_pack_page(catalog_encode("P1", rows))?
+    if wire.length() <= catalog_leaf_wire || rows.length() == 1 {
+      (arch.cfg.yield_asks)()
+      if arch.is_stopping() { return Err("Archive cancelled") }
+      let body = station_replica::sfb1_seal(self.key, self.ctx("catalog/P1"), wire, ca_nonce()?)?
+      let hash = crypto::sha256_hex(body)
+      let path = self.base + "/idx/" + hash + ".enc"
+      carry.track_path(path)
+      let _ = self.upload_tracked(path, body)?
+      children.push((prefix, hash))
+      paths.push(path)
+      return Ok(())
+    }
+  }
+  if rows.length() == 1 || prefix.length() >= (if prefix.starts_with("A") { 66 } else { 65 }) {
+    return Err(catalog_bad)
+  }
+  let sub : Map[String, Map[String, String]] = Map::new()
+  for k in rows.keys() {
+    let child = if prefix == "" { catalog_family(k) } else { catalog_route(k).slice(0, prefix.length() + 1) }
+    let m = sub.get(child).unwrap_or(Map::new())
+    m.set(k, rows.get(k).unwrap_or(""))
+    sub.set(child, m)
+  }
+  rows.clear()
+  let unchanged = sub.length() == 1
+  for p in sub.keys() {
+    let child = sub.get(p).unwrap_or(Map::new())
+    let _ = sub.remove(p)
+    self.prewrite_split_page(arch, carry, p, child, unchanged, children, paths)?
+  }
+  Ok(())
+}
+
+fn SealStagedPass::prewrite_dirty_leaves(
+  self : SealStagedPass,
+  arch : CloudArchive,
+  carry : SealCarry,
+) -> Result[Unit, String] {
+  let sim_pages : Map[String, Map[String, String]] = Map::new()
+  let sim_dirty : Map[String, Bool] = Map::new()
+  let skipped : Map[String, Bool] = Map::new()
+  let snap = self.cat_snapshot
+
+  let sim_get = fn(k : String) -> (Bool, Option[String]) {
+    let p = snap.bucket(k)
+    if !prewrite_ensure_bucket(snap, sim_pages, skipped, p) { return (false, None) }
+    (true, sim_pages[p].get(k))
+  }
+  let sim_set = fn(k : String, v : Option[String]) -> Unit {
+    if catalog_root_key(k) { return }
+    let p = snap.bucket(k)
+    if !prewrite_ensure_bucket(snap, sim_pages, skipped, p) { return }
+    let page = sim_pages[p]
+    match v {
+      Some(value) => {
+        match page.get(k) {
+          Some(old) if old == value => return
+          _ => ()
+        }
+        page.set(k, value)
+        sim_dirty.set(p, true)
+      }
+      None => {
+        if !page.contains(k) { return }
+        let _ = page.remove(k)
+        sim_dirty.set(p, true)
+      }
+    }
+  }
+
+  for c in self.cas_order {
+    if snap.previous.contains(c.path) { continue }
+    let id = "c:" + c.stored
+    let (ok, prior_opt) = sim_get(id)
+    if !ok { continue }
+    match prior_opt {
+      Some(prior) => match self.broken_priors.get(id) {
+        Some(bp) if bp.expected_val == prior => {
+          if bp.is_small_cas && prior == "b:s:" + c.stored {
+            sim_set(id, None)
+            sim_set("b:s:" + c.stored, None)
+          } else if !bp.is_small_cas && !bp.is_pack_item {
+            sim_set("p:" + prior, None)
+            sim_set(id, None)
+          } else {
+            continue
+          }
+        }
+        _ => continue
+      }
+      None => ()
+    }
+    sim_set("p:" + c.path, Some(encode_proof(c.proof)))
+    sim_set(id, Some(c.path))
+  }
+
+  for b in self.bundles {
+    if snap.previous.contains(b.path) { continue }
+    let mut all_loaded = true
+    for e in b.entries {
+      let id = if e.stored { "c:" + e.hash } else { "b:r:" + e.hash }
+      if !prewrite_ensure_bucket(snap, sim_pages, skipped, snap.bucket(id)) {
+        all_loaded = false
+        break
+      }
+    }
+    if !all_loaded { continue }
+    let adopt : Array[SealStagedBundleEntry] = []
+    for e in b.entries {
+      let id = if e.stored { "c:" + e.hash } else { "b:r:" + e.hash }
+      let (_, prior_opt) = sim_get(id)
+      match prior_opt {
+        Some(prior) => match self.broken_priors.get(id) {
+          Some(bp) if bp.expected_val == prior => {
+            if e.stored && bp.is_small_cas && prior == "b:s:" + e.hash {
+              sim_set(id, None)
+              sim_set("b:s:" + e.hash, None)
+              adopt.push(e)
+            } else if e.stored && !bp.is_small_cas && !bp.is_pack_item {
+              sim_set("p:" + prior, None)
+              sim_set(id, None)
+              adopt.push(e)
+            } else if !e.stored && bp.is_pack_item {
+              sim_set(id, None)
+              adopt.push(e)
+            }
+          }
+          _ => continue
+        }
+        None => adopt.push(e)
+      }
+    }
+    if adopt.length() == 0 { continue }
+    sim_set("p:" + b.path, Some(encode_proof(b.proof)))
+    for e in adopt {
+      let logical = catalog_logical(e.hash, e.stored)
+      sim_set(logical, Some(b.locator))
+      if e.stored { sim_set("c:" + e.hash, Some(logical)) }
+    }
+  }
+
+  for ch in self.chats {
+    if snap.previous.contains(ch.path) { continue }
+    sim_set("p:" + ch.path, Some(encode_proof(ch.proof)))
+    sim_set(ch.q_id, Some(ch.path))
+  }
+
+  for item in self.staged_archives {
+    sim_set(item.receipt.manifest_key, Some(item.manifest_json))
+    sim_set("m:" + item.receipt.archive_id, Some(item.tags_joined))
+  }
+
+  let dirty_prefixes = sim_dirty.keys()
+  dirty_prefixes.sort()
+  for p in dirty_prefixes {
+    (arch.cfg.yield_asks)()
+    if arch.is_stopping() { return Err("Archive cancelled") }
+    let rows = sim_pages[p]
+    if rows.length() == 0 { continue }
+    let rows_sha256 = catalog_rows_digest(rows)
+    let base_page_id = snap.pages.get(p)
+    let uploaded_at_ms = self.client.catalog_time()
+    let children : Array[(String, String)] = []
+    let paths : Array[String] = []
+    match self.prewrite_split_page(arch, carry, p, rows, false, children, paths) {
+      Ok(_) => {
+        if children.length() > 0 {
+          self.prewritten_leaves.set(p, PrewrittenLeaf::{
+            base_page_id: base_page_id,
+            rows_sha256: rows_sha256,
+            children: children,
+            paths: paths,
+            uploaded_at_ms: uploaded_at_ms,
+          })
+        }
+      }
+      Err(e) if prewrite_is_cancel(arch, e) => return Err(e)
+      Err(_) => return Ok(())
+    }
+  }
+  Ok(())
+}

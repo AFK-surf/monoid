@@ -9,6 +9,7 @@
 // readability and its workspace's `authGen` it was asked under.
 
 import "base_codec"
+import "core_bus"
 import "mesh"
 import "present"
 import "protocol"
@@ -29,8 +30,8 @@ struct PreviewPage {
 
 /// What the cards, logs, figures and previews hold.
 pub struct StationCardsState {
-  // each log as its station said it last, its first line's number (`Logged`), by `log_key`
-  logs : Map[String, base_codec::Json]
+  // each log as its station said it last, parsed runs and first line's number (`Logged`), by `log_key`
+  logs : Map[String, present::JobLogKept]
   // why a log was not read, by `log_key`
   log_errors : Map[String, protocol::CoreError]
   // the logs read this run (`link.memory.fresh`)
@@ -388,7 +389,7 @@ fn ClientCore::evaluate_job_log_topic(self : ClientCore, id : Int64, topic : pro
   match self.station_cards.logs.get(key) {
     Some(v) => {
       self.station_cards.log_opened(st, key)
-      Some(protocol::CoreEvent::Value(id, present::as_shaped("JobLogView", present::job_log_shown(v, self.choose_now().to_double(), lines.to_double(), self.lang)), None))
+      Some(protocol::CoreEvent::View(id, core_bus::TypedView::JobLog(present::job_log_view(v, self.choose_now().to_double(), lines.to_double(), self.lang))))
     }
     None => Some(protocol::CoreEvent::Waiting(id))
   }

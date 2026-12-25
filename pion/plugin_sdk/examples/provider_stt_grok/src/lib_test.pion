@@ -174,6 +174,18 @@ test "provider_stt_grok: done with the session's words whole after a final and a
   ck(hh.final_text() == "Hello.World.", "what was said: " + hh.final_text())
 }
 
+test "provider_stt_grok: done adds the rest of the transcript even without an interim result after a final" {
+  let hh = opened("stt-13", "zh-CN")
+  let _ = hh.stt_frame(1L, "{\"type\":\"transcript.partial\",\"text\":\"明天开会。\",\"is_final\":true}", false)
+  let _ = hh.stt_audio("ab", 20L)
+  let _ = hh.stt_end("commit", "")
+  let _ = hh.stt_frame(1L, "{\"type\":\"transcript.done\",\"text\":\"明天开会。改到下午。\"}", false)
+  ck(hh.final_text() == "明天开会。改到下午。", "what was said: " + hh.final_text())
+  ck(hh.transcripts.length() == 2 && hh.open_conns().length() == 0, "two segments, socket closed")
+  let last = hh.transcripts[1]
+  ck(last.segment == 1L && last.final_ && last.text == "改到下午。", "the rest alone: " + last.text)
+}
+
 test "provider_stt_grok: no key on this device is said as such" {
   let hh = harness::Harness::of_text(MANIFEST, fn(op : Int, req : String) -> String { plugin().handle(op, req) })
   ck(hh.stt_start("stt-nokey", "pcm_s16le", "", []).error_code() == "secret_unset" && hh.open_conns().length() == 0, "no key: secret_unset")

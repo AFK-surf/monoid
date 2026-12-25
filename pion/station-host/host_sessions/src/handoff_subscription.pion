@@ -254,8 +254,10 @@ fn refill_failover(
   let prof = text_column(row, "profile")
   let sub_first = handoff_session_eligible(db, owner, row, pinned) && !handoff_profile_is_billed_api(w_opt, cfg, owner.data, prof, rt)
   let (rt_w, prof_w) = maybe_failover_before_turn_with_config(w_opt, db, owner, cfg, home, now_ms, row, key, rt, prof, pinned, only_paid=sub_first)
-  if sub_first && failover_profile_config(w_opt, cfg, owner.data, prof_w, rt_w).is_err() {
-    return maybe_failover_before_turn_with_config(w_opt, db, owner, cfg, home, now_ms, row, key, rt_w, prof_w, pinned)
+  let (rt_w, prof_w) = if sub_first && failover_profile_config(w_opt, cfg, owner.data, prof_w, rt_w).is_err() {
+    maybe_failover_before_turn_with_config(w_opt, db, owner, cfg, home, now_ms, row, key, rt_w, prof_w, pinned)
+  } else {
+    (rt_w, prof_w)
   }
-  (rt_w, prof_w)
+  leave_team_account(w_opt, db, owner, cfg, home, now_ms, row, key, rt_w, prof_w, pinned)
 }

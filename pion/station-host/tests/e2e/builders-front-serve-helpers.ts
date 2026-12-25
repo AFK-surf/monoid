@@ -51,7 +51,7 @@ import {
 } from "../../../../station/src/store/schema.ts";
 import { installSessionListIndex } from "../../../../station/src/store/session-list-index.ts";
 import { installSessionBindingsIndex } from "../../../../station/src/store/session-bindings-index.ts";
-import { installArchiveMarkIndex } from "../../../../station/src/store/archive-mark-index.ts";
+import { installArchiveMarkIndex } from "../../../../station/test/support/store/archive-mark-index.ts";
 import { installCcIndex } from "../../../../station/src/store/cc-thread-index.ts";
 import { installSessionChatIndex } from "../../../../station/src/store/session-chat-index.ts";
 import { installLatestThreadIndex } from "../../../../station/src/store/latest-thread-index.ts";

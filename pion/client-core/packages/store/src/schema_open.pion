@@ -24,12 +24,11 @@ fn build_group_name_set(groups : Array[Array[(String, String)]]) -> Map[String, 
   out
 }
 
-fn build_pair_sql_set(groups : Array[Array[(String, String)]], extra : String) -> Map[String, Bool] {
+fn build_pair_sql_set(groups : Array[Array[(String, String)]]) -> Map[String, Bool] {
   let out : Map[String, Bool] = Map::new()
   for group in groups {
     for pair in group { out.set(pair.1, true) }
   }
-  if extra != "" { out.set(extra, true) }
   out
 }
 
@@ -42,15 +41,14 @@ fn build_schema_index_names() -> Map[String, Bool] {
 let SCHEMA_TOLD_GROUPS : Array[Array[(String, String)]] = schema_told_groups()
 let SCHEMA_TOLD_CLEAN : Array[Array[(String, String)]] = build_schema_told_clean(SCHEMA_TOLD_GROUPS)
 let SCHEMA_TOLD_NAMES : Map[String, Bool] = build_group_name_set(SCHEMA_TOLD_GROUPS)
-let SCHEMA_CHAT_WS_CLEAN : String = CHAT_WS_INDEX.replace(" IF NOT EXISTS", "")
-let SCHEMA_TOLD_SQL_SET : Map[String, Bool] = build_pair_sql_set(SCHEMA_TOLD_CLEAN, SCHEMA_CHAT_WS_CLEAN)
+let SCHEMA_TOLD_SQL_SET : Map[String, Bool] = build_pair_sql_set(SCHEMA_TOLD_CLEAN)
 let SCHEMA_PRIOR_CONNECT_SET : String = connect_running_prior_set_ddl()
 let SCHEMA_PRIOR_CONNECT_ACTIVE_SET : String = connect_active_prior_set_ddl()
 let SCHEMA_LOG_TRIGGERS : Array[(String, String)] = log_triggers()
 let SCHEMA_TREE_TRIGGERS : Array[(String, String)] = md_kept_triggers()
 let SCHEMA_SPACED_DEFS : Array[(String, String)] = schema_spaced_defs()
 let SCHEMA_SPACED_NAMES : Map[String, Bool] = build_group_name_set([SCHEMA_SPACED_DEFS])
-let SCHEMA_SPACED_SQL_SET : Map[String, Bool] = build_pair_sql_set([SCHEMA_SPACED_DEFS], "")
+let SCHEMA_SPACED_SQL_SET : Map[String, Bool] = build_pair_sql_set([SCHEMA_SPACED_DEFS])
 let SCHEMA_CHAT_INDEX_SET : Map[String, Bool] = build_name_set(chat_schema_indexes())
 let SCHEMA_INDEX_NAME_SET : Map[String, Bool] = build_schema_index_names()
 let SCHEMA_CHAT_TRIGGER_SET : Map[String, Bool] = build_group_name_set([chat_tag_triggers()])
@@ -86,7 +84,6 @@ fn is_schema_told_name(name : String) -> Bool {
   name.starts_with("session_detail_jobs_") ||
   name.starts_with("chat_running_counts") ||
   name.starts_with("chat_ws_counts") ||
-  name == "chat_ws_group" ||
   name.starts_with("session_connect_") ||
   name.starts_with("chat_tag_counts") ||
   name.starts_with("moved_listed") ||
@@ -139,7 +136,7 @@ pub fn schema_object_state(typ : String, tbl_name : String, name : String, raw_s
 
 /// The objects an open reads as 'match' or 'drift' (`ensure_open_schema` takes them by place).
 fn schema_told_groups() -> Array[Array[(String, String)]] {
-  [[("chat_drop_opened", OPENED_DROP)], detail_jobs_triggers(), run_count_defs(false), run_count_defs(true), workspace_count_defs(false), workspace_count_defs(true), connect_running_defs(false), connect_running_defs(true), connect_active_defs(false), connect_active_defs(true), tag_count_defs(false), tag_count_defs(true), entry_media_defs(), profile_pace_part_defs(), entry_thing_defs(), entry_span_defs(), entry_span_fill_defs(), overview_profile_defs(), overview_field_defs(), session_job_defs(), session_job_meta_defs(), session_detail_meta_defs(), chat_opened_delta_defs(), moved_listed_defs(false), moved_listed_defs(true)]
+  [[("chat_drop_opened", OPENED_DROP)], detail_jobs_triggers(), run_count_defs(false), run_count_defs(true), connect_running_defs(false), connect_running_defs(true), connect_active_defs(false), connect_active_defs(true), tag_count_defs(false), tag_count_defs(true), entry_media_defs(), profile_pace_part_defs(), entry_thing_defs(), entry_span_defs(), entry_span_fill_defs(), overview_profile_defs(), overview_field_defs(), session_job_defs(), session_job_meta_defs(), session_detail_meta_defs(), chat_opened_delta_defs(), moved_listed_defs(false), moved_listed_defs(true)]
 }
 
 /// The objects an open reads as 'match' or their statement, which their makers compare `spaced`.
@@ -164,10 +161,10 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   let jobs_triggers = groups[1]
   let whole = groups[2]
   let fill = groups[3]
-  let connect = groups[6]
-  let connect_fill = groups[7]
-  let active = groups[8]
-  let active_fill = groups[9]
+  let connect = groups[4]
+  let connect_fill = groups[5]
+  let active = groups[6]
+  let active_fill = groups[7]
   let spaced_defs = SCHEMA_SPACED_DEFS
   match db.all(SCHEMA_OBJECTS_SQL) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -507,13 +504,12 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
     }
   }
   db.verified_tables.set(CHAT_FOLDERS_TASK, station_triggers.get(CHAT_FOLDERS_KEY) == Some("1"))
+  let _ = drop_workspace_counts(db, station_triggers)
   match ensure_chat_tag_from(db, true, station_triggers.get(CHAT_MADE_KEY), Some(station_triggers)) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()
   }
   let _ = counted_open(db, station_triggers, true, whole, fill, "SELECT 1 FROM chat WHERE station >= '' LIMIT 1")
-  if station_triggers.get("chat_ws_group") == Some("drift") { db.indexes_later.set("chat_ws_group", true) }
-  let _ = workspace_counts_open(db, station_triggers, true)
   let _ = tag_counts_open(db, station_triggers, true)
   // A mounted connection can also be read-only or opened without this schema check.
   if names.contains("chat") && !db.indexes_later.contains("chat_visible") {

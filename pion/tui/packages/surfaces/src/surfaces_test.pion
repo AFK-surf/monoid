@@ -632,7 +632,7 @@ fn settings_samples(settings : Settings) -> Unit {
   }
 }
 
-test "all 60 settings routes and 19 page bindings match the manifest at both sizes in every language" {
+test "all 61 settings routes and 19 page bindings match the manifest at both sizes in every language" {
   problems.clear()
   for lang in all_langs() {
     say(lang)
@@ -689,9 +689,43 @@ test "all 60 settings routes and 19 page bindings match the manifest at both siz
         }
       }
     }
-    require(pages == 19 && route_count == 60, "manifest size changed: update the surfaces binding and route list")
+    require(pages == 19 && route_count == 61, "manifest size changed: update the surfaces binding and route list")
   }
   report()
+}
+
+test "Drive reader keeps UTF-8 characters whole when paging forwards and back" {
+  say(tui_words::Lang::En)
+  let place = DrivePlace::{ station: "example/station-a", root: "/srv", path: "notes.txt" }
+  let pad = StringBuilder::new()
+  for _ in 0..<(read_page_size.to_int() - 1) { pad.write_byte(97.to_byte()) }
+  let prefix = pad.to_string()
+  // Each character starts one byte before a section boundary.
+  let first = prefix + "中" // non-ui: UTF-8 test data
+  let second = slice(prefix, 0, prefix.length() - 2) + "🙂"
+  let file = (first + second + "!").to_bytes()
+  for size in [file.length().to_int64(), -1L] {
+    let reader = DriveReader::new(place, size, codec::Json::Null)
+    let page = fn(effects : Array[SurfaceEffect], expected : String) {
+      require(effects.length() == 1, "expected a single section read")
+      match effects[0] {
+        SurfaceEffect::Request(id, "drive.read", args) => {
+          let at = integer(get(args, "offset"), -1)
+          let length = integer(get(args, "length"), -1)
+          let bytes = file.slice(at, min(file.length(), at + length))
+          reader.answered(id, obj([]), Some(bytes), "") |> ignore
+          require(reader.doc.content == expected, "split or repeated character at " + at.to_string())
+        }
+        _ => panic("expected drive.read")
+      }
+    }
+    page([reader.open()], first)
+    page(reader.handle(press(93), 24), second)
+    page(reader.handle(press(93), 24), "!")
+    require(reader.handle(press(93), 24).is_empty(), "empty section after EOF")
+    page(reader.handle(press(91), 24), second)
+    page(reader.handle(press(91), 24), first)
+  }
 }
 
 test "file peek reissues a numbered line and renders Core ink for CJK text" {

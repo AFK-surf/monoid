@@ -176,9 +176,9 @@ fn ClientCore::chats_project_arc(
 
 /// The personal Arc list (`chats_project_arc`'s, its folders live or none): its flat list with its filed chats and its
 /// top's pins read apart, put in their groups (`views::personal_arc_kept`). Its filed chats that cannot be shown are
-/// listed by their columns alone (`views::FiledAsk`), or every one of them read whole: as asked (`whole`), while the
-/// folders' index is not made or its columns are not known to say what the records do (`store::folder_columns_ready`),
-/// and under a filter, which reads the record.
+/// listed by their columns alone (`views::FiledAsk`), including under column filters (`mine`, `hidden`, `watching`),
+/// or every one of them read whole: as asked (`whole`), while the folders' index is not made or its columns are not
+/// known to say what the records do (`store::folder_columns_ready`), and under a record filter, which reads the record.
 fn ClientCore::personal_arc_list(
   self : ClientCore,
   a : ChatsAsk,
@@ -209,8 +209,8 @@ fn ClientCore::personal_arc_list(
     sql::SqlResult::Ok(_) => ()
   }
   // (why every row is read whole, or `narrow`: known before they are read, which then ask nothing more of a row)
-  let unfiltered = !a.mine_only && !a.watching_only && a.hidden_mode == 0 && !a.unread_only && !filter.unread && filter.project.is_none() && !filter.unclassified && filter.tag.is_none()
-  let why = if whole { "stub" } else if self.db.indexes_later.contains("chat_pin_folder") || !store::folder_columns_ready(self.db) { "index" } else if !unfiltered { "filter" } else { "narrow" }
+  let record_filter = a.unread_only || filter.unread || filter.project.is_some() || filter.unclassified || filter.tag.is_some()
+  let why = if whole { "stub" } else if self.db.indexes_later.contains("chat_pin_folder") || !store::folder_columns_ready(self.db) { "index" } else if record_filter { "filter" } else { "narrow" }
   let mut filed = 0
   // (none read where no folder is live, `has_live_folder`)
   if has_live_folder(doc) {

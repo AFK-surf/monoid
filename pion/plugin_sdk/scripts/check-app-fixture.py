@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Holds the copies of `view_counter_demo` and `view_signin_demo` (pion/app/packages/sfplugin_fixture), `provider_stt_stream_demo` and
+"""Holds the copies of `view_counter_demo`, `view_signin_demo` and `view_list_demo` (pion/app/packages/sfplugin_fixture), `provider_stt_stream_demo` and
 `provider_stt_batch_demo` (pion/client-core/packages/core_runtime's `stt_fixture_*_test.pion`) and of the speech-to-text
 providers the app carries built in (`provider_stt_dashscope`, `provider_stt_gemini`, `provider_stt_grok`: core_runtime's
 `builtin_stt_*.pion`, each module beside it as `builtin_stt_*.wasm`, embedded as it is) to the examples: each manifest
@@ -17,6 +17,7 @@ root = pathlib.Path(__file__).resolve().parents[3]
 FIXTURES = [
     ("view_counter", "view_counter_demo", "pion/app/packages/sfplugin_fixture/src/view_counter.pion"),
     ("view_signin", "view_signin_demo", "pion/app/packages/sfplugin_fixture/src/view_signin.pion"),
+    ("view_list", "view_list_demo", "pion/app/packages/sfplugin_fixture/src/view_list.pion"),
     ("stt_stream", "provider_stt_stream_demo", "pion/client-core/packages/core_runtime/src/stt_fixture_stream_test.pion"),
     ("stt_batch", "provider_stt_batch_demo", "pion/client-core/packages/core_runtime/src/stt_fixture_batch_test.pion"),
     ("stt_dashscope", "provider_stt_dashscope", "pion/client-core/packages/core_runtime/src/builtin_stt_dashscope.pion"),

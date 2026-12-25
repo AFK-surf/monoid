@@ -1,7 +1,7 @@
 // Only the test bundler imports this entry: the relay Worker (src/relay-worker.ts) with a stand-in for the relay
 // process (an echo, or TEST_RELAY, counting like iroh-relay's metrics) and ways to look into its budget.
 import { DurableObject } from "cloudflare:workers";
-import worker, { RelayBudget as ProductionRelayBudget, relayTokenOf } from "../src/relay-worker";
+import worker, { Relay as ProductionRelay, RelayBudget as ProductionRelayBudget, relayTokenOf } from "../src/relay-worker";
 import type { BudgetStanding, Quota } from "../src/relay";
 import { clock, nowSeconds } from "../src/auth";
 import { LIMITS } from "../src/limits";
@@ -89,9 +89,13 @@ export class RelayBudget extends ProductionRelayBudget {
   protected override exhausted(q: Quota): boolean {
     return this.before === null ? super.exhausted(q) : q.bytes >= LIMITS.bytesPerDay || (q.frames ?? 0) >= this.before;
   }
-  /** What the alarm does every minute while connections are open. */
-  poll() {
+  /** What the alarm does every minute while connections are open (clearing the fired alarm as the runtime does). */
+  async poll() {
+    await this.ctx.storage.deleteAlarm();
     return this.alarm();
+  }
+  alarmAt() {
+    return this.ctx.storage.getAlarm();
   }
   statistics() {
     return this.quota ?? this.ctx.storage.kv.get("quota");
@@ -167,6 +171,22 @@ export class Relay extends DurableObject<{ TEST_RELAY?: Fetcher }> {
   }
   destroyCount() {
     return this.destroyed;
+  }
+  /** Calls the production Relay.metrics() against a fake container state and HTTP response. */
+  async probeProductionMetrics(running: boolean, status: number, body = ""): Promise<{ ok: true; text: string | null; fetched: boolean } | { ok: false; error: string; fetched: boolean }> {
+    let fetched = false;
+    try {
+      const text = await ProductionRelay.prototype.metrics.call({
+        ctx: { container: { running } },
+        containerFetch: async () => {
+          fetched = true;
+          return new Response(body, { status });
+        },
+      } as unknown as ProductionRelay);
+      return { ok: true, text, fetched };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error), fetched };
+    }
   }
   /** From now on each upgrade waits here until release(): a test keeps some pending while it does something else. */
   hold() {

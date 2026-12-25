@@ -1,0 +1,50 @@
+import "plugin_harness" as harness
+import "plugin_proto" as proto
+
+/// A copy of `manifest.json` with a zero hash: tests drive the handlers natively.
+let MANIFEST : String =
+#|{
+#|  "schema": 1,
+#|  "id": "monoid.example.view-list",
+#|  "version": "0.1.0",
+#|  "name": "List view",
+#|  "summary": "A page whose rows open a second page over it, with a file's changes on it.",
+#|  "abi": "monoid-plugin-v1",
+#|  "apiVersions": { "views.main_page": "v1alpha2" },
+#|  "wasm": { "file": "plugin.wasm", "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "profile": "core1+bulk+signext" },
+#|  "contributes": {
+#|    "views": [{ "slot": "main_page", "id": "drafts", "title": "Drafts", "icon": "file" }]
+#|  },
+#|  "limits": { "maxMemoryPages": 64, "fuelPerCall": 4000000 }
+#|}
+
+fn ck(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn h() -> harness::Harness {
+  harness::Harness::of_text(MANIFEST, fn(op : Int, req : String) -> String { plugin().handle(op, req) })
+}
+
+fn press(hh : harness::Harness, id : String) -> harness::Outcome {
+  hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js(id)), ("state", hh.view_state())]))]))
+}
+
+/// The last tree the view said, as text.
+fn last(hh : harness::Harness) -> String {
+  proto::json_text(hh.ui_trees[hh.ui_trees.length() - 1])
+}
+
+test "view_list_demo: a row opens a second page, a file unfolds on it, and back is the list alone" {
+  let hh = h()
+  ck(hh.call(proto::OP_UI_INIT, proto::obj([])).is_done(), "init")
+  ck(last(hh) == proto::json_text(tree(-1, -1)), "the list")
+  ck(press(hh, "open/1").is_done() && last(hh) == proto::json_text(tree(1, -1)), "a draft over it")
+  ck(press(hh, "file/0").is_done() && last(hh) == proto::json_text(tree(1, 0)), "a file of it unfolded")
+  ck(press(hh, "file/0").is_done() && last(hh) == proto::json_text(tree(1, -1)), "folded again")
+  ck(press(hh, "back").is_done() && last(hh) == proto::json_text(tree(-1, -1)), "back")
+  ck(!press(hh, "fail").is_done() && !press(hh, "nothing").is_done(), "what it does not know fails")
+  ck(hh.violations.length() == 0, "within the rules: " + hh.violations.join("; "))
+}

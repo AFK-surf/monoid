@@ -2861,15 +2861,14 @@ fn job_said_node(v : view::View, src : sfbase::Source, station : String, id : St
   }, loc="src/sfapp/sheets.pion@stillfail")
   let last = sfbase::hold(src, sfbase::jobs_scope(station), "jobLog", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("job", codec::Json::String(id)), ("lines", codec::Json::Number(1.0, Option::None))]; collections::ordered_map_from_array(pairs) }))
   let said = fn() {
-    let l = last.get().value
-    match l {
-      Some(codec::Json::Object(_)) => settings::text(l, "said")
-      _ => settings::text(j(), "outputSaid")
+    match sfbase::job_log_said(last.get().value) {
+      Some(s) => s
+      Option::None => settings::text(j(), "outputSaid")
     }
   }
   // (what it wrote last: none for a schedule that wakes its agent, which runs no command)
   v.show(fn() { !(settings::text(j(), "kind") == "schedule" && settings::text(settings::field(j(), "scheduleView"), "mode") != "command") }, fn(b) {
-    sfpages::job_last_bar_node(b, said, fn() { settings::text(last.get().value, "last") }, output)
+    sfpages::job_last_bar_node(b, said, fn() { sfbase::job_log_last(last.get().value) }, output)
   }, loc="src/sfapp/sheets.pion@stillfail")
 }
 
@@ -2884,7 +2883,7 @@ fn job_output_node(v : view::View, src : sfbase::Source, station : String, id : 
   // (its lines as they are now, each by its number, in the theme's ink: job_output_of's, a line's runs worked out as it
   // comes and kept while it is the same)
   let lines : signals::Computed[Option[sfbase::TermLines]] = signals::computed(fn(_) {
-    guard log.get().value is Some(codec::Json::Object(_)) else { return Option::None }
+    guard sfbase::job_log_of(log.get().value) is Some(_) else { return Option::None }
     let t = sf::theme()
     Some(sfbase::job_output_of(src, params, t.p.text, t.dark))
   }, loc="src/sfapp/sheets.pion@stillfail")

@@ -1473,6 +1473,35 @@ test("a stream retry resets its byte progress and gets a fresh 15s watchdog", as
   assert.equal(page.value(), "8");
 });
 
+test("a stream retry at the same byte count clears the slow notice and restarts the watchdog", async (t) => {
+  const page = await bootOverlay(t, wasmSizes);
+  page.bootWaits();
+  page.bootProgress(40, undefined, "core");
+  page.tick(15_000);
+  assert.ok(page.root.querySelector(".again"));
+
+  // A stalled download times out at 20s and retries after another second.
+  page.tick(6000);
+  page.bootProgress(40, undefined, "core");
+  assert.equal(page.root.querySelector(".again"), null);
+  assert.equal(page.value(), "4");
+  page.tick(14_999);
+  assert.equal(page.root.querySelector(".again"), null);
+  page.tick(1);
+  assert.ok(page.root.querySelector(".again"));
+});
+
+test("a duplicate delta broadcast does not postpone the slow notice", async (t) => {
+  const page = await bootOverlay(t, wasmSizes);
+  page.bootWaits();
+  const delta = { channel: "app", build: "current", loaded: 20, total: 42, delta: true };
+  page.broadcast(delta);
+  page.tick(14_999);
+  page.broadcast(delta);
+  page.tick(1);
+  assert.ok(page.root.querySelector(".again"));
+});
+
 test("a follower's core readiness revokes a slow notice and counts toward progress without a core download", async (t) => {
   const page = await bootOverlay(t, wasmSizes);
   page.bootWaits();

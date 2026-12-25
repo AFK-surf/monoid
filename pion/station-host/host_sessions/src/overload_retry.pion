@@ -59,12 +59,17 @@ fn overload_inputs_taken(db : sql_db::Db, owner : TurnOwner) -> Unit {
   let held : Map[String, Bool] = Map::new()
   for key in owner.waiting.keys() {
     let last = match db.first("SELECT outcome,declared,detail,ended_at FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => continue }
-    if !overload_waits(last) { continue }
-    let since = db.first(
-      "SELECT 1 FROM (SELECT thread,n FROM deliveries WHERE session=?1 AND delivered_at IS NULL UNION ALL SELECT thread,n FROM letter_deliveries WHERE session=?1 AND delivered_at IS NULL) d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE e.at>?2 LIMIT 1",
-      [base_codec::json_str(key), sql_db::row_val(last, "ended_at")],
-    )
-    if since is Ok(None) { held.set(key, true) }
+    if overload_waits(last) {
+      let since = db.first(
+        "SELECT 1 FROM (SELECT thread,n FROM deliveries WHERE session=?1 AND delivered_at IS NULL UNION ALL SELECT thread,n FROM letter_deliveries WHERE session=?1 AND delivered_at IS NULL) d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE e.at>?2 LIMIT 1",
+        [base_codec::json_str(key), sql_db::row_val(last, "ended_at")],
+      )
+      if since is Ok(None) { held.set(key, true) }
+    } else if is_rate_limit_refill(last) || is_borrow_retry_wait(last) {
+      // Defer delivery inspection until `deliver_pending` runs so startup recovery (`restore_handed`)
+      // never queries `deliveries` for idle refill waits (`background-work-read` parity).
+      owner.failover.restored_retry_waits.set(key, int_column(last, "ended_at"))
+    }
   }
   if held.is_empty() { return }
   match deliver_pending_prepare(db, owner, fn(_ : String, _ : host_runtime::CancelToken, _ : host_runtime::Mailbox[Request]) -> Unit {}) {

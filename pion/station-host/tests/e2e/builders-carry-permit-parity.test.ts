@@ -14,7 +14,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { keyPart, sandboxName } from "../../../../station/test/support/agents/sandbox-name.ts";
-import { giveBackfill, releaseStoppedBackfill, takeBackfill } from "../../../../station/src/store/backfill.ts";
+import { giveBackfill, releaseStoppedBackfill, takeBackfill } from "../../../../station/test/support/store/backfill.ts";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 const TAG = "Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n";
