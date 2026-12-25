@@ -142,6 +142,7 @@ export class Logins {
   readonly #fibers: Fibers;
   readonly #lang: () => Lang;
   readonly #pages: LoginPages | null;
+  readonly #unwatchPages: (() => void) | null;
   readonly #entries = new Map<string, Entry>();
   readonly #listeners = new Set<(change: { login: string }) => void>();
   readonly #ended = new Set<(login: Login, starter: Starter) => void>();
@@ -151,6 +152,7 @@ export class Logins {
   /// The logins their agent's call waits on now (how many calls), told what they ask by that call's answer.
   readonly #heard = new Map<string, number>();
   #next = 0;
+  #closed = false;
   /// The record of logins done here, newest first: read once as it starts, written through (`history.json`).
   #history: Login[] = [];
   readonly #historyFile: PrivateFile;
@@ -167,10 +169,10 @@ export class Logins {
     this.#lang = o.lang ?? stationLang;
     this.#pages = o.pages ?? null;
     // Its tab came or went (a person closed it): told again.
-    this.#pages?.changes((key) => {
+    this.#unwatchPages = this.#pages?.changes((key) => {
       const id = key.startsWith("machine:") ? key.slice("machine:".length) : null;
       if (id !== null && this.#entries.has(id)) this.#tell({ login: id });
-    });
+    }) ?? null;
   }
 
   // ── what is told ──
@@ -276,6 +278,7 @@ export class Logins {
   /// rather than another. Throws Refused when it cannot be.
   async start(command: string | string[], starter: Starter, o: { byCode?: string | string[]; pasteOnOpen?: boolean } = {}): Promise<Login> {
     const lang = this.#lang();
+    if (this.#closed) throw new Refused(409, tr(lang, "station.machineLogin.ended"));
     const wordsOf = (c: string | string[]) => {
       const words = Array.isArray(c) ? c : commandWords(c);
       if (words === null || words.length === 0 || words.some((w) => typeof w !== "string" || w === "") || words.join(" ").length > 2000) throw new Refused(400, tr(lang, "station.machineLogin.badCommand"));
@@ -288,6 +291,7 @@ export class Logins {
     const id = `${this.#fibers.now().toString(36)}${(++this.#next).toString(36)}${Math.random().toString(36).slice(2, 6)}`;
     const dir = join(this.#data, "run", "logins");
     const [shims] = await Promise.all([this.#shims(), mkdir(dir, { recursive: true })]);
+    if (this.#closed) throw new Refused(409, tr(lang, "station.machineLogin.ended"));
     // (one started meanwhile for the same command is given rather than another)
     const meanwhile = [...this.#entries.values()].find((e) => e.run.active && e.run.command.join("\0") === words.join("\0"));
     if (meanwhile) return this.#shown(meanwhile);
@@ -309,14 +313,22 @@ export class Logins {
       fibers: this.#fibers,
       lang,
       changed: () => {
+        if (this.#entries.get(id) !== entry) return;
         // (one switched to from a loopback login: its card's field once its page shows, as its agent would give it)
         if (entry.pasteOnOpen && entry.run.active && !entry.run.paste && entry.run.step === "open" && entry.run.url) entry.run.askPaste(true);
         if (!entry.run.active) this.#endedNow(entry);
         this.#tell({ login: id });
       },
       drawn: () => {
+        if (this.#entries.get(id) !== entry) return;
         const screen = entry.run.screen();
-        for (const s of entry.screens) s(screen);
+        for (const s of [...entry.screens]) {
+          try {
+            s(screen);
+          } catch (e) {
+            log.warn("logins", "a listener failed", { error: (e as Error).message });
+          }
+        }
       },
     });
     this.#entries.set(id, entry);
@@ -324,8 +336,18 @@ export class Logins {
       await entry.run.start();
     } catch (e) {
       // (not started: nothing of it to wait for)
+      if (this.#entries.get(id) === entry) this.#entries.delete(id);
+      this.#endedOnce.delete(id);
       entry.letGo();
+      entry.run.close();
       throw e;
+    }
+    if (this.#closed) {
+      if (this.#entries.get(id) === entry) this.#entries.delete(id);
+      this.#endedOnce.delete(id);
+      entry.letGo();
+      entry.run.close();
+      throw new Refused(409, tr(lang, "station.machineLogin.ended"));
     }
     return this.#shown(entry);
   }
@@ -366,6 +388,7 @@ export class Logins {
     for (const e of ended.slice(0, Math.max(0, ended.length - KEPT_MOST))) {
       e.run.close();
       this.#entries.delete(e.run.id);
+      this.#endedOnce.delete(e.run.id);
     }
   }
 
@@ -568,7 +591,12 @@ export class Logins {
     const e = this.#entries.get(id);
     if (!e) return () => {};
     e.screens.add(send);
-    send(e.run.screen());
+    try {
+      send(e.run.screen());
+    } catch (err) {
+      e.screens.delete(send);
+      throw err;
+    }
     return () => e.screens.delete(send);
   }
 
@@ -634,11 +662,14 @@ export class Logins {
 
   /// Every login ended (the station stopping: they end with it).
   async close(): Promise<void> {
+    this.#closed = true;
+    this.#unwatchPages?.();
     for (const e of this.#entries.values()) {
       e.letGo();
       e.run.close();
     }
     this.#entries.clear();
+    this.#endedOnce.clear();
     await this.#fibers.close();
     await this.written();
   }

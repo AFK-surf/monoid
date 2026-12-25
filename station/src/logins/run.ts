@@ -102,8 +102,11 @@ export class LoginRun {
   #wrapped: boolean[] = Array.from({ length: ROWS }, () => false);
   #cursor = { x: 0, y: 0 };
   #exited = false;
+  #disposed = false;
+  #outputGen = 0;
   #quiet: (() => void) | null = null;
   #timeout: () => void = () => {};
+  #kill: () => void = () => {};
   #watcher: FSWatcher | null = null;
   /// The prompt last answered for the person (its line and place), so it is answered once.
   #answered = "";
@@ -179,6 +182,10 @@ export class LoginRun {
       return this.#fail(tr(this.#o.lang, "station.machineLogin.cannotRun", { error: spawned.message }));
     }
     child.stdin?.on("error", () => {});
+    if (!this.active) {
+      this.#stopChild(child);
+      return;
+    }
     const decoders = [new StringDecoder("utf8"), new StringDecoder("utf8")];
     [child.stdout, child.stderr].forEach((stream, i) => stream?.on("data", (chunk: Buffer) => this.output(decoders[i]!.write(chunk))));
     child.once("close", (code, signal) => void this.#closed(code, signal));
@@ -227,18 +234,22 @@ export class LoginRun {
   #write(text: string): void {
     const stdin = this.#child?.stdin;
     if (!stdin || stdin.destroyed || this.#exited) return;
-    stdin.write(text);
+    try {
+      stdin.write(text, () => {});
+    } catch {}
   }
 
   /// What its command printed, a chunk as it came (its output's own handler; a test gives the chunks it means).
   output(text: string): void {
-    if (text === "" || !this.active) return;
+    if (text === "" || !this.active || this.#disposed) return;
+    this.#outputGen++;
     // A line's "\r" at a chunk's end is read with what follows it ("\r\n" split in two is one line's end).
     const whole = this.#cr + text;
     this.#cr = /\r+$/.exec(whole)?.[0] ?? "";
     const plain = plainText(whole.slice(0, whole.length - this.#cr.length));
     this.#watchStall();
     this.#term.write(text, () => {
+      if (!this.active || this.#disposed) return;
       // What it said is taken as the emulator has drawn it, chunk by chunk in the order they came (its writes'
       // callbacks run so), never ahead of the screen: taken as it came, a chunk's draw looked again at what it said
       // with the next chunk already in it, its page and code told while the screen did not show them yet (2026-11-16,
@@ -351,6 +362,7 @@ export class LoginRun {
   async #settled(): Promise<void> {
     this.#quiet = null;
     if (!this.active || this.#exited) return;
+    const gen = this.#outputGen;
     const line = this.#rows[this.#cursor.y] ?? "";
     // Its "Press Enter to open … in your browser": on the cursor's line, or (gh) the line above it, the cursor on an empty
     // one under it. Pressed by the station whenever it asks (nothing opens on this machine: the stand-ins take the page).
@@ -373,7 +385,7 @@ export class LoginRun {
         if (told !== null) break;
       }
       echo = told ?? !secretAsked(line);
-      if (!this.active) return;
+      if (!this.active || this.#exited || gen !== this.#outputGen) return;
     }
     const changed = waiting !== this.waiting || (waiting && this.step === null);
     this.waiting = waiting;
@@ -404,8 +416,9 @@ export class LoginRun {
 
   async #stalled(): Promise<void> {
     if (!this.active || this.#exited) return;
+    const gen = this.#outputGen;
     const stuck = !this.waiting && (this.relayed || this.#saidDone || (await platform.commands((await this.pids()).slice(1))).some(storesSecret));
-    if (!this.active) return;
+    if (!this.active || this.#exited || gen !== this.#outputGen) return;
     if (!stuck) return this.#watchStall();
     const screen = this.#rows.map((r) => r.trimEnd()).filter((r) => r.trim() !== "").slice(-8).join("\n");
     log.info("logins", "a login stalled", { id: this.id });
@@ -449,13 +462,38 @@ export class LoginRun {
 
   async #closed(code: number | null, signal: NodeJS.Signals | null): Promise<void> {
     this.#exited = true;
-    if (!this.active) return;
+    this.#kill();
+    this.#kill = () => {};
+    if (!this.active || this.#disposed) return;
     // What it said last on the screen before it is ended: the emulator parses what it is given later, in order.
     await new Promise<void>((drawn) => this.#term.write("", drawn));
-    if (!this.active) return;
+    if (!this.active || this.#disposed) return;
     if (code === 0) return this.#end("done", null);
     const said = lastLines(this.#said);
     this.#end("failed", said !== "" ? said : tr(this.#o.lang, "station.machineLogin.exited", { code: code !== null ? String(code) : (signal ?? "signal") }));
+  }
+
+  #stopChild(child: ChildProcess): void {
+    if (this.#exited || child.exitCode !== null || child.signalCode !== null) {
+      this.#exited = true;
+      this.#kill();
+      this.#kill = () => {};
+      return;
+    }
+    child.once("close", () => {
+      this.#exited = true;
+      this.#kill();
+      this.#kill = () => {};
+    });
+    try {
+      child.stdin?.end();
+    } catch {}
+    endCommand(child, "SIGTERM");
+    this.#kill();
+    this.#kill = this.#o.fibers.after(KILL_MS, () => {
+      this.#kill = () => {};
+      if (!this.#exited) endCommand(child, "SIGKILL");
+    });
   }
 
   #fail(error: string, why?: "timeout"): void {
@@ -466,6 +504,7 @@ export class LoginRun {
 
   #end(state: LoginState, error: string | null): void {
     if (!this.active) return;
+    this.#outputGen++;
     this.state = state;
     this.error = error;
     this.waiting = false;
@@ -478,13 +517,7 @@ export class LoginRun {
     this.#watcher?.close();
     this.#watcher = null;
     const child = this.#child;
-    if (child && !this.#exited) {
-      child.stdin?.end();
-      endCommand(child, "SIGTERM");
-      this.#o.fibers.after(KILL_MS, () => {
-        if (!this.#exited) endCommand(child, "SIGKILL");
-      });
-    }
+    if (child && !this.#exited) this.#stopChild(child);
     log.info("logins", "a login ended", { id: this.id, state });
     this.#o.changed();
     this.#o.drawn();
@@ -494,7 +527,10 @@ export class LoginRun {
   /// Stops listening to it for good (the station closing): its command ended.
   close(): void {
     this.cancel();
-    this.#term.dispose();
+    if (!this.#disposed) {
+      this.#disposed = true;
+      this.#term.dispose();
+    }
   }
 }
 
