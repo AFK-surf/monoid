@@ -225,8 +225,8 @@ fn codex_send(write : (String) -> Result[Unit,String], state : CodexState, metho
   state.next_id = id+1
   state.pending.set(id,answer)
   let sent = write(CodexRequest::{id:Some(id),method:method,params:params}.to_json()+"\n")
-  // (never written, a turn's words are not out: codex_patience.pion `codex_words_out`)
-  if sent.is_err() && answer is Started(_) { let _ = state.pending.remove(id) }
+  // (words that never arrived are not out: codex_patience.pion `codex_words_out`; those that may have are waited on still)
+  if sent is Err(why) && why != RUNNER_MAY_HAVE_IT && (answer is Started(_) || answer is Steer(_, _, _, _)) { let _ = state.pending.remove(id) }
   sent
 }
 
@@ -924,6 +924,7 @@ fn codex_actor_cleanup(account : AccountRunner, state : CodexState, handed~ : Ar
     match result {
       // (what waited there was never given its prompt: it starts again on another, codex_patience.pion)
       Err(reason) if reason == CODEX_LET_GO => (CODEX_START_SLOW, TurnFailKind::OpenTimeout)
+      Err(reason) if reason == CODEX_LINK_LOST => (reason, TurnFailKind::Network)
       Err(reason) if state.ready && reason != "" => {
         let fk = if reason.starts_with("exited:") { TurnFailKind::Exited } else { TurnFailKind::Other }
         (reason, fk)
