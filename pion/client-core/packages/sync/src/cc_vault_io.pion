@@ -186,6 +186,48 @@ fn ClientCore::vault_read_station_ok_k(self : ClientCore, address : String, forc
   })
 }
 
+/// The workspace's stations as its view names them, for whose a plain item is: none where they are not known, or where
+/// `station`, which just answered, is not among them (a view from before it came says nothing of who left).
+fn ClientCore::vault_plain_stations(self : ClientCore, ws : String, station : String) -> Option[Array[String]] {
+  let view = match self.vault_ws_view(ws) {
+    Some(v) => v
+    None => return None
+  }
+  match stations_from_workspace_doc(ws, view) {
+    Some(xs) => {
+      let ids : Array[String] = []
+      for s in xs { ids.push(s.id) }
+      if ids.contains(station) { Some(ids) } else { None }
+    }
+    None => None
+  }
+}
+
+/// Whether the plain item `id`, which `station` says as `row`, is kept as that station's (`plain`, one station an item).
+/// Moving a station's vault copies its plain items under their ids, so two stations say the same item: it stays the
+/// one's it is kept of while that station has it, or each read of either would write the whole record again. It goes to
+/// another as that one says it no more (its read lets go of it), left the workspace, or has only its deletion while this
+/// one still has the item itself; and as the item is `written` on the other just now (moved there or changed there: its
+/// event, told once a write, so it never goes back and forth), its deletion there alone never hiding the one kept, nor
+/// an older version told late taking a newer one's place.
+fn vault_plain_takes(h : VaultHeldEdit, stations : Option[Array[String]], station : String, id : String, row : base_codec::Json, written~ : Bool) -> Bool {
+  let had = match h.get_in("plain", id) {
+    Some(x) => x
+    None => return true
+  }
+  let at = vj_text(had, "station")
+  if at.length() == 0 || at == station {
+    return true
+  }
+  if !vj_true(row, "deleted") && ((written && vj_num(row, "version") >= vj_num(had, "version")) || vj_true(had, "deleted")) {
+    return true
+  }
+  match stations {
+    Some(xs) => !xs.contains(at)
+    None => false
+  }
+}
+
 /// One `readStation` of `address`.
 fn ClientCore::vault_read_station_once(self : ClientCore, address : String, force : Bool, done : (Bool) -> Unit) -> Unit {
   let ended = [false]
@@ -211,13 +253,16 @@ fn ClientCore::vault_read_station_once(self : ClientCore, address : String, forc
   let sent = self.vault_get(address, "/vault/plain", fn(pst : Int, plain : base_codec::Json) -> Unit {
     let plain_items = if vault_ok_status(pst) { Some(vj_arr(base_codec::json_get(plain, "items"))) } else { None }
     if plain_items.is_some() || pst == 404 {
-      let _ = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
+      let stations = self.vault_plain_stations(ws, station)
+      let lost = [false]
+      let others : Array[String] = []
+      let saved = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
         let next_plain : Array[(String, base_codec::Json)] = []
         match plain_items {
           Some(xs) => {
             for i in xs {
               match vj_field(i, "id") {
-                Some(id) => {
+                Some(id) => if vault_plain_takes(h, stations, station, id, i, written=false) {
                   let row = vj_fields(Some(i)).copy()
                   base_codec::json_obj_set(row, "station", base_codec::json_str(station))
                   base_codec::json_obj_set(next_plain, id, base_codec::json_obj(row))
@@ -234,8 +279,14 @@ fn ClientCore::vault_read_station_once(self : ClientCore, address : String, forc
           if vj_field(f.1, "station") == Some(station) {
             old_count += 1
             match base_codec::json_obj_get(next_plain, f.0) {
-              Some(v) => if !base_codec::json_eq(f.1, v) { plain_differs = true }
-              None => plain_differs = true
+              Some(v) => if !base_codec::json_eq(f.1, v) {
+                plain_differs = true
+                if vj_true(v, "deleted") && !vj_true(f.1, "deleted") { lost[0] = true }
+              }
+              None => {
+                plain_differs = true
+                if !vj_true(f.1, "deleted") { lost[0] = true }
+              }
             }
           }
         }
@@ -251,6 +302,9 @@ fn ClientCore::vault_read_station_once(self : ClientCore, address : String, forc
         }
         let cur_on = h.strings("plainOn")
         let had_on = cur_on.contains(station)
+        for s in cur_on {
+          if s != station { others.push(s) }
+        }
         if plain_items.is_some() {
           if !had_on {
             let on : Array[base_codec::Json] = []
@@ -282,6 +336,11 @@ fn ClientCore::vault_read_station_once(self : ClientCore, address : String, forc
           _ => ()
         }
       })
+      if saved && lost[0] {
+        // (another station may keep a copy of what this one has no more, passed over while this one had it; only once that
+        // is written down, or each read would find it gone again and have the others read for ever)
+        for s in others { self.vault_read_station(ws + "/" + s, false) }
+      }
     }
     let asked = self.vault_get(address, "/vault/requests", fn(rst : Int, rq : base_codec::Json) -> Unit {
       let requests = if vault_ok_status(rst) { vj_arr(base_codec::json_get(rq, "requests")) } else { [] }

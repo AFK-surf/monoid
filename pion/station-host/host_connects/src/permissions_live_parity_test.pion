@@ -58,7 +58,7 @@ test "parity(permissions): PermissionWatch overview lifecycle, {event:grants} in
     helper_files: Some(hf),
     views,
     wake,
-    snapshot: Mutex::new(PermissionSnapshot::{ checked: -30000000L, json: "" }),
+    snapshot: Mutex::new(PermissionSnapshot::{ checked: -30000000L, json: "", carried: false }),
   }
   let dirty : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(16)
   let mut cap = true

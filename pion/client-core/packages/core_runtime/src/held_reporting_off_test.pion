@@ -6,9 +6,10 @@ import "store"
 import "sync"
 import "wire"
 
-let HRO_SIX : Array[String] = [
+let HRO_KINDS : Array[String] = [
   "stillfail.overview.write_top", "stillfail.overview.write_builds", "stillfail.overview.profile_diff",
   "stillfail.pref.write_top", "stillfail.session.summary_diff", "stillfail.chat.json_diff",
+  "stillfail.vault.write_fields",
 ]
 
 fn hro_db(h : Harness, sub : String) -> sql::Sql {
@@ -18,7 +19,7 @@ fn hro_db(h : Harness, sub : String) -> sql::Sql {
   }
 }
 
-/// A write of each of the six kinds on `core` (its stations' `events`), the `n`th.
+/// A write of each of the kinds on `core` (its stations' `events`), the `n`th.
 fn hro_write(core : sync::ClientCore, events : sync::StationEvents, n : Int) -> Unit {
   let tell = fn(name : String, data : String) -> Unit {
     let _ = events.apply_sse_batch([wire::Event::{ id: None, name, data }])
@@ -36,6 +37,10 @@ fn hro_write(core : sync::ClientCore, events : sync::StationEvents, n : Int) -> 
   tell("chat-shared", chat("u" + n.to_string()))
   store::note_pref_write(core.db, "w1", "inboxState", "{}")
   store::note_session_summary_diff(core.db, "title", 120L)
+  core.station_memory_told("w1/st1", "vault-plain", rh_json("{\"id\":\"item-1\",\"name\":\"Item " + n.to_string() + "\",\"updatedAt\":" + n.to_string() + "}"))
+  let kept = match store::get_workspace_pref(core.db, "w1", "vault") { sql::SqlResult::Ok(Some(x)) => x; _ => "" }
+  // (signed out, nothing of a vault is written)
+  held_must(!core.can_read_workspace("w1") || kept.contains("\"Item " + n.to_string() + "\""), "vault record not written: " + kept)
 }
 
 /// A turn that held the core 150 ms, a minute after the last one told: what `core.held` and `core.fg` say of it.
@@ -58,11 +63,11 @@ fn hro_turn(h : Harness, dev : RuntimeSession) -> (String, String) {
 
 fn hro_none(said : String, at : String) -> Unit {
   held_must(said.contains("\"core.held\""), at + ": no core.held")
-  for k in HRO_SIX { held_must(!said.contains(k), at + ": says " + k + ": " + said) }
+  for k in HRO_KINDS { held_must(!said.contains(k), at + ": says " + k + ": " + said) }
 }
 
 fn hro_all(said : String, at : String) -> Unit {
-  for k in HRO_SIX { held_must(said.contains(k), at + ": no " + k + ": " + said) }
+  for k in HRO_KINDS { held_must(said.contains(k), at + ": no " + k + ": " + said) }
 }
 
 test "what is written while reporting is off is never told, of any account slot or station, nor the turns it was off for" {
@@ -101,6 +106,7 @@ test "what is written while reporting is off is never told, of any account slot 
   let (off, off_fg) = hro_turn(h, dev)
   held_must(off == "" && off_fg == "", "told while off")
   held_must(sync::take_chat_json_diffs_all([dev.core, core2]) == "", "counted while off")
+  held_must(sync::take_vault_field_writes_all([dev.core, core2]) == "", "vault counted while off")
   held_must(core2.take_overview_writes() == "" && core2.take_overview_write_builds() == "" && core2.take_overview_profile_diffs() == "", "overview counted while off")
   held_must(db2.pref_writes.length() == 0 && db2.session_summary_diffs.length() == 0, "db counted while off")
   let _ = db2.run("CREATE TABLE hro_while_off (a)")
@@ -137,6 +143,7 @@ test "what an account wrote is never told once the core left it, nor counted by 
   hro_write(core, core.events, 3)
   core.switch_to_unauthenticated_db(match store::open_account_db(h.sh, ":memory:") { sql::SqlResult::Ok(o) => o.db; sql::SqlResult::Err(e) => panic(e.message) })
   held_must(db1.pref_writes.length() == 0 && db1.session_summary_diffs.length() == 0, "left with the account")
+  held_must(sync::take_vault_field_writes_all([core]) == "", "vault writes left with the account")
   hro_none(hro_turn(h, dev).0, "signed out")
   hro_write(core, core.events, 4)
   let db2 = hro_db(h, "account-u-b")
@@ -148,6 +155,7 @@ test "what an account wrote is never told once the core left it, nor counted by 
   core.switch_to_unauthenticated_db(match store::open_account_db(h.sh, ":memory:") { sql::SqlResult::Ok(o) => o.db; sql::SqlResult::Err(e) => panic(e.message) })
   hro_write(core, core.events, 5)
   held_must(!core.db.write_stats && core.db.pref_writes.length() == 0 && sync::take_chat_json_diffs_all([core]) == "", "off on the next one")
+  held_must(sync::take_vault_field_writes_all([core]) == "", "vault off on the next one")
   sqlite.dispose()
 }
 
@@ -191,6 +199,7 @@ test "what is written while it is not known whether to report is told only once 
     dev.core.settle_client_reporting()
     if off {
       held_must(!dev.db.write_stats && dev.db.pref_writes.length() == 0 && dev.db.session_summary_diffs.length() == 0, "let go of")
+      held_must(sync::take_vault_field_writes_all([dev.core]) == "", "vault let go of")
       let (held, fg) = hro_turn(h, dev)
       held_must(held == "" && fg == "", "told while off")
       dev.core.reports_consent().keep(false)

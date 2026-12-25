@@ -142,12 +142,17 @@ fn apply_handoff_target(original : base_codec::Json,change : Option[base_codec::
   let c = match change { Some(v) => v; None => return original }
   let rt = optional(field(c,"runtime")).unwrap_or(field(original,"runtime"))
   let moved = rt != field(original,"runtime")
+  let remodel = !moved && (match base_codec::json_get(c,"model") {
+    Some(Str(m)) if m != "" => field(original,"model") == "" || !station_sessions::same_model(m,field(original,"model"))
+    Some(_) => field(original,"model") != ""
+    None => false
+  })
   let drop_uf = drop_model_ultrafast(c,moved,field(original,"model"),field(original,"speed"))
   let mut next = with_key(original,"runtime",base_codec::json_str(rt))
   for k in ["model","effort","speed","context"] {
     match base_codec::json_get(c,k) {
       Some(v) => next = with_key(next,k,v)
-      None if (moved && (k == "speed" || k == "context")) || (k == "speed" && (drop_uf || base_codec::json_get(c,"fast").is_some())) => next = with_key(next,k,base_codec::json_null())
+      None if (moved && k == "speed") || ((moved || remodel) && k == "context") || (k == "speed" && (drop_uf || base_codec::json_get(c,"fast").is_some())) => next = with_key(next,k,base_codec::json_null())
       None => ()
     }
   }

@@ -367,7 +367,7 @@ test "B1b connect: a connect's page, its latest sessions, the one it delivers in
   ])
   let page = "{\"topic\":\"connect\",\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st1") + "\",\"id\":\"c1\"}"
   let v = bc_s(ch_topic(core, 1, page))
-  ch_must(v.contains("\"stationName\":\"Maple\"") && v.contains("\"runtimeChanges\":true") && v.contains("\"running\":1"), "page: " + v)
+  ch_must(v.contains("\"stationName\":\"Maple\"") && v.contains("\"runtimeChanges\":true") && v.contains("\"statusText\":\"进行中\""), "page: " + v)
   ch_must(v.index_of("\"key\":\"s-3\"") >= 0 && v.index_of("\"key\":\"s-3\"") < v.index_of("\"key\":\"s-1\"") && v.contains("\"bound\":{"), "its own, the latest first, and the bound one: " + v)
   ch_must(v.contains("\"changes\":[") && v.contains("改为单会话"), "its ways: " + v)
   let cands = bc_s(ch_topic(core, 2, "{\"topic\":\"connectCandidates\",\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st1") + "\",\"id\":\"c1\"}"))

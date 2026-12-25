@@ -3,6 +3,7 @@
 // line, context steps, a preset's summary, an allowance used up, how wide words are.
 
 import "base_codec"
+import "json"
 
 fn cpj(s : String) -> base_codec::Json {
   match base_codec::json_parse(s) {
@@ -261,13 +262,13 @@ test "choose_of: a tier of a connect's automatic run (connect-tier:, connect-wor
 
 test "connect_auto: as views.ts connectAuto says a connect's automatic run" {
   let j = fn(s : String) -> base_codec::Json { match base_codec::json_parse(s) { Ok(v) => v; Err(_) => panic(s) } }
-  let shown = fn(s : String) -> String { match connect_auto(j(s)) { Some(v) => base_codec::json_stringify(v); None => "none" } }
+  let shown = fn(s : String) -> String { match connect_auto(j(s)) { Some(v) => json::to_string(v); None => "none" } }
   if shown("{\"kind\":\"slack\",\"bind\":{\"runtime\":\"claude\"}}") != "none" { panic("a station from before") }
   if shown("{\"kind\":\"slack\",\"bind\":{\"runtime\":\"claude\"},\"autoModels\":[]}") != "none" { panic("none verified, none on") }
   let on = shown("{\"kind\":\"slack\",\"bind\":{\"runtime\":\"claude\",\"auto\":{\"decisionModel\":\"jev-latest\"}},\"autoModels\":[{\"id\":\"jev-latest\",\"name\":\"Jev\"}]}")
-  if on != "{\"models\":[{\"id\":\"jev-latest\",\"name\":\"Jev\"}],\"run\":{\"decisionModel\":\"jev-latest\",\"decisionName\":\"Jev\"}}" { panic(on) }
+  if on != "{\"models\":[{\"id\":\"jev-latest\",\"name\":\"Jev\"}],\"run\":{\"decisionModel\":\"jev-latest\",\"decisionName\":\"Jev\",\"tiers\":null},\"worker\":null}" { panic(on) }
   let worker = shown("{\"kind\":\"comma\",\"bind\":{\"runtime\":\"claude\"},\"workerBind\":{\"runtime\":\"claude\",\"auto\":{\"decisionModel\":\"gone\"}},\"autoModels\":[]}")
-  if worker != "{\"models\":[],\"worker\":{\"decisionModel\":\"gone\",\"decisionName\":\"gone\"}}" { panic(worker) }
+  if worker != "{\"models\":[],\"run\":null,\"worker\":{\"decisionModel\":\"gone\",\"decisionName\":\"gone\",\"tiers\":null}}" { panic(worker) }
 }
 
 test "connect_visibility: as views.ts connectVisibility says a connect's new conversations' listing" {

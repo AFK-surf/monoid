@@ -17,6 +17,7 @@
 #    - 4i: `commit-health` rejects invalid/self PID and missing nonce during watched trial
 #    - 4i': (macOS) a nonce-less `commit-health` adopts the trial only for the trial's process inside the target bundle
 #    - 4i'': (macOS) `recover` committing a trial leaves no LaunchServices record of an older updater's `backup.app`
+#    - 4i''': (macOS) a process of the replaced build, started by LaunchServices from the target, is never the trial's
 #    - 4j: Concurrent double `launch-slot` during active `Trial` does not clobber nonce or quarantine healthy build
 #    - 4k: Corrupt `state.json` falls back strictly to `lkg.json` (never boots unverified highest slot)
 set -euo pipefail
@@ -567,7 +568,8 @@ if [ "$(uname -s)" = Darwin ]; then
   printf '#include <unistd.h>\nint main(void) { sleep(30); return 0; }\n' > "$T9B/sample.c"
   cc -o "$T9B/Apps/App.app/Contents/MacOS/App" "$T9B/sample.c"
   cp "$T9B/Apps/App.app/Contents/MacOS/App" "$RC_BACKUP/Contents/MacOS/App"
-  rc_records() { "$LSREGISTER" -dump | grep -E '^path:' | grep -cF "e2e-recover-commit/state/backup/910/backup.app" || true; }
+  # This run's alone: a run that failed here left its record behind.
+  rc_records() { "$LSREGISTER" -dump | grep -E '^path:' | grep -cF "/$(basename "$work")/e2e-recover-commit/state/backup/910/backup.app" || true; }
   "$LSREGISTER" -f "$RC_BACKUP"
   [ "$(rc_records)" -ge 1 ] || { echo "FAIL: backup.app was not registered to begin with" >&2; exit 1; }
   "$T9B/Apps/App.app/Contents/MacOS/App" &
@@ -584,6 +586,75 @@ if [ "$(uname -s)" = Darwin ]; then
   "$LSREGISTER" -u "$T9B/Apps/App.app" 2>/dev/null || true
   [ "$RC_LEFT" = 0 ] || { echo "FAIL: $RC_LEFT LaunchServices record(s) of the removed backup.app left" >&2; exit 1; }
   echo "E2E 4i'' PASS: recover committed the trial and left no LaunchServices record of backup.app"
+fi
+
+# 4i'''. (macOS) A process of the replaced build that LaunchServices started from the target: after the swap its files lie
+# in the backup, but `NSRunningApplication.bundleURL` still names the target. Neither `adopts_trial` nor a receipt with the
+# trial's nonce may take it for the new build's.
+if [ "$(uname -s)" = Darwin ]; then
+  T9C="$work/e2e-stale-bundle"
+  SB_APP="$T9C/Apps/App.app"
+  mkdir -p "$T9C/state" "$T9C/backup" "$SB_APP/Contents/MacOS" "$T9C/next.bundle/Contents/MacOS"
+  sb_plist() {
+    printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>dev.example.stale.p%s</string><key>CFBundleExecutable</key><string>App</string><key>CFBundlePackageType</key><string>APPL</string><key>LSUIElement</key><true/><key>CFBundleVersion</key><string>%s</string></dict></plist>\n' "$$" "$1"
+  }
+  sb_plist 920 > "$SB_APP/Contents/Info.plist"
+  sb_plist 921 > "$T9C/next.bundle/Contents/Info.plist"
+  # Says its PID once it has checked in.
+  cat > "$T9C/app.m" <<'OBJC'
+#import <Cocoa/Cocoa.h>
+@interface D : NSObject <NSApplicationDelegate>
+@end
+@implementation D
+- (void)applicationDidFinishLaunching:(NSNotification *)n {
+  NSString *out = NSProcessInfo.processInfo.arguments[1];
+  [[NSString stringWithFormat:@"%d", getpid()] writeToFile:out atomically:YES encoding:NSUTF8StringEncoding error:nil];
+  [NSTimer scheduledTimerWithTimeInterval:60 repeats:NO block:^(NSTimer *t) { exit(0); }];
+}
+@end
+int main(void) {
+  @autoreleasepool {
+    D *d = [D new];
+    NSApplication.sharedApplication.delegate = d;
+    [NSApp run];
+  }
+}
+OBJC
+  cat > "$T9C/url.m" <<'OBJC'
+#import <Cocoa/Cocoa.h>
+int main(int c, char **v) {
+  @autoreleasepool {
+    NSRunningApplication *a = [NSRunningApplication runningApplicationWithProcessIdentifier:atoi(v[1])];
+    puts(a.bundleURL.path.lastPathComponent.UTF8String ?: "");
+  }
+}
+OBJC
+  cc -fobjc-arc -framework Cocoa -o "$SB_APP/Contents/MacOS/App" "$T9C/app.m"
+  cc -fobjc-arc -framework Cocoa -o "$T9C/url" "$T9C/url.m"
+  cp "$SB_APP/Contents/MacOS/App" "$T9C/next.bundle/Contents/MacOS/App"
+  open -g "$SB_APP" --args "$T9C/pid"
+  for _ in $(seq 100); do [ -s "$T9C/pid" ] && break; sleep 0.1; done
+  SB_PID="$(cat "$T9C/pid")"
+  mv "$SB_APP" "$T9C/backup/prev.bundle"
+  mv "$T9C/next.bundle" "$SB_APP"
+  # What makes the case: the system still names the target for it.
+  [ "$("$T9C/url" "$SB_PID")" = App.app ] || echo "note: the system no longer names the target for the replaced process"
+  sb_state() {
+    printf '{"schemaVersion":1,"phase":"trial","currentBuild":920,"previousBuild":920,"pendingBuild":0,"trialBuild":921,"trialNonce":"sb-nonce","trialPid":%s,"trialAttempts":1,"maxTrialAttempts":2,"stagedPath":"","backupPath":"%s","targetPath":"%s","badBuilds":[],"lastError":"","updatedAt":1}\n' \
+      "$1" "$T9C/backup/prev.bundle" "$SB_APP" > "$T9C/state/state.json"
+    rm -f "$T9C/state/health.json"
+  }
+  sb_health() { STILLFAIL_UPDATER_NONCE="$1" "$BIN" commit-health --state-dir "$T9C/state" --build 921 --pid "$SB_PID" --bundle-path "$SB_APP" 2>/dev/null; }
+  SB_FAIL=""
+  sb_state 0
+  if sb_health ""; then SB_FAIL="adopted a process of the replaced build as the trial's"; fi
+  sb_state 0
+  if [ -z "$SB_FAIL" ] && sb_health sb-nonce; then SB_FAIL="took the receipt of a process of the replaced build"; fi
+  [ -n "$SB_FAIL" ] || [ -d "$T9C/backup/prev.bundle" ] || SB_FAIL="the good build is gone"
+  kill "$SB_PID" 2>/dev/null || true
+  /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/LaunchServices.framework/Versions/A/Support/lsregister -u "$SB_APP" 2>/dev/null || true
+  [ -z "$SB_FAIL" ] || { echo "FAIL: $SB_FAIL" >&2; exit 1; }
+  echo "E2E 4i''' PASS: a process of the replaced build is never taken for the trial's, though the system still names the target for it"
 fi
 
 # 4j. (R5) Concurrent double launch-slot during active Trial MUST NOT clobber nonce or quarantine healthy build!

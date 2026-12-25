@@ -182,7 +182,9 @@ fn ClientCore::vault_take_chains(self : ClientCore, ws : String, sub : String, b
     }
   }
   let roles = vj_fields(base_codec::json_get(bx, "roles"))
-  let cloud = vault_cloud_subs(self.vault_ws_view(ws))
+  let view = self.vault_ws_view(ws)
+  let cloud = vault_cloud_subs(view)
+  let cloud_roles = vault_cloud_roles(view)
   let chains_ok = if !(chains.length() == 0 && own_in.length() == 0 && roles.length() == 0 && cloud.is_none()) {
     let pinned_root = if sub.length() > 0 { self.vault_person_root(ws, sub) } else { None }
     let given_boxes = vj_arr(base_codec::json_get(bx, "boxes"))
@@ -369,13 +371,17 @@ fn ClientCore::vault_take_chains(self : ClientCore, ws : String, sub : String, b
       if roles.length() > 0 || (cloud.is_some() && h.held.get("memberRoles").is_some()) {
         let next : Array[(String, base_codec::Json)] = []
         for f in h.map("memberRoles") {
-          if allowed(f.0) {
-            next.push(f)
+          match f.1 {
+            base_codec::Json::Str(r) => if r.length() > 0 && allowed(f.0) { next.push((f.0, base_codec::json_str(vault_role_kept(cloud_roles.get(f.0), None, r)))) }
+            _ => ()
           }
         }
         for f in roles {
           match f.1 {
-            base_codec::Json::Str(r) => if r.length() > 0 && allowed(f.0) { base_codec::json_obj_set(next, f.0, f.1) }
+            base_codec::Json::Str(r) => if r.length() > 0 && allowed(f.0) {
+              let had = vj_str(base_codec::json_obj_get(next, f.0))
+              base_codec::json_obj_set(next, f.0, base_codec::json_str(vault_role_kept(cloud_roles.get(f.0), had, r)))
+            }
             _ => ()
           }
         }

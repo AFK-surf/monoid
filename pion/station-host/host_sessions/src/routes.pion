@@ -87,6 +87,8 @@ pub enum ReconcileHomeOutcome {
 pub enum Request {
   Lease(String,Int64,Bool,Channel[Bool])
   LeaseArchive(String, Int64, String, String, Channel[Option[ImmArray[String]]])
+  // The same of the room a chat left as it moved away, with the days it is kept and what was found of it (moved_rooms.pion).
+  LeaseMoved(String, Int64, String, String, Int64, MovedLook, Channel[MovedNext])
   LeasePath(String,Channel[Bool])
   Release(String)
   Serving

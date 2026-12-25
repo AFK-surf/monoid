@@ -504,6 +504,7 @@ test "cmft_turn_tokens group 4: 50/51 boundary, unknown/ambiguous IDs, URL chang
         meta: None,
         id: "77",
         headers_json: Some(cmft_encode_headers([("Authorization", "Bearer tok-A")])),
+        workspace_dir: "",
       }),
       Some(host_http::Pending::waiting(job_ch)),
     )

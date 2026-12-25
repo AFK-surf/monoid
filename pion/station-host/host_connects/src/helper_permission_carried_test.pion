@@ -1,0 +1,81 @@
+import "base_codec"
+import "host_runtime"
+import "station_common"
+import "station_sys"
+
+// What the Helper last said, over a restart: shown until this process has asked it, gone where it cannot.
+
+fn carried_status(capture : Bool) -> base_codec::Json {
+  base_codec::json_obj([("capture", base_codec::json_bool(capture)), ("control", base_codec::json_bool(true)), ("files", base_codec::json_obj([]))])
+}
+
+fn carried_watch(w : World, data : String) -> PermissionWatch {
+  let opened : Result[host_runtime::Mailbox[Unit], String] = host_runtime::Mailbox::new(1)
+  let wake = match opened { Ok(m) => m; Err(e) => panic(e) }
+  // (as follow_permissions makes it)
+  let known = read_permissions_known(w, data)
+  PermissionWatch::{ helper: DesktopHelper::with_hooks(data, data + "/none.app", test_now=Some(1000000L)), helper_files: None, views: ScreenViews::new(), wake, snapshot: Mutex::new(PermissionSnapshot::{ checked: -30000000L, json: known, carried: known != "" }) }
+}
+
+fn carried_refresh(watch : PermissionWatch, dirty : host_runtime::BoundedChan[Bool], said : Result[base_codec::Json, String]) -> Bool {
+  watch.refresh_with(dirty, 1000000L, "stillfail-station", true, fn(_force : Bool) -> Result[base_codec::Json, String] { said }, fn(_st : base_codec::Json) -> String { "unknown" })
+}
+
+fn carried_screen(watch : PermissionWatch) -> String {
+  match watch.overview_with(0L, true) { Some(v) => match station_common::json_bool_field(v, "screen") { Some(b) => b.to_string(); None => "unsaid" }; None => "none" }
+}
+
+test "the permissions last known are shown over a restart, asked again, and gone where the Helper is" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let data = station_sys::tmpdir() + "/perm-carried-" + station_sys::random_hex(8).unwrap_or("0000")
+  let file = data + PERMISSIONS_KNOWN_FILE
+  debug_assert(station_sys::mkdir_p(data + "/run"), "make the directory")
+  let dirty : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(1)
+  let first = carried_watch(w, data)
+  debug_assert(carried_screen(first) == "none", "nothing known yet")
+  debug_assert(carried_refresh(first, dirty, Ok(carried_status(true))) && dirty.try_recv() is Ok(Some(true)), "told once asked")
+
+  // The same after a restart: shown at once, the Helper asked by it, nobody told as nothing changed.
+  let same = carried_watch(w, data)
+  debug_assert(carried_screen(same) == "true", "as last known")
+  debug_assert(same.wake.receive() is Some(()), "and the Helper is asked")
+  debug_assert(!carried_refresh(same, dirty, Ok(carried_status(true))) && dirty.try_recv() is Err(_), "the same: nobody told")
+  // (what this process was told itself stays where the Helper then fails, as before)
+  debug_assert(!same.drop_carried(dirty) && !carried_refresh(same, dirty, Err("no answer")) && carried_screen(same) == "true", "its own answer stays")
+
+  // Taken back in System Settings while the station was down.
+  let revoked = carried_watch(w, data)
+  debug_assert(carried_screen(revoked) == "true", "until asked")
+  debug_assert(carried_refresh(revoked, dirty, Ok(carried_status(false))) && dirty.try_recv() is Ok(Some(true)), "told")
+  debug_assert(carried_screen(revoked) == "false" && carried_screen(carried_watch(w, data)) == "false", "here and for the next process")
+
+  // The Helper does not come up, or does not say: gone, here and for the next process.
+  for asked in [false, true] {
+    debug_assert(station_sys::write_file_atomic(file, base_codec::json_stringify(helper_permission_json(carried_status(true), "unknown", "")).to_bytes()), "write")
+    let gone = carried_watch(w, data)
+    debug_assert(carried_screen(gone) == "true", "known")
+    let dropped = if asked { carried_refresh(gone, dirty, Err("no answer")) } else { gone.drop_carried(dirty) }
+    debug_assert(dropped && dirty.try_recv() is Ok(Some(true)), "told")
+    debug_assert(carried_screen(gone) == "none" && fs_read(w, file) is Err(_), "gone")
+    debug_assert(!gone.drop_carried(dirty), "once")
+    debug_assert(carried_refresh(gone, dirty, Ok(carried_status(true))) && carried_screen(gone) == "true", "back as it answers")
+    let _ = dirty.try_recv()
+  }
+  for text in ["", "{", "[]", "{\"screen\":true}"] {
+    debug_assert(station_sys::write_file_atomic(file, text.to_bytes()), "write")
+    debug_assert(carried_screen(carried_watch(w, data)) == "none", "not an answer: " + text)
+  }
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), data)
+}
+
+test "the permissions are kept for the next process where the run directory is not there yet" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let data = station_sys::tmpdir() + "/perm-carried-" + station_sys::random_hex(8).unwrap_or("0000")
+  debug_assert(station_sys::mkdir_p(data), "make the directory")
+  let dirty : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(1)
+  debug_assert(carried_refresh(carried_watch(w, data), dirty, Ok(carried_status(true))), "told")
+  debug_assert(carried_screen(carried_watch(w, data)) == "true", "as last known")
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), data)
+}
