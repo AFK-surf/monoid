@@ -379,11 +379,15 @@ test "security_upgrade_wait: delayed callback keeps busy and error isolated per 
   (match tap_words(t, "还有 3 台 station 未升级") { Ok(v) => v, Err(e) => panic(e.to_string()) })
   t.run_for(ui::move_most_ms)
   // Start delayed remove on node-01 (index 0) and verify bulk update skips it.
-  tap_nth_words(t, "移出", 0)
+  let beside = t.rect_of("开启自动更新")
+  let (ox, oy) = tap_nth_words(t, "移出", 0)
   t.run_for(ui::move_most_ms)
   t.click(.Button, label="移出安全模式")
   t.run_for(ui::move_most_ms)
   if pending_rem.length() != 1 { panic("expected 1 delayed removeStation call") }
+  // It turns where its words were, 开启自动更新 before it where it was.
+  if beside is None || t.rect_of("开启自动更新") != beside { panic("开启自动更新 moved as 移出 was asked") }
+  if !collections::arr_any(t.drawn_arcs(), fn(a) { (a.0 - ox).abs() <= 0.5 && (a.1 - oy).abs() <= 0.5 }) { panic("no spinner where 移出 was") }
   t.click(.Button, label="全部更新")
   t.run_for(ui::move_most_ms)
   let upds = collections::arr_filter(calls, fn(pair) { pair.0 == "software.update" })

@@ -24,7 +24,17 @@ const until = async (f: () => boolean) => {
   while (!f()) await sleep(20);
 };
 const node = (script: string) => [process.execPath, ["-e", script]] as const;
-const powershell = (command: string) => execFileSync("powershell.exe", ["-NoProfile", "-Command", command], { encoding: "utf8" }).trim();
+const powershell = (command: string) => {
+  for (const shell of ["pwsh.exe", "powershell.exe"]) {
+    try {
+      return execFileSync(shell, ["-NoProfile", "-Command", command], { encoding: "utf8" }).trim();
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT" && shell === "pwsh.exe") continue;
+      throw error;
+    }
+  }
+  throw new Error("no PowerShell executable found");
+};
 const alive = (pid: number) => {
   try {
     process.kill(pid, 0);
@@ -170,15 +180,15 @@ test("runners run from a copy beside the data, which the desktop installer's swe
     keepRunnerIn(bin);
     const [program, args] = node("setInterval(() => {}, 1000)");
     const info = await startRunner(data, "c1", program, [...args], process.env, data);
-    // Query the runner's executable path (as the installer reads it) and run electron-builder's NSIS
-    // installer sweep (allowOnlyOneInstallerInstance.nsh, KILL_PROCESS) in a single PowerShell/WMI
-    // invocation (each cold powershell.exe + Get-CimInstance takes ~25-35 s on windows-11-arm).
+    // Query the runner's executable path and run electron-builder's NSIS installer sweep (allowOnlyOneInstallerInstance.nsh,
+    // KILL_PROCESS) via Get-Process (native Win32 query without WMI/CIM, avoiding ~30 s cold Get-CimInstance on windows-11-arm).
     const releasePs = release.replace(/'/g, "''");
     const runnerExe = powershell(
       `$ErrorActionPreference = 'Stop'; ` +
-      `$procs = @(Get-CimInstance -ClassName Win32_Process); ` +
-      `$exe = ($procs | Where-Object { $_.ProcessId -eq ${info.runner} } | Select-Object -First 1).ExecutablePath; ` +
-      `$procs | Where-Object { $_.Path -and $_.Path.StartsWith('${releasePs}', 'CurrentCultureIgnoreCase') } | ForEach-Object { Stop-Process -Id $_.ProcessId } | Out-Null; ` +
+      `$exe = (Get-Process -Id ${info.runner} -ErrorAction Stop).Path; ` +
+      `Get-Process -ErrorAction SilentlyContinue | Where-Object { ` +
+        `try { $_.Path -and $_.Path.StartsWith('${releasePs}', [System.StringComparison]::OrdinalIgnoreCase) } catch { $false } ` +
+      `} | Stop-Process -ErrorAction Stop; ` +
       `Write-Output $exe`,
     );
     assert.ok(runnerExe.toLowerCase().startsWith(bin.toLowerCase()), "the runner runs from its copy");

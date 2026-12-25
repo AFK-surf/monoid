@@ -14,6 +14,7 @@ fn tst_whole() -> base_codec::Json {
     #|  "station": "ws1/st1",
     #|  "id": "st1",
     #|  "name": "Willow",
+    #|  "summary": "",
     #|  "emoji": "",
     #|  "icon": null,
     #|  "online": true,
@@ -81,43 +82,79 @@ fn tst_whole() -> base_codec::Json {
   )
 }
 
-test "typed_station decodes full fields, preserves empty string vs absent, and normalizes NaN/-0.0/Inf" {
+fn tst_read_station(raw : String) -> TypedStationView {
+  match view_read("station", raw) {
+    Some(TypedView::Station(sv)) => sv
+    _ => panic("station view_read failed: " + raw)
+  }
+}
+
+test "typed_station round-trips full fields via view_text/view_read, preserves empty string vs absent, sanitizes, and normalizes NaN/-0.0/Inf" {
   let raw = tst_whole()
-  let sv = typed_station_from_base(raw)
-  if !bus_json_equal(sv.head, BusJson::Obj([].take_imm())) { panic("station head must be empty obj") }
+  let sv = tst_read_station(base_codec::json_stringify(raw))
   if sv.emoji != Some("") || sv.icon != None || sv.home != Some("") { panic("empty string vs null") }
   guard sv.link is Some(lnk) && lnk.message == Some("") else { panic("link message empty vs absent") }
   guard sv.overview is Some(ov) else { panic("overview") }
-  if ov.disabled_runtimes != Some([].take_imm()) { panic("disabledRuntimes empty vs absent") }
-  if ov.agent_env != Some([].take_imm()) { panic("agentEnv empty vs absent") }
-  if ov.connects[0].team != Some("") || ov.connects[0].model_name != None { panic("connect empty vs null") }
-  if ov.profiles[0].email != Some("") || ov.profiles[0].enabled != Some(false) || ov.profiles[0].serves != Some(false) { panic("profile flags") }
-  if ov.profiles[0].makers.length() != 2 || ov.profiles[0].makers[0].maker != Some(TypedMaker::{ id: "anthropic" }) || ov.profiles[0].makers[1].maker != None { panic("makers null entry") }
-  if ov.mcp_servers[0].args != Some([].take_imm()) || ov.mcp_servers[0].headers != None { panic("mcp args/headers") }
+  if ov.disabled_runtimes != Some(Rows::of([])) { panic("disabledRuntimes empty vs absent") }
+  if ov.agent_env != Some(Rows::of([])) { panic("agentEnv empty vs absent") }
+  if ov.connects.items[0].team != Some("") || ov.connects.items[0].model_name != None { panic("connect empty vs null") }
+  if ov.profiles.items[0].email != Some("") || ov.profiles.items[0].enabled != Some(false) || ov.profiles.items[0].serves != Some(false) { panic("profile flags") }
+  if ov.profiles.items[0].makers.items.length() != 2 || ov.profiles.items[0].makers.items[0].maker != Some(TypedMaker::{ id: "anthropic" }) || ov.profiles.items[0].makers.items[1].maker != None { panic("makers null entry") }
+  if ov.mcp_servers.items[0].args != Some(Rows::of([])) || ov.mcp_servers.items[0].headers != None { panic("mcp args/headers") }
   guard ov.permissions is Some(perm) && perm.note == Some("") else { panic("permissions note") }
   match sv.profile_states {
-    Some(states) => if states.length() != 1 || states[0].state.kind != Some("manual") { panic("profileStates") }
+    Some(states) => if states.items.length() != 1 || states.items[0].state.kind != Some("manual") { panic("profileStates") }
     None => panic("profileStates absent")
   }
+  let (name, text) = view_text(TypedView::Station(sv))
+  if name != "station" { panic("view_text name: " + name) }
+  if text.contains(":null") && !text.contains("\"m2\":null") { panic("unexpected null field in station wire text") }
+  if tst_read_station(text) != sv { panic("station round-trip mismatch") }
   if !typed_station_needs_sanitize(sv) { panic("station needs sanitize") }
   let clean = typed_station_sanitize_kept(sv)
   if typed_station_needs_sanitize(clean) { panic("cleaned station still needs sanitize") }
-  guard clean.overview is Some(cov) && cov.machine_logins.length() == 0 && cov.profiles[0].login is None else { panic("sanitize fields") }
-  if cov.profiles[0].name != "Work" || ov.machine_logins.length() != 1 || ov.profiles[0].login is None { panic("sanitize mutated original") }
+  guard clean.overview is Some(cov) && cov.machine_logins.items.length() == 0 && cov.profiles.items[0].login is None else { panic("sanitize fields") }
+  if cov.profiles.items[0].name != "Work" || ov.machine_logins.items.length() != 1 || ov.profiles.items[0].login is None { panic("sanitize mutated original") }
   if typed_station_same(sv, clean) { panic("same must detect sanitized diff") }
-  if !typed_view_same(TypedView::Station(sv), TypedView::Station(typed_station_from_base(raw))) { panic("typed_view_same station") }
-  // NaN / Inf / -0.0 normalization
-  let nan_val = base_codec::json_obj([
-    ("station", base_codec::json_str("ws1/st1")),
-    ("host", base_codec::json_obj([
-      ("load", base_codec::Json::Num(0.0 / 0.0, "")),
-      ("cpuBusy", base_codec::Json::Num(1.0 / 0.0, "")),
-      ("uptimeSec", base_codec::Json::Num(-0.0, "")),
-    ])),
+  guard view_kept(TypedView::Station(sv)) is TypedView::Station(kv) && kv == clean else { panic("view_kept station") }
+  if !typed_view_same(TypedView::Station(sv), TypedView::Station(tst_read_station(text))) { panic("typed_view_same station") }
+  // NaN / Inf / -0.0 normalization on station_host_of
+  let nan_host = base_codec::json_obj([
+    ("load", base_codec::Json::Num(0.0 / 0.0, "")),
+    ("cpuBusy", base_codec::Json::Num(1.0 / 0.0, "")),
+    ("uptimeSec", base_codec::Json::Num(-0.0, "")),
   ])
-  let nv = typed_station_from_base(nan_val)
-  guard nv.host is Some(nh) && nh.load == 0.0 && nh.cpu_busy is None && nh.uptime_sec == 0.0 else { panic("nan/inf/-0.0") }
+  guard station_host_of(nan_host) is Some(nh) && nh.load == 0.0 && nh.cpu_busy is None && nh.uptime_sec == 0.0 else { panic("nan/inf/-0.0") }
+  let nv = TypedStationView::{ ..sv, host: Some(nh) }
   if typed_view_same(TypedView::Station(sv), TypedView::Station(nv)) { panic("different stations equal") }
+}
+
+test "strip_null_fields drops object nulls, keeps array nulls and makers map nulls, and ignores string literals" {
+  let raw = "{\"a\":null,\"b\":{\"c\":null,\"d\":1,\"e\":-12.5e+2,\"f\":true,\"g\":false,\"h\":0},\"arr\":[1,null,{\"e\":null,\"f\":2}],\"makers\":{\"m1\":{\"id\":\"x\"},\"m2\":null},\"empty\":{},\"lit\":\"x:null,\\\"k\\\":null\",\"utf8\":\"中文😀\",\"esc\":\"a\\\\\"}"
+  let want = "{\"b\":{\"d\":1,\"e\":-12.5e+2,\"f\":true,\"g\":false,\"h\":0},\"arr\":[1,null,{\"f\":2}],\"makers\":{\"m1\":{\"id\":\"x\"},\"m2\":null},\"empty\":{},\"lit\":\"x:null,\\\"k\\\":null\",\"utf8\":\"中文😀\",\"esc\":\"a\\\\\"}"
+  let got = strip_null_fields(raw)
+  if got != want { panic("strip_null_fields mismatch: " + got) }
+  if strip_null_fields("{}") != "{}" { panic("empty object") }
+  for bad in [
+    "{\"a\":nullx}",
+    "{\"a\":null,\"b\":nullx}",
+    "{\"a\":null,\"b\":tru}",
+    "{\"a\":null,\"b\":12.3.4}",
+    "{\"a\":null,\"b\":01}",
+    "{\"broken\":",
+    "\"a\\",
+    "{\"a\":null,\"b\":\"\\",
+  ] {
+    if strip_null_fields(bad) != bad { panic("malformed json must fall back: " + bad) }
+  }
+  let sb = StringBuilder::new()
+  sb.write_string("{\"a\":null,\"x\":")
+  for _ in 0..<130 { sb.write_char('[') }
+  sb.write_char('0')
+  for _ in 0..<130 { sb.write_char(']') }
+  sb.write_char('}')
+  let deep = sb.to_string()
+  if strip_null_fields(deep) != deep { panic("deep nesting must fall back") }
 }
 
 test "typed_station_part round-trips all 6 known parts, rejects unknown/null/wrong-shape, and sanitizes profiles" {
@@ -182,30 +219,27 @@ test "typed_station_part round-trips all 6 known parts, rejects unknown/null/wro
 
 test "a station saying its accounts' states empty is not one that says none of them" {
   let of = fn(text : String) {
-    match base_codec::json_parse(text) {
-      base_codec::JsonParseResult::Ok(j) => typed_station_from_base(j).profile_states
-      _ => panic("bad json")
-    }
+    let body = "{\"station\":\"s\",\"id\":\"s\",\"name\":\"S\",\"summary\":\"\",\"online\":true,\"stateText\":\"\"" + (if text == "{}" { "" } else { "," + text.slice(1, text.length() - 1) }) + "}"
+    tst_read_station(body).profile_states
   }
   if of("{}") is Some(_) || of("{\"profileStates\":null}") is Some(_) { panic("said none") }
-  guard of("{\"profileStates\":{}}") is Some(xs) && xs.length() == 0 else { panic("said empty") }
+  guard of("{\"profileStates\":{}}") is Some(xs) && xs.items.length() == 0 else { panic("said empty") }
 }
 
 test "a window of an allowance that does not say what is left is not read as one with none left" {
   let quota = "{\"state\": \"ok\", \"windows\": [{\"mark\": \"5H\", \"level\": \"ok\"}, {\"mark\": \"D\", \"left\": null}, {\"mark\": \"M\", \"left\": \"12\"}, {\"mark\": \"W\", \"left\": 0, \"level\": \"red\"}]}"
-  let view = typed_station_from_base(tst_parse("{\"overview\": {\"profiles\": [{\"id\": \"p\", \"quota\": " + quota + "}]}}"))
-  match view.overview {
-    Some(ov) if ov.profiles[0].quota is Some(q) => if q.windows.length() != 1 || q.windows.items[0].mark != "W" || q.windows.items[0].left != 0L { panic("a station's overview") }
+  match station_overview_of(tst_parse("{\"profiles\": [{\"id\": \"p\", \"quota\": " + quota + "}]}")) {
+    Some(ov) if ov.profiles.items[0].quota is Some(q) => if q.windows.items.length() != 1 || q.windows.items[0].mark != "W" || q.windows.items[0].left != 0L { panic("a station's overview") }
     _ => panic("no allowance in the overview")
   }
   let ps = profiles_of(tst_parse("[{\"id\": \"p\", \"quota\": " + quota + "}]"))
   match ps.items[0].quota {
-    Some(q) => if q.windows.length() != 1 || q.windows.items[0].mark != "W" || q.windows.items[0].left != 0L { panic("a station's profiles") }
+    Some(q) => if q.windows.items.length() != 1 || q.windows.items[0].mark != "W" || q.windows.items[0].left != 0L { panic("a station's profiles") }
     None => panic("no allowance in the profiles")
   }
   let (_, wire) = view_text(TypedView::StationPart(TypedStationPart::Profiles(ps)))
   match view_read("stationPart profiles", wire) {
-    Some(TypedView::StationPart(TypedStationPart::Profiles(again))) if again.items[0].quota is Some(q) => if q.windows.length() != 1 || q.windows.items[0].mark != "W" || q.windows.items[0].left != 0L { panic("a station's profiles round-trip") }
+    Some(TypedView::StationPart(TypedStationPart::Profiles(again))) if again.items[0].quota is Some(q) => if q.windows.items.length() != 1 || q.windows.items[0].mark != "W" || q.windows.items[0].left != 0L { panic("a station's profiles round-trip") }
     _ => panic("profiles round-trip failed")
   }
 }

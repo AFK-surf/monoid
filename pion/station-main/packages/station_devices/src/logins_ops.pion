@@ -1,24 +1,19 @@
 import "base_codec"
 import "station_common"
+import "url"
 
 // Additional LoginsManager operations for member routes (`again`, `to_code`, `callback`)
 // aligned 1:1 with `station/src/logins/index.ts` and `station/src/logins/relay.ts`.
 
 fn query_param_value(query : String, key : String) -> Option[String] {
-  for part in query.split("&") {
-    let eq = part.index_of("=")
-    let k = if eq >= 0 { part.slice(0, eq) } else { part }
-    let v = if eq >= 0 { part.slice(eq + 1, part.length()) } else { "" }
-    if k == key {
-      return Some(v)
-    }
-  }
-  None
+  url::QueryParams::parse_raw(query).get(key)
 }
 
 pub fn callback_state_of(method : String, path : String, body_b64 : Option[String]) -> Option[String] {
-  let at = path.index_of("?")
-  let query = if at >= 0 { path.slice(at + 1, path.length()) } else { "" }
+  let hash = path.index_of("#")
+  let without_hash = if hash >= 0 { path.slice(0, hash) } else { path }
+  let at = without_hash.index_of("?")
+  let query = if at >= 0 { without_hash.slice(at + 1, without_hash.length()) } else { "" }
   if station_common::ascii_lower(method) == "post" {
     match body_b64 {
       Some(b64) if b64 != "" => match base_codec::base64_decode(b64) {

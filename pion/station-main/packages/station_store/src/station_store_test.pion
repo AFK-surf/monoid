@@ -179,6 +179,14 @@ test "rewrite_attachments_json and remap_profiles_json rewrite paths and profile
 test "w17b2_schema_indexes_and_sql_constants" {
   let ddl = core_schema_ddl()
   expect(ddl.contains("sessions_live_profile"), "sessions_live_profile index present")
+  expect(ddl.contains("sessions_live_workspace"), "sessions_live_workspace index present")
+  expect(
+    SESSION_DIR_LIVE_FIRSTS_SQL.contains("sessions_live_workspace") &&
+    SESSION_DIR_LIVE_PREFIXES_SQL.contains("sessions_live_workspace") &&
+    SESSION_DIR_LIVE_PREFIXES_D1_SQL.contains("sessions_live_workspace") &&
+    SESSION_DIR_LIVE_ARGUMENTS_SQL.contains("sessions_live_workspace"),
+    "SESSION_DIR_LIVE_* queries use sessions_live_workspace",
+  )
   expect(WAITING_FOR_PEOPLE_SQL.contains("FROM sessions s INDEXED BY sessions_live"), "WAITING_FOR_PEOPLE_SQL uses sessions_live index")
   expect(WAITING_FOR_PERSON_OF_SQL.contains("WHERE s.key = ?1"), "O(1) waiting_for_person_of PK seek")
   expect(LIVE_ON_PROFILE_SQL.contains("sessions_live_profile"), "LIVE_ON_PROFILE uses covering index")

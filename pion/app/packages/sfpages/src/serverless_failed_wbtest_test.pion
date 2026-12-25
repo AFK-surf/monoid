@@ -187,19 +187,28 @@ test "first-station L4ES pending starting and failed states, l4es_unreachable fo
   if t.find("新建无服务器 Station") is None {
     panic("all-failed pending state must still offer create form to manager")
   }
-  // Verify all key failed-state elements (failed card + create card + other ways) fit within the viewport without bottom clipping.
-  for label in ["Serverless 9f8e", "新建无服务器 Station", "创建 Station", "其他方式", "添加其他电脑或服务器"] {
+  // Verify all key failed-state elements (This Mac + failed card + create card + other ways) fit within the viewport without bottom clipping.
+  for label in ["这台 Mac", "添加这台 Mac", "Serverless 9f8e", "新建无服务器 Station", "创建 Station", "其他方式", "添加其他电脑或服务器"] {
     match t.rect_of(label) {
       Some((_, y, _, h)) if y + h <= viewport_h => ()
       Some((_, y, _, h)) => panic("failed state clips below viewport for '" + label + "': bottom=" + (y + h).to_string() + " > " + viewport_h.to_string())
       Option::None => panic("missing key label in failed state: " + label)
     }
   }
-  // Verify pixel-level left-column text alignment between L4ES cards and the grouped "Other ways" list below.
-  match (t.rect_of("Serverless 9f8e"), t.rect_of("新建无服务器 Station"), t.rect_of("添加其他电脑或服务器")) {
-    (Some((x_fail, _, _, _)), Some((x_create, _, _, _)), Some((x_group, _, _, _))) => {
-      if (x_fail - x_create).abs() > 1.0 || (x_create - x_group).abs() > 1.0 {
-        panic("left text column misalignment: failed=" + x_fail.to_string() + " create=" + x_create.to_string() + " group=" + x_group.to_string())
+  // Verify default This Mac card precedes L4ES failed card vertically.
+  match (t.rect_of("添加这台 Mac"), t.rect_of("Serverless 9f8e")) {
+    (Some((_, y_local, _, _)), Some((_, y_fail, _, _))) => {
+      if !(y_local < y_fail) {
+        panic("expected This Mac above Serverless 9f8e: local=" + y_local.to_string() + " fail=" + y_fail.to_string())
+      }
+    }
+    _ => panic("missing rects for vertical order check")
+  }
+  // Verify pixel-level left-column text alignment across This Mac card, L4ES cards, and the grouped "Other ways" list below.
+  match (t.rect_of("这台 Mac"), t.rect_of("Serverless 9f8e"), t.rect_of("新建无服务器 Station"), t.rect_of("添加其他电脑或服务器")) {
+    (Some((x_local, _, _, _)), Some((x_fail, _, _, _)), Some((x_create, _, _, _)), Some((x_group, _, _, _))) => {
+      if (x_local - x_fail).abs() > 1.0 || (x_fail - x_create).abs() > 1.0 || (x_create - x_group).abs() > 1.0 {
+        panic("left text column misalignment: local=" + x_local.to_string() + " failed=" + x_fail.to_string() + " create=" + x_create.to_string() + " group=" + x_group.to_string())
       }
     }
     _ => panic("missing rects for left-column alignment check")

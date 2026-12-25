@@ -4,6 +4,7 @@
 // this device reaches it (`way`, in words) and whether it went silent (`views.ts` `#hostless`, held by the core).
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "views"
 
@@ -52,35 +53,108 @@ pub fn link_down(state : String, last : Option[String], cause : Option[String]) 
 }
 
 /// The link as its page sends it (`Link`).
-fn sp_link(input : StationPageIn) -> base_codec::Json {
-  let message = match input.link_message {
-    Some(m) => base_codec::json_str(m)
-    None => base_codec::Json::Null
+fn sp_link(input : StationPageIn) -> core_bus::TypedLink {
+  core_bus::TypedLink::{
+    state: input.link_state,
+    message: input.link_message,
+    retrying: if input.link_retrying { Some(true) } else { None },
+    old: input.link_old,
+    cause: None,
   }
-  let fs : Array[(String, base_codec::Json)] = [("state", base_codec::json_str(input.link_state)), ("message", message)]
-  if input.link_retrying {
-    fs.push(("retrying", base_codec::json_bool(true)))
+}
+
+fn sp_problems(j : base_codec::Json) -> core_bus::Rows[core_bus::TypedStationProblem] {
+  let rows = cj_arr_of(j)
+  let out : Array[core_bus::TypedStationProblem] = Array::with_capacity(rows.length())
+  for row in rows {
+    if cj_is_obj(row) {
+      out.push(core_bus::TypedStationProblem::{
+        key: cj_string(row, "key").unwrap_or(""),
+        level: cj_string(row, "level").unwrap_or(""),
+        text: cj_string(row, "text").unwrap_or(""),
+      })
+    }
   }
-  match input.link_old {
-    Some(o) => fs.push(("old", base_codec::json_str(o)))
-    None => ()
+  core_bus::Rows::of(out)
+}
+
+fn sp_safe_mode_block(j : base_codec::Json) -> Option[core_bus::TypedSafeModeBlock] {
+  if !cj_is_obj(j) { return None }
+  Some(core_bus::TypedSafeModeBlock::{
+    reason: cj_string(j, "reason").unwrap_or(""),
+    can_manage: cj_true(j, "canManage"),
+    can_protect: match cj_get(j, "canProtect") { Some(base_codec::Json::Bool(b)) => Some(b); _ => None },
+    can_update: match cj_get(j, "canUpdate") { Some(base_codec::Json::Bool(b)) => Some(b); _ => None },
+  })
+}
+
+fn sp_runtimes(j : base_codec::Json) -> core_bus::Rows[core_bus::TypedRuntimeModels] {
+  let rows = cj_arr_of(j)
+  let out : Array[core_bus::TypedRuntimeModels] = Array::with_capacity(rows.length())
+  for row in rows {
+    let models : Array[String] = []
+    for m in cj_arr(row, "models") {
+      if m is base_codec::Json::Str(s) { models.push(s) }
+    }
+    out.push(core_bus::TypedRuntimeModels::{
+      runtime: cj_string(row, "runtime").unwrap_or(""),
+      models: core_bus::Rows::of(models),
+    })
   }
-  base_codec::json_obj(fs)
+  core_bus::Rows::of(out)
+}
+
+fn sp_profile_groups(j : base_codec::Json) -> Option[core_bus::Rows[core_bus::TypedStationProfileGroup]] {
+  match j {
+    base_codec::Json::Arr(rows) => {
+      let out : Array[core_bus::TypedStationProfileGroup] = Array::with_capacity(rows.length())
+      for row in rows {
+        let profiles : Array[String] = []
+        for p in cj_arr(row, "profiles") {
+          if p is base_codec::Json::Str(s) { profiles.push(s) }
+        }
+        out.push(core_bus::TypedStationProfileGroup::{
+          group: cj_string(row, "group").unwrap_or(""),
+          title: cj_string(row, "title").unwrap_or(""),
+          profiles: core_bus::Rows::of(profiles),
+          attention: match pt_u64(cj_get(row, "attention")) { Some(n) => n.floor().to_int64(); None => 0L },
+        })
+      }
+      Some(core_bus::Rows::of(out))
+    }
+    _ => None
+  }
+}
+
+fn sp_profile_states(j : base_codec::Json) -> Option[core_bus::Fields[core_bus::TypedProfileStateEntry]] {
+  match j {
+    base_codec::Json::Obj(fields) => {
+      let out : Array[core_bus::TypedProfileStateEntry] = Array::with_capacity(fields.length())
+      for f in fields {
+        if f.1 is base_codec::Json::Obj(_) {
+          out.push(core_bus::TypedProfileStateEntry::{ id: f.0, state: core_bus::profile_state_of(Some(f.1)) })
+        }
+      }
+      Some(core_bus::Fields::of(out))
+    }
+    _ => None
+  }
 }
 
 /// `#stationsOf`'s `page` item for one station; its overview decorated for `overview_clock` where given (the clock it
 /// was first decorated for in this minute, `views.ts` `#stationShownOf`'s `full` through `present.ts` `made`), or
 /// `decorated` where the caller holds what that makes (`overview_shown` of the same overview and clock), and
-/// `station_overview` where it holds that put through the page's shape too (`station_overview_from_overview` of `decorated`),
+/// `station_overview` where it holds that typed already (`core_bus::station_overview_of` of `decorated`),
 /// and `profile_summary` its `station_profile_summary` for this page's stations and language.
+/// `acceptAutoChats` is intentionally omitted to match `shared/shapes/station.ts`'s `StationView` contract.
 pub fn station_page_view(
   input : StationPageIn,
   c : PresentClock,
   overview_clock : Option[PresentClock] = None,
   decorated : Option[base_codec::Json] = None,
-  station_overview : Option[Option[base_codec::Json]] = None,
+  station_overview : Option[Option[core_bus::TypedStationOverview]] = None,
   profile_summary : Option[(base_codec::Json, base_codec::Json)] = None,
-) -> base_codec::Json {
+) -> core_bus::TypedStationView {
   let s = input.station
   let lang = c.lang
   let last_seen = s.last_seen
@@ -98,20 +172,19 @@ pub fn station_page_view(
   let cause = input.link_cause
   let late = input.link_late
   let lock_blocked = !s.online && (cause == Some("lock") || input.legacy_lock_wait)
+  let running = match overview {
+    Some(o) => match pt_u64(cj_get(cj_at(o, "counts"), "running")) { Some(n) => n; None => 0.0 }
+    None => 0.0
+  }
   let summary = if !s.online {
     station_down_summary(if lock_blocked { Some("lock") } else { cause }, last_seen, c, late=late)
   } else if unreadable {
     i18n::tr(lang, "core-views.station.incompatible_short")
   } else if !cj_none(input.host) {
-    let running = match overview {
-      Some(o) => match pt_u64(cj_get(cj_at(o, "counts"), "running")) { Some(n) => n; None => 0.0 }
-      None => 0.0
-    }
     let what = match cj_text(input.host, "identity") {
       Some(t) => t
       None => match cj_text(input.host, "os") { Some(t) => t; None => "" }
     }
-    // (what its agents do first: a narrow card cuts the line short at its end)
     let doing = if running > 0.0 {
       i18n::tr(lang, "core-views.station.running", args=[("n", ch_num_text(running))])
     } else {
@@ -121,7 +194,6 @@ pub fn station_page_view(
   } else {
     i18n::tr(lang, "core-views.station.connecting")
   }
-  // (down for a security mode: why, as the station's refusal said it, the link's `message`, or the lock summary)
   let blocked : Option[String] = if input.legacy_lock_wait {
     Some(i18n::tr(lang, "core-logic.mesh.lock_station.waiting"))
   } else if lock_blocked {
@@ -132,37 +204,9 @@ pub fn station_page_view(
   } else {
     None
   }
-  let running = match overview {
-    Some(o) => match pt_u64(cj_get(cj_at(o, "counts"), "running")) { Some(n) => n; None => 0.0 }
-    None => 0.0
-  }
   let (state_text, state_busy) = station_state(s.online, blocked.is_some() || cause == Some("updating") || cause == Some("update_late"), summary, last_seen, read.is_some(), running, c)
   let silent = (input.silent)(unreadable)
-  let problems = station_problems(s.online, silent, blocked, last_seen.is_some(), cause == Some("updating"), unreadable, cause, c)
-  let out : Array[(String, base_codec::Json)] = [
-    ("station", base_codec::json_str(s.address)),
-    ("id", base_codec::json_str(s.id)),
-    ("name", base_codec::json_str(s.name)),
-  ]
-  match s.emoji {
-    Some(e) => out.push(("emoji", base_codec::json_str(e)))
-    None => ()
-  }
-  match s.icon {
-    Some(i) => out.push(("icon", base_codec::json_str(i)))
-    None => ()
-  }
-  if s.os_icon {
-    out.push(("osIcon", base_codec::json_bool(true)))
-  }
-  out.push(("summary", base_codec::json_str(summary)))
-  out.push(("online", base_codec::json_bool(s.online)))
-  out.push(("reconnecting", base_codec::json_bool(s.online && input.link_state != "online" && input.link_state != "error")))
-  out.push(("stateText", base_codec::json_str(state_text)))
-  out.push(("stateBusy", base_codec::json_bool(state_busy)))
-  out.push(("problems", problems))
-  // (`canUpdate`: too old, managed, up, and its overview as read here, one it can read, offering the station's update:
-  // `#stationsOf`'s `canUpdate`)
+  let problems = sp_problems(station_problems(s.online, silent, blocked, last_seen.is_some(), cause == Some("updating"), unreadable, cause, c))
   let can_update = s.online && match overview {
     Some(o) => {
       let us = cj_arr(o, "updates")
@@ -182,69 +226,51 @@ pub fn station_page_view(
   } else {
     input.safe_mode_block
   }
-  if !cj_none(block) {
-    out.push(("unprotected", base_codec::json_bool(true)))
-    if cj_true(block, "canProtect") {
-      out.push(("protect", base_codec::json_bool(true)))
-    }
-    out.push(("safeModeBlock", block))
-  }
-  // (down for a security mode: why, in place of the page's 离线 words)
-  match blocked {
-    Some(b) => out.push(("blocked", base_codec::json_str(b)))
-    None => ()
-  }
-  out.push(("version", s.version))
-  out.push(("link", sp_link(input)))
+  let safe_mode_block = sp_safe_mode_block(block)
   let serving = match overview {
     Some(o) => serving_in(o, input.ws, s.joined)
     None => base_codec::Json::Null
   }
-  out.push(("runtimes", station_runtimes(serving)))
-  out.push(("overview", shown))
   let (groups, states) = match profile_summary {
     Some(made) if read.is_some() && decorated.is_some() => made
     _ => station_profile_summary(shown, s, input.stations, lang)
   }
-  out.push(("profileGroups", groups))
-  out.push(("profileStates", states))
-  out.push(("betaOffered", base_codec::json_bool(match overview { Some(o) => beta_offered(o, input.in_beta); None => false })))
-  out.push(("host", input.host))
-  out.push(("way", input.way))
-  if s.joined {
-    out.push(("joined", base_codec::json_bool(true)))
-    out.push(("home", cj_opt_str(input.home)))
-  }
-  out.push(("mine", base_codec::json_bool(input.mine)))
-  if match overview { Some(o) => cj_true(cj_at(o, "autoChats"), "enabled"); None => false } {
-    out.push(("acceptAutoChats", base_codec::json_bool(true)))
-  }
-  if match overview { Some(o) => cj_string(o, "profileMode") == Some("console_only"); None => false } {
-    out.push(("profileMode", base_codec::json_str("console_only")))
-  }
-  if match overview { Some(o) => cj_true(o, "consoleManaged"); None => false } {
-    out.push(("consoleManaged", base_codec::json_bool(true)))
-  }
-  match sp_legacy_origin(overview, s.joined) {
-    Some(origin) => out.push(("legacyOrigin", base_codec::json_str(origin)))
-    None => ()
-  }
-  // (the item's times in words, its overview's already in it: `decorate` of the `station` topic, `times` past what
-  // was shaped. Its overview is put through its field's shape apart, once for what it was decorated as where the
-  // caller keeps it, and put back in its field's place: a field walks alone, so the same as the item walked whole)
-  let timed = present_times(cj_without(base_codec::json_obj(out), "overview"), c)
-  let shaped = match station_overview {
+  let ov_typed = match station_overview {
     Some(o) if read.is_some() && decorated.is_some() => o
-    _ => station_overview_from_overview(shown)
+    _ => core_bus::station_overview_of(shown)
   }
-  match (shaped, conform_ty(SchTy::Opt(SchTy::Named("StationView")), timed)) {
-    (Some(base_codec::Json::Null), Some(v)) => v
-    (Some(o), Some(v)) =>
-    match sp_put_overview(v, o) {
-      Some(page) => page
-      None => conform_ty(SchTy::Opt(SchTy::Named("StationView")), cj_with(timed, "overview", shown)).unwrap_or(base_codec::Json::Null)
-    }
-    _ => base_codec::Json::Null
+  core_bus::TypedStationView::{
+    station: s.address,
+    id: s.id,
+    name: s.name,
+    emoji: s.emoji,
+    icon: s.icon,
+    os_icon: if s.os_icon { Some(true) } else { None },
+    summary,
+    online: s.online,
+    reconnecting: s.online && input.link_state != "online" && input.link_state != "error",
+    blocked,
+    state_text,
+    state_busy,
+    problems,
+    unprotected: if safe_mode_block.is_some() { Some(true) } else { None },
+    protect: match safe_mode_block { Some(b) if b.can_protect == Some(true) => Some(true); _ => None },
+    safe_mode_block,
+    version: match s.version { base_codec::Json::Str(v) => Some(v); _ => None },
+    link: Some(sp_link(input)),
+    runtimes: sp_runtimes(station_runtimes(serving)),
+    overview: ov_typed,
+    profile_groups: sp_profile_groups(groups),
+    profile_states: sp_profile_states(states),
+    beta_offered: match overview { Some(o) => beta_offered(o, input.in_beta); None => false },
+    host: core_bus::station_host_of(input.host),
+    way: core_bus::station_way_of(input.way),
+    joined: s.joined,
+    home: if s.joined { input.home } else { None },
+    mine: input.mine,
+    legacy_origin: sp_legacy_origin(overview, s.joined),
+    profile_mode: match overview { Some(o) if cj_string(o, "profileMode") == Some("console_only") => Some("console_only"); _ => None },
+    console_managed: match overview { Some(o) if cj_true(o, "consoleManaged") => Some(true); _ => None },
   }
 }
 
@@ -261,25 +287,6 @@ pub fn station_overview_from_overview(shown : base_codec::Json) -> Option[base_c
     base_codec::Json::Obj(_) => project_shaped("Overview", "StationOverview", shown)
     _ => station_overview_shaped(shown)
   }
-}
-
-/// A shaped page with its `overview` in its shape's place, after `runtimes` (a field every shaped page has; none
-/// where it is not there, and the page is walked whole).
-fn sp_put_overview(page : base_codec::Json, overview : base_codec::Json) -> Option[base_codec::Json] {
-  let fs = match page {
-    base_codec::Json::Obj(fs) => fs
-    _ => return None
-  }
-  let out : Array[(String, base_codec::Json)] = Array::with_capacity(fs.length() + 1)
-  let mut put = false
-  for f in fs {
-    out.push(f)
-    if f.0 == "runtimes" && !put {
-      out.push(("overview", overview))
-      put = true
-    }
-  }
-  if put { Some(base_codec::json_obj(out)) } else { None }
 }
 
 /// A disconnected station's summary, from the held cause or the last time it was reached.

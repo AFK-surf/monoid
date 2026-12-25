@@ -5,6 +5,7 @@
 // `slackWorkspaces` (a station's connects as the Slack workspaces and Feishu tenants they reach).
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "regex"
 import "views"
@@ -323,10 +324,10 @@ fn ThreadPlaces::find(self : ThreadPlaces, channel : String, stamp : Option[Stri
 
 // A single received history item may itself contain several messages. Only allocate
 // the lookup on a render that actually needs a place, after the page/item memo checks.
-fn history_places(cx : HistoryContext, workspaces : Option[PlaceWorkspaces], items : Int) -> (Option[String], Option[String], Int) -> base_codec::Json {
+fn history_places(cx : HistoryContext, workspaces : Option[PlaceWorkspaces], items : Int) -> (Option[String], Option[String], Int) -> Option[core_bus::TypedPlace] {
   let mut places : Option[ThreadPlaces] = None
-  fn(address : Option[String], message : Option[String], messages : Int) -> base_codec::Json {
-    let to = match address { Some(a) => a; None => return base_codec::Json::Null }
+  fn(address : Option[String], message : Option[String], messages : Int) -> Option[core_bus::TypedPlace] {
+    let to = match address { Some(a) => a; None => return None }
     let lookup = match places {
       Some(p) => p
       None => {
@@ -431,116 +432,62 @@ pub fn hist_place(
   workspaces : Array[(String, SlackWorkspace)],
   message : Option[String],
   lang : String,
-) -> base_codec::Json {
+) -> Option[core_bus::TypedPlace] {
   hp_places(threads, hp_workspaces(workspaces), PlaceNames::History, single=true).place(address, message, lang)
 }
 
-fn ThreadPlaces::place(self : ThreadPlaces, address : String, message : Option[String], lang : String) -> base_codec::Json {
+fn ThreadPlaces::place(self : ThreadPlaces, address : String, message : Option[String], lang : String) -> Option[core_bus::TypedPlace] {
   let (channel, ts) = match split_thread(address) {
     Some(p) => p
-    None => return base_codec::Json::Null
+    None => return None
   }
   let thread = self.find(channel, Some(ts))
   let n = hp_thread_where(thread, channel, lang)
   let sessions = hw_arr(thread, "sessions")
-  let session = if sessions.length() > 0 {
-    match hw_str(sessions[0], "session") {
-      Some(s) => base_codec::json_str(s)
-      None => base_codec::Json::Null
-    }
-  } else {
-    base_codec::Json::Null
-  }
-  let named = fn(fields : Array[(String, base_codec::Json)]) -> base_codec::Json { base_codec::json_obj(fields) }
+  let session = if sessions.length() > 0 { hw_str(sessions[0], "session") } else { None }
   if is_own_channel(channel) {
-    return named([("name", base_codec::json_str(n)), ("surface", base_codec::json_str("chat")), ("session", session)])
+    return Some(core_bus::TypedPlace::{ name: n, surface: "chat", session, url: None, app: None })
   }
-  let surface = hw_str(thread, "surface")
-  let sf = surface.unwrap_or("")
+  let sf = hw_str(thread, "surface").unwrap_or("")
   if is_feishu_chat(channel) || sf.starts_with("feishu:") {
     let connect = if sf.starts_with("feishu:") { self.workspaces.get(sf, self.slots.is_none()) } else { None }
     let applink = match connect {
       Some(c) => match c.url { Some(u) => u; None => feishu_applink(None) }
       None => feishu_applink(None)
     }
-    return named([
-      ("name", base_codec::json_str(n)),
-      ("surface", base_codec::json_str("feishu")),
-      ("session", session),
-      ("url", base_codec::json_str(applink + "/client/chat/open?openChatId=" + encode_uri_component(channel))),
-    ])
+    return Some(core_bus::TypedPlace::{ name: n, surface: "feishu", session, url: Some(applink + "/client/chat/open?openChatId=" + encode_uri_component(channel)), app: None })
   }
   if is_weixin_chat(channel) || sf.starts_with("weixin:") {
-    return named([
-      ("name", base_codec::json_str(n)),
-      ("surface", base_codec::json_str("weixin")),
-      ("session", session),
-    ])
+    return Some(core_bus::TypedPlace::{ name: n, surface: "weixin", session, url: None, app: None })
   }
   if is_telegram_chat(channel) || sf.starts_with("telegram:") {
-    return named([
-      ("name", base_codec::json_str(n)),
-      ("surface", base_codec::json_str("telegram")),
-      ("session", session),
-    ])
+    return Some(core_bus::TypedPlace::{ name: n, surface: "telegram", session, url: None, app: None })
   }
   if sf.starts_with("comma:") {
     let (url, app) = hp_comma_links(hw_at(thread, "links"))
-    let fields : Array[(String, base_codec::Json)] = [("name", base_codec::json_str(n)), ("surface", base_codec::json_str("comma")), ("session", session)]
-    match url {
-      Some(u) => fields.push(("url", base_codec::json_str(u)))
-      None => ()
-    }
-    match app {
-      Some(a) => fields.push(("app", base_codec::json_str(a)))
-      None => ()
-    }
-    return named(fields)
+    return Some(core_bus::TypedPlace::{ name: n, surface: "comma", session, url, app })
   }
   if sf.starts_with("group:") {
     let cn = hw_str(thread, "channelName").unwrap_or("")
-    return named([
-      ("name", base_codec::json_str(if cn.length() > 0 { cn } else { i18n::tr(lang, "core-views.group") })),
-      ("surface", base_codec::json_str("group")),
-      ("session", session),
-    ])
+    return Some(core_bus::TypedPlace::{ name: if cn.length() > 0 { cn } else { i18n::tr(lang, "core-views.group") }, surface: "group", session, url: None, app: None })
   }
   let team_id = if sf.starts_with("slack:") { Some(sf.slice(6, sf.length())) } else { None }
-  let team = match team_id {
-    Some(t) => self.workspaces.get(t, self.slots.is_none())
-    None => None
-  }
-  let team_name = match team {
-    Some(t) => if t.name.length() > 0 { Some(t.name) } else { None }
-    None => None
-  }
-  let shown = match team_name {
-    None => n
-    Some(tn) => if n.starts_with("#") { tn + n } else { tn + " " + n }
+  let team = match team_id { Some(t) => self.workspaces.get(t, self.slots.is_none()); None => None }
+  let shown = match team {
+    Some(t) if t.name.length() > 0 => if n.starts_with("#") { t.name + n } else { t.name + " " + n }
+    _ => n
   }
   let known = team.is_some() || (match team_id { Some(t) => g_hp_slack_team.is_match(t); None => false })
-  let team_url = match team {
-    Some(t) => match t.url { Some(u) => if u.length() > 0 { Some(u) } else { None }; None => None }
-    None => None
-  }
+  let team_url = match team { Some(t) => match t.url { Some(u) if u.length() > 0 => Some(u); _ => None }; None => None }
   let url = match team_url {
-    Some(u) => base_codec::json_str(g_hp_trailing_slashes.replace(u, "") + "/archives/" + channel + "/p" + hw_replace(ts, ".", ""))
-    None =>
-    if known {
-      base_codec::json_str("https://app.slack.com/client/" + team_id.unwrap_or("") + "/" + channel + "/thread/" + channel + "-" + ts)
-    } else {
-      base_codec::Json::Null
-    }
+    Some(u) => Some(g_hp_trailing_slashes.replace(u, "") + "/archives/" + channel + "/p" + hw_replace(ts, ".", ""))
+    None => if known { Some("https://app.slack.com/client/" + team_id.unwrap_or("") + "/" + channel + "/thread/" + channel + "-" + ts) } else { None }
   }
-  let fields : Array[(String, base_codec::Json)] = [("name", base_codec::json_str(shown)), ("surface", base_codec::json_str("slack")), ("session", session), ("url", url)]
-  if known {
-    let at = match message {
-      Some(m) => if m.length() > 0 { m } else { ts }
-      None => ts
-    }
-    fields.push(("app", base_codec::json_str(hp_slack_app_url(team_id.unwrap_or(""), channel, at, ts))))
-  }
-  named(fields)
+  let app = if known {
+    let at = match message { Some(m) if m.length() > 0 => m; _ => ts }
+    Some(hp_slack_app_url(team_id.unwrap_or(""), channel, at, ts))
+  } else { None }
+  Some(core_bus::TypedPlace::{ name: shown, surface: "slack", session, url, app })
 }
 
 // ── markdown.ts lineOf ──

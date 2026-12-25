@@ -928,9 +928,9 @@ test "search sidecar e2e: ThreadsInThread coalesces PRAGMA data_version to 1 pre
   sse_cleanup(dir)
 }
 
-test "search sidecar e2e: read_thread_window and thread_win hits cut PRAGMA data_version while keeping savepoint boundary check" (w : World) {
+test "search sidecar e2e: one PRAGMA data_version a step outside savepoints, each savepoint pin reading its own" (w : World) {
   station_sys::set_world(w)
-  let run_quiet = fn(tag : String, n_threads : Int, bounded : Bool) -> Int {
+  let run_quiet = fn(tag : String, n_threads : Int, bounded : Bool) -> (Int, Int, Int) {
     let dir = sse_tmp(tag)
     let path = dir + "/stillfail.db"
     let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -956,7 +956,9 @@ test "search sidecar e2e: read_thread_window and thread_win hits cut PRAGMA data
     db.set_timing_hook(Some(fn(_who : String, sql : String, _ms : Int64, _rows : Int, _err : Option[String]) -> Unit {
       sqls.push(sql)
     }))
+    let mut steps = 0
     for _ in 0..<20 {
+      steps = steps + 1
       match stepper.step(db, client) {
         builders_search::ReadStepResult::Finished => break
         builders_search::ReadStepResult::Yielded => ()
@@ -976,24 +978,26 @@ test "search sidecar e2e: read_thread_window and thread_win hits cut PRAGMA data
       }
     }
     debug_assert(saw_pin, tag + ": saw savepoint pin")
-    // Bounded isolates Sites 2+3 (no P1 yield into ThreadsInThread): pin_snapshot_rev (1) + 1 per thread.
-    // Unbounded adds 1 merged ThreadsInThread check per thread (down from 2).
-    let want_after = 1 + (if bounded { n_threads } else { 2 * n_threads })
-    debug_assert(dv_after_pin == want_after, tag + ": dv_after_pin=" + dv_after_pin.to_string() + " want=" + want_after.to_string())
     rc.close()
     db.close()
     sse_cleanup(dir)
-    dv_calls
+    (dv_calls, dv_after_pin, steps)
   }
-  // Bounded 1 quiet thread: init (1) + pin_snapshot_rev (1, reused at line 1361) + t1:965 kept for loaded==true (1) = 3 (down from 4).
-  let dv1 = run_quiet("dv-win-1", 1, true)
-  debug_assert(dv1 == 3, "bounded 1-thread quiet walk must issue 3 PRAGMA data_version (down from 4), got " + dv1.to_string())
-  // Bounded 4 quiet threads: 3 + 3 extra thread_win hits (1 each, not 2) = 6 (down from 10).
-  let dv4 = run_quiet("dv-win-4", 4, true)
-  debug_assert(dv4 == 6, "bounded 4-thread quiet walk must issue 6 PRAGMA data_version (down from 10), got " + dv4.to_string())
-  // Unbounded 4 quiet threads: adds 1 merged ThreadsInThread check per thread = 10 (down from 18).
-  let dv4_unb = run_quiet("dv-win-4-unb", 4, false)
-  debug_assert(dv4_unb == 10, "unbounded 4-thread quiet walk must issue 10 PRAGMA data_version (down from 18), got " + dv4_unb.to_string())
+  // The candidates' first read (1) and the window's savepoint pin (1), which sets what the step's later checks take: no
+  // thread reads one of its own, however many the window holds (4 before: 3 and 6). Unbounded, each thread yields at
+  // P1 and its step resumed in ThreadsInThread reads once outside a savepoint (10 before).
+  let got = [run_quiet("dv-win-1", 1, true), run_quiet("dv-win-4", 4, true), run_quiet("dv-win-4-unb", 4, false)]
+  let mut said = ""
+  for g in got {
+    let (dv, after, steps) = g
+    said = said + " dv=" + dv.to_string() + " after_pin=" + after.to_string() + " steps=" + steps.to_string()
+  }
+  let (dv1, after1, _) = got[0]
+  let (dv4, after4, _) = got[1]
+  let (dvu, afteru, _) = got[2]
+  debug_assert(dv1 == 2 && after1 == 1, "bounded 1 thread: init + pin:" + said)
+  debug_assert(dv4 == 2 && after4 == 1, "bounded 4 threads: init + pin, none a thread:" + said)
+  debug_assert(dvu == 6 && afteru == 5, "unbounded 4 threads: init + pin + one a resumed step:" + said)
 }
 
 test "search sidecar e2e: external append between P2 windows refreshes candidates at the savepoint pin" (w : World) {
@@ -1028,6 +1032,70 @@ test "search sidecar e2e: external append between P2 windows refreshes candidate
   debug_assert(stepper.sidecar_telemetry().0 == "hit", "P2 external append keeps the sidecar")
   debug_assert(sse_hit_keys("[" + stepper.result_raw().join(",") + "]") == ["m:129:1"], "next window scanned once")
   ext_db.close()
+  rc.close()
+  db.close()
+  sse_cleanup(dir)
+}
+
+test "search sidecar e2e: small candidate threads are scanned in their window's savepoint, a P1 block savepoint only for a long one" (w : World) {
+  station_sys::set_world(w)
+  let dir = sse_tmp("prefetch-small")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(db)
+  // Threads 1-6: one or two candidate blocks each. Thread 7: more candidate blocks than a P1 step scans.
+  for t in 1..<8 {
+    sse_add_thread(db, t.to_int64(), "s" + t.to_string(), "Thread " + t.to_string())
+  }
+  let mut at = 0L
+  for t in 1..<7 {
+    for n in 1..<(if t % 2 == 0 { 80 } else { 30 }) {
+      at = at + 1L
+      let hit = n == 5 || n == 75
+      sse_add_entry(db, t.to_int64(), n.to_int64(), "message", None, if hit { "pfneedle " + n.to_string() } else { "filler " + n.to_string() }, "[]", at)
+    }
+  }
+  for n in 1..<400 {
+    at = at + 1L
+    sse_add_entry(db, 7L, n.to_int64(), "message", None, if n % 64 == 3 { "pfneedle long " + n.to_string() } else { "filler" }, "[]", at)
+  }
+  let _ = sse_build_sidecar(db, path)
+  let fid = sql_db::file_id_of(path)
+  let run = fn(sc_db : Option[sql_db::Db]) -> (Array[String], Int64, Int64, String) {
+    let client = builders_core::ShellClient::new()
+    let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+    let stepper = builders_search::ReadingStepper::new(
+      dir, "/", Some(["message"]), asker, false, builders_search::terms("pfneedle"), 200, 0,
+      until_ms=Some(999999L), now_ms=fn() -> Int64 { 1000L },
+      sidecar_db=sc_db, expected_main_file_id=fid,
+    )
+    let _ = sqlite_ffi::take_meter_json(take=true)
+    let mut sp = 0L
+    let mut released = 0L
+    for _ in 0..<50 {
+      let r = stepper.step(db, client)
+      let snap = sqlite_ffi::take_meter_json(take=true)
+      // The meter prints every savepoint name as `?`: count them all, then against the run with no sidecar.
+      sp = sp + srt_meter_calls_matching(snap, "SAVEPOINT")
+      released = released + srt_meter_calls_matching(snap, "RELEASE")
+      match r {
+        builders_search::ReadStepResult::Finished => break
+        builders_search::ReadStepResult::Yielded => ()
+        builders_search::ReadStepResult::Failed(e) => panic("stepper failed: " + e)
+      }
+    }
+    (sse_hit_keys("[" + stepper.result_raw().join(",") + "]"), sp, released, stepper.sidecar_telemetry().0)
+  }
+  let rc = SearchReadConn::new()
+  let (keys, sp, released, status) = run(rc.acquire_sidecar(dir))
+  let (ref_keys, ref_sp, ref_released, _) = run(None)
+  debug_assert(status == "hit", "sidecar hit, got " + status)
+  debug_assert(sp == released && ref_sp == ref_released, "every savepoint released")
+  // The same window reads as with no sidecar, plus thread 7's blocks in 2 P1 steps of SIDECAR_STEP_BLOCKS;
+  // the six small threads were scanned inside their window's savepoint, none of their own.
+  debug_assert(sp == ref_sp + 2L, "block savepoints for the long thread alone: got " + sp.to_string() + ", no sidecar " + ref_sp.to_string())
+  debug_assert(srt_sorted_keys(keys) == srt_sorted_keys(ref_keys), "parity: got=" + keys.join(",") + " want=" + ref_keys.join(","))
+  debug_assert(keys.length() == 9 + 7, "hits: " + keys.length().to_string())
   rc.close()
   db.close()
   sse_cleanup(dir)

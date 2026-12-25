@@ -613,6 +613,8 @@ fn CloudArchive::upkeep(self : CloudArchive, db : sql_db::Db, now : Int64) -> Re
   let base_evict_every = self.cfg.evict_every_ms
   let evict_every = if low && base_evict_every > 0L && self.cfg.disk_low_evict_every_ms < base_evict_every {
     self.cfg.disk_low_evict_every_ms
+  } else if self.evict_cut && CLOUD_EVICT_CUT_EVERY_MS < base_evict_every {
+    CLOUD_EVICT_CUT_EVERY_MS
   } else {
     base_evict_every
   }

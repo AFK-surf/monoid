@@ -26,7 +26,7 @@ import { describe, after, test } from "node:test";
 import type { WebSocket } from "ws";
 const { WebSocketServer } = createRequire(new URL("../../../../station/package.json", import.meta.url))("ws") as typeof import("ws");
 import { mbStationBinary } from "../../../../station/test/mb-harness.ts";
-import { Store } from "../../../../station/src/store/store.ts";
+import { TestStore } from "./test-store.ts";
 
 const binary = mbStationBinary();
 const runner = process.env.STILLFAIL_RUNNER ?? "";
@@ -464,7 +464,7 @@ async function said(port: number, thread: number, all = false): Promise<string[]
 }
 
 const openStore = (data: string) => {
-  const store = Store.open(join(data, "stillfail.db"), join(data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
+  const store = new TestStore(data);
   closers.push(() => store.close());
   return store;
 };

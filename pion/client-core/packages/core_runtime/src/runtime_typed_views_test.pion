@@ -19,11 +19,11 @@ fn rtv_kinds() -> String {
 test "runtime: two router typed topics of one session share its views apart" {
   let h = Harness::new()
   let sess = rtc_session(h, 1)
-  let history = [rth_value("a", true, "p", 1)]
+  let history = [rth_view("a", true, "p", 1)]
   let letters = [rtl_value("x", "L", "1m", 1, true)]
   sess.core.router.set_topic_evaluator(fn(id, topic) {
     if topic.name == "history" {
-      Some(protocol::CoreEvent::Value(id, history[0], None))
+      Some(protocol::CoreEvent::View(id, core_bus::TypedView::History(history[0])))
     } else if topic.name == "chatLetters" {
       Some(protocol::CoreEvent::Value(id, letters[0], None))
     } else {
@@ -36,13 +36,13 @@ test "runtime: two router typed topics of one session share its views apart" {
   send(h, sess, "{\"id\":47,\"subscribe\":{\"topic\":\"history\",\"station\":\"" + IT_WS1 + "/st\",\"key\":\"k\"},\"keyed\":true}")
   send(h, sess, "{\"id\":45,\"subscribe\":{\"topic\":\"chatLetters\",\"workspace\":\"" + IT_WS1 + "\",\"station\":\"s\",\"thread\":1001},\"keyed\":true}")
   let _ = drain_and_emit(sess)
-  if rtv_kinds() != "47:history;45:letters;" || n() != 2 { panic("both typed: " + emitted_text()) }
+  if rtv_kinds() != "47:history;45:letters;" || n() != 1 || sess.router_typed.views.get(47L).is_some() { panic("both typed: " + emitted_text()) }
   // (a change of one says that one alone, the other's view kept as it went)
-  history[0] = rth_value("c", true, "p", 1)
+  history[0] = rth_view("c", true, "p", 1)
   pion_rt_test_emitted_clear()
   emit_topic_refresh(sess, "history")
   emit_topic_refresh(sess, "chatLetters")
-  if rtv_kinds() != "47:history;" || n() != 2 { panic("one changed: " + emitted_text()) }
+  if rtv_kinds() != "47:history;" || n() != 1 { panic("one changed: " + emitted_text()) }
   match sess.router_typed.views.get(45L) {
     Some((core_bus::TypedView::ChatLetters(_), _)) => ()
     _ => panic("letters kept")

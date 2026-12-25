@@ -374,8 +374,8 @@ fn job_detail_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id
           let log = fn() {
             sfbase::hold(src, sfbase::jobs_scope(station), "jobLog", collections::ordered_map_from_array([("station", codec::Json::String(station)), ("job", codec::Json::String(id)), ("lines", codec::Json::Number(1.0, Option::None))])).get().value
           }
-          let said = fn() { if log() is Some(codec::Json::Object(_)) { settings::text(log(), "said") } else { settings::text(job(), "outputSaid") } }
-          sfpages::job_last_bar_node(l, said, fn() { settings::text(log(), "last") }, to_output, across=true)
+          let said = fn() { match sfbase::job_log_said(log()) { Some(s) => s; Option::None => settings::text(job(), "outputSaid") } }
+          sfpages::job_last_bar_node(l, said, fn() { sfbase::job_log_last(log()) }, to_output, across=true)
         }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
       }
     }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
@@ -392,7 +392,7 @@ fn job_output_node(v : view::View, src : sfbase::Source, station : String, id : 
   // (its lines as they are now, each by its number, in the theme's ink, a line's runs worked out as it comes and kept
   // while it is the same: job_output_of's)
   let lines : signals::Computed[Option[sfbase::TermLines]] = signals::computed(fn(_) {
-    guard log.get().value is Some(codec::Json::Object(_)) else { return Option::None }
+    guard sfbase::job_log_of(log.get().value) is Some(_) else { return Option::None }
     let t = sf::theme()
     Some(sfbase::job_output_of(src, params, t.p.text, t.dark))
   }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")

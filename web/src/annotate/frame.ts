@@ -430,8 +430,12 @@ function kindOf(el: Element): string {
   const role = el.getAttribute("role");
   if (role === "button") return "button";
   if (role === "link") return "link";
-  if (el instanceof HTMLInputElement && ["button", "submit", "reset"].includes(el.type)) return "button";
-  if (el instanceof HTMLInputElement && ["checkbox", "radio"].includes(el.type)) return "checkbox";
+  // Picked elements live in the preview iframe's document, so `instanceof` against this window's classes is always false.
+  if (el.localName === "input") {
+    const type = ((el as HTMLInputElement).type || el.getAttribute("type") || "").toLowerCase();
+    if (["button", "submit", "reset"].includes(type)) return "button";
+    if (["checkbox", "radio"].includes(type)) return "checkbox";
+  }
   if (KINDS[el.localName]) return KINDS[el.localName]!;
   // A block with words of its own reads as text, one with nothing but others inside as a block.
   const own = [...el.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && n.textContent!.trim());
@@ -460,8 +464,12 @@ function selector(el: Element): string {
 
 function words(el: Element): string {
   const cut = (s: string) => { const t = s.replace(/\s+/g, " ").trim(); return t.length > 80 ? `${t.slice(0, 80)}…` : t; };
-  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return cut(el.value || el.placeholder || "");
-  if (el instanceof HTMLImageElement) return cut(el.alt);
+  // Picked elements live in the preview iframe's document, so `instanceof` against this window's classes is always false.
+  if (el.localName === "input" || el.localName === "textarea") {
+    const field = el as HTMLInputElement | HTMLTextAreaElement;
+    return cut(field.value || field.placeholder || el.getAttribute("placeholder") || "");
+  }
+  if (el.localName === "img") return cut((el as HTMLImageElement).alt ?? el.getAttribute("alt") ?? "");
   const aria = el.getAttribute("aria-label");
   if (aria) return cut(aria);
   return cut((el as HTMLElement).innerText ?? el.textContent ?? "");

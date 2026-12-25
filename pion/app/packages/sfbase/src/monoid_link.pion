@@ -8,6 +8,7 @@ import "settings"
 import "sf"
 import "signals"
 import "ui"
+import "utf16"
 import "view"
 
 /// Native host callbacks registered by `sflink_native::install`.
@@ -63,7 +64,7 @@ fn monoid_link_join_of(url : String) -> Option[String] {
     return None
   }
   match url.index_of("/join#") {
-    n if n >= 0 && url.slice(0, n) == "https://" + web_host(url) && url.length() > n + 6 => Some(monoid_link_join_prefix + url.slice(n + 6, url.length()))
+    n if n >= 0 && utf16::to_lower(url.slice(0, n)) == "https://" + utf16::to_lower(web_host(url)) && url.length() > n + 6 => Some(monoid_link_join_prefix + url.slice(n + 6, url.length()))
     _ => None
   }
 }

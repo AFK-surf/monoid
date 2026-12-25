@@ -213,9 +213,9 @@ test "a done button without static icon keeps its tick locked to its words on ev
 
 ///|
 test "a button switching words and busy together keeps its new spinner attached to its words" {
-  // Right-aligned button without a static icon: toggling `busy` in the same batch as a label change (shrink or grow)
-  // mounts the spinner room on that tick. Because `lead` wraps both room and words, the new spinner rides the same
-  // reshape glide and never crosses over or detaches from its words.
+  // Right-aligned button without a static icon, its words saying how its work goes (`busy_words`): toggling `busy` in the
+  // same batch as a label change (shrink or grow) mounts the spinner room on that tick. Because `lead` wraps both room
+  // and words, the new spinner rides the same reshape glide and never crosses over or detaches from its words.
   let cases = [
     ("shrink+busy-on", false, "发布到云端吧", "发布中", true),
     ("grow+busy-on", false, "发布", "正在发布到云端", true),
@@ -232,7 +232,7 @@ test "a button switching words and busy together keeps its new spinner attached 
       root.box(fn(row) {
         row.row(.Is(true), loc="src/controls/button_reshape_wbtest.mbt:235:9-235:26@ui").padding(.Is((40.0, 40.0, 40.0, 40.0)), loc="src/controls/button_reshape_wbtest.mbt:235:9-235:64@ui").width(.Is(Some(400.0)), loc="src/controls/button_reshape_wbtest.mbt:235:9-235:87@ui") |> ignore
         row.box(fn(sp) { sp.grow(.Is(1.0), loc="src/controls/button_reshape_wbtest.mbt:236:26-236:42@ui") |> ignore }, loc="src/controls/button_reshape_wbtest.mbt:236:9-236:55@ui") |> ignore
-        button_node(row, fn() { label.get() }, fn() { }, tone=Tone::Primary, busy=fn() { busy.get() }, loc="src/controls/button_reshape_wbtest.mbt:237:9-237:98@ui") |> ignore
+        button_node(row, fn() { label.get() }, fn() { }, tone=Tone::Primary, busy=fn() { busy.get() }, busy_words=true, loc="src/controls/button_reshape_wbtest.mbt:237:9-237:98@ui") |> ignore
       }, loc="src/controls/button_reshape_wbtest.mbt:234:7-238:9@ui")
       |> ignore
     })

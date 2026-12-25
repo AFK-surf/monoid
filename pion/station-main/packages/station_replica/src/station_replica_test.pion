@@ -171,6 +171,34 @@ test "backup_config validation and strict secret hiding" {
   assert(!found_enc)
 }
 
+// What a client words the page by (`present_copies`): the settings in force, never whether they were set. A station from
+// before station backup was off by default sent, unset, what `auto` and `acceptOthers` send here.
+test "the backup view says the settings in force" {
+  let ids = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  for row in [
+    ("unset", "{}", "manual", "", false),
+    ("unset beside R2", "{\"backup\":{\"s3\":[]}}", "manual", "", false),
+    ("unset, another setting saved", "{\"backup\":{\"s3\":[],\"uploadMbps\":20}}", "manual", "", false),
+    ("an old station's, unset", "{\"backup\":{\"stations\":\"auto\",\"acceptOthers\":true}}", "auto", "", true),
+    ("auto chosen", "{\"backup\":{\"stations\":\"auto\"}}", "auto", "", false),
+    ("stations chosen", "{\"backup\":{\"stations\":[\"" + ids + "\"]}}", "manual", ids, false),
+    ("turned off", "{\"backup\":{\"stations\":[],\"acceptOthers\":false}}", "manual", "", false),
+  ] {
+    let (what, raw, mode, station, accepts) = row
+    let config = match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(_) => panic("config of " + what)
+    }
+    let peers = [BackupPeerView::{ station: ids, name: "Cedar", accept_others: false, online: true }]
+    let view = build_backup_view(read_backup_config(config), peers, fn(_id) { S3TargetStatus::{ to: 0.to_int64(), at: None, error: None, reason: None } }, "ws", fn(_) { 0 })
+    let sent = base_codec::json_stringify(backup_view_to_json(view))
+    let stations = if station == "" { "[]" } else { "[\"" + station + "\"]" }
+    for said in ["\"mode\":\"" + mode + "\"", "\"stations\":" + stations, "\"acceptOthers\":" + (if accepts { "true" } else { "false" }), "{\"station\":\"" + ids + "\",\"name\":\"Cedar\",\"acceptOthers\":false,\"online\":true}"] {
+      if !sent.contains(said) { panic(what + " lacks " + said + ": " + sent) }
+    }
+  }
+}
+
 test "sfb1 seal open streaming and tamper detection" {
   let key = match parse_encryption_key(test_key_hex) {
     Ok(k) => k

@@ -259,11 +259,18 @@ fn sse_cstr(p : Ptr, cap : Int) -> String {
   if n == 0 { "" } else { bytes_from_ptr(p, n).to_string() }
 }
 
-fn SseMcp::format_headers(self : SseMcp, base : Array[(String, String)]) -> Result[String, String] {
+fn SseMcp::format_headers(
+  self : SseMcp,
+  base : Array[(String, String)],
+  headers_override~ : Option[Array[(String, String)]] = None,
+) -> Result[String, String] {
   let sb = StringBuilder()
   let all : Array[(String, String)] = []
   for h in base { all.push(h) }
-  self.headers.with_lock(fn(headers) { for h in headers { all.push(h) } })
+  match headers_override {
+    Some(ov) => { for h in ov { all.push(h) } }
+    None => self.headers.with_lock(fn(headers) { for h in headers { all.push(h) } })
+  }
   for h in all {
     let (k, v) = h
     if k.contains("\n") || v.contains("\n") || k.contains("\r") || v.contains("\r") {
@@ -586,12 +593,30 @@ pub fn SseMcp::finish_connect(
   }
 }
 
-fn SseMcp::post(self : SseMcp, w : World, url : String, body : String, timeout_ms : Int64) -> Result[Int, String] {
+fn SseMcp::post(
+  self : SseMcp,
+  w : World,
+  url : String,
+  body : String,
+  timeout_ms : Int64,
+  stop~ : Option[host_runtime::CancelToken] = None,
+  headers_override~ : Option[Array[(String, String)]] = None,
+) -> Result[Int, String] {
   if self.closed.load() != 0 || host_runtime::cancelled(self.stop) {
     return Err("MCP server " + self.name + " is closed")
   }
-  let hdrs = self.format_headers([("accept", "application/json, text/event-stream"), ("content-type", "application/json")])?
-  let wake = host_runtime::subscribe(self.stop)
+  let eff_stop = match stop {
+    Some(t) => {
+      if host_runtime::cancelled(t) { return Err("cancelled") }
+      host_runtime::CancelToken::any(self.stop, t)
+    }
+    None => self.stop
+  }
+  let hdrs = self.format_headers(
+    [("accept", "application/json, text/event-stream"), ("content-type", "application/json")],
+    headers_override=headers_override,
+  )?
+  let wake = host_runtime::subscribe(eff_stop)
   if wake < 0 { return Err("cannot watch MCP request cancellation") }
   let out = ptr_alloc(12L)
   let payload = body.to_bytes()
@@ -612,10 +637,10 @@ fn SseMcp::post(self : SseMcp, w : World, url : String, body : String, timeout_m
     ptr_offset(out, 8L),
   )
   let _ = payload.length()
-  host_runtime::unsubscribe(w, self.stop, wake)
+  host_runtime::unsubscribe(w, eff_stop, wake)
   if ptr_is_null(raw) {
     ptr_free(out)
-    return Err(if host_runtime::cancelled(self.stop) { "cancelled" } else { "request to " + self.name + " failed or timed out" })
+    return Err(if host_runtime::cancelled(eff_stop) { "cancelled" } else { "request to " + self.name + " failed or timed out" })
   }
   let status = ptr_read_i32(out, 0L)
   ptr_free(out)
@@ -629,9 +654,18 @@ fn SseMcp::request(
   method : String,
   params : base_codec::Json,
   timeout_ms : Int64,
+  stop~ : Option[host_runtime::CancelToken] = None,
+  headers_override~ : Option[Array[(String, String)]] = None,
 ) -> Result[Option[base_codec::Json], String] {
   if self.closed.load() != 0 || host_runtime::cancelled(self.stop) {
     return Err("MCP server " + self.name + " is closed")
+  }
+  let eff_stop = match stop {
+    Some(t) => {
+      if host_runtime::cancelled(t) { return Err("cancelled") }
+      host_runtime::CancelToken::any(self.stop, t)
+    }
+    None => self.stop
   }
   let ep = self.endpoint.lock()
   self.endpoint.unlock()
@@ -647,7 +681,7 @@ fn SseMcp::request(
       let _ = pm.remove(id)
     })
   }
-  let status = match self.post(w, ep, rpc_line(id, method, params), timeout_ms) {
+  let status = match self.post(w, ep, rpc_line(id, method, params), timeout_ms, stop=stop, headers_override=headers_override) {
     Ok(st) => st
     Err(e) => { remove_pending(); return Err(e) }
   }
@@ -656,7 +690,7 @@ fn SseMcp::request(
     return Err("HTTP " + status.to_string() + " from " + self.name)
   }
   while true {
-    if self.closed.load() != 0 || host_runtime::cancelled(self.stop) {
+    if self.closed.load() != 0 || host_runtime::cancelled(eff_stop) {
       remove_pending()
       return Err("cancelled")
     }
@@ -719,12 +753,14 @@ pub fn SseMcp::call(
   meta : Option[base_codec::Json] = None,
   timeout_ms : Int64 = MCP_CALL_MS,
   max_bytes : Int = station_tools::MAX_RESULT_BYTES,
+  stop~ : Option[host_runtime::CancelToken] = None,
+  headers_override~ : Option[Array[(String, String)]] = None,
 ) -> Result[base_codec::Json, String] {
   let fields : Array[(String, base_codec::Json)] = [
     ("name", base_codec::json_str(tool)),
     ("arguments", args),
   ]
   match meta { Some(m) => fields.push(("_meta", m)); None => () }
-  let result = self.request(w, "tools/call", base_codec::json_obj(fields), timeout_ms)?
+  let result = self.request(w, "tools/call", base_codec::json_obj(fields), timeout_ms, stop=stop, headers_override=headers_override)?
   Ok(parse_call_result(result, max_bytes=max_bytes))
 }

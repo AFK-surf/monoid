@@ -114,7 +114,7 @@ fn station_dials_node(p : view::View, src : sfbase::Source, host : () -> Option[
     if has_gpus {
       let both = fn() {
         match host() {
-          Some(h) => station_dials_of(h.meters, h.gpus, busy.get())
+          Some(h) => station_dials_of(h.meters.items, h.gpus.items, busy.get())
           Option::None => ([], [])
         }
       }

@@ -1,0 +1,595 @@
+// Regression tests for whole-station move module parity, `move.back` `stoppedFor` round-trip,
+// scoped non-routed connect account migration, localized skip/unanswered messages,
+// `platform_refusal(..., skip_connects=true)`, and PII-free `handoff_admit_local` refusal details.
+
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "host_upkeep"
+import "sql_db"
+import "station_jobs"
+import "station_replica"
+import "station_store"
+import "station_sys"
+
+fn mwp_check(ok : Bool, why : String) -> Unit {
+  if !ok { panic(why) }
+}
+
+fn mwp_pos(xs : Array[String], target : String) -> Int {
+  for i in 0..<xs.length() {
+    if xs[i] == target { return i }
+  }
+  -1
+}
+
+fn mwp_tmp_dir(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/sf-mwp-" + tag + "-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  mwp_check(station_sys::mkdir_p(dir), "mkdir " + dir)
+  dir
+}
+
+fn mwp_cleanup(dir : String) -> Unit {
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+fn mwp_seed_worktree(base : String, name : String, ws_dir : String, url : String) -> Unit {
+  let repo = base + "/repos/" + name
+  let wt_meta = repo + "/.git/worktrees/" + name
+  let wt_dir = ws_dir + "/" + name
+  mwp_check(station_sys::mkdir_p(wt_meta), "mkdir wt_meta")
+  mwp_check(station_sys::mkdir_p(wt_dir), "mkdir wt_dir")
+  mwp_check(
+    station_sys::write_file_atomic(repo + "/.git/config", ("[remote \"origin\"]\n\turl = " + url + "\n").to_bytes()),
+    "write git config",
+  )
+  mwp_check(station_sys::write_file_atomic(wt_meta + "/commondir", "../..\n".to_bytes()), "write commondir")
+  mwp_check(station_sys::write_file_atomic(wt_dir + "/.git", ("gitdir: " + wt_meta + "\n").to_bytes()), "write .git")
+}
+
+fn mwp_db(dir : String) -> sql_db::Db {
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  mwp_check(station_store::init_schema(db, wait_ms=1).is_ok(), "init_schema")
+  mwp_check(
+    db.exec(
+      "CREATE TABLE IF NOT EXISTS vault_grants (ws TEXT NOT NULL, id TEXT NOT NULL, session TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws,id));" +
+      "CREATE TABLE IF NOT EXISTS vault_plain (ws TEXT NOT NULL, id TEXT NOT NULL, owner TEXT NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws,id));" +
+      "CREATE TABLE IF NOT EXISTS vaults (ws TEXT NOT NULL, id TEXT NOT NULL, seq INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws,id));",
+    ).is_ok(),
+    "init vault tables",
+  )
+  db
+}
+
+test "whole move: build_whole_repos_items marks have without writing repos-moved.json, flags errors, and chunks 500 URLs" (w : World) {
+  station_sys::set_world(w)
+  let dir = mwp_tmp_dir("repos")
+  let db = mwp_db(dir)
+  let ws_dir = dir + "/sessions/c1/workspace"
+  mwp_seed_worktree(dir, "r1", ws_dir, "https://example.test/r1.git")
+  mwp_seed_worktree(dir, "r2", ws_dir, "https://example.test/r2.git")
+  mwp_check(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:c1','chat','thread','claude','p1',?1,'t1',1,1,'ws1')",
+      [base_codec::json_str(ws_dir)],
+    ).is_ok(),
+    "seed session",
+  )
+  db.close()
+
+  let lang = host_upkeep::config_lang(w, dir)
+  let moved1 : Map[String, Bool] = Map::new()
+  let items1 = match build_whole_repos_items(dir, "ws1", "ws1", lang, fn(urls : Array[String]) -> Result[base_codec::Json, String] {
+    mwp_check(urls.length() == 2, "expected 2 repo URLs, got " + urls.length().to_string())
+    Ok(base_codec::json_obj([
+      ("have", base_codec::json_obj([
+        ("https://example.test/r1.git", base_codec::json_bool(true)),
+        ("https://example.test/r2.git", base_codec::json_bool(false)),
+      ])),
+    ]))
+  }, moved1) { Ok(xs) => xs; Err(e) => panic(e) }
+  mwp_check(items1.length() == 2, "expected 2 repo items")
+  mwp_check(moved1.get("repos repo:https://example.test/r1.git") == Some(true), "r1 must be marked there in-memory")
+  mwp_check(moved1.get("repos repo:https://example.test/r2.git").is_none(), "r2 must stay here")
+  mwp_check(station_sys::lstat_raw(dir + "/move/repos-moved.json").is_none(), "must not write repos-moved.json for pre-existing target repo")
+
+  let moved2 : Map[String, Bool] = Map::new()
+  let items_err = match build_whole_repos_items(dir, "ws1", "ws1", lang, fn(_urls : Array[String]) -> Result[base_codec::Json, String] {
+    Err("peer timeout")
+  }, moved2) { Ok(xs) => xs; Err(e) => panic(e) }
+  let unanswered = lang.tr("station.move.sched.unanswered", [])
+  for it in items_err {
+    mwp_check(it.cannot == Some(unanswered) && it.again, "failed move.repo.have must mark unanswered + again=true")
+  }
+  mwp_check(moved2.length() == 0, "error must not mark any repo there")
+
+  // Verify 500-URL chunking with 502 linked worktrees in one session workspace.
+  let dir_c = mwp_tmp_dir("repos-chunk")
+  let db_c = mwp_db(dir_c)
+  let ws_c = dir_c + "/sessions/big/workspace"
+  for i in 0..<502 {
+    let name = "repo-" + i.to_string()
+    mwp_seed_worktree(dir_c, name, ws_c, "https://example.test/" + name + ".git")
+  }
+  mwp_check(
+    db_c.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:big','chat','thread','claude','p1',?1,'t1',1,1,'ws1')",
+      [base_codec::json_str(ws_c)],
+    ).is_ok(),
+    "seed big session",
+  )
+  db_c.close()
+  let chunk_sizes : Array[Int] = []
+  let moved_c : Map[String, Bool] = Map::new()
+  let items_c = match build_whole_repos_items(dir_c, "ws1", "ws1", lang, fn(urls : Array[String]) -> Result[base_codec::Json, String] {
+    chunk_sizes.push(urls.length())
+    Ok(base_codec::json_obj([("have", base_codec::json_obj([]))]))
+  }, moved_c) { Ok(xs) => xs; Err(e) => panic(e) }
+  mwp_check(items_c.length() == 502, "expected 502 items, got " + items_c.length().to_string())
+  mwp_check(chunk_sizes.length() == 2 && chunk_sizes[0] == 500 && chunk_sizes[1] == 2, "expected chunks [500, 2], got " + chunk_sizes.length().to_string())
+
+  mwp_cleanup(dir)
+  mwp_cleanup(dir_c)
+}
+
+test "whole move: vault ungranted owners, settings conflict/unanswered localization, and stoppedFor round-trip" (w : World) {
+  station_sys::set_world(w)
+  let dir = mwp_tmp_dir("vault-settings")
+  let db = mwp_db(dir)
+  mwp_check(
+    db.run(
+      "INSERT INTO vault_plain(ws, id, owner, version, body) VALUES('ws1', 'vp1', 'lin@example.com', 1, '{}'), ('ws1', 'vp2', 'chen@example.com', 1, '{}')",
+      [],
+    ).is_ok(),
+    "seed vault_plain",
+  )
+  db.close()
+  mwp_check(
+    station_sys::mkdir_p(dir + "/move") &&
+    station_sys::write_file_atomic(dir + "/move/vault-moved.json", "[\"vault:chen@example.com@ws1\"]".to_bytes()),
+    "seed vault-moved.json",
+  )
+  let moved_v : Map[String, Bool] = Map::new()
+  let v_items = match build_whole_vault_items(dir, "ws1", moved_v) { Ok(xs) => xs; Err(e) => panic(e) }
+  mwp_check(v_items.length() == 2, "expected 2 ungranted vault owners, got " + v_items.length().to_string())
+  mwp_check(moved_v.get("vault vault:chen@example.com@ws1") == Some(true), "already-moved vault must be marked there")
+  mwp_check(moved_v.get("vault vault:lin@example.com@ws1").is_none(), "local vault must remain here")
+
+  // Settings: conflicting scalar gets cannot without throwing; unanswered peer gets localized message + error text.
+  mwp_check(
+    station_sys::write_file_atomic(dir + "/config.json", "{\"lang\":\"zh\",\"maxNudges\":3}".to_bytes()),
+    "write cfg",
+  )
+  let lang = host_upkeep::config_lang(w, dir)
+  let peer_s : Map[String, base_codec::Json] = Map::new()
+  peer_s.set("maxNudges", base_codec::json_int(5))
+  let moved_s1 : Map[String, Bool] = Map::new()
+  let s_conflict = build_whole_settings_items(w, dir, lang, peer_s, "", moved_s1)
+  let mut saw_conflict = false
+  for it in s_conflict {
+    if it.id == "setting:maxNudges" && it.cannot is Some(_) { saw_conflict = true }
+  }
+  mwp_check(saw_conflict, "conflicting setting must set cannot")
+
+  let moved_s2 : Map[String, Bool] = Map::new()
+  let s_err = build_whole_settings_items(w, dir, lang, Map::new(), "peer timed out", moved_s2)
+  let unanswered = lang.tr("station.move.sched.unanswered", [])
+  mwp_check(s_err.length() > 0, "expected settings items on peer error")
+  for it in s_err {
+    match it.cannot {
+      Some(msg) => mwp_check(msg.contains(unanswered) && msg.contains("peer timed out") && it.again, "unexpected settings err: " + msg)
+      None => panic("expected cannot on peer settings error")
+    }
+  }
+
+  // `move.back` `stoppedFor` round-trip.
+  let wf = station_replica::MoveWaits::{ module_id: "accounts", id: "share:sh-1", label: Some("Demo"), at: Some("st-b") }
+  let raw_back = base_codec::json_obj([("stoppedFor", move_waits_json(wf))])
+  let decoded = stopped_for_of_back(raw_back)
+  let parsed = match base_codec::json_parse(decoded) { Ok(j) => j; Err(e) => panic(e) }
+  mwp_check(field(parsed, "module") == "accounts" && field(parsed, "id") == "share:sh-1" && field(parsed, "label") == "Demo", "stoppedFor round-trip mismatch: " + decoded)
+  mwp_check(stopped_for_of_back(base_codec::json_obj([])) == "", "missing stoppedFor returns empty")
+  mwp_check(stopped_for_of_back(base_codec::json_obj([("stoppedFor", base_codec::json_obj([("module", base_codec::json_str("accounts"))]))])) == "", "incomplete stoppedFor returns empty")
+
+  mwp_cleanup(dir)
+}
+
+test "whole move: scheduler executes repos, vault, settings before chats (including empty chat list) and honors skip/refusal" (w : World) {
+  station_sys::set_world(w)
+  let dir = mwp_tmp_dir("sched-order")
+  let db = mwp_db(dir)
+  let ws_ok = dir + "/sessions/c-ok/workspace"
+  let ws_bad = dir + "/sessions/c-bad/workspace"
+  mwp_seed_worktree(dir, "r-bad", ws_bad, "https://example.test/r-bad.git")
+  mwp_seed_worktree(dir, "r-ok", ws_ok, "https://example.test/r-ok.git")
+  mwp_check(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES" +
+      "('chat:c-ok','chat','thread','claude','p1',?1,'t1',1,1,'ws1')," +
+      "('chat:c-bad','chat','thread','claude','p1',?2,'t2',1,1,'ws1')",
+      [base_codec::json_str(ws_ok), base_codec::json_str(ws_bad)],
+    ).is_ok(),
+    "seed chats",
+  )
+  mwp_check(
+    db.run("INSERT INTO vault_grants(ws, id, session, body) VALUES('ws1', 'g1', 'chat:c-ok', '{\"request\":{\"owner\":\"lin@example.com\"}}')", []).is_ok(),
+    "seed vault_grants",
+  )
+  db.close()
+
+  let lang = host_upkeep::config_lang(w, dir)
+  let moved_state : Map[String, Bool] = Map::new()
+  let whole_repos = [
+    station_replica::MoveItem::{ module_id: "repos", id: "repo:https://example.test/r-ok.git", label: "r-ok", needs: [], cannot: None, again: false, size: None, leaves: None },
+    station_replica::MoveItem::{ module_id: "repos", id: "repo:https://example.test/r-bad.git", label: "r-bad", needs: [], cannot: Some("peer unreachable"), again: true, size: None, leaves: None },
+  ]
+  let whole_vaults = [
+    station_replica::MoveItem::{ module_id: "vault", id: "vault:lin@example.com@ws1", label: "lin", needs: [], cannot: None, again: false, size: None, leaves: None },
+  ]
+  let whole_settings = [
+    station_replica::MoveItem::{ module_id: "settings", id: "setting:maxNudges", label: "maxNudges", needs: [], cannot: None, again: false, size: None, leaves: None },
+  ]
+  let base_chats = [
+    station_replica::MoveItem::{ module_id: "chats", id: "chat:c-ok", label: "c-ok", needs: [], cannot: None, again: false, size: None, leaves: None },
+    station_replica::MoveItem::{ module_id: "chats", id: "chat:c-bad", label: "c-bad", needs: [], cannot: None, again: false, size: None, leaves: None },
+  ]
+  let attached = match attach_whole_chat_needs(dir, "ws1", base_chats, whole_repos, whole_vaults, false, false) { Ok(xs) => xs; Err(e) => panic(e) }
+  let ok_needs : Array[String] = []
+  let bad_needs : Array[String] = []
+  for it in attached {
+    for n in it.needs {
+      if it.id == "chat:c-ok" { ok_needs.push(n.module_id + " " + n.id) }
+      if it.id == "chat:c-bad" { bad_needs.push(n.module_id + " " + n.id) }
+    }
+  }
+  mwp_check(ok_needs.contains("repos repo:https://example.test/r-ok.git") && ok_needs.contains("vault vault:lin@example.com@ws1"), "c-ok must depend on r-ok and vault: " + ok_needs.join(","))
+  mwp_check(bad_needs.contains("repos repo:https://example.test/r-bad.git"), "c-bad must depend on r-bad: " + bad_needs.join(","))
+
+  // Verify skipped repos/vault attach no needs, and missing DB propagates Err instead of dropping needs.
+  let skipped = match attach_whole_chat_needs(dir, "ws1", base_chats, whole_repos, whole_vaults, true, true) { Ok(xs) => xs; Err(e) => panic(e) }
+  for it in skipped { mwp_check(it.needs.length() == 0, "skipped repos/vault must attach 0 needs") }
+  mwp_check(attach_whole_chat_needs(dir + "/missing-db-dir", "ws1", base_chats, whole_repos, whole_vaults, false, false).is_err(), "attach_whole_chat_needs must propagate DB error")
+
+  // Verify `skip_repos` honors `repo_have_map` over stale or absent `repos-moved.json`.
+  mwp_check(
+    station_sys::mkdir_p(dir + "/move") &&
+    station_sys::write_file_atomic(dir + "/move/repos-moved.json", "[\"ws1\\nst-dst\\nrepo:https://example.test/r-bad.git\"]".to_bytes()),
+    "seed stale repos-moved.json",
+  )
+  let db_chk = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let hm : Map[String, Bool] = Map::new()
+  hm.set("https://example.test/r-ok.git", true)
+  hm.set("https://example.test/r-bad.git", false)
+  let stale_moved = host_upkeep::move_repos_moved_load(dir)
+  mwp_check(chat_skip_reason_local(dir, "ws1", "ws1", "st-dst", lang, db_chk, ["chat:c-ok"], false, true, false, stale_moved, [], repo_have_map=Some(hm)).is_none(), "pre-existing target repo must be allowed when skip_repos=true")
+  mwp_check(chat_skip_reason_local(dir, "ws1", "ws1", "st-dst", lang, db_chk, ["chat:c-bad"], false, true, false, stale_moved, [], repo_have_map=Some(hm)).is_some(), "missing target repo must be refused even with stale repos-moved.json")
+  db_chk.close()
+
+  // Verify module execution order with real MoveScheduler and BuildScheduledMoveModules (empty chat list keeps repos/vault/settings running).
+  let h = MoveHandle::new_inert(dir)
+  let plane = host_mesh::PlaneInbox::new()
+  plane.input.close()
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match box_res { Ok(b) => b; Err(e) => panic(e) }
+  let mods = h.build_scheduled_move_modules(
+    w, dir, lang, plane, box, "st-dst", "Dst", "ws1", "st-src", "ws1",
+    true, "", "", true, false, false, "", false, None, "", [],
+    moved_state, [], [], [], [],
+    whole_repos=whole_repos, whole_vaults=whole_vaults, whole_settings=whole_settings,
+  )
+  let mod_ids : Array[String] = []
+  for m in mods { mod_ids.push(m.id) }
+  mwp_check(mod_ids.join(",") == "accounts,repos,vault,settings,chats,connects,jobs", "unexpected module order: " + mod_ids.join(","))
+  let sched = match station_replica::MoveScheduler::new(mods) { Ok(s) => s; Err(e) => panic(e) }
+  let plan = match sched.plan("ws1", "st-dst") { Ok(p) => p; Err(e) => panic(e) }
+  let planned_ids : Array[String] = []
+  for pi in plan.items { planned_ids.push(pi.item.module_id + " " + pi.item.id) }
+  mwp_check(planned_ids.contains("repos repo:https://example.test/r-ok.git"), "plan must include r-ok")
+  mwp_check(planned_ids.contains("vault vault:lin@example.com@ws1"), "plan must include vault")
+  mwp_check(planned_ids.contains("settings setting:maxNudges"), "plan must include settings")
+
+  // Verify dependent chat refusal isolation via MoveScheduler::move_forward.
+  let run_order : Array[String] = []
+  let fake_state = fn(it : station_replica::MoveItem) -> station_replica::MoveItemStateKind {
+    if moved_state.get(it.module_id + " " + it.id) == Some(true) { station_replica::MoveItemStateKind::There } else { station_replica::MoveItemStateKind::Here }
+  }
+  let mk_mod = fn(id : String, needs : Array[String], items : Array[station_replica::MoveItem]) -> station_replica::MoveModule {
+    noop_move_module(
+      id, needs,
+      fn(_ws : String, _to : String) -> Result[Array[station_replica::MoveItem], String] { Ok(items) },
+      fn(it : station_replica::MoveItem, _dst : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
+        run_order.push(it.module_id + " " + it.id)
+        moved_state.set(it.module_id + " " + it.id, true)
+        Ok(())
+      },
+      fn(_it : station_replica::MoveItem, _src : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] { Ok(()) },
+      fake_state,
+    )
+  }
+  let test_sched = match station_replica::MoveScheduler::new([
+    mk_mod("accounts", [], []),
+    mk_mod("repos", [], whole_repos),
+    mk_mod("vault", [], whole_vaults),
+    mk_mod("settings", [], whole_settings),
+    mk_mod("chats", ["accounts", "repos", "vault"], attached),
+  ]) { Ok(s) => s; Err(e) => panic(e) }
+  let out = match test_sched.move_forward("ws1", "st-dst", station_replica::MoveSelection::{
+    module_id: None, item: None, all: true, with_needs: true, follow: [], arrive_stopped: false, history: None, ask_history: false,
+  }) { Ok(o) => o; Err(e) => panic(e) }
+  let ok_chat_idx = mwp_pos(run_order, "chats chat:c-ok")
+  let ok_repo_idx = mwp_pos(run_order, "repos repo:https://example.test/r-ok.git")
+  let ok_vault_idx = mwp_pos(run_order, "vault vault:lin@example.com@ws1")
+  let settings_idx = mwp_pos(run_order, "settings setting:maxNudges")
+  mwp_check(ok_repo_idx >= 0 && ok_vault_idx >= 0 && settings_idx >= 0 && ok_chat_idx > ok_repo_idx && ok_chat_idx > ok_vault_idx, "repos and vault must run before dependent chat: " + run_order.join(","))
+  mwp_check(!run_order.contains("chats chat:c-bad"), "c-bad must be refused when its repo failed")
+  mwp_check(out.refused.length() == 2, "expected r-bad and c-bad refused, got " + out.refused.length().to_string())
+
+  mwp_cleanup(dir)
+}
+
+test "whole move: unbound connect moves 0 accounts, bound connect moves only its own, localized skip, and platform_refusal skip_connects" (w : World) {
+  station_sys::set_world(w)
+  let dir = mwp_tmp_dir("scoped-connects")
+  let cfg_unbound = "{\"lang\":\"zh\",\"profiles\":[{\"id\":\"p-other\",\"name\":\"Other\"}],\"connects\":[{\"id\":\"tg-free\",\"kind\":\"telegram\",\"workspace\":\"ws1\"}]}"
+  mwp_check(station_sys::write_file_atomic(dir + "/config.json", cfg_unbound.to_bytes()), "cfg unbound")
+  let db = mwp_db(dir)
+  db.close()
+
+  let inbox = host_mesh::PlaneInbox::new()
+  inbox.input.close()
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match box_res { Ok(b) => b; Err(e) => panic(e) }
+  let h = MoveHandle::new_inert(dir)
+  let moved_share : Array[String] = []
+  let mock_share = fn(m : host_upkeep::ShareMsg) -> Bool {
+    match m {
+      host_upkeep::ShareMsg::MoveHost(pid, to, ws, ch, _) => {
+        moved_share.push(pid)
+        let _ = host_upkeep::mapped_set(w, dir, ws, to, pid, pid + "-dst")
+        let _ = ch.send(Ok((pid, pid + "-dst")))
+        true
+      }
+      _ => true
+    }
+  }
+  let mock_ask = fn(_req : base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail] {
+    Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+  }
+  let stopped : Map[String, String] = Map::new()
+  stopped.set("tg-free", host_upkeep::connect_fingerprint(w, dir, "tg-free"))
+  let moved_pids : Array[String] = []
+  let (u_err, u_all_done) = h.move_non_routed_connects(
+    w, dir, inbox, box, "st-dst", "ws1", stopped, [],
+    peer_accounts=Some(base_codec::json_obj([])), peer_ask=Some(mock_ask), share_send=Some(mock_share), moved_profiles=moved_pids,
+  )
+  mwp_check(u_err is Null && !u_all_done, "unbound connect move succeeds without claiming all accounts")
+  mwp_check(moved_share.length() == 0 && moved_pids.length() == 0, "unbound connect must move 0 accounts before chats")
+
+  // Bound connect moves ONLY p-bound, never unrelated p-other.
+  let dir_b = mwp_tmp_dir("scoped-bound")
+  let cfg_bound = "{\"lang\":\"zh\",\"profiles\":[{\"id\":\"p-bound\",\"name\":\"Bound\"},{\"id\":\"p-other\",\"name\":\"Other\"}],\"connects\":[{\"id\":\"tg-b\",\"kind\":\"telegram\",\"workspace\":\"ws1\",\"bind\":{\"profile\":\"p-bound\"}}]}"
+  mwp_check(station_sys::write_file_atomic(dir_b + "/config.json", cfg_bound.to_bytes()), "cfg bound")
+  let db_b = mwp_db(dir_b)
+  db_b.close()
+  let h_b = MoveHandle::new_inert(dir_b)
+  let moved_b : Array[String] = []
+  let mock_share_b = fn(m : host_upkeep::ShareMsg) -> Bool {
+    match m {
+      host_upkeep::ShareMsg::MoveHost(pid, to, ws, ch, _) => {
+        moved_b.push(pid)
+        let _ = host_upkeep::mapped_set(w, dir_b, ws, to, pid, pid + "-dst")
+        let _ = ch.send(Ok((pid, pid + "-dst")))
+        true
+      }
+      _ => true
+    }
+  }
+  let stopped_b : Map[String, String] = Map::new()
+  stopped_b.set("tg-b", host_upkeep::connect_fingerprint(w, dir_b, "tg-b"))
+  let moved_pids_b : Array[String] = []
+  let (b_err, b_all_done) = h_b.move_non_routed_connects(
+    w, dir_b, inbox, box, "st-dst", "ws1", stopped_b, [],
+    peer_accounts=Some(base_codec::json_obj([])), peer_ask=Some(mock_ask), share_send=Some(mock_share_b), moved_profiles=moved_pids_b,
+  )
+  mwp_check(b_err is Null && !b_all_done, "bound connect move succeeds")
+  mwp_check(moved_b.length() == 1 && moved_b[0] == "p-bound" && moved_pids_b.length() == 1 && moved_pids_b[0] == "p-bound", "must move only p-bound, got " + moved_b.join(","))
+
+  // `move_rest` with `!with_accounts` and skipped-accounts chat emits localized `station.move.why.moduleSkipped`.
+  let dir_s = mwp_tmp_dir("skip-acct-msg")
+  let cfg_s = "{\"lang\":\"zh\",\"profiles\":[],\"connects\":[{\"id\":\"sl-1\",\"kind\":\"slack\",\"mode\":\"routed\",\"workspace\":\"ws1\"}]}"
+  mwp_check(station_sys::write_file_atomic(dir_s + "/config.json", cfg_s.to_bytes()), "cfg skip")
+  let db_s = mwp_db(dir_s)
+  mwp_check(
+    db_s.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:s1','sl-1','thread','claude','','/w','t1',1,1,'ws1')",
+      [],
+    ).is_ok(),
+    "seed slack session",
+  )
+  db_s.close()
+  let lang_s = host_upkeep::config_lang(w, dir_s)
+  let want_skip = lang_s.tr("station.move.why.moduleSkipped", [("need", lang_s.tr("station.move.module.accounts", []))])
+  let refused_s : Array[base_codec::Json] = [
+    base_codec::json_obj([
+      ("item", base_codec::json_obj([("module", base_codec::json_str("chats")), ("id", base_codec::json_str("chat:s1"))])),
+      ("why", base_codec::json_str(want_skip)),
+    ]),
+  ]
+  let h_s = MoveHandle::new_inert(dir_s)
+  let rest_err = h_s.move_rest(w, dir_s, inbox, box, "st-dst", "ws1", Map::new(), [], refused=refused_s, with_accounts=false, peer_ask=Some(mock_ask))
+  mwp_check(rest_err is Null, "move_rest succeeds on skipped-accounts refusal")
+  let mut saw_loc_skip = false
+  for rf in refused_s {
+    if field(prop(rf, "item"), "module") == "connects" && field(rf, "why") == want_skip { saw_loc_skip = true }
+  }
+  mwp_check(saw_loc_skip, "expected localized moduleSkipped refusal for sl-1")
+
+  // `platform_refusal(..., skip_connects=true)` skips routed connect `threads_elsewhere` while still checking local platform chats.
+  let dir_p = mwp_tmp_dir("plat-skip")
+  let cfg_p = "{\"connects\":[{\"id\":\"sl-r\",\"kind\":\"slack\",\"mode\":\"routed\",\"workspace\":\"ws1\"}]}"
+  mwp_check(station_sys::write_file_atomic(dir_p + "/config.json", cfg_p.to_bytes()), "cfg plat")
+  let db_p = mwp_db(dir_p)
+  db_p.close()
+  mwp_check(station_sys::mkdir_p(dir_p + "/connects"), "mkdir connects")
+  mwp_check(
+    station_sys::write_file_atomic(
+      dir_p + "/connects/threads.json",
+      "{\"sl-r\":{\"C1:1.1\":\"st-other\"}}".to_bytes(),
+    ),
+    "seed threads.json",
+  )
+  let skip_res = platform_refusal(w, dir_p, "st-here", "ws1", "ws1", "st-dst", skip_connects=true)
+  mwp_check(skip_res is Null, "skip_connects=true must bypass threads_elsewhere check: " + base_codec::json_stringify(skip_res))
+
+  mwp_cleanup(dir)
+  mwp_cleanup(dir_b)
+  mwp_cleanup(dir_s)
+  mwp_cleanup(dir_p)
+}
+
+test "handoff_admit_local: preserves PII-free rejection details with legacy NO_ACCOUNT_THERE prefix" (w : World) {
+  station_sys::set_world(w)
+  let now = 1700000000000L
+
+  // 1) Missing runtime profile: keeps NO_ACCOUNT_THERE prefix, stays non-ambiguous (!may_have_run_handoff_error), preserves detail in unmoved_words.
+  let dir1 = mwp_tmp_dir("admit-empty")
+  let cfg1 = base_codec::json_obj([("profiles", base_codec::json_arr([]))])
+  mwp_check(station_sys::write_file_atomic(dir1 + "/config.json", (base_codec::json_stringify(cfg1) + "\n").to_bytes()), "cfg1")
+  let db1 = mwp_db(dir1)
+  let owner1 = wt_test_owner(dir1)
+  let err1 = match handoff_admit_local(None, db1, owner1, cfg1, Some("ws1"), now, "codex", Some("gpt-5"), "ws1", by_person=true) {
+    Err(e) => e
+    Ok(_) => panic("expected refusal for missing codex profile")
+  }
+  mwp_check(err1.starts_with(NO_ACCOUNT_THERE + ": "), "must keep NO_ACCOUNT_THERE prefix: " + err1)
+  mwp_check(err1.contains("codex (gpt-5)") && err1.contains("no profile configured"), "expected runtime/model/reason: " + err1)
+  mwp_check(!may_have_run_handoff_error(err1), "pre-write no-account refusal must remain non-ambiguous for may_have_run_handoff_error")
+  mwp_check(unmoved_code(err1) == Some("station.refused.chat.noAccountThere"), "unmoved_code must stay noAccountThere")
+  let lang = host_upkeep::config_lang(w, dir1)
+  let words1 = unmoved_words(lang, err1)
+  mwp_check(words1.contains("(codex (gpt-5): no profile configured)"), "unmoved_words must show detail: " + words1)
+  let bare_words = unmoved_words(lang, NO_ACCOUNT_THERE)
+  mwp_check(!bare_words.contains("("), "bare NO_ACCOUNT_THERE must not append empty parens: " + bare_words)
+
+  // 2) Disabled runtime surfaces exact runtime disabled reason.
+  let cfg2 = base_codec::json_obj([
+    ("disabledRuntimes", base_codec::json_arr([base_codec::json_str("claude")])),
+    ("profiles", base_codec::json_arr([])),
+  ])
+  let err2 = match handoff_admit_local(None, db1, owner1, cfg2, Some("ws1"), now, "claude", Some("claude-opus-5-6"), "ws1", by_person=true) {
+    Err(e) => e
+    Ok(_) => panic("expected refusal for disabled runtime")
+  }
+  mwp_check(err2.starts_with(NO_ACCOUNT_THERE + ": ") && err2.contains("runtime disabled: claude"), "expected disabledRuntimes reason: " + err2)
+
+  // 3) Model excluded by profile allowedModels surfaces reason without leaking profile id or email.
+  let dir3 = mwp_tmp_dir("admit-model")
+  let cfg3 = base_codec::json_obj([
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("prof-secret-id")),
+        ("name", base_codec::json_str("lin@example.com")),
+        ("runtime", base_codec::json_str("claude")),
+        ("runtimes", base_codec::json_arr([base_codec::json_str("claude")])),
+        ("home", base_codec::json_str(dir3 + "/p")),
+        ("modelPolicy", base_codec::json_str("allowlist")),
+        ("allowedModels", base_codec::json_arr([base_codec::json_str("claude-opus-5-6")])),
+        ("enabled", base_codec::json_bool(true)),
+      ]),
+    ])),
+  ])
+  mwp_check(station_sys::write_file_atomic(dir3 + "/config.json", (base_codec::json_stringify(cfg3) + "\n").to_bytes()), "cfg3")
+  let db3 = mwp_db(dir3)
+  let owner3 = wt_test_owner(dir3)
+  let err3 = match handoff_admit_local(None, db3, owner3, cfg3, Some("ws1"), now, "claude", Some("claude-opus-5-5"), "ws1", by_person=true) {
+    Err(e) => e
+    Ok(_) => panic("expected refusal for excluded model")
+  }
+  mwp_check(err3.starts_with(NO_ACCOUNT_THERE + ": ") && err3.contains("does not serve the model"), "expected model mismatch reason: " + err3)
+  mwp_check(!err3.contains("prof-secret-id") && !err3.contains("lin@example.com"), "must never leak profile id or email: " + err3)
+
+  // 4) Policy refusal string containing profile ID / station ID / egress MUST be scrubbed; primary runtime gap precedes other_reasons.
+  let raw_policy = "prof-secret-id egresses via corp-hk, 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef via (none)"
+  let scrubbed = handoff_account_refusal(NO_ACCOUNT_THERE, "claude", Some("claude-opus-5-6"), raw_policy, [], ["codex does not serve the model"])
+  mwp_check(!scrubbed.contains("prof-secret-id") && !scrubbed.contains("corp-hk") && !scrubbed.contains("0123456789abcdef"), "policy refusal must not leak profile/egress/station ID: " + scrubbed)
+  mwp_check(scrubbed.contains("rejected by scheduling policy"), "expected safe policy category: " + scrubbed)
+  let prio = handoff_account_refusal(NO_ACCOUNT_THERE, "codex", Some("gpt-5"), "no profile to run on", [], ["claude does not serve the model"])
+  mwp_check(prio.contains("no profile configured; claude does not serve the model"), "primary runtime missing must precede other_reasons: " + prio)
+
+  // 5) `exact=true, subscription_only=true` preserves NO_SUBSCRIPTION_THERE prefix.
+  let err_sub = match handoff_admit_local(None, db1, owner1, cfg1, Some("ws1"), now, "claude", Some("claude-opus-5-6"), "ws1", exact=true, subscription_only=true) {
+    Err(e) => e
+    Ok(_) => panic("expected refusal for exact subscription_only")
+  }
+  mwp_check(err_sub.starts_with(NO_SUBSCRIPTION_THERE + ": "), "exact+subscription_only must keep NO_SUBSCRIPTION_THERE prefix: " + err_sub)
+
+  db1.close()
+  db3.close()
+  mwp_cleanup(dir1)
+  mwp_cleanup(dir3)
+}
+
+test "whole move review fixes: back_chat_stopped_for, connect stoppedFor exemption, skip_chats keeps bound account, and multi/renamed bindings" (w : World) {
+  station_sys::set_world(w)
+  let dir = mwp_tmp_dir("review-fixes")
+  let cfg = "{\"lang\":\"zh\",\"profiles\":[{\"id\":\"p-local\",\"name\":\"Local\"}],\"connects\":[{\"id\":\"tg-skip\",\"kind\":\"telegram\",\"workspace\":\"ws1\",\"bind\":{\"profile\":\"p-local\"}}]}"
+  mwp_check(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes()), "cfg")
+  let db = mwp_db(dir)
+  mwp_check(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:tg1','tg-skip','thread','claude','p-local','/w','t1',1,1,'ws1')",
+      [],
+    ).is_ok(),
+    "seed active tg session",
+  )
+  mwp_check(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:bk1','chat','thread','claude','p-moved','/w','t2',1,1,'handed:ws1')",
+      [],
+    ).is_ok(),
+    "seed handed session",
+  )
+  db.close()
+
+  // 1) `skip_chats=true` on non-routed connect with active chat must NOT migrate its bound account.
+  let h = MoveHandle::new_inert(dir)
+  let inbox = host_mesh::PlaneInbox::new()
+  inbox.input.close()
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match box_res { Ok(b) => b; Err(e) => panic(e) }
+  let moved_share : Array[String] = []
+  let mock_share = fn(m : host_upkeep::ShareMsg) -> Bool {
+    match m { host_upkeep::ShareMsg::MoveHost(pid, _, _, ch, _) => { moved_share.push(pid); let _ = ch.send(Ok((pid, pid))); true }; _ => true }
+  }
+  let mock_ask = fn(_req : base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail] {
+    Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+  }
+  let refused : Array[base_codec::Json] = []
+  let (sk_err, _) = h.move_non_routed_connects(
+    w, dir, inbox, box, "st-dst", "ws1", Map::new(), [],
+    peer_accounts=Some(base_codec::json_obj([])), refused=refused, peer_ask=Some(mock_ask),
+    share_send=Some(mock_share), skip_chats=true,
+  )
+  mwp_check(sk_err is Null && moved_share.length() == 0, "skip_chats must not move bound account before skipping connect")
+  mwp_check(refused.length() == 1 && field(prop(refused[0], "item"), "module") == "connects", "expected connects refusal on skip_chats")
+
+  // 2) `back_chat_stopped_for` emits accounts stoppedFor when active profile moved to `st-dst` and left local config.
+  mwp_check(host_upkeep::mapped_set(w, dir, "ws1", "st-dst", "p-moved", "p-moved-2").is_ok(), "mapped_set")
+  match host_upkeep::back_chat_stopped_for(dir, "st-src", "ws1", "st-dst", "chat:bk1") {
+    Some(sf) => mwp_check(field(sf, "module") == "accounts" && field(sf, "id") == "own:p-moved@st-src", "unexpected stoppedFor: " + base_codec::json_stringify(sf))
+    None => panic("expected stoppedFor for moved-away profile p-moved")
+  }
+  mwp_check(host_upkeep::back_chat_stopped_for(dir, "st-src", "ws1", "st-dst", "chat:tg1").is_none(), "local profile must not emit stoppedFor")
+
+  // 3) `pack_chat_connects_described` exempts a local non-routed connect named in `stopped_for`.
+  let lang = host_upkeep::config_lang(w, dir)
+  let sf_conn = base_codec::json_stringify(base_codec::json_obj([
+    ("module", base_codec::json_str("connects")),
+    ("id", base_codec::json_str("tg-skip@st-src")),
+  ]))
+  let packed = pack_chat_connects_described(dir, "st-src", "ws1", "ws1", lang, "chat:tg1", [("tg-skip", "telegram")], to="st-dst", stopped_for=sf_conn)
+  mwp_check(packed.is_ok(), "stopped_for connects must exempt local non-routed connect")
+  mwp_cleanup(dir)
+}

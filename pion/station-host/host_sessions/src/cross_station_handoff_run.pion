@@ -985,6 +985,7 @@ fn handle_cross_station_handoff_done(
       None => ()
     }
     // (the target took the thread: this session leaves every list and nothing here wakes it again)
+    ledger_clear(owner, outcome.key, turn=outcome.turn)
     handoff_connect_retire_in_actor(db, owner, outcome.key, outcome.ws, now_ms, w_opt=Some(w))
     match remoting { Some(rm) => revoke_moved_session_grants(w, db, owner, rm, passwords, devices, outcome.key); None => () }
     if outcome.turn != "" {
@@ -1041,10 +1042,18 @@ fn handle_cross_station_handoff_done(
           return
         }
         if outcome.reason == "auth" {
+          ledger_clear(owner, outcome.key, turn=outcome.turn)
           match parked {
             Some(p) => match p.run.pending { Some(pend) => fail_input(owner, outcome.key, pend.newest); None => () }
             None => ()
           }
+        } else if outcome.reason == "rate_limit" {
+          let prof = match parked { Some(p) => p.run.profile; None => session_profile_for_log(db, outcome.key) }
+          match requeue_zero_output_failed_turn(Some(w), db, owner, outcome.key, outcome.turn, prof, outcome.error_msg, outcome.fail_kind) {
+            Some(rep) if rep.requeued => match rep.newest { Some(newest) => fail_input(owner, outcome.key, newest); None => () }
+            _ => match parked { Some(p) => match p.run.pending { Some(pend) => fail_input(owner, outcome.key, pend.newest); None => () }; None => () }
+          }
+          ledger_clear(owner, outcome.key, turn=outcome.turn)
         }
         let _ = finish_with(
           Some(w), engine, db, outcome.key, outcome.turn, Some(outcome.error_msg), now_ms,
@@ -1053,6 +1062,7 @@ fn handle_cross_station_handoff_done(
           fail_kind=outcome.fail_kind, slack_live=slack_live, owner=Some(owner), owe=true,
         )
         if !outcome.retain_in_flight {
+          arm_waiting_after_turn(db, owner, outcome.key, outcome.turn, owner.mono_ms(), w_opt=Some(w), now_wall_ms=now_ms)
           match deliver_pending(w, s, engine, db, owner, only_keys=Some([outcome.key])) { Err(e) => io_eprintln(w, e); _ => () }
         }
       } else if outcome.reason == "pre_turn_exhausted" {

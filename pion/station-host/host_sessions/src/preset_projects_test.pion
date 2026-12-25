@@ -44,3 +44,59 @@ test "preset projects: merged a preset at a time, moved along renames once, kept
   let trimmed = match merge_preset_projects(full_kept,[("g-new",PProject::{folder:None,project:None,rev:2L,at:9999L,ren:None})]) { Ok(m) => m; Err(e) => panic(e) }
   debug_assert(trimmed.length() == PRESET_PROJECTS_MOST + GONE_PRESET_PROJECTS_MOST && pp_get(trimmed,"g-0").is_none() && pp_get(trimmed,"g-new").is_some() && pp_get(trimmed,"p-0").is_some(),"tombstone trim keeps active intact")
 }
+
+test "preset projects: folder-only preferences count as active in parser and route round-trip" {
+  // (a) 500 tombstones + 1 active project + 1 folder-only survives merge, parse, and PUT/GET/PUT without wiping.
+  let seed : Array[(String,base_codec::Json)] = [("p-active",base_codec::json_obj([("project",base_codec::json_str("Alpha")),("rev",base_codec::json_int(1)),("at",base_codec::json_int(50))]))]
+  for i in 0..<GONE_PRESET_PROJECTS_MOST {
+    seed.push(("g-" + i.to_string(),base_codec::json_obj([("project",base_codec::json_null()),("rev",base_codec::json_int(1)),("at",base_codec::json_int(100 + i))])))
+  }
+  let parsed_seed = match preset_projects_of(base_codec::json_obj(seed)) { Ok(m) => m; Err(e) => panic("seed rejected: " + e) }
+  let folder_only = match preset_projects_of(base_codec::json_obj([("p-folder",base_codec::json_obj([("project",base_codec::json_null()),("folder",base_codec::json_str("f_one")),("rev",base_codec::json_int(1)),("at",base_codec::json_int(900))]))])) {
+    Ok(m) => m
+    Err(e) => panic("folder-only rejected: " + e)
+  }
+  let merged = match merge_preset_projects(parsed_seed,folder_only) { Ok(m) => m; Err(e) => panic("merge rejected: " + e) }
+  debug_assert(merged.length() == GONE_PRESET_PROJECTS_MOST + 2,"merged keeps all 502 entries")
+  let round_tripped = match preset_projects_of(pprojects_json(merged)) { Ok(m) => m; Err(e) => panic("round-trip parse failed: " + e) }
+  debug_assert(round_tripped.length() == GONE_PRESET_PROJECTS_MOST + 2 && pp_get(round_tripped,"p-active").is_some() && (match pp_get(round_tripped,"p-folder") { Some(x) => x.folder == Some("f_one"); None => false }),"round-trip preserves active and folder-only")
+
+  // Route-level round-trip: PUT seed -> PUT folder-only -> GET -> PUT another active must NOT wipe existing preferences.
+  let db = si_open_store()
+  let ev = MemberEvents::{ data: "", db: db, log: host_http::EventLog::new("run-pp-folder"), clients: Map::new(), local_clients: Map::new(), next_local: 1L, last_overview: None, overview_seq: 0L, live_now: Map::new(), handed: Map::new(), listened: 0L, local_listened: false, next_ping: 0L, samples: EventSamples::new(), told_overviews: Map::new(), overviews: OverviewsTold::new(), status_sink: None, status_procs: None, last_rows_made_with: None, on_rows: None, shared: SharedEventsState::new() }
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "a@example.com", name: "Alice", role: "member", workspace: "ws-1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let put_seed = match preset_projects_route(db,ev,"",None,viewer,"PUT",js_stringify(base_codec::json_obj([("presetProjects",base_codec::json_obj(seed))]))) { Some(r) => r; None => panic("PUT seed") }
+  debug_assert(put_seed.status == 200,"PUT seed status: " + put_seed.status.to_string())
+  let put_folder = match preset_projects_route(db,ev,"",None,viewer,"PUT","{\"presetProjects\":{\"p-folder\":{\"project\":null,\"folder\":\"f_one\",\"rev\":1,\"at\":900}}}") { Some(r) => r; None => panic("PUT folder") }
+  debug_assert(put_folder.status == 200,"PUT folder status: " + put_folder.status.to_string())
+  let get_after = match preset_projects_route(db,ev,"",None,viewer,"GET","") { Some(r) => r; None => panic("GET after folder") }
+  debug_assert(get_after.status == 200,"GET status")
+  let get_map = match base_codec::json_parse(get_after.body) { Ok(j) => prop(j,"presetProjects"); Err(e) => panic(e) }
+  debug_assert(prop(get_map,"p-active") is Obj(_) && prop(get_map,"p-folder") is Obj(_),"GET must not return empty map after folder-only PUT")
+  let put_next = match preset_projects_route(db,ev,"",None,viewer,"PUT","{\"presetProjects\":{\"p-other\":{\"project\":\"Beta\",\"rev\":1,\"at\":950}}}") { Some(r) => r; None => panic("PUT next") }
+  debug_assert(put_next.status == 200,"PUT next status")
+  let next_map = match base_codec::json_parse(put_next.body) { Ok(j) => prop(j,"presetProjects"); Err(e) => panic(e) }
+  debug_assert(prop(next_map,"p-active") is Obj(_) && prop(next_map,"p-folder") is Obj(_) && prop(next_map,"p-other") is Obj(_),"next PUT must not wipe active preferences")
+  db.close()
+
+  // (b) 501 folder-only presets pass (they are active, not cleared tombstones).
+  let many_folders : Array[(String,base_codec::Json)] = []
+  for i in 0..<(GONE_PRESET_PROJECTS_MOST + 1) {
+    many_folders.push(("f-" + i.to_string(),base_codec::json_obj([("project",base_codec::json_null()),("folder",base_codec::json_str("f_1")),("rev",base_codec::json_int(1)),("at",base_codec::json_int(i))])))
+  }
+  match preset_projects_of(base_codec::json_obj(many_folders)) {
+    Ok(m) => debug_assert(m.length() == GONE_PRESET_PROJECTS_MOST + 1,"501 folder-only accepted")
+    Err(e) => panic("501 folder-only refused: " + e)
+  }
+
+  // (c) 2000 project + 1 folder-only is rejected as exceeding PRESET_PROJECTS_MOST (live > 2000).
+  let over_active : Array[(String,base_codec::Json)] = []
+  for i in 0..<PRESET_PROJECTS_MOST {
+    over_active.push(("p-" + i.to_string(),base_codec::json_obj([("project",base_codec::json_str("Alpha")),("rev",base_codec::json_int(1)),("at",base_codec::json_int(i))])))
+  }
+  over_active.push(("p-folder-over",base_codec::json_obj([("project",base_codec::json_null()),("folder",base_codec::json_str("f_over")),("rev",base_codec::json_int(1)),("at",base_codec::json_int(9999))])))
+  match preset_projects_of(base_codec::json_obj(over_active)) {
+    Err(e) => debug_assert(e == "presetProjects: " + PRESET_PROJECTS_MOST.to_string() + " presets at most","unexpected error: " + e)
+    Ok(_) => panic("2000 project + 1 folder-only must be rejected")
+  }
+}

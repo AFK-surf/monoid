@@ -313,6 +313,39 @@ test "全部更新 waits for station updates already started from individual row
 }
 
 ///|
+test "全部更新 leaves an app update the updater left out to its own row: no page opens as the stations are done, its 去下载 opens it" {
+  sfapp::new_run()
+  let base = sffixture::fixture("station-updates-app")
+  let asked : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "software.update" {
+      asked.push(done)
+    } else {
+      (base.call)(name, params, done)
+    }
+  } }
+  sfapp::open_fixture_over("station-updates-app", src)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, env=[("STILLFAIL_UPDATE_FEED", "mac"), ("STILLFAIL_APP_CLOUD", "https://app.monoid.build")], loc="src/sfapp_pages_test/station_updates_test.pion@stillfail")
+  t.frame()
+  t.tells_update("{\"phase\":\"failed\",\"percent\":-1,\"error\":\"updater helper rejected handoff (status 3)\",\"file\":\"stillfail-beta-0.1.5640.apk\",\"away\":false}")
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::update_now() is sfbase::UpdateNow::LeftOut(_)) { panic("the app's is left out") }
+  let had = t.update_asked().length()
+  t.click(.Button, label="全部更新")
+  t.frame()
+  if !(asked.length() == 2) { panic("the stations are asked: \{asked.length()}") }
+  for done in asked {
+    done(Ok(codec::Json::Object(collections::ordered_map_new())))
+  }
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(t.opened().is_empty() && t.update_asked().length() == had) { panic("the app's is left alone: \{t.opened().join("|")} \{t.update_asked().join("|")}") }
+  t.click(.Button, label="去下载")
+  t.frame()
+  if !(t.opened().length() == 1) { panic("its row opens the download: \{t.opened().join("|")}") }
+}
+
+///|
 test "station update rows place version changes on their own line below the name and show leading station and app marks" {
   for win in [(1280.0, 800.0, 0), (390.0, 844.0, 2)] {
     let (w, h, platform) = win
@@ -487,6 +520,11 @@ test "开启自动更新 beside the version turns that station's auto-update on 
     if !(settings::text(Some(asked[0].params), "station") == "ws1/st1") { panic("\{at}: station \{asked[0].params.stringify()}") }
     if !(settings::field(Some(asked[0].params), "on") is Some(codec::Json::True)) { panic("\{at}: on \{asked[0].params.stringify()}") }
     if !su_auto_button(t, "Willow", at).disabled { panic("auto action still active") }
+    // (a spinner where its words were, the row's line as it was)
+    t.run_for(ui::move_most_ms)
+    if su_auto_button(t, "Willow", at).rect != first.rect { panic("\{at}: 自动更新 moved as it was asked") }
+    if collections::arr_any(t.glyphs_shown(), fn(g) { (g.0 + g.2) / 2.0 > bx && (g.0 + g.2) / 2.0 < bx + bw && (g.1 + g.3) / 2.0 > by && (g.1 + g.3) / 2.0 < by + bh }) { panic("\{at}: asked, its words still show") }
+    if !collections::arr_any(t.drawn_arcs(), fn(a) { (a.0 - bx - bw / 2.0).abs() <= 0.5 && (a.1 - by - bh / 2.0).abs() <= 0.5 }) { panic("\{at}: no spinner where its words were") }
     // (while asked: that row's 更新 held, the others' not)
     if !(!su_auto_button(t, "Cedar", at).disabled) { panic("\{at}: another row's 自动更新 not held") }
     if !(su_row_button(t, "Willow", "更新", at).disabled) { panic("\{at}: its 更新 held while auto is asked") }

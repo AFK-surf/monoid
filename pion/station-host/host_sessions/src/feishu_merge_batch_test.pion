@@ -75,19 +75,22 @@ test "feishu_merge batches 24 split clusters across batch boundary with full tab
     "(" + d1.to_string() + ",'" + sess + "','bot',100)," +
     "(" + k.to_string() + ",'" + sess + "','bot',200);" +
     // Entry chronological order:
-    //   n=1: (d1,1) at=100 om_d1_u1
-    //   n=2: (k,1)  at=200 om_k_a1 (shifted from 1 -> 2)
+    //   n=1: (d1,1) at=100 om_d1_u1 (pending prop_d)
+    //   n=2: (k,1)  at=200 om_k_a1 (shifted from 1 -> 2; pending prop_k)
     //   n=3: (d1,2) at=300 om_dup  (deduped with (k,2) at=350)
-    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES" +
-    "(" + d1.to_string() + ",1,'message','om_d1_" + i.to_string() + "','person','ou_alice','d1 msg',100)," +
-    "(" + k.to_string() + ",1,'message','om_k_" + i.to_string() + "','agent','" + sess + "','k msg',200)," +
-    "(" + d1.to_string() + ",2,'message','om_dup_" + i.to_string() + "','person','ou_alice','dup msg',300)," +
-    "(" + k.to_string() + ",2,'message','om_dup_" + i.to_string() + "','person','ou_alice','dup msg',350);" +
+    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,proposal,at) VALUES" +
+    "(" + d1.to_string() + ",1,'message','om_d1_" + i.to_string() + "','person','ou_alice','d1 msg','{\"status\":\"pending\",\"proposer\":\"ou_alice\",\"name\":\"prop_d\"}',100)," +
+    "(" + k.to_string() + ",1,'message','om_k_" + i.to_string() + "','agent','" + sess + "','k msg','{\"status\":\"pending\",\"proposer\":\"ou_alice\",\"name\":\"prop_k\"}',200)," +
+    "(" + d1.to_string() + ",2,'message','om_dup_" + i.to_string() + "','person','ou_alice','dup msg',NULL,300)," +
+    "(" + k.to_string() + ",2,'message','om_dup_" + i.to_string() + "','person','ou_alice','dup msg',NULL,350);" +
     "INSERT INTO deliveries(thread,n,session,delivered_at) VALUES" +
     "(" + d1.to_string() + ",1,'" + sess + "',110)," +
     "(" + d1.to_string() + ",2,'" + sess + "',310)," +
     "(" + k.to_string() + ",2,'" + sess + "',NULL);" +
     "INSERT INTO reads(viewer,thread,n,at) VALUES" +
+    "('ou_alice'," + d1.to_string() + ",2,333)," +
+    "('ou_alice'," + k.to_string() + ",1,111);" +
+    "INSERT INTO thread_mentions(viewer,thread,n,at) VALUES" +
     "('ou_alice'," + d1.to_string() + ",2,333)," +
     "('ou_alice'," + k.to_string() + ",1,111);" +
     "INSERT INTO hidden_chats(viewer,thread) VALUES('ou_h'," + d1.to_string() + ");" +
@@ -105,9 +108,6 @@ test "feishu_merge batches 24 split clusters across batch boundary with full tab
     "('" + sess + "','ws2',0,'ou_alice',500," + d1.to_string() + ");" +
     "INSERT INTO comma_router_once(key,thread,n,at,pending) VALUES" +
     "('rk_d1_" + i.to_string() + "'," + d1.to_string() + ",1,500,0);" +
-    "INSERT INTO open_proposals(thread,proposer,name,n) VALUES" +
-    "(" + d1.to_string() + ",'ou_alice','prop_d',1)," +
-    "(" + k.to_string() + ",'ou_alice','prop_k',1);" +
     "INSERT INTO pending_proposals(thread,author,name,id,payload,created_at) VALUES" +
     "(" + d1.to_string() + ",'ou_alice','same_p','pid_d','{}',100)," +
     "(" + d1.to_string() + ",'ou_alice','only_d','pid_d2','{}',100)," +
@@ -121,12 +121,12 @@ test "feishu_merge batches 24 split clusters across batch boundary with full tab
       sql = sql +
       "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(" + d2.to_string() + ",'feishu','" + ch + "','" + ts + "',50,NULL);" +
       "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(" + d2.to_string() + ",'" + sess + "','',50);" +
-      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(" + d2.to_string() + ",1,'message','om_d2_" + i.to_string() + "','person','ou_alice','d2 msg',50);" +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,proposal,at) VALUES(" + d2.to_string() + ",1,'message','om_d2_" + i.to_string() + "','person','ou_alice','d2 msg','{\"status\":\"pending\",\"proposer\":\"ou_alice\",\"name\":\"prop_d2\"}',50);" +
       "INSERT INTO usage(id,at,session,turn,thread,runtime,input,cache_read,cache_write,cache_write_long,output,calls) VALUES('u_d2_" + i.to_string() + "',900,'" + sess + "',NULL," + d2.to_string() + ",'claude',5,0,0,0,11,1);" +
       "INSERT INTO reads(viewer,thread,n,at) VALUES('ou_alice'," + d2.to_string() + ",1,999);" +
+      "INSERT INTO thread_mentions(viewer,thread,n,at) VALUES('ou_alice'," + d2.to_string() + ",1,999);" +
       "INSERT INTO hidden_chats(viewer,thread) VALUES('ou_h'," + d2.to_string() + ");" +
-      "INSERT INTO comma_router_once(key,thread,n,at,pending) VALUES('rk_d2_" + i.to_string() + "'," + d2.to_string() + ",1,400,0);" +
-      "INSERT INTO open_proposals(thread,proposer,name,n) VALUES(" + d2.to_string() + ",'ou_alice','prop_d2',1);"
+      "INSERT INTO comma_router_once(key,thread,n,at,pending) VALUES('rk_d2_" + i.to_string() + "'," + d2.to_string() + ",1,400,0);"
       expected_usage_rows = expected_usage_rows + 1L
       expected_usage_output = expected_usage_output + 11L
     }
@@ -200,6 +200,7 @@ test "feishu_merge batches 24 split clusters across batch boundary with full tab
   debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM entries WHERE thread IN (" + d_in + ")") == 0L, "no donor entries")
   debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM deliveries WHERE thread IN (" + d_in + ")") == 0L, "no donor deliveries")
   debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM reads WHERE thread IN (" + d_in + ")") == 0L, "no donor reads")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM thread_mentions WHERE thread IN (" + d_in + ")") == 0L, "no donor thread_mentions")
   debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM hidden_chats WHERE thread IN (" + d_in + ")") == 0L, "no donor hidden_chats")
   debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM shown_chats WHERE thread IN (" + d_in + ")") == 0L, "no donor shown_chats")
   debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM muted_chats WHERE thread IN (" + d_in + ")") == 0L, "no donor muted_chats")
@@ -215,7 +216,7 @@ test "feishu_merge batches 24 split clusters across batch boundary with full tab
   // Verify global totals and exact remapped values across batch boundaries.
   debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM usage") == expected_usage_rows, "usage row count preserved")
   debug_assert(fmb_count(db, "SELECT SUM(output) AS c FROM usage") == expected_usage_output, "usage output sum preserved")
-  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM open_proposals") == 24L, "keeper open_proposals preserved, donor deleted")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM open_proposals") == 52L, "keeper and donor open_proposals rebuilt at remapped n")
   debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM pending_proposals") == 48L, "pending_proposals merged without dup loss")
   debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM chat_shares") == 24L, "chat_shares preserved")
   debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM comma_router_once") == 28L, "comma_router_once preserved")
@@ -260,6 +261,28 @@ test "feishu_merge batches 24 split clusters across batch boundary with full tab
       _ => panic("missing reads for cluster " + i.to_string())
     }
     debug_assert(fmb_i64(rd, "n") == want_n && fmb_i64(rd, "at") == want_at, "reads max(mapped_n)/max(at) for cluster " + i.to_string())
+
+    let tm = match db.first("SELECT n, at FROM thread_mentions WHERE viewer='ou_alice' AND thread=?1", [k_j]) {
+      Ok(Some(r)) => r
+      _ => panic("missing thread_mentions for cluster " + i.to_string())
+    }
+    debug_assert(fmb_i64(tm, "n") == want_n && fmb_i64(tm, "at") == want_at, "thread_mentions max(mapped_n)/max(at) for cluster " + i.to_string())
+
+    let want_d1_n = if multi { 2L } else { 1L }
+    debug_assert(
+      fmb_count(db, "SELECT COUNT(*) AS c FROM open_proposals WHERE thread=" + k.to_string() + " AND proposer='ou_alice' AND name='prop_d' AND n=" + want_d1_n.to_string()) == 1L,
+      "prop_d rebuilt at remapped n for cluster " + i.to_string(),
+    )
+    debug_assert(
+      fmb_count(db, "SELECT COUNT(*) AS c FROM open_proposals WHERE thread=" + k.to_string() + " AND proposer='ou_alice' AND name='prop_k' AND n=" + want_k_n.to_string()) == 1L,
+      "prop_k rebuilt at shifted n for cluster " + i.to_string(),
+    )
+    if multi {
+      debug_assert(
+        fmb_count(db, "SELECT COUNT(*) AS c FROM open_proposals WHERE thread=" + k.to_string() + " AND proposer='ou_alice' AND name='prop_d2' AND n=1") == 1L,
+        "prop_d2 rebuilt at n=1 for cluster " + i.to_string(),
+      )
+    }
 
     let pp = match db.first("SELECT id FROM pending_proposals WHERE thread=?1 AND author='ou_alice' AND name='same_p'", [k_j]) {
       Ok(Some(r)) => match sql_db::row_val(r, "id") { Str(s) => s; _ => "" }
@@ -678,6 +701,243 @@ test "feishu_merge persists committed batch when a later batch aborts and resume
     Err(e) => panic("idempotent re-run failed: " + e.message)
   }
   debug_assert(again == 0, "third run must be idempotent (0)")
+
+  db.close()
+  fmb_cleanup_dir(dir)
+}
+
+test "feishu_merge remaps survivor and donor reads and thread_mentions including shifts, folding, and dedup shrink" (w : World) {
+  let (dir, db) = fmb_open_db(w, "fmb-reads-mentions")
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES" +
+      "('bot:oc_rm_a:om_rm_a','bot','thread','claude','cc','" + dir + "','tok-rma',100,500,'ws1')," +
+      "('bot:oc_rm_b:om_rm_b','bot','thread','claude','cc','" + dir + "','tok-rmb',100,500,'ws1');" +
+      // Cluster A: donor 101 (2 earlier msgs) + keeper 102 (2 later msgs shifted 1->3, 2->4).
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES" +
+      "(101,'feishu:bot','oc_rm_a','om_rm_a',100,NULL)," +
+      "(102,'feishu:tk_rm_a','oc_rm_a','om_rm_a',200,NULL)," +
+      // Cluster B: donor 201 (at=100 dup) + keeper 202 (n=1 at=150 -> 2, n=2 at=200 dup -> 1; merged max_n = 2).
+      "(201,'feishu:bot','oc_rm_b','om_rm_b',100,NULL)," +
+      "(202,'feishu:tk_rm_b','oc_rm_b','om_rm_b',200,NULL);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES" +
+      "(101,'bot:oc_rm_a:om_rm_a','bot',100),(102,'bot:oc_rm_a:om_rm_a','bot',200)," +
+      "(201,'bot:oc_rm_b:om_rm_b','bot',100),(202,'bot:oc_rm_b:om_rm_b','bot',200);" +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES" +
+      "(101,1,'message','om_a_d1','person','ou_alice','a d1',100)," +
+      "(101,2,'message','om_a_d2','person','ou_alice','a d2',150)," +
+      "(102,1,'message','om_a_k1','agent','bot:oc_rm_a:om_rm_a','a k1',200)," +
+      "(102,2,'message','om_a_k2','agent','bot:oc_rm_a:om_rm_a','a k2',300)," +
+      "(201,1,'message','om_b_dup','person','ou_alice','b dup',100)," +
+      "(202,1,'message','om_b_k1','agent','bot:oc_rm_b:om_rm_b','b k1',150)," +
+      "(202,2,'message','om_b_dup','person','ou_alice','b dup late',200);" +
+      "INSERT INTO reads(viewer,thread,n,at) VALUES" +
+      "('ou_surv_only',102,1,250)," +
+      "('ou_both',101,1,400)," +
+      "('ou_both',102,2,350)," +
+      "('ou_donor_only',101,2,180)," +
+      "('ou_shrink',202,5,260)," +
+      "('ou_dedup_exact',202,2,220)," +
+      "('ou_donor_oor',201,99,190);" +
+      "INSERT INTO thread_mentions(viewer,thread,n,at) VALUES" +
+      "('ou_m_donor',101,2,160)," +
+      "('ou_m_surv',102,1,210)," +
+      "('ou_m_both',101,2,500)," +
+      "('ou_m_both',102,2,310)," +
+      "('ou_m_shrink',202,2,230)," +
+      "('ou_m_oor',201,99,195);",
+    ).is_ok(),
+    "seed reads and thread_mentions fixtures",
+  )
+
+  let merged = match station_store::merge_split_feishu_threads(db, home_ws="ws1", budget_ms=0L) {
+    Ok(n) => n
+    Err(e) => panic("merge failed: " + e.message)
+  }
+  debug_assert(merged == 2, "expected 2 merged donors, got " + merged.to_string())
+
+  // Zero donor rows left in reads or thread_mentions.
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM reads WHERE thread IN (101, 201)") == 0L, "no donor reads")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM thread_mentions WHERE thread IN (101, 201)") == 0L, "no donor thread_mentions")
+
+  // Cluster A reads: survivor-only shifted 1->3, both folded MAX(1,4)=4 & MAX(400,350)=400, donor-only moved 2->2.
+  let r_surv = match db.first("SELECT n, at FROM reads WHERE viewer='ou_surv_only' AND thread=102", []) {
+    Ok(Some(r)) => r
+    _ => panic("missing ou_surv_only read")
+  }
+  debug_assert(fmb_i64(r_surv, "n") == 3L && fmb_i64(r_surv, "at") == 250L, "survivor-only read shifted 1->3, got n=" + fmb_i64(r_surv, "n").to_string())
+
+  let r_both = match db.first("SELECT n, at FROM reads WHERE viewer='ou_both' AND thread=102", []) {
+    Ok(Some(r)) => r
+    _ => panic("missing ou_both read")
+  }
+  debug_assert(fmb_i64(r_both, "n") == 4L && fmb_i64(r_both, "at") == 400L, "survivor+donor read folded to n=4 at=400, got n=" + fmb_i64(r_both, "n").to_string())
+
+  let r_donor = match db.first("SELECT n, at FROM reads WHERE viewer='ou_donor_only' AND thread=102", []) {
+    Ok(Some(r)) => r
+    _ => panic("missing ou_donor_only read")
+  }
+  debug_assert(fmb_i64(r_donor, "n") == 2L && fmb_i64(r_donor, "at") == 180L, "donor-only read moved to n=2")
+
+  // Cluster A thread_mentions: donor-only moved 2->2, survivor-only shifted 1->3, both folded to n=4 at=500.
+  let m_donor = match db.first("SELECT n, at FROM thread_mentions WHERE viewer='ou_m_donor' AND thread=102", []) {
+    Ok(Some(r)) => r
+    _ => panic("missing ou_m_donor thread_mentions on keeper")
+  }
+  debug_assert(fmb_i64(m_donor, "n") == 2L && fmb_i64(m_donor, "at") == 160L, "donor thread_mentions remapped to (102, 2)")
+
+  let m_surv = match db.first("SELECT n, at FROM thread_mentions WHERE viewer='ou_m_surv' AND thread=102", []) {
+    Ok(Some(r)) => r
+    _ => panic("missing ou_m_surv thread_mentions")
+  }
+  debug_assert(fmb_i64(m_surv, "n") == 3L && fmb_i64(m_surv, "at") == 210L, "survivor thread_mentions shifted 1->3, got n=" + fmb_i64(m_surv, "n").to_string())
+
+  let m_both = match db.first("SELECT n, at FROM thread_mentions WHERE viewer='ou_m_both' AND thread=102", []) {
+    Ok(Some(r)) => r
+    _ => panic("missing ou_m_both thread_mentions")
+  }
+  debug_assert(fmb_i64(m_both, "n") == 4L && fmb_i64(m_both, "at") == 500L, "both thread_mentions folded to n=4 at=500")
+
+  // Cluster B dedup shrink & out-of-range clamping (merged max_n = 2; donor 201 only mapped 1->1).
+  let r_shrink = match db.first("SELECT n, at FROM reads WHERE viewer='ou_shrink' AND thread=202", []) {
+    Ok(Some(r)) => r
+    _ => panic("missing ou_shrink read")
+  }
+  debug_assert(fmb_i64(r_shrink, "n") == 2L && fmb_i64(r_shrink, "at") == 260L, "out-of-range survivor read shrunk to max_n=2, got n=" + fmb_i64(r_shrink, "n").to_string())
+
+  let r_dedup = match db.first("SELECT n, at FROM reads WHERE viewer='ou_dedup_exact' AND thread=202", []) {
+    Ok(Some(r)) => r
+    _ => panic("missing ou_dedup_exact read")
+  }
+  debug_assert(fmb_i64(r_dedup, "n") == 1L && fmb_i64(r_dedup, "at") == 220L, "dedup-shrunk survivor read replaced 2->1, got n=" + fmb_i64(r_dedup, "n").to_string())
+
+  let r_oor = match db.first("SELECT n, at FROM reads WHERE viewer='ou_donor_oor' AND thread=202", []) {
+    Ok(Some(r)) => r
+    _ => panic("missing ou_donor_oor read")
+  }
+  debug_assert(fmb_i64(r_oor, "n") == 1L && fmb_i64(r_oor, "at") == 190L, "out-of-range donor read clamped to donor max mapped_n=1, got n=" + fmb_i64(r_oor, "n").to_string())
+
+  let m_shrink = match db.first("SELECT n, at FROM thread_mentions WHERE viewer='ou_m_shrink' AND thread=202", []) {
+    Ok(Some(r)) => r
+    _ => panic("missing ou_m_shrink thread_mentions")
+  }
+  debug_assert(fmb_i64(m_shrink, "n") == 1L && fmb_i64(m_shrink, "at") == 230L, "dedup-shrunk survivor thread_mentions replaced 2->1")
+
+  let m_oor = match db.first("SELECT n, at FROM thread_mentions WHERE viewer='ou_m_oor' AND thread=202", []) {
+    Ok(Some(r)) => r
+    _ => panic("missing ou_m_oor thread_mentions")
+  }
+  debug_assert(fmb_i64(m_oor, "n") == 1L && fmb_i64(m_oor, "at") == 195L, "out-of-range donor thread_mentions clamped to 1")
+
+  let fk_violations = match db.all("PRAGMA foreign_key_check", []) {
+    Ok(rows) => rows.length()
+    Err(e) => panic("foreign_key_check: " + e.message)
+  }
+  debug_assert(fk_violations == 0, "zero foreign key violations")
+
+  let again = match station_store::merge_split_feishu_threads(db, home_ws="ws1") {
+    Ok(n) => n
+    Err(e) => panic("second merge failed: " + e.message)
+  }
+  debug_assert(again == 0, "second merge idempotent")
+
+  db.close()
+  fmb_cleanup_dir(dir)
+}
+
+test "feishu_merge rebuilds open_proposals for donor and survivor entries including sidecar and outcome resolution" (w : World) {
+  let (dir, db) = fmb_open_db(w, "fmb-open-proposals")
+  let sess = "bot:oc_op:om_op"
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES" +
+      "('" + sess + "','bot','thread','claude','cc','" + dir + "','tok-op',100,500,'ws1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES" +
+      "(301,'feishu:bot','oc_op','om_op',100,NULL)," +
+      "(302,'feishu:tk_op','oc_op','om_op',200,NULL);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES" +
+      "(301,'" + sess + "','bot',100),(302,'" + sess + "','bot',200);" +
+      // Merged chronological order:
+      //   n=1: (301,1) at=100 inline pending prop_donor_inline (ou_alice)
+      //   n=2: (301,2) at=150 sidecar pending prop_donor_sidecar (author fallback -> ou_bob)
+      //   n=3: (301,3) at=180 inline pending prop_donor_resolved (already resolved in proposal_outcomes)
+      //   n=4: (302,1) at=200 inline pending prop_surv_inline (ou_carol, shifted 1->4)
+      //   n=5: (302,2) at=250 sidecar pending prop_surv_sidecar (ou_dave, shifted 2->5)
+      //   n=6: (302,3) at=300 inline approved prop_surv_done (not pending)
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,proposal,at) VALUES" +
+      "(301,1,'message','om_op_1','person','ou_alice','d1','{\"status\":\"pending\",\"proposer\":\"ou_alice\",\"name\":\"prop_donor_inline\"}',100)," +
+      "(301,2,'message','om_op_2','person','ou_bob','d2',NULL,150)," +
+      "(301,3,'message','om_op_3','person','ou_eve','d3','{\"status\":\"pending\",\"proposer\":\"ou_eve\",\"name\":\"prop_donor_resolved\"}',180)," +
+      "(302,1,'message','om_op_4','person','ou_carol','k1','{\"status\":\"pending\",\"proposer\":\"ou_carol\",\"name\":\"prop_surv_inline\"}',200)," +
+      "(302,2,'message','om_op_5','person','ou_dave','k2',NULL,250)," +
+      "(302,3,'message','om_op_6','person','ou_frank','k3','{\"status\":\"approved\",\"proposer\":\"ou_frank\",\"name\":\"prop_surv_done\"}',300);" +
+      "INSERT INTO entry_proposals(thread,n,proposal) VALUES" +
+      "(301,2,'{\"status\":\"pending\",\"name\":\"prop_donor_sidecar\"}')," +
+      "(302,2,'{\"status\":\"pending\",\"proposer\":\"ou_dave\",\"name\":\"prop_surv_sidecar\"}');" +
+      "INSERT INTO proposal_outcomes(thread,n,status,resolved_by,resolved_at) VALUES" +
+      "(301,3,'approved','ou_admin',190);",
+    ).is_ok(),
+    "seed open_proposals fixtures",
+  )
+
+  // Triggers populated 4 pending open_proposals prior to merge (resolved & approved excluded).
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM open_proposals") == 4L, "4 open_proposals seeded before merge")
+
+  let merged = match station_store::merge_split_feishu_threads(db, home_ws="ws1", budget_ms=0L) {
+    Ok(n) => n
+    Err(e) => panic("merge failed: " + e.message)
+  }
+  debug_assert(merged == 1, "expected 1 merged donor")
+
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM open_proposals WHERE thread=301") == 0L, "no donor open_proposals left")
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM open_proposals WHERE thread=302") == 4L, "all 4 pending proposals rebuilt on keeper")
+  debug_assert(
+    fmb_count(db, "SELECT COUNT(*) AS c FROM open_proposals WHERE thread=302 AND proposer='ou_alice' AND name='prop_donor_inline' AND n=1") == 1L,
+    "donor inline proposal preserved at n=1",
+  )
+  debug_assert(
+    fmb_count(db, "SELECT COUNT(*) AS c FROM open_proposals WHERE thread=302 AND proposer='ou_bob' AND name='prop_donor_sidecar' AND n=2") == 1L,
+    "donor sidecar proposal preserved at n=2 with author fallback",
+  )
+  debug_assert(
+    fmb_count(db, "SELECT COUNT(*) AS c FROM open_proposals WHERE thread=302 AND proposer='ou_carol' AND name='prop_surv_inline' AND n=4") == 1L,
+    "survivor inline proposal updated to shifted n=4",
+  )
+  debug_assert(
+    fmb_count(db, "SELECT COUNT(*) AS c FROM open_proposals WHERE thread=302 AND proposer='ou_dave' AND name='prop_surv_sidecar' AND n=5") == 1L,
+    "survivor sidecar proposal updated to shifted n=5",
+  )
+  debug_assert(
+    fmb_count(db, "SELECT COUNT(*) AS c FROM open_proposals WHERE thread=302 AND name='prop_surv_inline' AND n=1") == 0L,
+    "no stale survivor inline open_proposal at old n=1",
+  )
+  debug_assert(
+    fmb_count(db, "SELECT COUNT(*) AS c FROM open_proposals WHERE thread=302 AND name='prop_surv_sidecar' AND n=2") == 0L,
+    "no stale survivor sidecar open_proposal at old n=2",
+  )
+  debug_assert(
+    fmb_count(db, "SELECT COUNT(*) AS c FROM proposal_outcomes WHERE thread=302 AND n=3") == 1L,
+    "donor proposal_outcome remapped to (302, 3)",
+  )
+
+  // Resolving every rebuilt pending proposal at its new n must empty open_proposals via trigger (zero stale rows).
+  debug_assert(
+    db.exec(
+      "INSERT INTO proposal_outcomes(thread,n,status,resolved_by,resolved_at) VALUES" +
+      "(302,1,'approved','ou_admin',400)," +
+      "(302,2,'approved','ou_admin',401)," +
+      "(302,4,'approved','ou_admin',402)," +
+      "(302,5,'approved','ou_admin',403);",
+    ).is_ok(),
+    "resolve rebuilt proposals",
+  )
+  debug_assert(fmb_count(db, "SELECT COUNT(*) AS c FROM open_proposals WHERE thread=302") == 0L, "resolving all rebuilt proposals empties open_proposals cleanly")
+
+  let fk_violations = match db.all("PRAGMA foreign_key_check", []) {
+    Ok(rows) => rows.length()
+    Err(e) => panic("foreign_key_check: " + e.message)
+  }
+  debug_assert(fk_violations == 0, "zero foreign key violations")
 
   db.close()
   fmb_cleanup_dir(dir)

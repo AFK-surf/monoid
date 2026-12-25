@@ -632,7 +632,7 @@ fn settings_samples(settings : Settings) -> Unit {
   }
 }
 
-test "all 60 settings routes and 19 page bindings match the manifest at both sizes in every language" {
+test "all 61 settings routes and 19 page bindings match the manifest at both sizes in every language" {
   problems.clear()
   for lang in all_langs() {
     say(lang)
@@ -689,9 +689,43 @@ test "all 60 settings routes and 19 page bindings match the manifest at both siz
         }
       }
     }
-    require(pages == 19 && route_count == 60, "manifest size changed: update the surfaces binding and route list")
+    require(pages == 19 && route_count == 61, "manifest size changed: update the surfaces binding and route list")
   }
   report()
+}
+
+test "Drive reader keeps UTF-8 characters whole when paging forwards and back" {
+  say(tui_words::Lang::En)
+  let place = DrivePlace::{ station: "example/station-a", root: "/srv", path: "notes.txt" }
+  let pad = StringBuilder::new()
+  for _ in 0..<(read_page_size.to_int() - 1) { pad.write_byte(97.to_byte()) }
+  let prefix = pad.to_string()
+  // Each character starts one byte before a section boundary.
+  let first = prefix + "中" // non-ui: UTF-8 test data
+  let second = slice(prefix, 0, prefix.length() - 2) + "🙂"
+  let file = (first + second + "!").to_bytes()
+  for size in [file.length().to_int64(), -1L] {
+    let reader = DriveReader::new(place, size, codec::Json::Null)
+    let page = fn(effects : Array[SurfaceEffect], expected : String) {
+      require(effects.length() == 1, "expected a single section read")
+      match effects[0] {
+        SurfaceEffect::Request(id, "drive.read", args) => {
+          let at = integer(get(args, "offset"), -1)
+          let length = integer(get(args, "length"), -1)
+          let bytes = file.slice(at, min(file.length(), at + length))
+          reader.answered(id, obj([]), Some(bytes), "") |> ignore
+          require(reader.doc.content == expected, "split or repeated character at " + at.to_string())
+        }
+        _ => panic("expected drive.read")
+      }
+    }
+    page([reader.open()], first)
+    page(reader.handle(press(93), 24), second)
+    page(reader.handle(press(93), 24), "!")
+    require(reader.handle(press(93), 24).is_empty(), "empty section after EOF")
+    page(reader.handle(press(91), 24), second)
+    page(reader.handle(press(91), 24), first)
+  }
 }
 
 test "file peek reissues a numbered line and renders Core ink for CJK text" {
@@ -941,6 +975,41 @@ test "safe mode submits the exact six digits and rechecks device ownership" {
     "{\"members\":[{\"you\":false,\"sub\":\"other\",\"groups\":[{\"devices\":[{\"id\":\"phone\",\"nameText\":\"Other phone\",\"removable\":true}]}]}]}"
   )) |> ignore
   require(settings.handle(press(121), 140, 42).is_empty(), "device removal survived a change in ownership")
+}
+
+test "safe mode accepts typed pairing digits, backspace, and ctrl-u clear" {
+  say(tui_words::Lang::En)
+  let settings = Settings::new(Route::Security, test_context(140, 42).settings)
+  settings.receive("lock", decode(
+    "{\"me\":{\"waiting\":true,\"pair\":{\"state\":\"code\"}},\"members\":[]}"
+  )) |> ignore
+  // Type digits one key at a time, including a rejected non-digit and a corrected typo via Backspace.
+  for code in [48, 49, 97, 50, 51, 57, 127, 52, 53] {
+    settings.handle(press(code), 140, 42) |> ignore
+  }
+  require(settings.pair_code == "012345", "typed pair code did not keep edits: " + settings.pair_code)
+  // A 7th digit is ignored, Backspace trims from 6 to 5, and Ctrl+U clears the field.
+  settings.handle(press(54), 140, 42) |> ignore
+  require(settings.pair_code == "012345", "typed pair code exceeded six digits")
+  settings.handle(press(127), 140, 42) |> ignore
+  require(settings.pair_code == "01234", "backspace did not shorten six-digit code")
+  settings.handle(input::Event::Key(117, 4, 1), 140, 42) |> ignore
+  require(settings.pair_code == "", "ctrl-u did not clear pair code")
+  // Partial entry cannot submit. Retyping all six digits submits the exact code.
+  for code in [48, 49, 50] {
+    settings.handle(press(code), 140, 42) |> ignore
+  }
+  require(settings.handle(press(13), 140, 42).is_empty(), "short pair code submitted")
+  for code in [51, 52, 53] {
+    settings.handle(press(code), 140, 42) |> ignore
+  }
+  require(!scene_roundtrip(Surface::Configuration(settings), 140, 42).contains("012345"), "typed pair code was painted in clear text")
+  let effects = settings.handle(press(13), 140, 42)
+  require(effects.length() == 1, "typed pair code did not submit")
+  match effects[0] {
+    SurfaceEffect::Call("lock.pairCode", args) => require(field(args, "code") == "012345", "typed pairing lost a leading zero")
+    _ => panic("wrong safe mode operation")
+  }
 }
 
 test "exact integers survive without a decimal text round trip" {

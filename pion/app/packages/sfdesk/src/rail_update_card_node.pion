@@ -144,8 +144,13 @@ fn rail_card_now(src : sfbase::Source) -> RailCardNow {
     }
     .Offered(_, waiting) =>
     RailCardNow::{ ..base, title: sf::t("android-misc.updates.card.offered"), tag: if facts.size > 0.0 { sf::file_size(facts.size) } else { sf::t("android-misc.updates.card.downloadable") }, tag_tone: 3, note: if waiting { sf::t("android-misc.updates.card.wifiNote") } else { "" }, act: sf::t("android-misc.updates.card.downloadNow") }
+    // (downloaded and not put in place: said so, never as a download that failed)
+    sfbase::UpdateNow::Failed(_, why) if sfbase::update_put_why() != "" =>
+    RailCardNow::{ ..base, tone: 2, title: why, tag: sf::t("android-misc.updates.card.retryNeeded"), tag_tone: 2, apart: true, act: sf::t("common.retry"), failed: true }
     sfbase::UpdateNow::Failed(_, why) =>
-    RailCardNow::{ ..base, tone: 2, title: sf::t("android-misc.updates.card.failed"), tag: sf::t("android-misc.updates.card.retryNeeded"), tag_tone: 2, note: why, alarm: true, apart: true, act: sf::t("android-misc.updates.card.downloadAgain"), failed: true }
+    RailCardNow::{ ..base, tone: 2, title: sf::t("android-misc.updates.card.failed"), tag: sf::t("android-misc.updates.card.retryNeeded"), tag_tone: 2, note: if why == sf::t("android-misc.updates.card.failed") { "" } else { why }, alarm: true, apart: true, act: sf::t("android-misc.updates.card.downloadAgain"), failed: true }
+    .LeftOut(_) =>
+    RailCardNow::{ ..base, tone: 2, title: sf::t("android-misc.updates.leftOut"), note: sf::t("android-misc.updates.leftOutNote"), apart: true, act: sf::t("android-misc.updates.leftOutGet"), failed: true }
     .Allow(_) =>
     RailCardNow::{ ..base, title: sf::t("android-misc.updates.allow"), note: sf::t("android-misc.updates.allowWhy", args=[app]), apart: true, act: sf::t("android-misc.updates.allow") }
     .Installing(_) =>
@@ -380,7 +385,10 @@ fn rail_card_button_node(foot : view::View, now : () -> RailCardNow, go : () -> 
 ///|
 /// The mark before the card's button's words, by what it does: restart, download, download again, look further.
 fn rail_card_button_mark(now : RailCardNow) -> String {
-  if now.failed {
+  if sfbase::update_now() is sfbase::UpdateNow::LeftOut(_) {
+    // (its download page, in the browser)
+    "arrow-up-right"
+  } else if now.failed {
     "retry"
   } else if now.tone == 1 {
     "refresh"

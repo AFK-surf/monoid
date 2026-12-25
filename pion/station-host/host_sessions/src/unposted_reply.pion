@@ -40,6 +40,7 @@ fn note_live_said(owner : TurnOwner, key : String, payload : String) -> Unit {
     let st = said_turn_for(owner, key, run.turn)
     st.saying_id = field(ev, "id")
     st.buf = ""
+    ledger_note_text_start(owner, key, run.turn, st.saying_id)
   } else if kind == "delta" && field(ev, "field") == "text" {
     let st = match owner.said_turns.get(key) {
       Some(s) if s.turn == run.turn => s
@@ -47,6 +48,9 @@ fn note_live_said(owner : TurnOwner, key : String, payload : String) -> Unit {
     }
     if st.saying_id != "" && field(ev, "id") == st.saying_id {
       let chunk = field(ev, "text")
+      if chunk != "" {
+        ledger_note_text_delta(owner, key, run.turn, st.saying_id, chunk)
+      }
       if chunk != "" && st.buf.length() < SAID_TEXT_CAP {
         let next = st.buf + chunk
         st.buf = if next.length() > SAID_TEXT_CAP { next.slice(0, SAID_TEXT_CAP) } else { next }
@@ -66,6 +70,7 @@ fn note_turn_posted(owner : TurnOwner, key : String, turn_id : String) -> Unit {
   st.saying_id = ""
   st.buf = ""
   st.text = ""
+  ledger_note_posted(owner, key, turn_id)
 }
 
 fn clear_said_turn(owner : TurnOwner, key : String) -> Unit {

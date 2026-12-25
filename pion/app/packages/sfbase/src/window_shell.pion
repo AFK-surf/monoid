@@ -328,6 +328,7 @@ fn window_shell_gone(wid : Int) -> Unit {
         if window_shell_of(w) == wid { window_shells.remove(w) }
       }
       shells_open.remove(wid)
+      plugin_views_window_gone(wid)
     }
     shell_use(if back == wid { 0 } else { back })
     shell_gens.remove(wid)
@@ -607,6 +608,7 @@ pub fn window_shells_reset() -> Unit {
     release_preview()
   }
   shell_use(0)
+  plugin_views_clear()
   window_shells.clear()
   chat_focus_pending_handoffs.clear()
   chat_held_beside_places.clear()

@@ -17,8 +17,8 @@ struct OverviewFullShown {
   shown : base_codec::Json
   /// Each part of it a `stationPart` took, as a typed view (`present::station_part_from_shown_view`).
   parts : Map[String, core_bus::TypedStationPart]
-  /// It put through the station page's shape (`present::station_overview_from_overview`), once a page first took it.
-  mut station_overview : Option[Option[base_codec::Json]]
+  /// It put through the station page's typed overview (`core_bus::station_overview_of`), once a page first took it.
+  mut station_overview : Option[Option[core_bus::TypedStationOverview]]
   /// Its profiles' summary on the station's page (`present::station_profile_summary`), by what else that reads
   /// (`present::station_profile_summary_key`), as a page last took it.
   mut summary : Option[(String, (base_codec::Json, base_codec::Json))]
@@ -111,12 +111,12 @@ fn full_shown_summary(e : OverviewFullShown, s : present::StationInfo, stations 
   }
 }
 
-/// `present::station_overview_from_overview` of what `e` decorated, put through the page's shape once for it.
-fn full_shown_station_overview(e : OverviewFullShown) -> Option[base_codec::Json] {
+/// `core_bus::station_overview_of` of what `e` decorated, read typed once for it.
+fn full_shown_station_overview(e : OverviewFullShown) -> Option[core_bus::TypedStationOverview] {
   match e.station_overview {
     Some(o) => o
     None => {
-      let o = present::station_overview_from_overview(e.shown)
+      let o = core_bus::station_overview_of(e.shown)
       e.station_overview = Some(o)
       o
     }

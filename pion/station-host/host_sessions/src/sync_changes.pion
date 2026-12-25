@@ -86,11 +86,14 @@ fn build_sync_changes_patch(
   let g_init = run_git_capture(w, ["-C", scratch, "-c", "core.autocrlf=false", "-c", "core.symlinks=true", "-c", "core.filemode=true", "init", "-q"], stop)
   if g_init.is_none() {
     let _ = (station_jobs::sys_fs().remove_dir_all)(scratch)
-    return Err("git init failed in the patch's scratch tree")
+    return Err(if host_runtime::cancelled(stop) { "station stopping" } else { "git init failed in the patch's scratch tree" })
   }
   let kept : Array[SyncPatchItem] = []
   for item in items {
-    if host_runtime::cancelled(stop) { break }
+    if host_runtime::cancelled(stop) {
+      let _ = (station_jobs::sys_fs().remove_dir_all)(scratch)
+      return Err("station stopping")
+    }
     let mut before : Option[Bytes] = None
     // (the synced directory's own link read as a link: no step before it one)
     match transfer_path_at(dir, item.path, false, true) {
@@ -121,6 +124,10 @@ fn build_sync_changes_patch(
     }
     if before.is_none() && item.old != "" {
       before = run_git_capture(w, ["-C", dir, "cat-file", "blob", item.old], stop)
+      if host_runtime::cancelled(stop) {
+        let _ = (station_jobs::sys_fs().remove_dir_all)(scratch)
+        return Err("station stopping")
+      }
     }
     match before {
       None => missing.push(item.path)
@@ -130,8 +137,23 @@ fn build_sync_changes_patch(
       }
     }
   }
-  let _ = run_git_capture(w, ["-C", scratch, "-c", "core.autocrlf=false", "-c", "core.symlinks=true", "-c", "core.filemode=true", "add", "-A"], stop)
+  let g_add = run_git_capture(w, [
+    "-C", scratch,
+    "-c", "core.autocrlf=false",
+    "-c", "core.symlinks=true",
+    "-c", "core.filemode=true",
+    "-c", "core.excludesFile=",
+    "add", "-f", "-A",
+  ], stop)
+  if g_add.is_none() {
+    let _ = (station_jobs::sys_fs().remove_dir_all)(scratch)
+    return Err(if host_runtime::cancelled(stop) { "station stopping" } else { "git add failed in the patch's scratch tree" })
+  }
   for item in kept {
+    if host_runtime::cancelled(stop) {
+      let _ = (station_jobs::sys_fs().remove_dir_all)(scratch)
+      return Err("station stopping")
+    }
     match item.after {
       None => {
         match transfer_path_at(scratch, item.path, false, true) {
@@ -160,7 +182,7 @@ fn build_sync_changes_patch(
   let _ = (station_jobs::sys_fs().remove_dir_all)(scratch)
   match diff_out {
     Some(b) => Ok(Some((b.to_string(), missing)))
-    None => Err("git diff failed in the patch's scratch tree")
+    None => Err(if host_runtime::cancelled(stop) { "station stopping" } else { "git diff failed in the patch's scratch tree" })
   }
 }
 

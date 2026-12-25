@@ -896,3 +896,68 @@ test("opening events socket replaying buffered Account frames never leaks statio
     await h.close();
   }
 });
+
+test("updating a missing, removed, or foreign-workspace station fails 404 without broadcasting workspace events, pushing state, or keeping an uploaded icon", async () => {
+  const h = await harness();
+  try {
+    const aliceTokens = await h.login("alice");
+    const bobTokens = await h.login("bob");
+    const alice = h.as(aliceTokens);
+    const bob = h.as(bobTokens);
+    assert.equal((await h.as(aliceTokens, "admin")("POST", "/v1/admin/users/bob/may-create", { on: true })).status, 200);
+    const home = await create(alice, "Home");
+    const lab = await create(bob, "Lab");
+    const member = await key();
+    const removed = await key();
+    const foreign = await key();
+    const missing = await key();
+    assert.equal((await enroll(h, member, await token(alice, home, "willow"))).status, 200);
+    assert.equal((await enroll(h, removed, await token(alice, home, "old-box"))).status, 200);
+    assert.equal((await enroll(h, foreign, await token(bob, lab, "lab-box"))).status, 200);
+    assert.equal((await alice("DELETE", `/v1/workspaces/${home}/stations/${removed.id}`)).status, 200);
+
+    const memberConn = await connect(h, member);
+    const foreignConn = await connect(h, foreign);
+    const aliceSock = await listenRaw(h, aliceTokens.access_token);
+    await h.settled();
+    await memberConn.told();
+    await foreignConn.told();
+    await aliceSock.take();
+
+    const gif = Uint8Array.from([..."GIF89a"].map((c) => c.charCodeAt(0)).concat([1, 0, 1, 0, 0, 0, 0, 59]));
+    const gifUrl = `data:image/gif;base64,${Buffer.from(gif).toString("base64")}`;
+    const bucket = (await h.mf.getR2Bucket("RELEASES", "api")) as unknown as { list(o: { prefix: string }): Promise<{ objects: unknown[] }> };
+
+    for (const [label, id, body] of [
+      ["missing station rename", missing.id, { name: "ghost" }],
+      ["removed station rename", removed.id, { name: "after-delete" }],
+      ["foreign station rename", foreign.id, { name: "hijack" }],
+      ["foreign station emoji", foreign.id, { emoji: "🔥" }],
+      ["foreign station data icon", foreign.id, { icon: gifUrl }],
+    ] as const) {
+      const res = await alice("PATCH", `/v1/workspaces/${home}/stations/${id}`, body);
+      assert.equal(res.status, 404, label);
+      assert.deepEqual(await res.json(), { error: "station_not_found" }, label);
+    }
+
+    await h.settled();
+    assert.deepEqual(await aliceSock.take(), [], "404 station updates must not broadcast workspace change events");
+    assert.deepEqual(await foreignConn.told(), [], "404 station update must not push state to a foreign-workspace station");
+    assert.equal((await bucket.list({ prefix: "icons/" })).objects.length, 0, "404 station icon upload must not store an orphan icon in R2");
+
+    // Valid member station update still succeeds, updates the workspace view, and pushes state to the member station.
+    const ok = await alice("PATCH", `/v1/workspaces/${home}/stations/${member.id}`, { name: "willow-2" });
+    assert.equal(ok.status, 200);
+    assert.equal(((await ok.json()) as any).stations[0].name, "willow-2");
+    await h.settled();
+    assert.ok((await aliceSock.take()).some((f) => f.type === "workspace" && f.id === home));
+    assert.equal((await memberConn.state())?.name, "willow-2");
+    assert.deepEqual(await foreignConn.told(), []);
+
+    memberConn.ws.close(1000);
+    foreignConn.ws.close(1000);
+    aliceSock.close();
+  } finally {
+    await h.close();
+  }
+});

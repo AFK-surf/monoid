@@ -220,6 +220,20 @@ pub fn close_page(p : Page) -> Bool {
 }
 
 ///|
+/// Page `p` closed as close_page closes it, but where others lie over it: they stay, over what was under it.
+pub fn close_page_alone(p : Page) -> Unit {
+  let pages = app.nav.pages()
+  for let mut k = pages.length() - 2; k >= 1; k = k - 1 {
+    if pages[k] == p {
+      app.nav.replace_above(k, collections::arr_drop(pages, k + 1))
+      history_page_gone(p)
+      return
+    }
+  }
+  close_page(p) |> ignore
+}
+
+///|
 /// Leaves chat `r` back to the route under it on the stack (or Home if `r` is the root itself).
 pub fn leave_chat_back(r : ChatRef) -> Unit {
   let here = fn() {

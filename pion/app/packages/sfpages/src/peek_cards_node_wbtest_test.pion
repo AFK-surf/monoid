@@ -60,7 +60,7 @@ fn peek_cases() -> Array[(String, (String, Option[codec::Json]) -> Option[codec:
   let station = fn(kv : Array[(String, codec::Json)]) {
     fn(topic : String, v : Option[codec::Json]) { if topic == "station" { peek_said_as(v, kv) } else { v } }
   }
-  [("as the fixture", fn(_t, v) { v }), ("by a relay", station([("way", codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::String("中继")), ("via", codec::Json::String("relay"))])))])), ("a way chosen", station([("way", codec::Json::Object(collections::ordered_map_from_array([("via", codec::Json::String("choosing"))])))])), ("coming back", station([("reconnecting", codec::Json::True)])), ("down", station([("online", codec::Json::False)])), ("down, updating", station([("online", codec::Json::False), ("problems", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("updating")), ("text", codec::Json::String("正在更新，马上回来"))]))]))])), ("no mark", station([("icon", codec::Json::String("")), ("emoji", codec::Json::String(""))])), ("an emoji", station([("icon", codec::Json::String("")), ("emoji", codec::Json::String("🌳"))])), ("a long name", fn(topic, v) {
+  [("as the fixture", fn(_t, v) { v }), ("by a relay", station([("way", codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::String("中继")), ("via", codec::Json::String("relay"))])))])), ("a way chosen", station([("way", codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::String("")), ("via", codec::Json::String("choosing"))])))])), ("coming back", station([("reconnecting", codec::Json::True)])), ("down", station([("online", codec::Json::False)])), ("down, updating", station([("online", codec::Json::False), ("problems", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("updating")), ("level", codec::Json::String("amber")), ("text", codec::Json::String("正在更新，马上回来"))]))]))])), ("no mark", station([("icon", codec::Json::String("")), ("emoji", codec::Json::String(""))])), ("an emoji", station([("icon", codec::Json::String("")), ("emoji", codec::Json::String("🌳"))])), ("a long name", fn(topic, v) {
     if topic == "stations" {
       peek_said_as(v, [("name", codec::Json::String("Willow 的工作站，放在三楼机房最里面那排的第二台"))])
     } else {
@@ -377,7 +377,7 @@ test "station_peek_card_node: idle hides running line and online silent problem 
           match copy.get("overview") {
             Some(codec::Json::Object(ov)) => {
               let ov2 = ov.copy()
-              ov2.set("counts", codec::Json::Object(collections::ordered_map_from_array([("running", codec::Json::Number(0.0, Option::None))])))
+              ov2.set("counts", codec::Json::Object(collections::ordered_map_from_array([("sessions", codec::Json::Number(0.0, Option::None)), ("running", codec::Json::Number(0.0, Option::None)), ("warm", codec::Json::Number(0.0, Option::None))])))
               copy.set("overview", codec::Json::Object(ov2))
             }
             _ => ()

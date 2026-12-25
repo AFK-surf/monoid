@@ -213,6 +213,26 @@ test "union_lines: lossless, checkbox & fence safe, trailing newline preserved, 
   expect(lines_of(merged_many).length() == 3013, "3000+ fallback no 2x concat")
 }
 
+test "union_lines: keep distinct bracketed log lines in a shared code block" {
+  let merged = union_lines(
+    "# Runbook\n- [Mini] shared\n```text\n[INFO] ready\n```\n",
+    "# Runbook\n- shared\n```text\n[WARN] ready\n```\n",
+    Some("Mini"),
+    Some("Studio"),
+  )
+  expect(
+    dedup_memory_lines(merged) == "# Runbook\n- shared\n```text\n[INFO] ready\n[WARN] ready\n```\n",
+    "merged logs: " + merged,
+  )
+}
+
+test "union_lines: keep a note and an identical line in a code block" {
+  let note = "# Runbook\nrestart\n"
+  let example = "# Runbook\n~~~\nrestart\n~~~\n"
+  let merged = union_lines(note, example, None, None)
+  expect(dedup_memory_lines(merged) == "# Runbook\nrestart\n~~~\nrestart\n~~~\n", "merged note: " + merged)
+}
+
 test "dedup_memory_lines: folds 8 repeated sections while preserving structure, scopes, checkboxes, and nested headings" {
   let parts : Array[String] = []
   for k in 0..<8 {

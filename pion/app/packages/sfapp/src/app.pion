@@ -1666,6 +1666,8 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
         entry_tree(v, fn(body) { sfpages::carry_account_node(body, src) |> ignore })
       }
       .SignedIn => {
+        // (a plugin's second page that closed, off the stack before the history is told where the app is)
+        sfbase::plugin_layers_close_node(v)
         // where the app is, put in the history's entry now as the stack or the workspace in view changes, at that
         // change (sfbase's app_history.mbt: a person's act pushed an entry before it moved the stack, one for all the
         // steps it takes, noted once it is done: history_acts_ended); on the wide frame Home alone is passing (land)

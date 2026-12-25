@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
-import { pick } from "../../../../station/src/search/match.ts";
+import { pick } from "../../../../station/test/support/search/match.ts";
 import { makeStore } from "../../../../station/test/reference/store.ts";
 import { stationDocs } from "../../../../station/test/reference/search-sources.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";

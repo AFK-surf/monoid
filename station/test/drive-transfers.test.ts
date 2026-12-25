@@ -594,3 +594,123 @@ test("a transfer retried and cancelled in the failure callback is never claimed 
   assert.equal(again.get(t.id)!.state, "cancelled");
   await again.close();
 });
+
+test("zero-byte source read before EOF fails immediately without spinning and unblocks queued transfers", async () => {
+  const s = station("zero-read-spin");
+  let badReads = 0;
+  const q = new Transfers({
+    dir: join(s.data, "drive-transfers"),
+    driveFor: () => s.drive,
+    now,
+    remote: (t) => {
+      if (t.from.station === "A") {
+        return {
+          station: "A",
+          part: 4,
+          walk: async () => ({ items: [{ path: "short.bin", dir: false, size: 1024 }] }),
+          read: async () => {
+            badReads++;
+            if (badReads > 3) throw new Error("sentinel: transfer spun without progress");
+            return { bytes: Buffer.alloc(0), size: 1024, mtime: 1000 };
+          },
+          release: async () => {},
+        };
+      }
+      return {
+        station: "B",
+        part: 8,
+        walk: async () => ({
+          items: [
+            { path: "ok.txt", dir: false, size: 5 },
+            { path: "empty.txt", dir: false, size: 0 },
+          ],
+        }),
+        read: async (p) =>
+          p === "empty.txt"
+            ? { bytes: Buffer.alloc(0), size: 0, mtime: 1000 }
+            : { bytes: Buffer.from("hello"), size: 5, mtime: 1000 },
+        release: async () => {},
+      };
+    },
+    changed: () => {},
+  });
+  try {
+    const t1 = q.start(spec({ from: { station: "A", grant: "g", root: "/", path: "", names: ["short.bin"] }, to: { root: s.root, path: "" } }));
+    clock += 10;
+    const t2 = q.start(spec({ from: { station: "B", grant: "g", root: "/", path: "", names: ["ok.txt", "empty.txt"] }, to: { root: s.root, path: "" } }));
+    await q.idle();
+    assert.equal(badReads, 1);
+    assert.equal(q.get(t1.id)!.state, "failed");
+    assert.match(q.get(t1.id)!.error!, /ended before the file was complete/);
+    assert.equal(q.get(t2.id)!.state, "done", q.get(t2.id)!.error);
+    assert.equal(readFileSync(join(s.root, "ok.txt"), "utf8"), "hello");
+    assert.equal(readFileSync(join(s.root, "empty.txt"), "utf8"), "");
+  } finally {
+    await q.close();
+  }
+});
+
+test("invalid base64 in peerSource drive.part and zero-progress upload fail immediately without spinning", async () => {
+  const s = station("bad-b64-no-progress");
+  let partAsks = 0;
+  const ask = async (_id: string, request: any) => {
+    if (request.method === "drive.walk") return { items: [{ path: "corrupt.bin", dir: false, size: 10 }] };
+    partAsks++;
+    if (partAsks > 3) throw new Error("sentinel: peerSource spun on invalid base64");
+    return { size: 10, data: "!!!not-base64!!!", mtime: 1 };
+  };
+  let uploadCalls = 0;
+  const origUpload = s.drive.upload.bind(s.drive);
+  const q = new Transfers({
+    dir: join(s.data, "drive-transfers"),
+    driveFor: () => s.drive,
+    now,
+    remote: (t) => {
+      if (t.from.station === "A") return peerSource(ask, t);
+      if (t.from.station === "C") {
+        return {
+          station: "C",
+          part: 4,
+          walk: async () => ({ items: [{ path: "stall.bin", dir: false, size: 10 }] }),
+          read: async () => ({ bytes: Buffer.from("abcd"), size: 10, mtime: 1 }),
+          release: async () => {},
+        };
+      }
+      return {
+        station: "B",
+        part: 8,
+        walk: async () => ({ items: [{ path: "good.txt", dir: false, size: 4 }] }),
+        read: async () => ({ bytes: Buffer.from("good"), size: 4, mtime: 1 }),
+        release: async () => {},
+      };
+    },
+    changed: () => {},
+  });
+  s.drive.upload = async (...args) => {
+    if (args[1] === "stall.bin") {
+      uploadCalls++;
+      if (uploadCalls > 3) throw new Error("sentinel: upload spun with zero progress");
+      return { have: args[3], entry: null };
+    }
+    return origUpload(...args);
+  };
+  try {
+    const t1 = q.start(spec({ from: { station: "A", grant: "g", root: "/", path: "", names: ["corrupt.bin"] }, to: { root: s.root, path: "" } }));
+    clock += 10;
+    const t2 = q.start(spec({ from: { station: "C", grant: "g", root: "/", path: "", names: ["stall.bin"] }, to: { root: s.root, path: "" } }));
+    clock += 10;
+    const t3 = q.start(spec({ from: { station: "B", grant: "g", root: "/", path: "", names: ["good.txt"] }, to: { root: s.root, path: "" } }));
+    await q.idle();
+    assert.equal(partAsks, 1);
+    assert.equal(q.get(t1.id)!.state, "failed");
+    assert.match(q.get(t1.id)!.error!, /invalid data/);
+    assert.equal(uploadCalls, 1);
+    assert.equal(q.get(t2.id)!.state, "failed");
+    assert.match(q.get(t2.id)!.error!, /upload made no progress/);
+    assert.equal(q.get(t3.id)!.state, "done", q.get(t3.id)!.error);
+    assert.equal(readFileSync(join(s.root, "good.txt"), "utf8"), "good");
+  } finally {
+    s.drive.upload = origUpload;
+    await q.close();
+  }
+});

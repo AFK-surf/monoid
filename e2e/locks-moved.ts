@@ -53,10 +53,15 @@ import { createPrivateKey, createPublicKey, randomBytes } from "node:crypto";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { MOVED_FROM_BUILD, ROOT_OUT_FROM_BUILD } from "../shared/moved-from.ts";
-import { OLDEST_CORE } from "../station/src/api/oldest.ts";
 import { check, Device, dir, fail, failures, type J, log, must, stationDo, stationSays, whenChanged, within } from "./device.ts";
 
 const auto = process.env.E2E_HANDOVER !== "call";
+/// The oldest core a station answers (host_mesh `OLDEST_CORE`), read from the station's source.
+const OLDEST_CORE = (() => {
+  const said = /^pub let OLDEST_CORE : Int64 = (\d+)L$/m.exec(readFileSync(new URL("../pion/station-host/host_mesh/src/member_builds.pion", import.meta.url), "utf8"))?.[1];
+  if (said === undefined) throw new Error("member_builds.pion says no OLDEST_CORE");
+  return Number(said);
+})();
 const short = (s: J) => JSON.stringify({ state: s.state, cause: s.cause, old: s.old, message: s.message });
 
 // alice's two apps and her web page; frank, an admin, and gina, a member, an app each

@@ -1291,6 +1291,7 @@ fn setting_kind(r : settings::Route) -> String {
     .WsPlugins => "WsPlugins"
     .Plugin(_) => "Plugin"
     .WorkspacePluginView(_, _) => "WorkspacePluginView"
+    .WorkspacePluginLayer(_, _) => "WorkspacePluginLayer"
     .NewProfile(_) => "NewProfile"
     .ProfileAccount(_) => "ProfileAccount"
     .VaultItems => "VaultItems"
@@ -1471,6 +1472,7 @@ fn page_entry_gone(serial : Int, p : Page) -> Unit {
 ///|
 /// Entry `serial` of page `p` told as left (page_entry_left), or as put by (`parked`: page_entry_parked).
 fn page_entry_tells_left(serial : Int, p : Page, parked : Bool) -> Unit {
+  (plugin_layers.left)(p)
   let entry = entry_last_source(serial, p)
   let chat : Option[LeftPageChat] = match (p, entry) {
     (Chat(r), Some(current)) => {

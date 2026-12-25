@@ -2,8 +2,7 @@
 //   - 6-station mixed cursor seek batch (offset-0, pinned, 3x 53-bit integer ord, 1x fractional Real(0.937327172721863))
 //     with >2^53 last_active, cross-page tie-break, and COVERING INDEX chat_visible EQP check
 //   - Exact 50->49 0-SQL short-circuit
-//   - O(1) apart delta updates on `counts`, `workspace_sums` (real `maint_workspace_counts` + slash-prefixed stations),
-//     per-station `group_sums`, double-exclusion dedup, solo bucket removal, non-empty group latest invalidation, undo
+//   - O(1) apart delta updates on `counts` and each station's `group_sums` (slash-prefixed stations), double-exclusion dedup, solo bucket removal, non-empty group latest invalidation, undo
 //   - Outer SQLite `BEGIN .. INSERT/UPDATE/DELETE .. ROLLBACK` + `soon_rollback_count` & mid-flight SQL error recovery
 //   - `apply_apart_shrink_state` unconditional `drop_window()` + `tags_ready`/`tags_checked` reset
 //   - `arc_pins` (`project_mode == 1`) 0-SQL retention & full-window pinned deletion fallback
@@ -186,28 +185,21 @@ test "w206 real sqlite 6-station mixed cursor seek batch, >2^53 la, fractional R
   sh.dispose()
 }
 
-test "w206 real sqlite O(1) apart delta workspace_sums, group_sums latest invalidation, double exclusion, and undo" {
+test "w206 real sqlite O(1) apart delta group_sums, latest invalidation, double exclusion, and undo" {
   let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
   let db = pic_open(sh, "w206-delta-ws")
   let stations = w206v_seed_ws(db, 12)
   pic_exec(db, store::sql_ensure_chat_window_indexes())
   let _ = store::ensure_chat_later_step(db, 0)
   w206v_must(store::maint_chat_counts(db, None) is store::MaintStepped::More(false), "make chat_counts")
-  if !db.verified_tables.contains("chat_ws_counts") {
-    w206v_must(store::maint_workspace_counts(db, None, 1000) is store::MaintStepped::More(false), "make chat_ws_counts")
-  }
-  w206v_must(db.verified_tables.contains("chat_ws_counts"), "chat_ws_counts verified")
   db.verified_tables.set("chat_visible", true)
   let f = store::chat_list_filter_none()
 
   // Seed a single-chat bucket 'solo' in w1/s5 (cn->0 swap-remove) and verify alpha has n > 1.
   pic_exec(db, "INSERT INTO chat(station,id,thread,session,archived,last_active,ord,mine,hidden,led,project,state,running,asks,tone,json) VALUES('w1/s5','c-solo',7777,'sess-solo',0,9007199254749999,-9007199254749999,1,0,0,'solo','run',1,1,'alert','{\"id\":\"c-solo\",\"thread\":7777,\"session\":\"sess-solo\",\"project\":\"solo\"}')")
   w206v_must(store::maint_chat_counts(db, None) is store::MaintStepped::More(false), "refresh chat_counts")
-  if !db.verified_tables.contains("chat_ws_counts") {
-    w206v_must(store::maint_workspace_counts(db, None, 1000) is store::MaintStepped::More(false), "refresh chat_ws_counts")
-  }
 
-  // A) workspace_sums path (empty initial apart, slash-prefixed same-workspace stations).
+  // A) From an empty initial apart (slash-prefixed same-workspace stations).
   let memo_ws = RowsMemo::new()
   let list_ws = memo_ws.list_for("delta-ws")
   let q_empty = store::ChatWindowQuery::{ stations, mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 50 }
@@ -215,27 +207,27 @@ test "w206 real sqlite O(1) apart delta workspace_sums, group_sums latest invali
   let t0 = cab_ok(list_ws.count(db, q_empty, f))
   let _ = cab_ok(list_ws.window_rows(db, q_empty, f, t0, None))
   let totals0 : Map[String, GroupCounts] = Map::new()
-  cab_ok(list_ws.group_totals(db, q_empty, f, t0, totals0))
-  w206v_must(list_ws.workspace_sums.is_some() && list_ws.group_sums.length() == 0, "workspace_sums hit with group_sums empty")
+  cab_ok(list_ws.group_totals(db, q_empty, f, totals0))
+  w206v_must(list_ws.group_sums.length() == stations.length(), "every station's sums held")
 
-  // Removing latest row of non-empty group 'alpha' (w1/s0 thread 1, la=9007199254741200) must invalidate workspace_sums.
+  // Removing latest row of non-empty group 'alpha' (w1/s0 thread 1, la=9007199254741200) reads that latest alone again.
   let q_alpha_latest = store::ChatWindowQuery::{ ..q_empty, apart_threads: ["w1/s0\u{1}1"] }
   memo_ws.invalidate_overlay("w1/s0")
   let at_ws = sh.ran.length()
   let p_ws = list_ws.begin_with_apart_shrink(db, q_alpha_latest, f, None, gen=1L, tag_gen= -1L, held=true, flat=true)
-  w206v_must(pic_ran(sh, at_ws, "FROM chat_counts") == 0, "0 chat_counts scan on workspace_sums delta")
-  w206v_must(list_ws.workspace_sums.is_none(), "workspace_sums invalidated when non-empty group latest removed")
+  w206v_must(pic_ran(sh, at_ws, "FROM chat_counts") == 0, "0 chat_counts scan on the first apart")
   let t_ws_after = cab_ok(list_ws.count(db, q_alpha_latest, f))
   let _ = cab_ok(list_ws.window_rows(db, q_alpha_latest, f, t_ws_after, p_ws))
   let totals_ws_after : Map[String, GroupCounts] = Map::new()
-  cab_ok(list_ws.group_totals(db, q_alpha_latest, f, t_ws_after, totals_ws_after))
+  cab_ok(list_ws.group_totals(db, q_alpha_latest, f, totals_ws_after))
+  w206v_must(pic_ran(sh, at_ws, "FROM chat_counts") == 0, "one latest read again, no station's sums")
   let cold_ws = RowsMemo::new().list_for("cold-ws")
   cold_ws.begin(q_alpha_latest, f, None, gen=1L, held=true)
   let t_cold_ws = cab_ok(cold_ws.count(db, q_alpha_latest, f))
   let totals_cold_ws : Map[String, GroupCounts] = Map::new()
-  cab_ok(cold_ws.group_totals(db, q_alpha_latest, f, t_cold_ws, totals_cold_ws))
-  w206v_must(t_ws_after == t0 - 1 && t_ws_after == t_cold_ws, "workspace_sums count parity")
-  w206v_same_totals(totals_ws_after, totals_cold_ws, "workspace_sums non-empty latest removal")
+  cab_ok(cold_ws.group_totals(db, q_alpha_latest, f, totals_cold_ws))
+  w206v_must(t_ws_after == t0 - 1 && t_ws_after == t_cold_ws, "count parity")
+  w206v_same_totals(totals_ws_after, totals_cold_ws, "non-empty latest removal")
 
   // B) Per-station group_sums path (initial non-empty apart -> group_sums.length() > 0).
   let memo = RowsMemo::new()
@@ -245,8 +237,8 @@ test "w206 real sqlite O(1) apart delta workspace_sums, group_sums latest invali
   let t_warm = cab_ok(list.count(db, q_warm, f))
   let _ = cab_ok(list.window_rows(db, q_warm, f, t_warm, None))
   let totals_warm : Map[String, GroupCounts] = Map::new()
-  cab_ok(list.group_totals(db, q_warm, f, t_warm, totals_warm))
-  w206v_must(list.workspace_sums.is_none() && list.group_sums.length() > 0, "per-station group_sums warm")
+  cab_ok(list.group_totals(db, q_warm, f, totals_warm))
+  w206v_must(list.group_sums.length() > 0, "per-station group_sums warm")
 
   // Double exclusion: w1/s0 thread 1 already excluded by apart_sessions w1/s0\x01sess-1.
   let q_double = store::ChatWindowQuery::{ ..q_warm, apart_threads: ["w1/s0\u{1}1"] }
@@ -273,12 +265,12 @@ test "w206 real sqlite O(1) apart delta workspace_sums, group_sums latest invali
   let t_s2 = cab_ok(list.count(db, q_s2_latest, f))
   let _ = cab_ok(list.window_rows(db, q_s2_latest, f, t_s2, p2))
   let totals_s2 : Map[String, GroupCounts] = Map::new()
-  cab_ok(list.group_totals(db, q_s2_latest, f, t_s2, totals_s2))
+  cab_ok(list.group_totals(db, q_s2_latest, f, totals_s2))
   let cold_s2 = RowsMemo::new().list_for("cold-s2")
   cold_s2.begin(q_s2_latest, f, None, gen=1L, held=true)
   let t_cold_s2 = cab_ok(cold_s2.count(db, q_s2_latest, f))
   let totals_cold_s2 : Map[String, GroupCounts] = Map::new()
-  cab_ok(cold_s2.group_totals(db, q_s2_latest, f, t_cold_s2, totals_cold_s2))
+  cab_ok(cold_s2.group_totals(db, q_s2_latest, f, totals_cold_s2))
   w206v_must(t_s2 == t_cold_s2, "s2 latest count parity")
   w206v_same_totals(totals_s2, totals_cold_s2, "group_sums non-empty latest removal")
 
@@ -289,13 +281,13 @@ test "w206 real sqlite O(1) apart delta workspace_sums, group_sums latest invali
   let t_solo = cab_ok(list.count(db, q_solo, f))
   let _ = cab_ok(list.window_rows(db, q_solo, f, t_solo, p3))
   let totals_solo : Map[String, GroupCounts] = Map::new()
-  cab_ok(list.group_totals(db, q_solo, f, t_solo, totals_solo))
+  cab_ok(list.group_totals(db, q_solo, f, totals_solo))
   w206v_must(!totals_solo.contains("project:solo"), "solo group removed when cn==0")
   memo.invalidate_overlay("w1/s5")
   let _ = list.begin_with_apart_shrink(db, q_s2_latest, f, None, gen=1L, tag_gen= -1L, held=true, flat=true)
   let t_restored = cab_ok(list.count(db, q_s2_latest, f))
   let totals_restored : Map[String, GroupCounts] = Map::new()
-  cab_ok(list.group_totals(db, q_s2_latest, f, t_restored, totals_restored))
+  cab_ok(list.group_totals(db, q_s2_latest, f, totals_restored))
   w206v_must(t_restored == t_s2 && totals_restored.contains("project:solo"), "undo restores solo bucket")
   w206v_must(totals_restored.get("project:solo").unwrap_or(group_counts_zero()).latest_active_at == 9007199254749999L, "undo restores solo latest")
   sh.dispose()

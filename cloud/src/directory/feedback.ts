@@ -4,7 +4,7 @@ import type { Part } from "../changelog";
 import type { FeedbackInput } from "../feedback";
 import type { AdminFeedback, FeedbackReply, FeedbackStatus, WorkspaceFeedback } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
-import { FEEDBACK_LISTED, FEEDBACK_PER_DAY, FEEDBACK_REPLIES_PER_DAY, FEEDBACK_SHOWN, FEEDBACK_SLIM, contextOf, fail, replyOf, sessionOf, type Row } from "./types";
+import { FEEDBACK_LISTED, FEEDBACK_PER_DAY, FEEDBACK_REPLIES_PER_DAY, FEEDBACK_SHOWN, FEEDBACK_SLIM, chatWorkspaceNamed, contextOf, fail, replyOf, sessionOf, type Row } from "./types";
 
 const SQL_BATCH = 90;
 
@@ -44,12 +44,13 @@ export class DirectoryFeedback {
     const memberships = input.station ? this.#db.memberships(input.station) : [];
     if (input.workspace && !memberships.includes(input.workspace)) fail(403, "not_in_workspace");
     const workspace = input.station ? (input.workspace ?? memberships[0] ?? null) : null;
+    const chatWorkspace = chatWorkspaceNamed(input.context);
     const number = ((this.#db.one("SELECT MAX(number) AS n FROM feedback")?.n as number | null) ?? 0) + 1;
     const id = ulid();
     this.#db.run(
-      `INSERT INTO feedback (id, number, key, channel, sender, station, workspace, account, title, body, area, reporter, context, logs, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?)`,
-      id, number, input.key, input.channel, input.sender, input.station, workspace, input.account, input.title, input.body, input.area, input.reporter, input.context, input.logs, now, now,
+      `INSERT INTO feedback (id, number, key, channel, sender, station, workspace, chat_workspace, account, title, body, area, reporter, context, logs, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?)`,
+      id, number, input.key, input.channel, input.sender, input.station, workspace, chatWorkspace, input.account, input.title, input.body, input.area, input.reporter, input.context, input.logs, now, now,
     );
     // (a changelog may name it already: markFixed runs it again)
     this.#fixesMarked = null;
@@ -189,16 +190,6 @@ export class DirectoryFeedback {
     });
   }
 
-  /** Workspace id named by a report's `context` (`context.workspace` or `/o/<ws>/` in `context.link`), if any. */
-  #chatWorkspaceNamed(context: string | null): string | null {
-    const said = contextOf(context);
-    return typeof said.workspace === "string"
-      ? said.workspace
-      : typeof said.link === "string"
-        ? (/\/o\/([0-9A-HJKMNP-TV-Z]{26})\//.exec(said.link)?.[1] ?? null)
-        : null;
-  }
-
   /**
    * The workspace a station's report came from a chat of: the one the station said (context.workspace, from stations
    * that say it), else the one its link names (context.link, `/o/<workspace>/…`); only while the station is in it.
@@ -206,7 +197,7 @@ export class DirectoryFeedback {
    */
   #chatWorkspace(station: string | null, context: string | null): string | null {
     if (!station) return null;
-    const named = this.#chatWorkspaceNamed(context);
+    const named = chatWorkspaceNamed(context);
     return named && this.#db.memberships(station).includes(named) ? named : null;
   }
 
@@ -260,9 +251,16 @@ export class DirectoryFeedback {
    */
   feedbackOf(sub: string, workspace: string): { feedback: WorkspaceFeedback[] } {
     this.#db.role(sub, workspace);
-    const rows = this.#db.rows(`SELECT f.id, f.number, f.title, f.station, f.context FROM feedback f JOIN station_members s ON s.station = f.station AND s.workspace = ?
-      WHERE EXISTS (SELECT 1 FROM feedback_replies r WHERE r.feedback = f.id AND r.author = 'team') ORDER BY f.number DESC LIMIT ${FEEDBACK_SHOWN}`, workspace)
-      .filter((r) => this.#chatWorkspace(r.station as string, r.context as string | null) === workspace);
+    const rows = this.#db.rows(
+      `SELECT f.id, f.number, f.title, f.station, f.context
+       FROM feedback f
+       JOIN station_members s ON s.station = f.station AND s.workspace = f.chat_workspace
+       WHERE f.chat_workspace = ?
+         AND EXISTS (SELECT 1 FROM feedback_replies r WHERE r.feedback = f.id AND r.author = 'team')
+       ORDER BY f.number DESC
+       LIMIT ${FEEDBACK_SHOWN}`,
+      workspace,
+    );
     if (rows.length === 0) return { feedback: [] };
 
     const feedbackIds = rows.map((r) => r.id as string);
@@ -336,12 +334,14 @@ export class DirectoryFeedback {
     chunked([...wsSet], (batch, marks) => {
       rows.push(
         ...this.#db.rows(
-          `SELECT member_ws, id, number, context
+          `SELECT member_ws, id, number
            FROM (
-             SELECT s.workspace AS member_ws, f.id, f.number, f.context,
-                    ROW_NUMBER() OVER (PARTITION BY s.workspace ORDER BY f.number DESC) AS rn
-             FROM feedback f JOIN station_members s ON s.station = f.station AND s.workspace IN (${marks})
-             WHERE EXISTS (SELECT 1 FROM feedback_replies r WHERE r.feedback = f.id AND r.author = 'team')
+             SELECT f.chat_workspace AS member_ws, f.id, f.number,
+                    ROW_NUMBER() OVER (PARTITION BY f.chat_workspace ORDER BY f.number DESC) AS rn
+             FROM feedback f
+             JOIN station_members s ON s.station = f.station AND s.workspace = f.chat_workspace
+             WHERE f.chat_workspace IN (${marks})
+               AND EXISTS (SELECT 1 FROM feedback_replies r WHERE r.feedback = f.id AND r.author = 'team')
            )
            WHERE rn <= ${FEEDBACK_SHOWN}`,
           ...batch,
@@ -352,9 +352,6 @@ export class DirectoryFeedback {
 
     for (const r of rows) {
       const ws = r.member_ws as string;
-      // The SQL JOIN on `station_members(workspace, station)` already proves `memberships(station).includes(ws)`,
-      // so matching `chatWorkspaceNamed(context) === ws` is exact with 0 per-row membership queries.
-      if (this.#chatWorkspaceNamed(r.context as string | null) !== ws) continue;
       const fid = r.id as string;
       const num = r.number as number;
       let entry = visibleByWs.get(ws);

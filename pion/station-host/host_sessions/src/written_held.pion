@@ -215,9 +215,22 @@ fn written_held_ended(db : sql_db::Db, owner : TurnOwner, key : String, id : Str
 // it: a row left behind would give its message once more after a restart.
 fn written_given(db : sql_db::Db, owner : TurnOwner, key : String) -> Result[Unit, sql_db::SqlError] {
   let now = match owner.active.get(key) { Some(run) => run.turn; None => "" }
+  let refresh_retry_hold = match owner.failed_input.get(key) {
+    Some(held_newest) if held_for_retry_wait(db, owner, key) =>
+    match pending_newest_for(db, owner, key) {
+      Ok(Some(cur)) => cur == held_newest
+      _ => false
+    }
+    _ => false
+  }
   if written_steers_kept(db)? {
     for r in db.all("SELECT DISTINCT turn FROM written_steers WHERE session=?1 AND turn<>?2", [base_codec::json_str(key), base_codec::json_str(now)])? { written_steers_back(db, key, text_column(r, "turn"))? }
   }
   written_unhold(owner, key)
+  if refresh_retry_hold {
+    if pending_newest_for(db, owner, key) is Ok(Some(next_newest)) {
+      fail_input(owner, key, next_newest)
+    }
+  }
   Ok(())
 }

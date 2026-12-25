@@ -1,32 +1,16 @@
 // The recent chat_list: count and order the chats first, then read details only for those displayed. The count and
 // ordering still consider every chat, but need neither each chat's people nor its merged messages.
 import type { DatabaseSync } from "node:sqlite";
+import { CHAT_FROM, CHAT_FROM_NO_HOME, CHAT_SCOPE, RECENT_CHAT_LIST } from "../../test/support/store/recent-chats.ts";
 import { toThread, type Membership, type MessageRow, type SessionRow, type ThreadSummary } from "./rows.ts";
+
+export { RECENT_CHAT_LIST };
 
 export type ChatListSession = Pick<SessionRow, "key" | "title" | "archivedAt" | "ws" | "runtime" | "model" | "effort" | "running" | "createdBy">;
 export type ChatListThread = Pick<ThreadSummary, "thread" | "sessions" | "lastMessage" | "firstText">;
 export type RecentChatList = { threads: ChatListThread[]; sessions: ChatListSession[]; total: number };
 export type ChatListFilter = { model?: string; createdBy?: string; archived?: boolean; project?: string; offset?: number };
 
-/// A chat with a home belongs there; otherwise it belongs to any of its sessions' workspaces, or the home workspace
-/// when it has none. Unknown sessions, and sessions with no workspace, belong to the home workspace too.
-const CHAT_SAID = `LEFT JOIN thread_state s ON s.thread = t.id
-  LEFT JOIN entries e ON e.thread = t.id AND e.n = s.said_n AND e.kind = 'message'`;
-const CHAT_FROM = `FROM threads t
-  LEFT JOIN sessions h ON h.key = t.home
-  ${CHAT_SAID}`;
-/// Neither a workspace nor the archive reads the home session: no lookup of it a chat.
-const CHAT_FROM_NO_HOME = `FROM threads t
-  ${CHAT_SAID}`;
-const CHAT_SCOPE = `?1 IS NULL OR CASE
-    WHEN t.home IS NOT NULL THEN COALESCE(h.ws, ?2) = ?1
-    WHEN NOT EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread = t.id) THEN ?2 = ?1
-    ELSE EXISTS (SELECT 1 FROM thread_sessions m LEFT JOIN sessions a ON a.key = m.session
-                 WHERE m.thread = t.id AND COALESCE(a.ws, ?2) = ?1)
-  END`;
-const SCOPED_CHATS = `${CHAT_FROM}\n  WHERE ${CHAT_SCOPE}`;
-const CHAT_ORDER = "ORDER BY COALESCE(e.at, t.created_at) DESC, COALESCE(e.at, 0) DESC, t.created_at DESC, t.id DESC";
-export const RECENT_CHAT_LIST = `SELECT t.id, COUNT(*) OVER () AS total ${SCOPED_CHATS} ${CHAT_ORDER} LIMIT ?3`;
 const SEARCH_CHAT_MEMBERS = `(SELECT json_group_array(json_object('session', x.session, 'connect', x.connect, 'joinedAt', x.joined_at,
        'title', x.title, 'archivedAt', x.archived_at, 'ws', x.ws, 'runtime', x.runtime, 'model', x.model, 'effort', x.effort,
        'running', x.running, 'createdBy', x.created_by, 'present', x.present))

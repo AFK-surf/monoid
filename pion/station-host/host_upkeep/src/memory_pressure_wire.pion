@@ -27,7 +27,7 @@ struct ProcessWatchCallbacks {
   flush_kills : (Int64) -> Unit
 }
 
-fn resolve_session_by_dir(data : String, dir : String) -> Option[String] {
+fn resolve_session_by_dir(data : String, dir : String, on_need_dir : () -> Unit = fn() -> Unit { () }) -> Option[String] {
   if dir == "" { return None }
   let db = match sql_db::Db::attach(data + "/stillfail.db") { Ok(d) => d; Err(_) => return None }
   let cache = {
@@ -42,7 +42,7 @@ fn resolve_session_by_dir(data : String, dir : String) -> Option[String] {
     })
     c
   }
-  let found = session_at_dir(db, dir, cache)
+  let found = session_at_dir(db, dir, cache, on_need_dir=on_need_dir)
   db.close()
   found
 }
@@ -105,6 +105,7 @@ fn production_pressure_ports(
   token : host_runtime::CancelToken,
   paused_file : String,
   warn : (String) -> Unit,
+  on_need_dir : () -> Unit = fn() -> Unit { () },
 ) -> PressureWirePorts {
   let sig_fn = fn(pid : Int, sig : Int) -> Unit { let _ = station_sys::proc_kill(pid, sig, false) }
   PressureWirePorts::{
@@ -119,7 +120,7 @@ fn production_pressure_ports(
       (pstr, total_bytes)
     },
     cwds_fn: fn(pids : Array[Int]) -> Option[Map[Int, String]] { production_cwds(w, token, pids) },
-    session_at: fn(dir : String) -> Option[String] { resolve_session_by_dir(data, dir) },
+    session_at: fn(dir : String) -> Option[String] { resolve_session_by_dir(data, dir, on_need_dir=on_need_dir) },
     cgroup_fn: fn() -> Option[CgroupMemory] { read_self_cgroup_memory() },
     kill_first: fn(pids : Array[Int]) -> Unit { write_oom_first(w, pids) },
     signal: sig_fn,

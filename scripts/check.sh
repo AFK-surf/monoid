@@ -736,7 +736,7 @@ if part ts; then
     step "CI: G3 in gate, pionc's CAS by job" node --test test/g3-gate-plan.test.ts
   fi
   if [ $tests_ran = 0 ] && touches '^scripts/((check|plan|with-timeout)\.sh|pipeline-closure\.rb)$|^test/station-ci-plan\.test\.ts$|^\.github/(workflows/pipeline\.yml$|actions/(natives|node|pion-cas|setup|setup-native-linux)/)'; then
-    step "CI: which changes to CI run the station's tests" node --test test/station-ci-plan.test.ts
+    step "CI: which changes to CI run the station's tests and the release smoke" node --test test/station-ci-plan.test.ts
   fi
   if [ $tests_ran = 0 ] && touches '^scripts/(check|plan)\.sh$|^pion/station-host/tests/ci-tap-suites\.(json|mjs)$|^test/pion-station-main-suites\.test\.ts$|^\.github/workflows/pion-station-main\.yml$'; then
     step "CI: Pion station test suites" node --test test/pion-station-main-suites.test.ts
@@ -771,7 +771,7 @@ if part ts; then
   if touches '^\.github/(actions/setup-mac/(disk-floor|upkeep)\.sh|actions/disk-mark/|test_setup_mac_disk_floor\.sh)'; then
     step "CI: macos-ci jobs stop in setup-mac on a full disk, and say its free space at start and end" sh .github/test_setup_mac_disk_floor.sh
   fi
-  if touches '^\.github/((test_)?cargo_(cache|mtime)\.py|workflows/(native-cargo-cache|pipeline|main-natives-linux)\.yml)$|^scripts/native\.ts$'; then
+  if touches '^\.github/((test_)?cargo_(cache|mtime)\.py|workflows/(native-cargo-cache|pipeline|prebuild|main-natives-linux)\.yml)$|^scripts/native\.ts$'; then
     step "CI: native Cargo cache" python3 .github/test_cargo_cache.py
   fi
   if touches '^\.github/(mac_signing|test_mac_signing)\.py$'; then

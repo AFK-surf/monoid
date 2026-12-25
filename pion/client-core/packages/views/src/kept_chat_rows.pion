@@ -247,7 +247,9 @@ fn kept_listed_payloads(db : sql::Sql, keys : Array[store::ChatWindowRow], prefi
 }
 
 fn RowsMemo::queue_listed(self : RowsMemo, wr : store::ChatWindowRow, key : String, e : MemoEntry) -> Unit {
-  let state : Array[(String, base_codec::Json)] = [("lastActive", base_codec::json_int64(e.last_active)), ("archived", base_codec::json_bool(e.archived))]
+  let state : Array[(String, base_codec::Json)] = [("archived", base_codec::json_bool(e.archived))]
+  // Omit `lastActive` when it equals the indexed `chat.last_active` column so activity-only bumps leave `whole` unchanged.
+  if e.last_active != wr.last_active { state.push(("lastActive", base_codec::json_int64(e.last_active))) }
   if e.created_at != 0L { state.push(("createdAt", base_codec::json_int64(e.created_at))) }
   push_opt_int64(state, "pinnedAt", e.pinned_at)
   let unread = match e.db_unread { Some(n) => base_codec::json_int(n); None => base_codec::json_null() }
@@ -269,7 +271,7 @@ pub fn RowsMemo::flush_listed(self : RowsMemo, db : sql::Sql, in_soon : Option[(
   }
   self.pending_listed.clear()
   // (a chat kept read's state beside it (`marks_kept.pion`) stays: made of the same record)
-  let stmt = "INSERT INTO chat_row(station,id,key,whole,sent) SELECT c.station,c.id,j.value->>3,j.value->4,j.value->5 FROM json_each(?) j CROSS JOIN chat c WHERE c.station=j.value->>0 AND c.id=j.value->>1 AND c.archived=j.value->>2 AND c.json=j.value->>6 AND c.unread IS j.value->>7 AND c.last_active IS j.value->>8 AND c.pinned_at IS j.value->>9 " +
+  let stmt = "INSERT INTO chat_row(station,id,key,whole,sent) SELECT c.station,c.id,j.value->>3,j.value->4,j.value->5 FROM json_each(?) j CROSS JOIN chat c WHERE c.station=j.value->>0 AND c.id=j.value->>1 AND c.archived=j.value->>2 AND c.json=j.value->>6 AND c.unread IS json_extract(j.value,'$[7]') AND c.last_active IS json_extract(j.value,'$[8]') AND c.pinned_at IS json_extract(j.value,'$[9]') " +
   "ON CONFLICT(station,id) DO UPDATE SET key=excluded.key,whole=excluded.whole,sent=excluded.sent WHERE chat_row.key IS NOT excluded.key OR chat_row.whole IS NOT excluded.whole OR chat_row.sent IS NOT excluded.sent"
   let params = [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(batch)))]
   match in_soon {
@@ -286,33 +288,39 @@ pub fn RowsMemo::flush_listed(self : RowsMemo, db : sql::Sql, in_soon : Option[(
 }
 
 let KEPT_CHAT_STATE_PUT : String = store::sql_guarded_upsert("chat_row", ["station", "id"], ["key", "state", "whole", "sent"])
+let KEPT_CHAT_PUT : String = store::sql_guarded_upsert("chat_row", ["station", "id"], ["key", "whole", "sent"])
 
 // Remake a row that a reader already kept, under the exact viewer and station
 // inputs of that key. A new viewer or station state will miss it on the read.
 /// `members` the members of the station's workspace as its view lists them now, asked only where the key is one made
 /// with them (the caller reads its workspace's record once for all its rows).
-pub fn rewrite_kept_chat(db : sql::Sql, station : String, id : String, key : String, raw : base_codec::Json, pin : Option[Int64], last : Int64, unread : Option[Int64], members : (String) -> Members, keep_state : Bool = false, state_raw : Option[base_codec::Json] = None) -> sql::SqlResult[Int] {
-  if !key.starts_with(store::LISTED_CHAT_KEY_PREFIX) { return sql::SqlResult::Ok(0) }
+/// Returns `Ok(None)` when the key cannot be rebuilt (caller must delete any stale `chat_row`), else
+/// `Ok(Some((changed_rows, written_key)))` after running the guarded upsert.
+pub fn rewrite_kept_chat_checked(db : sql::Sql, station : String, id : String, key : String, raw : base_codec::Json, pin : Option[Int64], last : Int64, unread : Option[Int64], members : (String) -> Members, keep_state : Bool = false, state_raw : Option[base_codec::Json] = None) -> sql::SqlResult[Option[(Int, String)]] {
+  if !key.starts_with(store::LISTED_CHAT_KEY_PREFIX) { return sql::SqlResult::Ok(None) }
   let suffix = key.slice(store::LISTED_CHAT_KEY_PREFIX.length(),key.length())
   let end = suffix.index_of("/")
-  if end < 1 { return sql::SqlResult::Ok(0) }
+  if end < 1 { return sql::SqlResult::Ok(None) }
   let lang = suffix.slice(0,end)
   let count = match unread { Some(n) => Some(n.to_int()); None => None }
   let tail = suffix.slice(end+1,suffix.length())
   if keep_state && tail == "kept" {
     let text = marks_kept_state_text_of_parsed(id, state_raw.unwrap_or(raw), count, lang)
-    return db.run(KEPT_CHAT_STATE_PUT,
+    return match db.run(KEPT_CHAT_STATE_PUT,
       params=[base_codec::json_str(station),base_codec::json_str(id),base_codec::json_str(key),base_codec::json_str(text),
-        base_codec::json_str(""),base_codec::json_str("")])
+        base_codec::json_str(""),base_codec::json_str("")]) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(n) => sql::SqlResult::Ok(Some((n, key)))
+    }
   }
   let ctx = parse_json_or_null(tail)
-  if base_codec::json_get(ctx,"multi").is_none() || j_opt_int(ctx,"thread") != j_opt_int(raw,"thread") { return sql::SqlResult::Ok(0) }
+  if base_codec::json_get(ctx,"multi").is_none() || j_opt_int(ctx,"thread") != j_opt_int(raw,"thread") { return sql::SqlResult::Ok(None) }
   let st = StationBrief::{address: station, id: station, name: j_str(ctx,"name"), online: j_bool(ctx,"online"),
     emoji: j_opt_str_any(ctx,"emoji"), icon: j_opt_str_any(ctx,"icon"), updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0}
   // (the workspace's members the key was made with, as its view lists them now: none else)
   let members = members(match station.index_of("/") { -1 => station; at => station.slice(0, at) })
   let marks = ViewerMarks::new(j_str(ctx,"me")).with_station_slack_users([(station, ctx)]).with_member_index(members)
-  if marks.members_key != j_str(ctx,"members") { return sql::SqlResult::Ok(0) }
+  if marks.members_key != j_str(ctx,"members") { return sql::SqlResult::Ok(None) }
   for who in j_arr(ctx,"selves") {
     match who { base_codec::Json::Str(s) => marks.selves.push(s); _ => () }
   }
@@ -330,7 +338,8 @@ pub fn rewrite_kept_chat(db : sql::Sql, station : String, id : String, key : Str
     match k { base_codec::Json::Str(s) => fails_gone.push(s); _ => () }
   }
   let (sent,eff_pin,eff_last,arch,_) = build_listed_chat(st,j_bool(ctx,"multi"),id,raw,pin,last,empty_change_overlay(),marks,db_unread=count,archive_hint=store::archive_hint_of(ctx),lang=lang,fails_gone~)
-  let state = [("lastActive",base_codec::json_int64(eff_last)), ("archived",base_codec::json_bool(arch))]
+  let state : Array[(String, base_codec::Json)] = [("archived",base_codec::json_bool(arch))]
+  if eff_last != last { state.push(("lastActive",base_codec::json_int64(eff_last))) }
   push_opt_int64(state,"createdAt",j_opt_int64(raw,"createdAt"))
   push_opt_int64(state,"pinnedAt",eff_pin)
   state.push(("dbUnread", match count { Some(n) => base_codec::json_int(n); None => base_codec::json_null() }))
@@ -339,11 +348,25 @@ pub fn rewrite_kept_chat(db : sql::Sql, station : String, id : String, key : Str
   let normalized = store::LISTED_CHAT_KEY_PREFIX + lang + "/" + base_codec::json_stringify(cl_without(ctx, omit))
   if keep_state {
     let text = marks_kept_state_text_of_parsed(id, state_raw.unwrap_or(raw), count, lang)
-    return db.run(KEPT_CHAT_STATE_PUT,
+    return match db.run(KEPT_CHAT_STATE_PUT,
       params=[base_codec::json_str(station),base_codec::json_str(id),base_codec::json_str(normalized),base_codec::json_str(text),
-        base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(state))),base_codec::json_str(base_codec::json_stringify(sent))])
+        base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(state))),base_codec::json_str(base_codec::json_stringify(sent))]) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(n) => sql::SqlResult::Ok(Some((n, normalized)))
+    }
   }
-  db.run("INSERT OR REPLACE INTO chat_row(station,id,key,whole,sent) VALUES (?,?,?,?,?)",
+  match db.run(KEPT_CHAT_PUT,
     params=[base_codec::json_str(station),base_codec::json_str(id),base_codec::json_str(normalized),
-      base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(state))),base_codec::json_str(base_codec::json_stringify(sent))])
+      base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(state))),base_codec::json_str(base_codec::json_stringify(sent))]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(n) => sql::SqlResult::Ok(Some((n, normalized)))
+  }
+}
+
+pub fn rewrite_kept_chat(db : sql::Sql, station : String, id : String, key : String, raw : base_codec::Json, pin : Option[Int64], last : Int64, unread : Option[Int64], members : (String) -> Members, keep_state : Bool = false, state_raw : Option[base_codec::Json] = None) -> sql::SqlResult[Int] {
+  match rewrite_kept_chat_checked(db, station, id, key, raw, pin, last, unread, members, keep_state~, state_raw~) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(Some((n, _))) => sql::SqlResult::Ok(n)
+    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(0)
+  }
 }

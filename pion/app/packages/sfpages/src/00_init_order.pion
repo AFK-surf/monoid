@@ -4292,7 +4292,7 @@ let tool_none : ui::TextStyle = ui::text_style(size=.Caption, color=.Subtle, w=u
 let steps_usage_line : sfbase::Kept[String] = sfbase::Kept::new()
 
 // origin: history_steps_node.mbt:5540:1:41:63
-let steps_usage : sfbase::Kept[Option[codec::Json]] = sfbase::Kept::new()
+let steps_usage : sfbase::Kept[Option[ImmArray[core_bus::TypedUsageLine]]] = sfbase::Kept::new()
 
 // origin: hover.mbt:11:5:34:34
 pub let hover_open_ms : Double = 320.0
