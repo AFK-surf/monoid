@@ -1085,6 +1085,10 @@ if part ts; then
   if touches '^pion/station-host/(host_sessions/src/|tests/e2e/(read_lane_routes|pion_routes|pion_cond|route_scan_common)\.py$|host_connects/tests/src/read_lane_routes_gen\.pion$)|^pion/station/packages/reader_serve/'; then
     step --inline "station-host: the read lane's routes generated anew" python3 pion/station-host/tests/e2e/read_lane_routes.py --check
   fi
+  # Every member route the Node station had is the Pion station's too (the routes' own list: member-routes-by-node.json).
+  if touches '^pion/station-host/(host_[a-z_]+/src/|tests/e2e/((member_routes_check|pion_routes|pion_cond|route_scan_common)\.py|member-routes-by-node\.json)$)|^pion/station/packages/reader_serve/'; then
+    step --inline "station-host: every member route the Node station had" python3 pion/station-host/tests/e2e/member_routes_check.py
+  fi
   if touches '^scripts/pion-station-hygiene\.mjs$|^station/test/pion-station-hygiene\.test\.ts$'; then
     step "pion station hygiene's own test" node --test station/test/pion-station-hygiene.test.ts
   fi
