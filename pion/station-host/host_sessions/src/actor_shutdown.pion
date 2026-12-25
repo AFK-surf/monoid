@@ -111,6 +111,7 @@ fn refuse_stopping(req : Request, data : String = "") -> Unit {
     CommitShared(req) => if req.claimed.fetch_add(1) == 0 { let _ = req.answer.send(Err(reply(503, "station stopping"))) }
     Titled(done) => { done.expire(); let _ = done.reply.send(reply(503, "station stopping")) }
     TaskPlaced(tp) => answer(tp.rid, Err("station stopping"), tp.done)
+    ChatPlaced(cp) => answer(cp.rid, Err("station stopping"), cp.done)
     SchedCompared(c) => answer(c.rid, Err("station stopping"), c.done)
     LabelShare(c) => match c.done { Some(d) => answer(c.rid, Err("station stopping"), d); None => () }
     SiteSigninFound(sr) => answer(sr.rid, Err("station stopping"), sr.done)

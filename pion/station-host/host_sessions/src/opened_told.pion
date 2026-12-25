@@ -59,6 +59,51 @@ fn opened_answer(made : OpenedChat, again~ : Bool = false) -> String {
   first + next + warning_line(made.warning)
 }
 
+// What an earlier chat_create with the same `(session, key)` already recorded here.
+enum OpenedRecord {
+  OpenedNone
+  OpenedLocal(String)
+  OpenedRemote(String)
+}
+
+fn opened_local_answer(db : sql_db::Db, cloud : base_codec::Json, child : String, led : Bool) -> Result[String, sql_db::SqlError] {
+  let made = match db.first("SELECT COALESCE(s.ws,'') AS ws,t.channel,t.thread_ts FROM sessions s LEFT JOIN threads t ON t.home=s.key WHERE s.key=?1 ORDER BY t.id DESC LIMIT 1", [base_codec::json_str(child)])? {
+    Some(r) => r
+    None => Map::new()
+  }
+  let ws = optional(text_column(made, "ws")).unwrap_or(field(cloud, "workspace"))
+  let channel = text_column(made, "channel")
+  Ok(opened_answer(OpenedChat::{
+    session: child,
+    link: peer_chat_link(cloud, ws, child),
+    thread: if channel == "" { child } else { channel + "/" + text_column(made, "thread_ts") },
+    station: "",
+    led: led,
+    warning: None,
+  }, again=true))
+}
+
+// The existing record for `(session, key)` opened from this station, local or cross-station.
+// Checked before auto-placement so a retry never opens a second chat on another station.
+fn opened_record(db : sql_db::Db, cloud : base_codec::Json, session : String, key : String) -> Result[OpenedRecord, sql_db::SqlError] {
+  if key == "" { return Ok(OpenedNone) }
+  let row = match db.first(
+    "SELECT child_station,child,led FROM opened_chats WHERE parent_station='' AND parent=?1 AND key=?2 ORDER BY CASE WHEN child_station='' THEN 0 ELSE 1 END, created_at ASC LIMIT 1",
+    [base_codec::json_str(session), base_codec::json_str(key)],
+  )? {
+    Some(r) => r
+    None => return Ok(OpenedNone)
+  }
+  let child_station = text_column(row, "child_station").trim()
+  let child = text_column(row, "child")
+  let led = match sql_db::row_val(row, "led") { Num(n, _) => n != 0.0; _ => false }
+  if child_station == "" {
+    Ok(OpenedLocal(opened_local_answer(db, cloud, child, led)?))
+  } else {
+    Ok(OpenedRemote(child_station))
+  }
+}
+
 // The answer for a chat this key opened here before; None where it opened none.
 fn opened_before(db : sql_db::Db, cloud : base_codec::Json, session : String, key : String) -> Result[Option[String], sql_db::SqlError] {
   if key == "" { return Ok(None) }
@@ -67,20 +112,8 @@ fn opened_before(db : sql_db::Db, cloud : base_codec::Json, session : String, ke
     None => return Ok(None)
   }
   let child = text_column(row, "child")
-  let made = match db.first("SELECT COALESCE(s.ws,'') AS ws,t.channel,t.thread_ts FROM sessions s LEFT JOIN threads t ON t.home=s.key WHERE s.key=?1 ORDER BY t.id DESC LIMIT 1", [base_codec::json_str(child)])? {
-    Some(r) => r
-    None => Map::new()
-  }
-  let ws = optional(text_column(made, "ws")).unwrap_or(field(cloud, "workspace"))
-  let channel = text_column(made, "channel")
-  Ok(Some(opened_answer(OpenedChat::{
-    session: child,
-    link: peer_chat_link(cloud, ws, child),
-    thread: if channel == "" { child } else { channel + "/" + text_column(made, "thread_ts") },
-    station: "",
-    led: match sql_db::row_val(row, "led") { Num(n, _) => n != 0.0; _ => false },
-    warning: None,
-  }, again=true)))
+  let led = match sql_db::row_val(row, "led") { Num(n, _) => n != 0.0; _ => false }
+  Ok(Some(opened_local_answer(db, cloud, child, led)?))
 }
 
 // Says in the opener's chat, for people, that it opened a chat (`sayOpened`): kept in the store and said in the platform

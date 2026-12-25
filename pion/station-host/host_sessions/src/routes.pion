@@ -219,6 +219,8 @@ pub enum Request {
   HeldEnded(String, String, Bool)
   // Where the scheduler placed a station_task with no station named (scheduling_task.pion): sent there, or refused.
   TaskPlaced(TaskPlaced)
+  // Where the scheduler placed a chat_create with no station named or "auto" (scheduling_chat_create.pion).
+  ChatPlaced(ChatPlaced)
   // A proposed scheduling policy compared with the one that stands (scheduling_tool.pion).
   SchedCompared(SchedCompared)
   // Labels and shares: a card to post, a confirmed card's change to make, or its agent told (label_share_card.pion).

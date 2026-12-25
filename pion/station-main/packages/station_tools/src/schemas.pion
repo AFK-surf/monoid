@@ -371,7 +371,7 @@ fn append_chat_tools(out : Array[ToolDecl]) -> Unit {
           ("key", s_str("Your name for it: the same key again gives the same chat.")),
           ("text", s_str("The first message, standing on its own: what its agent is to do and what it needs for it (it does not see your chat). Markdown.")),
           ("title", s_str("The chat's name, in their language (up to 120 characters); left out, its agent names it.")),
-          ("station", s_str("Another station of the workspace to open it on (name or id). Left out: this station.")),
+          ("station", s_str("Station name/id, \"auto\" (omit: auto-place), or \"here\".")),
           ("runtime", s_str_enum(runtime_kinds(), "Runtime (dsh: DeepSeek Harness, grok, cursor, devin, hermes, agy: Antigravity CLI, pi, copilot, kiro, fx, vibe: Mistral Vibe, mar: Monoid Agent Runtime). Model alone uses opener's runtime.")),
           ("profile", s_str("Profile ID or unique name.")),
           ("model", s_str("Full model ID (e.g. gpt-6.2-astra). Omitted: the person's clearly most-used model, of runtime if given.")),

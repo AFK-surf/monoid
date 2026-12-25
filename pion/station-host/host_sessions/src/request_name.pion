@@ -93,6 +93,7 @@ fn request_name(req : Request) -> String {
     Request::TierDecided(_) => "TierDecided"
     Request::HeldEnded(_, _, _) => "HeldEnded"
     Request::TaskPlaced(_) => "TaskPlaced"
+    Request::ChatPlaced(_) => "ChatPlaced"
     Request::SchedCompared(_) => "SchedCompared"
     Request::LabelShare(_) => "LabelShare"
     Request::CcDone(_) => "CcDone"
