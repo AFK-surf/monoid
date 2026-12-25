@@ -22,6 +22,7 @@ fn reset_heal(s : State) -> Unit {
   s.heal_delay = s.times.heal_backoff
   s.heal_retry_at = never
   s.heal_retry_delay = s.times.heal_retry
+  s.healed_at = never
 }
 
 fn heal_retry_cap(s : State) -> Int64 {
@@ -47,7 +48,11 @@ fn enter_self_heal(w : World, s : State, t : Int64) -> Unit {
     let _ = put(file, "{\"pid\":" + pid().to_string() + ",\"startedAt\":0,\"version\":\"\",\"handoff\":1,\"drain\":1,\"channel\":1,\"renew\":1}\n")
   }
   let path = heal_path(w, s.c)
-  if s.heal_retry_at == never && s.times.heal_retry > 0L { let _ = schedule_heal_retry(s, t) }
+  if s.heal_retry_at == never && s.times.heal_retry > 0L {
+    if s.healed_at != never && t - s.healed_at >= heal_retry_cap(s) { s.heal_retry_delay = s.times.heal_retry }
+    s.healed_at = never
+    let _ = schedule_heal_retry(s, t)
+  }
   s.heal_app_stamp = stamp(path)
   s.heal_at = t + s.heal_delay
   event(w, s, "engine_self_heal_waiting", "\"delayMs\":" + s.heal_delay.to_string() + ",\"pionVersion\":" + quote(release_version(w, path)))
@@ -75,7 +80,11 @@ fn finish_heal_retry(w : World, s : State, a : Child) -> Unit {
   forget(s.c.run + "engine-circuit-breaker.json")
   s.c.latch = ""
   s.c.durable = false
+  // (a release that serves a minute and crashes again would else be tried each minute without an end)
+  let wait = s.heal_retry_delay
   reset_heal(s)
+  s.heal_retry_delay = wait
+  s.healed_at = now()
   info("Pion " + a.engine.version + " is stable after self-heal")
   event(w, s, "engine_self_heal_recovered", "\"pionVersion\":" + quote(a.engine.version))
 }

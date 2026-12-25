@@ -88,7 +88,14 @@ test "same-version trials keep the breaker through publication and back off inde
   debug_assert(c.durable && c.latch == record && read(w, file) == record, "breaker unchanged")
   finish_heal_retry(w, s, a)
   debug_assert(!a.heal_trial && !fs_exists(w, file) && c.latch == "" && !c.durable, "recovered")
-  debug_assert(s.heal_retry_at == never && s.heal_retry_delay == 900000L && s.heal_delay == 60000L, "reset")
+  debug_assert(s.heal_retry_at == never && s.heal_retry_delay == 3600000L && s.heal_delay == 60000L, "reset, but for the wait")
+  let soon = s.healed_at + 60000L
+  enter_self_heal(w, s, soon)
+  debug_assert(s.heal_retry_at == soon + 3600000L, "down again soon: the wait it had")
+  finish_heal_retry(w, s, a)
+  let late = s.healed_at + 3600000L
+  enter_self_heal(w, s, late)
+  debug_assert(s.heal_retry_at == late + 900000L && s.heal_retry_delay == 1800000L, "held for an hour: from the start")
   debug_assert(read(w, run + "launcher-events.jsonl").contains("engine_self_heal_recovered"), "recovery event")
   let disabled = initial(c, fixture().ports, fixture_with_retry(0L).times, "", never)
   enter_self_heal(w, disabled, 0L)
@@ -96,6 +103,30 @@ test "same-version trials keep the breaker through publication and back off inde
   debug_assert(schedule_heal_retry(disabled, 1L) == 0L && disabled.heal_retry_at == never, "disabled")
   forget(run + "station.json")
   forget(run + "launcher-events.jsonl")
+}
+
+test "nothing to run: tried again after a minute, then after twice as long each time, an hour at most" (w : World) {
+  let tm = times(w)
+  let s = initial(fixture().c, fixture().ports, tm, "", never)
+  let waits : Array[String] = []
+  for _ in 0..<8 { waits.push((schedule_heal_retry(s, 0L) / 60000L).to_string()) }
+  debug_assert(waits.join(",") == "1,2,4,8,16,32,60,60", waits.join(","))
+  // (with a last good Pion serving, the release's is tried again as seldom as before)
+  debug_assert(tm.stall_retry == 3600000L && tm.stall_retry_max == 86400000L, "beside a serving one")
+}
+
+test "events: the self-heal's own make room before what led there" {
+  let line = fn(kind : String, i : Int) -> String { "{\"at\":" + i.to_string() + ",\"kind\":\"" + kind + "\"}" }
+  let lines : Array[String] = []
+  for i in 0..<4 { lines.push(line("node_crashed", i)) }
+  for i in 4..<60 { lines.push(line("engine_self_heal_checked", i)) }
+  let kept = kept_events(lines.join("\n") + "\n")
+  debug_assert(kept.length() == 49 && kept[0] == lines[0] && kept[3] == lines[3] && kept[4] == lines[15] && kept[48] == lines[59], "the crashes and the newest")
+  let crashes : Array[String] = []
+  for i in 0..<60 { crashes.push(line("node_crashed", i)) }
+  let last = kept_events(crashes.join("\n"))
+  debug_assert(last.length() == 49 && last[0] == crashes[11] && last[48] == crashes[59], "the newest")
+  debug_assert(kept_events("").length() == 0 && kept_events(lines[0]).length() == 1, "few")
 }
 
 test "self-heal selects a localized installer for the host" {

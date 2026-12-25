@@ -2086,7 +2086,7 @@ fn a_pion_that_crash_loops_waits_and_serves_again_whatever_the_breaker_or_config
         let mut station = Station::new(name);
         write_config(&station, config);
         install_planned_pion_station(&station, "0.2.0", "crash crash crash");
-        let times = "backoff=10,backoff_max=20,stable=100";
+        let times = "backoff=10,backoff_max=20,stable=100,heal_retry=600000";
         station.start(times);
         waits_to_heal(&station, 1);
         let mut record = breaker_record(&station).unwrap();

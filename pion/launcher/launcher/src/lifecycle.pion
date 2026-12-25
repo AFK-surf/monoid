@@ -85,6 +85,8 @@ struct State {
   mut heal_delay : Int64
   mut heal_retry_at : Int64
   mut heal_retry_delay : Int64
+  // When a trial last held, `never` with a new release: what fails again soon after goes on from the wait it had.
+  mut healed_at : Int64
   mut heal_installing : Bool
   mut heal_install_deadline : Int64
   mut heal_poll : Int64

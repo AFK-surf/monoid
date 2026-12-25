@@ -26,7 +26,7 @@ fn explained(said : json::JsonValue, record : json::JsonValue, trips : Int, wall
     if trips > 0 { out.push(say("It stalled repeatedly not long ago and was put back on Pion.", "它不久前反复卡住过，已经自动换回 Pion 版。")) }
     return out.join("\n")
   }
-  let retries = say("It tries Pion again by itself, within an hour at most, and looks for updates meanwhile.", "它会自动重试 Pion 版，最长隔 1 小时一次，同时检查更新。")
+  let retries = say("It tries Pion again by itself: about a minute after it stopped, then after twice as long each time, an hour at most. It looks for updates meanwhile.", "它会自动重试 Pion 版：停下后约 1 分钟先试一次，之后每次间隔翻倍，最长 1 小时；同时检查更新。")
   if kind == "node" {
     out.push(say("Nothing to do: it changes to Pion by itself the next time it is restarted or updated.", "不用做什么：下次重启或更新时会自动换到 Pion 版。"))
   } else if stall_record(record) {

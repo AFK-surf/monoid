@@ -33,6 +33,7 @@ class Machine {
   readonly run = join(this.data, "run");
   readonly latch = join(this.run, "engine-circuit-breaker.json");
   said = "";
+  readonly notes: string[] = [];
   child: ChildProcess | undefined;
   private ended: Promise<number | null> = Promise.resolve(null);
   private checks = new Set<() => void>();
@@ -143,6 +144,7 @@ class Machine {
   async end(t: { diagnostic: (s: string) => void }) {
     const code = await this.stop();
     const events = read(join(this.run, "launcher-events.jsonl")).split("\n").filter(Boolean).map((l) => JSON.parse(l).kind);
+    for (const note of this.notes) t.diagnostic(note);
     t.diagnostic(`took over: ${this.pids().length}; events: ${events.join(" → ")}`);
     assert.equal(code, 0, this.tail());
     assert.doesNotMatch(this.said, /\bNode\b/, "Node is never named, nor looked for");
@@ -192,6 +194,38 @@ machine("no Node: both Pions crash, the launcher waits, tries again and the stat
   await m.serving(before + 7, "0.1.9701");
   await m.when("healed", () => m.events("engine_self_heal_recovered").length > 0);
   assert.ok(!existsSync(m.latch), "nothing held any more");
+});
+
+machine("no Node: a new installation, no release before it, serves again by itself after its first starts fail", async (m) => {
+  m.install(9700);
+  m.start();
+  await m.crashes(3);
+  // (read as it is written: a station that starts takes the events with it)
+  const down = await m.when("waiting to heal", () => m.events("engine_self_heal_waiting")[0]?.at);
+  assert.equal(json(m.latch).fallbackEngine, "none", m.tail());
+  assert.ok(!existsSync(join(m.run, "pion-last-good")), "nothing to fall back to");
+  const tries = () => m.said.split("with the circuit breaker open").length - 1;
+  const first = await m.when("tried again", () => tries() > 0 && Date.now()) - down;
+  m.crash(await m.when("the first try to crash", () => m.pids()[3]));
+  const second = await m.when("tried once more", () => tries() > 1 && Date.now()) - down;
+  await m.serving(4, "0.1.9700");
+  m.notes.push(`from no service: tried again after ${first} ms and ${second} ms, serving after ${Date.now() - down} ms`);
+  await m.when("healed", () => m.events("engine_self_heal_recovered").length > 0);
+  assert.equal(tries(), 2, m.tail());
+  assert.ok(!existsSync(m.latch), "nothing held any more");
+});
+
+machine("no Node: an update put in place while the launcher waits is started at once", async (m) => {
+  m.install(9700, { broken: true });
+  // (each wait of its own longer than this test may last)
+  m.start({ STILLFAIL_LAUNCHER_TIMES: "stable=1500,heal_backoff=3600000,heal_backoff_max=3600000,heal_retry=3600000" });
+  await m.when("waiting to heal", () => m.events("engine_self_heal_waiting").length > 0);
+  m.install(9701);
+  const at = Date.now();
+  // as the installer says it, once the app is in place
+  m.child!.kill("SIGUSR2");
+  await m.serving(0, "0.1.9701");
+  m.notes.push(`serving ${Date.now() - at} ms after the update`);
 });
 
 machine("no Node: neither Pion runs, a repaired release is started as it is put in place", async (m) => {

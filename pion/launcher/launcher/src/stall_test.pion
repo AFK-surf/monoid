@@ -73,8 +73,12 @@ test "nothing else to run: the self-heal's own retries, further apart as stalls 
   let a = pion_child(101, "pion", "2")
   for i in 0..<5 { let _ = stall(w, s, a, minutes(i), "") }
   debug_assert(str(breaker(s.c.latch), "fallbackEngine") == "none" && s.heal_retry_delay == 900000L, "15 minutes")
+  // (a try that held since, however long, does not make it start over)
+  s.healed_at = minutes(5)
   for i in 0..<5 { let _ = stall(w, s, a, minutes(200 + i), "") }
-  debug_assert(s.heal_retry_delay == 1800000L, "30 minutes")
+  enter_self_heal(w, s, minutes(205))
+  debug_assert(s.heal_retry_at == minutes(235), "30 minutes")
+  s.heal_retry_at = never
   for i in 0..<20 { let _ = stall(w, s, a, minutes(400 + i), "") }
   debug_assert(s.heal_retry_delay == 3600000L, "at most an hour")
   tidy(s)

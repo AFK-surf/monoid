@@ -360,6 +360,7 @@ fn initial(c : Config, p : Ports, tm : Times, own : String, parent_at : Int64) -
     heal_delay : tm.heal_backoff,
     heal_retry_at : never,
     heal_retry_delay : tm.heal_retry,
+    healed_at : never,
     heal_installing : false,
     heal_install_deadline : never,
     heal_poll : never,
