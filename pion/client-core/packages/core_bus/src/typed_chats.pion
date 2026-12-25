@@ -55,6 +55,8 @@ pub enum TypedView {
   StationNet(TypedStationNet)
   StationDiag(TypedStationDiag)
   Hub(TypedHubView)
+  Doing(TypedDoingView)
+  Downloads(TypedDownloadsView)
   Station(TypedStationView)
   StationPart(TypedStationPartView)
 }
@@ -965,6 +967,8 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::StationNet(x), TypedView::StationNet(y)) => x == y
     (TypedView::StationDiag(x), TypedView::StationDiag(y)) => x == y
     (TypedView::Hub(x), TypedView::Hub(y)) => x == y
+    (TypedView::Doing(x), TypedView::Doing(y)) => x == y
+    (TypedView::Downloads(x), TypedView::Downloads(y)) => x == y
     (TypedView::Station(x), TypedView::Station(y)) => typed_station_same(x, y)
     (TypedView::StationPart(x), TypedView::StationPart(y)) => typed_station_part_same(x, y)
     _ => false

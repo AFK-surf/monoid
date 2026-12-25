@@ -938,7 +938,7 @@ test "S3 snapshot writes forward the version and refresh the overview when refus
     if force != "" {
       let doing = DoingTracker::new()
       let _ = doing.start("copies.setSettings", parsed, 0L)
-      let projected = base_codec::json_stringify(doing.value(fn(_) { false }))
+      let projected = doing_said(doing)
       cc_calls_ops_must(projected.contains(station) && !projected.contains("forceRemoveToken") && !projected.contains(token), "doing must omit the token")
     }
     match ops_request("copies.setSettings", parsed) {

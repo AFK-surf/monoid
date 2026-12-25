@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "hostapi"
 import "settings"
 import "sf"
@@ -12,7 +13,11 @@ fn video_test_file() -> Attachment {
 fn video_test_row(state : String, start? : Int) -> codec::Json {
   let at = start.unwrap_or(7)
   let active = state != "failed"
-  op_json("{\"station\":\"ws/st\",\"key\":\"chat\",\"name\":\"42-Clip.mp4\",\"title\":\"Clip.mp4\",\"size\":6,\"id\":\"movie\",\"startedAt\":\{at},\"state\":\"\{state}\",\"active\":\{active}}")
+  op_json("{\"station\":\"ws/st\",\"key\":\"chat\",\"name\":\"42-Clip.mp4\",\"title\":\"Clip.mp4\",\"size\":6,\"loaded\":0,\"progress\":0,\"statusText\":\"\",\"id\":\"movie\",\"startedAt\":\{at},\"state\":\"\{state}\",\"active\":\{active}}")
+}
+
+fn video_test_listed(row : codec::Json) -> ImmArray[core_bus::TypedDownload] {
+  downloads_view_of(Some(codec::Json::Object(collections::ordered_map_from_array([("downloads", codec::Json::Array([row]))])))).0
 }
 
 fn video_test_start() -> codec::Json {
@@ -85,7 +90,7 @@ test "copy video saves all chunks and joins a download even before start answers
   t.clipboard_available_files(["/Downloads/Clip.mp4"])
   video_test_press(src)
   if saved_paths_raw.get(key) is Some(_) { panic("retained a missing file") }
-  take_ready(src, [video_test_row("ready")])
+  take_ready(src, video_test_listed(video_test_row("ready")))
   t.draw()
   t.draw()
   if offsets != [0.0, 3.0] || t.kept() != [("Clip.mp4", "video/mp4", "abcdef".to_bytes())] { panic("incomplete save") }
@@ -109,14 +114,14 @@ test "copy video ignores cancelled and replaced reads even when ids are reused" 
       }
     }), read_bytes: fn(_, _, done) { pending.push(done) } }
     video_test_press(src)
-    take_ready(src, [video_test_row("ready")])
+    take_ready(src, video_test_listed(video_test_row("ready")))
     let head = op_json("{\"total\":6}")
     (pending[0])(Ok((head, "abc".to_bytes())))
     match stop {
       "reset" => downloads_reset()
       "cancel" => download_cancel(src, "movie")
-      "gone" => take_ready(src, [])
-      _ => take_ready(src, [video_test_row("ready", start=9)])
+      "gone" => take_ready(src, ImmArray::new())
+      _ => take_ready(src, video_test_listed(video_test_row("ready", start=9)))
     }
     (pending[1])(Ok((head, "def".to_bytes())))
     if downloads.copy is Some(_) || !t.kept().is_empty() || t.clipboard_writes() != 0 { panic(stop) }
@@ -142,15 +147,15 @@ test "copy video refuses superseded starts, clipboard changes, failures and canc
   if downloads.copy is None { panic("an old start displaced the latest") }
   let before = toast_words()
   hostapi::clipboard_set("later")
-  video_copy_saved(("movie", 7.0), "/Downloads/Clip.mp4")
+  video_copy_saved(("movie", 7L), "/Downloads/Clip.mp4")
   if t.clipboard() != "later" || downloads.copy is Some(_) || toast_words() != before { panic("clipboard changed") }
   video_test_press(src)
   download_cancel(src, "movie")
   (replies[2])(Ok(video_test_start()))
-  video_copy_saved(("movie", 7.0), "/new.mp4")
+  video_copy_saved(("movie", 7L), "/new.mp4")
   if downloads.copy is Some(_) || t.clipboard() != "later" { panic("cancelled") }
   video_test_press(src)
-  take_ready(src, [video_test_row("failed")])
+  take_ready(src, video_test_listed(video_test_row("failed")))
   (replies[3])(Ok(video_test_start()))
   if downloads.copy is Some(_) { panic("failure before start") }
   video_test_press(src)
@@ -192,11 +197,11 @@ test "copy video joins an active transfer and ignores only a retry's previous fa
       }
     })
     video_test_press(src)
-    take_ready(src, [prior])
+    take_ready(src, video_test_listed(prior))
     if starts.length() != (if state == "going" { 0 } else { 1 }) || downloads.copy is None { panic("wrong start count or rejected retry") }
-    take_ready(src, [video_test_row("going")])
-    take_ready(src, [video_test_row("failed")])
-    video_copy_saved(("movie", 7.0), "/later.mp4")
+    take_ready(src, video_test_listed(video_test_row("going")))
+    take_ready(src, video_test_listed(video_test_row("failed")))
+    video_copy_saved(("movie", 7L), "/later.mp4")
     if downloads.copy is Some(_) || t.clipboard_writes() != 0 { panic("failed download copied on retry") }
     t.dispose()
   }
@@ -274,7 +279,7 @@ test "copy video on Linux asks once for another press when the clipboard generat
   t.app_state(true, false)
   hostapi::clipboard_set("same")
   t.app_state(true, true)
-  take_ready(src, [video_test_row("ready")])
+  take_ready(src, video_test_listed(video_test_row("ready")))
   t.draw()
   t.draw()
   if saved != ["/Downloads/Clip.mp4"] { panic("missing local file") }

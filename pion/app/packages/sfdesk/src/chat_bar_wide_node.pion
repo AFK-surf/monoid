@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "motion"
 import "paint"
 import "settings"
@@ -552,25 +553,13 @@ fn wide_crumb_drop(v : view::View) -> Double {
 fn wide_bar_title(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, view : () -> Option[sfbase::ChatView], across : () -> Double, tips : sf::TipLayer) -> Unit {
   // (a rename of this chat: by the session the page names it by, or by its thread, as its "…" names it by its row's:
   // a chat a new chat's page became is named by the key it was sent under all along, its row by its station's session)
-  let ours = fn(d : Option[codec::Json]) {
-    let p = settings::field(d, "params")
-    settings::text(d, "call") == "chat.rename" &&
-    settings::text(p, "station") == r.station &&
-    (settings::text(p, "session") == r.session ||
-      (match (sfbase::opt_number(p, "thread"), view()) {
-        (Some(th), Some(v)) => v.thread == Some(th)
-        _ => false
-    }))
+  let ours = fn(d : core_bus::TypedDoing) {
+    d.call == "chat.rename" &&
+    d.params.get("station") == r.station &&
+    (d.params.get("session") == r.session || view() is Some(v) && v.thread is Some(th) && d.params.get("thread") == th.to_int64().to_string())
   }
   let renaming = fn() {
-    let mut renaming = ""
-    for d in settings::items(src.topic("doing", collections::ordered_map_new()).get().value, "doing") {
-      let dv = Some(d)
-      if settings::text(dv, "stage") != "failed" && ours(dv) {
-        renaming = settings::text(settings::field(dv, "params"), "title")
-      }
-    }
-    renaming
+    match settings::doing_among(sfbase::doing_now(src), ours) { Some(d) => d.params.get("title"); Option::None => "" }
   }
   // (what shows: the one going while one goes)
   let title = fn() {
@@ -583,7 +572,7 @@ fn wide_bar_title(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, v
       now => now
     }
   }
-  let failed = fn() { sfbase::core_failed_of(src, fn(d) { ours(Some(d)) }) }
+  let failed = fn() { settings::failed_among(sfbase::doing_now(src), ours) }
   // (the notification center's few keys leave it all the room between them)
   let alone_in = row.lent(sfbase::standalone_chat_lent)
   let centered = fn() { alone_in is Some(wid) && window_center_bar(src, wid) }

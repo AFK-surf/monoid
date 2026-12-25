@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "paint"
 import "pixels"
 import "sf"
@@ -15464,5 +15465,10 @@ pub let station_net_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus
 
 /// A workspace's Hub (`hub`), read so too.
 pub let hub_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedHubView]] = signals::ref_new(fn(_) { Option::None })
+
+/// What the core has under way (`doing`), and what was opened and let go being brought (`downloads`' `keeping`), read so too.
+pub let doing_read : signals::Ref[(Option[codec::Json]) -> ImmArray[core_bus::TypedDoing]] = signals::ref_new(fn(_) { ImmArray::new() })
+
+pub let keeping_read : signals::Ref[(Option[codec::Json]) -> ImmArray[core_bus::TypedKeeping]] = signals::ref_new(fn(_) { ImmArray::new() })
 
 pub let pending_logins_read : signals::Ref[(Option[codec::Json]) -> Option[ImmArray[core_bus::TypedPendingLogin]]] = signals::ref_new(fn(_) { Option::None })

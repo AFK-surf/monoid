@@ -56,6 +56,11 @@ fn fl_chat_range(core : ClientCore, key : String, name : String) -> Int {
   core.station_files.chat_parts.active("[\"" + DL_ST + "\",\"" + key + "\",\"" + name + "\"]")
 }
 
+/// Opened in the chat of session `s`.
+fn fl_from(s : String) -> core_bus::TypedKeptFrom {
+  core_bus::TypedKeptFrom::{ thread: None, session: Some(s), file: None, root: None, path: None }
+}
+
 test "fill: a chat's file opened and let go is brought as nothing is waited on, a quiet part, kept, and listed while it comes" {
   let rt = effect::Runtime::new()
   let st = FileStation::new()
@@ -71,7 +76,7 @@ test "fill: a chat's file opened and let go is brought as nothing is waited on, 
   fl_must(core.waited().count() == 0, "the core's own read is not waited on")
   let listed = dl_list(core, 90)
   fl_must(listed.contains("\"keeping\":[{\"id\":") && listed.contains("\"state\":\"going\"") && listed.contains("后台缓存 10% · 100 B"), "listed while it comes: " + listed)
-  fl_must(listed.contains("\"from\":{\"session\":\"k1\"}") && listed.contains("\"title\":\"v.mp4\"") && !listed.contains("still.jpg"), "where it was opened, nothing else: " + listed)
+  fl_must(listed.contains("\"from\":{\"thread\":null,\"session\":\"k1\",\"file\":null,\"root\":null,\"path\":null}") && listed.contains("\"title\":\"v.mp4\"") && !listed.contains("still.jpg"), "where it was opened, nothing else: " + listed)
   st.part(100L, None, dl_bytes(10L, 90L))
   let _ = rt.run_ready()
   fl_must(kept.kept_bytes(id) == 100L, "all of it kept")
@@ -187,7 +192,7 @@ test "fill: one given way is started by a person and comes at once; all stopped 
   // the prefs turned off: one opened and let go is not brought
   let other = chat_kept_id(DL_ST, "k4", "c.mp4")
   core.drive_kept.keep_k(other, "chat", 0L, 100L, "video/mp4", 0L, dl_bytes(0L, 10L), fn() -> Unit {})
-  core.drive_kept.note_from(other, base_codec::json_obj([("session", base_codec::json_str("k4"))]))
+  core.drive_kept.note_from(other, fl_from("k4"))
   let _ = dl_call(core, 4, "prefs.set", "{\"fillOff\":true}")
   fl_reply_at(st, 0, 5L, Some(1L), dl_bytes(0L, 5L))
   let _ = rt.run_ready()
@@ -466,7 +471,7 @@ test "fill R2: what waits for a request to begin is let go as each part ends, an
   // a request out and something waiting on it: let go with the account
   let c = chat_kept_id(DL_ST, "k1", "x.mp4")
   core.drive_kept.keep_k(c, "chat", 0L, 100L, "video/mp4", 0L, dl_bytes(0L, 10L), fn() -> Unit {})
-  core.drive_kept.note_from(c, base_codec::json_obj([("session", base_codec::json_str("k1"))]))
+  core.drive_kept.note_from(c, fl_from("k1"))
   let _ = c
   core.fill_poke()
   let _ = rt.run_ready()
@@ -640,7 +645,7 @@ test "fill scale gate: 12 vs 120 fill_station_back calls run 0 sync SQL, coalesc
     fl_hub_carried(core, [false])
     let pending_a = chat_kept_id(DL_ST, "k1", "pending.mp4")
     core.drive_kept.keep_k(pending_a, "chat", 0L, 100L, "video/mp4", 0L, dl_bytes(0L, 10L), fn() -> Unit {})
-    core.drive_kept.note_from(pending_a, base_codec::json_obj([("session", base_codec::json_str("k1"))]))
+    core.drive_kept.note_from(pending_a, fl_from("k1"))
     core.downloads_resume()
     let _ = rt.run_ready()
     fl_must(core.fill.list.length() == 1 && core.fill.poked.is_some(), "non-empty queue parked")
@@ -674,7 +679,7 @@ test "fill scale gate: 12 vs 120 fill_station_back calls run 0 sync SQL, coalesc
     fl_hub_carried(corem, [false])
     let pm = chat_kept_id(DL_ST, "k1", "pending.mp4")
     corem.drive_kept.keep_k(pm, "chat", 0L, 100L, "video/mp4", 0L, dl_bytes(0L, 10L), fn() -> Unit {})
-    corem.drive_kept.note_from(pm, base_codec::json_obj([("session", base_codec::json_str("k1"))]))
+    corem.drive_kept.note_from(pm, fl_from("k1"))
     corem.downloads_resume()
     let _ = rtm.run_ready()
     fl_must(corem.fill.list.length() == 1 && corem.fill.poked.is_some(), "mid-wave fixture ready for " + n.to_string())
@@ -714,7 +719,7 @@ test "fill: virtual clock advancing past FILL_RECENT_MS evicts expired non-wante
   fl_hub_carried(core, up)
   let id = chat_kept_id(DL_ST, "k1", "old-cold.mp4")
   core.drive_kept.keep_k(id, "chat", 0L, 100L, "video/mp4", 0L, dl_bytes(0L, 10L), fn() -> Unit {})
-  core.drive_kept.note_from(id, base_codec::json_obj([("session", base_codec::json_str("k1"))]))
+  core.drive_kept.note_from(id, fl_from("k1"))
   core.downloads_resume()
   let _ = rt.run_ready()
   fl_must(core.fill.list.length() == 1 && core.fill.poked.is_some(), "cold non-wanted item queued")
@@ -740,7 +745,7 @@ test "fill: transient KEPT_ORIGIN_OF read error recovers on fill_station_back wi
   core.drive_kept = fault_kept
   let id = chat_kept_id(DL_ST, "k1", "origin-err.mp4")
   core.drive_kept.keep_k(id, "chat", 0L, 100L, "video/mp4", 0L, dl_bytes(0L, 10L), fn() -> Unit {})
-  core.drive_kept.note_from(id, base_codec::json_obj([("session", base_codec::json_str("k1"))]))
+  core.drive_kept.note_from(id, fl_from("k1"))
 
   fail_origin[0] = true
   core.downloads_resume()
@@ -807,7 +812,7 @@ test "fill: wall-clock rollback re-admits expired candidate on fill_station_back
   fl_hub_carried(core, up)
   let id = chat_kept_id(DL_ST, "k1", "rollback.mp4")
   core.drive_kept.keep_k(id, "chat", 0L, 100L, "video/mp4", 0L, dl_bytes(0L, 10L), fn() -> Unit {})
-  core.drive_kept.note_from(id, base_codec::json_obj([("session", base_codec::json_str("k1"))]))
+  core.drive_kept.note_from(id, fl_from("k1"))
   core.downloads_resume()
   let _ = rt.run_ready()
   fl_must(core.fill.list.length() == 1 && core.fill.poked.is_some(), "initially queued")
@@ -835,7 +840,7 @@ test "fill: late prefs_override turning fillOff false without fill_poke is picke
   core.set_prefs_override(Some(base_codec::json_obj([("fillOff", base_codec::json_bool(true))])))
   let id = chat_kept_id(DL_ST, "k1", "late-prefs.mp4")
   core.drive_kept.keep_k(id, "chat", 0L, 100L, "video/mp4", 0L, dl_bytes(0L, 10L), fn() -> Unit {})
-  core.drive_kept.note_from(id, base_codec::json_obj([("session", base_codec::json_str("k1"))]))
+  core.drive_kept.note_from(id, fl_from("k1"))
   core.downloads_resume()
   let _ = rt.run_ready()
   fl_must(core.fill.list.length() == 0 && st.seen.length() == 0 && core.fill.poked.is_some(), "fillOff=true leaves queue empty and parked")
@@ -861,7 +866,7 @@ test "fill: fill_station_back recovers after transient unfinished SQL error with
   core.drive_kept = fault_kept
   let id = chat_kept_id(DL_ST, "k1", "recover.mp4")
   core.drive_kept.keep_k(id, "chat", 0L, 100L, "video/mp4", 0L, dl_bytes(0L, 10L), fn() -> Unit {})
-  core.drive_kept.note_from(id, base_codec::json_obj([("session", base_codec::json_str("k1"))]))
+  core.drive_kept.note_from(id, fl_from("k1"))
 
   fail_rows[0] = true
   core.downloads_resume()
@@ -934,7 +939,7 @@ test "fill: away station recovery defers downloads push and SQL out of fill_stat
   // Seed an unfinished fill file while DL_ST is marked away so fill parks in waiting state.
   let fill_id = chat_kept_id(DL_ST, "k1", "away-sub.mp4")
   core.drive_kept.keep_k(fill_id, "chat", 0L, 100L, "video/mp4", 0L, dl_bytes(0L, 10L), fn() -> Unit {})
-  core.drive_kept.note_from(fill_id, base_codec::json_obj([("session", base_codec::json_str("k1"))]))
+  core.drive_kept.note_from(fill_id, fl_from("k1"))
   core.fill.away.set(DL_ST, true)
   core.downloads_resume()
   let _ = rt.run_ready()
@@ -1035,7 +1040,7 @@ test "fill: a station without parts wakes fill after its whole reply succeeds or
     // A separate unfinished file makes the wake observable even on a successful whole reply.
     let other = chat_kept_id(DL_ST, "k1", "v.mp4")
     core.drive_kept.keep_k(other, "chat", 0L, 100L, "video/mp4", 0L, dl_bytes(0L, 10L), fn() -> Unit {})
-    core.drive_kept.note_from(other, base_codec::json_obj([("session", base_codec::json_str("k1"))]))
+    core.drive_kept.note_from(other, fl_from("k1"))
     let _ = rt.run_ready()
     fl_must(dl_list(core, 90).contains("\"keeping\":[]"), "fill still parked")
     st.reply(status, [("content-type", "text/plain")], dl_bytes(0L, 200L))

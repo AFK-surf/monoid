@@ -587,28 +587,6 @@ pub fn ClientCore::current_notify_state(self : ClientCore) -> views::NotifyState
   }
 }
 
-/// Project `doing` topic items from `self.doing` into `views::DoingItemInput`.
-pub fn ClientCore::current_doing_inputs(self : ClientCore) -> Array[views::DoingItemInput] {
-  let raw = self.doing.entries_snapshot()
-  let out : Array[views::DoingItemInput] = []
-  for i in 0..<raw.length() {
-    let e = raw[i]
-    let stage = match e.failed {
-      Some(_) => "failed"
-      None => "running"
-    }
-    out.push(views::DoingItemInput::{
-      call: e.call,
-      params: e.params,
-      since: e.since,
-      stage: stage,
-      error: e.failed,
-      note: None,
-    })
-  }
-  out
-}
-
 /// Configure optional host persistence hook invoked after `prefs.set` persists to SQLite.
 pub fn ClientCore::set_on_prefs_saved(
   self : ClientCore,

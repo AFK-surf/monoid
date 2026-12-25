@@ -85,6 +85,8 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::StationNet(_)) => "stationNet;" + head.stringify()
     Some(core_bus::TypedView::StationDiag(_)) => "stationDiag;" + head.stringify()
     Some(core_bus::TypedView::Hub(_)) => "hub;" + head.stringify()
+    Some(core_bus::TypedView::Doing(_)) => "doing;" + head.stringify()
+    Some(core_bus::TypedView::Downloads(_)) => "downloads;" + head.stringify()
     None => "untyped;" + head.stringify()
   }
 }

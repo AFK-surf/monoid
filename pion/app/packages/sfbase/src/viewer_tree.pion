@@ -2072,7 +2072,7 @@ fn image_tools(row : view::View, src : Source, vw : Viewer, ink : () -> sf::View
     watch_focus(sf::tool_node(r, fn() {
       let saving = vw.bytes.get() is Some(_) || ((vw.told_of() || vw.flows()) && !vw.asked_now())
       sf::ToolSaid::{ icon: "download", label: sf::t("web-main.preview.download"), on: false, disabled: !saving }
-    }, ink, corner, fn() { vw.save_tree() }, tip=tips, progress=fn() { if downloading(dl()) { Some(settings::number(dl(), "progress")) } else { Option::None } }, loc="src/sfbase/viewer_tree.pion@stillfail"))
+    }, ink, corner, fn() { vw.save_tree() }, tip=tips, progress=fn() { match dl() { Some(d) if d.active => Some(d.progress); _ => Option::None } }, loc="src/sfbase/viewer_tree.pion@stillfail"))
   }, loc="src/sfbase/viewer_tree.pion@stillfail")
 }
 
@@ -2542,18 +2542,7 @@ fn film_shared(n : view::View, src : Source, vw : Viewer, sides : () -> (Double,
         // (a draft's has none: its tile in the composer shows no length; a quote's picture its own corner; how far it
         // has come, as the thumbnail says it: message_video_node's)
         if !draft {
-          let coming = fn() -> Option[Double] {
-            let dl = download_of(src, vw.station, vw.key, vw.name)
-            if settings::flag(dl, "active") {
-              Some(settings::number(dl, "progress"))
-            } else {
-              { let subject = (keeping_of(src, vw.station, vw.key, vw.name)); match subject {
-                Option::Some(_) => { let kept = subject; Some(settings::number(kept, "progress")) }
-                Option::None => Option::None
-              } }
-            }
-          }
-          sf::video_capsule_node(c, vw.file.duration, corner=corner, coming=coming, loc="src/sfbase/viewer_tree.pion@stillfail")
+          sf::video_capsule_node(c, vw.file.duration, corner=corner, coming=fn() { coming_part(src, vw.station, vw.key, vw.name) }, loc="src/sfbase/viewer_tree.pion@stillfail")
         }
       }, loc="src/sfbase/viewer_tree.pion@stillfail")
       |> ignore
@@ -2817,8 +2806,8 @@ fn viewer_facts_node(f : view::View, src : Source, vw : Viewer) -> Unit {
   // downloaded by the core: how far it has come (on by itself as this closes; called off here)
   f.show(fn() { !reading() && downloading(dl()) }, fn(r) {
     r.lines_up(.Is(Some(.Middle)), loc="src/sfbase/viewer_tree.pion@stillfail").gap(.Is(14.0), loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore
-    file_progress_node(r, fn() { (settings::number(dl(), "loaded"), Some(settings::number(dl(), "size"))) }, fn() { vw.file.size }, said=fn() {
-      Some(settings::text(dl(), "statusText"))
+    file_progress_node(r, fn() { match dl() { Some(d) => (d.loaded.to_double(), Some(d.size.to_double())); Option::None => (0.0, Some(0.0)) } }, fn() { vw.file.size }, said=fn() {
+      Some(collections::opt_map(dl(), fn(d) { d.status_text }).unwrap_or(""))
     })
     |> ignore
     sf::button_node(r, fn() { sf::t("web-main.file.cancelDownload") }, fn() {
@@ -2834,7 +2823,7 @@ fn viewer_facts_node(f : view::View, src : Source, vw : Viewer) -> Unit {
         words(e, fn() { said().unwrap_or("") }, fn() { sf::theme().t.ui }, 400, fn() { p().red })
       }, loc="src/sfbase/viewer_tree.pion@stillfail")
     }
-    failed(fn() { if settings::text(dl(), "state") == "failed" { Some(settings::text(dl(), "statusText")) } else { Option::None } })
+    failed(fn() { match dl() { Some(d) if d.state == "failed" => Some(d.status_text); _ => Option::None } })
     failed(fn() { collections::opt_map(vw.error.get(), fn(e) { sf::t("web-main.preview.loadFailed", args=[("error", e)]) }) })
     // an APK on Android: 安装 first, handed to the system's installer (strong); 下载 then the quieter. As it is read for
     // one, that one at work, saying how much has come in its words; the other not pressed meanwhile

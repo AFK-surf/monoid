@@ -146,7 +146,7 @@ test "全部更新 updates every updatable station at once, skips those already 
       calls.push(sfapptest::Made::{ name: name, params: params, bytes: Option::None, done: done })
       if name == "software.update" {
         let next = in_flight.get().copy()
-        next.push(codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String(name)), ("params", params), ("stage", codec::Json::String("running"))])))
+        next.push(codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String(name)), ("params", su_words(params)), ("stage", codec::Json::String("running"))])))
         in_flight.set(next)
       } else {
         (base.call)(name, params, done)
@@ -209,7 +209,7 @@ test "combined app and station dialog updates stations first, preserves barrier 
     calls.push(sfapptest::Made::{ name: name, params: params, bytes: Option::None, done: wrapped })
     if name == "software.update" {
       let next = in_flight.get().copy()
-      next.push(codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String(name)), ("params", params), ("stage", codec::Json::String("running"))])))
+      next.push(codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String(name)), ("params", su_words(params)), ("stage", codec::Json::String("running"))])))
       in_flight.set(next)
     } else {
       (base.call)(name, params, done)
@@ -282,7 +282,7 @@ test "全部更新 waits for station updates already started from individual row
     calls.push(sfapptest::Made::{ name: name, params: params, bytes: Option::None, done: wrapped })
     if name == "software.update" {
       let next = in_flight.get().copy()
-      next.push(codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String(name)), ("params", params), ("stage", codec::Json::String("running"))])))
+      next.push(codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String(name)), ("params", su_words(params)), ("stage", codec::Json::String("running"))])))
       in_flight.set(next)
     } else {
       (base.call)(name, params, done)
@@ -407,6 +407,23 @@ test "station update row buttons stay centred on the row's first line at large s
 }
 
 ///|
+/// `params` as the core says them on `doing`: each word and each yes or no as words.
+fn su_words(params : codec::Json) -> codec::Json {
+  let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  if params is codec::Json::Object(m) {
+    for k in m.keys() {
+      match m.get(k) {
+        Some(codec::Json::String(s)) => out.set(k, codec::Json::String(s))
+        Some(codec::Json::True) => out.set(k, codec::Json::String("true"))
+        Some(codec::Json::False) => out.set(k, codec::Json::String("false"))
+        _ => ()
+      }
+    }
+  }
+  codec::Json::Object(out)
+}
+
+///|
 /// A made-up core over the `station-updates-app` fixture whose calls are held (`calls`) and said as doing (`doing`)
 /// till answered by the test; `items` changes what `stationUpdates` lists (none: as the fixture lists).
 fn su_held_source(calls : Array[sfapptest::Made], items? : (Array[codec::Json]) -> Array[codec::Json]) -> sfbase::Source {
@@ -431,7 +448,7 @@ fn su_held_source(calls : Array[sfapptest::Made], items? : (Array[codec::Json]) 
     }
   }, call: fn(name, params, done) {
     if name == "software.auto" || name == "software.update" {
-      let held = codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String(name)), ("params", params), ("stage", codec::Json::String("running"))]))
+      let held = codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String(name)), ("params", su_words(params)), ("stage", codec::Json::String("running"))]))
       in_flight.set({ let next = in_flight.get().copy(); next.push(held); next })
       calls.push(sfapptest::Made::{ name: name, params: params, bytes: Option::None, done: fn(r) {
         in_flight.set(collections::arr_filter(in_flight.get(), fn(d) { !(settings::text(Some(d), "call") == name && settings::text(settings::field(Some(d), "params"), "station") == settings::text(Some(params), "station")) }))
