@@ -98,7 +98,7 @@ fn handover_session_rows(db : sql_db::Db, keys : Map[String, Bool], now : Int64,
 // `notices`: what the station told it and it has not taken yet (actor.ts `notices`), given to it by the next station.
 // `codex_runner`: the runner of the Codex app-server its turn is left on (one being replaced runs as `<id>.<n>`), said
 // beside the snapshot Node reads (it finds its own: codex.ts `leftRunners`), for this host's next process.
-fn left_snapshot(key : String, runtime : String, idle_ms : Int64, turn : base_codec::Json, waiting : Option[(Int64, Int64)], agent~ : String = "", notices~ : Array[String] = [], mid_waiting~ : Option[(Int64, Int64, Int64)] = None, tools_unheard~ : Bool = false, tools_restarts~ : Int = 0, tools_retry_ms~ : Option[Int64] = None, codex_runner~ : String = "", codex_turn~ : String = "", codex_profile~ : String = "", stop_requested~ : Bool = false, switch_after~ : String = "", interrupt_pending~ : Bool = false, compacting~ : Bool = false, reopen~ : Bool = false) -> base_codec::Json {
+fn left_snapshot(key : String, runtime : String, idle_ms : Int64, turn : base_codec::Json, waiting : Option[(Int64, Int64)], agent~ : String = "", notices~ : Array[String] = [], mid_waiting~ : Option[(Int64, Int64, Int64)] = None, tools_unheard~ : Bool = false, tools_restarts~ : Int = 0, tools_retry_ms~ : Option[Int64] = None, codex_runner~ : String = "", codex_turn~ : String = "", codex_profile~ : String = "", stop_requested~ : Bool = false, switch_after~ : String = "", interrupt_pending~ : Bool = false, compacting~ : Bool = false, reopen~ : Bool = false, silent_retries~ : Int = 0, net_waiting~ : Option[Bool] = None) -> base_codec::Json {
   // (each said as it is told, and beside them the job run each carries, "" none: `noticeRuns`, which a station from
   // before passes over; sessions_actors' snapshot says them alike)
   let told : Array[base_codec::Json] = []
@@ -157,6 +157,8 @@ fn left_snapshot(key : String, runtime : String, idle_ms : Int64, turn : base_co
   if tools_unheard { fields.push(("toolsUnheard", base_codec::json_bool(true))) }
   if tools_restarts > 0 { fields.push(("toolsRestarts", base_codec::json_int(tools_restarts))) }
   match tools_retry_ms { Some(ms) => fields.push(("toolsRetryMs", base_codec::json_int64(if ms > 0L { ms } else { 0L }))); None => () }
+  if silent_retries > 0 { fields.push(("silentRetries", base_codec::json_int(silent_retries))) }
+  match net_waiting { Some(v) => fields.push(("netWaiting", base_codec::json_bool(v))); None => () }
   base_codec::json_obj(fields)
 }
 
@@ -178,13 +180,29 @@ fn write_handover_file(run : String, sessions : Array[base_codec::Json], account
 // process) are looked up, each told as of its runner's runtime; then each session waiting (`waiting`) whose
 // runner is not left; then each session with notices told it and not taken (`notices`, hub.ts `handOver` snapshots every
 // actor that has any), its notices with it.
-fn left_running(db : sql_db::Db, data : String, now : Int64, runners : Array[(String, String, String)], handed : Map[String, String], now_mono : Int64 = 0L, waiting : Option[Map[String, WaitingTimer]] = None, notices : Map[String, Array[String]] = Map::new(), mid_waiting : Option[Map[String, (Int64, Int64, Int64)]] = None, tools : Option[ToolsReachState] = None, codex_profiles~ : Map[String, String] = Map::new(), stop_requested~ : Map[String, Bool] = Map::new(), switching~ : Map[String, String] = Map::new(), interrupt_pending~ : Map[String, String] = Map::new(), compacting~ : Map[String, Bool] = Map::new(), reopen~ : Map[String, Bool] = Map::new(), pending~ : Map[String, Bool] = Map::new(), sessions~ : Map[String, (String, Int64)] = Map::new(), watch~ : Option[ActorWatch] = None) -> Array[base_codec::Json] {
+fn left_running(db : sql_db::Db, data : String, now : Int64, runners : Array[(String, String, String)], handed : Map[String, String], now_mono : Int64 = 0L, waiting : Option[Map[String, WaitingTimer]] = None, notices : Map[String, Array[String]] = Map::new(), mid_waiting : Option[Map[String, (Int64, Int64, Int64)]] = None, tools : Option[ToolsReachState] = None, codex_profiles~ : Map[String, String] = Map::new(), stop_requested~ : Map[String, Bool] = Map::new(), switching~ : Map[String, String] = Map::new(), interrupt_pending~ : Map[String, String] = Map::new(), compacting~ : Map[String, Bool] = Map::new(), reopen~ : Map[String, Bool] = Map::new(), pending~ : Map[String, Bool] = Map::new(), silent_retries~ : Map[String, Int] = Map::new(), silent_waiting~ : Map[String, Bool] = Map::new(), net_retries~ : Map[String, Int] = Map::new(), sessions~ : Map[String, (String, Int64)] = Map::new(), watch~ : Option[ActorWatch] = None) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   let told = fn(key : String) -> Array[String] {
     let raw = notices.get(key).unwrap_or([])
     let cleaned : Array[String] = []
     for t in raw { cleaned.push(redact_password_notice_for_handover(t)) }
     cleaned
+  }
+  let silent_of = fn(key : String) -> Int { silent_retries.get(key).unwrap_or(0) }
+  let net_wait_of = fn(key : String, is_waiting : Bool) -> Option[Bool] {
+    if is_waiting {
+      if silent_waiting.get(key) == Some(true) {
+        Some(false)
+      } else if net_retries.get(key).unwrap_or(0) > 0 {
+        Some(true)
+      } else {
+        None
+      }
+    } else if silent_of(key) > 0 {
+      Some(false)
+    } else {
+      None
+    }
   }
   let seen : Map[String, Bool] = Map::new()
   let live : Map[String, Bool] = Map::new()
@@ -210,6 +228,7 @@ fn left_running(db : sql_db::Db, data : String, now : Int64, runners : Array[(St
   }
   for key in notices.keys() { if notices[key].length() > 0 { keys.set(key, true) } }
   for key in pending.keys() { keys.set(key, true) }
+  for key in silent_retries.keys() { if silent_retries[key] > 0 { keys.set(key, true) } }
   handover_session_rows(db, keys, now, sessions)
   let turns = handover_turn_rows(db, handed)
   if runners.length() > 0 {
@@ -237,7 +256,7 @@ fn left_running(db : sql_db::Db, data : String, now : Int64, runners : Array[(St
       let t_unheard = match tools { Some(ts) => ts.is_process_unheard(key); None => false }
       let t_restarts = match tools { Some(ts) => ts.restarts.get(key).unwrap_or(0); None => 0 }
       let t_retry = match tools { Some(ts) => match ts.retry_due.get(key) { Some(r) => Some(if r.due_ms > now_mono { r.due_ms - now_mono } else { 0L }); None => None }; None => None }
-      out.push(left_snapshot(key, runtime, now - at, turn, wait_opt, agent=if runtime == "codex" { "" } else { agent }, codex_turn=if runtime == "codex" { agent } else { "" }, notices=told(key), mid_waiting=mid_opt, tools_unheard=t_unheard, tools_restarts=t_restarts, tools_retry_ms=t_retry, codex_profile=codex_profiles.get(id).unwrap_or(""), codex_runner=if runtime == "codex" { id } else { "" }, stop_requested=stop_requested.get(key).unwrap_or(false), switch_after=switching.get(key).unwrap_or(""), interrupt_pending=interrupt_pending.get(key) == Some(field(turn, "id")), compacting=compacts, reopen=reopen.get(key) == Some(true)))
+      out.push(left_snapshot(key, runtime, now - at, turn, wait_opt, agent=if runtime == "codex" { "" } else { agent }, codex_turn=if runtime == "codex" { agent } else { "" }, notices=told(key), mid_waiting=mid_opt, tools_unheard=t_unheard, tools_restarts=t_restarts, tools_retry_ms=t_retry, codex_profile=codex_profiles.get(id).unwrap_or(""), codex_runner=if runtime == "codex" { id } else { "" }, stop_requested=stop_requested.get(key).unwrap_or(false), switch_after=switching.get(key).unwrap_or(""), interrupt_pending=interrupt_pending.get(key) == Some(field(turn, "id")), compacting=compacts, reopen=reopen.get(key) == Some(true), silent_retries=silent_of(key), net_waiting=net_wait_of(key, wait_opt.is_some())))
     }
   }
   // If a stop-requested shared runner (e.g. Codex app-server) exited between reporting `handed` and runner enumeration,
@@ -247,7 +266,7 @@ fn left_running(db : sql_db::Db, data : String, now : Int64, runners : Array[(St
     seen.set(key, true)
     let (rt, at) = match sessions.get(key) { Some(v) => v; None => continue }
     let turn = turns.get(key).unwrap_or(base_codec::json_null())
-    out.push(left_snapshot(key, rt, now - at, turn, None, notices=told(key), stop_requested=true))
+    out.push(left_snapshot(key, rt, now - at, turn, None, notices=told(key), stop_requested=true, silent_retries=silent_of(key), net_waiting=net_wait_of(key, false)))
   }
   match waiting {
     Some(wmap) => {
@@ -257,7 +276,7 @@ fn left_running(db : sql_db::Db, data : String, now : Int64, runners : Array[(St
         let (rt, at) = match sessions.get(key) { Some(v) => v; None => continue }
         let t = wmap[key]
         let left_ms = if t.due_mono_ms > now_mono { t.due_mono_ms - now_mono } else { 0L }
-        out.push(left_snapshot(key, rt, now - at, base_codec::json_null(), Some((left_ms, t.seconds)), notices=told(key)))
+        out.push(left_snapshot(key, rt, now - at, base_codec::json_null(), Some((left_ms, t.seconds)), notices=told(key), silent_retries=silent_of(key), net_waiting=net_wait_of(key, true)))
       }
     }
     None => ()
@@ -270,7 +289,7 @@ fn left_running(db : sql_db::Db, data : String, now : Int64, runners : Array[(St
         let (rt, at) = match sessions.get(key) { Some(v) => v; None => continue }
         let r = ts.retry_due[key]
         let left_ms = if r.due_ms > now_mono { r.due_ms - now_mono } else { 0L }
-        out.push(left_snapshot(key, rt, now - at, base_codec::json_null(), None, notices=told(key), tools_restarts=ts.restarts.get(key).unwrap_or(0), tools_retry_ms=Some(left_ms)))
+        out.push(left_snapshot(key, rt, now - at, base_codec::json_null(), None, notices=told(key), tools_restarts=ts.restarts.get(key).unwrap_or(0), tools_retry_ms=Some(left_ms), silent_retries=silent_of(key), net_waiting=net_wait_of(key, false)))
       }
     }
     None => ()
@@ -279,7 +298,14 @@ fn left_running(db : sql_db::Db, data : String, now : Int64, runners : Array[(St
     if seen.contains(key) || told(key).length() == 0 { continue }
     seen.set(key, true)
     let (rt, at) = match sessions.get(key) { Some(v) => v; None => continue }
-    out.push(left_snapshot(key, rt, now - at, base_codec::json_null(), None, notices=told(key)))
+    out.push(left_snapshot(key, rt, now - at, base_codec::json_null(), None, notices=told(key), silent_retries=silent_of(key), net_waiting=net_wait_of(key, false)))
+  }
+  for key in silent_retries.keys() {
+    let sr = silent_retries[key]
+    if sr <= 0 || seen.contains(key) { continue }
+    seen.set(key, true)
+    let (rt, at) = match sessions.get(key) { Some(v) => v; None => continue }
+    out.push(left_snapshot(key, rt, now - at, base_codec::json_null(), None, notices=told(key), silent_retries=sr, net_waiting=net_wait_of(key, false)))
   }
   out
 }
@@ -381,7 +407,7 @@ fn handover_sessions(db : sql_db::Db, data : String, owner : TurnOwner, handed :
   let codex_profiles : Map[String, String] = Map::new()
   for k in owner.accounts.keys() { codex_profiles.set(owner.accounts[k].id, codex_account_profile(k)) }
   let sessions : Map[String, (String, Int64)] = Map::new()
-  let out = left_running(db, data, now, runner_keys(owner, told), handed, now_mono=owner.mono_ms(), waiting=Some(owner.waiting), notices=pending_notices(owner.notices, workspace=fn(k : String) -> String { session_workspace_dir(db, k) }, at=now), mid_waiting=Some(snapshot_mid_turn_waits(owner.data_slot, owner.mono_ms())), tools=Some(owner.failover.tools), codex_profiles~, stop_requested=stopping_handed, switching=owner.switching, interrupt_pending~, compacting~, reopen=cmft_reopen_owed(owner), pending=owner.afresh_pending, sessions~, watch~)
+  let out = left_running(db, data, now, runner_keys(owner, told), handed, now_mono=owner.mono_ms(), waiting=Some(owner.waiting), notices=pending_notices(owner.notices, workspace=fn(k : String) -> String { session_workspace_dir(db, k) }, at=now), mid_waiting=Some(snapshot_mid_turn_waits(owner.data_slot, owner.mono_ms())), tools=Some(owner.failover.tools), codex_profiles~, stop_requested=stopping_handed, switching=owner.switching, interrupt_pending~, compacting~, reopen=cmft_reopen_owed(owner), pending=owner.afresh_pending, silent_retries=snapshot_silent_retries(owner), silent_waiting=snapshot_silent_waiting(owner), net_retries=snapshot_net_retries(owner), sessions~, watch~)
   let out_vibe = with_vibe_handover_refs(db, owner, handed, out)
   with_afresh_pending(db, out_vibe, owner.afresh_pending, now, loaded=Some(sessions))
 }
@@ -488,6 +514,9 @@ struct ClaimedHandover {
   tools_unheard : Map[String, Bool]
   tools_restarts : Map[String, Int]
   tools_retry_ms : Map[String, Int64]
+  // Independent silent-stall retry counts and explicit network-wait flags (compatible with Node's snapshot).
+  silent_retries : Map[String, Int]
+  net_waiting : Map[String, Bool]
   // Sessions whose handed-over turn already had a user stop accepted before handover (key -> exact snap.turn.id).
   stop_requested : Map[String, String]
   // A live process's runtime, paired with its exact turn. The DB can already name the next runtime.
@@ -515,7 +544,7 @@ struct ClaimedHandover {
 }
 
 fn ClaimedHandover::none(run : String) -> ClaimedHandover {
-  ClaimedHandover::{ run: run, claimed: "", turns: Map::new(), agents: Map::new(), waiting: Map::new(), mid_waiting: Map::new(), notices: Map::new(), has_snapshot: false, found: false, superseded: [], tools_unheard: Map::new(), tools_restarts: Map::new(), tools_retry_ms: Map::new(), stop_requested: Map::new(), switching: Map::new(), afresh: Map::new(), afresh_pending: Map::new(), runtimes: Map::new(), interrupt_pending: Map::new(), compacting: Map::new(), reopen: Map::new(), account_leases: [], owed_ends: [] }
+  ClaimedHandover::{ run: run, claimed: "", turns: Map::new(), agents: Map::new(), waiting: Map::new(), mid_waiting: Map::new(), notices: Map::new(), has_snapshot: false, found: false, superseded: [], tools_unheard: Map::new(), tools_restarts: Map::new(), tools_retry_ms: Map::new(), silent_retries: Map::new(), net_waiting: Map::new(), stop_requested: Map::new(), switching: Map::new(), afresh: Map::new(), afresh_pending: Map::new(), runtimes: Map::new(), interrupt_pending: Map::new(), compacting: Map::new(), reopen: Map::new(), account_leases: [], owed_ends: [] }
 }
 
 // What was handed over taken up: the claimed file and the dead claims it superseded let go.
@@ -549,6 +578,8 @@ fn reconcile_claimed_handover(db : sql_db::Db, handed : ClaimedHandover) -> Unit
         let _ = handed.tools_unheard.remove(key)
         let _ = handed.tools_restarts.remove(key)
         let _ = handed.tools_retry_ms.remove(key)
+        let _ = handed.silent_retries.remove(key)
+        let _ = handed.net_waiting.remove(key)
         match db.first("SELECT t.id FROM turns t JOIN sessions s ON s.key = t.session_key WHERE t.session_key=?1 AND s.running=1 AND s.archived_at IS NULL AND t.ended_at IS NULL ORDER BY +t.started_at DESC LIMIT 1", [base_codec::json_str(key)]) {
           Ok(Some(r)) => {
             let live_tid = text_column(r, "id")
@@ -583,6 +614,8 @@ fn reconcile_claimed_handover(db : sql_db::Db, handed : ClaimedHandover) -> Unit
           let _ = handed.tools_unheard.remove(key)
           let _ = handed.tools_restarts.remove(key)
           let _ = handed.tools_retry_ms.remove(key)
+          let _ = handed.silent_retries.remove(key)
+          let _ = handed.net_waiting.remove(key)
           handed.turns.set(key, live_tid)
           continue
         }
@@ -844,8 +877,38 @@ fn seed_handed_tools_unheard(owner : TurnOwner, handed : ClaimedHandover) -> Uni
   for k in handed.tools_unheard.keys() { owner.failover.tools.handed_unheard.set(k, true) }
 }
 
+fn handed_silent_state(sessions : Array[base_codec::Json]) -> (Map[String, Int], Map[String, Bool]) {
+  let retries : Map[String, Int] = Map::new()
+  let net_wait : Map[String, Bool] = Map::new()
+  for snap in sessions {
+    let key = match base_codec::json_get(snap, "key") { Some(Str(k)) if k != "" => k; _ => continue }
+    match base_codec::json_get(snap, "silentRetries") {
+      Some(Num(n, _)) if n > 0.0 => retries.set(key, n.to_int())
+      _ => ()
+    }
+    match base_codec::json_get(snap, "netWaiting") {
+      Some(Bool(v)) => net_wait.set(key, v)
+      _ => ()
+    }
+  }
+  (retries, net_wait)
+}
+
+fn restore_silent_retry_state(owner : TurnOwner, handed : ClaimedHandover) -> Unit {
+  for key in handed.silent_retries.keys() {
+    let n = handed.silent_retries[key]
+    if n <= 0 { continue }
+    let sk = owner.slot_key(key)
+    SILENT_RETRIES.with_lock(fn(m : Map[String, Int]) -> Unit { m.set(sk, n) })
+    if handed.net_waiting.get(key) == Some(false) && !handed.turns.contains(key) && !owner.active.contains(key) {
+      SILENT_WAITING.with_lock(fn(m : Map[String, Bool]) -> Unit { m.set(sk, true) })
+    }
+  }
+}
+
 fn restore_handed(db : sql_db::Db, owner : TurnOwner, handed : ClaimedHandover, now : Int64, now_mono : Int64, owed~ : Option[OwedEnds] = None) -> Unit {
   close_all_orphan_turns(db, owner)
+  restore_silent_retry_state(owner, handed)
   restore_waiting_timers(db, owner, handed.waiting, now, now_mono, owed~)
   restore_mid_turn_waits(db, owner, handed.mid_waiting, now_mono)
   take_up_notices(db, owner, handed.notices, now)
@@ -967,8 +1030,9 @@ fn claim_handover_file(run : String) -> (ClaimedHandover, Option[String]) {
       }
       Ok(file) => {
         let (tu, tr, tm) = handed_tools_state(file.sessions)
+        let (sr, nw) = handed_silent_state(file.sessions)
         let (switching, pending, runtimes) = handed_switching(file.sessions)
-        (ClaimedHandover::{ run: run, claimed: claimed, turns: handed_turns(file.sessions), agents: handed_agents(file.sessions), waiting: handed_waiting(file.sessions), mid_waiting: handed_mid_waiting(file.sessions), notices: handed_notices(file.sessions), has_snapshot: true, found: true, superseded: superseded, tools_unheard: tu, tools_restarts: tr, tools_retry_ms: tm, stop_requested: handed_stop_requested(file.sessions), switching: switching, afresh: handed_afresh(file.sessions), afresh_pending: handed_afresh_pending(file.sessions), runtimes: runtimes, interrupt_pending: pending, compacting: handed_compacting(file.sessions), reopen: handed_reopen(file.sessions), account_leases: file.account_leases, owed_ends: file.owed_ends }, None)
+        (ClaimedHandover::{ run: run, claimed: claimed, turns: handed_turns(file.sessions), agents: handed_agents(file.sessions), waiting: handed_waiting(file.sessions), mid_waiting: handed_mid_waiting(file.sessions), notices: handed_notices(file.sessions), has_snapshot: true, found: true, superseded: superseded, tools_unheard: tu, tools_restarts: tr, tools_retry_ms: tm, silent_retries: sr, net_waiting: nw, stop_requested: handed_stop_requested(file.sessions), switching: switching, afresh: handed_afresh(file.sessions), afresh_pending: handed_afresh_pending(file.sessions), runtimes: runtimes, interrupt_pending: pending, compacting: handed_compacting(file.sessions), reopen: handed_reopen(file.sessions), account_leases: file.account_leases, owed_ends: file.owed_ends }, None)
       }
     }
   }

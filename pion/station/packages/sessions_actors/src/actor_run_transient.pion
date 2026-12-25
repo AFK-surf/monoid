@@ -1,6 +1,7 @@
 // Turns that failed for a while only, tried again by the station itself rather than left for a person's 重试:
 // - A turn whose model service could not be reached (`reason` "network", not an ACP process ended for its silence:
-//   older stations said `stalled`, current ones say `silent`; both leave retry to a person)
+//   older stations said `stalled`, which leaves retry to a person; current ones say `silent`, retried independently
+//   up to `SILENT_RETRY_MOST` times via `TrySilentAgain` without touching `net_probes`)
 //   ends waiting (`net_retry_of`): tried again after `retry_after` (30 s doubling to 10 min, `transient_step`, shared with the Pion station host) with GO_ON_AFTER_NETWORK
 //   in the same runtime session, as a person's 重试 goes on, so nothing it was handed is handed again and no tool call
 //   it made is made again. Up to `NET_RETRY_MOST` in a row, then it is left for a person as before.
