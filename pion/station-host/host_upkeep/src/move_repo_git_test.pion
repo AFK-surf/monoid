@@ -171,7 +171,7 @@ test "move repo git: large update-ref stdin succeeds and failing large stdin kee
   let _ = remove_tree_under_root(parent, dir)
 }
 
-test "move repo git: bidirectional large pipe I/O does not deadlock and stop cancels a blocked stdin writer" (w : World) {
+test "move repo git: bidirectional large pipe I/O does not deadlock and timeout or stop cancels a blocked stdin writer" (w : World) {
   station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let (parent, dir) = cp3_tmp_dir("mrg-pipe-deadlock")
@@ -181,9 +181,11 @@ test "move repo git: bidirectional large pipe I/O does not deadlock and stop can
   let hold_fifo = dir + "/hold.fifo"
   mrg_mkfifo(w, [ready_fifo, hold_fifo])
 
-  // Fake git handles two test modes:
-  //   bi:   writes >192 KiB to stderr and >192 KiB to stdout BEFORE reading stdin.
-  //   hang: announces readiness on ready.fifo and blocks on hold.fifo without reading stdin.
+  // Fake git handles four test modes:
+  //   bi:           writes >192 KiB to stderr and >192 KiB to stdout BEFORE reading stdin.
+  //   ignore:       exits 0 immediately without reading stdin.
+  //   hang:         announces readiness on ready.fifo, keeps a grandchild holding stdin, and blocks on hold.fifo without reading stdin.
+  //   hang-timeout: keeps stdin open and unread and blocks on hold.fifo until killed by timeout.
   mrg_write_exec(
     bin + "/git",
     "#!/bin/sh\n" +
@@ -202,9 +204,20 @@ test "move repo git: bidirectional large pipe I/O does not deadlock and stop can
     "  printf 'STDIN_BYTES=%s\\n' \"$bytes\"\n" +
     "  exit 0\n" +
     "fi\n" +
+    "if [ \"$mode\" = \"ignore\" ]; then\n" +
+    "  printf 'IGNORED_OK\\n'\n" +
+    "  exit 0\n" +
+    "fi\n" +
     "if [ \"$mode\" = \"hang\" ]; then\n" +
+    "  exec 3<&0\n" +
+    "  /bin/cat \"$5\" <&3 &\n" +
     "  printf 'ready\\n' > \"$4\"\n" +
-    "  exec /bin/cat < \"$5\"\n" +
+    "  exec /bin/cat \"$5\"\n" +
+    "fi\n" +
+    "if [ \"$mode\" = \"hang-timeout\" ]; then\n" +
+    "  exec 3<&0\n" +
+    "  /bin/cat \"$4\" <&3 &\n" +
+    "  exec /bin/cat \"$4\"\n" +
     "fi\n" +
     "exit 2\n",
   )
@@ -219,18 +232,24 @@ test "move repo git: bidirectional large pipe I/O does not deadlock and stop can
   let _ = setenv("PATH".as_cstr(), test_path.as_cstr(), 1)
 
   let bi_res = repo_git(w, dir, ["bi"], ms=5000, input=big_input)
+  let ignore_res = repo_git(w, dir, ["ignore"], ms=5000, input=big_input)
+
+  let timeout_started = clock_monotonic_us()
+  let timeout_res = repo_git(w, dir, ["hang-timeout", hold_fifo], ms=200, input=big_input)
+  let timeout_ms = (clock_monotonic_us() - timeout_started) / 1000L
 
   let stop = host_runtime::CancelToken::new()
   let said : Channel[String] = Channel::new(1)
   let mut ready_seen = false
   let mut stop_result = ""
+  let mut stop_ms = 0L
   scope(w, fn(s : Scope) -> Unit {
     let reader = match proc::child_spawn(w, ["/bin/cat", ready_fifo], proc::spawn_options()) {
       Ok(c) => c
       Err(e) => panic("spawn fifo reader: " + e.to_string())
     }
     spawn(s, fn() -> Unit {
-      let msg = match repo_git(w, dir, ["hang", ready_fifo, hold_fifo], ms=5000, stop=stop, input=big_input) {
+      let msg = match repo_git(w, dir, ["hang", ready_fifo, hold_fifo], ms=10000, stop=stop, input=big_input) {
         Ok(_) => "ok"
         Err(e) => e
       }
@@ -240,8 +259,10 @@ test "move repo git: bidirectional large pipe I/O does not deadlock and stop can
       Ok(Data(b)) if b.to_string().contains("ready") => ready_seen = true
       _ => ()
     }
+    let cancel_started = clock_monotonic_us()
     host_runtime::cancel(stop)
     stop_result = said.recv().unwrap_or("")
+    stop_ms = (clock_monotonic_us() - cancel_started) / 1000L
     let _ = proc::child_kill_tree(w, reader)
     let _ = proc::child_wait(w, reader)
     proc::child_close(w, reader)
@@ -254,7 +275,11 @@ test "move repo git: bidirectional large pipe I/O does not deadlock and stop can
     Err(e) => panic("bidirectional large pipe I/O failed: " + e)
   }
   debug_assert(bi_out.contains("STDIN_BYTES=262144"), "all 256 KiB stdin delivered while draining pipes: " + bi_out.slice(if bi_out.length() > 128 { bi_out.length() - 128 } else { 0 }, bi_out.length()))
+  debug_assert(ignore_res == Ok("IGNORED_OK\n"), "early exit ignoring >64 KiB stdin should succeed cleanly")
+  debug_assert(timeout_res == Err("git took too long"), "timeout should kill non-reading child and unblock >64 KiB stdin writer: " + match timeout_res { Ok(o) => "Ok(" + o + ")"; Err(e) => e })
+  debug_assert(timeout_ms < 4000L, "timeout should return promptly without hanging: " + timeout_ms.to_string() + " ms")
   debug_assert(ready_seen, "blocked child announced readiness")
   debug_assert(stop_result == REPO_GIT_STOPPED, "stop should cancel blocked stdin writer promptly: " + stop_result)
+  debug_assert(stop_ms < 4000L, "cancel should return well before timeout: " + stop_ms.to_string() + " ms")
   let _ = remove_tree_under_root(parent, dir)
 }
