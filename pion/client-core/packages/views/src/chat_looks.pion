@@ -390,6 +390,36 @@ pub fn outbox_waits(outbox : Array[base_codec::Json], notice : Option[base_codec
   out
 }
 
+/// Whether `e` failed as its station was not up for it yet, nothing of it sent: it goes by itself as the station is
+/// reached (`flush_station_offline`), so it waits, however its page shows the link (being opened, not down).
+fn outbox_awaits_station(e : base_codec::Json, kept : OutboxKept) -> Bool {
+  match cl_str(e, "error") {
+    Some("waiting_station") | Some("station_unregistered") =>
+    cl_str(e, "state") == Some("failed") && kept_true(e, kept, "unreached") && !kept_true(e, kept, "final")
+    _ => false
+  }
+}
+
+/// The outbox with no code of this core's shown as why: what waits for its station says so (`outbox_held`), what was
+/// cut off says that in words, and any other bare code says none.
+pub fn outbox_worded(outbox : Array[base_codec::Json], kept : OutboxKept, lang : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for e in outbox {
+    if outbox_awaits_station(e, kept) {
+      out.push(outbox_held([e], kept, lang)[0])
+      continue
+    }
+    match cl_str(e, "error") {
+      Some("network_error") | Some("upload") =>
+      out.push(cl_with(e, "error", base_codec::json_str(i18n::tr(lang, "core-misc.host.network"))))
+      Some("waiting_station") | Some("station_unregistered") | Some("invalid_params") | Some("sql_error") =>
+      out.push(cl_without(e, ["error"]))
+      _ => out.push(e)
+    }
+  }
+  out
+}
+
 /// `outboxHeld`: while the station is taken for down, what failed as it was not reached waits for it (`waits`, sending
 /// again); one whose POST never started may still be taken back (`held`).
 pub fn outbox_held(outbox : Array[base_codec::Json], kept : OutboxKept, lang : String) -> Array[base_codec::Json] {

@@ -236,7 +236,7 @@ fn ClientCore::with_chat_station(
     None => ()
   }
   let outbox = present::cj_arr(out, "outbox")
-  out = present::cj_with(out, "outbox", base_codec::json_arr(views::outbox_waits(views::outbox_shown(outbox, kept), update, kept, lang)))
+  out = present::cj_with(out, "outbox", base_codec::json_arr(views::outbox_worded(views::outbox_waits(views::outbox_shown(outbox, kept), update, kept, lang), kept, lang)))
   // (the screens of the machine it runs on, a press away from its bar, as the `screens` topic has them: its own
   // display first, each marked while an agent drives it)
   // (shown down or not, `offline`; what is done over it only where it is reached, `station_link_usable`)

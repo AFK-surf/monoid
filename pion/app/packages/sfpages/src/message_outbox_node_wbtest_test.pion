@@ -206,3 +206,17 @@ test "the station takes it: 正在发送 in its time's place; not sent after all
   if !(t.find(sf::t("web-main.chat.unsentWhy", args=[("error", "连不上 Willow")])) is Some(_)) { panic("assertion failed at message_outbox_node_wbtest.mbt:195: expected true") }
   (match dec_audit(t, "failed") { Ok(v) => v, Err(e) => panic((e).to_string()) })
 }
+
+///|
+test "on a phone what did not go keeps its buttons on one line, ending where its bubble does" {
+  for wide in [320.0, 380.0] {
+    let t = out_new(wide, dec_src(signals::signal(Option::None), []), fn() { out_entry("failed", error="网络连接失败，稍后再试一次") })
+    t.run_for(ui::move_most_ms)
+    let (_, ry, _, _) = t.get(.Button, label=sf::t("common.retry")).rect
+    let (_, ey, _, _) = t.get(.Button, label=sf::t("common.edit")).rect
+    let (dx, dy, dw, _) = t.get(.Button, label=sf::t("common.delete")).rect
+    if (ry - ey).abs() > 0.5 || (ry - dy).abs() > 0.5 { panic("a button left on another line at " + wide.to_string()) }
+    if dx + dw < wide * 0.75 { panic("the buttons do not end at the bubble's side: " + (dx + dw).to_string() + " of " + wide.to_string()) }
+    (match dec_audit(t, "failed on a phone") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  }
+}

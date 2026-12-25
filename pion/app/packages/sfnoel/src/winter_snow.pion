@@ -921,6 +921,82 @@ fn ws_register(v : view::View, lane : String, key : String, radius : Double, fro
 }
 
 ///|
+/// The snow that reaches up past a control's top edge where something stands close over it: drawn apart from the rest,
+/// under what stands there (`snow_ledge_under`). The control's ledge says its picture here; the rest of it stays the
+/// ledge's, over the control's own edge. `whole`: while what stands there is shown whole; else its snow goes undivided.
+pub struct SnowBehind {
+  priv whole : () -> Bool
+  priv mut pane : Option[WsPane]
+  priv said : signals::Signal[Int]
+}
+
+struct WsPane {
+  view : view::View
+  snow : ui::ShaderTarget
+  ground : () -> view::GroundShape
+  split : () -> Bool
+}
+
+///|
+pub fn SnowBehind::new(whole : () -> Bool) -> SnowBehind {
+  SnowBehind::{ whole, pane: None, said: signals::signal(0) }
+}
+
+///|
+fn SnowBehind::say(self : SnowBehind, pane : Option[WsPane]) -> Unit {
+  self.pane = pane
+  self.said.set(self.said.untracked() + 1)
+}
+
+///|
+/// Draws in `v`, whose foot's middle is that of the control's top edge, the part of a ledge's snow `behind` is told of.
+fn ws_behind_node(v : view::View, behind : SnowBehind) -> Unit {
+  v.pick(fn() { behind.said.get() }, at_once=true, fn(h, _) {
+    guard behind.pane is Some(pane) else { return }
+    let across = fn(u : view::View) {
+      match u.laid_size_told() {
+        Some((w, _)) => w
+        None => 0.0
+      }
+    }
+    let wide = fn() { across(pane.view) + (pane.ground)().dw + 2.0 * ws_strip_side }
+    h
+    .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc=ws_loc)
+    .presses(.Is(false))
+    |> ignore
+    h.show(pane.split, at_once=true, fn(cut) {
+      cut
+      .over_at(.By(fn() {
+        let g = (pane.ground)()
+        (Some((across(v) - wide() + g.dw) * 0.5 + g.dx), None, None, Some(ws_strip_up - ws_strip_apart))
+      }), loc=ws_loc)
+      .width(.By(fn() { Some(wide()) }), loc=ws_loc)
+      .height(.Is(Some(ws_strip_apart)), loc=ws_loc)
+      .clips(.Is(true), loc=ws_loc)
+      .points(.Is(false))
+      .presses(.Is(false))
+      |> ignore
+      ws_strip_picture_node(cut, pane.snow, fn() { 0.0 })
+    }, loc=ws_loc)
+  }, loc=ws_loc)
+  |> ignore
+}
+
+///|
+/// A strip's whole picture in a box that cuts it, `up` above the box's top.
+fn ws_strip_picture_node(cut : view::View, snow : ui::ShaderTarget, up : () -> Double) -> Unit {
+  cut.box(fn(picture) {
+    picture
+    .over_at(.By(fn() { (Some(0.0), Some(-up()), Some(0.0), None) }), loc=ws_loc)
+    .height(.Is(Some(ws_strip_up + ws_strip_down)), loc=ws_loc)
+    .presses(.Is(false))
+    |> ignore
+    ui::shader_view(picture, snow, fit=2) |> ignore
+  }, loc=ws_loc)
+  |> ignore
+}
+
+///|
 /// Mounts one control's crest strip directly inside `holder` (over `v`, under its extras/menus/hat): follows
 /// `ground()` via `over_at` (right edge only when `dw != 0`) and `offset` (zero relayout when `dw == 0`), shares the
 /// window's compiled `WsCrestGpu`, skips transient morph re-bakes for small shape deltas, and destroys its GPU targets
@@ -932,6 +1008,7 @@ fn ws_crest_strip_node(
   radius_by : () -> Double,
   ground : () -> view::GroundShape,
   hat : () -> Bool,
+  behind : Option[(SnowBehind, () -> Bool)],
 ) -> Unit {
   let world = ws_world.untracked()
   let gpu = match ws_acquire_crest_gpu(world) {
@@ -966,20 +1043,39 @@ fn ws_crest_strip_node(
   let snap_ww : signals::Ref[Double] = signals::ref_new(0.0)
   let snap_wh : signals::Ref[Double] = signals::ref_new(0.0)
   let tick : signals::Ref[Int] = signals::ref_new(0)
+  // (how much of it, from its top, another draws)
+  let up_apart = fn() {
+    match behind {
+      Some((_, split)) if split() => ws_strip_apart
+      _ => 0.0
+    }
+  }
   holder.box(fn(strip) {
     strip
     .over_at(.By(fn() {
       let g = ground()
-      (Some(-ws_strip_side), Some(-ws_strip_up), Some(-g.dw - ws_strip_side), None)
+      (Some(-ws_strip_side), Some(up_apart() - ws_strip_up), Some(-g.dw - ws_strip_side), None)
     }), loc=ws_loc)
-    .height(.Is(Some(ws_strip_up + ws_strip_down)), loc=ws_loc)
+    .height(.By(fn() { Some(ws_strip_up + ws_strip_down - up_apart()) }), loc=ws_loc)
     .offset(.By(fn() {
       let g = ground()
       (g.dx, g.dy)
     }), loc=ws_loc)
     .presses(.Is(false))
     |> ignore
-    ui::shader_view(strip, cc.snow, fit=2) |> ignore
+    match behind {
+      Some((to, split)) => {
+        strip.clips(.By(split), loc=ws_loc) |> ignore
+        ws_strip_picture_node(strip, cc.snow, up_apart)
+        let pane = WsPane::{ view: v, snow: cc.snow, ground, split }
+        to.say(Some(pane))
+        strip.owns(fn() {
+          if to.pane is Some(now) && physical_equal(now, pane) { to.say(None) }
+        })
+        |> ignore
+      }
+      None => ui::shader_view(strip, cc.snow, fit=2) |> ignore
+    }
     strip.owns(fn() {
       cc.field.destroy()
       cc.snow.destroy()
@@ -1089,8 +1185,9 @@ fn ws_crest_strip_node(
 /// reactive `radius_by`, following `ground` (default `ground_as_laid`); while `hat` says so a Santa hat hangs on its
 /// top left corner, the snow lying up against it, and a snowman stands among pines at its right end. The snow takes the
 /// presses on that edge to roll a ball of it: one that does not move is `tapped`'s; while `under` says so something with
-/// presses of its own stands close over `v`, and the upper part of the snow is held under it (`snow_ledge_under`). Off
-/// (`winter_snow_on`), nothing.
+/// presses of its own stands close over `v`, and the upper part of the snow is held under it (`snow_ledge_under`), and
+/// drawn under it where `behind` is given to both, but for `v` in flight, which its snow goes with whole.
+/// Off (`winter_snow_on`), nothing.
 pub fn snow_ledge(
   v : view::View,
   key : String,
@@ -1101,6 +1198,7 @@ pub fn snow_ledge(
   shown? : () -> Bool,
   tapped? : () -> Unit,
   under? : () -> Bool,
+  behind? : SnowBehind,
 ) -> Unit {
   let r_fn = match radius_by {
     Some(f) => f
@@ -1151,7 +1249,11 @@ pub fn snow_ledge(
     }
     v.show(strip_shown, at_once=true, fn(holder) {
       holder.over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc=ws_loc).presses(.Is(false)) |> ignore
-      ws_crest_strip_node(holder, v, crest, r_fn, g_fn, hat_tracked.unwrap_or(fn() { false }))
+      let apart = match behind {
+        Some(to) => Some((to, fn() { crowded() && (to.whole)() && !v.flying_now() }))
+        None => None
+      }
+      ws_crest_strip_node(holder, v, crest, r_fn, g_fn, hat_tracked.unwrap_or(fn() { false }), apart)
     }, loc=ws_loc)
   })
 }
@@ -1713,6 +1815,10 @@ let ws_strip_side : Double = 6.0
 let ws_strip_up : Double = 24.0
 
 let ws_strip_down : Double = 18.0
+
+///| How much of that, from its top, is drawn apart (`SnowBehind`): down to 1 pt short of the control's edge, whose
+///| shadow would darken the last of it.
+let ws_strip_apart : Double = 23.0
 
 let ws_field_full : Double = 1.5
 
