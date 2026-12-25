@@ -75,6 +75,8 @@ test("stationCaps keeps normalized allowlisted caps and hasCap checks membership
 class FakeSocket {
   readyState = 1; // OPEN
   sent: string[] = [];
+  sendCalls = 0;
+  sendError: Error | null = null;
   attachment: Record<string, unknown>;
   closed: { code?: number; reason?: string } | null = null;
   constructor(attachment: Record<string, unknown>) {
@@ -87,6 +89,9 @@ class FakeSocket {
     this.attachment = next;
   }
   send(data: string) {
+    this.sendCalls++;
+    if (this.sendError) throw this.sendError;
+    if (this.readyState !== 1) throw new Error("WebSocket is not open");
     this.sent.push(data);
   }
   close(code?: number, reason?: string) {
@@ -95,7 +100,12 @@ class FakeSocket {
   }
 }
 
-async function makeStationObject(sockets: FakeSocket[]) {
+async function makeStationObject(
+  sockets: FakeSocket[],
+  directoryOverrides?: {
+    stationSaid?: (station: string, message: string) => Promise<string[]>;
+  },
+) {
   if (!(globalThis as Record<string, unknown>).WebSocketRequestResponsePair) {
     (globalThis as Record<string, unknown>).WebSocketRequestResponsePair = class {
       request: string;
@@ -124,9 +134,11 @@ async function makeStationObject(sockets: FakeSocket[]) {
     DIRECTORY: {
       getByName: () => ({
         stationLeft: async () => {},
-        stationSaid: async () => {
-          throw new Error("stationSaid must not be called for org_rpc_reply");
-        },
+        stationSaid:
+          directoryOverrides?.stationSaid ??
+          (async () => {
+            throw new Error("stationSaid must not be called for org_rpc_reply");
+          }),
         stationPersonLockAsks: async () => [],
       }),
     },
@@ -217,4 +229,72 @@ test("Station.rpc times out with 504 outcome_unknown", async () => {
   const obj = await makeStationObject([ws]);
   const res = await obj.rpc(STATION_ID, { method: "accounts.check", params: { profile: "p1" } }, 1_000);
   assert.deepEqual(res, { ok: false, status: 504, error: "outcome_unknown" });
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+test("Station.webSocketMessage ignores stationSaid replies when socket closes or send throws while awaiting Directory", async () => {
+  // 1. Socket closes while awaiting stationSaid
+  const d1 = deferred<string[]>();
+  const ws1 = new FakeSocket({ station: STATION_ID, at: Date.now(), gen: 1 });
+  const obj1 = await makeStationObject([ws1], { stationSaid: () => d1.promise });
+  const pending1 = obj1.webSocketMessage(
+    ws1 as unknown as WebSocket,
+    JSON.stringify({ type: "lock.get", workspace: "ws1" }),
+  );
+  ws1.close(1000, "gone");
+  d1.resolve(['{"type":"lock","workspace":"ws1"}', '{"type":"state","workspaces":[]}']);
+  await pending1;
+  assert.equal(ws1.sendCalls, 0);
+  assert.equal(ws1.sent.length, 0);
+
+  // 2. Socket send throws mid-batch (socket closing synchronously); stops without sending further frames
+  const d2 = deferred<string[]>();
+  const ws2 = new FakeSocket({ station: STATION_ID, at: Date.now(), gen: 2 });
+  ws2.sendError = new Error("Broken pipe");
+  const obj2 = await makeStationObject([ws2], { stationSaid: () => d2.promise });
+  const pending2 = obj2.webSocketMessage(
+    ws2 as unknown as WebSocket,
+    JSON.stringify({ type: "lock.get", workspace: "ws1" }),
+  );
+  d2.resolve(['{"type":"lock","workspace":"ws1"}', '{"type":"state","workspaces":[]}']);
+  await pending2;
+  assert.equal(ws2.sendCalls, 1);
+  assert.equal(ws2.sent.length, 0);
+});
+
+test("Station.webSocketMessage does not send stationSaid replies on a dropped socket and still delivers to an open socket", async () => {
+  // 1. Socket marked dropped (replaced by reconnect) while awaiting stationSaid
+  const d1 = deferred<string[]>();
+  const ws1 = new FakeSocket({ station: STATION_ID, at: Date.now(), gen: 1, origin: "https://guest.example" });
+  const obj1 = await makeStationObject([ws1], { stationSaid: () => d1.promise });
+  const pending1 = obj1.webSocketMessage(
+    ws1 as unknown as WebSocket,
+    JSON.stringify({ type: "ways.put", ways: {} }),
+  );
+  ws1.serializeAttachment({ ...ws1.attachment, dropped: true });
+  d1.resolve(['{"type":"state","workspaces":[]}', '{"type":"lock","workspace":"ws1"}']);
+  await pending1;
+  assert.equal(ws1.sendCalls, 0);
+  assert.equal(ws1.sent.length, 0);
+
+  // 2. Open, non-dropped socket still receives framed replies with origin preserved
+  const d2 = deferred<string[]>();
+  const ws2 = new FakeSocket({ station: STATION_ID, at: Date.now(), gen: 2, origin: "https://guest.example" });
+  const obj2 = await makeStationObject([ws2], { stationSaid: () => d2.promise });
+  const pending2 = obj2.webSocketMessage(
+    ws2 as unknown as WebSocket,
+    JSON.stringify({ type: "lock.get", workspace: "ws1" }),
+  );
+  d2.resolve(['{"type":"state","workspaces":[]}', '{"type":"lock","workspace":"ws1"}']);
+  await pending2;
+  assert.equal(ws2.sent.length, 2);
+  assert.equal(JSON.parse(ws2.sent[0]!).origin, "https://guest.example");
+  assert.equal(ws2.sent[1], '{"type":"lock","workspace":"ws1"}');
 });

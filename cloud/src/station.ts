@@ -483,6 +483,18 @@ export class Station extends DurableObject<Env> {
     }
   }
 
+  /** Sends one frame on `ws` if it is still open and not superseded; returns false once closed, dropped or throwing. */
+  #sendTo(ws: WebSocket, frame: string): boolean {
+    if (ws.readyState !== WebSocket.OPEN || (ws.deserializeAttachment() as Attachment).dropped) return false;
+    try {
+      ws.send(frame);
+      return true;
+    } catch {
+      // Closing already; station syncs on reconnect.
+      return false;
+    }
+  }
+
   /** The open presence sockets (at most one, but a replaced one may linger). */
   #open(): WebSocket[] {
     return this.ctx.getWebSockets().filter((ws) => ws.readyState === WebSocket.OPEN && !(ws.deserializeAttachment() as Attachment).dropped);
@@ -524,26 +536,14 @@ export class Station extends DurableObject<Env> {
         parsed: parsed as Record<string, unknown>,
         authorize: (sender, workspace, rig, sub) => this.#directory().rigRevokeAuthorize(sender, workspace, rig, sub),
       });
-      if (ws.readyState === WebSocket.OPEN && !(ws.deserializeAttachment() as Attachment).dropped) {
-        try {
-          ws.send(ack);
-        } catch {
-          // Closing already; station retries on reconnect.
-        }
-      }
+      this.#sendTo(ws, ack);
       return;
     }
     if (parsed !== null && typeof parsed === "object" && parsed.type === "rig_revoke.sync") {
       const rawAfter = (parsed as { after?: unknown }).after;
       const after = typeof rawAfter === "number" && Number.isSafeInteger(rawAfter) && rawAfter >= 0 ? rawAfter : 0;
       const batch = this.rigRevokeSync(after);
-      if (ws.readyState === WebSocket.OPEN && !(ws.deserializeAttachment() as Attachment).dropped) {
-        try {
-          ws.send(rigRevokeBatchFrame(batch));
-        } catch {
-          // Closing already; rig syncs on reconnect.
-        }
-      }
+      this.#sendTo(ws, rigRevokeBatchFrame(batch));
       return;
     }
     const isPersonLockGet = parsed !== null && typeof parsed === "object" && parsed.type === "person_lock.get";
@@ -554,30 +554,21 @@ export class Station extends DurableObject<Env> {
         asks.map(async (q) => {
           try {
             const state = await readPersonalLockWithRetry(this.env.ACCOUNTS, q);
-            if (ws.readyState !== WebSocket.OPEN || (ws.deserializeAttachment() as Attachment).dropped) return;
-            try {
-              ws.send(personLockReplyFrame(q, state));
-            } catch {
-              // Closing already; station syncs on reconnect.
-            }
+            this.#sendTo(ws, personLockReplyFrame(q, state));
           } catch (err) {
             console.warn(`person_lock.get failed for ${q.sub}: ${err instanceof Error ? err.message : String(err)}`);
             if (ws.readyState === WebSocket.OPEN && !(ws.deserializeAttachment() as Attachment).dropped) {
               const retry = personLockRetryFrame(q);
-              if (retry !== null) {
-                try {
-                  ws.send(retry);
-                } catch {
-                  // Closing already; station syncs on reconnect.
-                }
-              }
+              if (retry !== null) this.#sendTo(ws, retry);
             }
           }
         }),
       );
       return;
     }
-    for (const frame of await this.#directory().stationSaid(station, message)) ws.send(framed(frame, origin));
+    for (const frame of await this.#directory().stationSaid(station, message)) {
+      if (!this.#sendTo(ws, framed(frame, origin))) break;
+    }
   }
 
   async webSocketClose(ws: WebSocket, code: number): Promise<void> {
@@ -625,7 +616,8 @@ export class Station extends DurableObject<Env> {
         if (now - (attachment.relayAt ?? attachment.at) > RELAY_TOKEN_RENEW_MS) {
           ws.serializeAttachment({ ...attachment, relayAt: now });
           try {
-            ws.send(await relayTokenFrame(this.env, attachment.station));
+            const tokenFrame = await relayTokenFrame(this.env, attachment.station);
+            this.#sendTo(ws, tokenFrame);
           } catch {
             // Closing already: it is given one as it connects again.
           }
