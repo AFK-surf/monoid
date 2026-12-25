@@ -5,7 +5,7 @@ import test from "node:test";
 import { digest, randomSecret, type Tokens } from "../src/auth.ts";
 import { routes, workerdConfig } from "../selfhost/config.ts";
 import { routeOf } from "../selfhost/router.ts";
-import { parseHeaders, serveFiles, typeOf, type StaticEnv } from "../selfhost/static.ts";
+import staticWorker, { parseHeaders, serveFiles, typeOf, type StaticEnv } from "../selfhost/static.ts";
 import { harness, OIDC_ISSUER } from "./harness.ts";
 
 type H = Awaited<ReturnType<typeof harness>>;
@@ -119,6 +119,97 @@ test("a site's files are served as Cloudflare's assets are: pages without .html,
   assert.equal(plain.headers.get("strict-transport-security"), null);
   assert.equal(plain.headers.get("x-content-type-options"), "nosniff");
   assert.equal(plain.headers.get("cache-control"), "no-cache");
+});
+
+test("selfhost static worker returns 400 on malformed percent-encoding instead of throwing URIError", async () => {
+  const env = site({ "/index.html": "<p>app" }, { html: "auto-trailing-slash", notFound: "none" });
+  for (const bad of ["/%E0%A4%A", "/%ZZ", "/docs/%2"]) {
+    const res = await serveFiles(new Request(`https://cloud.example${bad}`), env);
+    assert.equal(res.status, 400, bad);
+  }
+});
+
+test("selfhost static worker re-encodes ?, #, and % path segments before querying FILES", async () => {
+  const files: Record<string, string> = {
+    "/a.js": "console.log(1)",
+    "/docs/100%25.txt": "hundred percent",
+  };
+  const requested: string[] = [];
+  const FILES = {
+    fetch: async (request: Request) => {
+      const url = new URL(request.url);
+      requested.push(url.pathname + url.search);
+      const body = files[url.pathname];
+      return body === undefined ? new Response(null, { status: 404 }) : new Response(body, { headers: { "content-type": "application/octet-stream" } });
+    },
+  } as unknown as Fetcher;
+  const env: StaticEnv = { FILES, SITE: "admin", HANDLING: { html: "auto-trailing-slash", notFound: "none" }, PUBLIC_ORIGIN: "https://cloud.example" };
+
+  const queryInPath = await serveFiles(new Request("https://cloud.example/a.js%3Ffake"), env);
+  assert.equal(queryInPath.status, 404, "%3F must not truncate path and serve /a.js");
+  const hashInPath = await serveFiles(new Request("https://cloud.example/a.js%23frag"), env);
+  assert.equal(hashInPath.status, 404, "%23 must not truncate path and serve /a.js");
+  const percentInPath = await serveFiles(new Request("https://cloud.example/docs/100%25.txt"), env);
+  assert.equal(percentInPath.status, 200);
+  assert.equal(await percentInPath.text(), "hundred percent");
+  assert.ok(requested.includes("/docs/100%25.txt"), `expected encoded %25 path, got ${JSON.stringify(requested)}`);
+});
+
+test("selfhost static worker cancels underlying body streams on HEAD requests", async () => {
+  let headCancelled = false;
+  const FILES = {
+    fetch: async (request: Request) => {
+      const url = new URL(request.url);
+      if (url.pathname !== "/a.js") return new Response(null, { status: 404 });
+      const stream = new ReadableStream({
+        cancel() {
+          headCancelled = true;
+        },
+      });
+      return new Response(stream, { headers: { "content-type": "application/octet-stream", "content-length": "1" } });
+    },
+  } as unknown as Fetcher;
+  const env: StaticEnv = { FILES, SITE: "admin", HANDLING: { html: "auto-trailing-slash", notFound: "none" }, PUBLIC_ORIGIN: "https://cloud.example" };
+
+  const headRes = await serveFiles(new Request("https://cloud.example/a.js", { method: "HEAD" }), env);
+  assert.equal(headRes.status, 200);
+  assert.equal(headRes.body, null);
+  assert.equal(headCancelled, true, "HEAD must cancel any body stream returned by FILES");
+});
+
+test("selfhost static worker reuses AssetFetcher per (FILES, HANDLING) so serveWeb caches /build.json across requests", async () => {
+  const files: Record<string, string> = {
+    "/build.json": JSON.stringify({ appVersion: "v42" }),
+    "/mbui/app.wasm": "wasm-bytes",
+    "/mbui/boot.js": "boot-bytes",
+  };
+  let buildReads = 0;
+  const FILES = {
+    fetch: async (request: Request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/build.json") buildReads++;
+      const body = files[url.pathname];
+      return body === undefined ? new Response(null, { status: 404 }) : new Response(body, { headers: { "content-type": "application/octet-stream" } });
+    },
+  } as unknown as Fetcher;
+  const env: StaticEnv = {
+    FILES,
+    SITE: "web",
+    HANDLING: { html: "auto-trailing-slash", notFound: "single-page-application" },
+    PUBLIC_ORIGIN: "https://cloud.example",
+  };
+
+  const r1 = await staticWorker.fetch(new Request("https://cloud.example/mbui/app.wasm?b=v42"), env);
+  assert.equal(r1.status, 200);
+  assert.equal(r1.headers.get("cache-control"), "public, max-age=31536000, immutable");
+  await r1.arrayBuffer();
+
+  const r2 = await staticWorker.fetch(new Request("https://cloud.example/mbui/boot.js?b=v42"), env);
+  assert.equal(r2.status, 200);
+  assert.equal(r2.headers.get("cache-control"), "public, max-age=31536000, immutable");
+  await r2.arrayBuffer();
+
+  assert.equal(buildReads, 1, `expected /build.json to be read once and cached, got ${buildReads} reads`);
 });
 
 /** The cloud's sign-in page for a browser, from its start. */

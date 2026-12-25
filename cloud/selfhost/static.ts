@@ -49,7 +49,8 @@ const isTransientStatus = (status: number) => status >= 500 || status === 408 ||
 /** A file of the site, by its path; null where there is none (a directory is none); non-ok Response on transient errors. */
 async function file(env: StaticEnv, path: string, method: string): Promise<Response | null> {
   if (path.endsWith("/") || path.split("/").some((part) => part === ".." || part.startsWith("."))) return null;
-  const answer = await env.FILES.fetch(new Request(`http://files${path}`, { method: method === "HEAD" ? "HEAD" : "GET" }));
+  const encoded = path.split("/").map(encodeURIComponent).join("/");
+  const answer = await env.FILES.fetch(new Request(`http://files${encoded}`, { method: method === "HEAD" ? "HEAD" : "GET" }));
   if (!answer.ok) {
     void answer.body?.cancel();
     return isTransientStatus(answer.status) ? new Response("Upstream error", { status: answer.status }) : null;
@@ -82,7 +83,13 @@ async function headerRulesOf(env: StaticEnv): Promise<HeaderRule[]> {
 /** The site's answer to `request` from its files, as Cloudflare's assets would give it. */
 export async function serveFiles(request: Request, env: StaticEnv): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") return new Response("Method not allowed", { status: 405 });
-  const path = decodeURIComponent(new URL(request.url).pathname);
+  const url = new URL(request.url);
+  let path: string;
+  try {
+    path = decodeURIComponent(url.pathname);
+  } catch {
+    return new Response("Bad request", { status: 400 });
+  }
   const tried = path.endsWith("/") ? [`${path}index.html`] : /\.\w+$/.test(path) ? [path] : env.HANDLING.html === "none" ? [path] : [path, `${path}.html`, `${path}/index.html`];
   let found: Response | null = null, at = path, status = 200;
   for (const candidate of tried) {
@@ -109,9 +116,13 @@ export async function serveFiles(request: Request, env: StaticEnv): Promise<Resp
   const headers = new Headers({ "content-type": typeOf(at) });
   for (const name of ["content-length", "last-modified"]) if (found.headers.has(name)) headers.set(name, found.headers.get(name)!);
   // (HSTS only over HTTPS: a cloud served over plain HTTP must not pin its host to a TLS it does not have)
-  const secure = new URL(request.url).protocol === "https:";
+  const secure = url.protocol === "https:";
   for (const rule of await headerRulesOf(env)) if (matches(rule.path, path)) for (const [name, value] of rule.headers) if (secure || name.toLowerCase() !== "strict-transport-security") headers.set(name, value);
-  return new Response(request.method === "HEAD" ? null : found.body, { status, headers });
+  if (request.method === "HEAD") {
+    void found.body?.cancel();
+    return new Response(null, { status, headers });
+  }
+  return new Response(found.body, { status, headers });
 }
 
 /** A page of the web app saying where this cloud's preview host is. */
@@ -121,12 +132,36 @@ function withPreview(answer: Response, preview: string): Response {
   return new HTMLRewriter().on("head", { element: (head) => void head.prepend(meta, { html: true }) }).transform(answer);
 }
 
+type AssetFetcher = (request: Request) => Promise<Response>;
+const boundFiles = new WeakMap<Fetcher, Map<string, AssetFetcher>>();
+
+function filesOf(env: StaticEnv): AssetFetcher {
+  let byHandling = boundFiles.get(env.FILES);
+  if (!byHandling) {
+    byHandling = new Map();
+    boundFiles.set(env.FILES, byHandling);
+  }
+  const key = `${env.HANDLING.html}\0${env.HANDLING.notFound}`;
+  let fn = byHandling.get(key);
+  if (!fn) {
+    const bound: StaticEnv = {
+      FILES: env.FILES,
+      SITE: env.SITE,
+      HANDLING: { html: env.HANDLING.html, notFound: env.HANDLING.notFound },
+      PUBLIC_ORIGIN: env.PUBLIC_ORIGIN,
+    };
+    fn = (r) => serveFiles(r, bound);
+    byHandling.set(key, fn);
+  }
+  return fn;
+}
+
 export default {
   async fetch(request: Request, env: StaticEnv): Promise<Response> {
     // (the console's as stillfail-admin's: its hashed files kept for good, nothing else)
-    if (env.SITE === "admin") return serveAdmin(request, (r) => serveFiles(r, env));
+    if (env.SITE === "admin") return serveAdmin(request, filesOf(env));
     if (env.SITE !== "web") return serveFiles(request, env);
-    const answer = await serveWeb(request, { PUBLIC_ORIGIN: env.PUBLIC_ORIGIN, PUBLIC_ORIGIN_ALIASES: env.PUBLIC_ORIGIN_ALIASES ?? undefined, BETA_ORIGIN: env.BETA_ORIGIN ?? undefined }, (r) => serveFiles(r, env));
+    const answer = await serveWeb(request, { PUBLIC_ORIGIN: env.PUBLIC_ORIGIN, PUBLIC_ORIGIN_ALIASES: env.PUBLIC_ORIGIN_ALIASES ?? undefined, BETA_ORIGIN: env.BETA_ORIGIN ?? undefined }, filesOf(env));
     return env.PREVIEW_ORIGIN ? withPreview(answer, env.PREVIEW_ORIGIN) : answer;
   },
 } satisfies ExportedHandler<StaticEnv>;
