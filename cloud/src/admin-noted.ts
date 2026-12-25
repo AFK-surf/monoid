@@ -11,6 +11,8 @@ const OPERATORS_HELD = 256;
 const noted = new Map<string, number>();
 /** Notes being made, by key. */
 const noting = new Map<string, Promise<void>>();
+/** Moves on reset so an older in-flight note neither populates `noted` nor clears a newer `noting` entry. */
+let notedGen = 0;
 
 /**
  * Notes `sub` (`email`) as an operator of the console through `note` (the Directory's noteOperator), unless this
@@ -24,7 +26,15 @@ export function noteOperatorOnce(sub: string, email: string, note: () => Promise
   if (at !== undefined && t >= at && t - at < OPERATOR_NOTE_MS) return Promise.resolve();
   const under = noting.get(key);
   if (under) return under;
-  const made = note().then(() => kept(key, now())).finally(() => noting.delete(key));
+  const gen = notedGen;
+  const made: Promise<void> = Promise.resolve()
+    .then(() => note())
+    .then(() => {
+      if (gen === notedGen) kept(key, now());
+    })
+    .finally(() => {
+      if (noting.get(key) === made) noting.delete(key);
+    });
   noting.set(key, made);
   return made;
 }
@@ -42,4 +52,5 @@ function kept(key: string, now: number): void {
 export function resetNotedForTests(): void {
   noted.clear();
   noting.clear();
+  notedGen++;
 }

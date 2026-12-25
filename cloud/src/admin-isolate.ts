@@ -10,7 +10,7 @@ import type { Env } from "./env";
  * release's fixes this much later at most (the Directory's ServiceStatus cache stays the one of CHANGELOG_CACHE_SECONDS). */
 export const FIXES_HELD_S = 30;
 
-let fixesHeld: { fixes: ChangelogFix[]; expiresAt: number } | null = null;
+let fixesHeld: { fixes: ChangelogFix[]; at: number } | null = null;
 let fixesAsked: Promise<ChangelogFix[]> | null = null;
 /** Moves as what is held is forgotten: an answer asked before it is not kept. */
 let fixesGen = 0;
@@ -30,14 +30,19 @@ export function forgetChangelogFixes(): void {
 export function changelogFixesNow(env: Env): Promise<ChangelogFix[]> {
   const ttl = changelogCacheSeconds(env);
   if (ttl <= 0 || !env.SERVICE_STATUS) return changelog(env.RELEASES).then(changelogFixesOf);
-  if (fixesHeld && clock.now() < fixesHeld.expiresAt) return Promise.resolve(fixesHeld.fixes);
+  const now = clock.now();
+  const maxAgeMs = Math.min(ttl, FIXES_HELD_S) * 1000;
+  if (fixesHeld) {
+    if (now >= fixesHeld.at && now - fixesHeld.at < maxAgeMs) return Promise.resolve(fixesHeld.fixes);
+    fixesHeld = null;
+  }
   if (fixesAsked) return fixesAsked;
   const gen = fixesGen;
-  const asked: Promise<ChangelogFix[]> = env.SERVICE_STATUS.getByName("primary")
-    .changelogFixes(ttl)
+  const asked: Promise<ChangelogFix[]> = Promise.resolve()
+    .then(() => env.SERVICE_STATUS.getByName("primary").changelogFixes(ttl))
     .then(
       (fixes) => {
-        if (gen === fixesGen) fixesHeld = { fixes, expiresAt: clock.now() + Math.min(ttl, FIXES_HELD_S) * 1000 };
+        if (gen === fixesGen) fixesHeld = { fixes, at: clock.now() };
         return fixes;
       },
       async (error) => {
