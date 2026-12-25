@@ -623,7 +623,7 @@ if part ts; then
   if touches '^client/i18n/catalog/.*/station\.refused\.json$|^pion/client-core/(packages/i18n/src/catalog_gen|test/refusal-matcher-fragments\.test\.mjs$)|^scripts/gen-pion-i18n\.mjs$'; then
     step --inline "a station refusal's words are taken by no other matcher" node --test pion/client-core/test/refusal-matcher-fragments.test.mjs
   fi
-  if touches '^station/src/api/routes/changed\.ts$|^pion/client-core/(packages/sync/src/sync_scheduler\.pion|test/parity-b6c1-sync\.test\.mjs)$'; then
+  if touches '^pion/station/packages/(reader_serve/src/proto|readops_core/src/changed)\.pion$|^pion/client-core/(packages/sync/src/sync_scheduler\.pion|test/parity-b6c1-sync\.test\.mjs)$'; then
     step --inline "what the core asks of a station's changed rows" node --test pion/client-core/test/parity-b6c1-sync.test.mjs
   fi
   if touches '^pion/app/scripts/(bench-android\.sh|test_bench_android\.py)$'; then
