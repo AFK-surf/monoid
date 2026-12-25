@@ -64,6 +64,22 @@ fn doc_windows(line : String, width : Int) -> Array[(Int, Int)] {
   output
 }
 
+// Keep the first hit on the current numbered line in view. Work backwards
+// from its end, keeping whole graphemes and never skipping the hit itself.
+fn doc_hit_start(line : String, hit : Int, length : Int, width : Int) -> Int {
+  if hit <= 0 || width <= 0 { return 0 }
+  let shown = clean_display(line)
+  let spans = unicode_segment::grapheme_indices(shown)
+  let mut room = width
+  for i in 0..<spans.length() {
+    let span = spans[spans.length() - 1 - i]
+    if span.start >= hit + length { continue }
+    room -= unicode_width::grapheme_width(unicode_segment::slice_span(shown, span))
+    if room < 0 && span.end <= hit { return span.end }
+  }
+  0
+}
+
 fn scope_style(letter : Int) -> cellbuf::Style {
   match letter {
     99 => muted
@@ -136,7 +152,9 @@ pub fn Document::render(self : Document, buf : cellbuf::ScreenBuf, area : cellbu
     let content = cellbuf::Rect::new(body.x + gutter, body.y, max(0, body.w - gutter), body.h)
     let mut first_line = true
     let hit = find_at(line, self.query)
-    let win = if numbered { [(0, line.length())] } else { doc_windows(line, content.w) }
+    let left = if numbered && i == at { doc_hit_start(line, hit, self.query.length(), content.w) } else { 0 }
+    if left > 0 && !ranges.is_empty() { absolute = absolute + utf16_units(slice(line, 0, left)) }
+    let win = if numbered { [(left, line.length())] } else { doc_windows(line, content.w) }
     for window in win {
       if y >= body.h { break }
       let (begin, end) = window
