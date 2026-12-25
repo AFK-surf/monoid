@@ -1214,3 +1214,39 @@ test "shared slim live and replay keep the log full" (w : World) {
   ds_must(live.contains("\"openedCounts\":[1,0,0]") && live.contains("\"openedDigest\""), "projected live: " + live)
   ds_must(replay.contains(live), "same event and id on replay: " + replay)
 }
+
+test "link_rooms tells the person whose AI it is that the rooms are to be read again, and no other member" (w : World) {
+  let s = lk_station(w, "events")
+  let ev = open_member_events(s.dir, s.db, None)
+  s.owner.told = Some(fn(rows : Array[base_codec::Json]) -> Unit { ev.changed(rows) })
+  let of = fn(ws : String, sub : String, email : String) -> host_mesh::Viewer { host_mesh::Viewer::{ ..viewer_of(ws, ws == "w1", "member"), sub, email } }
+  let lin = of("w1", "u-lin", "lin@example.com")
+  let su = of("w1", "u-su", "su@example.com")
+  let none = fn(_ : host_mesh::Viewer) -> Option[String] { None }
+  // What each hears coming back after `act`, as a stream that stayed does.
+  let heard = fn(act : () -> Unit) -> String {
+    let at = ev.log.at()
+    act()
+    let mut out = ""
+    for v in [(lin, "lin "), (su, "su "), (of("w1", "u-new", ""), "new "), (of("w2", "u-lin", "lin@example.com"), "elsewhere ")] {
+      let (back, on) = ev.first_told_ready(v.0, "zh", Some(at), true, none)
+      debug_assert(on, "resumed")
+      if back.contains("link_rooms") { debug_assert(back.contains("\nevent: link_rooms\ndata: {}\n\n"), "it says nothing more: " + back); out = out + v.1 }
+    }
+    out
+  }
+  debug_assert(heard(fn() -> Unit { let _ = s.prepare(w, lk_body("req-000001", "guest")) }) == "lin ", "made")
+  let room = s.room("req-000001")
+  debug_assert(heard(fn() -> Unit { let _ = s.hear(room, host_link::RoomWord::Stands(host_link::Standing::Connected)) }) == "lin ", "how it stands")
+  let said = "{\"waiting\":[\"旧行留不留\"],\"done\":[],\"open\":[]}"
+  debug_assert(heard(fn() -> Unit { let _ = s.hear(room, host_link::RoomWord::Status(host_link::RoomStatus::{ said, at: 5L, up_to: 7L })) }) == "lin ", "a status")
+  // (what they read then)
+  let (mine, other) = (link_list(s.db, s.owner, lin).body, link_list(s.db, s.owner, su).body)
+  debug_assert(mine.contains("旧行留不留"), mine)
+  debug_assert(other.contains(room.session) && !other.contains("status") && !other.contains("旧行"), other)
+  debug_assert(heard(fn() -> Unit { link_dropped(s.owner, room.session, LK_NOW) }) == "lin ", "gone")
+  // A member with no email is known by their sub.
+  let row = base_codec::json_obj([("type", base_codec::json_str("linkRooms")), ("ws", base_codec::json_str("w1")), ("person", base_codec::json_str("u-new"))])
+  debug_assert(heard(fn() -> Unit { ev.changed([row]) }) == "new ", "by their sub")
+  s.over(w)
+}
