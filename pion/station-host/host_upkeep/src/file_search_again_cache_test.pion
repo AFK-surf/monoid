@@ -462,6 +462,7 @@ test "file search cache: search summary emits zero-PII fileStats for file search
   }
 
   db.close()
+  host_native::release_shell()
   let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
   let _ = remove_tree_under_root(station_sys::tmpdir(), home)
 }
