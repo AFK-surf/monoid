@@ -5446,7 +5446,7 @@ test("a model service not reached is tried again by itself, said once, its messa
   const time = testClock();
   const r = new Rig({ clock: time.clock });
   const lost = { kind: "failed" as const, reason: "network" as const, message: "API Error: Can't reach the API server (EAI_AGAIN)" };
-  const said = () => r.chat.texts().filter((t) => t.includes("恢复后自动继续"));
+  const said = () => r.chat.texts().filter((t) => t.includes("正在自动重试"));
   const m = message();
   await r.accept(m);
   await settle();
