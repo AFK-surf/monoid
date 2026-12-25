@@ -52,6 +52,9 @@ pub enum TypedView {
   Presets(TypedPresetsView)
   Preset(TypedPresetOne)
   OtherPresets(TypedOtherPresetsView)
+  StationNet(TypedStationNet)
+  StationDiag(TypedStationDiag)
+  Hub(TypedHubView)
   Station(TypedStationView)
   StationPart(TypedStationPartView)
 }
@@ -959,6 +962,9 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Presets(x), TypedView::Presets(y)) => x == y
     (TypedView::Preset(x), TypedView::Preset(y)) => x == y
     (TypedView::OtherPresets(x), TypedView::OtherPresets(y)) => x == y
+    (TypedView::StationNet(x), TypedView::StationNet(y)) => x == y
+    (TypedView::StationDiag(x), TypedView::StationDiag(y)) => x == y
+    (TypedView::Hub(x), TypedView::Hub(y)) => x == y
     (TypedView::Station(x), TypedView::Station(y)) => typed_station_same(x, y)
     (TypedView::StationPart(x), TypedView::StationPart(y)) => typed_station_part_same(x, y)
     _ => false

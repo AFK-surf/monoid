@@ -119,7 +119,7 @@ struct ScreenSess {
   failure : signals::Signal[Option[String]]
   /// What its station's `stationNet` first said as the picture came (center_button_node): what the page shows until it
   /// reads it again.
-  net_told : signals::Signal[Option[codec::Json]]
+  net_told : signals::Signal[Option[core_bus::TypedStationNet]]
   finished : signals::Signal[Bool]
   audio_ready : signals::Signal[Bool]
   audio_muted : signals::Signal[Bool]
