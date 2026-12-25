@@ -24,7 +24,7 @@ fn spp_must(cond : Bool, msg : String) -> Unit {
 }
 
 /// The button that begins a chat from the plugin's list: where it shows, the list does.
-let spp_list : String = "发链接给 TA"
+let spp_list : String = "拉进来"
 
 /// The app with the plugin's page open over the chats, under a status bar 59 high and over a home indicator 34 high.
 /// `answers`: the plugin's worker answers what it is asked at once, offline (a new recovery code).
@@ -82,6 +82,7 @@ fn spp_answering(fails : Option[link_ui::AiTrouble]) -> Unit {
         send_button: None,
         on_share_link: None,
         on_mend_ai: None,
+        sign_in_code: None,
         link_station: None,
         room_statuses: None,
         ai_sessions: None,
@@ -329,9 +330,6 @@ fn spp_no_ai(why : link_ui::AiTrouble, wide : Bool) -> ui::Tester {
     t.click(.Button, label="新聊天")
     t.run_for(ui::move_most_ms)
   }
-  t.click(.TextField, label="要两边的 AI 一起做什么？")
-  t.type_text("把账单导出的字段对齐")
-  t.run_for(ui::move_most_ms)
   t.click(.Button, label=spp_list)
   t.run_for(ui::move_most_ms)
   t

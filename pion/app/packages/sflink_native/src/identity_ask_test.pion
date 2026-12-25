@@ -38,12 +38,6 @@ fn ida_waiting() -> (Int, Int) {
   said
 }
 
-/// An identity asked of the app once more, and taken by its UI thread.
-fn ida_asked_again(host : link_ui::LinkPluginHost) -> Unit {
-  (host.request_monoid_identity_token)("nonce-2", fn(_) { () })
-  handle_auth_post(identity_ask_body(ida_waiting().1, "nonce-2", false), None)
-}
-
 fn ida_frame() -> sfbase::MonoidLinkFrame {
   sfbase::MonoidLinkFrame::{ is_mobile: false, top: fn() { 0.0 }, on_exit: fn() { () }, back_hook: fn() { fn(_) { () } } }
 }
@@ -127,7 +121,7 @@ test "signing in to the app from monoid.link's page signs in to monoid.link with
   sfbase::account_principal_sig.set("local")
   let begun : signals::Ref[Int] = signals::ref_new(0)
   let asked : Array[String] = []
-  let refuse : signals::Ref[String] = signals::ref_new("")
+  let answers : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
   let base = sffixture::fixture("home")
   let src = sfbase::Source::{
     ..base,
@@ -138,9 +132,7 @@ test "signing in to the app from monoid.link's page signs in to monoid.link with
     call: fn(name, params, done) {
       if name == "auth.identityToken" {
         asked.push(params.stringify())
-        if asked.length() > 1 {
-          done(if refuse.v == "" { Ok(ida_json("{\"identity_token\":\"id-1\"}")) } else { Err(ida_json("{\"code\":\"" + refuse.v + "\"}")) })
-        }
+        answers.push(done)
       } else { (base.call)(name, params, done) }
     },
   }
@@ -177,21 +169,15 @@ test "signing in to the app from monoid.link's page signs in to monoid.link with
     ida_must(handle.current_host_sub() == "sub-lin" && waiting == 1, "monoid.link asks who it is by itself: \{waiting}")
     handle_auth_post("{\"req_id\":\{last},\"nonce\":\"nonce-1\"}", None)
     ida_must(asked.length() == 1 && asked[0].contains("\"account\":\"sub-lin\""), "as the account signed in: " + asked.join(""))
-    // refused, the page says with what, until one comes
-    let foot = sf::t("web-pages.experimental.monoidLink.refused", args=[("code", "core/rate_limited")])
-    ida_must(t.find(foot) is None, "no code while none is refused")
-    refuse.v = "rate_limited"
-    ida_asked_again(host)
-    t.run_for(ui::move_most_ms)
-    // (over the page, at the foot of the person's own half: never under the page, which fills its room)
-    match t.shown_of(foot) {
-      Some((x, y, w, h)) => ida_must(x > 800.0 && x + w < 1140.0 && y > 700.0 && y + h <= 820.0, "the page says the code at its foot: \{x}, \{y}, \{w}, \{h}")
-      None => panic("the page does not say the code")
-    }
-    refuse.v = ""
-    ida_asked_again(host)
-    t.run_for(ui::move_most_ms)
-    ida_must(t.find(foot) is None, "gone as one comes")
+    // refused, the page is given with what, which it says under the reason, until one comes
+    let code = fn() -> String { match host.sign_in_code { Some(now) => signals::untracked(now); None => panic("the page is given no code") } }
+    ida_must(code() == "", "no code while none is refused")
+    (answers[0])(Err(ida_json("{\"code\":\"rate_limited\"}")))
+    ida_must(code() == "core/rate_limited", "the code: " + code())
+    (host.request_monoid_identity_token)("nonce-2", fn(_) { () })
+    handle_auth_post(identity_ask_body(ida_waiting().1, "nonce-2", false), None)
+    (answers[1])(Ok(ida_json("{\"identity_token\":\"id-1\"}")))
+    ida_must(code() == "", "gone as one comes: " + code())
     shutdown()
     handle.shutdown()
   })
