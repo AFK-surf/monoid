@@ -18,6 +18,14 @@ fn sr_fake_io() -> AgentIo {
   }
 }
 
+fn sr_make_owner(dir : String) -> (TurnOwner, SessionEngine) {
+  let ev_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(256)
+  let ev = match ev_res { Ok(m) => m; Err(e) => panic(e) }
+  let owner = TurnOwner::{ ..wt_test_owner(dir), events: ev }
+  let engine = r2_test_engine(dir, owner.events)
+  (owner, engine)
+}
+
 fn sr_notices(db : sql_db::Db, key : String, code : String) -> Int {
   match db.first("SELECT COUNT(*) AS n FROM entries e JOIN threads t ON t.id = e.thread WHERE t.home = ?1 AND e.notice LIKE ?2", [base_codec::json_str(key), base_codec::json_str("%\"" + code + "\"%")]) {
     Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(n, _) => n.to_int(); _ => 0 }
@@ -82,7 +90,7 @@ test "silent retry: retries 2 times (30 s, 60 s) without NET_PROBES, leaves on 3
   let w1 = match owner.waiting.get("s1") { Some(t) => t; None => panic("missing 1st wait") }
   debug_assert(w1.seconds == 30L && w1.due_mono_ms == mono + 30_000L, "1st wait is 30 s")
   debug_assert(silent_retries_of(owner, "s1") == 1 && net_failures_of(owner, "s1") == 0, "counted in SILENT_RETRIES only")
-  debug_assert(is_silent_only_wait(owner, "s1"), "marked silent-only wait")
+  debug_assert(is_silent_wait(owner, "s1"), "marked silent wait")
   debug_assert(!net_model_waited_on(owner, "agy"), "does not populate NET_PROBES")
   debug_assert(sr_notices(db, "s1", "station.notice.networkRetrying") == 1, "retrying notice posted once")
 
@@ -138,6 +146,198 @@ test "silent retry: retries 2 times (30 s, 60 s) without NET_PROBES, leaves on 3
   let _ = end_kind("s5", "p2", None, TurnFailKind::Other, now + 31_000L, mono + 31_000L)
   debug_assert(silent_retries_of(owner, "s5") == 0, "completion clears SILENT_RETRIES")
 
+  engine.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "silent retry handover: preserves silentRetries and netWaiting=false across waiting, running turn, and network->silent, and clears on context_cleared" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, engine) = nr_setup("silent-ho")
+  let run_dir = dir + "/run"
+  let runners_dir = run_dir + "/runners"
+  debug_assert(station_sys::mkdir_p(runners_dir), "mkdir runners")
+  let now : Int64 = 1_800_000_000_000L
+  let mono : Int64 = 50_000L
+  let silent_msg = "Antigravity CLI heard nothing from its model for 15 minutes with no tool running: its process was ended"
+  let lost_msg = "API Error: Can't reach the API server (EAI_AGAIN)"
+
+  let end_kind = fn(o : TurnOwner, e : SessionEngine, key : String, turn : String, error : Option[String], kind : TurnFailKind, at : Int64, mono_at : Int64) -> Bool {
+    r2_seed_turn(db, key, turn, "cc1", "message", at)
+    o.active.set(key, r2_make_run("cc1", turn, ["cc1"]))
+    actor_handle_ended_with(None, None, e, db, o, key, turn, error, dir, at, mono_at, fail_kind=kind)
+  }
+
+  // (a) Waiting silent retry -> handover snapshot -> claim + restore_handed -> 2nd silent (60 s) -> 3rd silent leaves for a person.
+  fo_seed_session(db, "s1", "agy", "cc1", 0, "NULL", "gemini-4-neon")
+  debug_assert(end_kind(owner, engine, "s1", "t1", Some(silent_msg), TurnFailKind::Silent, now, mono), "1st silent retries")
+  let snaps1 = handover_sessions(db, dir, owner, Map::new(), Map::new(), now + 1000L)
+  let mut found_s1 = false
+  for snap in snaps1 {
+    if field(snap, "key") == "s1" {
+      found_s1 = true
+      debug_assert(base_codec::json_stringify(prop(snap, "silentRetries")) == "1", "snapshot silentRetries=1: " + base_codec::json_stringify(snap))
+      debug_assert(prop(snap, "netWaiting") is Bool(false), "snapshot netWaiting=false: " + base_codec::json_stringify(snap))
+    }
+  }
+  debug_assert(found_s1, "s1 present in handover snapshot")
+  debug_assert(write_handover_file(run_dir, snaps1).is_ok(), "write handover 1")
+
+  // Simulate process restart on the same data directory.
+  net_forget(owner, "s1")
+  let (owner2, engine2) = sr_make_owner(dir)
+  let (claimed1, said1) = claim_handover_file(run_dir)
+  debug_assert(said1.is_none() && claimed1.has_snapshot, "claimed handover 1")
+  debug_assert(claimed1.silent_retries.get("s1") == Some(1) && claimed1.net_waiting.get("s1") == Some(false), "decoded silentRetries and netWaiting")
+  reconcile_claimed_handover(db, claimed1)
+  settle_and_restore_handed(db, owner2, claimed1, now + 1000L, mono + 1000L)
+  debug_assert(silent_retries_of(owner2, "s1") == 1, "restored silent_retries=1")
+  debug_assert(is_silent_wait(owner2, "s1"), "restored SILENT_WAITING=true")
+  debug_assert(!net_model_waited_on(owner2, "agy") && net_failures_of(owner2, "s1") == 0, "NET_PROBES empty and NET_RETRIES=0 after restore")
+  debug_assert(owner2.waiting.contains("s1"), "waiting timer restored")
+
+  let _ = owner2.waiting.remove("s1")
+  debug_assert(end_kind(owner2, engine2, "s1", "t2", Some(silent_msg), TurnFailKind::Silent, now + 31_000L, mono + 31_000L), "2nd silent retries after handover")
+  let w2 = match owner2.waiting.get("s1") { Some(t) => t; None => panic("missing 2nd wait") }
+  debug_assert(w2.seconds == 60L && silent_retries_of(owner2, "s1") == 2, "2nd wait is 60 s and count=2")
+  let _ = owner2.waiting.remove("s1")
+  debug_assert(!end_kind(owner2, engine2, "s1", "t3", Some(silent_msg), TurnFailKind::Silent, now + 92_000L, mono + 92_000L), "3rd silent leaves for a person after handover")
+  debug_assert(silent_retries_of(owner2, "s1") == 0 && !is_silent_wait(owner2, "s1"), "cleared after 3rd silent")
+  debug_assert(sr_notices(db, "s1", "station.notice.network") == 1, "exhausted notice posted")
+
+  // (b) Running turn with SILENT_RETRIES == 1 survives left_running -> restore_handed.
+  fo_seed_session(db, "s_run", "agy", "cc1", 1, "NULL", "gemini-4-neon")
+  debug_assert(end_kind(owner2, engine2, "s_run", "tr1", Some(silent_msg), TurnFailKind::Silent, now, mono), "s_run 1st silent")
+  let _ = owner2.waiting.remove("s_run")
+  clear_silent_wait(owner2, "s_run")
+  r2_seed_turn(db, "s_run", "tr2", "cc1", "resume", now + 31_000L)
+  let agy_runner = station_drivers::runner_id(station_drivers::RuntimeKind::Agy, "s_run")
+  let me = "{\"runner\":" + host_shim::pid().to_string() + "}"
+  debug_assert(station_sys::write_file_mode(runners_dir + "/" + agy_runner + ".json", me.to_bytes(), 384, false), "write agy runner")
+  let handed_turns_map : Map[String, String] = Map::new()
+  handed_turns_map.set("s_run", "tr2")
+  let snaps2 = left_running(db, dir, now + 32_000L, [("s_run", agy_runner, "")], handed_turns_map, now_mono=mono + 32_000L, silent_retries=snapshot_silent_retries(owner2), silent_waiting=snapshot_silent_waiting(owner2), net_retries=snapshot_net_retries(owner2))
+  debug_assert(snaps2.length() == 1 && field(prop(snaps2[0], "turn"), "id") == "tr2", "running turn snapshot emitted")
+  debug_assert(base_codec::json_stringify(prop(snaps2[0], "silentRetries")) == "1", "running turn carries silentRetries=1")
+  debug_assert(write_handover_file(run_dir, snaps2).is_ok(), "write handover 2")
+
+  net_forget(owner2, "s_run")
+  let (owner3, engine3) = sr_make_owner(dir)
+  let (claimed2, said2) = claim_handover_file(run_dir)
+  debug_assert(said2.is_none() && claimed2.turns.get("s_run") == Some("tr2") && claimed2.silent_retries.get("s_run") == Some(1), "claimed running turn handover")
+  reconcile_claimed_handover(db, claimed2)
+  owner3.active.set("s_run", r2_make_run("cc1", "tr2", ["cc1"]))
+  settle_and_restore_handed(db, owner3, claimed2, now + 32_000L, mono + 32_000L)
+  debug_assert(silent_retries_of(owner3, "s_run") == 1 && !is_silent_wait(owner3, "s_run"), "running turn preserves silentRetries=1 without SILENT_WAITING")
+
+  // (c) Network error (NET_RETRIES > 0) followed by silent timeout: is_silent_wait=true, netWaiting=false, no NET_PROBES after handover.
+  fo_seed_session(db, "s_ns", "agy", "cc1", 0, "NULL", "gemini-4-neon")
+  debug_assert(end_kind(owner3, engine3, "s_ns", "tn1", Some(lost_msg), TurnFailKind::Network, now, mono), "s_ns network error")
+  debug_assert(net_failures_of(owner3, "s_ns") == 1 && !is_silent_wait(owner3, "s_ns"), "s_ns in network wait")
+  let _ = owner3.waiting.remove("s_ns")
+  debug_assert(end_kind(owner3, engine3, "s_ns", "tn2", Some(silent_msg), TurnFailKind::Silent, now + 31_000L, mono + 31_000L), "s_ns silent after network")
+  debug_assert(silent_retries_of(owner3, "s_ns") == 1 && net_failures_of(owner3, "s_ns") == 1 && is_silent_wait(owner3, "s_ns"), "s_ns explicitly silent wait despite NET_RETRIES>0")
+  let snaps3 = handover_sessions(db, dir, owner3, Map::new(), Map::new(), now + 32_000L)
+  let mut found_ns = false
+  for snap in snaps3 {
+    if field(snap, "key") == "s_ns" {
+      found_ns = true
+      debug_assert(base_codec::json_stringify(prop(snap, "silentRetries")) == "1" && prop(snap, "netWaiting") is Bool(false), "s_ns snapshot has silentRetries=1 and netWaiting=false")
+    }
+  }
+  debug_assert(found_ns, "s_ns present in handover")
+  debug_assert(write_handover_file(run_dir, snaps3).is_ok(), "write handover 3")
+
+  net_forget(owner3, "s_ns")
+  // Simulate a fresh OS process starting with empty in-memory NET_PROBES.
+  let agy_ps = owner3.slot_key("agy")
+  NET_PROBES.with_lock(fn(m : Map[String, String]) -> Unit { let _ = m.remove(agy_ps) })
+  let (owner4, engine4) = sr_make_owner(dir)
+  let (claimed3, said3) = claim_handover_file(run_dir)
+  debug_assert(said3.is_none() && claimed3.silent_retries.get("s_ns") == Some(1) && claimed3.net_waiting.get("s_ns") == Some(false), "claimed s_ns handover")
+  reconcile_claimed_handover(db, claimed3)
+  settle_and_restore_handed(db, owner4, claimed3, now + 32_000L, mono + 32_000L)
+  debug_assert(silent_retries_of(owner4, "s_ns") == 1 && is_silent_wait(owner4, "s_ns"), "s_ns restored as silent wait")
+  debug_assert(!net_model_waited_on(owner4, "agy") && net_failures_of(owner4, "s_ns") == 0, "s_ns handover does not re-populate NET_PROBES")
+
+  // context_cleared(keep_waiting=false) clears SILENT_RETRIES and SILENT_WAITING.
+  context_cleared(db, owner4, "s_ns", false, keep_waiting=false)
+  debug_assert(silent_retries_of(owner4, "s_ns") == 0 && !is_silent_wait(owner4, "s_ns"), "context_cleared clears silent retry state")
+
+  engine4.close()
+  engine3.close()
+  engine2.close()
+  engine.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "silent retry: run_waiting_wake wakes silent wait on time even when another session holds NET_PROBES" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, engine) = nr_setup("silent-wake")
+  let now : Int64 = 1_800_000_000_000L
+  let mono : Int64 = 50_000L
+  let silent_msg = "Antigravity CLI heard nothing from its model for 15 minutes with no tool running: its process was ended"
+  let lost_msg = "API Error: Can't reach the API server (EAI_AGAIN)"
+
+  let end_kind = fn(key : String, turn : String, error : Option[String], kind : TurnFailKind, at : Int64, mono_at : Int64) -> Bool {
+    r2_seed_turn(db, key, turn, "cc1", "message", at)
+    owner.active.set(key, r2_make_run("cc1", turn, ["cc1"]))
+    actor_handle_ended_with(None, None, engine, db, owner, key, turn, error, dir, at, mono_at, fail_kind=kind)
+  }
+
+  let turn_count = fn(key : String) -> Int {
+    match db.first("SELECT COUNT(*) AS n FROM turns WHERE session_key=?1", [base_codec::json_str(key)]) {
+      Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(n, _) => n.to_int(); _ => 0 }
+      _ => 0
+    }
+  }
+
+  fo_seed_session(db, "s_probe", "agy", "cc1", 1, "NULL", "gemini-4-neon")
+  fo_seed_session(db, "s_net", "agy", "cc1", 0, "NULL", "gemini-4-neon")
+  fo_seed_session(db, "s_sil", "agy", "cc1", 0, "NULL", "gemini-4-neon")
+
+  // s_net enters network wait; s_sil enters network wait then silent wait (explicitly SILENT_WAITING even with NET_RETRIES > 0).
+  debug_assert(end_kind("s_net", "tn1", Some(lost_msg), TurnFailKind::Network, now, mono), "s_net network wait")
+  debug_assert(end_kind("s_sil", "ts0", Some(lost_msg), TurnFailKind::Network, now, mono), "s_sil prior network wait")
+  let _ = owner.waiting.remove("s_sil")
+  debug_assert(end_kind("s_sil", "ts1", Some(silent_msg), TurnFailKind::Silent, now + 1000L, mono + 1000L), "s_sil silent wait")
+  debug_assert(is_silent_wait(owner, "s_sil") && !is_silent_wait(owner, "s_net"), "s_sil silent, s_net network")
+
+  // s_probe actively holds NET_PROBES for "agy".
+  owner.active.set("s_probe", r2_make_run("cc1", "tp1", ["cc1"]))
+  let ps = owner.slot_key("agy")
+  NET_PROBES.with_lock(fn(m : Map[String, String]) -> Unit { m.set(ps, "s_probe") })
+
+  let srow_net = match db.first("SELECT * FROM sessions WHERE key='s_net'", []) { Ok(Some(r)) => r; _ => panic("missing s_net") }
+  let last_net = match db.first("SELECT * FROM turns WHERE session_key='s_net' ORDER BY started_at DESC, rowid DESC LIMIT 1", []) { Ok(Some(r)) => r; _ => panic("missing last_net") }
+  let srow_sil = match db.first("SELECT * FROM sessions WHERE key='s_sil'", []) { Ok(Some(r)) => r; _ => panic("missing s_sil") }
+  let last_sil = match db.first("SELECT * FROM turns WHERE session_key='s_sil' ORDER BY started_at DESC, rowid DESC LIMIT 1", []) { Ok(Some(r)) => r; _ => panic("missing last_sil") }
+
+  let _ = owner.waiting.remove("s_net")
+  let _ = owner.waiting.remove("s_sil")
+  let net_before = turn_count("s_net")
+  let sil_before = turn_count("s_sil")
+
+  scope(w, fn(s : Scope) -> Unit {
+    // Control: s_net is deferred by net_try_now because s_probe holds NET_PROBES.
+    let net_deferred = run_waiting_wake(w, s, engine, db, owner, "s_net", srow_net, last_net, 30L, mono + 35_000L)
+    debug_assert(net_deferred && owner.waiting.contains("s_net"), "s_net deferred while s_probe holds NET_PROBES")
+    debug_assert(turn_count("s_net") == net_before, "s_net did not start a turn")
+
+    // Subject: s_sil bypasses net_try_now and starts its resume turn on time.
+    let sil_deferred = run_waiting_wake(w, s, engine, db, owner, "s_sil", srow_sil, last_sil, 30L, mono + 35_000L)
+    debug_assert(!sil_deferred && !owner.waiting.contains("s_sil"), "s_sil not deferred by s_probe NET_PROBES")
+    debug_assert(turn_count("s_sil") == sil_before + 1, "s_sil started its resume turn")
+  })
+
+  let mut holder = ""
+  NET_PROBES.with_lock(fn(m : Map[String, String]) -> Unit { holder = m.get(ps).unwrap_or("") })
+  debug_assert(holder == "s_probe", "s_sil did not overwrite NET_PROBES holder")
+
+  net_forget(owner, "s_probe")
+  net_forget(owner, "s_net")
+  net_forget(owner, "s_sil")
   engine.close()
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
