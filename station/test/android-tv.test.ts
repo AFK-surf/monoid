@@ -8,6 +8,7 @@
 // - Encrypted credential storage (0600, AAD, delete) & zero main-thread *Sync calls
 import assert from "node:assert/strict";
 import { randomBytes, X509Certificate } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import net, { type AddressInfo, createServer as createTcpServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -70,6 +71,8 @@ import { reachDevice } from "../src/devices/connect.ts";
 import { DeviceCredentialStore } from "../src/devices/credentials.ts";
 import { DeviceRegistry } from "../src/devices/registry.ts";
 import { Forwards } from "../src/mesh/peer-forward.ts";
+import { wall } from "../src/ops/fibers.ts";
+import { platform } from "../src/platform/index.ts";
 import { syncCalls } from "./main-thread-sync.ts";
 
 const PAT = { sub: "pat", email: "pat@example.com", name: "Pat" };
@@ -717,6 +720,212 @@ test("android-tv cert generation and encrypted credential I/O perform zero main-
     });
     assert.deepEqual(calls, []);
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("android-tv ADB #startServer stops poke retry timer and destroys active probe socket on early exit or spawn error", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sf-atv-adb-poke-"));
+  const origConnect = net.connect;
+  const origAfter = wall.after;
+  const origRunnableSoon = platform.runnableSoon;
+  try {
+    // Subcase A: spawn fails (ENOENT) while a probe socket is still in flight.
+    type FakeSock = EventEmitter & { destroyed: boolean; destroy: () => FakeSock; pause: () => FakeSock };
+    const makeSock = (): FakeSock => {
+      const s = new EventEmitter() as FakeSock;
+      s.destroyed = false;
+      s.destroy = () => {
+        s.destroyed = true;
+        return s;
+      };
+      s.pause = () => s;
+      return s;
+    };
+    const socketsA: FakeSock[] = [];
+    const timersA: Array<{ ms: number; fn: () => void; cancelled: boolean }> = [];
+    net.connect = (() => {
+      const s = makeSock();
+      socketsA.push(s);
+      return s as unknown as net.Socket;
+    }) as typeof net.connect;
+    wall.after = ((ms: number, fn: () => void) => {
+      const entry = { ms, fn, cancelled: false };
+      timersA.push(entry);
+      return () => {
+        entry.cancelled = true;
+      };
+    }) as typeof wall.after;
+
+    const missingClient = new AndroidTvAdbClient({
+      dataDir: dir,
+      adb: () => join(dir, "definitely-missing-adb-binary"),
+    });
+    await assert.rejects(missingClient.openRawConnection(), /failed to start isolated Android TV adb server/);
+    assert.equal(socketsA.length, 1, "expected exactly one initial probe socket");
+    assert.equal(socketsA[0]!.destroyed, true, "active probe socket must be destroyed when spawn errors");
+    assert.equal(timersA.length, 0, "no retry timer should be armed after spawn error");
+    // Late error emitted by the destroyed socket must not schedule any retry timer or extra dial.
+    socketsA[0]!.emit("error", new Error("ECONNREFUSED"));
+    assert.equal(timersA.length, 0, "late error on settled probe must not schedule wall.after");
+    assert.equal(socketsA.length, 1, "late error on settled probe must not redial");
+
+    // Subcase B: first probe fails and arms wall.after(100, poke), then child exits early (exit 1).
+    let connectCountB = 0;
+    const timersB: Array<{ ms: number; fn: () => void; cancelled: boolean }> = [];
+    net.connect = (() => {
+      connectCountB += 1;
+      const s = makeSock();
+      queueMicrotask(() => {
+        if (!s.destroyed) s.emit("error", new Error("ECONNREFUSED"));
+      });
+      return s as unknown as net.Socket;
+    }) as typeof net.connect;
+    wall.after = ((ms: number, fn: () => void) => {
+      const entry = { ms, fn, cancelled: false };
+      timersB.push(entry);
+      return () => {
+        entry.cancelled = true;
+      };
+    }) as typeof wall.after;
+    platform.runnableSoon = async () => ({
+      file: process.execPath,
+      args: ["-e", "process.exit(1)"],
+    });
+
+    const exitClient = new AndroidTvAdbClient({
+      dataDir: dir,
+      adb: () => "fake-adb",
+    });
+    await assert.rejects(exitClient.openRawConnection(), /failed to start isolated Android TV adb server/);
+    assert.equal(timersB.length, 1, "initial failed probe should arm one retry timer before child exits");
+    assert.equal(timersB[0]!.cancelled, true, "pending poke retry timer must be cancelled when child exits");
+    // Running any uncancelled timer (or even a stale callback) must not dial again.
+    for (const entry of timersB) {
+      if (!entry.cancelled) entry.fn();
+    }
+    timersB[0]!.fn();
+    assert.equal(connectCountB, 1, "no further poke dials may occur after #startServer settles");
+  } finally {
+    net.connect = origConnect;
+    wall.after = origAfter;
+    platform.runnableSoon = origRunnableSoon;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("android-tv ADB #startServer on Windows does not poison #winPort on failed startup and picks a fresh port on retry", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sf-atv-adb-winport-"));
+  const origOs = platform.os;
+  const origRunnableSoon = platform.runnableSoon;
+  const origCreateServer = net.createServer;
+  const origConnect = net.connect;
+  const origAfter = wall.after;
+  const client = new AndroidTvAdbClient({
+    dataDir: dir,
+    adb: () => "fake-adb.exe",
+  });
+  try {
+    platform.os = "windows";
+    const ports = [41001, 41002, 41003, 41004];
+    const seenPorts: number[] = [];
+    const dialedPorts: number[] = [];
+
+    net.createServer = (() => {
+      const srv = new EventEmitter() as EventEmitter & {
+        listen: (_opts: unknown, cb?: () => void) => unknown;
+        address: () => AddressInfo;
+        close: (cb?: () => void) => void;
+      };
+      const assigned = ports.shift()!;
+      srv.listen = (_opts: unknown, cb?: () => void) => {
+        queueMicrotask(() => cb?.());
+        return srv;
+      };
+      srv.address = () => ({ address: "127.0.0.1", family: "IPv4", port: assigned });
+      srv.close = (cb?: () => void) => {
+        queueMicrotask(() => cb?.());
+      };
+      return srv as unknown as net.Server;
+    }) as typeof net.createServer;
+
+    wall.after = ((_ms: number, fn: () => void) => {
+      let cancelled = false;
+      const imm = setImmediate(() => {
+        if (!cancelled) fn();
+      });
+      return () => {
+        cancelled = true;
+        clearImmediate(imm);
+      };
+    }) as typeof wall.after;
+
+    let attempt = 0;
+    platform.runnableSoon = async (_bin, args) => {
+      attempt += 1;
+      const pIdx = args.indexOf("-P");
+      assert.ok(pIdx >= 0 && pIdx + 1 < args.length, `expected -P <port> in args: ${args.join(" ")}`);
+      seenPorts.push(Number(args[pIdx + 1]));
+      if (attempt === 1) {
+        return { file: join(dir, "missing-win-adb.exe"), args: [] };
+      }
+      if (attempt === 2) {
+        return { file: process.execPath, args: ["-e", "process.exit(1)"] };
+      }
+      if (attempt === 3) {
+        return { file: process.execPath, args: ["-e", "require('node:net').createServer().listen(0)"] };
+      }
+      return { file: join(dir, "missing-win-adb-4.exe"), args: [] };
+    };
+
+    net.connect = ((opts: { port?: number }, cb?: () => void) => {
+      const port = typeof opts === "object" && opts !== null ? Number(opts.port) : -1;
+      dialedPorts.push(port);
+      const s = new EventEmitter() as EventEmitter & {
+        destroyed: boolean;
+        destroy: () => unknown;
+        pause: () => unknown;
+      };
+      s.destroyed = false;
+      s.destroy = () => {
+        s.destroyed = true;
+        return s;
+      };
+      s.pause = () => s;
+      if (typeof cb === "function") s.once("connect", cb);
+      queueMicrotask(() => {
+        if (s.destroyed) return;
+        if (port === 41003) s.emit("connect");
+        else s.emit("error", new Error("ECONNREFUSED"));
+      });
+      return s as unknown as net.Socket;
+    }) as typeof net.connect;
+
+    // Attempt 1 fails on spawn: port 41001 must not be cached.
+    await assert.rejects(client.openRawConnection(), /failed to start isolated Android TV adb server/);
+    // Attempt 2 fails on early exit: must pick a fresh port (41002), not reuse 41001.
+    await assert.rejects(client.openRawConnection(), /failed to start isolated Android TV adb server/);
+    assert.deepEqual(seenPorts, [41001, 41002], "failed startups must never poison #winPort");
+    // Attempt 3 succeeds on fresh port 41003.
+    const raw1 = await client.openRawConnection();
+    raw1.destroy();
+    // While server is running, subsequent calls reuse 41003 without spawning a new server.
+    const raw2 = await client.openRawConnection();
+    raw2.destroy();
+    assert.deepEqual(seenPorts, [41001, 41002, 41003], "failed startups must never poison #winPort");
+    assert.equal(dialedPorts.at(-1), 41003, "active server connection should dial running port 41003");
+
+    // After close(), next startup must pick a fresh port (41004).
+    await client.close();
+    await assert.rejects(client.openRawConnection(), /failed to start isolated Android TV adb server/);
+    assert.deepEqual(seenPorts, [41001, 41002, 41003, 41004], "restart after close() must pick a fresh port");
+  } finally {
+    await client.close();
+    platform.os = origOs;
+    platform.runnableSoon = origRunnableSoon;
+    net.createServer = origCreateServer;
+    net.connect = origConnect;
+    wall.after = origAfter;
     rmSync(dir, { recursive: true, force: true });
   }
 });

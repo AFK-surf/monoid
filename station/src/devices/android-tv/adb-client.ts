@@ -147,9 +147,7 @@ export class AndroidTvAdbClient {
     if (sockPath !== null) {
       await rm(sockPath, { force: true }).catch(() => {});
     }
-    const winPort = isWin ? (this.#winPort ?? (await freeLoopbackPort())) : null;
-    this.#sockPath = sockPath;
-    this.#winPort = winPort;
+    const winPort = isWin ? await freeLoopbackPort() : null;
 
     const env: NodeJS.ProcessEnv = {
       ...process.env,
@@ -166,30 +164,67 @@ export class AndroidTvAdbClient {
     });
 
     const up = await new Promise<boolean>((resolve) => {
-      child.once("exit", () => resolve(false));
-      child.once("error", () => resolve(false));
+      let settled = false;
+      let stopTimer: (() => void) | null = null;
+      let probe: net.Socket | null = null;
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        stopTimer?.();
+        stopTimer = null;
+        const active = probe;
+        probe = null;
+        active?.destroy();
+        child.off("exit", onFail);
+        resolve(ok);
+      };
+      const onFail = () => finish(false);
+      child.once("exit", onFail);
+      child.once("error", onFail);
       let tries = 0;
       const poke = () => {
-        const c = net.connect(sockPath !== null ? { path: sockPath } : { host: "127.0.0.1", port: winPort! }, () => {
+        stopTimer = null;
+        if (settled) return;
+        const c = net.connect(sockPath !== null ? { path: sockPath } : { host: "127.0.0.1", port: winPort! });
+        probe = c;
+        let done = false;
+        c.once("connect", () => {
+          if (done) return;
+          done = true;
+          if (probe === c) probe = null;
           c.destroy();
-          resolve(true);
+          finish(true);
         });
-        c.once("error", () => {
+        c.on("error", () => {
+          if (done) return;
+          done = true;
+          if (probe === c) probe = null;
           c.destroy();
-          if (++tries < 50) wall.after(100, poke);
-          else resolve(false);
+          if (settled) return;
+          if (++tries < 50) stopTimer = wall.after(100, poke);
+          else finish(false);
         });
       };
       poke();
     });
 
-    if (!up) {
-      child.kill("SIGKILL");
+    if (!up || child.exitCode !== null) {
+      if (child.pid !== undefined && child.exitCode === null) {
+        child.kill("SIGKILL");
+      }
+      if (sockPath !== null) {
+        await rm(sockPath, { force: true }).catch(() => {});
+      }
       throw new AndroidTvError("adb_failed", "failed to start isolated Android TV adb server");
     }
     this.#serverChild = child;
+    this.#sockPath = sockPath;
+    this.#winPort = winPort;
     child.once("exit", () => {
-      if (this.#serverChild === child) this.#serverChild = null;
+      if (this.#serverChild === child) {
+        this.#serverChild = null;
+        this.#winPort = null;
+      }
     });
   }
 
@@ -515,11 +550,13 @@ export class AndroidTvAdbClient {
   async close(): Promise<void> {
     const child = this.#serverChild;
     this.#serverChild = null;
-    if (child && child.exitCode === null) {
+    this.#winPort = null;
+    if (child && child.pid !== undefined && child.exitCode === null) {
       child.kill("SIGTERM");
     }
     if (this.#sockPath !== null) {
       await rm(this.#sockPath, { force: true }).catch(() => {});
+      this.#sockPath = null;
     }
   }
 }
