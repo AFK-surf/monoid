@@ -160,6 +160,10 @@ fn serve_replica_inner(data : String, disk_data : String, root : String, req : h
         return
       }
       let wkey = ws + "\n" + origin
+      // (another keeper's copy may be from before chats were deleted: held to the list kept here, copies_deleted.pion)
+      let suspect = if req.peer == origin { false } else {
+        match deleted_suspect(h.writes, root, ws, origin) { Ok(yes) => yes; Err(e) => { req.answer(Err(e)); return } }
+      }
       kept_write_begin(h.writes, wkey, now_ms())
       let put = fn() -> Result[String,String] {
         let bytes = match req.spool {
@@ -207,6 +211,8 @@ fn serve_replica_inner(data : String, disk_data : String, root : String, req : h
       }
       let done = put()
       kept_write_end(h.writes, wkey, now_ms())
+      // (batches alone are no copy yet: looked at with the head that names them)
+      if suspect && kind.starts_with("head") { h.prunes.ask(ws, origin) }
       match done {
         Ok(d) => {
           let fields = [("ok",base_codec::json_bool(true))]
@@ -216,6 +222,8 @@ fn serve_replica_inner(data : String, disk_data : String, root : String, req : h
         Err(e) => req.answer(Err(e))
       }
     }
+    "replica.deleted" => match h.deleted_said(root, ws, origin, request) { Ok(b) => respond_json_bytes(b); Err(e) => req.answer(Err(e)) }
+    "replica.drop" if base_codec::json_get(request, "deleted").is_some() => h.drop_deleted(root, ws, origin, req, request)
     "replica.drop" => {
       let wkey = ws + "\n" + origin
       kept_write_begin(h.writes, wkey, now_ms())

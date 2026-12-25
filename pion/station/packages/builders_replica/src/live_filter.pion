@@ -1,4 +1,5 @@
-// Before importing any rows, remove the exact session incarnations deleted since the copy was made.
+// The exact session incarnations deleted since a copy was made, taken out of it: before a restore imports any rows, and
+// where a keeper writes its copy anew (`prune.pion`).
 // Folded owns the temporary database. Keep both the ledger and the session scan off the heap.
 import "base_codec"
 import "crypto"
@@ -39,9 +40,47 @@ fn live_db[T](r : Result[T, sql_db::SqlError]) -> Result[T, String] {
   match r { Ok(x) => Ok(x); Err(e) => Err(e.message) }
 }
 
+/// The sessions a restore leaves out: those of the S3 copy's own deletion pages, and those the stations of the workspace
+/// say were deleted (`deleted`: `[[key,created],…]`, a kept copy may be from before it was told).
 fn filter_live_restore(folded : Folded, files : Files, data : String, dir : String, ready : js_json::JValue,
   head : js_json::JValue) -> Result[Unit, String] {
-  let f = match jval_get(ready, "liveFilter") { None => return Ok(()); Some(v) => v }
+  let tagged = live_tags(folded, files, data, dir, ready, head)?
+  let listed = deleted_list(jval_get(ready, "deleted"))?
+  if tagged.is_none() && listed.length() == 0 { return Ok(()) }
+  let _ = drop_sessions(folded, files, live_text(head, "dataDir"), data, live_text(head, "workspace"), fn(name : String, created : Option[Int64]) -> Result[Bool, String] {
+    if is_deleted(listed, name, created) { return Ok(true) }
+    match tagged { Some(dropped) => dropped(name, created); None => Ok(false) }
+  })?
+  Ok(())
+}
+
+/// `[[key,created],…]` as said between stations: a key's creation times, a deletion being of one incarnation alone.
+fn deleted_list(v : Option[js_json::JValue]) -> Result[Map[String, Array[Int64]], String] {
+  let out : Map[String, Array[Int64]] = Map::new()
+  let items = match v { None => return Ok(out); Some(js_json::JValue::Arr(xs)) => xs; _ => return Err("Invalid list of deleted chats") }
+  for item in items {
+    let pair = list_of(Some(item))
+    if pair.length() != 2 { return Err("Invalid deleted chat") }
+    let created = match pair[1] { js_json::JValue::Num(at) => live_created(at); _ => None }
+    match (text_of(Some(pair[0])), created) {
+      (Some(key), Some(at)) if key != "" => match out.get(key) { Some(all) => all.push(at); None => out.set(key, [at]) }
+      _ => return Err("Invalid deleted chat")
+    }
+  }
+  Ok(out)
+}
+
+fn is_deleted(list : Map[String, Array[Int64]], name : String, created : Option[Int64]) -> Bool {
+  match (list.get(name), created) { (Some(all), Some(at)) => all.contains(at); _ => false }
+}
+
+fn live_created(n : Double) -> Option[Int64] {
+  if n >= 0.0 && n <= 9007199254740991.0 && n == floor_double(n) { Some(n.to_int64()) } else { None }
+}
+
+fn live_tags(folded : Folded, files : Files, data : String, dir : String, ready : js_json::JValue,
+  head : js_json::JValue) -> Result[Option[(String, Option[Int64]) -> Result[Bool, String]], String] {
+  let f = match jval_get(ready, "liveFilter") { None => return Ok(None); Some(v) => v }
   let ws = live_text(head, "workspace")
   let origin = live_text(head, "origin")
   let id = live_text(f, "target")
@@ -67,7 +106,6 @@ fn filter_live_restore(folded : Folded, files : Files, data : String, dir : Stri
   folded.flush()?
   let db = folded.db
   live_db(db.exec("CREATE TEMP TABLE restore_deleted(tag TEXT PRIMARY KEY) WITHOUT ROWID"))?
-  live_db(db.exec("CREATE TEMP TABLE departed(thread INTEGER,session TEXT,workspace TEXT,PRIMARY KEY(thread,session)) WITHOUT ROWID"))?
   for i in 0..<pages.to_int() {
     let path = files.join([dir, "live-"+i.to_string()])
     let page = match files.read(path)? { Some(s) => s; None => return Err("Missing S3 deletion page") }
@@ -80,6 +118,25 @@ fn filter_live_restore(folded : Folded, files : Files, data : String, dir : Stri
     }
   }
   if digest != live_text(f, "digest") { return Err("The staged S3 deletion pages changed") }
+  Ok(Some(fn(name : String, created : Option[Int64]) -> Result[Bool, String] {
+    let at = match created { Some(n) => n; None => return Err("Invalid session creation time") }
+    let token = crypto::hmac_sha256_hex(key, ("session\n"+binding+"\n"+at.to_string()+"\n"+name).to_bytes())
+    Ok(live_db(db.first("SELECT 1 FROM restore_deleted WHERE tag=?", [base_codec::json_str(token)]))?.is_some())
+  }))
+}
+
+/// Takes the sessions `dropped` names out of `folded` (a copy of `from`, its data directory, to be read as `data`'s) with
+/// what is theirs alone: a thread no other member of the workspace is left in, their transcripts, and the uploads only
+/// they had. What a chat left there still needs stays, placed as its own. How many sessions went. `dropped` is asked by
+/// key and creation time, None where a session's record says no usable one.
+fn drop_sessions(folded : Folded, files : Files, from : String, data : String, ws : String,
+  dropped : (String, Option[Int64]) -> Result[Bool, String]) -> Result[Int, String] {
+  folded.flush()?
+  let db = folded.db
+  live_db(db.exec("CREATE TEMP TABLE departed(thread INTEGER,session TEXT,workspace TEXT,PRIMARY KEY(thread,session)) WITHOUT ROWID"))?
+  let runs : Map[String, Bool] = Map::new()
+  let rooms : Map[String, Bool] = Map::new()
+  let mut gone = 0
   let mut cursor = ""
   let sessions = base_codec::json_int(order_of("sessions"))
   let links = base_codec::json_int(order_of("thread_sessions"))
@@ -90,12 +147,10 @@ fn filter_live_restore(folded : Folded, files : Files, data : String, dir : Stri
       let record = js_json::parse(field_text(row, "line"))?
       let item = match jval_get(record, "row") { Some(v) => v; None => return Err("Invalid session record") }
       let name = live_text(item, "key")
-      let created = match jval_get(item, "created_at") {
-        Some(js_json::JValue::Num(n)) if n >= 0.0 && n <= 9007199254740991.0 && n == floor_double(n) => n.to_int64()
-        _ => return Err("Invalid session creation time")
-      }
-      let token = crypto::hmac_sha256_hex(key, ("session\n"+binding+"\n"+created.to_string()+"\n"+name).to_bytes())
-      if live_db(db.first("SELECT 1 FROM restore_deleted WHERE tag=?", [base_codec::json_str(token)]))? is None { continue }
+      let created = match jval_get(item, "created_at") { Some(js_json::JValue::Num(n)) => live_created(n); _ => None }
+      if !dropped(name, created)? { continue }
+      gone += 1
+      session_runs(db, item, name, runs, rooms)?
       // A shared thread survives while this workspace still has a member.
       let threads = live_db(db.all("SELECT thread FROM rows WHERE tbl=? AND session=? AND thread IS NOT NULL", [links, base_codec::json_str(name)]))?
       let _ = live_db(db.run(
@@ -113,7 +168,73 @@ fn filter_live_restore(folded : Folded, files : Files, data : String, dir : Stri
     }
     if rows.length() < 256 { break }
   }
-  live_shared_uploads(folded,files,live_text(head,"dataDir"),data,ws)
+  if gone == 0 { return Ok(0) }
+  live_shared_uploads(folded,files,from,data,ws)?
+  drop_transcripts(folded, runs, rooms)?
+  Ok(gone)
+}
+
+// A session's runtime ids and the directories it ran in, which its transcripts are told by.
+fn session_runs(db : sql_db::Db, row : js_json::JValue, name : String, runs : Map[String, Bool], rooms : Map[String, Bool]) -> Result[Unit, String] {
+  for place in ["cwd", "workspace"] {
+    let at = live_text(row, place)
+    if at != "" { rooms.set(at, true) }
+  }
+  let id = live_text(row, "runtime_session_id")
+  if id != "" { runs.set(id, true) }
+  for r in live_db(db.all("SELECT json_extract(line,'$.row.id') AS id FROM rows WHERE tbl=? AND session=?",
+    [base_codec::json_int(order_of("runtime_sessions")), base_codec::json_str(name)]))? {
+    let id = field_text(r, "id")
+    if id != "" { runs.set(id, true) }
+  }
+  Ok(())
+}
+
+// Whether a transcript at `path` is of one of `runs`: below its runtime's directory, a name that is the run's id or
+// begins with it and a dot, or a Codex rollout of it. The path is the origin's, with either system's separators.
+fn transcript_of(path : String, runs : Map[String, Bool]) -> Bool {
+  let parts = str_split_sep(replace_backslash(path), "/")
+  let mut at = -1
+  for i in 0..<parts.length() {
+    if ["transcripts", "transcripts-old", "antigravity-cli"].contains(parts[i]) { at = i }
+  }
+  if at < 0 { return false }
+  for i in (at+2)..<parts.length() {
+    let name = parts[i]
+    let stem = match str_find_byte(name, 46, 0) { Some(dot) => str_slice(name, 0, dot); None => name }
+    if map_has(runs, name) || map_has(runs, stem) { return true }
+  }
+  match codex_rollout_session_id(parts[parts.length()-1]) { Some(id) => map_has(runs, id); None => false }
+}
+
+// The transcripts of the sessions gone, told by a run's id or by the directory it ran in, unless one left has it too.
+fn drop_transcripts(folded : Folded, runs : Map[String, Bool], rooms : Map[String, Bool]) -> Result[Unit, String] {
+  folded.flush()?
+  let db = folded.db
+  let left_runs : Map[String, Bool] = Map::new()
+  let left_rooms : Map[String, Bool] = Map::new()
+  let mut cursor = ""
+  while true {
+    let rows = live_db(db.all("SELECT k,line FROM rows WHERE tbl=? AND k>? ORDER BY k LIMIT 256",
+      [base_codec::json_int(order_of("sessions")), base_codec::json_str(cursor)]))?
+    for r in rows {
+      cursor = field_text(r, "k")
+      if let Some(item) = jval_get(js_json::parse(field_text(r, "line"))?, "row") { session_runs(db, item, live_text(item, "key"), left_runs, left_rooms)? }
+    }
+    if rows.length() < 256 { break }
+  }
+  cursor = ""
+  while true {
+    let rows = live_db(db.all("SELECT path,json_extract(line,'$.room') AS room FROM transcripts WHERE path>? ORDER BY path LIMIT 512", [base_codec::json_str(cursor)]))?
+    for r in rows {
+      cursor = field_text(r, "path")
+      let room = field_text(r, "room")
+      if transcript_of(cursor, left_runs) || !(transcript_of(cursor, runs) || (map_has(rooms, room) && !map_has(left_rooms, room))) { continue }
+      let _ = live_db(db.run("DELETE FROM transcripts WHERE path=?", [base_codec::json_str(cursor)]))?
+    }
+    if rows.length() < 512 { break }
+  }
+  Ok(())
 }
 
 // A deleted member can own the only copy of an upload in a thread that survives.

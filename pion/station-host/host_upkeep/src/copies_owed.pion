@@ -1,0 +1,140 @@
+// The chats deleted here, told to every other station of their workspace until each has answered that no copy of this
+// station it keeps has them (`replica.drop` with `deleted`, `copies_deleted.pion`): whether a station keeps an old copy
+// is not known here, a backup turned off or moved to another keeper leaves one behind. What is owed is the store's
+// (station_store's `copy_deletions.pion`), written with the deletion itself; this says it: as a chat is deleted, as a
+// station is heard from, as this one starts, and again with a backoff after a failure. Nothing here waits for an answer.
+// A request says which chats, by key and creation time, and nothing of what was in them; it names no `gen`, so a station
+// from before this refuses it rather than take it for a drop of nothing, and is owed it until it is updated.
+
+import "base_codec"
+import "host_mesh"
+import "sql_db"
+import "station_common"
+import "station_store"
+
+let OWED_ASK_MOST : Int = 64
+
+struct OwedAsk {
+  ws : String
+  peer : String
+  ids : Array[Int64]
+}
+
+struct OwedDeletions {
+  // What is asked now, by its token: one request a station and workspace.
+  asked : Map[Int64, OwedAsk]
+  // Failed tries of each (`ws\nstation`) and when it is due again.
+  tries : Map[String, (Int, Int64)]
+  // Who was owed something as the store was last read.
+  owed : Map[String, Bool]
+  mut due : Bool
+  mut at : Int64
+}
+
+fn OwedDeletions::new() -> OwedDeletions {
+  OwedDeletions::{ asked: Map::new(), tries: Map::new(), owed: Map::new(), due: false, at: -1L }
+}
+
+fn OwedDeletions::asking(self : OwedDeletions, ws : String, peer : String) -> Bool {
+  for token in self.asked.keys() { let a = self.asked[token]; if a.ws == ws && a.peer == peer { return true } }
+  false
+}
+
+// A station heard from: what it is owed is due now.
+fn OwedDeletions::heard(self : OwedDeletions, ws : String, peer : String) -> Unit {
+  let _ = self.tries.remove(ws + "\n" + peer)
+  if self.owed.contains(ws + "\n" + peer) { self.due = true }
+}
+
+fn Copies::owed_store[T](self : Copies, f : (sql_db::Db) -> Result[T, sql_db::SqlError]) -> Result[T, String] {
+  let db = match sql_db::Db::attach(self.real + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
+  if self.stop.load() == 0 && !db.stop_on(gc_stop_word_at(self.handle.store_stop.word)) {
+    db.close()
+    return Err("the connection could not be given its stop word")
+  }
+  let r = f(db)
+  db.close()
+  catalog_sql(r)
+}
+
+fn Copies::owed_due(self : Copies, now : Int64) -> Bool {
+  self.known_rosters && self.here != "" && (self.owed.due || (self.owed.at >= 0L && self.owed.at <= now))
+}
+
+// Every station owed something and due asked.
+fn Copies::owed_ask(self : Copies, w : World) -> Unit {
+  self.owed_ask_on(self.now_ms(w), fn(ws : String, peer : String, request : base_codec::Json, token : Int64) -> Unit {
+    let _ = self.plane.ask_to(Some(ws), peer, request, None, host_mesh::Reply::{ queue: self.handle.answers, token: token, wake: 0L })
+  }, fn(msg : String) -> Unit { io_eprintln(w, msg) })
+}
+
+fn Copies::owed_ask_on(self : Copies, now : Int64, ask : (String, String, base_codec::Json, Int64) -> Unit, log_err : (String) -> Unit) -> Unit {
+  self.owed.due = false
+  self.owed.at = -1L
+  let rosters : Map[String, Array[String]] = Map::new()
+  for ws in self.workspaces { rosters.set(ws, self.of.get(ws).unwrap_or([])) }
+  let asks = self.owed_store(fn(db : sql_db::Db) -> Result[Array[(OwedAsk, base_codec::Json)], sql_db::SqlError] {
+    station_store::copy_deletions_spread(db, self.here, rosters)?
+    let asks : Array[(OwedAsk, base_codec::Json)] = []
+    self.owed.owed.clear()
+    for pair in station_store::copy_deletions_owed(db)? {
+      let (ws, peer) = pair
+      let key = ws + "\n" + peer
+      self.owed.owed.set(key, true)
+      if self.owed.asking(ws, peer) { continue }
+      let due = match self.owed.tries.get(key) { Some((_, at)) => at; None => now }
+      if due > now { self.owed.at = earliest(self.owed.at, due); continue }
+      // (a keeper being brought level is told by that: after it, rather than have it write its copy anew as well)
+      if self.owed_after_level(ws, peer) { self.owed.at = earliest(self.owed.at, now + RETRY_MS); continue }
+      let ids : Array[Int64] = []
+      let list : Array[(String, Int64)] = []
+      for d in station_store::copy_deletions_for(db, ws, peer, OWED_ASK_MOST)? { ids.push(d.id); list.push((d.key, d.created)) }
+      if ids.length() > 0 { asks.push((OwedAsk::{ ws: ws, peer: peer, ids: ids }, deleted_json(list))) }
+    }
+    Ok(asks)
+  })
+  match asks {
+    Ok(all) => {
+      for a in all {
+        self.next += 1L
+        self.owed.asked.set(self.next, a.0)
+        ask(a.0.ws, a.0.peer, req("replica.drop", a.0.ws, self.here, [("deleted", a.1)]), self.next)
+      }
+    }
+    Err(why) => {
+      if self.stop.load() == 0 { log_err("copies: deleted chats not told to other stations yet: " + why) }
+      self.owed.at = now + RETRY_MS
+    }
+  }
+}
+
+fn Copies::owed_after_level(self : Copies, ws : String, peer : String) -> Bool {
+  if !station_common::str_array_contains(self.targets(ws), peer) { return false }
+  if self.removals_pending() && self.export_tries == 0 { return true }
+  match self.keeping.get(ws + "\n" + peer) { Some(k) => k.busy; None => false }
+}
+
+// What a station answered: crossed off, or due again RETRY_MS later, twice as long each time up to RETRY_MOST_MS.
+fn Copies::owed_answered(self : Copies, a : OwedAsk, r : host_mesh::PeerReply, now : Int64, log_err : (String) -> Unit) -> Unit {
+  let key = a.ws + "\n" + a.peer
+  let said = match r.result {
+    Ok(ans) => { let j = ans.json(); if jtrue(j, "ok") { Ok(jtrue(j, "had")) } else { Err("no answer to a deletion") } }
+    Err(why) => Err(why)
+  }
+  let kept = self.owed_store(fn(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    match said {
+      Ok(had) => station_store::copy_deletions_done(db, a.ids, had)
+      Err(why) => station_store::copy_deletions_failed(db, a.ids, why)
+    }
+  })
+  if let Err(why) = kept { if self.stop.load() == 0 { log_err("copies: a deletion's answer not kept: " + why) } }
+  if said is Ok(_) && kept is Ok(_) {
+    let _ = self.owed.tries.remove(key)
+  } else {
+    let tries = match self.owed.tries.get(key) { Some((t, _)) => t; None => 0 }
+    let ms = RETRY_MS * (1L << (if tries > 7 { 7 } else { tries }))
+    self.owed.tries.set(key, (tries + 1, now + (if ms > RETRY_MOST_MS { RETRY_MOST_MS } else { ms })))
+  }
+  // (more than one request holds, or every station to be asked once more)
+  self.owed.due = true
+}

@@ -620,9 +620,22 @@ fn Copies::hand_over_origin(
       if self.old.contains(peer) || verified_at.contains(peer) { continue }
       if stopped() { return None }
       step += 1
-      let (ok, uploaded, failed) = hand_over_one_kept_track(root, ws, origin, mine, fn(r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+      let peer_ask = fn(r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
         self.lan_noted(peer, ask(ws, peer, r, b), now_ms())
-      }, stopped=stopped)
+      }
+      // (the chats deleted since either copy was made: none is handed on, and the list goes with the copy)
+      let shared = self.handle.deleted_shared(root, ws, origin, peer_ask)
+      if shared is Ok(false) { return Some(self.hand_defer_quiet(key, prev_tries, should_key, RETRY_MS, now_ms())) }
+      let (ok, uploaded, failed) = match shared {
+        Err(f) => (false, false, Some(f))
+        Ok(_) => match hand_over_one_kept_track(root, ws, origin, mine, peer_ask, stopped=stopped) {
+          (true, true, _) => match self.handle.deleted_shared(root, ws, origin, peer_ask) {
+            Ok(same) => (same, true, None)
+            Err(f) => (false, true, Some(f))
+          }
+          other => other
+        }
+      }
       // (what a stop cut short is no failed try)
       if !ok && stopped() { return None }
       if uploaded { last_upload = step }

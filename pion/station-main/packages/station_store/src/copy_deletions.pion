@@ -1,0 +1,114 @@
+// A chat deleted here is owed to the other stations of its workspace too: any of them may still keep an old copy of this
+// station (backup turned off or never set since, or another keeper picked), which no pass of a backup reaches again.
+// What is owed waits in `cloud_delete_queue` beside the cloud archive's own deletions, told apart by its scope:
+// `peer:*` (target `*`), written with the deletion itself, one for the whole workspace; `peer:<station>` once spread over
+// the stations there, crossed off by that station's own answer alone. The cloud archive's workers never see either.
+
+import "base_codec"
+import "sql_db"
+
+let PEER_ROW : String = "substr(target_scope,1,5)='peer:'"
+
+pub struct CopyDeletion {
+  pub id : Int64
+  pub key : String
+  pub created : Int64
+  pub attempts : Int
+}
+
+// Its own INSERT, whatever the cloud archive has or was asked: a station without any backup may have an old copy about.
+// A chat on its way to or from another station, or put out of sight as its workspace was left, is not one deleted here.
+fn enqueue_copy_deletion_in_tx(t : sql_db::Db, key : String, home : String, now : Int64) -> Result[Unit, sql_db::SqlError] {
+  ensure_cloud_delete_queue_in_tx(t)?
+  let kept = if t.has_schema("table", "station_home_ws")? { "(SELECT NULLIF(home,'') FROM station_home_ws WHERE id=1)" } else { "NULL" }
+  let _ = t.run(
+    "INSERT INTO cloud_delete_queue (target_id,target_scope,ws,conversation_key,archive_id,manifest_key,created_at,session_key,session_created_at) " +
+    "SELECT '*','peer:*',w.ws,w.key,'','',?3,w.key,w.created_at FROM " +
+    "(SELECT key,created_at,COALESCE(NULLIF(ws,''),NULLIF(?2,'')," + kept + ") AS ws FROM sessions WHERE key=?1) w " +
+    "WHERE w.ws IS NOT NULL AND w.ws NOT LIKE 'handed:%' AND w.ws NOT LIKE 'coming:%' AND w.ws NOT LIKE 'retired:%'",
+    [base_codec::json_str(key), base_codec::json_str(home), sql_db::int64_to_json(now)])?
+  Ok(())
+}
+
+/// What is owed to whole workspaces, spread over the other stations of each (`rosters`: a workspace's stations, this one
+/// `here` among them or not); what a station or a workspace no longer there was owed goes. Known rosters only.
+pub fn copy_deletions_spread(db : sql_db::Db, here : String, rosters : Map[String, Array[String]]) -> Result[Unit, sql_db::SqlError] {
+  if !db.has_schema("table", "cloud_delete_queue")? { return Ok(()) }
+  let pairs : Array[base_codec::Json] = []
+  for ws in rosters.keys() {
+    for s in rosters[ws] {
+      if s != here { pairs.push(base_codec::json_arr([base_codec::json_str(ws), base_codec::json_str(s)])) }
+    }
+  }
+  let there = base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(pairs)))
+  db.tx_err(fn(t) {
+    let _ = t.run(
+      "INSERT INTO cloud_delete_queue (target_id,target_scope,ws,origin,conversation_key,archive_id,manifest_key,created_at,session_key,session_created_at) " +
+      "SELECT DISTINCT json_extract(p.value,'$[1]'),'peer:'||json_extract(p.value,'$[1]'),q.ws,?2,q.conversation_key,'','',q.created_at,q.session_key,q.session_created_at " +
+      "FROM cloud_delete_queue q JOIN json_each(?1) p ON json_extract(p.value,'$[0]')=q.ws " +
+      "WHERE q.target_scope='peer:*' AND NOT EXISTS (SELECT 1 FROM cloud_delete_queue o WHERE o.ws=q.ws " +
+      "AND o.target_scope='peer:'||json_extract(p.value,'$[1]') AND o.session_key=q.session_key AND o.session_created_at=q.session_created_at)",
+      [there, base_codec::json_str(here)])?
+    let _ = t.run(
+      "DELETE FROM cloud_delete_queue WHERE " + PEER_ROW + " AND (target_scope='peer:*' OR NOT EXISTS (SELECT 1 FROM json_each(?1) p " +
+      "WHERE json_extract(p.value,'$[0]')=ws AND json_extract(p.value,'$[1]')=target_id))",
+      [there])?
+    Ok(())
+  }, fn(e : sql_db::SqlError) -> sql_db::SqlError { e })
+}
+
+/// The (workspace, station) pairs something is owed to.
+pub fn copy_deletions_owed(db : sql_db::Db) -> Result[Array[(String, String)], sql_db::SqlError] {
+  if !db.has_schema("table", "cloud_delete_queue")? { return Ok([]) }
+  let out : Array[(String, String)] = []
+  for r in db.all("SELECT DISTINCT ws,target_id FROM cloud_delete_queue WHERE " + PEER_ROW + " AND target_scope<>'peer:*' ORDER BY ws,target_id", [])? {
+    out.push((row_str(r, "ws"), row_str(r, "target_id")))
+  }
+  Ok(out)
+}
+
+/// The oldest `most` deletions owed to `station` in `ws`.
+pub fn copy_deletions_for(db : sql_db::Db, ws : String, station : String, most : Int) -> Result[Array[CopyDeletion], sql_db::SqlError] {
+  let out : Array[CopyDeletion] = []
+  for r in db.all("SELECT id,session_key,session_created_at,attempts FROM cloud_delete_queue WHERE ws=?1 AND target_scope=?2 ORDER BY id LIMIT ?3",
+    [base_codec::json_str(ws), base_codec::json_str("peer:" + station), base_codec::json_int(most)])? {
+    out.push(CopyDeletion::{ id: row_i64(r, "id"), key: row_str(r, "session_key"), created: row_i64(r, "session_created_at"), attempts: row_i64(r, "attempts").to_int() })
+  }
+  Ok(out)
+}
+
+fn ids_param(ids : Array[Int64]) -> base_codec::Json {
+  let list : Array[base_codec::Json] = []
+  for id in ids { list.push(sql_db::int64_to_json(id)) }
+  base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(list)))
+}
+
+/// A station's answer that no copy it keeps has these any more. Where it was late in saying so, or `had` one until now,
+/// it may have handed its copy on in between to a station that had answered already: every station is asked once more
+/// (`peer:*` again), until all answer the first time that there was nothing to delete.
+pub fn copy_deletions_done(db : sql_db::Db, ids : Array[Int64], had : Bool) -> Result[Unit, sql_db::SqlError] {
+  db.tx_err(fn(t) {
+    let _ = t.run(
+      "INSERT INTO cloud_delete_queue (target_id,target_scope,ws,conversation_key,archive_id,manifest_key,created_at,session_key,session_created_at) " +
+      "SELECT '*','peer:*',q.ws,q.conversation_key,'','',q.created_at,q.session_key,q.session_created_at FROM cloud_delete_queue q " +
+      "WHERE q.id IN (SELECT value FROM json_each(?1)) AND (?2 OR q.attempts>0) AND NOT EXISTS (SELECT 1 FROM cloud_delete_queue o " +
+      "WHERE o.ws=q.ws AND o.target_scope='peer:*' AND o.session_key=q.session_key AND o.session_created_at=q.session_created_at)",
+      [ids_param(ids), base_codec::json_int(if had { 1 } else { 0 })])?
+    // (a station being asked meanwhile may have looked before the copy came to it: it counts as late)
+    if had {
+      let _ = t.run(
+        "UPDATE cloud_delete_queue SET attempts=max(attempts,1) WHERE " + PEER_ROW + " AND target_scope<>'peer:*' AND EXISTS (SELECT 1 FROM cloud_delete_queue q " +
+        "WHERE q.id IN (SELECT value FROM json_each(?1)) AND q.ws=cloud_delete_queue.ws AND q.session_key=cloud_delete_queue.session_key AND q.session_created_at=cloud_delete_queue.session_created_at)",
+        [ids_param(ids)])?
+    }
+    let _ = t.run("DELETE FROM cloud_delete_queue WHERE id IN (SELECT value FROM json_each(?1))", [ids_param(ids)])?
+    Ok(())
+  }, fn(e : sql_db::SqlError) -> sql_db::SqlError { e })
+}
+
+/// Not deleted there yet (`why`): still owed.
+pub fn copy_deletions_failed(db : sql_db::Db, ids : Array[Int64], why : String) -> Result[Unit, sql_db::SqlError] {
+  let _ = db.run("UPDATE cloud_delete_queue SET attempts=attempts+1,last_error=?2 WHERE id IN (SELECT value FROM json_each(?1))",
+    [ids_param(ids), base_codec::json_str(if why.length() > 500 { why.slice(0, 500) } else { why })])?
+  Ok(())
+}

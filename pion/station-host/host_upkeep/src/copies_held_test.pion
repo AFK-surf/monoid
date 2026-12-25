@@ -175,7 +175,7 @@ test "copies stop: a handover's comparison cut short keeps the copy here, sends 
   let held = [0]
   let sent = [0]
   let ask = fn(w2 : String, p2 : String, r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
-    if jstr(r, "method") != "replica.held" { sent[0] = sent[0] + 1 }
+    if jstr(r, "method") != "replica.held" && jstr(r, "method") != "replica.deleted" { sent[0] = sent[0] + 1 }
     let got = mesh(w2, p2, r, b)
     // (told to stop as the last keeper says what it holds: its lists are compared after that)
     if jstr(r, "method") == "replica.held" { held[0] = held[0] + 1; if held[0] == 2 { cp.stop.store(1) } }

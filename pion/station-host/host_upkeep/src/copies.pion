@@ -75,6 +75,8 @@ pub struct CopiesHandle {
   roster_dirty : AtomicInt
   // One chat of a copy kept here, read for a handoff (`copies_chat.pion`).
   chats : ChatReads
+  // The copies kept here written anew without the chats their stations deleted (`copies_deleted.pion`).
+  prunes : CopyPrunes
   // The backup & restore history the settings show (`copies_history.pion`).
   history : CopyHistory
   // A copy brought to be taken back asks for the station to start again (`copies_restore.pion`), which the main
@@ -205,6 +207,8 @@ struct Copies {
   clock_ms : Option[AtomicInt]
   // What each keeper was sent and answered, said a minute at a time (copies_sent.pion).
   sent : SentMinutes
+  // The chats deleted here that other stations have not yet let go of (`copies_owed.pion`).
+  owed : OwedDeletions
   // Next LAN probe for each remote keeper. Lightweight copies can continue during backoff.
   not_lan : Map[String,Int64]
   // How many times running each was found so (`NOT_LAN_FIRST_MS` doubled as many times).
@@ -233,7 +237,7 @@ pub fn CopiesHandle::start(w : World, loose : Scope, data : String, plane : host
   let traces : host_runtime::BoundedChan[String] = host_runtime::BoundedChan::new(COPIES_TRACES_MOST)
   let overview_bus = copies_overview_state_new()
   let s3 = S3Backup::start(w,loose,data,exports,history,refresh,plane=Some(plane),traces=Some(traces),overview=Some(overview_bus))
-  let h = CopiesHandle::{keeper_views:Mutex::new(Map::new()),store_stop:CloudStoreStop::new(),s3:s3,wake:wake,woken:woken,said:said,replies:Mutex::new([]),stop:AtomicInt::new(0),deleting:Mutex::new([0]),deletion_until_us:Mutex::new(0L),deletion_stamps:Mutex::new(""),deletion_drained:Channel::new(1),stop_token:host_runtime::CancelToken::new(),disk_low: AtomicInt::new(copies_initial_disk_low(data)),peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(128),roster_latch:host_mesh::RosterLatch::new(),roster_dirty:AtomicInt::new(0),chats:ChatReads::new(),history:history,restarts:Channel::new(1),writes:kept_write_gate_new(),traces:traces,overview_state:overview_bus}
+  let h = CopiesHandle::{keeper_views:Mutex::new(Map::new()),store_stop:CloudStoreStop::new(),s3:s3,wake:wake,woken:woken,said:said,replies:Mutex::new([]),stop:AtomicInt::new(0),deleting:Mutex::new([0]),deletion_until_us:Mutex::new(0L),deletion_stamps:Mutex::new(""),deletion_drained:Channel::new(1),stop_token:host_runtime::CancelToken::new(),disk_low: AtomicInt::new(copies_initial_disk_low(data)),peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(128),roster_latch:host_mesh::RosterLatch::new(),roster_dirty:AtomicInt::new(0),chats:ChatReads::new(),prunes:CopyPrunes::new(),history:history,restarts:Channel::new(1),writes:kept_write_gate_new(),traces:traces,overview_state:overview_bus}
   let kept = kept_root(real_data(data))
   spawn(loose, fn() -> Unit { host_mesh::loose_thread("copies_looks", fn() -> Unit {
     while h.overview_state.look_wake.recv().is_some() {
@@ -256,6 +260,7 @@ pub fn CopiesHandle::start(w : World, loose : Scope, data : String, plane : host
     }
   }) })
   spawn(loose, fn() -> Unit { host_mesh::loose_thread("copies_chat_reads", fn() -> Unit { h.chats.serve(w,data) }) })
+  spawn(loose, fn() -> Unit { host_mesh::loose_thread("copies_prunes", fn() -> Unit { h.prune_copies(w,real_data(data),kept) }) })
   spawn(loose, fn() -> Unit { host_mesh::loose_thread("copies_answers", fn() -> Unit {
     let mut trimmed_idle = true
     while true {
@@ -275,7 +280,7 @@ pub fn CopiesHandle::start(w : World, loose : Scope, data : String, plane : host
     }
   }) })
   spawn(loose, fn() -> Unit { host_mesh::loose_thread("copies", fn() -> Unit {
-    let c = Copies::{data:data,real:real_data(data),plane:plane,handle:h,stop:h.stop,exports:exports,here:"",home:"",known_rosters:false,settled:"",of:Map::new(),workspaces:[],placed:"",said:"",places_due:true,places_at:-1L,places_tries:0,disk_at:-1L,backup:station_replica::read_backup_config(base_codec::json_null()),told_sessions:[],told_threads:[],removed_sessions:[],removed_threads:[],removal_more:false,removal_bases:Map::new(),peer_deletions:Map::new(),marks:[],want_transcripts:false,transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,exported:false,has_full_transcripts_at:false,sweeping:false,gather_at:-1L,last_pass_at:-1L,last_transcript_pass_at:-1L,transcript_passing:false,transcripts_at:-1L,retry_at:-1L,export_tries:0,heads:Map::new(),keeping:Map::new(),levelling:0,relevel:Map::new(),accepts:Map::new(),old:Map::new(),online:Map::new(),hellos:Map::new(),refused_at:Map::new(),next:0L,hand_at:-1L,hand_tries:0,hand_backoff:Map::new(),hand_backoff_sets:Map::new(),peer_zstd:Map::new(),peer_patch:Map::new(),paths:Map::new(),peer_light:Map::new(),peer_manifest:Map::new(),clock_ms:clock_ms,sent:SentMinutes::new(),not_lan:Map::new(),not_lan_tries:Map::new(),not_lan_probing:Map::new()}
+    let c = Copies::{data:data,real:real_data(data),plane:plane,handle:h,stop:h.stop,exports:exports,here:"",home:"",known_rosters:false,settled:"",of:Map::new(),workspaces:[],placed:"",said:"",places_due:true,places_at:-1L,places_tries:0,disk_at:-1L,backup:station_replica::read_backup_config(base_codec::json_null()),told_sessions:[],told_threads:[],removed_sessions:[],removed_threads:[],removal_more:false,removal_bases:Map::new(),peer_deletions:Map::new(),marks:[],want_transcripts:false,transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,exported:false,has_full_transcripts_at:false,sweeping:false,gather_at:-1L,last_pass_at:-1L,last_transcript_pass_at:-1L,transcript_passing:false,transcripts_at:-1L,retry_at:-1L,export_tries:0,heads:Map::new(),keeping:Map::new(),levelling:0,relevel:Map::new(),accepts:Map::new(),old:Map::new(),online:Map::new(),hellos:Map::new(),refused_at:Map::new(),next:0L,hand_at:-1L,hand_tries:0,hand_backoff:Map::new(),hand_backoff_sets:Map::new(),peer_zstd:Map::new(),peer_patch:Map::new(),paths:Map::new(),peer_light:Map::new(),peer_manifest:Map::new(),clock_ms:clock_ms,sent:SentMinutes::new(),owed:OwedDeletions::new(),not_lan:Map::new(),not_lan_tries:Map::new(),not_lan_probing:Map::new()}
     c.load_not_lan(c.now_ms(w))
     c.run(w)
     COPIES_STEPS.say()
@@ -710,6 +715,7 @@ pub fn CopiesHandle::stop(self : CopiesHandle, handover : Bool = false) -> Unit 
   self.peers.close()
   self.answers.close()
   self.chats.close()
+  self.prunes.close()
   self.restarts.close()
   self.traces.close()
   self.overview_state.changes.close()
@@ -835,7 +841,10 @@ fn Copies::run(self : Copies, w : World) -> Unit {
       if r.token == 0L { copies_step("places", fn() { self.rosters_changed(w) }); continue }
       match self.hellos.get(r.token) {
         Some(asked) => { let _ = self.hellos.remove(r.token); let (ws,peer) = asked; copies_step("hello", fn() { self.hello_answered(w,ws,peer,r) }) }
-        None => ()
+        None => match self.owed.asked.get(r.token) {
+          Some(asked) => { let _ = self.owed.asked.remove(r.token); copies_step("owed", fn() { self.owed_answered(asked,r,self.now_ms(w),fn(msg : String) -> Unit { io_eprintln(w,msg) }) }) }
+          None => ()
+        }
       }
     }
     let now = self.now_ms(w)
@@ -850,6 +859,7 @@ fn Copies::run(self : Copies, w : World) -> Unit {
     if (self.gather_at >= 0L && self.gather_at <= now) || (self.retry_at >= 0L && self.retry_at <= now) { copies_step("pass", fn() { self.pass(w) }) }
     if self.hand_at >= 0L && self.hand_at <= now { self.hand_at = -1L; copies_step("handover", fn() { self.run_hand_over(w) }) }
     copies_step("targets", fn() { self.fire_due_keeping(w) })
+    if self.owed_due(now) { copies_step("owed", fn() { self.owed_ask(w) }) }
     copies_step("telemetry", fn() { self.say_sent(w) })
     copies_step("overview", fn() { self.publish_keepers() })
   }
@@ -865,6 +875,7 @@ fn Copies::delay(self : Copies, now : Int64, telemetry_at~ : Int64 = -1L) -> Int
   let mut at = earliest(earliest(earliest(self.gather_at,self.transcripts_at),earliest(self.retry_at,self.places_at)),earliest(earliest(self.disk_at,self.hand_at),telemetry_at))
   // (a minute of backup sends to say once it is over: a deadline only while one has something, copies_sent.pion)
   at = earliest(at,self.sent.next_due())
+  at = earliest(at,if self.owed_due(now) { now } else { self.owed.at })
   for s in self.not_lan.keys() { at = earliest(at,self.not_lan.get(s).unwrap_or(-1L)) }
   for key in self.keeping.keys() { match self.keeping.get(key) { Some(k) => at = earliest(at,k.again_at); None => () } }
   if at < 0L { -1L } else if at <= now { 0L } else { at - now }
@@ -877,7 +888,7 @@ fn Copies::said(self : Copies, w : World, item : String, now : Int64) -> Unit {
   if self.stop.load() == COPIES_DRAINING && kind != "r" && kind != "t" { return }
   let rest = item.slice(1,item.length())
   match kind {
-    "t" => { self.told(rest,now); if rest.contains("\"sessionRemoved\"") { settle_left_backups(w, self.data) } }
+    "t" => { self.told(rest,now); if rest.contains("\"sessionRemoved\"") { self.owed.due = true; settle_left_backups(w, self.data) } }
     "x" => {
       let after = base_codec::parse_int64_str(rest).unwrap_or(-1L)
       if after >= 0L {
@@ -902,7 +913,7 @@ fn Copies::said(self : Copies, w : World, item : String, now : Int64) -> Unit {
       self.read_backup(w)
       self.backup_changed(now)
     }
-    "r" => { self.removal_notice(rest, now); settle_left_backups(w, self.data) }
+    "r" => { self.removal_notice(rest, now); self.owed.due = true; settle_left_backups(w, self.data) }
     "h" => match base_codec::json_parse(rest) {
       // (this station's taking copies changed: its disk looked at again soon while it is low)
       Ok(j) => if jstr(j,"peer") == "" { if !jtrue(j,"accept") { self.disk_at = now + DISK_LOW_EVERY_MS }; self.hello(w) } else {
@@ -910,6 +921,7 @@ fn Copies::said(self : Copies, w : World, item : String, now : Int64) -> Unit {
         let patch = match base_codec::json_get(j,"patch") { Some(Bool(p)) => Some(p); _ => None }
         let manifest = match base_codec::json_get(j,"manifest") { Some(Bool(m)) => Some(m); _ => None }
         self.heard(w,jstr(j,"peer"),jstr(j,"ws"),jtrue(j,"accept"),zstd=zstd,patch=patch,manifest=manifest,probe=jtrue(j,"probe"))
+        self.owed.heard(jstr(j,"ws"),jstr(j,"peer"))
       }
       Err(_) => ()
     }
@@ -1052,6 +1064,7 @@ fn Copies::places_changed(self : Copies, w : World) -> Unit {
   self.places_tries = 0
   self.places_at = -1L
   self.placed = self.said
+  self.owed.due = true
   for ws in self.peer_deletions.keys() {
     if !self.of.contains(ws) { let _ = self.peer_deletions.remove(ws) }
   }
@@ -1135,6 +1148,7 @@ fn Copies::hello_answered(self : Copies, w : World, ws : String, peer : String, 
     Ok(a) => {
       let _ = self.old.remove(peer)
       self.online.set(peer,true)
+      self.owed.heard(ws, peer)
       let accepts = match base_codec::json_get(a.json(),"acceptCopies") { Some(Bool(false)) => false; _ => true }
       let _ = self.handle.overview_state.record_formerly(json_strings(jget(a.json(),"formerly")))
       self.peer_zstd.set(peer, station_common::str_array_contains(json_strings(jget(a.json(),"encodings")), "zstd"))

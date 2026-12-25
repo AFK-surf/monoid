@@ -543,6 +543,7 @@ fn delete_session_in_tx(
   }
   if !rollback {
     enqueue_cloud_deletes_on_delete_in_tx(t, anchor, !has_remaining, new_anchor, now, key, routes, replay, transfers=transfers)?
+    enqueue_copy_deletion_in_tx(t, key, match routes { Some(r) => r.home; None => "" }, now)?
   }
   let ws = if session_ws != "" { session_ws } else {
     match routes { Some(r) => r.home; None => "" }

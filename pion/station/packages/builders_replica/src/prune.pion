@@ -1,0 +1,201 @@
+// A kept copy written anew without chats its origin deleted (`--builder replica-prune`): for a copy the origin no longer
+// brings up to date, whose keeper does it alone. The generation is folded whole as an exporter folds its own
+// (`Exporter::fold_gen`), the deleted sessions taken out (`drop_sessions`, as a restore leaves them out), and the rest
+// written to a directory of its own and read back. Nothing of the copy itself is touched: the station puts what was
+// made here in its place (host_upkeep's `copies_deleted.pion`).
+
+import "base_codec"
+import "builders_core"
+import "crypto"
+import "host_shim"
+import "js_json"
+
+// What a fold says, in its order, by one hash.
+struct SaidLines {
+  mut hash : String
+  mut text : StringBuilder
+}
+
+fn SaidLines::new() -> SaidLines { SaidLines::{ hash: "", text: StringBuilder::new() } }
+
+fn SaidLines::add(self : SaidLines, line : String) -> Unit {
+  self.text.write_string(line)
+  self.text.write_string("\n")
+  if self.text.length() >= 1048576 { self.close() }
+}
+
+fn SaidLines::close(self : SaidLines) -> Unit {
+  self.hash = crypto::sha256_hex((self.hash + "\n" + self.text.to_string()).to_bytes())
+  self.text = StringBuilder::new()
+}
+
+// Every blob a fold's records need: files named by a message left, their thumbnails, transcripts' chunks.
+fn named_blobs(folded : Folded) -> Result[Map[String, Bool], String] {
+  let out : Map[String, Bool] = Map::new()
+  folded.each_named_file(fn(_path : String, hash : String, _size : Double) -> Result[Unit, String] { out.set(hash, true); Ok(()) })?
+  folded.each_light(fn(hash : String, _size : Double) -> Unit { out.set(hash, true) })?
+  folded.each_transcript(fn(line : String) -> Result[Unit, String] {
+    for c in strings_of(jval_get(js_json::parse(line)?, "chunks")) { out.set(c, true) }
+    Ok(())
+  })?
+  Ok(out)
+}
+
+// Whether a batch says a session of `gone`, even one a later record took out: its text is still there to be read.
+fn batch_says(files : Files, path : String, gone : Map[String, Array[Int64]]) -> Result[Bool, String] {
+  let mut found = false
+  each_batch_line(files, path, fn(line : String) -> Result[Unit, String] {
+    if found || !str_has_prefix(line, "{\"r\":\"sessions\"") { return Ok(()) }
+    let row = jval_get(js_json::parse(line)?, "row")
+    let created = match row { Some(r) => match jval_get(r, "created_at") { Some(js_json::JValue::Num(at)) => live_created(at); _ => None }; None => None }
+    found = is_deleted(gone, match row { Some(r) => live_text(r, "key"); None => "" }, created)
+    Ok(())
+  })?
+  Ok(found)
+}
+
+// The entries of `head`'s `field` (sizes by hash) without those in `less`, and the bytes those said.
+fn sizes_without(head : js_json::JValue, field : String, less : Map[String, Bool]) -> (js_json::JValue, Double) {
+  match jval_get(head, field) {
+    Some(js_json::JValue::Obj(entries)) => {
+      let kept : Array[(String, js_json::JValue)] = []
+      let mut bytes = 0.0
+      for e in entries {
+        let hash = js_json::sanitize_str(e.0)
+        if map_has(less, hash) { bytes += num_of(Some(e.1)) } else { kept.push((hash, e.1)) }
+      }
+      (jval_set(head, field, jval_obj(kept)), bytes)
+    }
+    _ => (head, 0.0)
+  }
+}
+
+fn batches_bytes(files : Files, log : String, names : Array[String]) -> Result[Double, String] {
+  let mut n = 0.0
+  for b in names { n += files.size(files.join([log, b]))? }
+  Ok(n)
+}
+
+/// The copy in `dir` (`<origin>/<gen>`, its blobs in `<origin>/files`) without the sessions of `deleted`
+/// (`[[key,created],…]`): what was made is below `out` (`log/`, `files/`, `head.json`). Answers `had` (a batch its
+/// head names said one), `base` (the hash of the head this was made from, "" with none) and, with `had`, the names of
+/// the new `batches` and `files`.
+pub fn prune_copy(client : builders_core::ShellClient, sep : String, dir : String, out : String, deleted : js_json::JValue) -> Result[js_json::JValue, String] {
+  let files = Files::new(client, sep)
+  let gone = deleted_list(Some(deleted))?
+  let log = files.join([dir, "log"])
+  let (head, base) = match files.read(files.join([dir, "head.json"]))? {
+    None => (None, "")
+    Some(text) => match as_head(js_json::parse(text)?) {
+      Some(h) => (Some(h), crypto::sha256_hex(text.to_bytes()))
+      None => return Err("a copy of a newer station's")
+    }
+  }
+  let named = match head { Some(h) => strings_of(jval_get(h, "batches")); None => [] }
+  let said = fn(had : Bool, batches : Array[String], blobs : Array[String]) -> js_json::JValue {
+    jval_obj([("had", jval_bool(had)), ("base", jval_str(base)), ("batches", strs_jval(batches)), ("files", strs_jval(blobs))])
+  }
+  let head = match head { Some(h) if named.length() > 0 => h; _ => return Ok(said(false, [], [])) }
+  let mut had = false
+  for name in named { if !had { had = batch_says(files, files.join([log, name]), gone)? } }
+  if !had { return Ok(said(false, [], [])) }
+  let new_log = files.join([out, "log"])
+  files.mkdir(new_log)?
+  let lines = SaidLines::new()
+  let work = files.join([out, "fold.db"])
+  let made = Folded::with_open(files, work, fn(folded : Folded) -> Result[(Array[String], Map[String, Bool], (Double, Double)), String] {
+    for name in named { each_batch_line(files, files.join([log, name]), fn(line : String) -> Result[Unit, String] { folded.apply(line) })? }
+    let before = named_blobs(folded)?
+    let from = text_or(jval_get(head, "dataDir"), "")
+    let _ = drop_sessions(folded, files, from, from, text_or(jval_get(head, "workspace"), ""),
+      fn(name : String, created : Option[Int64]) -> Result[Bool, String] { Ok(is_deleted(gone, name, created)) })?
+    let after = named_blobs(folded)?
+    let less : Map[String, Bool] = Map::new()
+    for hash in before.keys() { if !map_has(after, hash) { less.set(hash, true) } }
+    let (first, _) = match batch_span(named[0]) { Some(s) => s; None => return Err("invalid batch name") }
+    let to = num_of(jval_get(head, "to")).to_int64()
+    let names : Array[String] = []
+    let gen = text_or(jval_get(head, "gen"), "")
+    let runs = Runs::new(BATCH_BYTES, fn(run : Array[String]) -> Result[Unit, String] {
+      let writing = files.join([new_log, "writing-" + names.length().to_string()])
+      let sha = write_batch_direct(files, writing, gen, first, to, num_of(jval_get(head, "made")), run)?
+      if files.hash(writing)? != Some(sha) { return Err("the batch written does not read back") }
+      let name = batch_name(first, to, sha)
+      files.rename(writing, files.join([new_log, name]))?
+      names.push(name)
+      Ok(())
+    })
+    folded.records(fn(line : String) -> Result[Unit, String] { lines.add(line); runs.push(line) })?
+    runs.finish()?
+    Ok((names, less, folded.counts()?))
+  })?
+  let (batches, less, counts) = made
+  lines.close()
+  // The new batches folded by themselves say what was meant to be left, and none of what was deleted.
+  let again = SaidLines::new()
+  Folded::with_open(files, work, fn(folded : Folded) -> Result[Unit, String] {
+    for name in batches { each_batch_line(files, files.join([new_log, name]), fn(line : String) -> Result[Unit, String] { folded.apply(line) })? }
+    folded.records(fn(line : String) -> Result[Unit, String] { again.add(line); Ok(()) })?
+    if folded.counts()? != counts { return Err("the copy written anew counts other chats") }
+    Ok(())
+  })?
+  again.close()
+  if again.hash != lines.hash { return Err("the copy written anew does not say the same") }
+  let blobs : Array[String] = []
+  let mut bytes = num_of(jval_get(head, "bytes")) - batches_bytes(files, log, named)? + batches_bytes(files, new_log, batches)?
+  let mut next = jval_set(head, "batches", strs_jval(batches))
+  for field in ["files", "lightFiles", "transcriptFiles"] {
+    let (h, freed) = sizes_without(next, field, less)
+    next = h
+    if field != "lightFiles" { bytes = bytes - freed }
+  }
+  if let Some(root) = text_of(jval_get(head, "transcriptManifest")) {
+    let kept : Array[(String, Double)] = []
+    let mut freed = 0.0
+    let held = files.join([files.dir_of(dir), "files"])
+    for chunk in verify_manifest_dir(files, held, root)? {
+      if map_has(less, chunk.0) { freed += chunk.1 } else { kept.push(chunk) }
+    }
+    if freed > 0.0 {
+      let m = encode_transcript_manifest(kept)?
+      let put = fn(hash : String, body : Bytes) -> Result[Unit, String] {
+        if files.meta(files.join([held, hash])).is_some() { return Ok(()) }
+        match client.write_atomic(files.join([out, "files", hash]), body, sync=true, sep=sep) { Ok(_) => (); Err(e) => return Err(e.message) }
+        blobs.push(hash)
+        Ok(())
+      }
+      for leaf in m.leaves { put(leaf.1, leaf.2)? }
+      put(m.root_hash, m.root_bytes)?
+      next = jval_set(next, "transcriptManifest", jval_str(m.root_hash))
+      bytes = bytes - freed
+    }
+  }
+  next = jval_set(next, "bytes", jval_num(if bytes > 0.0 { bytes } else { 0.0 }))
+  next = jval_set(next, "chats", jval_num(counts.0))
+  next = jval_set(next, "messages", jval_num(counts.1))
+  if as_head(next).is_none() { return Err("the head written anew is none") }
+  let _ = files.write(files.join([out, "head.json"]), js_json::stringify(next))?
+  Ok(said(true, batches, blobs))
+}
+
+/// `--builder replica-prune --dir <gen> --out <dir> --deleted <file> [--sep <sep>] [--shell-dir <dir>]`: `prune_copy`, a
+/// line `{"pruned": …}` or `{"error"}`.
+pub fn run_replica_prune(argv : Array[String]) -> Int {
+  if !host_shim::start(flag_first(argv, "--shell-dir").unwrap_or("."), false) { return 1 }
+  let client = builders_core::ShellClient::new()
+  let sep = flag_first(argv, "--sep").unwrap_or("/")
+  let pruned = match (flag_first(argv, "--dir"), flag_first(argv, "--out"), flag_first(argv, "--deleted")) {
+    (Some(dir), Some(out), Some(list)) => match read_json(Files::new(client, sep), list) {
+      Ok(deleted) => prune_copy(client, sep, dir, out, deleted)
+      Err(e) => Err(e)
+    }
+    _ => Err("--dir, --out and --deleted are needed")
+  }
+  let line = match pruned {
+    Ok(v) => "{\"pruned\":" + js_json::stringify(v) + "}"
+    Err(e) => base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))]))
+  }
+  let _ = client.say_line(line)
+  host_shim::stop()
+  0
+}

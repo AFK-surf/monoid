@@ -345,7 +345,7 @@ pub fn cloud_away_counts(db : sql_db::Db, targets : Array[(String,String,String)
 pub fn cloud_has_of(db : sql_db::Db, ws : String, home : Bool) -> Result[Bool, sql_db::SqlError] {
   let row = db.first("SELECT 1 FROM sessions WHERE ws IN (?1, 'retired:' || ?1) OR (?2 AND ws IS NULL) " +
     "UNION ALL SELECT 1 FROM cloud_archives WHERE ws = ?1 " +
-    "UNION ALL SELECT 1 FROM cloud_delete_queue WHERE ws = ?1 LIMIT 1",
+    "UNION ALL SELECT 1 FROM cloud_delete_queue WHERE ws = ?1 AND NOT " + PEER_ROW + " LIMIT 1",
     [base_codec::json_str(ws), base_codec::json_num(if home { 1.0 } else { 0.0 })])?
   Ok(row.is_some())
 }
@@ -601,7 +601,7 @@ pub fn cloud_delete_queue_list(db : sql_db::Db, limit : Int = 64, ready_only : B
   let rows = db.all(
     "WITH queue AS (SELECT id,json_array(CASE WHEN target_scope<>'' THEN target_scope ELSE 'id:'||target_id END," +
     "ws,origin,CASE WHEN archive_id<>'' THEN 'a:'||archive_id " +
-    "WHEN upload_transfers<>'[]' AND upload_transfers<>'' THEN 't:' ELSE 'r:'||id END) AS chain FROM cloud_delete_queue), " +
+    "WHEN upload_transfers<>'[]' AND upload_transfers<>'' THEN 't:' ELSE 'r:'||id END) AS chain FROM cloud_delete_queue WHERE NOT " + PEER_ROW + "), " +
     "ranked AS (SELECT id,chain,min(id) OVER (PARTITION BY chain) AS head_id FROM queue " +
     "WHERE chain NOT IN (SELECT value FROM json_each(?2))), " +
     "heads AS (SELECT id,attempts FROM cloud_delete_queue " + filter + ") " +
