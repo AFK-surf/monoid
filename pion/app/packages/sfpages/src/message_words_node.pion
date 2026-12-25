@@ -1547,9 +1547,21 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
               }
             }, fn() { collections::opt_bind(out(), fn(o) { o.progress }) }, since, flying, held=fn() { collections::opt_map_or(out(), false, fn(o) { o.held }) }, take_back=fn(b) { outbox_take_back_node(b, src, here, fn() { out().unwrap_or(chat_body_no_out) }) })
             |> ignore
-            // (failed at once, as its words fly here: coming in with all that is under them, no way of its own)
-            // (failed at once, as its words fly here: coming in with all that is under them, no way of its own)
-            MineUnsent => outbox_unsent_node(u, src, here, fn() { out().unwrap_or(chat_body_no_out) })
+            // (failed at once, as its words fly here: seen once they have landed. Its why and its buttons may take the
+            // row's whole width: coming in on the way, they went over the line of the agent at work there)
+            MineUnsent => {
+              if fly.lead != "" && signals::untracked(fn() { collections::opt_map_or(lead_view.get(), false, fn(b) { b.flying_now() }) }) {
+                // (nor before what was under them has gone, where they land in that while)
+                let ends = signals::untracked(fn() { flight_ends.get() }).unwrap_or(0.0)
+                let from = sf::dmax(ends, u.cause_at() + under_leave)
+                u.alpha(.By(fn() {
+                  let t = u.drawn_while(fn(now) { now < from + sf::enter_ms })
+                  ui::Ease::Out.at(sf::dclamp((t - from) / sf::enter_ms, 0.0, 1.0))
+                }), loc="src/sfpages/message_words_node.pion@stillfail")
+                |> ignore
+              }
+              outbox_unsent_node(u, src, here, fn() { out().unwrap_or(chat_body_no_out) })
+            }
           }
         }, loc="src/sfpages/message_words_node.pion@stillfail")
       }, loc="src/sfpages/message_words_node.pion@stillfail")
