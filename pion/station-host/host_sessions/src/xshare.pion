@@ -145,8 +145,6 @@ enum XAsk {
   XList(String, Int)
   // `xshare.roster` told a host, the hash told.
   XRoster(String, String)
-  // A request another station asked meanwhile, answered by what it asked of others.
-  XAfter(XThen)
 }
 
 // What a vouch asked of the workspace's other stations goes on to: a host's list in a round, a host's notice.
@@ -295,7 +293,6 @@ fn XShares::run(self : XShares, h : XshareHandle) -> Unit {
   }
   for token in self.asks.keys() {
     match self.asks.get(token) {
-      Some(XAfter(XNotice(req, _, _))) => xs_refuse(req, "station stopping")
       Some(XTrusts(id)) => match self.trusts.get(id) { Some(t) => match t.then { XNotice(req, _, _) => { let _ = self.trusts.remove(id); xs_refuse(req, "station stopping") }; _ => () }; None => () }
       _ => ()
     }
@@ -599,7 +596,6 @@ fn XShares::trusted(self : XShares, then : XThen, host : Option[Host], unavailab
 fn XShares::answered(self : XShares, a : XAsk, r : host_mesh::PeerReply) -> Unit {
   match a {
     XTrusts(id) => self.trust_heard(id, r)
-    XAfter(_) => ()
     XTell(chat, key, version, stale) => {
       match self.state.hosted.get(chat) {
         Some(hosted) => match r.result {

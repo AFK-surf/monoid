@@ -32,26 +32,6 @@ fn kiro_dec_active_locked(book : KiroDirBook, data_dir : String) -> Unit {
   if n <= 0 { let _ = book.active.remove(data_dir) } else { book.active.set(data_dir, n) }
 }
 
-fn kiro_mark_active(data_dir : String) -> Unit {
-  KIRO_DIR_STATE.with_lock(fn(book) {
-    book.active.set(data_dir, book.active.get(data_dir).unwrap_or(0) + 1)
-  })
-}
-
-fn kiro_unmark_active(data_dir : String) -> Unit {
-  KIRO_DIR_STATE.with_lock(fn(book) {
-    kiro_dec_active_locked(book, data_dir)
-  })
-}
-
-fn kiro_is_active(data_dir : String) -> Bool {
-  let active = KIRO_DIR_STATE.with_lock(fn(book) {
-    let active = book.active.get(data_dir).unwrap_or(0) > 0 || book.pending.contains(data_dir)
-    active
-  })
-  active
-}
-
 fn kiro_finish_aside_inner(data_dir : String, succeeded : Bool, created_mac_home : String) -> Result[Unit, String] {
   let res = kiro_finish_aside(data_dir, succeeded)
   if created_mac_home != "" {

@@ -281,22 +281,6 @@ fn write_copilot_token(home : String, token : String) -> Result[Unit, String] {
   Ok(())
 }
 
-fn cursor_in(text : String) -> Option[CursorLogin] {
-  let j = match base_codec::json_parse(text) { Ok(v) => v; Err(_) => return None }
-  let api_key = match prop(j, "apiKey") { Str(s) if s != "" => s; _ => return None }
-  let email = opt_non_empty(prop(j, "email"))
-  let key_name = match prop(j, "keyName") { Str(s) => s; _ => "" }
-  let created_at = match prop(j, "createdAt") { Num(n, _) => n.to_int64(); _ => 0L }
-  Some(CursorLogin::{ api_key, email, key_name, created_at })
-}
-
-fn read_cursor(home : String) -> Option[CursorLogin] {
-  match station_sys::read_file_strict(home + "/cursor/auth.json") {
-    Ok(raw) => cursor_in(raw.to_string())
-    Err(_) => None
-  }
-}
-
 fn write_cursor(home : String, login : CursorLogin) -> Result[Unit, String] {
   let dir = home + "/cursor"
   if !station_sys::mkdir_p(dir) {

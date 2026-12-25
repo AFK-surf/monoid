@@ -81,7 +81,6 @@ test "model_servers: discovers Ollama, llama.cpp, LM Studio, and Portato with pl
   let (_, changed_first) = refresh_model_servers_cache_with(make_mock_probe(files, texts, http, "darwin", "arm64"), 5000L)
   let (_, changed_same) = refresh_model_servers_cache_with(make_mock_probe(files, texts, http, "darwin", "arm64"), 40000L)
   debug_assert(changed_first && !changed_same, "cache reports change only when offered set transitions")
-  debug_assert(model_server_offered("ollama-local") && model_server_offered("lmstudio"), "cache updated")
   let providers = api_providers_overview_json()
   let mut has_ollama_local = false
   let mut has_legacy = false

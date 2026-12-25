@@ -85,44 +85,11 @@ pub fn add_cloud_archive(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   Ok(())
 }
 
-/// A receipt a conversation was let go to (`cloud_archives` with `evicted_at`), what reading it back needs.
-pub struct CloudEvictedReceipt {
-  pub target_id : String
-  pub ws : String
-  pub archive_id : String
-  pub manifest_key : String
-  pub manifest_sha256 : String
-  /// The station that sealed it (what its objects' frames are bound to); "" for one sealed there before it was kept.
-  pub origin : String
-}
-
 fn text_of(r : Map[String, base_codec::Json], k : String) -> String {
   match r.get(k) {
     Some(base_codec::Json::Str(s)) => s
     _ => ""
   }
-}
-
-/// Conversation `anchor`'s receipts of an archive it was let go to (bounded by its targets).
-pub fn cloud_evicted_receipts(db : sql_db::Db, anchor : String) -> Result[Array[CloudEvictedReceipt], sql_db::SqlError] {
-  let rows = db.all(
-    "SELECT target_id, ws, archive_id, manifest_key, manifest_sha256, origin FROM cloud_archives WHERE conversation_key = ?1 AND evicted_at IS NOT NULL LIMIT 64",
-    [base_codec::json_str(anchor)],
-  )?
-  let out : Array[CloudEvictedReceipt] = []
-  for r in rows {
-    out.push(
-      CloudEvictedReceipt::{
-        target_id: text_of(r, "target_id"),
-        ws: text_of(r, "ws"),
-        archive_id: text_of(r, "archive_id"),
-        manifest_key: text_of(r, "manifest_key"),
-        manifest_sha256: text_of(r, "manifest_sha256"),
-        origin: text_of(r, "origin"),
-      },
-    )
-  }
-  Ok(out)
 }
 
 /// Of `threads`, those whose chat is in the cloud archive.
@@ -615,38 +582,6 @@ pub fn cloud_delete_queue_enqueue_one(
       sql_db::int64_to_json(now), base_codec::json_str(target_scope),
     ],
   )?
-  Ok(())
-}
-
-pub fn cloud_delete_queue_set_candidates(db : sql_db::Db, id : Int64, candidates : Array[String], chat_key : String = "", bump_attempts : Bool = false) -> Result[Unit, sql_db::SqlError] {
-  let arr : Array[base_codec::Json] = []
-  for c in candidates { arr.push(base_codec::json_str(c)) }
-  let json_s = base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(arr)))
-  if bump_attempts {
-    if chat_key != "" {
-      let _ = db.run(
-        "UPDATE cloud_delete_queue SET candidates_json = ?2, chat_key = ?3, attempts = attempts + 1 WHERE id = ?1",
-        [sql_db::int64_to_json(id), json_s, base_codec::json_str(chat_key)],
-      )?
-    } else {
-      let _ = db.run(
-        "UPDATE cloud_delete_queue SET candidates_json = ?2, attempts = attempts + 1 WHERE id = ?1",
-        [sql_db::int64_to_json(id), json_s],
-      )?
-    }
-    return Ok(())
-  }
-  if chat_key != "" {
-    let _ = db.run(
-      "UPDATE cloud_delete_queue SET candidates_json = ?2, chat_key = ?3 WHERE id = ?1",
-      [sql_db::int64_to_json(id), json_s, base_codec::json_str(chat_key)],
-    )?
-  } else {
-    let _ = db.run(
-      "UPDATE cloud_delete_queue SET candidates_json = ?2 WHERE id = ?1",
-      [sql_db::int64_to_json(id), json_s],
-    )?
-  }
   Ok(())
 }
 

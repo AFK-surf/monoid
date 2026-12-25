@@ -18,8 +18,7 @@ extern "C" fn hc_path_finish_upload(path : Ptr, total : Int64) -> Int
 extern "C" fn hc_random_hex(nbytes : Int, out_len : Ptr) -> Ptr
 
 // Workspace-scoped Drive filesystem operations in `host_connects`.
-// Reuses `path_within`, `validate_drive_rel`, `validate_drive_name`,
-// `DriveRootRegistry`, and `DriveManager` from `drive.pion`.
+// Reuses `path_within` from `drive.pion`.
 
 pub struct DriveViewer {
   pub workspace : String
@@ -324,18 +323,6 @@ fn resolve_drive_target_with_prot(
       }
     }
   }
-}
-
-pub fn resolve_drive_target(
-  w : World,
-  data : String,
-  viewer : DriveViewer,
-  root : String,
-  rel : String,
-  anywhere : Bool,
-  must_exist : Bool,
-) -> Result[(String, String, String), DriveErr] {
-  resolve_drive_target_with_prot(data, protected_dirs(w, data), viewer, root, rel, anywhere, must_exist)
 }
 
 fn is_digit(c : Int) -> Bool { c >= 48 && c <= 57 }

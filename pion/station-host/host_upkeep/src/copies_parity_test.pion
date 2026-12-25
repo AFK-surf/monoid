@@ -46,32 +46,6 @@ test "replica-low-disk parity: next_disk_low_paused holds between the low and re
   debug_assert(station_ops::next_disk_low_paused(true, station_ops::DiskSpace::{ free: 12L * 1073741824L, total: 100L * 1073741824L }), "Soft holds pause (hysteresis)")
   debug_assert(!station_ops::next_disk_low_paused(true, station_ops::DiskSpace::{ free: 40L * 1073741824L, total: 100L * 1073741824L }), "Ok clears pause")
   debug_assert(DISK_LOW_REFUSAL == "disk is low; not accepting copies", "DISK_LOW_REFUSAL message matches Node")
-
-  // Disk-low keeper failover: when top-ranked keeper declines (acceptCopies=false), stand-in is selected;
-  // once primary recovers, primary is selected again without losing existing copies.
-  let st_a = "1111111111111111111111111111111111111111111111111111111111111111"
-  let st_b = "2222222222222222222222222222222222222222222222222222222222222222"
-  let st_c = "4444444444444444444444444444444444444444444444444444444444444444"
-  let roster = [st_a, st_b, st_c]
-  let ranked = station_replica::ranked("ws1", CP_ORIGIN, roster)
-  debug_assert(ranked.length() == 3, "ranked orders all 3 candidates")
-  let top = ranked[0]
-  let second = ranked[1]
-  let third = ranked[2]
-  let offline : Map[String, Bool] = Map::new()
-  // All 3 accepting -> top 2 selected
-  let acc_all : Map[String, Bool] = Map::new()
-  let normal_pick = station_replica::select_keeper_targets("ws1", CP_ORIGIN, roster, "auto", [], acc_all, offline)
-  debug_assert(normal_pick.length() == 2 && normal_pick.contains(top) && normal_pick.contains(second), "normal picks top 2")
-  // Top keeper paused on low disk (acceptCopies=false) -> fails over to stand-in third
-  let acc_low : Map[String, Bool] = Map::new()
-  acc_low.set(top, false)
-  let failover_pick = station_replica::select_keeper_targets("ws1", CP_ORIGIN, roster, "auto", [], acc_low, offline)
-  debug_assert(failover_pick.length() == 2 && failover_pick.contains(second) && failover_pick.contains(third) && !failover_pick.contains(top), "low-disk keeper fails over to stand-in")
-  // Disk recovers (acceptCopies=true) -> primary restored
-  acc_low.set(top, true)
-  let recovered_pick = station_replica::select_keeper_targets("ws1", CP_ORIGIN, roster, "auto", [], acc_low, offline)
-  debug_assert(recovered_pick.contains(top) && recovered_pick.contains(second), "recovered keeper re-selected")
 }
 
 test "replica-stations & hardening parity: FolderPlace kept_held, kept_origins, kept_read, strict_head, corrupt fail-closed, and kept_drop" (w : World) {

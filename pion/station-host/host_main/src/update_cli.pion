@@ -498,23 +498,6 @@ fn is_launcher_exe_basename(base : String) -> Bool {
   b == "stillfail-station" || b == "stillfail-station-w" || b == "stillfail-station.exe"
 }
 
-fn is_launcher_command_line(out : String) -> Bool {
-  let trimmed = station_common::trim_ascii(out)
-  if trimmed.length() == 0 { return false }
-  let mut end = trimmed.length()
-  for i in 0..<trimmed.length() {
-    let c = trimmed.code_unit_at(i)
-    if c == 32 || c == 9 || c == 10 || c == 13 { end = i; break }
-  }
-  let argv0 = trimmed.slice(0, end)
-  let mut last_sep = -1
-  for i in 0..<argv0.length() {
-    let c = argv0.code_unit_at(i)
-    if c == 47 || c == 92 { last_sep = i }
-  }
-  is_launcher_exe_basename(if last_sep >= 0 { argv0.slice(last_sep + 1, argv0.length()) } else { argv0 })
-}
-
 fn is_value_flag(flag : String) -> Bool {
   flag == "-C" ||
   flag == "--data" ||

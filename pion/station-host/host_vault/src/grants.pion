@@ -213,7 +213,6 @@ pub fn request_plain(db : sql_db::Db, caller : Caller, home : String, q : UseReq
 }
 
 pub enum Decision {
-  Deny
   Once
   UntilScope(String)
   Fixed(String, Int)
@@ -323,18 +322,9 @@ pub fn decide_plain(db : sql_db::Db, ws : String, home : String, member_email : 
       }
     }
     if integer(r, "at").unwrap_or(0L) + 86400L <= now { return Err(Refused(409, "request expired")) }
-    let approved = match d {
-      Deny => false
-      _ => true
-    }
-    let status = if approved { "granted" } else { "denied" }
-    match write_request(tx, "UPDATE vault_requests SET status=?,body=json_set(body,'$.status',?) WHERE ws=? AND id=? AND status='pending'", [text(status), text(status), text(ws), text(id)]) {
+    match write_request(tx, "UPDATE vault_requests SET status='granted',body=json_set(body,'$.status','granted') WHERE ws=? AND id=? AND status='pending'", [text(ws), text(id)]) {
       Ok(1) => ()
       _ => return Err(Storage)
-    }
-    if !approved {
-      enqueue_vault_outcome_in_tx(tx, now * 1000L, ws, id, session, base_codec::json_obj([("status", text("denied"))]))?
-      return Ok(())
     }
     if !plain_allowed() { return Err(Refused(403, "plain library unavailable")) }
     let item = load_item(tx, ws, field(r, "item"))?
@@ -347,14 +337,12 @@ pub fn decide_plain(db : sql_db::Db, ws : String, home : String, member_email : 
       UntilScope("chat") => 2592000
       UntilScope(_) => 0
       Fixed(_, n) | Idle(_, n) => n
-      Deny => 0
     }
     if seconds < 1 || seconds > 2592000 { return Err(Refused(400, "invalid grant timeout")) }
     let scope_name = match d {
       Once => "once"
       UntilScope(s) => s
       Fixed(s, _) | Idle(s, _) => s
-      Deny => ""
     }
     if scope_name != "once" && scope_name != "hour" && scope_name != "chat" {
       return Err(Refused(400, "invalid grant scope"))

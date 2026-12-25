@@ -194,7 +194,7 @@ fn stop_session_at(
     post_notice()?
     return Ok(())
   }
-  // (a person's stop is a stop: a change of its run or an afresh asked before it takes nothing up again, `switch_now`,
+  // (a person's stop is a stop: a change of its run or an afresh asked before it takes nothing up again, `stop_for_switch_now`,
   // `stop_for_afresh`)
   cancel_model_switch(owner,key)
   let _ = owner.switching.remove(key)
@@ -667,6 +667,9 @@ fn can_switch_now_run(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool 
   !run.compact
 }
 
+// A person's change of a chat's run from the app while a turn ran (lifecycle.ts `configure` with `now`): that turn is
+// stopped as by their stop, though what waits to be handed stays, and is taken up again on the new run as it ends
+// (`switched_go_on`). Whether one was.
 fn stop_for_switch_now(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
   stop_quietly(db, owner, key, fn(turn : String) -> Unit { owner.switching.set(key, turn) })
 }
@@ -695,28 +698,7 @@ fn stop_quietly(db : sql_db::Db, owner : TurnOwner, key : String, mark : (String
   true
 }
 
-// A person's change of a chat's run from the app while a turn ran (lifecycle.ts `configure` with `now`): its runtime,
-// model, effort or speed changed, that turn is stopped as by their stop, though what waits to be handed stays, and is
-// taken up again on the new run as it ends (`switched_go_on`). Whether one was.
-fn switch_now(db : sql_db::Db, owner : TurnOwner, key : String, before : base_codec::Json, after : base_codec::Json) -> Bool {
-  let mut changed = chosen_speed(before) != chosen_speed(after) ||
-  (field(after,"runtime") == "acp" && field(before,"profile") != field(after,"profile"))
-  for name in ["runtime","model","effort","tui"] {
-    if base_codec::json_stringify(prop(before,name)) != base_codec::json_stringify(prop(after,name)) { changed = true }
-  }
-  if !changed { return false }
-  stop_for_switch_now(db, owner, key)
-}
-
-// A run's speed as model-speed.ts `chosenSpeed` reads it: its `speed`, else Fast on or off, else none.
-fn chosen_speed(run : base_codec::Json) -> String {
-  match prop(run, "speed") {
-    Str(s) if s == "standard" || s == "fast" || s == "ultrafast" => s
-    _ => match prop(run, "fast") { Bool(true) => "fast"; Bool(false) => "standard"; _ => "" }
-  }
-}
-
-// The turn `switch_now` stopped, ended: the work goes on at once on the new run (GO_ON_AFTER_SWITCH), unless a message
+// The turn `stop_for_switch_now` stopped, ended: the work goes on at once on the new run (GO_ON_AFTER_SWITCH), unless a message
 // waiting already started the next turn, or the chat was archived or handed over meanwhile.
 fn switched_go_on(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, thread : Int64) -> Unit {
   if thread <= 0L || owner.active.contains(key) || owner.rooms.held(key) || has_suspended_turn(owner, key) { return }
@@ -1005,51 +987,6 @@ fn clear_ended_jobs_async(
   let body = base_codec::json_stringify(base_codec::json_obj([("removed", base_codec::json_arr(out_json))]))
   let _ = gate.send(Ok(body))
   None
-}
-
-fn clear_ended_jobs(db : sql_db::Db, jobs : station_jobs::JobManager, events : MemberEvents, key : String) -> Result[Array[String],(Int,String)] {
-  if !session_here(db,key) { return Err((404,"unknown session " + key)) }
-  let k = base_codec::json_str(key)
-  // (no cache answers or keeps an end it read till the ids gone are said)
-  station_store::begin_jobs_deleted_commit()
-  let gone = db.tx(fn(t : sql_db::Db) -> Result[Array[(String,String)],sql_db::SqlError] {
-    let rows = t.all("SELECT id, log FROM jobs WHERE session_key = ?1 AND (state IN ('stopped', 'failed') OR (state = 'exited' AND port IS NULL))",[k])?
-    let out : Array[(String,String)] = []
-    for r in rows {
-      let id = text_column(r,"id")
-      let _ = t.run("DELETE FROM job_notices WHERE job_id = ?1",[base_codec::json_str(id)])?
-      let _ = t.run("DELETE FROM job_runs WHERE job_id = ?1",[base_codec::json_str(id)])?
-      let _ = t.run("DELETE FROM jobs WHERE id = ?1",[base_codec::json_str(id)])?
-      out.push((id,text_column(r,"log")))
-    }
-    Ok(out)
-  })
-  let gone = match gone {
-    Ok(g) => g
-    Err(e) => {
-      station_store::end_jobs_deleted_commit()
-      return Err((500,e.message))
-    }
-  }
-  let ids : Array[String] = []
-  let told : Array[base_codec::Json] = []
-  for g in gone {
-    let (id, _) = g
-    ids.push(id)
-    told.push(base_codec::json_obj([("type",base_codec::json_str("jobRemoved")),("id",base_codec::json_str(id)),("session",k)]))
-  }
-  station_store::note_jobs_deleted_ids(ids)
-  station_store::end_jobs_deleted_commit()
-  for p in clear_ended_unlink_paths(jobs, gone) { let _ = station_sys::unlink(p) }
-  jobs.forget(ids)
-  // (as store.ts `clearEndedJobs` tells it: the session, each job gone and the workload, once any went)
-  if ids.length() > 0 {
-    let all = [base_codec::json_obj([("type",base_codec::json_str("session")),("key",k)])]
-    for t in told { all.push(t) }
-    all.push(base_codec::json_obj([("type",base_codec::json_str("workload"))]))
-    events.changed(all)
-  }
-  Ok(ids)
 }
 
 // The sessions a restart cut off that a viewer of workspace `ws` (`home`: the station's own) sees, those no agent leads

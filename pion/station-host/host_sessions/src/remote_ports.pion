@@ -350,7 +350,7 @@ fn Remoting::seen(self : Remoting, workspace : String, peer : String, session : 
         let _ = hosts.actors.call_raw("#remote","writeSession",[
           base_codec::json_str(workspace),base_codec::json_str(peer),base_codec::json_str(session),
           base_codec::json_get(seen,"now").unwrap_or(base_codec::json_null()),
-        ],None,fn(_ : Result[base_codec::Json,String]) -> Unit { () })
+        ], fn(_ : Result[base_codec::Json,String]) -> Unit { () })
       }
       None => ()
     }

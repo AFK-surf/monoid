@@ -42,12 +42,10 @@ test "parity(repo-branch-cleanup): summarize_git_error redacts Unix/Windows path
   debug_assert(non_ascii.contains("<path>:12:34") && !non_ascii.contains("secretuser"), "line:col preserved: " + non_ascii)
 }
 
-test "parity(repo-branch-cleanup): Upkeep runs gc daily or past >50 packs, skips failed until daily, emits sanitized on_warn, and advances GC round budget cursor" (w : World) {
+test "parity(repo-branch-cleanup): run_repo_packs_upkeep runs gc daily or past >50 packs, skips failed until daily, emits sanitized on_warn, and advances GC round budget cursor" (w : World) {
   station_sys::set_world(w)
   let data = rgc_make_temp("sf-rgc-upkeep")
   let repo = rgc_make_clone(data, "demo")
-  let fs = station_jobs::sys_fs()
-  let upkeep = station_jobs::Upkeep::new(data, 42, fs)
   let base_now = 1800000000000L
   let mut gcs = 0
   let mut gc_ok = true
@@ -64,28 +62,20 @@ test "parity(repo-branch-cleanup): Upkeep runs gc daily or past >50 packs, skips
     }
     (true, "")
   }
-  let run_at = fn(now : Int64) -> Unit {
-    let hooks = station_jobs::UpkeepHooks::{
-      ..station_jobs::empty_upkeep_hooks(),
-      repo_git: Some(fake_git),
-      on_warn: Some(fn(msg : String) -> Unit { warns.push(msg) }),
-    }
-    let cur = upkeep.begin_round(now, hooks)
-    while true {
-      match upkeep.step_upkeep(cur) {
-        station_jobs::UpkeepStep::Done(_) => break
-        station_jobs::UpkeepStep::Yielded(_) => ()
-      }
-    }
+  let stop = host_runtime::CancelToken::new()
+  let lock = Mutex::new(0)
+  let packs = RepoPackState::new()
+  let run_at = fn(now : Int64, daily : Bool) -> Unit {
+    let _ = run_repo_packs_upkeep(w, stop, packs, data, now, daily, lock, fn(msg : String) -> Unit { warns.push(msg) }, repo_git=Some(fake_git), force=true)
   }
 
   // 1) Round 1 (daily): runs gc once with -c repack.writeBitmaps=false.
-  run_at(base_now)
+  run_at(base_now, true)
   debug_assert(gcs == 1, "first round is daily: gc runs once")
   debug_assert(seen_gc_args.length() == 1 && seen_gc_args[0].contains("repack.writeBitmaps=false"), "gc passes repack.writeBitmaps=false")
 
   // 2) Round 2 (+1h, below 50 packs): no gc.
-  run_at(base_now + station_jobs::HOUR_MS)
+  run_at(base_now + station_jobs::HOUR_MS, false)
   debug_assert(gcs == 1, "within-day round below 50 packs skips gc")
 
   // 3) Round 3 (+2h, >50 packs, gc fails): triggers gc, emits sanitized on_warn, skips on next within-day round.
@@ -99,19 +89,19 @@ test "parity(repo-branch-cleanup): Upkeep runs gc daily or past >50 packs, skips
   "warning: Failed to write bitmap index\n" +
   "fatal: unable to create '/Users/secretuser/repos/demo/.git/gc.pid.lock': File exists\n" +
   "fatal: failed at C:\\Users\\secretuser\\repos\\demo\\tmp_idx_abc\n"
-  run_at(base_now + 2L * station_jobs::HOUR_MS)
+  run_at(base_now + 2L * station_jobs::HOUR_MS, false)
   debug_assert(gcs == 2, ">50 packs triggers gc on non-daily round")
   debug_assert(warns.length() == 1, "failed gc emits on_warn")
   debug_assert(warns[0].contains("git gc --auto failed in shared clone demo") && warns[0].contains("fatal:") && warns[0].contains("<path>") && !warns[0].contains("secretuser") && !warns[0].contains("/Users/") && !warns[0].contains("C:\\Users\\"), "sanitized warn: " + warns[0])
 
-  run_at(base_now + 3L * station_jobs::HOUR_MS)
+  run_at(base_now + 3L * station_jobs::HOUR_MS, false)
   debug_assert(gcs == 2, "failed clone skipped on subsequent within-day round")
 
   // 4) Next day (+24h): retries failed clone; once it succeeds, within-day >50 packs triggers gc again.
   gc_ok = true
-  run_at(base_now + station_jobs::DAY_MS)
+  run_at(base_now + station_jobs::DAY_MS, true)
   debug_assert(gcs == 3, "next daily round retries failed clone")
-  run_at(base_now + station_jobs::DAY_MS + station_jobs::HOUR_MS)
+  run_at(base_now + station_jobs::DAY_MS + station_jobs::HOUR_MS, false)
   debug_assert(gcs == 4, "after recovery, within-day >50 packs runs gc again")
 
   // 5) GC round budget cursor across 3 clones (alpha, beta, gamma) with deterministic virtual clock.
@@ -119,7 +109,7 @@ test "parity(repo-branch-cleanup): Upkeep runs gc daily or past >50 packs, skips
   let _ = rgc_make_clone(data2, "alpha")
   let _ = rgc_make_clone(data2, "beta")
   let _ = rgc_make_clone(data2, "gamma")
-  let u2 = station_jobs::Upkeep::new(data2, 43, fs)
+  let packs2 = RepoPackState::new()
   let mut virt_ms = 0L
   let gc_order : Array[String] = []
   let cursor_git = fn(dir : String, args : Array[String], _timeout : Int64, _bg : Bool, _input : String) -> (Bool, String) {
@@ -134,30 +124,18 @@ test "parity(repo-branch-cleanup): Upkeep runs gc daily or past >50 packs, skips
     }
     (true, "")
   }
-  let step_cursor = fn(now : Int64) -> Unit {
-    let hooks = station_jobs::UpkeepHooks::{
-      ..station_jobs::empty_upkeep_hooks(),
-      repo_git: Some(cursor_git),
-      gc_round_budget_ms: Some(100L),
-      elapsed_ms: Some(fn() -> Int64 { virt_ms }),
-    }
-    let cur = u2.begin_round(now, hooks)
-    while true {
-      match u2.step_upkeep(cur) {
-        station_jobs::UpkeepStep::Done(_) => break
-        station_jobs::UpkeepStep::Yielded(_) => ()
-      }
-    }
+  let step_cursor = fn(now : Int64, daily : Bool) -> Unit {
+    let _ = run_repo_packs_upkeep(w, stop, packs2, data2, now, daily, lock, fn(_ : String) -> Unit {}, repo_git=Some(cursor_git), gc_round_budget_ms=100L, elapsed_ms=Some(fn() -> Int64 { virt_ms }), force=true)
   }
-  step_cursor(base_now)
-  debug_assert(gc_order.length() == 1 && gc_order[0] == "alpha" && u2.gc_cursor[0] == 1, "round 1 runs alpha and advances cursor to 1")
-  step_cursor(base_now + station_jobs::HOUR_MS)
-  debug_assert(gc_order.length() == 2 && gc_order[1] == "beta" && u2.gc_cursor[0] == 2, "round 2 resumes at beta and advances cursor to 2")
-  step_cursor(base_now + 2L * station_jobs::HOUR_MS)
-  debug_assert(gc_order.length() == 3 && gc_order[2] == "gamma" && u2.gc_cursor[0] == 0, "round 3 finishes gamma and resets cursor to 0")
-  step_cursor(base_now + 3L * station_jobs::HOUR_MS)
+  step_cursor(base_now, true)
+  debug_assert(gc_order.length() == 1 && gc_order[0] == "alpha" && packs2.cursor[0] == 1, "round 1 runs alpha and advances cursor to 1")
+  step_cursor(base_now + station_jobs::HOUR_MS, false)
+  debug_assert(gc_order.length() == 2 && gc_order[1] == "beta" && packs2.cursor[0] == 2, "round 2 resumes at beta and advances cursor to 2")
+  step_cursor(base_now + 2L * station_jobs::HOUR_MS, false)
+  debug_assert(gc_order.length() == 3 && gc_order[2] == "gamma" && packs2.cursor[0] == 0, "round 3 finishes gamma and resets cursor to 0")
+  step_cursor(base_now + 3L * station_jobs::HOUR_MS, false)
   debug_assert(gc_order.length() == 3, "round 4 within-day has no pending daily clones and runs 0 gcs")
 
-  let _ = (fs.remove_dir_all)(data)
-  let _ = (fs.remove_dir_all)(data2)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data2)
 }

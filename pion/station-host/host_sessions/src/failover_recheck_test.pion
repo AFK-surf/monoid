@@ -120,10 +120,6 @@ test "failover_recheck: 1st refusal logical gen + AwaitCheck, 2nd refusal no Che
   )
   debug_assert(!changed_so && field(out_so, "state") == "blocked", "routine bg signedOut preserves restricted blocked")
 
-  let ok_j = match base_codec::json_parse(ok_quota) { Ok(j) => j; Err(_) => panic("parse ok") }
-  debug_assert(protect_restricted_quota(db, "cc1", Some(ok_j), true) is None, "background HostSaid quota blocked while restricted")
-  debug_assert(protect_restricted_quota(db, "cc1", Some(ok_j), false).is_some(), "explicit HostSaid quota allowed to clear restricted")
-
   // Explicit user refresh (stands=false) DOES clear blocked/restricted.
   let (qt2, _) = door2.tokens.begin_quota("cc1")
   let (changed_manual, out_manual, _) = door2.apply_quota_checked(

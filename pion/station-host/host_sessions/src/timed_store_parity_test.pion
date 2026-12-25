@@ -59,7 +59,7 @@ test "parity(timed): ordinary Store reads and writes time every SQL statement wi
   debug_assert(got.is_some(), "get_session found row")
   let th = store.get_thread(999L)
   debug_assert(th.is_ok(), "get_thread ok")
-  let efforts = match store.efforts_used_by("lin@example.com", "claude", Some("sonnet"), 0L) {
+  let efforts = match station_store::efforts_used_by_db(store.db, store.efforts_index, "lin@example.com", "claude", Some("sonnet"), 0L) {
     Ok(rs) => rs
     Err(e) => panic("efforts_used_by failed: " + e.message)
   }

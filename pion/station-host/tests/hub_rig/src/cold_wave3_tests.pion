@@ -339,7 +339,7 @@ fn suite_wave3_state_question_reader(w : World) -> Unit {
     // - card + about -> refused before platform (0 HTTP calls)
     // - invalid about -> refused off-actor before platform (0 HTTP calls)
     // - dropped entries_edits -> off-actor LegacyEditsCoordinator prepares while actor serves concurrent request
-    // - in-flight chat.postMessage turn-end race + stale PostProgress(turn_id) cannot clear turn 2's progress_post/nudge
+    // - in-flight chat.postMessage turn-end race + its stale progress word cannot clear turn 2's progress_post/nudge
     {
       let listener = tcp_listen(w, "127.0.0.1", 0)
       rig_assert(listener >= 0, "tcp_listen fake slack sq")
@@ -458,7 +458,7 @@ fn suite_wave3_state_question_reader(w : World) -> Unit {
         t1.mark_read()
       }
 
-      // (d4) in-flight chat.postMessage turn-end race + stale PostProgress(turn_id) cannot clear turn 2's progress_post!
+      // (d4) in-flight chat.postMessage turn-end race + its stale progress word cannot clear turn 2's progress_post!
       pause_next.store(1)
       let late_rep_ch : Channel[host_http::Reply] = Channel::new(1)
       let late_body = base_codec::json_stringify(base_codec::json_obj([
@@ -496,13 +496,13 @@ fn suite_wave3_state_question_reader(w : World) -> Unit {
       let _ = rig.mcp_ok(t2.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("t2 early"))]))
       let _ = rig.mcp_ok(t2.credential, "chat_post", base_codec::json_obj([("to", base_codec::json_str(rig.thread_addr(tid))), ("text", base_codec::json_str("still working in t2"))]))
 
-      // Now release turn 1's stale chat.postMessage (which also sends PostProgress(key, t1.turn, false))!
+      // Now release turn 1's stale chat.postMessage !
       pause_next.store(0)
       let _ = post_release.send(true)
       let late_rep = match late_rep_ch.recv_timeout(5000L) { Ok(Some(r)) => r; _ => panic("timeout waiting for late chat_post") }
       rig_assert(late_rep.body.contains("turn ended before its state was recorded"), "stale external post reports turn ended: " + late_rep.body)
 
-      // Complete turn 2 without re-declaring state -> because t1's stale PostProgress did NOT clear t2.progress_post,
+      // Complete turn 2 without re-declaring state -> because t1's stale word did NOT clear t2.progress_post,
       // actor MUST spawn a nudge turn!
       t2.complete()
       let t_nudge = rig.wait_turn()

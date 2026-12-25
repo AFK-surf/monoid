@@ -1,7 +1,7 @@
 // The Monoid Hub wire protocol, v1 (trusted hub), as the Pion station speaks it: mirrors `station/src/mesh/hub-protocol.ts`
 // (frames, size caps, checks, which requests go which way, the hub's settings), the mailbox and cursor of
 // `station/src/mesh/hub-client.ts` (`HubCursor`, `HubInbox`: each message taken once by msgId, acknowledged
-// cumulatively), the routing of `station/src/mesh/hub-transport.ts` (`hub_route`, `hub_failure_route`) and the sleep
+// cumulatively), the routing of `station/src/mesh/hub-transport.ts` (`hub_iroh_only`, `hub_failure_route`) and the sleep
 // state of `station/src/mesh/hub-sleep.ts` (`HubSleepState`). Pure: no IO, no timers; the daemon owns the socket.
 
 import "base_codec"
@@ -92,15 +92,8 @@ pub let HUB_STREAM_ONLY_METHODS : ImmArray[String] = [
   "plugin.registry.get", "plugin.blob.get",
 ]
 
-/// Asked of each station online at once through one `fanout.ask`.
-pub let HUB_FANOUT_METHODS : ImmArray[String] = ["search.query", "devices.list", "describe"]
-
 pub fn hub_is_tell(method : String) -> Bool {
   base_codec::string_in(HUB_TELL_METHODS, method)
-}
-
-pub fn hub_is_ask_method(method : String) -> Bool {
-  method != "" && method != "peers" && !method.starts_with("replica.") && !hub_is_tell(method) && !base_codec::string_in(HUB_STREAM_ONLY_METHODS, method)
 }
 
 /// Whether a request to `station` goes by iroh whatever the hub: bytes with it (`has_bytes`), a file asked whole,
@@ -136,39 +129,6 @@ pub fn hub_inbound_iroh_only(station : String, request : base_codec::Json) -> Bo
     return true
   }
   method.starts_with("replica.") && method != "replica.hello" && method != "replica.drop"
-}
-
-/// Where a request to a station goes, as `hub-transport.ts` sends it.
-pub enum HubRoute {
-  /// The hub's state as a peer (HUB_PEER): answered from the mirror, nothing sent.
-  Mirror
-  /// By iroh, as before the hub.
-  Iroh
-  /// Asked through the hub (`wake`: woken if asleep).
-  Ask(Bool)
-  /// Fails as a station not reachable now (the hub down and no falling back).
-  NoLink
-}
-
-pub fn hub_route(
-  station : String,
-  request : base_codec::Json,
-  has_bytes : Bool,
-  in_workspace : Bool,
-  connected : Bool,
-  fallback : Bool,
-) -> HubRoute {
-  if station == HUB_PEER {
-    return HubRoute::Mirror
-  }
-  if hub_iroh_only(station, request, has_bytes) || !in_workspace {
-    return HubRoute::Iroh
-  }
-  if !connected {
-    return if fallback { HubRoute::Iroh } else { HubRoute::NoLink }
-  }
-  let method = station_common::json_str_field(request, "method").unwrap_or("")
-  HubRoute::Ask(!hub_is_tell(method))
 }
 
 /// What a failed ask through the hub becomes, by the hub's code (`ask.err`), as PeerBus says failures.
@@ -441,24 +401,6 @@ pub fn hub_filter_workspaces(
   out
 }
 
-/// Whether a cached station ML-DSA-87 JWT must be refreshed before sending `hello`.
-pub fn hub_token_needs_refresh(
-  expires_at_secs : Int64,
-  now_secs : Int64,
-  token_workspaces : Array[String],
-  wanted_workspaces : Array[String],
-) -> Bool {
-  if expires_at_secs - now_secs <= HUB_TOKEN_REFRESH_MARGIN_SECS {
-    return true
-  }
-  for i in 0..<wanted_workspaces.length() {
-    if !station_common::str_array_contains(token_workspaces, wanted_workspaces[i]) {
-      return true
-    }
-  }
-  false
-}
-
 // ── frames ──
 
 /// The most a frame of `type` may carry.
@@ -539,10 +481,6 @@ fn is_item(i : base_codec::Json) -> Bool {
   kind_field(i) && any_str_field(i, "key") && nat_field(i, "seq") && any_str_field(i, "from")
 }
 
-/// ML-DSA-87 (FIPS 204 / CNSA 2.0) raw public key and signature lengths in bytes.
-pub let HUB_MLDSA87_PUBLIC_KEY_BYTES : Int = 2592
-pub let HUB_MLDSA87_SIGNATURE_BYTES : Int = 4627
-
 /// Canonical UTF-8 string signed by a station's ML-DSA-87 key over the Hub's challenge nonce.
 pub fn hub_hello_sign_message(
   nonce : String,
@@ -566,15 +504,6 @@ pub fn hub_hello_sign_message(
     joined = joined + uniq[i]
   }
   "monoid-hub:v1:" + nonce + ":" + station + ":" + epoch.to_string() + ":" + joined
-}
-
-/// Canonical UTF-8 string signed by a user client's ML-DSA-87 key over the Hub's challenge nonce (`epoch = 0`).
-pub fn hub_client_hello_sign_message(
-  nonce : String,
-  client_id : String,
-  workspaces : Array[String],
-) -> String {
-  hub_hello_sign_message(nonce, client_id, 0L, workspaces)
 }
 
 /// Paths that must stay on direct iroh (lock proofs, bulk drive transfers, previews), and the vault writes taken only

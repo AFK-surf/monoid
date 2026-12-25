@@ -304,10 +304,6 @@ pub struct Agents {
   replay_fibers : Map[Int, effect::Fiber[Unit]]
 }
 
-pub fn Agents::new(host : sessions_core::SessionHost) -> Agents {
-  Agents::new_with(host, js_json::num_text)
-}
-
 pub fn Agents::new_with(
   host : sessions_core::SessionHost,
   fmt_num : (Double) -> String,

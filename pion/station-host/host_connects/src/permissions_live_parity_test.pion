@@ -1,7 +1,6 @@
 // Parity tests for `station/test/permissions.test.ts:148-225, 367-385, 479-497`:
 // - PermissionWatch overview before first look -> ordered grants -> read-only viewer request=false
-//   -> repeated reads reuse snapshot -> 30s stale refresh -> `{ event: "grants" }` invalidates
-//   grants_fresh immediately and updates both overview and shared Desktop screen view.
+//   -> repeated reads reuse snapshot -> 30s stale refresh -> `{ event: "grants" }` updates both overview and shared Desktop screen view.
 // - DesktopHelper::ensure_with launch failure 30s backoff (SHOWN_MS), immediate force=true retry
 //   on request_grant / refresh_grants(force=true), installed bundle never re-compared/overwritten
 //   after initial install, and clean recovery once Helper launches.
@@ -118,20 +117,15 @@ test "parity(permissions): PermissionWatch overview lifecycle, {event:grants} in
   let g_rev = match base_codec::json_get(ov_revoked, "grants") { Some(Arr(xs)) => xs; _ => [] }
   debug_assert(station_common::json_str_field(g_rev[1], "state") == Some("unknown"), "control state unknown")
 
-  // 4) `{ event: "grants" }` push invalidates grants_fresh IMMEDIATELY while refresh is pending,
-  //    then refresh restores freshness and updates both overview & shared Desktop screen look.
-  debug_assert(helper.grants_fresh(30000L), "fresh before grants event")
   ctl = true
   let ev_grants = match base_codec::json_parse("{\"event\":\"grants\"}") { Ok(v) => v; Err(e) => panic(e) }
   let (w2, r2, f2) = match watch.handle_watch_note(ev_grants, true, fn() -> Option[Bool] { None }) { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(w2 && r2 && f2, "grants event schedules forced refresh")
-  debug_assert(!helper.grants_fresh(30000L), "grants event invalidated freshness immediately before refresh")
   debug_assert(watch.refresh_with(dirty, now_us, "stillfail-station", f2, fetch_status, no_lan), "grants event refresh changed")
-  debug_assert(helper.grants_fresh(30000L), "freshness restored after refresh")
   let ov_restored = match watch.overview_with(now_us, true) { Some(v) => v; None => panic("expected restored overview") }
   debug_assert(base_codec::json_get(ov_restored, "screen") is Some(Bool(true)), "screen restored to true")
 
-  // 5) Shared Desktop screen look: desktop reads cached display size (3024) with 0 extra status calls;
+  // 4) Shared Desktop screen look: desktop reads cached display size (3024) with 0 extra status calls;
   //    capture=false + `{ event: "grants" }` updates BOTH desktop_screen_granted and page overview together.
   let calls_before_desktop = status_calls
   let (desktop_st, _) = helper.refresh_grants_with(false, fetch_status)

@@ -254,8 +254,8 @@ test "B7 F-06: connect_take rolls back overwritten connect_threads route and new
   let orig_claim = claim_of_entry(base_codec::json_obj([("id", base_codec::json_str("tg-rb")), ("kind", base_codec::json_str("telegram"))]), "tg-rb", peer, "ws1", peer, 1L)
   hcm_check(directory_merge_one_with_prev(dir, orig_claim).is_ok(), "seed directory")
 
-  // Make `replica/awaiting.json` a directory so `awaiting_add` fails AFTER `connect_threads` UPSERT & `directory_merge_now`.
-  hcm_check(station_sys::mkdir_p(dir + "/replica/awaiting.json"), "block awaiting_add")
+  // Make `replica/awaiting.json` a directory so `awaiting_add_exact` fails AFTER `connect_threads` UPSERT & `directory_merge_now`.
+  hcm_check(station_sys::mkdir_p(dir + "/replica/awaiting.json"), "block awaiting_add_exact")
   let req = base_codec::json_obj([
     ("method", base_codec::json_str("connect.take")),
     ("workspace", base_codec::json_str("ws1")),
@@ -295,7 +295,7 @@ test "B7 F-06: connect_take rolls back overwritten connect_threads route and new
     ])),
   ])
   match connect_take(w, dir, here, "ws1", peer, "ws1", req) {
-    Ok(_) => panic("connect_take must fail when awaiting_add fails")
+    Ok(_) => panic("connect_take must fail when awaiting_add_exact fails")
     Err(_) => ()
   }
   let check_db = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -391,7 +391,7 @@ test "B7 F-06: concurrent compare-and-restore preserves newer writes, !won abort
   let db_comp = match sql_db::Db::create(dir_comp + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   hcm_check(station_store::init_schema(db_comp, wait_ms=1).is_ok(), "schema comp")
   db_comp.close()
-  // Block awaiting_add with a directory at replica/awaiting.json AND make connect_threads rollback fail by
+  // Block awaiting_add_exact with a directory at replica/awaiting.json AND make connect_threads rollback fail by
   // making replica/connect-directory.json unreadable? Better: trigger directory_restore failure via corrupt file
   // OR trigger awaiting_remove_keys failure when awaiting.json is replaced by a directory AFTER awaiting_add_exact?
   // Here, `connect_threads` succeeds, `directory_merge_one_with_prev` succeeds, `awaiting_add_exact` fails because

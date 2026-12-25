@@ -784,10 +784,13 @@ test "F-14.6: clear_ended_jobs dispatches workload SSE alongside job-removed" (w
   let ev = open_member_events(dir, db, None)
   let jobs = open_jobs(w, dir, 0, db, JobSchedule::new(), InboxNotices::new())
   let before = ev.log.at()
-  match clear_ended_jobs(db, jobs, ev, "chat:c-wl") {
-    Ok(ids) => debug_assert(ids.length() == 1 && ids[0] == "j-ended-1", "removed ended job")
-    Err((_, msg)) => panic("clear_ended_jobs failed: " + msg)
-  }
+  let waits = WaitPool::new(1, 1)
+  let said : Channel[(Int, String)] = Channel::new(1)
+  debug_assert(clear_ended_jobs_async(db, jobs, ev, "chat:c-wl", waits, ClearAnswer::Chan(said)).is_none(), "answered by the pool")
+  match waits.queue.try_recv() { Ok(Some(Job::ClearEndedUnlink(job))) => job.run(); _ => panic("expected the unlink") }
+  let cleared = match said.try_recv() { Ok(Some((200, body))) => body; _ => panic("clear_ended_jobs_async failed") }
+  waits.stop()
+  debug_assert(cleared.contains("\"j-ended-1\""), "removed ended job: " + cleared)
   let logged = ev.log.after(before)
   let v = viewer_of("w1", false, "member")
   let mut saw_removed = false

@@ -103,18 +103,6 @@ pub fn agy_post_invocation_command(node : String, file : String, os_name : Strin
   "; else cat >/dev/null; printf '{}'; fi"
 }
 
-/// Transition-period compatibility: recognize `claude-tui.mjs` in a runner's `args[0]`.
-pub fn is_claude_tui_runner_args(args : Array[String]) -> Bool {
-  if args.length() == 0 {
-    return false
-  }
-  let a0 = args[0]
-  if a0 == "claude-tui.mjs" {
-    return true
-  }
-  station_common::str_has_suffix(a0, "/claude-tui.mjs") || station_common::str_has_suffix(a0, "\\claude-tui.mjs")
-}
-
 /// Build the `stillfail` hooks value (`PostToolUse`, flat `PostInvocation`, flat `Stop`)
 /// 1:1 aligned with `station/src/agents/agy.ts` `agyHooks`.
 fn agy_stillfail_hooks_json(

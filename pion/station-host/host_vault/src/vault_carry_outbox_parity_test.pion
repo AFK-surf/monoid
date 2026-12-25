@@ -416,7 +416,7 @@ test "parity(vault-uses-title-bounded): unprepared multi-thread session requests
   let state = VaultReader::new()
   let stop = host_runtime::CancelToken::new()
   let ch : Channel[VaultReply] = Channel::new(1)
-  let job = Read::{ query: UsesQuery::{ workspace: "w", email: "p@example.test", vault: "v1", limit: 50 }, cancel: host_runtime::CancelToken::new(), result: ReplyTo::Direct(ch) }
+  let job = Read::{ query: UsesQuery::{ workspace: "w", email: "p@example.test", vault: "v1", limit: 50 }, cancel: host_runtime::CancelToken::new(), result: ch }
   // 1) First read sees unprepared multi-thread session and schedules "latest:s1" instead of sorting deliveries.
   let scheduled = state.on_read(db, job, stop)
   debug_assert(scheduled == Some("latest:s1"), "must schedule latest:s1 preparation")
@@ -435,7 +435,7 @@ test "parity(vault-uses-title-bounded): unprepared multi-thread session requests
   // 4) Removed session returns chatTitle: null without re-preparing.
   let _ = deep_ok(db.run("DELETE FROM sessions WHERE key='s1'", []), "delete session")
   let ch2 : Channel[VaultReply] = Channel::new(1)
-  let job2 = Read::{ query: UsesQuery::{ workspace: "w", email: "p@example.test", vault: "v1", limit: 50 }, cancel: host_runtime::CancelToken::new(), result: ReplyTo::Direct(ch2) }
+  let job2 = Read::{ query: UsesQuery::{ workspace: "w", email: "p@example.test", vault: "v1", limit: 50 }, cancel: host_runtime::CancelToken::new(), result: ch2 }
   debug_assert(state.on_read(db, job2, stop).is_none(), "removed session needs no prep")
   let rep2 = deep_some(ch2.recv(), "reply2")
   debug_assert(rep2.body.contains("\"chatTitle\":null"), "removed session has null chatTitle, got " + rep2.body)

@@ -56,10 +56,6 @@ void *host_cli_http(const char *url, const char *bearer, const char *body, int32
   return p;
 }
 
-void *host_admin_http(const char *url, const char *bearer, const char *body, int32_t *len) {
-  return host_cli_http(url, bearer, body, len, NULL);
-}
-
 // station_cli's requests (the update command): its method, headers, body, timeout, redirects, proxy and CA as it asks;
 // a canonical cloud's through its entry (`connect_to`); a delta's body up to `most` bytes.
 void *host_cli_fetch(const char *method, const char *url, const char *headers, const char *body, int64_t body_len,
@@ -397,21 +393,6 @@ int host_fd_shutdown_write(int fd) {
   return shutdown(fd, SHUT_WR) == 0 ? 0 : -errno;
 }
 
-int host_unix_connect_err(const char *path) {
-  int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-  if (fd < 0) return -errno;
-  struct sockaddr_un addr;
-  memset(&addr, 0, sizeof(addr));
-  addr.sun_family = AF_UNIX;
-  size_t len = strlen(path);
-  if (len >= sizeof(addr.sun_path)) { close(fd); return -EINVAL; }
-  memcpy(addr.sun_path, path, len + 1);
-  int rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
-  int err = rc == 0 ? 0 : -errno;
-  close(fd);
-  return err;
-}
-
 // Non-blocking, cancel-aware TCP connect to any host:port.
 // Returns >=0 connected non-blocking fd, -2 if cancelled, -1 on failure/timeout.
 int host_tcp_connect_host(const char *host, int port, int cancel_fd, int timeout_ms) {
@@ -695,32 +676,6 @@ int host_utimes_ms(const char *path, int64_t ms) {
 int host_fd_shutdown_write(int fd) {
   if (shutdown(admin_sock(fd), SD_SEND) == 0) return 0;
   return WSAGetLastError() == WSAENOTCONN ? -ENOTCONN : -EIO;
-}
-
-static int admin_wsa_errno(int e) {
-  switch (e) {
-    case WSAECONNREFUSED: return ECONNREFUSED;
-    case WSAEACCES: return EACCES;
-    case WSAEINVAL: case WSAEFAULT: return EINVAL;
-    case WSAETIMEDOUT: return ETIMEDOUT;
-    case WSAEADDRNOTAVAIL: case WSAENETUNREACH: case WSAEHOSTUNREACH: return ENOENT;
-    default: return EIO;
-  }
-}
-
-int host_unix_connect_err(const char *path) {
-  if (!admin_wsa()) return -EIO;
-  SOCKET s = WSASocketW(AF_UNIX, SOCK_STREAM, 0, NULL, 0, WSA_FLAG_NO_HANDLE_INHERIT);
-  if (s == INVALID_SOCKET) return -admin_wsa_errno(WSAGetLastError());
-  struct sockaddr_un addr;
-  memset(&addr, 0, sizeof(addr));
-  addr.sun_family = AF_UNIX;
-  size_t len = strlen(path);
-  if (len >= sizeof(addr.sun_path)) { closesocket(s); return -EINVAL; }
-  memcpy(addr.sun_path, path, len + 1);
-  int err = connect(s, (struct sockaddr *)&addr, (int)sizeof(addr)) == 0 ? 0 : -admin_wsa_errno(WSAGetLastError());
-  closesocket(s);
-  return err;
 }
 
 // Non-blocking, cancel-aware TCP connect to any host:port.

@@ -17,10 +17,6 @@ let NOTICE_TEXT : Int = 400
 /// Upper bound on distinct member-mention emails collected from a single person message for push notices.
 pub let MAX_MENTION_NOTICES : Int = 20
 
-fn mn_is_space(c : Int) -> Bool {
-  c == 32 || c == 9 || c == 10 || c == 13 || c == 11 || c == 12
-}
-
 fn mn_ascii_lower(c : Int) -> Int {
   if c >= 65 && c <= 90 { c + 32 } else { c }
 }

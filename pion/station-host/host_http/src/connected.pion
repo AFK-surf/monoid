@@ -14,7 +14,7 @@ pub fn serve_connected(w : World, fd : Int, cancel : host_runtime::CancelToken, 
   scope(w,fn(workers : Scope) -> Unit {
     let server = Server::{
       reactor,answers,serial:0L,clients:Map::new(),routes,history:History::new(),port:0,shown:0,
-      token:cancel,active_hijacks:AtomicInt::new(0),last_overview:None,
+      token:cancel,active_hijacks:AtomicInt::new(0),
       status_dirty:false,status_due_us:0L,last_status_sent:"",closing:false,close_on_eof:false,
       now:fn() -> Int64 { clock_monotonic_us() },write_idle_us:0L,
     }

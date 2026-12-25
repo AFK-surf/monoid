@@ -607,7 +607,6 @@ jobs:
             [ "${#git_auth[@]}" -eq 0 ] || export "${git_auth[@]}"
             pionc build pion/tools/codecgen -o "$CODECGEN"
             PIONC="$compiler" python3 pion/station-host/host_sessions/codecs.py check
-            "$CODECGEN" check --pionc "$compiler" --pkg pion/station-host/host_mesh --out pion/station-host/host_mesh/src/protocol_codec_gen.pion
             "$CODECGEN" check --pionc "$compiler" --pkg pion/station-host/host_devices/proto/grant_proto --out pion/station-host/host_devices/proto/grant_proto/src/schema_codec_gen.pion
             sh pion/station-host/host_upkeep/codecs.sh check
           ) & p_codec=$!

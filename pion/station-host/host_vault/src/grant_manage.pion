@@ -381,11 +381,6 @@ fn signed_by_viewer(state : lock::LockState, sub : String, body : base_codec::Js
   false
 }
 
-fn signed_shape(body : base_codec::Json, tag : String) -> Bool {
-  let form = station_rules_bridge::base_to_form(body)
-  station_vault::sig_shape_ok(form::json_field(Some(form), "sig")) && station_vault::record_signed_ok(form, tag)
-}
-
 // Why `body` is not a revocation for `station` of `ws` (crypto.ts `grantRevokeShapeOk`).
 fn revoke_shape(body : base_codec::Json, ws : String, station : String) -> Option[String] {
   if !(body is Obj(_)) { return Some("a revocation is an object") }

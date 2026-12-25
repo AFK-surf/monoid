@@ -154,8 +154,6 @@ test "bridge: cursor launch spec, env scrubbing, auth key, and wire frames" {
   b2b_true(!station_common::str_contains(prompt_frame, "\"type\":\"user\""), "cursor prompt not claude")
   let steer_frame = encode_cursor_steer(4, "actually wait")
   b2b_true(station_common::str_contains(steer_frame, "\"op\":\"steer\""), "cursor steer op")
-  let cancel_frame = encode_cursor_cancel(5)
-  b2b_true(station_common::str_contains(cancel_frame, "\"op\":\"cancel\""), "cursor cancel op")
   b2b_eq_opt_str(parse_cursor_auth_key("{\"apiKey\":\"k123\"}"), Some("k123"), "parse auth key")
   b2b_eq_opt_str(parse_cursor_auth_key("{\"apiKey\":\"\"}"), None, "empty auth key")
   b2b_eq_opt_str(parse_cursor_auth_key("not json"), None, "invalid auth key json")
@@ -407,8 +405,6 @@ test "bridge: pi launch spec, provider cost/input, opening_meta, and RPC wire fr
   let steer_frame = encode_pi_steer(2, "pivot")
   b2b_true(station_common::str_contains(steer_frame, "\"type\":\"steer\""), "pi steer type")
   b2b_true(station_common::str_contains(steer_frame, "\"message\":\"pivot\""), "pi steer message")
-  let cancel_frame = encode_pi_cancel(3)
-  b2b_true(station_common::str_contains(cancel_frame, "\"type\":\"abort\""), "pi abort")
 }
 
 test "bridge: dsh/pi contextWindow & maxTokens and non-session open errors" {

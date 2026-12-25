@@ -499,11 +499,6 @@ fn hub_search_outcome(got : base_codec::Json) -> Result[String, String] {
   Ok(base_codec::json_stringify(ok))
 }
 
-// One station's part of a search through the hub (search/tool.ts): its groups, or why it was not searched.
-fn hub_search_section(name : String, station_id : String, got : base_codec::Json) -> String {
-  search_section(name, station_id, hub_search_outcome(got))
-}
-
 // The other station a skill read of `raw_station` asks, none where it is this one's own.
 fn skill_peer(stations : Array[SearchPeerEntry], raw_station : String) -> Result[Option[String], String] {
   if raw_station == "" { return Ok(None) }

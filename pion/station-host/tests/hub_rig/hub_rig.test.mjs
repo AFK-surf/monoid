@@ -70,7 +70,6 @@ test("hub-rig(wave3-upkeep-state-and-foreign-worktrees): 40 idle sessions 16/rou
 test("hub-rig(wave3-reclaim-rebuildable-orphans): 25h vs 23h node_modules cutoff, archive cursor advancement, and orphan room reclaim", () => runSuite("wave3-reclaim-rebuildable-orphans"));
 test("hub-rig(wave3-reclaim-storage): DeleteSession workspace removal, stale worktree pruning, SESSION_PATHS_PAGE plan, and upkeep pass", () => runSuite("wave3-reclaim-storage"));
 test("hub-rig(wave3-repo-branch-cleanup): shared-clone stale branch pruning, active worktree protection, bundle cleanup, and relieve_repos_now", () => runSuite("wave3-repo-branch-cleanup"));
-test("hub-rig(wave3-storage-classes): UpkeepHooks round preserves authoritative files and runs storage class bounds", () => runSuite("wave3-storage-classes"));
 test("hub-rig(wave3-projects-classification): <workspace-tags> without projects, chat_configure tags, and compact chat_list pagination", () => runSuite("wave3-projects-classification"));
 test("hub-rig(wave3-autoarchive-jobs-bounded): manual Archive with 60 exited jobs stays non-blocking and archives cleanly", () => runSuite("wave3-autoarchive-jobs-bounded"));
 test("hub-rig(wave3-worktree-cow): live git repo Full vs Sparse checkout byte-for-byte parity and parse_worktree_args CoW fast-path", () => runSuite("wave3-worktree-cow"));

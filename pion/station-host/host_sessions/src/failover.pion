@@ -1019,15 +1019,6 @@ fn spend_profile_plan(w : Option[World], db : sql_db::Db, owner : TurnOwner, key
   outcome
 }
 
-fn ended_failover_reason(owner : TurnOwner, key : String, turn : String, error : Option[String]) -> Option[String] {
-  if owner.stopping.get(key) == Some(turn) { return None }
-  match error {
-    Some("model_unsupported") => Some("model_unsupported")
-    Some(e) if e == "rate_limit" || e.starts_with("rate_limit:") || e.contains("rate_limit_error") || parse_claude::classify_result(e) == "rate_limit" => Some("rate_limit")
-    _ => None
-  }
-}
-
 let ACCOUNT_SWITCH_NOT_ELIGIBLE : Int = -7002
 
 enum AccountSwitchCommit {
@@ -1092,48 +1083,6 @@ fn commit_account_switch_tx(
   match commit_account_switch_tx_checked(db, owner, key, from_profile, next, now_ms, next_runtime=next_runtime) {
     AccountSwitchCommit::SwitchCommitted(row, afresh_note) => Some((row, afresh_note))
     _ => None
-  }
-}
-
-fn apply_account_switch(
-  db : sql_db::Db,
-  owner : TurnOwner,
-  key : String,
-  run : Running,
-  next : String,
-  now_ms : Int64,
-  next_runtime~ : Option[String] = None,
-) -> Option[(Map[String, base_codec::Json], String)] {
-  let (row, afresh_note) = match commit_account_switch_tx(db, owner, key, run.profile, next, now_ms, next_runtime=next_runtime) {
-    Some(pair) => pair
-    None => return None
-  }
-  let base_prompt = failover_prompt(run.prompt, station_drivers::GO_ON_AFTER_FAILOVER)
-  let next_prompt = match afresh_note { Some(note) => noted_prompt(base_prompt, note); None => base_prompt }
-  Some((row, next_prompt))
-}
-
-fn auth_failure_commit(
-  w : Option[World],
-  db : sql_db::Db,
-  owner : TurnOwner,
-  key : String,
-  failed_profile : String,
-  turn_kind : String,
-  error_msg : String,
-  now_ms : Int64,
-  tried~ : Array[String] = [],
-) -> Option[(String, Map[String, base_codec::Json], Option[String])] {
-  match auth_failure_outcome(w, db, owner, key, failed_profile, turn_kind, error_msg, now_ms, tried=tried) {
-    AuthSwitched(next_id, updated, afresh_note) => Some((next_id, updated, afresh_note))
-    _ => None
-  }
-}
-
-fn auth_failure_plan(w : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, failed_profile : String, turn_kind : String, error_msg : String, now_ms : Int64, tried~ : Array[String] = []) -> Option[String] {
-  match auth_failure_commit(w, db, owner, key, failed_profile, turn_kind, error_msg, now_ms, tried=tried) {
-    Some((next_id, _, _)) => Some(next_id)
-    None => None
   }
 }
 

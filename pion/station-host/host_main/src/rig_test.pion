@@ -34,14 +34,6 @@ test "find_main_subcommand handles -C worktree, boolean/value flags, and unknown
   debug_assert(is_cli_command("worktree") && is_cli_command("update") && is_cli_command("admin"), "known commands in cli set")
 }
 
-test "is_launcher_command_line matches only launcher executable basename" {
-  debug_assert(is_launcher_command_line("/usr/local/bin/stillfail-station run --data /d\n"), "posix path launcher")
-  debug_assert(is_launcher_command_line("stillfail-station\n"), "bare launcher name")
-  debug_assert(!is_launcher_command_line("/app/station/stillfail-station-pion run --data /d\n"), "must exclude stillfail-station-pion")
-  debug_assert(!is_launcher_command_line("/bin/cat /tmp/stillfail-station.log\n"), "must exclude arg substring match")
-  debug_assert(!is_launcher_command_line(""), "empty ps output")
-}
-
 test "classify_hooks_tui_command matches subcommand names and .mjs script paths" {
   debug_assert(classify_hooks_tui_command("repo-rules-hook") is Some(HooksTuiCommand::RepoRulesHook), "repo-rules-hook")
   debug_assert(classify_hooks_tui_command("/app/agents/repo-rules-hook.mjs") is Some(HooksTuiCommand::RepoRulesHook), "repo-rules-hook.mjs")

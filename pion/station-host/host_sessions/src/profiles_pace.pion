@@ -15,7 +15,6 @@ import "station_drivers"
 import "station_jobs"
 import "station_sys"
 
-let PROFILES_PACE_QUOTA_SQL : String = "SELECT hour, at, windows_json FROM profile_quota_hours WHERE profile=?1 AND hour>=?2 ORDER BY hour ASC"
 let PACE_SPEND_15M_FALLBACK_SQL : String = "SELECT (CASE WHEN quarter >= 0 THEN quarter / 4 ELSE (quarter - 3) / 4 END) AS hour, profile, COALESCE(runtime,'') AS runtime, COALESCE(model,'') AS model, fast, SUM(calls) AS calls, SUM(input) AS input, SUM(cache_read) AS cache_read, SUM(cache_write) AS cache_write, SUM(cache_write_long) AS cache_write_long, SUM(output) AS output, SUM(gen_ms) AS gen_ms, SUM(gen_output) AS gen_output FROM usage_15m WHERE quarter >= ?1 AND profile <> '' AND calls > 0 GROUP BY 1, 2, 3, 4, 5 ORDER BY profile, hour"
 let PACE_SPEND_USAGE_FALLBACK_SQL : String = "SELECT CAST(at / 3600000 AS INTEGER) AS hour, COALESCE(profile,'') AS profile, COALESCE(runtime,'') AS runtime, COALESCE(model,'') AS model, fast, COUNT(*) AS calls, SUM(input) AS input, SUM(cache_read) AS cache_read, SUM(cache_write) AS cache_write, SUM(cache_write_long) AS cache_write_long, SUM(output) AS output, SUM(gen_ms) AS gen_ms, SUM(gen_output) AS gen_output FROM usage WHERE at >= ?1 AND profile IS NOT NULL AND profile <> '' GROUP BY 1, 2, 3, 4, 5 ORDER BY profile, hour"
 let PACE_SPEED_QTR_15M_FALLBACK_SQL : String = "SELECT quarter, profile, COALESCE(model,'') AS model, SUM(gen_ms) AS gen_ms, SUM(gen_output) AS gen_output FROM usage_15m WHERE quarter >= ?1 AND profile <> '' AND model <> '' AND gen_ms > 0 GROUP BY 1, 2, 3 ORDER BY quarter, profile, model"
@@ -139,93 +138,11 @@ fn pace_spend_scopes(runtime : String, model : String) -> Array[String] {
 // `?4` names (builders_usage `usage_cache_dirty`, made in memory and merged by `pace_cache_merged_batch`).
 let PACE_CACHE_SUMS : String = "SUM(total_in) AS ti, SUM(cache_read) AS cr, SUM(cont) AS ct, SUM(drop_count) AS dr, SUM(drop_hot) AS dh, SUM(drop_ttl) AS dt, SUM(drop_switch) AS ds, SUM(expected_tok) AS ex, SUM(lost_tok) AS lt, SUM(lost_1h) AS l1, SUM(lost_5m) AS l5, SUM(lost_in) AS li"
 let PACE_CACHE_HOURS_SQL : String = "SELECT (CASE WHEN quarter >= 0 THEN quarter / 4 ELSE (quarter - 3) / 4 END) AS at, runtime AS rt, model AS m, fast, " + PACE_CACHE_SUMS + " FROM usage_cache_15m WHERE (scope=?3 OR (?4=1 AND scope='')) AND quarter>=?2 AND profile=?1 AND model<>'' AND records>0 AND session NOT IN (SELECT value FROM json_each(?5)) GROUP BY 1, 2, 3, 4"
-let PACE_CACHE_HOURS_BATCH_SQL : String = "SELECT (CASE WHEN quarter >= 0 THEN quarter / 4 ELSE (quarter - 3) / 4 END) AS at, profile, runtime AS rt, model AS m, fast, " + PACE_CACHE_SUMS + " FROM usage_cache_15m WHERE (scope=?2 OR (?3=1 AND scope='')) AND quarter>=?1 AND profile<>'' AND model<>'' AND records>0 AND session NOT IN (SELECT value FROM json_each(?4)) GROUP BY 1, 2, 3, 4, 5"
-let PACE_CACHE_QUARTERS_BATCH_SQL : String = "SELECT quarter AS at, profile, runtime AS rt, model AS m, fast, " + PACE_CACHE_SUMS + " FROM usage_cache_15m WHERE (scope=?2 OR (?3=1 AND scope='')) AND quarter>=?1 AND profile<>'' AND model<>'' AND records>0 AND session NOT IN (SELECT value FROM json_each(?4)) GROUP BY 1, 2, 3, 4, 5"
 let PACE_CACHE_COUNTS : ImmArray[(String, String)] = [("totalIn", "ti"), ("cacheRead", "cr"), ("cont", "ct"), ("drop", "dr"), ("dropHot", "dh"), ("dropTtl", "dt"), ("dropSwitch", "ds"), ("expTok", "ex"), ("lostTok", "lt")]
 
 /// The columns a cache row says (`PACE_CACHE_SUMS`) of a noted session's row's metrics (builders_usage
 /// `UsageCacheRow.m`, in `CACHE_METRICS`' order).
 let PACE_CACHE_OF_METRICS : ImmArray[(String, Int)] = [("ti", 2), ("cr", 3), ("ct", 4), ("dr", 5), ("dh", 6), ("dt", 7), ("ds", 8), ("ex", 9), ("lt", 10), ("l1", 11), ("l5", 12), ("li", 13)]
-
-/// Batch cache rows across all allowed profiles as were every noted session made again (profile-hours.ts `readCacheBuckets`):
-/// those read of what is kept, and the noted sessions' rows of allowed profiles the viewer sees (`ws`, the home one's '' where `home`)
-/// from the quarter `from_q` on, added in by (`at`, runtime, model, speed) before any price is put on them.
-fn pace_cache_merged_batch(
-  rows : Array[Map[String, base_codec::Json]],
-  noted : Array[builders_usage::UsageCacheRow],
-  allowed : Map[String, String],
-  ws : String,
-  home : Bool,
-  from_q : Int64,
-  hours : Bool,
-) -> Array[Map[String, base_codec::Json]] {
-  let keys : Array[String] = []
-  let heads : Map[String, (Int64, String, String, Int64)] = Map::new()
-  let sums : Map[String, Array[Int64]] = Map::new()
-  let put = fn(at : Int64, rt : String, m : String, fast : Int64) -> Array[Int64] {
-    let k = pace_cache_key(at, rt, m) + "\u{0}" + fast.to_string()
-    if !heads.contains(k) {
-      keys.push(k)
-      heads.set(k, (at, rt, m, fast))
-      sums.set(k, [0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L])
-    }
-    sums[k]
-  }
-  for r in rows {
-    let pid = text_column(r, "profile")
-    if !allowed.contains(pid) { continue }
-    let v = put(sql_int64_col(r, "at"), text_column(r, "rt"), text_column(r, "m"), sql_int64_col(r, "fast"))
-    for i in 0..<PACE_CACHE_OF_METRICS.length() {
-      v[i] = v[i] + sql_int64_col(r, PACE_CACHE_OF_METRICS[i].0)
-    }
-  }
-  for r in noted {
-    if !allowed.contains(r.profile) || r.model == "" || r.quarter < from_q || r.m[0] <= 0L || !(r.ws == ws || (home && r.ws == "")) {
-      continue
-    }
-    let at = if hours { if r.quarter >= 0L { r.quarter / 4L } else { (r.quarter - 3L) / 4L } } else { r.quarter }
-    let v = put(at, r.runtime, r.model, r.fast)
-    for i in 0..<PACE_CACHE_OF_METRICS.length() {
-      v[i] = v[i] + r.m[PACE_CACHE_OF_METRICS[i].1]
-    }
-  }
-  let out : Array[Map[String, base_codec::Json]] = []
-  for k in keys {
-    let (at, rt, m, fast) = heads[k]
-    let row : Map[String, base_codec::Json] = Map::new()
-    row.set("at", sql_db::int64_to_json(at))
-    row.set("rt", base_codec::json_str(rt))
-    row.set("m", base_codec::json_str(m))
-    row.set("fast", sql_db::int64_to_json(fast))
-    let v = sums[k]
-    for i in 0..<PACE_CACHE_OF_METRICS.length() {
-      row.set(PACE_CACHE_OF_METRICS[i].0, sql_db::int64_to_json(v[i]))
-    }
-    out.push(row)
-  }
-  out
-}
-
-fn pace_cache_merged(
-  rows : Array[Map[String, base_codec::Json]],
-  noted : Array[builders_usage::UsageCacheRow],
-  id : String,
-  ws : String,
-  home : Bool,
-  from_q : Int64,
-  hours : Bool,
-) -> Array[Map[String, base_codec::Json]] {
-  let allowed : Map[String, String] = Map::new()
-  allowed.set(id, "")
-  let tagged : Array[Map[String, base_codec::Json]] = []
-  for r in rows {
-    let copy : Map[String, base_codec::Json] = Map::new()
-    for k in r.keys() { copy.set(k, r[k]) }
-    if !copy.contains("profile") { copy.set("profile", base_codec::json_str(id)) }
-    tagged.push(copy)
-  }
-  pace_cache_merged_batch(tagged, noted, allowed, ws, home, from_q, hours)
-}
 
 /// pace.ts `cachePenalty`: what the prefixes sent again cost past reading them from the cache (dollars), at what the call
 /// wrote them as (an hour's write 2× input, five minutes' the catalog's cache write, else input) less a cache read.
@@ -615,11 +532,6 @@ fn pace_speed_json(meta : Map[String, (Int64, String)], outs : Map[String, Int64
   base_codec::json_arr(out)
 }
 
-fn build_profile_pace_v1(w : World, db : sql_db::Db, data : String, viewer : host_mesh::Viewer, now_override : Option[Int64] = None) -> base_codec::Json {
-  let now = match now_override { Some(t) => t; None => clock_now_ms(w) }
-  build_profile_pace_v1_in(db, data, viewer, now)
-}
-
 fn pace_rev_of(v1 : base_codec::Json) -> String {
   let content = base_codec::json_obj([
     ("fromHour", prop(v1, "fromHour")),
@@ -671,21 +583,6 @@ fn pace_rev_parts(rev : String) -> Option[(String, Array[String])] {
     i = i + 16
   }
   Some((parts[1], held))
-}
-
-fn build_profile_pace_response(w : World, db : sql_db::Db, data : String, viewer : host_mesh::Viewer, query : String, now_override : Option[Int64] = None) -> Result[base_codec::Json, String] {
-  let params = parse_query_map(query)
-  let v1 = profile_pace_v1_snapshot(w, db, data, viewer, now_override=now_override)?
-  let is_v2 = params.get("v").unwrap_or("") == "2" || params.get("v2").unwrap_or("") == "1" || params.contains("sinceRev")
-  if !is_v2 { return Ok(v1) }
-  Ok(pace_v2_answer(v1, params.get("sinceRev").unwrap_or("").trim()))
-}
-
-/// `build_profile_pace_v1`'s reads in one snapshot of the database (store/profile-hours.ts `inSnapshot`), so a step the
-/// cache statistic's thread commits meanwhile is seen whole or not at all. A snapshot that cannot be begun is the
-/// answer's failure, never reads outside one.
-fn profile_pace_v1_snapshot(w : World, db : sql_db::Db, data : String, viewer : host_mesh::Viewer, now_override : Option[Int64] = None) -> Result[base_codec::Json, String] {
-  pace_in_snapshot(db, fn() -> Result[base_codec::Json, String] { Ok(build_profile_pace_v1(w, db, data, viewer, now_override=now_override)) })
 }
 
 /// `f` in one snapshot: on a connection already in a transaction (its own snapshot), in that one; else in one begun for

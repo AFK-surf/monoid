@@ -21,5 +21,5 @@ test "a Comma connect that is not up is said in the station's words" (w : World)
   let dir = station_sys::tmpdir() + "/sf-comma-words-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(dir) && station_sys::write_file_mode(dir + "/config.json", "{\"language\":\"zh\"}".to_bytes(), 384, false), "config")
   let bridge = CommaBridge::new(data=dir)
-  debug_assert(bridge.send_outbound("c1", CommaOutboundCmd::PushMetadata) == Err("没有连上 Comma"), "sent")
+  debug_assert(bridge.send_outbound("c1", CommaOutboundCmd::Disconnect("c1")) == Err("没有连上 Comma"), "sent")
 }

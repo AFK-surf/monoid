@@ -1,10 +1,7 @@
 import "base_codec"
 import "host_connects"
-import "host_mesh"
-import "host_runtime"
 import "readops_core"
 import "sql_db"
-import "station_mesh"
 import "station_store"
 
 // Remote peer `findNoticeInHistory` (V1 `{v1m,c}` multi-page `altMarker` + V2) and
@@ -23,85 +20,6 @@ fn remote_connect_has_op(described : base_codec::Json, op : String) -> Bool {
       false
     }
     _ => false
-  }
-}
-
-fn parse_remote_history_result(raw : base_codec::Json) -> HistoryNoticeMatch {
-  let r = match base_codec::json_get(raw, "result") { Some(v) => v; None => raw }
-  HistoryNoticeMatch::{
-    ts: optional(field(r, "ts").trim()),
-    next_cursor: optional(field(r, "cursor").trim()),
-    done: prop(r, "done") is Bool(true),
-  }
-}
-
-/// Queries a remote station's connect via `connect.call` (`findNoticeInHistory`), handling both V2 peers
-/// (`findNoticeInHistoryV2` in `described.has`) and V1-only peers (resumable `{v1m,c}` `altMarker` switch).
-/// Returns `None` if `connect_id` is not a remote connect (caller falls through to local surface).
-fn find_remote_proposal_history(
-  plane : Option[host_mesh::PlaneInbox],
-  data : String,
-  ws : String,
-  surface : String,
-  connect_id : String,
-  channel : String,
-  thread_ts : String,
-  prop_id : String,
-  primary_marker : String,
-  alt_marker : String,
-  since_sec : Int64,
-  cursor : Option[String],
-) -> Option[Result[HistoryNoticeMatch, String]] {
-  let (station, described) = match remote_connect_of(data, connect_id) {
-    Some(pair) => pair
-    None => return None
-  }
-  let route_ws = field(described, "workspace")
-  if route_ws == "" || ws == "" || route_ws != ws {
-    return Some(Err("remote connect workspace mismatch"))
-  }
-  if !remote_connect_has_op(described, "findNoticeInHistory") {
-    return Some(Ok(HistoryNoticeMatch::{ ts: None, next_cursor: None, done: true }))
-  }
-  let p = match plane {
-    Some(v) => v
-    None => return Some(Err("station mesh unavailable"))
-  }
-  let is_v1 = !remote_connect_has_op(described, "findNoticeInHistoryV2")
-  let max_pages = if surface.starts_with("group:") { 40 } else { 10 }
-  let here = field(remote_connects_here(data), "station")
-  let (cid, origin) = connect_known_of(connect_id, here)
-  let connect_ref = base_codec::json_obj([("id", base_codec::json_str(cid)), ("origin", base_codec::json_str(origin))])
-  let thread_arg = base_codec::json_obj([("channel", base_codec::json_str(channel)), ("threadTs", base_codec::json_str(thread_ts))])
-  let stop = host_runtime::CancelToken::new()
-  let rpc_query = fn(marker : String, cur : Option[String]) -> Result[HistoryNoticeMatch, String] {
-    let opts = base_codec::json_obj([
-      ("proposalId", base_codec::json_str(prop_id)),
-      ("marker", base_codec::json_str(marker)),
-      ("sinceSec", sql_db::int64_to_json(since_sec)),
-      ("cursor", match cur { Some(c) => base_codec::json_str(c); None => base_codec::json_null() }),
-      ("maxPages", base_codec::json_int(max_pages)),
-    ])
-    let args = base_codec::json_arr([thread_arg, opts])
-    if station == station_mesh::HUB_PEER {
-      let wire = remote_hub_wire_id(data, connect_id)
-      let ans = hub_surface_call(stop, p, route_ws, wire, "findNoticeInHistory", args)?
-      return Ok(parse_remote_history_result(ans))
-    }
-    let req = base_codec::json_obj([
-      ("method", base_codec::json_str("connect.call")),
-      ("workspace", base_codec::json_str(route_ws)),
-      ("connect", connect_ref),
-      ("op", base_codec::json_str("findNoticeInHistory")),
-      ("args", args),
-    ])
-    let ans = p.ask_cancel(stop, Some(route_ws), station, req, None)?
-    Ok(parse_remote_history_result(ans.json()))
-  }
-  if is_v1 {
-    Some(v1_remote_find_notice(primary_marker, alt_marker, cursor, rpc_query))
-  } else {
-    Some(rpc_query(primary_marker, cursor))
   }
 }
 

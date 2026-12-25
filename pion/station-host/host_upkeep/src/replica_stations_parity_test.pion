@@ -205,11 +205,7 @@ test "parity(replica-stations): 30-day offline catch-up and keeper handover when
   }
   debug_assert(batches30.length() > batches0.length(), "day-30 export produced additional batches")
 
-  // Roster handover: select_keeper_targets now selects Keeper C instead of offline Keeper B.
   let st_c = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
-  let targets = station_replica::select_keeper_targets(RW3_HOME, RW3_ORIGIN, [RW3_ORIGIN, st_c], "auto", [], Map::new(), Map::new())
-  debug_assert(targets == [st_c], "roster handover selects Keeper C")
-
   // Keeper C catches up full 30-day history; old Keeper B forgets the workspace when no longer in it.
   let keeper_c = data + "/keeper-c"
   rs_put_copy(keeper_c, replica_dir + "/own/" + RW3_HOME + "/" + gen, RW3_HOME, RW3_ORIGIN, head30, batches30)

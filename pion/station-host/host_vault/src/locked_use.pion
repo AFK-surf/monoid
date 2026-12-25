@@ -114,54 +114,6 @@ pub fn VaultActor::renew_locked(self : VaultActor, caller : Caller, home : Strin
   result.unwrap_or(None)
 }
 
-pub fn VaultActor::release_locked(self : VaultActor, caller : Caller, home : String, id : String) -> Result[Bool, GrantError] {
-  with_held(self, fn(db : sql_db::Db, entries : Map[String, Held]) -> Result[Bool, GrantError] {
-    let session = authenticate(db, caller, home)?
-    let key = held_key(caller.workspace, id)
-    match entries.get(key) {
-      Some(Granted(g, _, uses)) if g.session == session => {
-        if g.once && uses > 0 { self.handover.ended(key,session,spent_grant) }
-        entries.remove(key)
-        self.unindex_held_grant(key, g.session)
-        Ok(true)
-      }
-      _ => Ok(false)
-    }
-  })
-}
-
-// The member door supplies the verified workspace lock and viewer. The vault
-// membership comes from the current vault row, even if its item has gone.
-pub fn VaultActor::revoke_locked(self : VaultActor, ws : String, viewer : String, lock : vault::LockView, id : String) -> Result[Bool, GrantError] {
-  if !valid_workspace(ws) || lock.ws != ws || !lock.members.contains(viewer) {
-    return Err(Refused(403, "workspace membership required"))
-  }
-  with_held(self, fn(db : sql_db::Db, entries : Map[String, Held]) -> Result[Bool, GrantError] {
-    let key = held_key(ws, id)
-    let lease = match entries.get(key) { Some(Granted(g, _, _)) => g; _ => return Ok(false) }
-    if lease.cross_ws != "" {
-      if lease.signer != viewer { return Err(Refused(403, "vault membership required")) }
-      entries.remove(key)
-      self.handover.ended(key,lease.session,revoked_grant)
-      self.unindex_held_grant(key, lease.session)
-      return Ok(true)
-    }
-    let row = match db.first("SELECT body FROM vaults WHERE ws=? AND id=?", [text(ws), text(lease.vault)]) {
-      Ok(Some(r)) => r
-      Ok(None) => return Err(Refused(403, "vault membership required"))
-      Err(_) => return Err(Storage)
-    }
-    let body = from_row(row, "body")?
-    if base_codec::json_get(body, "deleted") is Some(Bool(true)) || !arr(body, "members").contains(viewer) {
-      return Err(Refused(403, "vault membership required"))
-    }
-    entries.remove(key)
-    self.handover.ended(key,lease.session,revoked_grant)
-    self.unindex_held_grant(key, lease.session)
-    Ok(true)
-  })
-}
-
 // End a session (archived or removed): forget its in-memory grants in deterministic order,
 // delete its plain vault_grants via `vault_grants_session` index, and expire its pending
 // requests via `vault_pending_session_v5` (keeper.ts `end` + secrets.ts sessionRemoved).

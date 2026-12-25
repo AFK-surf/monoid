@@ -103,7 +103,7 @@ fn grants(w : World, path : String) -> Unit {
   debug_assert(redacted.starts_with("result: ") && !redacted.contains("synthetic-fixture-value"), "split output redacted")
   debug_assert(!host_vault::claim_plain(db, c, "team", "fixed", "proxy", 1010L, plain).is_ok(), "fixed deadline")
   debug_assert(!host_vault::claim_plain(db, caller("other"), "team", "idle", "proxy", 1011L, plain).is_ok(), "other session")
-  debug_assert(need(host_vault::revoke_plain(db, "team", "idle", "alice@example.com"), "revoke"), "removed")
+  need(db.exec("DELETE FROM vault_grants WHERE ws='team' AND id='idle'"), "take the grant back")
   debug_assert(!host_vault::run_active(db, c, "team", run, 1011L, plain), "revoked")
   match host_vault::request_plain(db, caller("archived"), "team", ask("bad", "ssh"), now, plain) {
     Err(Refused(401, _)) => ()

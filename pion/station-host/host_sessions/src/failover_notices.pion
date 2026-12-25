@@ -368,7 +368,7 @@ fn post_run_changed_notice(w : Option[World], db : sql_db::Db, data : String, ke
 
 // Unified post-configure finisher shared across all 5 configure channels (App member settings,
 // local Settings, MCP `chat_configure`, peer `session.configure`, and single-session connect bind sync):
-// 1. Posts `station.notice.runChanged` (before `switch_now` when stopping a live turn, else after `evict_idle`);
+// 1. Posts `station.notice.runChanged` (before `stop_for_switch_now` when stopping a live turn, else after `evict_idle`);
 // 2. Runs `try_compact_to_cap`;
 // 3. When idle after a `rate_limit` or `overloaded`/`network:` waiting failure, immediately clears expired
 //    waits and delivers pending input or resumes the session (`lifecycle.ts:475-496`, `actor_run_lifecycle.pion:3234-3270`).

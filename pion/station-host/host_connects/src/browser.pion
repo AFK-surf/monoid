@@ -4,9 +4,6 @@ import "host_runtime"
 import "signin_proto"
 import "station_sys"
 
-pub let BROWSER_TOOL_NAME : String = "browser"
-pub let SIGN_IN_TOOL_NAME : String = "sign_in"
-
 // Matches Node `station/src/browser/farview.ts`: sha256(session).slice(0, 24).
 pub fn browser_chat_dir_name(session : String) -> String {
   let hex = crypto::sha256_hex(session.to_bytes())

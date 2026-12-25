@@ -313,7 +313,6 @@ pub struct JobManager {
   ending_groups : Map[Int, Int64]
   mut ending_group_pgids : Array[Int]
   kill_failed_pgids : Map[Int, Bool]
-  pub mut screen_claims : Array[admit::Claim]
   pub mut next_seq : Int64
   pub mut next_event_id : Int64
   /// The runs of schedules' commands under way (`run_once`): by their event, the job, and its child to stop.
@@ -399,7 +398,6 @@ pub fn JobManager::new(
     ending_groups: Map::new(),
     ending_group_pgids: [],
     kill_failed_pgids: Map::new(),
-    screen_claims: [],
     next_seq: 1.to_int64(),
     next_event_id: job_events_base(),
     once_runs: Map::new(),
@@ -1468,4 +1466,11 @@ pub fn JobManager::forget(self : JobManager, ids : Array[String]) -> Unit {
   }
   self.job_ids.truncate(0)
   for id in kept { self.job_ids.push(id) }
+}
+
+fn opt_i64_json(v : Option[Int64]) -> base_codec::Json {
+  match v {
+    Some(n) => base_codec::json_int64(n)
+    None => base_codec::json_null()
+  }
 }

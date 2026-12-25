@@ -40,41 +40,6 @@ fn fmt_simple(d : Double) -> String {
   if d == 0.0 { "0" } else { d.to_string() }
 }
 
-test "use_time_with_num maps null, bool, number, sanitized string, and object" {
-  expect(base_codec::json_eq(use_time_with_num(None, fmt_simple), base_codec::json_null()), "none")
-  expect(
-    base_codec::json_eq(use_time_with_num(Some(js_json::JValue::Null), fmt_simple), base_codec::json_null()),
-    "null",
-  )
-  expect(
-    base_codec::json_eq(use_time_with_num(Some(js_json::JValue::Bool(true)), fmt_simple), base_codec::json_num(1.0)),
-    "true",
-  )
-  expect(
-    base_codec::json_eq(use_time_with_num(Some(js_json::JValue::Bool(false)), fmt_simple), base_codec::json_num(0.0)),
-    "false",
-  )
-  expect(
-    base_codec::json_eq(use_time_with_num(Some(js_json::JValue::Num(42.5)), fmt_simple), base_codec::json_num(42.5)),
-    "num",
-  )
-  expect(
-    base_codec::json_eq(
-      use_time_with_num(Some(js_json::JValue::Str([0x61, 0xD800, 0x62])), fmt_simple),
-      base_codec::json_str("a\u{FFFD}b"),
-    ),
-    "sanitized str",
-  )
-  let obj = match js_json::parse("{\"b\":1,\"0\":2}") {
-    Ok(v) => v
-    Err(_) => panic("parse obj failed")
-  }
-  expect(
-    base_codec::json_eq(use_time_with_num(Some(obj), fmt_simple), base_codec::json_str("{\"0\":2,\"b\":1}")),
-    "object canonical key order",
-  )
-}
-
 test "is_pending_req treats any string kind as pending" {
   let pending_any = match js_json::parse("{\"kind\":\"anything\",\"ws\":\"w\"}") {
     Ok(v) => v

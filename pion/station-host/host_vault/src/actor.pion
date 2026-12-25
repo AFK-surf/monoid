@@ -92,7 +92,7 @@ pub fn VaultActor::uses(self : VaultActor, q : UsesQuery, token : host_runtime::
   }
   let result : Channel[VaultReply] = Channel::new(1)
   if !self.reads.send(Read::{
-    query: q, cancel: token, result: ReplyTo::Direct(result)
+    query: q, cancel: token, result: result
   }) {
     return reply(499, "vault stopped")
   }
@@ -109,7 +109,7 @@ fn VaultActor::prepare_pending(self : VaultActor, ws : String, locked : Bool) ->
   let _ = self.reads.send(Read::{
     query: UsesQuery::{ workspace: key, email: "", vault: "__pending_prep__", limit: 0 },
     cancel: self.stop,
-    result: ReplyTo::Direct(Channel::new(1)),
+    result: Channel::new(1),
   })
 }
 
@@ -124,7 +124,7 @@ fn VaultActor::prepare_pending_wait(self : VaultActor, ws : String, locked : Boo
   if !self.reads.send(Read::{
     query: UsesQuery::{ workspace: key, email: "", vault: "__pending_prep__", limit: 0 },
     cancel: token,
-    result: ReplyTo::Direct(ch),
+    result: ch,
   }) {
     return Err("cancelled")
   }
@@ -150,7 +150,7 @@ fn VaultActor::flush_pending_start(self : VaultActor) -> Unit {
   let _ = self.reads.send(Read::{
     query: UsesQuery::{ workspace: "", email: "", vault: "__record_start__", limit: 0 },
     cancel: self.stop,
-    result: ReplyTo::Direct(Channel::new(1)),
+    result: Channel::new(1),
   })
 }
 

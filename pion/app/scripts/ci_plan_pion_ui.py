@@ -1089,7 +1089,6 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/deployed-marker.py",
     "scripts/pion-station-gaps.allow",
     "scripts/pion-station-gaps.ts",
-    "scripts/pion-station-uncalled.allow",
     "scripts/test_deployed_marker.py",
     "scripts/download-artifact-test.sh",
     "scripts/download-artifact.sh",

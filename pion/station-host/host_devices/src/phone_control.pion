@@ -213,24 +213,6 @@ fn open_phone_reverse_tunnel_internal(
   await_reverse_tunnel_ready(w, local_fd, child_tok, ready, timeout_ms)
 }
 
-// Production public entry for an approved chat to open a real reverse ADB `connect` stream directly.
-pub fn DevicesService::open_authorized_phone_adb(
-  self : DevicesService,
-  w : World,
-  session_key : String,
-  workspace : String,
-  device : String,
-  caller_cancel : Option[host_runtime::CancelToken],
-  timeout_ms : Int64,
-) -> Result[(Int, host_runtime::CancelToken), String] {
-  let res_ch : Channel[Result[(String, String), String]] = Channel::new(1)
-  if !self.mailbox.send(DeviceCommand::ResolveAuthorizedPhone(session_key, workspace, device, res_ch)) {
-    return Err("devices actor stopped")
-  }
-  let (phone_key, grant_id) = res_ch.recv().unwrap_or(Err("devices actor stopped"))?
-  self.open_phone_reverse_tunnel(w, phone_key, workspace, session_key, grant_id, "connect", caller_cancel, timeout_ms)
-}
-
 pub fn DevicesService::handle_phone_control(
   self : DevicesService,
   w : World,

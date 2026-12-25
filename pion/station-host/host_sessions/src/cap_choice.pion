@@ -115,10 +115,6 @@ fn cap_choice_unavailable_after_checked(db : sql_db::Db, thread : Int64, after_n
   }
 }
 
-fn cap_choice_unavailable_after(db : sql_db::Db, thread : Int64, after_n : Int64) -> Bool {
-  match cap_choice_unavailable_after_checked(db, thread, after_n) { Ok(b) => b; Err(_) => false }
-}
-
 fn cap_restored_pause_checked(db : sql_db::Db, key : String, profile : String, r : Map[String, base_codec::Json]) -> Result[CapPausedInfo, String] {
   let code = match base_codec::json_parse(text_column(r, "notice")) { Ok(j) => j; _ => base_codec::json_null() }
   let args = prop(code, "args")
@@ -212,16 +208,6 @@ fn cap_choice_current_checked(
       Ok(restored) => CapChoiceCurrentResult::Current(restored)
       Err(e) => CapChoiceCurrentResult::ChoiceDbErr(e)
     }
-  }
-}
-
-fn cap_choice_current(
-  db : sql_db::Db, owner : TurnOwner, row : Map[String, base_codec::Json], key : String,
-  info : Option[CapPausedInfo], choice : CapChoice,
-) -> Option[CapPausedInfo] {
-  match cap_choice_current_checked(db, owner, row, key, info, choice) {
-    CapChoiceCurrentResult::Current(v) => Some(v)
-    _ => None
   }
 }
 

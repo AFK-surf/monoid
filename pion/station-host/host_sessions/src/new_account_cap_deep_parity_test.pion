@@ -27,7 +27,6 @@ fn nac_quota(now : Int64, five_pct : Int, week_pct : Int, week_resets_in_ms : In
       station_drivers::QuotaWindow::{ label: "每周", used_percent: week_pct, resets_at: Some(now + week_resets_in_ms), minutes: Some(10080), model_scope: None },
     ],
     scoped: [],
-    resets: [],
     credits: None,
     extra_usage: None,
     detail: None,
@@ -74,7 +73,6 @@ fn nac_door(dir : String) -> ProfileDoor {
 test "parity(new-account-cap): pool pace cap 1.0, warm idle != active, overflow to legacy, and never spilling to billed-per-use" {
   let now : Int64 = 1_800_000_000_000L
   let day : Int64 = 86_400_000L
-  debug_assert(station_drivers::DEFAULT_NEW_SUBSCRIPTION_MAX_CONCURRENT_SESSIONS == 8, "default new subscription cap is 8")
 
   let legacy = station_drivers::Profile::{
     ..station_drivers::Profile::default("legacy", Some(station_drivers::RuntimeKind::Claude), "/h/legacy"),
@@ -120,7 +118,7 @@ test "parity(new-account-cap): pool pace cap 1.0, warm idle != active, overflow 
     } else {
       station_drivers::ProfileHealth::{
         check: Some(station_drivers::ProfileCheck::{ state: "ok", detail: "", models: [], checked_at: now }),
-        quota: Some(station_drivers::ProfileQuota::{ state: "unsupported", checked_at: now, windows: [], scoped: [], resets: [], credits: None, extra_usage: None, detail: None }),
+        quota: Some(station_drivers::ProfileQuota::{ state: "unsupported", checked_at: now, windows: [], scoped: [], credits: None, extra_usage: None, detail: None }),
         spent: false,
         host_unreachable: false,
       }

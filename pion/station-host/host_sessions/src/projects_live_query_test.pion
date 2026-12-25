@@ -1,6 +1,6 @@
 // The workspace's projects and tags read from its live sessions (`owned_live_project_and_tag_counts`), against the
 // statements it replaced: each a `GROUP BY ... ORDER BY name LIMIT n` over every thread `OWNED_PROJECT_THREAD`
-// names, kept here as they were to show `workspace_project_names_db`, `pm_list` and the `<workspace-projects>` header
+// names, kept here as they were to show `workspace_project_names_db` and the `<workspace-projects>` header
 // answer the same bytes, while the new read seeks the live sessions alone and the old scanned all of `threads`.
 
 import "base_codec"
@@ -84,30 +84,6 @@ fn plq_old_names_db(db : sql_db::Db, ws : String, known : Array[String]) -> Stri
   base_codec::json_stringify(base_codec::json_obj([("projects",project_counts(projects)),("tags",project_counts(tags))]))
 }
 
-// `pm_list` as it read before, with no PROJECTS.jsonl and no plane.
-fn plq_old_pm_list(db : sql_db::Db, ws : String) -> String {
-  let proj_counts : Map[String,Int] = Map::new()
-  let proj_capped : Array[String] = []
-  for pair in plq_rows(db,PLQ_OLD_PROJECTS,ws) {
-    let (name,n) = pair
-    proj_counts.set(name,proj_counts.get(name).unwrap_or(0) + n)
-    if n > 10000 && !proj_capped.contains(name) { proj_capped.push(name) }
-  }
-  let tag_counts : Map[String,Int] = Map::new()
-  for pair in plq_rows(db,plq_old_tags_sql(200),ws) {
-    let (name,n) = pair
-    tag_counts.set(name,tag_counts.get(name).unwrap_or(0) + n) }
-  let projects_out : Array[base_codec::Json] = []
-  for name in sort_by_count_desc(proj_counts) {
-    projects_out.push(base_codec::json_obj([("name",base_codec::json_str(name)),("count",base_codec::json_int(proj_counts[name]))]))
-  }
-  let tags_out : Array[base_codec::Json] = []
-  for name in sort_by_count_desc(tag_counts) {
-    tags_out.push(base_codec::json_obj([("name",base_codec::json_str(name)),("count",base_codec::json_int(tag_counts[name]))]))
-  }
-  js_stringify(base_codec::json_obj([("projects",base_codec::json_arr(projects_out)),("tags",base_codec::json_arr(tags_out)),("peers",base_codec::json_arr([]))]))
-}
-
 fn plq_pad(i : Int) -> String {
   if i < 10 { "00" + i.to_string() } else if i < 100 { "0" + i.to_string() } else { i.to_string() }
 }
@@ -135,9 +111,6 @@ fn plq_check_all(db : sql_db::Db, what : String, ws : String) -> Unit {
   let got_names = match workspace_project_names_db(db,ws,ws,known) { Ok(v) => base_codec::json_stringify(v); Err(e) => panic(e.message) }
   let want_names = plq_old_names_db(db,ws,known)
   debug_assert(got_names == want_names,what + " workspace_project_names_db:\n" + got_names + "\nwant\n" + want_names)
-  let got_pm = match pm_list(db,"",ws,None,ws,"st1") { Ok(s) => s; Err(e) => panic(e) }
-  let want_pm = plq_old_pm_list(db,ws)
-  debug_assert(got_pm == want_pm,what + " pm_list:\n" + got_pm + "\nwant\n" + want_pm)
 }
 
 test "projects-live-query: one seek of the live sessions answers as the threads scan did" (w : World) {

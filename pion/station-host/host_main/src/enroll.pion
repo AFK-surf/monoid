@@ -1,6 +1,3 @@
-import "json"
-import "station_cloud"
-
 extern "C" fn host_cli_http(url : Ptr, bearer : Ptr, body : Ptr, len : Ptr, status : Ptr) -> Ptr
 
 fn post_cloud(url : String, body : String) -> Result[(Int,String),String] {
@@ -12,57 +9,4 @@ fn post_cloud(url : String, body : String) -> Result[(Int,String),String] {
   ptr_free(info)
   ptr_free(answer)
   Ok((status,text))
-}
-
-fn initial_enroll_with(data : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,origin : String,token : String,provider : String,lock : Option[String],rig : Option[String],ver : String,now : Int64,post : (String,String) -> Result[(Int,String),String]) -> Result[station_cloud::CloudState,String] {
-  let plane = station_cloud::spec_of(station_cloud::provider_of(provider))
-  let prev_ws = match station_cloud::read_state(data, fs) {
-    Ok(Some(prev)) => prev.workspace
-    _ => ""
-  }
-  let mut answer = obj([])
-  for prefix in plane.enroll_prefixes {
-    let sig = station_cloud::enroll_token_signature(prefix,origin,token,key.id,key)?
-    let fields = [json::field("token",json::JsonValue::JStr(token)),json::field("station",json::JsonValue::JStr(key.id)),json::field("signature",json::JsonValue::JStr(sig)),json::field("version",json::JsonValue::JStr(ver)),json::field("locks",json::JsonValue::JBool(true))]
-    fields.push(json::field("caps",json::JsonValue::JArr([json::JsonValue::JStr(station_cloud::STATION_CAP_ORG_ONEWAY)])))
-    if rig.is_some() { fields.push(json::field("rig",json::JsonValue::JBool(true))) }
-    let (status,raw) = post(origin+plane.enroll_path,json::stringify(obj(fields)))?
-    if status==401 && string_field(json::parse(raw).unwrap_or(obj([])),"error")=="invalid_signature" { continue }
-    if status<200 || status>=300 { return Err("enrollment service answered "+status.to_string()) }
-    answer=json::parse(raw)?
-    break
-  }
-  let org = station_cloud::enrolled_org(string_field(field_value(answer,"org"),"id"))
-  if string_field(answer,"workspace")=="" && org.is_none() { return Err("enrollment service did not return a workspace") }
-  let fields = [json::field("origin",json::JsonValue::JStr(origin)),json::field("station",json::JsonValue::JStr(key.id))]
-  for k in ["workspace","workspace_name","name","relay_urls","relay_entries","relay_entry_targets","grant_keys"] { fields.push(json::field(k,field_value(answer,k))) }
-  let mut relay=string_field(answer,"relay_url")
-  if relay=="" && provider=="comma" {
-    match field_value(answer,"relay_urls") { JArr(urls) if urls.length()>0 => match urls[0] { JStr(url) => relay=url; _ => () }; _ => () }
-  }
-  fields.push(json::field("relay_url",json::JsonValue::JStr(relay)))
-  if provider=="comma" {
-    fields.push(json::field("provider",json::JsonValue::JStr(provider)))
-    fields.push(json::field("gateway_keys",field_value(answer,"gateway_keys")))
-  }
-  match rig {
-    Some(hash) => {
-      let r = field_value(answer,"rig")
-      if string_field(r,"owner")=="" { return Err("control plane did not return a rig owner") }
-      fields.push(json::field("rig",replace_field(r,"person",json::JsonValue::JStr(hash))))
-    }
-    None => ()
-  }
-  let s=station_cloud::parse_cloud_state(json::stringify(obj(fields)))?
-  s.org = org
-  if prev_ws != "" && s.workspace != "" && prev_ws != s.workspace {
-    s.home_move = Some(station_cloud::HomeMove::{ from: prev_ws, to: s.workspace, kind: "enroll" })
-  }
-  let pending=station_cloud::pending_lock_path(data)
-  let pending_hash = if org.is_some() { None } else { lock }
-  match pending_hash { Some(h) => (fs.write_private_text)(pending,json::stringify(obj([json::field("hash",json::JsonValue::JStr(h))])))?; None => () }
-  station_cloud::write_state(data,s,fs)?
-  if (fs.exists)(station_cloud::lock_path(data)) && !station_cloud::reset_lock(data,fs,now) { return Err("cannot set aside the previous workspace lock") }
-  if pending_hash.is_none() { (fs.remove_file)(pending)? }
-  Ok(s)
 }

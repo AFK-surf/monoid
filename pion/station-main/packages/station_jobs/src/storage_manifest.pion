@@ -169,18 +169,3 @@ pub fn storage_entry(name : String) -> Option[StorageEntry] {
   }
   None
 }
-
-/// Check whether a database's WAL file is past `WAL_CAP` and, if so, invoke `checkpoint`.
-/// Mirrors `walCheckpoint` in `station/src/ops/storage.ts`.
-fn wal_checkpoint(fs : FsPort, wal_path : String, checkpoint : () -> Unit) -> Bool {
-  match (fs.stat)(wal_path) {
-    Some(st) => {
-      if st.size <= WAL_CAP {
-        return false
-      }
-      checkpoint()
-      true
-    }
-    None => false
-  }
-}

@@ -13,7 +13,6 @@ extern "C" fn host_sock_write(h : Int64, data : Ptr, len : Int, wake : Int, ms :
 extern "C" fn host_sock_end(h : Int64) -> Unit
 extern "C" fn host_sock_close(h : Int64) -> Unit
 extern "C" fn host_sock_pipe(a : Int64, b : Int64, wake : Int, ms : Int) -> Int
-extern "C" fn host_lookup_all(host : Ptr, out : Ptr, cap : Int) -> Int
 extern "C" fn host_lookup_all_timeout(host : Ptr, out : Ptr, cap : Int, ms : Int) -> Int
 extern "C" fn host_shell_run(op : Ptr, json : Ptr, bytes : Ptr, bytes_len : Int, has_bytes : Int, wake : Int, ms : Int, json_len : Ptr, bytes_out : Ptr, bytes_out_len : Ptr, err : Ptr) -> Ptr
 

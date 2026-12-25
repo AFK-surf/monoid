@@ -150,47 +150,6 @@ test "handover path, connect, surface, and ts bump helpers" {
   )
 }
 
-test "matches_chat_filter checks archived, project, model, and created_by" {
-  let f = ChatListFilter::{
-    model: Some("opus"),
-    created_by: Some("alice"),
-    archived: Some(false),
-    project: Some("Monoid"),
-    offset: 0,
-  }
-  expect(
-    matches_chat_filter(
-      None,
-      Some("s1"),
-      Some("alice@cue.surf"),
-      Some("Monoid"),
-      ["s1"],
-      [false],
-      [Some("claude-opus-5-5")],
-      [Some("alice@cue.surf")],
-      f,
-    ),
-    "filter matches",
-  )
-  expect(
-    !matches_chat_filter(
-      None,
-      Some("s1"),
-      Some("alice@cue.surf"),
-      Some("Monoid"),
-      ["s1"],
-      [true],
-      [Some("claude-opus-5-5")],
-      [Some("alice@cue.surf")],
-      f,
-    ),
-    "archived home session rejected",
-  )
-  let unclass = ChatListFilter::{ model: None, created_by: None, archived: None, project: Some(""), offset: 0 }
-  expect(matches_chat_filter(None, None, None, None, [], [], [], [], unclass), "empty project matches NULL")
-  expect(!matches_chat_filter(None, None, None, Some("Monoid"), [], [], [], [], unclass), "empty project rejects named")
-}
-
 test "complement_card_options and validate_outcome_json enforce strict contracts" {
   let (c1, o1) = complement_card_options(None, Some("[{\"label\":\"OK\"}]"))
   expect(match c1 { Some(s) => s.contains("\"type\":\"options\""), None => false }, "options -> card")
@@ -224,7 +183,6 @@ test "w17b2_schema_indexes_and_sql_constants" {
   expect(WAITING_FOR_PERSON_OF_SQL.contains("WHERE s.key = ?1"), "O(1) waiting_for_person_of PK seek")
   expect(LIVE_ON_PROFILE_SQL.contains("sessions_live_profile"), "LIVE_ON_PROFILE uses covering index")
   expect(LIVE_WITNESSES_ON_PROFILES_SQL.contains("json_each"), "LIVE_WITNESSES_ON_PROFILES batched")
-  expect(LIVE_PROFILE_OF_SESSION_SQL.contains("WHERE s.key = ?1"), "LIVE_PROFILE_OF_SESSION O(1)")
   expect(IN_USE_SESSION_PATHS_SQL.contains("INDEXED BY sessions_live") && IN_USE_SESSION_PATHS_SQL.contains("INDEXED BY sessions_running"), "IN_USE_SESSION_PATHS uses partial indexes")
   expect(PENDING_HANDED_MESSAGES_SQL.contains("deliveries_pending"), "PENDING_HANDED_MESSAGES indexed")
   expect(PENDING_HANDED_LETTERS_SQL.contains("letter_deliveries_pending"), "PENDING_HANDED_LETTERS indexed")
@@ -232,12 +190,7 @@ test "w17b2_schema_indexes_and_sql_constants" {
   for sql in [PENDING_SESSIONS_SQL, PENDING_COUNT_SQL] {
     expect(sql.contains("INDEXED BY deliveries_pending") && sql.contains("INDEXED BY letter_deliveries_pending"), "both pending indexes")
   }
-  expect(PEEK_RIG_OUTBOX_SQL.contains("ORDER BY (kind != 'added'), n LIMIT 1"), "PEEK_RIG_OUTBOX_SQL prioritizes added ahead of other kinds")
 
-  let tracker = BorrowedProfileTracker::new()
-  // Pending-only session update is ignored (#9025)
-  tracker.note_change("session", "s1", true)
-  expect(tracker.witness_of("p1") is None, "initial witness is None")
   let tok = HandedToken::{ thread: 1L, n: 2L, apart: false }
   expect(tok.thread == 1L && tok.n == 2L && !tok.apart, "HandedToken fields")
 }

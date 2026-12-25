@@ -3,8 +3,6 @@ import "station_drivers"
 
 extern "C" fn hd_self_pid() -> Int
 extern "C" fn hd_self_pgid() -> Int
-extern "C" fn hd_local_port(fd : Int) -> Int
-extern "C" fn hd_peer_port(fd : Int) -> Int
 extern "C" fn hd_tcp_fd_pids(accepted_fd : Int, out_pids : Ptr, cap : Int) -> Int
 extern "C" fn hd_tcp_loopback_port_pids(local_port : Int, peer_port : Int, is_v6 : Int, out_pids : Ptr, cap : Int) -> Int
 extern "C" fn hd_proc_ppid(pid : Int) -> Int

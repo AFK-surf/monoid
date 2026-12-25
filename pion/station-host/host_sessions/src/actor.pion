@@ -1593,7 +1593,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 Some(cb) => cb(res)
                 None => match res { Ok(fh) => { let _ = fh.unlock() }; Err(_) => () }
               }
-              Some(PostProgress(key, turn_id, is_prog)) => apply_post_progress(owner, key, turn_id, is_prog)
               Some(StateWriteDone(key, turn_id, kind, wait_secs, is_watch, set_progress, posted, decl_seq, progress_seq, held_id, done_opt)) => {
                 comma_bridge.nudge_rows([comma_session_row(key)])
                 garden_mark_session(garden_chat, key)
@@ -1672,7 +1671,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(RemoteJobsEndsDone(req_id, res)) => remoting.finish_jobs_ends(req_id, res)
               Some(PlaceDrain) => remoting.drain_place_checks()
               Some(PostFiled(pf)) => finish_post_filed(w, db, owner, pf)
-              Some(ThreadCommandAsked(key, cmd, thread, n)) => run_thread_command(key, cmd, thread, n)
               Some(RunnerReady(key, turn, bin)) => if let Some(err_opt) = handle_runner_ready(w, s, owner, key, turn, bin) { settle_ended(key, turn, err_opt, TurnFailKind::Other) }
               Some(RigDowngrade(due_csv, home_ws, rig_only, persons_json, reply_ch)) => {
                 let due_ws : Array[String] = []

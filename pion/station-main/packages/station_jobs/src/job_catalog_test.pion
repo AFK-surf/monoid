@@ -95,32 +95,30 @@ test "job catalog matches a scan on tied ports, queued start, reactivation, forg
   check_activity(jm)
 }
 
-test "job catalog keeps duplicate token lookup separate from notify and screen after forget" {
+test "job catalog keeps duplicate token lookup right after forget" {
   let (backend, _, _, _) = make_test_backend()
   let jm = activity_manager(MemFs::new(1000L), backend)
-  let add = fn(id : String) -> Unit {
-    expect(jm.load_from_store(JobRecord::{ ..g5_job(id, JobState::Exited, None), token: "duplicate" }), "register")
-  }
-  let verify = fn(id : String, status : Int) -> Unit {
+  let verify = fn(id : String) -> Unit {
     let found = match jm.by_token("duplicate") { Some(j) => j.id; None => "" }
     expect(found == id, "newest surviving job")
-    expect(jm.handle_notify("Bearer duplicate", "hello".to_bytes(), 2000L).status == status, "notify keeps endpoint rules")
-    expect(jm.handle_screen("Bearer duplicate", "give 100", 2000L).status == status, "screen keeps endpoint rules")
+  }
+  let add = fn(id : String) -> Unit {
+    expect(jm.load_from_store(JobRecord::{ ..g5_job(id, JobState::Exited, None), token: "duplicate" }), "register")
   }
   add("a")
   add("b")
   add("c")
-  verify("c", 200)
+  verify("c")
   jm.token_to_job.set("stale", "c")
   expect(jm.by_token("stale") is None, "check the original token")
   jm.forget(["b"])
-  verify("c", 400)
+  verify("c")
   jm.forget(["c"])
-  verify("a", 400)
+  verify("a")
   add("d")
-  verify("d", 200)
+  verify("d")
   jm.forget(["d", "a"])
-  verify("", 400)
+  verify("")
   expect(jm.activity.token_fallback.length() == 0, "no stale token")
 }
 

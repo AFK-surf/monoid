@@ -49,7 +49,7 @@ fn test_http_hijack_terminal_e2e(w : World, base : String) -> Result[Unit, Strin
             _ => host_connects::TerminalViewer::{ name: "", email: "", workspace: "", read_only: true }
           }
         }
-        host_connects::ConnectsRoutes::new(h.clone(), viewer_of).with_offered(fn() -> Bool { true }).register(routes)
+        mount_terminals(routes, h.clone(), viewer_of)
         let _ = host_http::serve_routes(
           w,
           None,

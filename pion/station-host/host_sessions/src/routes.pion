@@ -122,7 +122,6 @@ pub enum Request {
   CascadeDeleteStep(Int64)
   CascadeCommitShared(CascadeSharedCommit)
   CascadeDeleteDone(Int64, host_http::Reply)
-  PostProgress(String, String, Bool)
   // (key, turn_id, kind, wait_secs, is_watch, set_progress, posted, decl_seq, progress_seq, held_id, done_opt)
   StateWriteDone(String, String, String, Int64, Bool, Bool, Bool, Int64, Int64, String, Option[(host_http::Pending, host_http::Reply)])
   McpAsksWritten
@@ -143,7 +142,6 @@ pub enum Request {
   RunnerReady(String, String, Option[String])
   // A thread's command for a session, taken as delivered (thread_command.pion): its session, the command, and the
   // message saying it (thread, n).
-  ThreadCommandAsked(String, ThreadCommand, Int64, Int64)
   // Real actor-side rig downgrade stop: (due_workspaces_csv, home_ws, rig_only, persons_by_ws_json, reply)
   RigDowngrade(String, String, Bool, String, Channel[Result[Unit, String]])
   // Reconcile persisted station_home_ws & session ws ownership: (curr_home, move_from, move_kind, reply)

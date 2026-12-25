@@ -894,10 +894,6 @@ fn ProfileDoor::not_told_at(self : ProfileDoor, w_opt : Option[World], db : sql_
   q
 }
 
-fn ProfileDoor::not_told(self : ProfileDoor, w : World, db : sql_db::Db, id : String, stored : Option[base_codec::Json]) -> base_codec::Json {
-  self.not_told_at(Some(w), db, id, stored, clock_now_ms(w))
-}
-
 fn answer_refused(ask : Option[host_mesh::MemberAsk], status : Int, words : String) -> Unit {
   let r = if words == STOPPING_UNSURE { stopping_refusal(true) } else { said(status,words) }
   match ask { Some(a) => a.answer(r.status,"application/json",r.body); None => () }

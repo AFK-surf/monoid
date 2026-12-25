@@ -52,7 +52,7 @@ test "a stream lost is told its thread in its place among the thread's events, t
     said = said + "{\"method\":\"item/started\",\"params\":{\"threadId\":\"" + thread + "\",\"item\":{\"type\":\"webSearch\",\"id\":\"after\"}}}\n"
   }
   let in_order = fn(frame : String) -> Bool {
-    let at = fn(what : String) -> Int { js_json::utf16_find_from(frame, what, 0).unwrap_or(-1) }
+    let at = fn(what : String) -> Int { frame.index_of(what) }
     let (before, lost, after) = (at("\"id\":\"before\",\"open\":true"), at("{\"type\":\"streamLost\"}"), at("\"id\":\"after\",\"open\":true"))
     before >= 0 && before < lost && lost < after
   }

@@ -212,18 +212,6 @@ pub fn get_handed_over(db : sql_db::Db, session : String) -> Result[Option[Hande
   }
 }
 
-pub fn handed_stations(db : sql_db::Db) -> Result[Array[String], sql_db::SqlError] {
-  let rows = db.all("SELECT DISTINCT station FROM handed_over ORDER BY station", [])?
-  let out : Array[String] = []
-  for i in 0..<rows.length() {
-    let s = row_str(rows[i], "station", "")
-    if s.length() > 0 {
-      out.push(s)
-    }
-  }
-  Ok(out)
-}
-
 /// Save handover-in context using `ON CONFLICT DO UPDATE` so extra/future columns on `handover_in` are preserved.
 pub fn save_handover_in(db : sql_db::Db, id : String, ctx_json : String) -> Result[Unit, sql_db::SqlError] {
   with_write_tx(db, "st_save_handover_in", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {

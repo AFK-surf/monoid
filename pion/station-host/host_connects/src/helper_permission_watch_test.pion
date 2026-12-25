@@ -55,12 +55,11 @@ test "the Helper's window says how macOS 27.3 adds an app, in each language" {
 // Mirrors `station/test/permissions.test.ts:137-501`:
 // - HelperFiles seeding from HelperGrants snapshot with 0 files.access calls, /Volumes/Documents isolation,
 //   sync_from_status propagation (grant, revoke, Full Disk Access all=granted override), and failure-backoff reset.
-// - DesktopHelper::grants_fresh TTL boundary, negative clock delta, invalidate_grants, and record_grants_err.
 // - DesktopHelper::request_grant_with & show_grant_window_with: folders_enabled=false, unknown grant,
 //   localNetwork settings URL + AGAIN_MS cooldown + user_requested bypass + granted no-op,
 //   desktop zh words + asking dedup + closed cooldown vs user_requested re-show, screen=false,
 //   and removable/network disk /Volumes enumeration skipping symlinked Macintosh HD -> /.
-test "parity(permissions): HelperFiles seed/follow/backoff, grants_fresh TTL matrix, localNetwork, and disk prompts" (w : World) {
+test "parity(permissions): HelperFiles seed/follow/backoff, localNetwork, and disk prompts" (w : World) {
   station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let base_raw = station_sys::tmpdir() + "/perm-parity-" + station_sys::random_hex(6).unwrap_or("000000")
@@ -128,29 +127,7 @@ test "parity(permissions): HelperFiles seed/follow/backoff, grants_fresh TTL mat
   hf_fail.refresh_with(b_fail, [home + "/Desktop"])
   debug_assert(rig_fail.count_op("files.access") == 1, "cleared backoff allows immediate files.access")
 
-  // 3) grants_fresh TTL matrix: pre-first-look, +29999ms, exact +30000ms boundary, negative clock jump,
-  //    invalidate_grants (keeps cached_status), record_grants_err (keeps cached_status, clears freshness).
-  let h_ttl = DesktopHelper::with_hooks(data, app, test_now=Some(1000000L))
-  debug_assert(!h_ttl.grants_fresh(30000L), "not fresh before first look")
-  let st_init = make_status(true, true, "granted", "unknown", "granted", "unknown", [])
-  let _ = h_ttl.record_grants_ok(st_init)
-  debug_assert(h_ttl.grants_fresh(30000L), "fresh right after ok")
-  h_ttl.advance_test_now(29999L)
-  debug_assert(h_ttl.grants_fresh(30000L), "still fresh at 29999ms")
-  h_ttl.advance_test_now(1L)
-  debug_assert(!h_ttl.grants_fresh(30000L), "stale at exact 30000ms boundary")
-  let _ = h_ttl.record_grants_ok(st_init)
-  h_ttl.advance_test_now(-1L)
-  debug_assert(!h_ttl.grants_fresh(30000L), "negative clock delta treated as stale")
-  h_ttl.advance_test_now(1L)
-  debug_assert(h_ttl.grants_fresh(30000L), "restored after clock returns")
-  h_ttl.invalidate_grants()
-  debug_assert(!h_ttl.grants_fresh(30000L) && h_ttl.cached_status().is_some(), "invalidate clears freshness only")
-  let _ = h_ttl.record_grants_ok(st_init)
-  let _ = h_ttl.record_grants_err("LSOpenURLsWithRole() failed at 0x7a68c38ff0")
-  debug_assert(!h_ttl.grants_fresh(30000L) && h_ttl.cached_status().is_some(), "error clears freshness while keeping status")
-
-  // 4) request_grant_with + show_grant_window_with + volume_for_with matrix.
+  // 3) request_grant_with + show_grant_window_with + volume_for_with matrix.
   let h_nofold = DesktopHelper::with_hooks(data, app, test_now=Some(1000000L), folders_enabled=false)
   let words_zh = host_upkeep::Words::{ lang: station_ops::lang_of(Some("zh")), product: station_ops::stillfail_product() }
   let mut cur_cap = true

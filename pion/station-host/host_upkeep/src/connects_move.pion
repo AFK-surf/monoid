@@ -924,11 +924,6 @@ pub fn connect_holds(w : World, data : String, here : String, home : String, ws 
   Ok(base_codec::json_obj([("holds",base_codec::json_bool(holds)),("verified",base_codec::json_bool(verified))]))
 }
 
-// Where connect item `item` (`<id>@<origin>`) runs, as far as this station knows: here while config.json has it.
-pub fn connect_here(w : World, data : String, here : String, item : String) -> Bool {
-  match entry_of(w,data,local_of(known_of(item,here),here)) { Ok(Some(_)) => true; _ => false }
-}
-
 // Shared pure rule for the logins a whole move / plan includes beyond chat-used ones (move/station.ts `used`):
 // connect-bound profiles of `ws`, service profiles serving `ws`, and `pending` host moves.
 fn whole_account_entries(cfg : base_codec::Json, here : String, home : String, ws : String, used : Array[String], pending : Array[String]) -> Array[(String,String,String)] {

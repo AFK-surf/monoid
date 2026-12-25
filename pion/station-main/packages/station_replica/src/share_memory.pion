@@ -4,39 +4,6 @@
 
 import "crypto"
 import "station_common"
-import "memory"
-
-pub let projects_jsonl_max : Int = 512 * 1024
-
-/// Delegates directly to in-process `memory::merge3` (zero IPC).
-pub fn merge_memory_3way(base : String, newer : String, older : String) -> Option[String] {
-  memory::merge3(base, newer, older)
-}
-
-/// Delegates directly to in-process `memory::station_tag` (zero IPC).
-pub fn memory_station_tag(name : String) -> String {
-  memory::station_tag(name)
-}
-
-/// Delegates directly to in-process `memory::alike` (zero IPC).
-pub fn memory_alike(a : String, b : String) -> Bool {
-  memory::alike(a, b)
-}
-
-/// Checks whether a peer supports `PROJECTS.jsonl` sync (mixed-version compatibility gate).
-pub fn peer_supports_projects_jsonl(supports : Array[String]) -> Bool {
-  for i in 0..<supports.length() {
-    if supports[i] == "PROJECTS.jsonl" {
-      return true
-    }
-  }
-  false
-}
-
-/// Checks POSIX file mode privacy rule: `(mode & 0o077) == 0` (e.g. `0600`) is machine-private and NEVER synced.
-pub fn is_private_mode(mode : Int) -> Bool {
-  (mode & 0x3F) == 0 // 0o077 == 63 == 0x3F
-}
 
 fn is_windows_reserved_prefix(s : String) -> Bool {
   let low = station_common::ascii_lower(s)
@@ -80,13 +47,4 @@ pub fn portable_name(name : String) -> Bool {
     }
   }
   !is_windows_reserved_prefix(name)
-}
-
-pub struct ShallowWatchSet {
-  dirs : Map[String, Bool]
-  pub mut dirty : Bool
-}
-
-pub fn ShallowWatchSet::new() -> ShallowWatchSet {
-  ShallowWatchSet::{ dirs: Map::new(), dirty: false }
 }

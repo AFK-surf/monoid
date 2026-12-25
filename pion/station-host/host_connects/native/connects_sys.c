@@ -9,8 +9,6 @@
 #include <string.h>
 #include <wchar.h>
 
-#include "../../../station/packages/host_shim/native/job_memory_fence.h"
-
 wchar_t *hc_win_wide(const char *text);
 wchar_t *hc_win_path(const char *path);
 char *hc_win_utf8(const wchar_t *wide, int32_t *out_len);
@@ -229,10 +227,7 @@ void hc_watch_close(int fd) {
 typedef struct hc_bridge {
   struct hc_bridge *next;
   int fd, worker_fd;
-  HANDLE in, out, stop, sender, receiver, child, job, reaper;
-  HPCON console;
-  SRWLOCK console_lock;
-  DWORD pid;
+  HANDLE pipe, stop, sender, receiver;
 } hc_bridge;
 
 static SRWLOCK hc_bridge_lock = SRWLOCK_INIT;
@@ -274,7 +269,7 @@ static DWORD WINAPI hc_pipe_to_socket(void *arg) {
   HANDLE event = CreateEventW(NULL, TRUE, FALSE, NULL);
   char buf[8192];
   DWORD got;
-  while (event && hc_pipe_io(b, b->out, event, buf, sizeof(buf), &got, FALSE) && got) {
+  while (event && hc_pipe_io(b, b->pipe, event, buf, sizeof(buf), &got, FALSE) && got) {
     for (DWORD off = 0; off < got;) {
       DWORD n;
       if (!hc_socket_io(b, event, buf + off, got - off, &n, TRUE) || !n) goto done;
@@ -283,8 +278,6 @@ static DWORD WINAPI hc_pipe_to_socket(void *arg) {
   }
 done:
   if (event) CloseHandle(event);
-  // Disconnect the output pipe before joining a reaper that flushes ConPTY.
-  if (b->out != b->in) CloseHandle(b->out);
   if (WaitForSingleObject(b->stop, 0) != WAIT_OBJECT_0)
     shutdown(hc_socket(b->worker_fd), SD_SEND);
   return 0;
@@ -298,7 +291,7 @@ static DWORD WINAPI hc_socket_to_pipe(void *arg) {
   while (event && hc_socket_io(b, event, buf, sizeof(buf), &got, FALSE) && got) {
     for (DWORD off = 0; off < got;) {
       DWORD n;
-      if (!hc_pipe_io(b, b->in, event, buf + off, got - off, &n, TRUE) || !n) goto done;
+      if (!hc_pipe_io(b, b->pipe, event, buf + off, got - off, &n, TRUE) || !n) goto done;
       off += n;
     }
   }
@@ -309,41 +302,17 @@ done:
   return 0;
 }
 
-static void hc_close_console(hc_bridge *b) {
-  AcquireSRWLockExclusive(&b->console_lock);
-  HPCON console = b->console;
-  b->console = NULL;
-  ReleaseSRWLockExclusive(&b->console_lock);
-  if (console) ClosePseudoConsole(console);
-}
-
-static DWORD WINAPI hc_wait_child(void *arg) {
-  hc_bridge *b = arg;
-  WaitForSingleObject(b->child, INFINITE);
-  TerminateJobObject(b->job, 1);
-  hc_close_console(b);
-  return 0;
-}
-
 static void hc_free_bridge(hc_bridge *b) {
   if (b->stop) SetEvent(b->stop);
-  if (b->job) TerminateJobObject(b->job, 1);
   if (b->receiver) {
     WaitForSingleObject(b->receiver, INFINITE);
     CloseHandle(b->receiver);
-  } else if (b->out && b->out != b->in) CloseHandle(b->out);
+  }
   if (b->sender) {
     WaitForSingleObject(b->sender, INFINITE);
     CloseHandle(b->sender);
   }
-  if (b->reaper) {
-    WaitForSingleObject(b->reaper, INFINITE);
-    CloseHandle(b->reaper);
-  }
-  hc_close_console(b);
-  if (b->in) CloseHandle(b->in);
-  if (b->child) CloseHandle(b->child);
-  if (b->job) CloseHandle(b->job);
+  if (b->pipe) CloseHandle(b->pipe);
   if (b->stop) CloseHandle(b->stop);
   if (b->fd >= 0) closesocket(hc_socket(b->fd));
   if (b->worker_fd >= 0) closesocket(hc_socket(b->worker_fd));
@@ -352,10 +321,7 @@ static void hc_free_bridge(hc_bridge *b) {
 
 static hc_bridge *hc_new_bridge(void) {
   hc_bridge *b = calloc(1, sizeof(*b));
-  if (b) {
-    b->fd = b->worker_fd = -1;
-    InitializeSRWLock(&b->console_lock);
-  }
+  if (b) b->fd = b->worker_fd = -1;
   return b;
 }
 
@@ -385,33 +351,6 @@ int hc_terminal_close(int fd) {
   if (!b) return -EBADF;
   hc_free_bridge(b);
   return 0;
-}
-
-static BOOL hc_overlapped_pipe(HANDLE *parent, HANDLE *console, BOOL input) {
-  char *nonce = hc_random_hex(16, NULL);
-  if (!nonce) return FALSE;
-  wchar_t name[120];
-  swprintf(name, sizeof(name) / sizeof(*name), L"\\\\.\\pipe\\stillfail-conpty-%hs", nonce);
-  free(nonce);
-  DWORD access = input ? PIPE_ACCESS_OUTBOUND : PIPE_ACCESS_INBOUND;
-  HANDLE a = CreateNamedPipeW(name, access | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-      PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS, 1, 16384, 16384, 0, NULL);
-  if (a == INVALID_HANDLE_VALUE) return FALSE;
-  HANDLE b = CreateFileW(name, input ? GENERIC_READ : GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
-  if (b == INVALID_HANDLE_VALUE) { CloseHandle(a); return FALSE; }
-  // The local client may connect before ConnectNamedPipe runs.
-  OVERLAPPED io = { 0 };
-  if (!ConnectNamedPipe(a, &io) && GetLastError() != ERROR_PIPE_CONNECTED) {
-    CancelIoEx(a, &io);
-    DWORD ignored;
-    GetOverlappedResult(a, &io, &ignored, TRUE);
-    CloseHandle(b);
-    CloseHandle(a);
-    return FALSE;
-  }
-  *parent = a;
-  *console = b;
-  return TRUE;
 }
 
 static wchar_t *hc_runner_command_line(const char *const *argv, int32_t argc) {
@@ -580,126 +519,6 @@ char *hc_terminal_temp_win(int32_t *out_len) {
   return hc_win_utf8(path, out_len);
 }
 
-static COORD hc_size(int cols, int rows) {
-  COORD size = { (SHORT)(cols <= 0 || cols > 32767 ? 80 : cols),
-                 (SHORT)(rows <= 0 || rows > 32767 ? 24 : rows) };
-  return size;
-}
-
-int hc_pty_spawn(const char *cmd, const char *cwd, int cols, int rows, int *out_pid) {
-  hc_bridge *b = hc_new_bridge();
-  HANDLE console_in = NULL, console_out = NULL;
-  wchar_t *wide_cmd = hc_win_wide(cmd ? cmd : ""), *dir = cwd && *cwd ? hc_win_wide(cwd) : NULL;
-  wchar_t *line = NULL, *powershell = NULL;
-  PPROC_THREAD_ATTRIBUTE_LIST attr = NULL;
-  BOOL attr_ready = FALSE;
-  PROCESS_INFORMATION p = { 0 };
-  int fd = -EIO;
-  if (!b || !wide_cmd || (cwd && *cwd && !dir)) goto done;
-  const wchar_t *prefix = *wide_cmd ? L"powershell.exe -NoLogo -Command " : L"powershell.exe -NoLogo";
-  size_t n = wcslen(prefix) + wcslen(wide_cmd) + 1;
-  line = malloc(n * sizeof(*line));
-  if (!line) goto done;
-  swprintf(line, n, L"%ls%ls", prefix, wide_cmd);
-  if (!hc_overlapped_pipe(&b->in, &console_in, TRUE) || !hc_overlapped_pipe(&b->out, &console_out, FALSE) ||
-      FAILED(CreatePseudoConsole(hc_size(cols, rows), console_in, console_out, 0, &b->console))) goto done;
-  CloseHandle(console_in);
-  CloseHandle(console_out);
-  console_in = console_out = NULL;
-
-  b->job = CreateJobObjectW(NULL, NULL);
-  // Fenced as the station's jobs are (job_memory_fence.h), the fence left off where the system refuses it.
-  char fence_env[SF_JOB_MEMORY_ENV_CAP];
-  if (!b->job || !sf_job_memory_fence(b->job, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, sf_job_memory_env_of(NULL, fence_env)))
-    goto done;
-  SIZE_T attr_bytes = 0;
-  InitializeProcThreadAttributeList(NULL, 1, 0, &attr_bytes);
-  attr = attr_bytes ? malloc(attr_bytes) : NULL;
-  if (!attr || !InitializeProcThreadAttributeList(attr, 1, 0, &attr_bytes)) goto done;
-  attr_ready = TRUE;
-  if (!UpdateProcThreadAttribute(attr, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, b->console, sizeof(b->console),
-                                 NULL, NULL)) goto done;
-  STARTUPINFOEXW startup = {
-    .StartupInfo = { .cb = sizeof(startup), .dwFlags = STARTF_USESTDHANDLES,
-      .hStdInput = INVALID_HANDLE_VALUE, .hStdOutput = INVALID_HANDLE_VALUE, .hStdError = INVALID_HANDLE_VALUE },
-    .lpAttributeList = attr
-  };
-  const UINT path_cap = 32768;
-  powershell = malloc(path_cap * sizeof(*powershell));
-  if (!powershell) goto done;
-  const wchar_t shell_suffix[] = L"\\WindowsPowerShell\\v1.0\\powershell.exe";
-  UINT sys = GetSystemDirectoryW(powershell, path_cap);
-  if (!sys || sys + sizeof(shell_suffix) / sizeof(*shell_suffix) > path_cap) goto done;
-  wcscpy(powershell + sys, shell_suffix);
-  if (!CreateProcessW(powershell, line, NULL, NULL, FALSE,
-                     EXTENDED_STARTUPINFO_PRESENT | CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED, NULL, dir,
-                     &startup.StartupInfo, &p)) goto done;
-  b->child = p.hProcess;
-  b->pid = p.dwProcessId;
-  // Assign before the first instruction, so no child can escape the job.
-  if (p.dwProcessId > INT32_MAX || !AssignProcessToJobObject(b->job, b->child) ||
-      !hc_start_bridge(b) || ResumeThread(p.hThread) == (DWORD)-1) {
-    TerminateProcess(b->child, 1);
-    goto done;
-  }
-  b->reaper = CreateThread(NULL, 0, hc_wait_child, b, 0, NULL);
-  if (!b->reaper) goto done;
-  if (out_pid) *out_pid = (int)b->pid;
-  fd = hc_keep_bridge(b);
-
-done:
-  if (p.hThread) CloseHandle(p.hThread);
-  if (attr_ready) DeleteProcThreadAttributeList(attr);
-  free(attr);
-  if (console_in) CloseHandle(console_in);
-  if (console_out) CloseHandle(console_out);
-  free(line);
-  free(dir);
-  free(wide_cmd);
-  free(powershell);
-  if (fd < 0 && b) hc_free_bridge(b);
-  return fd;
-}
-
-int hc_pty_resize(int fd, int cols, int rows) {
-  int result = -EBADF;
-  AcquireSRWLockShared(&hc_bridge_lock);
-  for (hc_bridge *b = hc_bridges; b; b = b->next) {
-    if (b->fd != fd) continue;
-    AcquireSRWLockShared(&b->console_lock);
-    if (b->console) result = SUCCEEDED(ResizePseudoConsole(b->console, hc_size(cols, rows))) ? 0 : -EIO;
-    ReleaseSRWLockShared(&b->console_lock);
-    break;
-  }
-  ReleaseSRWLockShared(&hc_bridge_lock);
-  return result;
-}
-
-int hc_pty_poll_exit(int pid, int *out_code) {
-  int exited = 0;
-  AcquireSRWLockShared(&hc_bridge_lock);
-  for (hc_bridge *b = hc_bridges; pid > 0 && b; b = b->next) {
-    if (b->pid != (DWORD)pid || !b->child) continue;
-    DWORD code;
-    if (WaitForSingleObject(b->child, 0) == WAIT_OBJECT_0 && GetExitCodeProcess(b->child, &code)) {
-      if (out_code) *out_code = (int)code;
-      exited = 1;
-    }
-    break;
-  }
-  ReleaseSRWLockShared(&hc_bridge_lock);
-  return exited;
-}
-
-int hc_pty_kill_reap(int pid) {
-  AcquireSRWLockShared(&hc_bridge_lock);
-  for (hc_bridge *b = hc_bridges; pid > 0 && b; b = b->next) {
-    if (b->pid == (DWORD)pid && b->job) { TerminateJobObject(b->job, 1); break; }
-  }
-  ReleaseSRWLockShared(&hc_bridge_lock);
-  return 0;
-}
-
 static BOOL hc_same_user(HANDLE process) {
   HANDLE other = NULL, own = NULL;
   BYTE a[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE], b[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
@@ -734,7 +553,7 @@ int hc_runner_connect(const char *path, int runner_pid) {
   if (!trusted) { CloseHandle(pipe); return -1; }
   hc_bridge *b = hc_new_bridge();
   if (!b) { CloseHandle(pipe); return -1; }
-  b->in = b->out = pipe;
+  b->pipe = pipe;
   if (!hc_start_bridge(b)) { hc_free_bridge(b); return -1; }
   return hc_keep_bridge(b);
 }
@@ -788,8 +607,6 @@ int32_t hc_sock_write_nb(int fd, const char *data, int32_t len) {
   int error = WSAGetLastError();
   return error == WSAEWOULDBLOCK || error == WSAEINTR ? -11 : -EIO;
 }
-
-int32_t hc_fd_write_nb(int fd, const char *data, int32_t len) { return hc_sock_write_nb(fd, data, len); }
 
 int hc_runner_write(int fd, const char *data, int32_t len) {
   ULONGLONG deadline = GetTickCount64() + 2000;
@@ -847,7 +664,6 @@ void hc_sock_shutdown_write(int fd) { (void)fd; }
 #else
 #define _GNU_SOURCE
 #include <arpa/inet.h>
-#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -856,10 +672,7 @@ void hc_sock_shutdown_write(int fd) { (void)fd; }
 #include <mach-o/dyld.h>
 #include <pthread.h>
 #include <sys/event.h>
-#include <sys/resource.h>
-#include <util.h>
 #else
-#include <pty.h>
 #include <sys/inotify.h>
 #endif
 #include <poll.h>
@@ -868,13 +681,10 @@ void hc_sock_shutdown_write(int fd) { (void)fd; }
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/un.h>
-#include <sys/wait.h>
-#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -1149,53 +959,6 @@ int64_t hc_fs_write_at(int root_fd, const char *rel, int64_t offset, const char 
   return (int64_t)st.st_size;
 }
 
-char *hc_fs_list(int root_fd, const char *rel, int32_t *out_len) {
-  if (out_len) *out_len = 0;
-  int dirfd = -1;
-  int rc = hc_open_dir_chain_fd(root_fd, rel ? rel : "", 1, &dirfd, NULL, 0);
-  if (rc < 0) return NULL;
-  DIR *d = fdopendir(dirfd);
-  if (!d) {
-    close(dirfd);
-    return NULL;
-  }
-  size_t cap = 512, used = 0;
-  char *buf = (char *)malloc(cap);
-  if (!buf) {
-    closedir(d);
-    return NULL;
-  }
-  struct dirent *ent;
-  while ((ent = readdir(d)) != NULL) {
-    if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
-    struct stat st;
-    if (fstatat(dirfd, ent->d_name, &st, AT_SYMLINK_NOFOLLOW) < 0) continue;
-    if (S_ISLNK(st.st_mode)) continue;
-    char kind = S_ISDIR(st.st_mode) ? 'D' : (S_ISREG(st.st_mode) ? 'F' : 0);
-    if (!kind) continue;
-    char line[NAME_MAX + 64];
-    int64_t sz = S_ISDIR(st.st_mode) ? 0 : (int64_t)st.st_size;
-    int n = snprintf(line, sizeof(line), "%c\t%lld\t%s\n", kind, (long long)sz, ent->d_name);
-    if (n <= 0) continue;
-    while (used + (size_t)n + 1 > cap) {
-      cap *= 2;
-      char *nb = (char *)realloc(buf, cap);
-      if (!nb) {
-        free(buf);
-        closedir(d);
-        return NULL;
-      }
-      buf = nb;
-    }
-    memcpy(buf + used, line, (size_t)n);
-    used += (size_t)n;
-  }
-  buf[used] = '\0';
-  closedir(d);
-  if (out_len) *out_len = (int32_t)used;
-  return buf;
-}
-
 int hc_symlink(const char *target, const char *linkpath) {
   return symlink(target, linkpath) == 0 ? 0 : -errno;
 }
@@ -1451,139 +1214,6 @@ int hc_watch_wait_readable(int ifd, int timeout_ms) {
   }
 }
 
-#ifdef __APPLE__
-extern int __getdirentries64(int fd, void *buf, size_t nbytes, off_t *basep);
-
-// Async-signal-safe fail-closed FD closing after fork(): closes all fds >= 3 so descriptors
-// opened concurrently before fcntl(FD_CLOEXEC) cannot leak into the PTY shell child.
-// Refuses to exec (_exit(127)) if /dev/fd enumeration fails or cannot confirm full cleanup.
-static void hc_close_fds_from_3(void) {
-  for (int pass = 0; pass < 64; ++pass) {
-    int dirfd = open("/dev/fd", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (dirfd < 0) {
-      struct rlimit rl;
-      if (getrlimit(RLIMIT_NOFILE, &rl) != 0 || rl.rlim_cur == RLIM_INFINITY || rl.rlim_cur > 65536) {
-        _exit(127);
-      }
-      for (int fd = 3; fd < (int)rl.rlim_cur; ++fd) {
-        if (close(fd) < 0 && errno != EBADF && errno != EINTR) _exit(127);
-      }
-      return;
-    }
-    int to_close[256];
-    int count = 0;
-    char buf[4096];
-    off_t base = 0;
-    for (;;) {
-      int n = __getdirentries64(dirfd, buf, sizeof(buf), &base);
-      if (n < 0) {
-        if (errno == EINTR) continue;
-        close(dirfd);
-        _exit(127);
-      }
-      if (n == 0) break;
-      int off = 0;
-      while (off < n) {
-        struct dirent *de = (struct dirent *)(buf + off);
-        if (de->d_reclen == 0 || off + de->d_reclen > n) {
-          close(dirfd);
-          _exit(127);
-        }
-        off += de->d_reclen;
-        const char *s = de->d_name;
-        if (s[0] < '0' || s[0] > '9') continue;
-        int fd = 0;
-        int ok = 1;
-        for (; *s; ++s) {
-          if (*s < '0' || *s > '9' || fd > 100000000) { ok = 0; break; }
-          fd = fd * 10 + (*s - '0');
-        }
-        if (ok && fd >= 3 && fd != dirfd && count < 256) {
-          to_close[count++] = fd;
-        }
-      }
-      if (count >= 256) break;
-    }
-    close(dirfd);
-    if (count == 0) return;
-    for (int i = 0; i < count; ++i) {
-      if (close(to_close[i]) < 0 && errno != EBADF && errno != EINTR) _exit(127);
-    }
-  }
-  _exit(127);
-}
-#endif
-
-int hc_pty_spawn(const char *cmd, const char *cwd, int cols, int rows, int *out_pid) {
-  struct winsize ws;
-  memset(&ws, 0, sizeof(ws));
-  ws.ws_col = (unsigned short)(cols > 0 ? cols : 80);
-  ws.ws_row = (unsigned short)(rows > 0 ? rows : 24);
-  int master = -1, slave = -1;
-  if (openpty(&master, &slave, NULL, NULL, &ws) < 0) return -errno;
-  fcntl(master, F_SETFD, FD_CLOEXEC);
-  int flags = fcntl(master, F_GETFL, 0);
-  if (flags >= 0) fcntl(master, F_SETFL, flags | O_NONBLOCK);
-  pid_t pid = fork();
-  if (pid < 0) {
-    int e = -errno;
-    close(master);
-    close(slave);
-    return e;
-  }
-  if (pid == 0) {
-    close(master);
-    setsid();
-    ioctl(slave, TIOCSCTTY, 0);
-    dup2(slave, 0);
-    dup2(slave, 1);
-    dup2(slave, 2);
-    if (slave > 2) close(slave);
-#ifdef __APPLE__
-    hc_close_fds_from_3();
-#endif
-    if (cwd && cwd[0] != '\0') {
-      if (chdir(cwd) != 0) _exit(126);
-    }
-    const char *sh = "/bin/sh";
-    if (cmd && cmd[0] != '\0') {
-      execl(sh, "sh", "-c", cmd, (char *)NULL);
-    } else {
-      execl(sh, "sh", (char *)NULL);
-    }
-    _exit(127);
-  }
-  close(slave);
-  if (out_pid) *out_pid = (int)pid;
-  return master;
-}
-
-int hc_pty_resize(int master_fd, int cols, int rows) {
-  struct winsize ws;
-  memset(&ws, 0, sizeof(ws));
-  ws.ws_col = (unsigned short)cols;
-  ws.ws_row = (unsigned short)rows;
-  return ioctl(master_fd, TIOCSWINSZ, &ws) == 0 ? 0 : -errno;
-}
-
-int hc_pty_kill_reap(int pid) {
-  if (pid <= 0) return 0;
-  kill(-pid, SIGKILL);
-  kill(pid, SIGKILL);
-  int status = 0;
-  if (waitpid(pid, &status, 0) < 0) return -errno;
-  return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-}
-
-int hc_pty_poll_exit(int pid, int *out_code) {
-  if (pid <= 0) return 0;
-  int status = 0;
-  pid_t r = waitpid(pid, &status, WNOHANG);
-  if (r <= 0) return 0;
-  if (out_code) *out_code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-  return 1;
-}
-
 char *hc_fd_read_nb(int fd, int32_t max_len, int32_t *out_len) {
   if (out_len) *out_len = 0;
   if (max_len <= 0) return NULL;
@@ -1599,31 +1229,6 @@ char *hc_fd_read_nb(int fd, int32_t max_len, int32_t *out_len) {
   buf[n] = '\0';
   if (out_len) *out_len = (int32_t)n;
   return buf;
-}
-
-int32_t hc_fd_write_nb(int fd, const char *data, int32_t len) {
-  if (len <= 0) return 0;
-#ifdef __APPLE__
-  // macOS XNU PTYs have a 1024-byte TTYHOG input queue; filling it while an interactive
-  // shell toggles ICANON triggers BSD PENDIN re-echo amplification and input drops.
-  // Keep queued slave input bounded below 256 bytes using FIONREAD on PTY masters.
-  // Return -12 (distinct from EAGAIN -11) so the reactor pauses EV_WRITE instead of spinning.
-  struct winsize ws;
-  if (ioctl(fd, TIOCGWINSZ, &ws) == 0) {
-    int in_q = 0;
-    if (ioctl(fd, FIONREAD, &in_q) == 0) {
-      int room = 256 - in_q;
-      if (room <= 0) return -12;
-      if (len > room) len = room;
-    }
-  }
-#endif
-  ssize_t n = write(fd, data, (size_t)len);
-  if (n < 0) {
-    int e = errno;
-    return (e == EAGAIN || e == EWOULDBLOCK) ? -11 : -e;
-  }
-  return (int32_t)n;
 }
 
 void hc_ignore_sigpipe(void) {

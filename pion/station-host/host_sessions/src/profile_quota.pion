@@ -429,13 +429,6 @@ pub fn kimi_windows_of(body : base_codec::Json) -> Array[base_codec::Json] {
   out
 }
 
-/// Whether a Kimi Code OAuth token is due for renewal (`kimi.ts` `kimiDue`).
-pub fn kimi_due(expires_at : Int64, life_ms : Int64, now : Int64) -> Bool {
-  let half = life_ms / 2L
-  let margin = if half > 300000L { half } else { 300000L }
-  expires_at - now < margin
-}
-
 /// Parses MiniMax Token Plan usage (`quota.ts` `miniMaxWindows`).
 pub fn minimax_windows_of(body : base_codec::Json) -> Array[base_codec::Json] {
   let ok_code = match prop(prop(body, "base_resp"), "status_code") { Num(n, _) => n.to_int() == 0; _ => false }

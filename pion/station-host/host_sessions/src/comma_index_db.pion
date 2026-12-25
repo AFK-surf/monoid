@@ -128,8 +128,6 @@ fn RevIndex::guard_prunes(self : RevIndex) -> Bool {
   }
 }
 
-fn json_int64_of(v : base_codec::Json) -> Int64 { match v { Num(d, _) => d.to_int64(); _ => 0L } }
-
 fn RevIndex::since(self : RevIndex, since : Int64, limit : Int, omit_tombstone_body : Bool = false) -> Result[Array[IndexRow], String] {
   let body_col = if omit_tombstone_body { "CASE WHEN removed IS NOT 0 THEN '' ELSE json END AS json" } else { "json" }
   let out : Array[IndexRow] = []
@@ -228,30 +226,6 @@ fn RevIndex::task_title(self : RevIndex, key_ref : String) -> Result[base_codec:
       }
     }
   }
-}
-
-// UTF-16 code-unit variant of `task_title`: any unpaired surrogate cannot match a valid UTF-8 SQLite key
-// (avoiding U+FFFD replacement collisions, matching Node `Buffer.from(row.key).toString("utf8") !== ref`).
-fn RevIndex::task_title_u16(self : RevIndex, units : Array[Int]) -> Result[base_codec::Json, String] {
-  let sb = StringBuilder::new()
-  let mut i = 0
-  while i < units.length() {
-    let u = units[i]
-    if u >= 0xD800 && u <= 0xDBFF {
-      if i + 1 >= units.length() { return Ok(base_codec::json_str("")) }
-      let lo = units[i + 1]
-      if lo < 0xDC00 || lo > 0xDFFF { return Ok(base_codec::json_str("")) }
-      let cp = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00)
-      sb.write_char(cp.unsafe_to_char())
-      i = i + 2
-    } else if u >= 0xDC00 && u <= 0xDFFF {
-      return Ok(base_codec::json_str(""))
-    } else {
-      sb.write_char(u.unsafe_to_char())
-      i = i + 1
-    }
-  }
-  self.task_title(sb.to_string())
 }
 
 fn comma_task_title_at(data : String, eff_ws : String, key_ref : String) -> Result[base_codec::Json, String] {
@@ -733,15 +707,6 @@ fn IndexSync::next_with_prune(self : IndexSync, index : RevIndex, held : IndexHe
     }
   }
   Ok((result.page, None))
-}
-
-// Comma's answer to a page, or None when it is not one (stats.ts `heldFrom`).
-fn index_held_from(result : base_codec::Json) -> Option[IndexHeld] {
-  let fields = match result { Obj(fs) => fs; _ => return None }
-  let obj = base_codec::json_obj(fields)
-  let epoch = match base_codec::json_get(obj, "epoch") { None | Some(Null) => None; Some(Str(s)) => Some(s); Some(_) => return None }
-  let through = match base_codec::json_get(obj, "through") { Some(Num(d, _)) if d >= 0.0 => d.to_int64(); _ => 0L }
-  Some(IndexHeld::{ epoch: epoch, through: through })
 }
 
 // A Stats index row as `stats.index` carries it: its key opaque to Comma (`sf1:` and the SHA-256 of its bytes).

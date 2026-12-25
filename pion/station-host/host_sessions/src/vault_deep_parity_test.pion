@@ -229,7 +229,7 @@ test "parity(vault-outcome-outbox): CardOutcomeWorker replays vault denial after
   let _ = vdp_ok(db.run("INSERT INTO vault_requests(ws,id,session,status,body,thread,card_ts) VALUES('w','r1','s1','pending',?,1,'card1')", [base_codec::json_str(req_body)]), "req")
 
   // 1) Decide while handover is still in progress: card_outbox holds 1 row, no edit entry written yet.
-  let _ = vdp_ok(host_vault::decide_plain(db, "w", "w", "alice@x.com", "r1", host_vault::Decision::Deny, 1001L, fn() -> Bool { true }), "deny")
+  let _ = vdp_ok(host_vault::deny_plain_any(db, "w", "w", "alice@x.com", "r1", None), "deny")
   debug_assert(vdp_ok(station_store::card_outcome_heads(db, "0"), "heads1").length() == 1, "1 outbox head queued")
   debug_assert(sql_db::row_int(vdp_some(vdp_ok(db.first("SELECT COUNT(*) AS n FROM entries WHERE thread=1 AND n>201", []), "e0"), "e0"), "n") == 0, "no edit written before handover completes")
 

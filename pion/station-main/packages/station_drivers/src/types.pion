@@ -796,27 +796,6 @@ pub fn slack_spoken() -> Array[String] {
   out
 }
 
-pub fn is_slack_write(method : String) -> Bool {
-  let list = slack_writes()
-  for i in 0..<list.length() {
-    if station_common::str_has_prefix(method, list[i]) {
-      return true
-    }
-  }
-  false
-}
-
-pub fn station_tool(name : String) -> Bool {
-  let servers = tool_servers()
-  for i in 0..<servers.length() {
-    let s = servers[i]
-    if station_common::str_has_prefix(name, "mcp__" + s + "__") || station_common::str_has_prefix(name, s + "__") {
-      return true
-    }
-  }
-  false
-}
-
 pub fn failure_rest(text : String) -> FailureReason {
   let lower = station_common::ascii_lower(text)
   let context_words = [
@@ -1143,14 +1122,6 @@ pub fn opt_str_is_some(o : Option[String]) -> Bool {
 }
 
 pub fn opt_str_eq(a : Option[String], b : Option[String]) -> Bool { station_common::opt_str_eq(a, b) }
-
-pub fn opt_bool_eq(a : Option[Bool], b : Option[Bool]) -> Bool {
-  match (a, b) {
-    (Some(x), Some(y)) => x == y
-    (None, None) => true
-    _ => false
-  }
-}
 
 pub fn keep_local(env : Array[(String, String)]) -> Array[(String, String)] {
   let has_proxy = opt_str_is_some(env_get_ci(env, "HTTPS_PROXY")) ||
