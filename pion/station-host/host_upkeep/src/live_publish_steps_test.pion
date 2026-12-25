@@ -1,0 +1,181 @@
+// A long live publication commits what it sent as it goes and lets the catalog go between (`LIVE_STEP_MS`), so a process
+// cut short leaves its uploads to the next and the archive gets its turn.
+import "base_codec"
+import "crypto"
+import "host_runtime"
+import "station_replica"
+import "station_sys"
+
+struct LpsRig {
+  root : String
+  bucket : CaBucket
+  target : station_replica::NormalizedS3Target
+  client : station_replica::S3Client
+  level : S3Level
+  paths : Map[String,String]
+  /// Sources asked for, by hash; asking for a hash in `cut` fails, as a stop there would.
+  asked : Array[String]
+  cut : Map[String,Bool]
+}
+
+fn LpsRig::new() -> LpsRig {
+  let (_,root) = rw3_tmp("live-steps")
+  let logs = root+"/replica/own/w1/"+GEN+"/log"
+  debug_assert(station_sys::mkdir_p(logs) && station_sys::write_file_atomic(logs+"/"+S3_BATCH,"log".to_bytes()),"batch")
+  let bucket = CaBucket::new()
+  let t = test_s3_target()
+  let client = station_replica::S3Client::new(t,fn() { 1700000000000L },bucket.send(t.bucket))
+  let key = live_ok(ca_key_bytes(t))
+  let level = S3Level::{client:client,key:key,base:station_replica::s3_known_base(t.prefix,key,"w1",ORIGIN),stop:host_runtime::CancelToken::new(),sink:None}
+  LpsRig::{root:root,bucket:bucket,target:t,client:client,level:level,paths:Map::new(),asked:[],cut:Map::new()}
+}
+
+/// `n` files named by `what`, each 600 KiB so it is an object of its own, or a few bytes so they are bundled.
+fn LpsRig::parts(self : LpsRig, what : String, n : Int, small : Bool = false) -> Map[String,Int64] {
+  let files : Map[String,Int64] = Map::new()
+  for i in 0..<n {
+    let name = what+" "+i.to_string()+" "
+    let text = StringBuilder::new()
+    for _ in 0..<(if small { 1 } else { 614400 / name.length() + 1 }) { text.write_string(name) }
+    let bytes = text.to_bytes()
+    let hash = crypto::sha256_hex(bytes)
+    let path = self.root+"/"+hash
+    debug_assert(station_sys::write_file_atomic(path,bytes),"write part")
+    self.paths.set(hash,path)
+    files.set(hash,bytes.length().to_int64())
+  }
+  files
+}
+
+fn lps_head(to : Int64, files : Map[String,Int64], chunks : Map[String,Int64]) -> station_replica::Head {
+  station_replica::Head::{..test_head(to,[S3_BATCH],files),transcript_files:Some(chunks)}
+}
+
+fn LpsRig::publish(self : LpsRig, head : station_replica::Head, step_ms : Int64, on_open : () -> Unit = fn() {},
+  published : (Int64) -> Unit = fn(_) {}) -> Result[Int,String] {
+  live_publish(self.level,self.root,head,fn() {
+    on_open()
+    let access = CatalogAccess::{owner:ORIGIN,formerly:false,pin:None,check:fn(){ Ok(()) },save:fn(_,_){ Ok(()) },replay:empty_catalog_replay}
+    Catalog::open(self.client,"w1",ORIGIN,Some(access))
+  },fn(hashes) {
+    let found : Map[String,String] = Map::new()
+    for h in hashes {
+      self.asked.push(h)
+      if self.cut.contains(h) { continue }
+      found.set(h,self.paths[h])
+    }
+    Ok(found)
+  },published,false,fn(_) { () },None,"",fn(_) { () },step_ms=step_ms)
+}
+
+fn LpsRig::held(self : LpsRig) -> (LiveView,LiveHead) { live_ok(live_restore(self.client,"w1",ORIGIN,GEN)) }
+
+fn LpsRig::check_whole(self : LpsRig, head : station_replica::Head) -> Unit {
+  let (view,held) = self.held()
+  debug_assert(!held.head.partial && held.head.to == head.to,"whole")
+  debug_assert(station_replica::same_file_map(held.head.files,head.files),"its files alone")
+  let chunks = head.transcript_files.unwrap_or(Map::new())
+  debug_assert(station_replica::same_file_map(held.head.transcript_files.unwrap_or(Map::new()),chunks),"its chunks alone")
+  for h in head.files.keys() { debug_assert(crypto::sha256_hex(live_ok(view.read(held,"",h)).unwrap_or(Bytes::new(0))) == h,"attachment") }
+  for h in chunks.keys() { debug_assert(crypto::sha256_hex(live_ok(view.read(held,"",h)).unwrap_or(Bytes::new(0))) == h,"chunk") }
+}
+
+test "Live commits a first copy in steps, telling of the chats once their files are there" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpsRig::new()
+  let head = lps_head(2L,rig.parts("file",3),rig.parts("chunk",3))
+  let told : Array[(Int,Int)] = []
+  let count = live_ok(rig.publish(head,0L,published=fn(_) {
+    let (_,h) = rig.held()
+    told.push((h.meta.length(),h.chunks.length()))
+  }))
+  debug_assert(count == 0,"nothing missing")
+  debug_assert(told.length() >= 2 && told[0] == (3,0) && told[told.length()-1] == (3,3),"chats once the files are there, chunks after")
+  rig.check_whole(head)
+  brd_rm_rf(rig.root)
+}
+
+test "Live keeps what a cut publication sent, beside a whole copy as beside none" (w : World) {
+  station_sys::set_world(w)
+  for small in [false,true] {
+    let rig = LpsRig::new()
+    let first = lps_head(2L,rig.parts("old file",1,small=small),rig.parts("old chunk",2,small=small))
+    let next = lps_head(3L,rig.parts("new file",2,small=small),rig.parts("new chunk",6,small=small))
+    for head in [first,next] {
+      let chunks = head.transcript_files.unwrap_or(Map::new()).keys()
+      let last = chunks[chunks.length()-1]
+      rig.cut.set(last,true)
+      debug_assert(rig.publish(head,0L).is_err(),"cut short")
+      let (_,held) = rig.held()
+      if head.to == 3L {
+        debug_assert(!held.head.partial && held.head.to == 2L && held.head.chats == first.chats,"the whole copy stands as it was")
+        for h in first.files.keys() { debug_assert(held.meta.contains(h),"its files too") }
+      } else { debug_assert(held.head.partial,"published in part") }
+      for h in head.files.keys() { debug_assert(held.meta.contains(h),"the file sent is claimed") }
+      for h in chunks { debug_assert(held.chunks.contains(h) == (h != last),"the chunks sent are claimed") }
+      let _ = rig.cut.remove(last)
+      rig.asked.clear()
+      debug_assert(live_ok(rig.publish(head,LIVE_STEP_MS)) == 0 && rig.asked == [last],"only what was not sent is read again")
+      rig.check_whole(head)
+    }
+    let (view,_) = rig.held()
+    for h in first.transcript_files.unwrap_or(Map::new()).keys() {
+      debug_assert(live_ok(view.cat.get("f:"+h)).is_none() && live_ok(view.cat.get("c:"+h)).is_none(),"what no head names is let go")
+    }
+    brd_rm_rf(rig.root)
+  }
+}
+
+test "Live drops claims a later export no longer names" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpsRig::new()
+  let _ = live_ok(rig.publish(lps_head(2L,Map::new(),rig.parts("old",1)),0L))
+  let gone = rig.parts("gone",3)
+  let last = gone.keys()[2]
+  rig.cut.set(last,true)
+  debug_assert(rig.publish(lps_head(3L,Map::new(),gone),0L).is_err(),"cut short")
+  debug_assert(rig.held().1.chunks.length() == 3,"two claimed beside the old one")
+  let head = lps_head(4L,Map::new(),rig.parts("kept",1))
+  debug_assert(live_ok(rig.publish(head,0L)) == 0,"published")
+  rig.check_whole(head)
+  for h in gone.keys() { debug_assert(live_ok(rig.held().0.cat.get("c:"+h)).is_none(),"no object is left behind") }
+  brd_rm_rf(rig.root)
+}
+
+test "Live checks what it sent once, not again at each step" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpsRig::new()
+  let head = lps_head(2L,Map::new(),rig.parts("chunk",6,small=true))
+  let mut opened = 0
+  let _ = live_ok(rig.publish(head,0L,on_open=fn() { opened += 1 }))
+  debug_assert(opened == 7,"the chats, five steps and the end, not "+opened.to_string())
+  debug_assert(rig.asked.length() <= 6 * 6,"each step asks for what is left")
+  rig.check_whole(head)
+  brd_rm_rf(rig.root)
+}
+
+test "An archive waiting for the catalog gets its turn between two steps" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpsRig::new()
+  let head = lps_head(2L,Map::new(),rig.parts("chunk",4,small=true))
+  let target = rig.target
+  let turn = AtomicInt::new(0)
+  let opened = AtomicInt::new(0)
+  let started : Channel[Bool] = Channel::new(1)
+  scope(w,fn(s : Scope) -> Unit {
+    spawn(s,fn() -> Unit {
+      let _ = started.recv()
+      let r = with_catalog_write_lock(target,"w1",ORIGIN,fn() { false },fn() { turn.store(opened.load()); Ok(()) })
+      debug_assert(r.is_ok(),"the archive's turn")
+    })
+    let _ = live_ok(rig.publish(head,0L,on_open=fn() {
+      if opened.fetch_add(1) != 1 { return }
+      let _ = started.send(true)
+      // (the second pass goes on once the other waits in line)
+      while !cwl_waiting(rig.target,"w1",ORIGIN) { () }
+    }))
+  })
+  debug_assert(turn.load() == 2 && opened.load() == 5,"after the first step, before the next")
+  rig.check_whole(head)
+  brd_rm_rf(rig.root)
+}

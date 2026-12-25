@@ -38,6 +38,9 @@ let CLOUD_EVICT_CHECK_MS : Int64 = 120000L
 /// Where a sealing batch is committed (cloud-archive.ts `SEAL_BATCH_BYTES`; a soft bound: the conversation that reaches
 /// it is in the batch): a workspace's conversations of a round go in as many batches as they need.
 let CLOUD_SEAL_BATCH_BYTES : Int64 = 8388608L
+/// How long a seal waits for the catalog's writer before it is put off to a later round. The live copy lets the catalog
+/// go every `LIVE_STEP_MS`, so this ends only the wait for one that does not.
+let CLOUD_SEAL_WAIT_MS : Int64 = 600000L
 /// Rounds one kick runs at most while each moves something (cloud-archive.ts `DRAIN_ROUNDS_MOST`).
 let CLOUD_DRAIN_ROUNDS_MOST : Int = 1024
 let CLOUD_RECOVER_MOST : Int = 20000
@@ -167,6 +170,8 @@ struct CloudArchiveConfig {
   log_warn : (String) -> Unit
   check_most : Int
   seal_most : Int
+  /// `CLOUD_SEAL_WAIT_MS`; 0 or less: a seal never waits for the catalog's writer.
+  seal_wait_ms : Int64
   evict_most : Int
   /// `CLOUD_EVICT_EVERY_MS`; 0 or less: every round may let conversations go.
   evict_every_ms : Int64
@@ -956,17 +961,25 @@ fn CloudArchive::seal_batch(self : CloudArchive,db : sql_db::Db,t : station_repl
   Ok(self.seal_batch_taking(db,t,ws,anchors)?.0)
 }
 
+/// A seal waits its turn for the catalog: one that gave up while another wrote never came to run beside a live copy
+/// always under way. `wait_ms` bounds the wait (`catalog_busy`).
 /// A batch's receipts and how many of `anchors` it went through (all, or up to the one that filled it: cloud-archive.ts
 /// `#batch` `took`).
 fn CloudArchive::seal_batch_taking(self : CloudArchive,db : sql_db::Db,t : station_replica::NormalizedS3Target,ws : String,
-  anchors : Array[String], try_only : Bool = false) -> Result[(Array[station_store::CloudReceipt],Int),String] {
-  with_catalog_write_lock(t,ws,self.cfg.origin,fn() { self.is_stopping() },fn() {
+  anchors : Array[String], wait_ms : Option[Int64] = None) -> Result[(Array[station_store::CloudReceipt],Int),String] {
+  let until = match wait_ms { Some(ms) => Some(clock_monotonic_us() + ms * 1000L); None => None }
+  let waited_out = fn() { match until { Some(at) => clock_monotonic_us() >= at; None => false } }
+  let result = with_catalog_write_lock(t,ws,self.cfg.origin,fn() { self.is_stopping() || waited_out() },fn() {
     let cat = self.catalog(db,t,ws,self.cfg.origin)?
     cat.unpublished = Some([])
     let result = self.stage_seal_batch(cat,db,t,ws,anchors)
     if result.is_err() { let _ = cat.discard_unpublished() }
     result
-  },try_only=try_only,on_wait=self.cfg.yield_asks)
+  },on_wait=self.cfg.yield_asks)
+  match result {
+    Err(e) if e == catalog_wait_cancelled && !self.is_stopping() => Err(catalog_busy)
+    r => r
+  }
 }
 
 fn CloudArchive::stage_seal_batch(self : CloudArchive,cat : Catalog,db : sql_db::Db,t : station_replica::NormalizedS3Target,
