@@ -1,0 +1,304 @@
+// Regression tests for Feishu bot auto-handoff deadlock fixes:
+// 1. External Feishu/Slack sessions with auxiliary `chat`/`stillfail`/`ember` threads must not be
+//    misclassified as native chats by `handoff_session_is_native_chat` or rejected by `handoff_check_eligibility`.
+// 2. `try_switch_missing_profile_locally` falls back to `uncapped=true` when all healthy local backups are at cap,
+//    still enforcing pinned/ws/console_only/model/health guards, and `handle_open_failure_failover` enqueues on
+//    `cap_queue` instead of bypassing the concurrency limit.
+// 3. `try_resume_turn` falls back to `pre_turn_exhausted` (`subscription_only=true`) when missing profile cannot
+//    switch locally (`!fail_on_plan_err`), respects `fail_on_plan_err=true`, and waits when handoff is in flight.
+// 4. `resolve_handoff_connect_host_for_submit` defers Hub lookup when `has_hub_connectors` is true instead of
+//    failing synchronously with empty `hub_rows`.
+// 5. `fb44_revoked` `pre_turn_exhausted` sets `subscription_only=true` and does not loop under cooldown/`skip`.
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_drivers"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn fhd_dir(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/fhd-" + tag + "-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir fhd temp")
+  debug_assert(station_sys::write_file_mode(dir + "/mesh/cloud.json", "{\"workspace\":\"ws-1\",\"station\":\"st-a\",\"name\":\"Station A\"}".to_bytes(), 384, false), "write cloud.json")
+  dir
+}
+
+fn fhd_open_db(dir : String) -> station_store::Store {
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let _ = store.db.exec("PRAGMA synchronous = OFF;")
+  debug_assert(sched_policy_ensure(store.db).is_ok(), "sched_policy_ensure")
+  store
+}
+
+fn fhd_dummy_running(prof : String) -> Running {
+  let box_res : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(2)
+  let box = match box_res { Ok(b) => b; Err(e) => panic(e) }
+  Running::{
+    queue: steer_queue(),
+    progress_post: false,
+    progress_seq: 0L,
+    pending: None,
+    tried: [],
+    profile: prof,
+    prompt: "",
+    steerable: false,
+    input: box,
+    unread: false,
+    unread_threads: Map::new(),
+    held: Map::new(),
+    next_held: 0,
+    stop: host_runtime::CancelToken::new(),
+    turn: "t-busy",
+    thread_id: 1L,
+    trigger_ts: "1.1",
+    opening: false,
+    direct_ack: 0,
+    compact: false,
+  }
+}
+
+test "feishu_handoff_deadlock: external feishu session with auxiliary chat thread stays Phase 1 eligible" (w : World) {
+  station_sys::set_world(w)
+  let dir = fhd_dir("native-classify")
+  let cfg = "{\"connects\":[{\"id\":\"feishu-1\",\"kind\":\"feishu\",\"workspace\":\"ws-1\",\"mode\":\"multi-session\",\"enabled\":true}]}"
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", cfg.to_bytes(), 384, false), "write config")
+  let store = fhd_open_db(dir)
+  let db = store.db
+
+  // 1. Feishu session with BOTH an active feishu thread and an auxiliary `chat` home thread + `stillfail` link.
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) VALUES('feishu-1:oc_1:om_1','feishu-1','thread','Feishu Bot','alice@example.com','claude','cc-1',0,'claude-sonnet-4-6','/w','tok-1',1000,1000,'ws-1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,home,title,created_by,created_at) VALUES(10,'feishu:feishu-1','oc_1','om_1',NULL,'Feishu Bot','alice@example.com',1000);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,home,title,created_by,created_at) VALUES(11,'chat','CHAT','aux_1','feishu-1:oc_1:om_1','Aux Card','alice@example.com',1001);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,home,title,created_by,created_at) VALUES(12,'stillfail','CHAT','aux_2',NULL,'Aux Mirror','alice@example.com',1002);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(10,'feishu-1:oc_1:om_1','feishu-1',1000,NULL);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(11,'feishu-1:oc_1:om_1','chat',1001,NULL);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(12,'feishu-1:oc_1:om_1','',1002,NULL);" +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(10,1,'message','m1','person','alice@example.com','hello',1005);",
+    ).is_ok(),
+    "seed feishu + aux chat threads",
+  )
+  debug_assert(!handoff_session_is_native_chat(db, "feishu-1:oc_1:om_1"), "feishu session with aux chat threads must NOT be classified as native chat")
+  let elig = match handoff_check_eligibility(db, dir, "feishu-1:oc_1:om_1", "ws-1", here="st-a") {
+    Ok(v) => v
+    Err(e) => panic("feishu session with aux chat threads must pass Phase 1 eligibility: " + e)
+  }
+  debug_assert(elig.threads.length() == 1, "only external feishu thread should be collected, got " + elig.threads.length().to_string())
+  debug_assert(elig.threads[0].surface == "feishu:feishu-1" && elig.threads[0].connect == "feishu-1", "collected thread must be feishu-1")
+  debug_assert(elig.origin_message_count == 1L, "origin_message_count must count feishu messages")
+
+  // 2. Feishu session with ONLY an auxiliary `chat` thread (no active external thread) must still be rejected.
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) VALUES('feishu-1:oc_2:om_2','feishu-1','thread','No Ext','alice@example.com','claude','cc-1',0,'claude-sonnet-4-6','/w','tok-2',1000,1000,'ws-1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,home,title,created_by,created_at) VALUES(20,'chat','CHAT','aux_only','feishu-1:oc_2:om_2','Aux Only','alice@example.com',1001);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(20,'feishu-1:oc_2:om_2','chat',1001,NULL);",
+    ).is_ok(),
+    "seed feishu with no active external thread",
+  )
+  debug_assert(!handoff_session_is_native_chat(db, "feishu-1:oc_2:om_2"), "feishu session with only aux chat thread is still not native")
+  match handoff_check_eligibility(db, dir, "feishu-1:oc_2:om_2", "ws-1", here="st-a") {
+    Err(e) => debug_assert(e.contains("no active external threads"), "expected no active external threads, got: " + e)
+    Ok(_) => panic("feishu session without active external thread must be rejected")
+  }
+
+  // 3. True native chat (`connect='chat'`) and legacy native chat (`connect=''`) still classify as native and fail Phase 1.
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) VALUES('chat:n1','chat','thread','Native','alice@example.com','claude','cc-1',0,'claude-sonnet-4-6','/w','tok-n1',1000,1000,'ws-1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,home,title,created_by,created_at) VALUES(30,'chat','CHAT','n1','chat:n1','Native','alice@example.com',1000);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(30,'chat:n1','chat',1000,NULL);" +
+      "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) VALUES('legacy:n2','','thread','Legacy','alice@example.com','claude','cc-1',0,'claude-sonnet-4-6','/w','tok-n2',1000,1000,'ws-1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,home,title,created_by,created_at) VALUES(31,'chat','CHAT','n2','legacy:n2','Legacy','alice@example.com',1000);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(31,'legacy:n2','',1000,NULL);",
+    ).is_ok(),
+    "seed native and legacy native chats",
+  )
+  debug_assert(handoff_session_is_native_chat(db, "chat:n1"), "true native chat must return true")
+  debug_assert(handoff_session_is_native_chat(db, "legacy:n2"), "legacy empty-connect native chat must return true")
+  debug_assert(handoff_check_eligibility(db, dir, "chat:n1", "ws-1", here="st-a").is_err(), "native chat must fail Phase 1")
+  debug_assert(handoff_check_eligibility(db, dir, "legacy:n2", "ws-1", here="st-a").is_err(), "legacy native chat must fail Phase 1")
+
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "feishu_handoff_deadlock: missing profile switches to capped healthy backup and queues on cap_queue without bypassing cap" (w : World) {
+  station_sys::set_world(w)
+  let dir = fhd_dir("missing-capped")
+  let home_full = dir + "/homes/cc-full"
+  let home_bad = dir + "/homes/cc-bad"
+  let home_ws2 = dir + "/homes/cc-ws2"
+  let home_excl = dir + "/homes/cc-excl"
+  debug_assert(station_sys::mkdir_p(home_full) && station_sys::mkdir_p(home_bad) && station_sys::mkdir_p(home_ws2) && station_sys::mkdir_p(home_excl), "mkdir homes")
+  let cfg = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"cc-full\",\"name\":\"Full Healthy\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_full + "\",\"enabled\":true,\"withheld\":[\"ws-isolated\"],\"maxConcurrentSessions\":2,\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"cc-bad\",\"name\":\"Login Bad\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_bad + "\",\"enabled\":true,\"withheld\":[\"ws-isolated\"],\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"cc-ws2\",\"name\":\"Other WS\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_ws2 + "\",\"enabled\":true,\"withheld\":[\"ws-1\",\"ws-isolated\"],\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"cc-excl\",\"name\":\"Model Excl\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_excl + "\",\"enabled\":true,\"withheld\":[\"ws-isolated\"],\"disabledModels\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"}}" +
+  "]}"
+  let (engine, db) = fb217_open_engine(dir, cfg, "st-a", "ws-1")
+  let now = 1800000000000L
+  let ok_chk = "{\"state\":\"ok\",\"checkedAt\":1800000000000}"
+  let bad_chk = "{\"state\":\"failed\",\"loginLost\":true,\"checkedAt\":1800000000000}"
+  let q0 = "{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":10,\"resetsAt\":1900000000000}],\"checkedAt\":1800000000000}"
+  fo_set_status(db, "cc-full", ok_chk, q0)
+  fo_set_status(db, "cc-bad", bad_chk, q0)
+  fo_set_status(db, "cc-ws2", ok_chk, q0)
+  fo_set_status(db, "cc-excl", ok_chk, q0)
+
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) VALUES" +
+      "('s-unpinned','feishu-1','thread','Unpinned','alice@example.com','claude','cc-deleted',0,'claude-opus-5-5','/w','tok-u',1000,1000,'ws-1')," +
+      "('s-pinned','feishu-1','thread','Pinned','alice@example.com','claude','cc-deleted',1,'claude-opus-5-5','/w','tok-p',1000,1000,'ws-1')," +
+      "('s-ws-none','feishu-1','thread','No WS Match','alice@example.com','claude','cc-deleted',0,'claude-opus-5-5','/w','tok-w',1000,1000,'ws-isolated');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_by,created_at) VALUES(101,'feishu:feishu-1','oc_1','om_u','Unpinned','alice@example.com',1000);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(101,'s-unpinned','feishu-1',1000,NULL);" +
+      "INSERT INTO turns(id,session_key,kind,started_at,thread) VALUES('turn-u','s-unpinned','message',1000,101);",
+    ).is_ok(),
+    "seed sessions and turn",
+  )
+
+  let owner = wt_test_owner(dir)
+  // Occupy both slots of cc-full (2/2 capped).
+  owner.active.set("busy-1", fhd_dummy_running("cc-full"))
+  owner.active.set("busy-2", fhd_dummy_running("cc-full"))
+
+  // Negative guards: pinned session and session with no matching ws healthy backup must NOT switch.
+  let row_p = match db.first("SELECT * FROM sessions WHERE key='s-pinned'", []) { Ok(Some(r)) => r; _ => panic("row_p") }
+  debug_assert(try_switch_missing_profile_locally(Some(w), db, owner, row_p, "s-pinned", now).is_none(), "pinned session must not switch")
+  let row_w = match db.first("SELECT * FROM sessions WHERE key='s-ws-none'", []) { Ok(Some(r)) => r; _ => panic("row_w") }
+  debug_assert(try_switch_missing_profile_locally(Some(w), db, owner, row_w, "s-ws-none", now).is_none(), "session in unmatched workspace must not switch")
+
+  // handle_open_failure_failover on s-unpinned: switches to cc-full, enqueues on cap_queue,
+  // settles the unstarted turn, and NEVER calls on_start (does not bypass maxConcurrentSessions=2).
+  let row_u = match db.first("SELECT * FROM sessions WHERE key='s-unpinned'", []) { Ok(Some(r)) => r; _ => panic("row_u") }
+  let mut started_count = 0
+  let on_start = Some(fn(_r : Map[String, base_codec::Json], _t : String, _p : String, _tr : Array[String]) -> Result[Unit, String] {
+    started_count = started_count + 1
+    Ok(())
+  })
+  let handled = handle_open_failure_failover(Some(w), None, engine, db, owner, row_u, "s-unpinned", "turn-u", "hi", "unknown session profile", None, 101L, "1.1", now, on_start~)
+  debug_assert(handled, "handle_open_failure_failover must rescue missing profile onto capped healthy backup")
+  debug_assert(started_count == 0, "must NOT bypass concurrency cap by calling on_start directly")
+  debug_assert(owner.failover.cap_queue.is_queued("s-unpinned"), "rescued session must be queued in cap_queue")
+  let prof_after = match db.first("SELECT profile FROM sessions WHERE key='s-unpinned'", []) { Ok(Some(r)) => text_column(r, "profile"); _ => "" }
+  debug_assert(prof_after == "cc-full", "session profile must be switched to cc-full, got " + prof_after)
+  let turn_outcome = match db.first("SELECT outcome FROM turns WHERE id='turn-u'", []) { Ok(Some(r)) => text_column(r, "outcome"); _ => "" }
+  debug_assert(turn_outcome == "aborted", "unstarted turn must be settled as aborted, got " + turn_outcome)
+
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "feishu_handoff_deadlock: resolve_handoff_connect_host_for_submit defers Hub lookup when has_hub_connectors=true" (w : World) {
+  station_sys::set_world(w)
+  let dir = fhd_dir("hub-defer")
+  // Directory claim says holder='hub', but remote-connects.json has not learned the wire id yet.
+  let dir_json = "{\"version\":1,\"claims\":{\"ws-1:feishu-hub@st-a\":{\"workspace\":\"ws-1\",\"connectId\":\"feishu-hub\",\"origin\":\"st-a\",\"holder\":\"hub\",\"kind\":\"feishu\",\"mode\":\"multi-session\",\"fingerprint\":\"fp-1\",\"removed\":false}}}"
+  debug_assert(station_sys::write_file_mode(dir + "/connects-directory.json", dir_json.to_bytes(), 384, false), "write directory")
+
+  // Without Hub connectors: fails synchronously with "is not described on this station".
+  match resolve_handoff_connect_host_for_submit(dir, "ws-1", "st-a", "feishu-hub", "feishu:feishu-hub", false) {
+    Err(e) => debug_assert(e.contains("is not described on this station"), "unexpected err: " + e)
+    Ok(_) => panic("must fail when has_hub_connectors=false")
+  }
+  // With Hub connectors: defers with empty connect_host for off-actor Hub probe.
+  match resolve_handoff_connect_host_for_submit(dir, "ws-1", "st-a", "feishu-hub", "feishu:feishu-hub", true) {
+    Ok((host, hub_id, kid, korg, _)) => {
+      debug_assert(host == "" && hub_id == "", "deferred host/hub_id must be empty")
+      debug_assert(kid == "feishu-hub" && korg == "st-a", "known_id/origin must be preserved")
+    }
+    Err(e) => panic("must defer when has_hub_connectors=true, got: " + e)
+  }
+  debug_assert(handoff_should_probe_hub(dir, "ws-1", "st-a", "", "feishu-hub", "st-a", true), "empty connect_host must probe Hub when has_hub_connectors=true")
+  debug_assert(!handoff_should_probe_hub(dir, "ws-1", "st-a", "", "feishu-hub", "st-a", false), "must not probe Hub when has_hub_connectors=false")
+
+  // Defense-in-depth: execute_cross_station_handoff_with with unresolved empty connect_host fails closed.
+  let base_job = csh_make_job(dir, "s-unresolved", "pre_turn_exhausted", [("st-b", "B")], 1800000000000L)
+  let unresolved_job = CrossStationHandoffJob::{ ..base_job, connect: "feishu-hub", connect_host: "", hub_connect_id: "" }
+  let out = execute_cross_station_handoff_with(
+    unresolved_job,
+    fn(_d : String, _r : base_codec::Json) -> Result[base_codec::Json, String] { panic("must not call peer when connect_host is unresolved") },
+    fn(_c : String, _ch : String, _t : String, _s : String, _e : String) -> Result[Unit, String] { Ok(()) },
+  )
+  debug_assert(!out.ok && out.error.contains("is not described on this station"), "unresolved connect_host must fail closed: " + out.error)
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "feishu_handoff_deadlock: fb44_revoked pre_turn_exhausted sets subscription_only=true and respects cooldown" (w : World) {
+  station_sys::set_world(w)
+  let dir = fhd_dir("sub-only-cooldown")
+  let cfg = "{\"language\":\"en\",\"profiles\":[],\"connects\":[{\"id\":\"feishu-1\",\"kind\":\"feishu\",\"workspace\":\"ws-1\",\"mode\":\"multi-session\",\"enabled\":true}]}"
+  let (engine, db) = fb217_open_engine(dir, cfg, "st-a", "ws-1")
+  let now = 1800000000000L
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) VALUES('s-fb','feishu-1','thread','FB','alice@example.com','claude','cc-gone',0,'claude-opus-5-5','/w','tok-fb',1000,1000,'ws-1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_by,created_at) VALUES(201,'feishu:feishu-1','oc_1','om_fb','FB','alice@example.com',1000);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(201,'s-fb','feishu-1',1000,NULL);" +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(201,1,'message','m-fb','person','alice@example.com','hi',1005);" +
+      "INSERT INTO turns(id,session_key,kind,started_at,thread) VALUES('turn-fb','s-fb','message',1000,201);",
+    ).is_ok(),
+    "seed s-fb",
+  )
+
+  let owner = wt_test_owner(dir)
+  let pool = WaitPool::new(1, 16)
+  owner.failover.handoff_pool = Some(pool)
+  owner.failover.handoff_plane = Some(host_mesh::PlaneInbox::new())
+  let row = match db.first("SELECT * FROM sessions WHERE key='s-fb'", []) { Ok(Some(r)) => r; _ => panic("row") }
+
+  // 1. First failure submits `pre_turn_exhausted` with `subscription_only == true`.
+  let ok = handle_open_failure_failover(Some(w), None, engine, db, owner, row, "s-fb", "turn-fb", "hi", "unknown session profile", None, 201L, "1.1", now)
+  debug_assert(ok, "must submit cross-station handoff when no local profile exists")
+  match pool.queue.try_recv() {
+    Ok(Some(Job::HandoffWork(HandoffPoolJob::Start(j)))) => {
+      debug_assert(j.reason == "pre_turn_exhausted", "reason must be pre_turn_exhausted, got " + j.reason)
+      debug_assert(j.subscription_only, "fb44_revoked pre_turn_exhausted MUST pass subscription_only=true")
+    }
+    _ => panic("expected HandoffPoolJob::Start on pool")
+  }
+
+  // 2. After handoff failure sets cooldown (`handoff_failed_at`), retrying does NOT loop another handoff.
+  let _ = owner.failover.handoff_in_flight.remove("s-fb")
+  let _ = owner.failover.handoff_active_jobs.remove("s-fb")
+  owner.failover.handoff_failed_at.set("s-fb", now)
+  let ok2 = handle_open_failure_failover(Some(w), None, engine, db, owner, row, "s-fb", "turn-fb2", "hi", "unknown session profile", None, 201L, "1.2", now + 1000L)
+  debug_assert(!ok2, "cooldown must prevent re-submitting pre_turn_exhausted in a loop")
+
+  // 3. `try_resume_turn` (`resume_turn_checked`) submits `pre_turn_exhausted` (`subscription_only=true`) when `!fail_on_plan_err`
+  //    and returns `Waiting`; when `fail_on_plan_err=true`, preserves `Err((500, ...))`; when handoff is in flight, returns `Waiting`.
+  let _ = owner.failover.handoff_failed_at.remove("s-fb")
+  let _ = owner.failover.handoff_skip_preturn.remove("s-fb")
+  scope(w, fn(s : Scope) -> Unit {
+    match resume_turn_checked(w, s, engine, db, owner, row, "s-fb", 201L, "go on", fail_on_plan_err=true) {
+      Err((500, _)) => ()
+      _ => panic("fail_on_plan_err=true must still return Err(500), got unexpected outcome")
+    }
+    match resume_turn_checked(w, s, engine, db, owner, row, "s-fb", 201L, "go on", fail_on_plan_err=false) {
+      Ok(ResumeTurnOutcome::Waiting) => ()
+      _ => panic("resume_turn_checked must return Waiting after submitting handoff")
+    }
+    match pool.queue.try_recv() {
+      Ok(Some(Job::HandoffWork(HandoffPoolJob::Start(j)))) => {
+        debug_assert(j.reason == "pre_turn_exhausted" && j.subscription_only, "resume handoff must be pre_turn_exhausted + subscription_only=true")
+      }
+      _ => panic("expected HandoffPoolJob::Start from resume_turn_checked")
+    }
+    // While handoff is still in flight, a replay of resume_turn_checked returns Waiting (never premature TerminalNotice).
+    match resume_turn_checked(w, s, engine, db, owner, row, "s-fb", 201L, "go on", fail_on_plan_err=false) {
+      Ok(ResumeTurnOutcome::Waiting) => ()
+      _ => panic("in-flight handoff must return Waiting on replay, not TerminalNotice")
+    }
+  })
+
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

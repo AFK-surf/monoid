@@ -160,6 +160,26 @@ fn resolve_handoff_connect_host(
   }
 }
 
+fn resolve_handoff_connect_host_for_submit(
+  data : String,
+  ws : String,
+  here : String,
+  cid : String,
+  surface : String,
+  has_hub_connectors : Bool,
+) -> Result[(String, String, String, String, base_codec::Json), String] {
+  match resolve_handoff_connect_host(data, ws, here, cid, surface) {
+    Ok(v) => Ok(v)
+    Err(e) => if has_hub_connectors {
+      // Defer Hub lookup to off-actor `run_cross_station_handoff_job` instead of rejecting with empty `hub_rows`.
+      let (kid, korg) = connect_known_of(cid, here)
+      Ok(("", "", kid, korg, base_codec::json_obj([("workspace", base_codec::json_str(ws))])))
+    } else {
+      Err(e)
+    }
+  }
+}
+
 /// Whether Phase 1 handoff should query live Hub connectors before routing the thread.
 /// Avoids extra Hub RPCs when the directory claim clearly points to another live station.
 fn handoff_should_probe_hub(
@@ -172,7 +192,7 @@ fn handoff_should_probe_hub(
   has_hub_connectors : Bool,
 ) -> Bool {
   if connect_host == station_mesh::HUB_PEER || !has_hub_connectors { return false }
-  if connect_host == here { return true }
+  if connect_host == "" || connect_host == here { return true }
   match host_upkeep::directory_claim_of(data, ws, known_id, known_origin) {
     None => true
     Some(c) => prop(c, "removed") is Bool(true) || field(c, "holder") == station_mesh::HUB_PEER
@@ -184,10 +204,25 @@ fn run_cross_station_handoff_job(w : World, job : CrossStationHandoffJob, sched_
   let plane = match job.plane { Some(p) => p; None => return }
   let job = if handoff_should_probe_hub(job.data, job.ws, job.here, job.connect_host, job.known_id, job.known_origin, plane.has_hub_connectors()) {
     let hub_rows = hub_active_connectors_in(plane, job.ws)
-    match resolve_handoff_connect_host(job.data, job.ws, job.here, job.connect, "", hub_rows~) {
+    let fallback_surf = if job.threads.length() > 0 { job.threads[0].surface } else { "" }
+    match resolve_handoff_connect_host(job.data, job.ws, job.here, job.connect, fallback_surf, hub_rows~) {
       Ok((st, hub_id, _, _, desc)) if st == station_mesh::HUB_PEER && hub_id != "" => {
         let _ = remote_connect_learn(job.data, job.connect, station_mesh::HUB_PEER, desc, wire_id=hub_id)
-        CrossStationHandoffJob::{ ..job, connect_host: station_mesh::HUB_PEER, hub_connect_id: hub_id }
+        CrossStationHandoffJob::{ ..job, connect_host: station_mesh::HUB_PEER, hub_connect_id: hub_id, described_json: base_codec::json_stringify(desc) }
+      }
+      Ok((st, hub_id, _, _, desc)) if job.connect_host == "" => {
+        CrossStationHandoffJob::{ ..job, connect_host: st, hub_connect_id: hub_id, described_json: base_codec::json_stringify(desc) }
+      }
+      Err(err) if job.connect_host == "" => {
+        let outcome = CrossStationHandoffOutcome::{
+          deferred: false, resolved_runtime: "", choice: None, token: job.token, key: job.key, ws: job.ws, reason: job.reason, ok: false, retain_in_flight: false,
+          to: "", to_name: "", target_session: "", target_link: "", handoff_id: "",
+          error: err, threads: job.threads, triggers: job.triggers,
+          turn: job.turn, error_msg: job.error_msg, fail_kind: job.fail_kind, pending_reply: job.pending_reply,
+          subscription_only: job.subscription_only,
+        }
+        if job.box.send(Request::CrossStationHandoffDone(outcome)) { wake() }
+        return
       }
       _ => job
     }
@@ -287,6 +322,9 @@ fn execute_cross_station_handoff_with(
       turn: job.turn, error_msg: job.error_msg, fail_kind: job.fail_kind, pending_reply: job.pending_reply,
       subscription_only: job.subscription_only,
     }
+  }
+  if !job.active_turn && job.connect_host == "" {
+    return fail("connect " + job.connect + " is not described on this station", false)
   }
   // P1-1: mixed-version guard for remote Station connect host — fail closed if host lacks `connectRouteCas`.
   if !job.active_turn && job.connect_host != "" && job.connect_host != job.here && job.connect_host != station_mesh::HUB_PEER {
@@ -785,7 +823,7 @@ fn try_submit_cross_station_handoff(
   let eff_allow_pinned = reason == "manual" && allow_pinned_manual
   let elig = handoff_check_eligibility(db, owner.data, key, home_ws, allow_pinned_manual=eff_allow_pinned, here=here)?
   let cid = elig.threads[0].connect
-  let (connect_host, hub_cid, known_id, known_origin, desc_j) = resolve_handoff_connect_host(owner.data, elig.ws, here, cid, elig.threads[0].surface)?
+  let (connect_host, hub_cid, known_id, known_origin, desc_j) = resolve_handoff_connect_host_for_submit(owner.data, elig.ws, here, cid, elig.threads[0].surface, plane.has_hub_connectors())?
   // P1-6 + Lead-2: read enforced `SchedPolicy` for workspace; fail closed if policy cannot be read.
   let policy_json = match sched_policy_standing(db, elig.ws) {
     Ok(p) => match p.enforced() { Some(ep) => base_codec::json_stringify(ep); None => "" }

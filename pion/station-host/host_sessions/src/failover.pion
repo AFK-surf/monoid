@@ -596,6 +596,7 @@ fn select_profile_across_with_config(
   tried : Array[String],
   strict : Bool,
   only_paid~ : Bool = false,
+  uncapped~ : Bool = false,
   exclude_key~ : String = "", moving~ : Bool = false,
   snap~ : Option[ProfileStatusSnapshot] = None,
   speed~ : String = "", require_ultrafast~ : Bool = false,
@@ -603,7 +604,7 @@ fn select_profile_across_with_config(
 ) -> Result[(String, station_drivers::Profile), String] {
   // (one read of the profiles' checks for the pick on its own runtime and on every other it tries)
   let snap = Some(ProfileStatusSnapshot::given_or_load(snap, db))
-  match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, only_paid=only_paid, exclude_key~, moving~, snap~, speed~, require_ultrafast~, refused~) {
+  match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, only_paid=only_paid, uncapped~, exclude_key~, moving~, snap~, speed~, require_ultrafast~, refused~) {
     Ok(p) => return Ok((runtime, p))
     Err(same_err) => {
       if runtime == "acp" || listed.length() > 0 || model.is_none() { return Err(same_err) }
@@ -618,7 +619,7 @@ fn select_profile_across_with_config(
         for other_rt in rts {
           if other_rt == "" || other_rt == "acp" || !speed_allows_runtime(other_rt, speed.trim(), require_ultrafast) || has_name(seen_rt, other_rt) { continue }
           seen_rt.push(other_rt)
-          match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, other_rt, model, ws, [], tried, true, only_paid=only_paid, exclude_key~, moving~, snap~, speed~, require_ultrafast~, refused~) {
+          match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, other_rt, model, ws, [], tried, true, only_paid=only_paid, uncapped~, exclude_key~, moving~, snap~, speed~, require_ultrafast~, refused~) {
             Ok(p) => return Ok((other_rt, p))
             Err(_) => ()
           }

@@ -408,7 +408,16 @@ fn try_switch_missing_profile_locally(
   let cfg = failover_disk_json(w_opt, owner.data + "/config.json").unwrap_or(base_codec::json_obj([]))
   let home = failover_home_ws(w_opt, owner.data)
   let (eff_listed, strict) = resolve_pool_scope(w_opt, db, cfg, owner.data, rt, model, listed, ws, home, console_only=is_console_only_mode(owner.borrow.share))
-  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, eff_tried, strict, exclude_key=key, moving=false, speed=text_column(row, "speed")) {
+  let speed = text_column(row, "speed")
+  // Prefer a healthy local profile with free concurrency headroom; if all healthy local profiles are
+  // at their concurrency cap, fall back to `uncapped=true` (still enforcing ws, console_only, model,
+  // listed, strict, tried, login, quota, and circuit) so callers can queue cleanly on `cap_queue`
+  // instead of surfacing a misleading `noProfile` error.
+  let picked = match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, eff_tried, strict, exclude_key=key, moving=false, speed~) {
+    Ok(v) => Ok(v)
+    Err(_) => select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, eff_tried, strict, exclude_key=key, moving=false, uncapped=true, speed~)
+  }
+  match picked {
     Ok((next_rt, next_p)) if next_rt != rt || next_p.id != prof_id => {
       if next_rt != rt {
         match switch_session_runtime(db, cfg, key, row, next_rt, next_p.id, now_ms, from=Some(prof_id)) {
@@ -457,8 +466,27 @@ fn handle_open_failure_failover(
   if is_missing_or_disabled_profile_error(err) {
     match try_switch_missing_profile_locally(w_opt, db, owner, row, key, now_ms, tried~) {
       Some(updated) => {
-        let launch = PendingFailover::{ row: updated, turn, prompt, tried, pending, thread_id: tid_live, trigger_ts, on_start, unsupported_from: None }
-        return begin_failover(w_opt, s_opt, engine, db, owner, key, launch, now_ms)
+        // Respect account concurrency caps when the rescued profile is currently full: enqueue on
+        // `cap_queue` and settle the unstarted turn instead of bypassing the cap via `begin_failover`.
+        let cfg = failover_disk_json(w_opt, owner.data + "/config.json").unwrap_or(base_codec::json_obj([]))
+        let home = failover_home_ws(w_opt, owner.data)
+        let next_rt = text_column(updated, "runtime")
+        let next_prof = text_column(updated, "profile")
+        let trig_t = if tid_live > 0L { Some(tid_live) } else { None }
+        match cap_check_and_enqueue(w_opt, db, owner, cfg, home, updated, key, next_rt, next_prof, false, now_ms, trigger_thread=trig_t) {
+          Some(_) => {
+            let launch = PendingFailover::{ row: updated, turn, prompt, tried, pending, thread_id: tid_live, trigger_ts, on_start, unsupported_from: None }
+            return begin_failover(w_opt, s_opt, engine, db, owner, key, launch, now_ms)
+          }
+          None => {
+            settle_waiting_turn(db, owner, key, turn, "aborted", "queued: account at session cap", now_ms)
+            if pending.is_none() && tid_live > 0L {
+              keep_auto(owner, key, text_column(updated, "profile"), ResumeWake(tid_live, station_drivers::GO_ON_AFTER_FAILOVER, false, None, ""))
+              remember_cap_group(owner, updated, key)
+            }
+            return true
+          }
+        }
       }
       None => ()
     }
@@ -466,7 +494,7 @@ fn handle_open_failure_failover(
     if pinned || tried.length() > station_sessions::MODEL_UNSUPPORTED_TRIED_MOST { return false }
     let skip_mark = owner.failover.handoff_skip_preturn.get(key).unwrap_or("")
     if skip_mark != "skip" && handoff_auto_eligible(db, owner, row, key, false, now_ms) {
-      match try_submit_cross_station_handoff(w_opt, db, owner, key, "pre_turn_exhausted", "", now_ms, turn, err, fail_kind, None) {
+      match try_submit_cross_station_handoff(w_opt, db, owner, key, "pre_turn_exhausted", "", now_ms, turn, err, fail_kind, None, subscription_only=true) {
         Ok(_) => {
           owner.release_slot(key)
           settle_waiting_turn(db, owner, key, turn, "aborted", "handoff: profile unavailable locally", now_ms)
