@@ -689,7 +689,15 @@ fn colab_quota_ask(
   account~ : String = "",
   list_ask~ : Option[(String, String, Array[(String, String)], String) -> Result[(Int, String), String]] = None,
 ) -> base_codec::Json {
-  match query_ccu_with_refresh(home, urls, now_ms, ask) {
+  // (whether the last of the asks, each needing the one before, was answered at all)
+  let mut unanswered = false
+  let heard = fn(m : String, u : String, h : Array[(String, String)], b : String) -> Result[(Int, String), String] {
+    let said = ask(m, u, h, b)
+    unanswered = said is Err(_)
+    said
+  }
+  match query_ccu_with_refresh(home, urls, now_ms, heard) {
+    QueryErr(false, _) if unanswered => quota_unreachable(words, now_ms)
     QueryMissingScope => {
       let fs = make_quota("unavailable", [], Some(words.tr("station.colab.missingScope", [])), now_ms)
       fs.push(("signedOut", base_codec::json_bool(true)))

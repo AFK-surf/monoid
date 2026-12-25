@@ -165,20 +165,20 @@ fn env_either(env : Array[(String, String)], upper : String, lower : String) -> 
   }
 }
 
-// The proxy agentEnv names for a station's own request on a profile's behalf (`ops/agent-env.ts` `profileFetch`):
-// uppercase `HTTPS_PROXY`/`ALL_PROXY`/`NO_PROXY` before lowercase, read from config.json at each request.
-pub fn agent_env_egress(cfg : base_codec::Json) -> host_upkeep::EgressProxy { host_upkeep::env_egress(agent_env_of(cfg)) }
+// Where a station's own request on no account's behalf goes out (`ops/agent-env.ts` `profileFetch`), by config.json as it
+// stands: as its agents' programs do.
+pub fn agent_env_egress(cfg : base_codec::Json) -> host_upkeep::EgressProxy { host_upkeep::account_egress(cfg, base_codec::json_null()) }
 
 // `entry`: the profile asked for, whose own variables' proxy goes over agentEnv's as it does for the programs started
 // for it (host_upkeep `account_env_over`, the one place either is layered).
-fn profile_proxy_mode_for_url(w : World, data : String, url : String, entry~ : base_codec::Json = base_codec::json_null()) -> host_connects::HttpProxyMode {
-  if data == "" { return host_connects::HttpProxyMode::UseProcessDefault }
+fn profile_proxy_mode_for_url(w : World, data : String, url : String, entry~ : base_codec::Json = base_codec::json_null()) -> Result[host_connects::HttpProxyMode, String] {
+  if data == "" { return Ok(host_connects::HttpProxyMode::UseProcessDefault) }
   let cfg = disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null())
-  match host_upkeep::egress_via(host_upkeep::account_egress(cfg, entry), url) {
+  Ok(match host_upkeep::account_request_via(data, cfg, entry, url)? {
     (1, proxy) => host_connects::HttpProxyMode::Proxy(proxy)
     (2, _) => host_connects::HttpProxyMode::ExplicitDirect
     _ => host_connects::HttpProxyMode::UseProcessDefault
-  }
+  })
 }
 
 fn no_proxy_covers_any_host(raw_entry : String, hosts : Array[String]) -> Bool {
@@ -689,38 +689,6 @@ fn apply_pool_egress_to_env_map(
   }
 }
 
-/// Applies pool egress proxy routing (plus optional slot `TZ`) to an `Array[(String, String)]` child env (e.g. `copilot_sdk_models_with`).
-fn apply_pool_egress_to_env_pairs(
-  w : Option[World],
-  data : String,
-  profile_id : String,
-  share_id : String,
-  env_pairs : Array[(String, String)],
-  pool_borrowed~ : Option[Bool] = None,
-) -> Result[Unit, String] {
-  if data == "" || (profile_id == "" && share_id == "") { return Ok(()) }
-  let tz = host_upkeep::pool_egress_timezone_for(w, data, profile_id, share_id=share_id)
-  match host_upkeep::pool_egress_for(w, data, profile_id, share_id=share_id, pool_borrowed=pool_borrowed) {
-    host_upkeep::PoolEgressRoute::EgressDefault | host_upkeep::PoolEgressRoute::EgressCgroup(_) => {
-      pool_egress_apply_tz_pairs(env_pairs, tz)
-      Ok(())
-    }
-    host_upkeep::PoolEgressRoute::EgressRefused(why) => Err(why)
-    host_upkeep::PoolEgressRoute::EgressProxy(upstream_url, hosts) => {
-      let proxy_url = host_connects::ensure_pool_egress_upstream_tcp_proxy(upstream_url, hosts)?
-      pool_egress_apply_proxy_env(env_pairs, proxy_url, hosts=hosts)
-      pool_egress_apply_tz_pairs(env_pairs, tz)
-      Ok(())
-    }
-    host_upkeep::PoolEgressRoute::EgressBind(source_ip, _, hosts) => {
-      let proxy_url = host_connects::ensure_pool_egress_tcp_proxy(source_ip, hosts)?
-      pool_egress_apply_proxy_env(env_pairs, proxy_url, hosts=hosts)
-      pool_egress_apply_tz_pairs(env_pairs, tz)
-      Ok(())
-    }
-  }
-}
-
 pub fn profile_http_request(
   w : World,
   stop : host_runtime::CancelToken,
@@ -790,7 +758,8 @@ pub fn profile_http_request(
         }
       }
       host_upkeep::PoolEgressRoute::EgressRefused(why) => return Err(why)
-      host_upkeep::PoolEgressRoute::EgressDefault | host_upkeep::PoolEgressRoute::EgressCgroup(_) => ()
+      host_upkeep::PoolEgressRoute::EgressCgroup(_) => return Err(host_upkeep::egress_cgroup_refusal(data))
+      host_upkeep::PoolEgressRoute::EgressDefault => ()
     }
   }
   host_connects::http_request_cancel_proxy(
@@ -801,7 +770,7 @@ pub fn profile_http_request(
     headers,
     body,
     timeout_ms,
-    profile_proxy_mode_for_url(w, data, url, entry=raw_profile),
+    profile_proxy_mode_for_url(w, data, url, entry=raw_profile)?,
     most~,
   )
 }
