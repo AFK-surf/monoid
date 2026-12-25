@@ -1,102 +1,53 @@
-import "base_codec"
+import "json"
 
-fn jl_parse(text : String) -> base_codec::Json {
-  match base_codec::json_parse(text) {
-    base_codec::JsonParseResult::Ok(j) => j
-    _ => panic("not JSON: " + text)
-  }
+fn jl_run(text : String, fg : String = "", bg : String = "", bold : Bool = false, dim : Bool = false, italic : Bool = false, underline : Bool = false) -> TypedJobLogRun {
+  TypedJobLogRun::{ text, fg, bg, bold, dim, italic, underline }
 }
 
-fn jl_line(n : Int, text : String) -> base_codec::Json {
-  base_codec::json_obj([
-    ("n", base_codec::json_int(n)),
-    ("runs", base_codec::json_arr([base_codec::json_obj([("text", base_codec::json_str(text)), ("fg", base_codec::json_str("2"))])])),
-  ])
+fn jl_view(lines : Option[Rows[TypedJobLogLine]], output_at : Option[Int64] = None, state : Option[String] = None, last : Option[String] = None, said : Option[String] = None) -> TypedJobLogView {
+  TypedJobLogView::{ lines, output_at, state, last, said }
 }
 
-fn jl_value(lines : Array[base_codec::Json]) -> base_codec::Json {
-  base_codec::json_obj([("lines", base_codec::json_arr(lines)), ("said", base_codec::json_str("now")), ("last", base_codec::json_str("x"))])
-}
-
-fn jl_keys(h : BusJson) -> Array[String] {
-  let keys : Array[String] = []
-  match h {
-    BusJson::Obj(fs) => { for f in fs { keys.push(f.0) } }
-    _ => panic("head kind")
-  }
-  keys
-}
-
-test "a job's lines read as the app reads their JSON, every style, a key said twice by its last" {
-  let j = jl_parse(
-    "{\"lines\":[{\"n\":7,\"runs\":[{\"text\":\"a\",\"fg\":\"9\",\"bg\":\"#112233\",\"bold\":true,\"dim\":true,\"italic\":true,\"underline\":true}," +
-    "{\"text\":\"b\",\"fg\":\"#AbCdEf\",\"bold\":false,\"bold\":true,\"dim\":1,\"italic\":\"yes\"},{\"text\":7,\"fg\":3}]}," +
-    "{\"n\":null,\"runs\":[]},{\"n\":8,\"n\":9}],\"said\":\"1 min\",\"last\":\"tail\",\"outputAt\":12}",
+test "jobLog view_text and view_read roundtrip, accept omitted defaults, and roundtrip on the bus" {
+  let v = jl_view(
+    Some(Rows::of([
+      TypedJobLogLine::{ n: 7, runs: Rows::of([jl_run("plain"), jl_run("ok", fg="2", bold=true, dim=true, italic=true, underline=true, bg="#112233")]) },
+    ])),
+    output_at=Some(12L),
+    last=Some("tail"),
+    said=Some("1 min"),
   )
-  let v = typed_job_log_from_base(j, Map::new())
-  if v.lines.length() != 3 { panic("lines") }
-  let l0 = v.lines[0]
-  if l0.n != 7 || l0.runs.length() != 3 { panic("first line") }
-  let a = l0.runs[0]
-  if a.text != "a" || a.fg != "9" || a.bg != "#112233" || !a.bold || !a.dim || !a.italic || !a.underline { panic("run a") }
-  let b = l0.runs[1]
-  if b.text != "b" || b.fg != "#AbCdEf" || b.bg != "" || !b.bold || b.dim || b.italic || b.underline { panic("run b") }
-  let c = l0.runs[2]
-  if c.text != "" || c.fg != "" { panic("run c: not strings read as none") }
-  if v.lines[1].n != 0 || v.lines[1].runs.length() != 0 { panic("a number that is none read as 0") }
-  if v.lines[2].n != 9 { panic("a number said twice read by its last") }
-  if jl_keys(v.head) != ["said", "last", "outputAt"] { panic("head keys") }
-}
-
-test "a job's value without lines (one line asked) reads none, its head whole" {
-  let v = typed_job_log_from_base(jl_parse("{\"said\":\"s\",\"last\":\"l\"}"), Map::new())
-  if v.lines.length() != 0 || jl_keys(v.head) != ["said", "last"] { panic("no lines") }
-  let nan = typed_job_log_from_base(base_codec::json_obj([("lines", base_codec::json_arr([base_codec::json_obj([("n", base_codec::Json::Num(0.0 / 0.0, ""))])]))]), Map::new())
-  if nan.lines[0].n != 0 { panic("NaN n") }
-}
-
-test "a line more reads that line alone, a line gone let go of" {
-  let memo : Map[Int, (base_codec::Json, TypedJobLogLine)] = Map::new()
-  let rows : Array[base_codec::Json] = []
-  for i in 0..<400 { rows.push(jl_line(i, "line " + i.to_string())) }
-  let first = typed_job_log_from_base(jl_value(rows), memo)
-  // (the window rolls on by one: line 0 gone, line 400 come; the core's shared value keeps the others as they were)
-  let next : Array[base_codec::Json] = []
-  for i in 1..<400 { next.push(rows[i]) }
-  next.push(jl_line(400, "line 400"))
-  let second = typed_job_log_from_base(jl_value(next), memo)
-  let mut kept = 0
-  for i in 0..<399 {
-    if physical_equal(second.lines[i], first.lines[i + 1]) { kept += 1 }
+  let text = view_text(TypedView::JobLog(v)).1
+  match view_read("jobLog", text) {
+    Some(TypedView::JobLog(got)) => if !typed_job_log_same(got, v) { panic("roundtrip differs: " + text) }
+    _ => panic("roundtrip failed: " + text)
   }
-  if kept != 399 { panic("kept " + kept.to_string()) }
-  if second.lines[399].n != 400 || second.lines[399].runs[0].text != "line 400" { panic("the new line") }
-  if memo.length() != 400 || memo.get(0) is Some(_) { panic("a line gone still kept") }
-  if typed_job_log_same(first, second) { panic("the same though a line came") }
-  let third = typed_job_log_from_base(jl_value(next), memo)
-  if !typed_job_log_same(second, third) { panic("not the same though nothing changed") }
-  let fourth = typed_job_log_from_base(base_codec::json_obj([("lines", base_codec::json_arr(next)), ("said", base_codec::json_str("later"))]), memo)
-  if typed_job_log_same(third, fourth) { panic("the same though its head changed") }
-  // (a line read again of equal JSON says the same, not the very line)
-  let again = typed_job_log_from_base(jl_value([jl_line(5, "line 5")]), Map::new())
-  if physical_equal(again.lines[0], first.lines[5]) || !typed_job_log_line_same(again.lines[0], first.lines[5]) { panic("line same") }
-  if typed_job_log_line_same(again.lines[0], first.lines[6]) { panic("another line the same") }
-}
-
-test "a job's view crosses the bus typed and is let go of on the core's thread" {
+  // Omitted defaults and unknown fields are accepted.
+  match view_read("jobLog", "{\"lines\":[{\"n\":0,\"runs\":[{\"text\":\"a\",\"extra\":1}],\"extra\":2}],\"extra\":3}") {
+    Some(TypedView::JobLog(got)) => {
+      if got.output_at.is_some() || got.state.is_some() { panic("omitted opts") }
+      match got.lines { Some(ls) if ls.items.length() == 1 && ls.items[0].runs.items[0].fg == "" && !ls.items[0].runs.items[0].bold => (); _ => panic("default run opts") }
+    }
+    _ => panic("omitted defaults failed")
+  }
+  for bad in [
+    "{\"lines\":[{\"runs\":[]}]}",
+    "{\"lines\":[{\"n\":0,\"runs\":[{\"fg\":\"2\"}]}]}",
+  ] {
+    if view_read("jobLog", bad) is Some(_) { panic("accepted invalid jobLog: " + bad) }
+  }
+  // Native bus roundtrip preserves physical identity and releases cleanly.
   let gen = enable(typed=true)
-  let snap = typed_job_log_from_base(jl_value([jl_line(1, "x")]), Map::new())
-  let mark = send(gen, CoreBusFrame::{ kind: CoreFrameKind::Typed(9L, TypedView::JobLog(snap)), conn: Some(1L), auth_gen: None, vault_gen: None })
+  let mark = send(gen, CoreBusFrame::{ kind: CoreFrameKind::Typed(9L, TypedView::JobLog(v)), conn: Some(1L), auth_gen: None, vault_gen: None })
   let seq = match parse_marker(mark) { Some(m) => m.1; None => panic("marker") }
   match take(gen, seq) {
-    Some(f) =>
-    match f.kind {
-      CoreFrameKind::Typed(9L, TypedView::JobLog(s)) => if !physical_equal(s, snap) { panic("another view") }
+    Some(f) => match f.kind {
+      CoreFrameKind::Typed(9L, TypedView::JobLog(s)) => if !physical_equal(s, v) { panic("another view") }
       _ => panic("kind")
     }
     None => panic("not taken")
   }
-  release_view(TypedView::JobLog(snap))
+  release_view(TypedView::JobLog(v))
   if released() != 1 { panic("not released") }
   drain_trash()
   disable()

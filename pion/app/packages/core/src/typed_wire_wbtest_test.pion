@@ -259,24 +259,22 @@ test "typed views no subscription holds are let go of past the most kept, and al
 }
 
 ///|
-test "a job's output taken typed: its value what it says beside its lines, its lines found by that value" {
+test "a job's output taken typed: a mark whose struct holds its fields and lines" {
   serve(fn(_) { }) |> ignore
   tw_on()
   tw_auth()
   let s = client.subscribe("jobLog")
-  let j = base_codec::json_obj([
-    ("lines", base_codec::json_arr([base_codec::json_obj([("n", base_codec::json_int(3)), ("runs", base_codec::json_arr([base_codec::json_obj([("text", base_codec::json_str("hi"))])]))])])),
-    ("said", base_codec::json_str("now")),
-    ("last", base_codec::json_str("hi")),
-  ])
-  let snap = core_bus::typed_job_log_from_base(j, Map::new())
+  guard core_bus::view_read("jobLog", "{\"lines\":[{\"n\":3,\"runs\":[{\"text\":\"hi\"}]}],\"said\":\"now\",\"last\":\"hi\"}") is Some(core_bus::TypedView::JobLog(snap)) else { panic("no jobLog view") }
   let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::JobLog(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
   if !receive_said(mark, Option::None) { panic("not taken") }
-  guard s.value is Some(head) else { panic("no value") }
-  if head.stringify() != "{\"said\":\"now\",\"last\":\"hi\"}" { panic("its head: " + head.stringify()) }
+  guard s.value is Some(head) && head is codec::Json::String(_) else { panic("expected view mark") }
   match typed_of(head) {
-    Some(core_bus::TypedView::JobLog(v)) => if !physical_equal(v, snap) || v.lines[0].n != 3 { panic("another view") }
-    _ => panic("its lines not found by its value")
+    Some(core_bus::TypedView::JobLog(v)) =>
+    match v.lines {
+      Some(ls) if physical_equal(v, snap) && ls.items[0].n == 3 && v.said == Some("now") && v.last == Some("hi") => ()
+      _ => panic("wrong lines or fields")
+    }
+    _ => panic("its lines not found by its mark")
   }
   tw_off()
   serve_end()

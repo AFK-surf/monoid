@@ -1,11 +1,10 @@
-// A job's output (`jobLog`) as it crosses typed (`CoreFrameKind::Typed`): each line read once on the core's thread
-// into its number and runs, as sfbase's `term_line` reads its JSON (`bfield`'s reading of a field), beside what the
-// output says (`head`: the value without `lines`). A line the same JSON as the one read last for its number
-// (`physical_equal`, as the core's shared values keep a line no change touched) is taken as read (`memo`).
+// A job's output (`jobLog`) as a view struct (`shared/shapes/history.ts`): made directly by `present`/`sync`, sent
+// whole as `CoreEvent::View` to native hosts, and normalized in `protocol` to `CoreEvent::Value` + `diff_keyed` on
+// JSON wires (Web Wasm / TUI / `core_gate budgets`).
 
-import "base_codec"
+import "json"
 
-/// A run of a line (sfbase `term_line`'s fields).
+/// A run of a line (sfbase `term_line_typed`'s fields); empty/false style fields are omitted on the wire.
 #derive(Eq)
 pub struct TypedJobLogRun {
   pub text : String
@@ -17,70 +16,118 @@ pub struct TypedJobLogRun {
   pub underline : Bool
 }
 
+pub impl json::WriteJson for TypedJobLogRun {
+  fn write_json(self : TypedJobLogRun, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"text\":")
+    json::write_json_string(sb, self.text)
+    if self.fg != "" { sb.write_string(",\"fg\":"); json::write_json_string(sb, self.fg) }
+    if self.bg != "" { sb.write_string(",\"bg\":"); json::write_json_string(sb, self.bg) }
+    if self.bold { sb.write_string(",\"bold\":true") }
+    if self.dim { sb.write_string(",\"dim\":true") }
+    if self.italic { sb.write_string(",\"italic\":true") }
+    if self.underline { sb.write_string(",\"underline\":true") }
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedJobLogRun {
+  fn read_json(r : json::Reader) -> Result[TypedJobLogRun, json::DecodeError] {
+    r.begin_object()?
+    let mut text = ""
+    let mut fg = ""
+    let mut bg = ""
+    let mut bold = false
+    let mut dim = false
+    let mut italic = false
+    let mut underline = false
+    let mut has_text = false
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "text" => { text = json::at_key(r.read_string(), k)?; has_text = true }
+        "fg" => fg = json::at_key(r.read_string(), k)?
+        "bg" => bg = json::at_key(r.read_string(), k)?
+        "bold" => bold = json::at_key(r.read_bool(), k)?
+        "dim" => dim = json::at_key(r.read_bool(), k)?
+        "italic" => italic = json::at_key(r.read_bool(), k)?
+        "underline" => underline = json::at_key(r.read_bool(), k)?
+        _ => r.skip_value()?
+      }
+    }
+    if !has_text { return Err(r.missing_key("text")) }
+    Ok(TypedJobLogRun::{ text, fg, bg, bold, dim, italic, underline })
+  }
+}
+
 /// A line of a job's output: its number (the key it is drawn by) and its runs.
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedJobLogLine {
   pub n : Int
-  pub runs : ImmArray[TypedJobLogRun]
+  pub runs : Rows[TypedJobLogRun]
 }
 
-/// A job's output read typed, with the value without its `lines`.
+/// A job's output as `shared/shapes/history.ts` `JobLogView` defines it (no `BusJson` head); `None` fields are omitted.
+#derive(Eq)
 pub struct TypedJobLogView {
-  pub lines : ImmArray[TypedJobLogLine]
-  pub head : BusJson
+  pub lines : Option[Rows[TypedJobLogLine]]
+  pub output_at : Option[Int64]
+  pub state : Option[String]
+  pub last : Option[String]
+  pub said : Option[String]
 }
 
-fn typed_job_log_line(l : base_codec::Json, n : Int) -> TypedJobLogLine {
-  let runs : Array[TypedJobLogRun] = []
-  for r in bitems(Some(l), "runs") {
-    let rv = Some(r)
-    runs.push(TypedJobLogRun::{
-      text: btext(rv, "text"),
-      fg: btext(rv, "fg"),
-      bg: btext(rv, "bg"),
-      bold: bflag(rv, "bold"),
-      dim: bflag(rv, "dim"),
-      italic: bflag(rv, "italic"),
-      underline: bflag(rv, "underline"),
-    })
+pub impl json::WriteJson for TypedJobLogView {
+  fn write_json(self : TypedJobLogView, sb : StringBuilder) -> Unit {
+    let start = sb.length() + 1
+    sb.write_char('{')
+    match self.lines { Some(ls) => { sb.write_string("\"lines\":"); ls.write_json(sb) }; None => () }
+    match self.output_at { Some(at) => { if sb.length() > start { sb.write_char(',') }; sb.write_string("\"outputAt\":" + at.to_string()) }; None => () }
+    match self.state { Some(s) => { if sb.length() > start { sb.write_char(',') }; sb.write_string("\"state\":"); json::write_json_string(sb, s) }; None => () }
+    match self.last { Some(s) => { if sb.length() > start { sb.write_char(',') }; sb.write_string("\"last\":"); json::write_json_string(sb, s) }; None => () }
+    match self.said { Some(s) => { if sb.length() > start { sb.write_char(',') }; sb.write_string("\"said\":"); json::write_json_string(sb, s) }; None => () }
+    sb.write_char('}')
   }
-  TypedJobLogLine::{ n, runs: runs.take_imm() }
 }
 
-/// The `jobLog` value `j` read typed, a line read again only where it is not the JSON read last for its number
-/// (`memo`, left holding the lines of `j` alone, so a line gone from the output is let go of).
-pub fn typed_job_log_from_base(j : base_codec::Json, memo : Map[Int, (base_codec::Json, TypedJobLogLine)]) -> TypedJobLogView {
-  let rows = bitems(Some(j), "lines")
-  let lines : Array[TypedJobLogLine] = Array::with_capacity(rows.length())
-  let next : Array[(Int, base_codec::Json, TypedJobLogLine)] = Array::with_capacity(rows.length())
-  for l in rows {
-    let n = bnumber(Some(l), "n").to_int()
-    let line = match memo.get(n) {
-      Some((was, t)) if physical_equal(was, l) => t
-      _ => typed_job_log_line(l, n)
+pub impl json::FromJson for TypedJobLogView {
+  fn read_json(r : json::Reader) -> Result[TypedJobLogView, json::DecodeError] {
+    r.begin_object()?
+    let mut lines : Option[Rows[TypedJobLogLine]] = None
+    let mut output_at : Option[Int64] = None
+    let mut state : Option[String] = None
+    let mut last : Option[String] = None
+    let mut said : Option[String] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "lines" => lines = if r.take_null() { None } else { Some(json::at_key(Rows::read_json(r), k)?) }
+        "outputAt" => output_at = if r.take_null() { None } else { Some(json::at_key(r.read_int_in(-9007199254740991L, 9007199254740991L, "I54"), k)?) }
+        "state" => state = json::at_key(json::read_option(r), k)?
+        "last" => last = json::at_key(json::read_option(r), k)?
+        "said" => said = json::at_key(json::read_option(r), k)?
+        _ => r.skip_value()?
+      }
     }
-    lines.push(line)
-    next.push((n, l, line))
+    Ok(TypedJobLogView::{ lines, output_at, state, last, said })
   }
-  memo.clear()
-  for e in next {
-    memo.set(e.0, (e.1, e.2))
-  }
-  TypedJobLogView::{ lines: lines.take_imm(), head: head_of_value(j, ["lines"]) }
 }
 
 /// Whether two lines say the same: the same number and runs.
-pub fn typed_job_log_line_same(a : TypedJobLogLine, b : TypedJobLogLine) -> Bool { physical_equal(a, b) || a == b }
+pub fn typed_job_log_line_same(a : TypedJobLogLine, b : TypedJobLogLine) -> Bool {
+  physical_equal(a, b) || a == b
+}
 
-/// Whether `a` and `b` show the same: the same lines (as read, `physical_equal`), the same of everything else.
+/// Whether `a` and `b` show the same: `physical_equal` fast path on line lists and lines, else structural equality.
 pub fn typed_job_log_same(a : TypedJobLogView, b : TypedJobLogView) -> Bool {
-  if a.lines.length() != b.lines.length() {
-    return false
-  }
-  for i in 0..<a.lines.length() {
-    if !physical_equal(a.lines[i], b.lines[i]) {
-      return false
+  if a.output_at != b.output_at || a.state != b.state || a.last != b.last || a.said != b.said { return false }
+  match (a.lines, b.lines) {
+    (None, None) => true
+    (Some(la), Some(lb)) => {
+      if physical_equal(la.items, lb.items) { return true }
+      if la.items.length() != lb.items.length() { return false }
+      for i in 0..<la.items.length() { if !typed_job_log_line_same(la.items[i], lb.items[i]) { return false } }
+      true
     }
+    _ => false
   }
-  bus_json_equal(a.head, b.head)
 }
