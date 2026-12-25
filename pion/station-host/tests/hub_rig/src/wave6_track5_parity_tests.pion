@@ -129,7 +129,7 @@ fn suite_wave6_context_lower_cap(w : World) -> Unit {
     // Case 1 (context.test.ts:92-107): idle session holding 627,800 tokens; lowering cap to 300,000
     // immediately triggers compaction and preserves context_before=0 until compaction completes.
     seed_context_usage(rig, key, tid, 627800.0, "held-627800")
-    let set_rep = rig.http(host_sessions::Command::Settings(key, base_codec::json_stringify(base_codec::json_obj([("context", base_codec::json_int(300000))]))))
+    let set_rep = rig.http(host_sessions::Command::Settings(key, base_codec::json_stringify(base_codec::json_obj([("context", base_codec::json_int(300000))])), ""))
     rig_assert(set_rep.status == 200, "Settings lower cap 200: " + set_rep.body)
 
     let tc = rig.wait_turn()
@@ -159,7 +159,7 @@ fn suite_wave6_context_lower_cap(w : World) -> Unit {
     rig_assert(rig.send_message(tid, "running turn").status == 200, "send running turn")
     let t2 = rig.wait_turn()
     t2.mark_written()
-    let set_rep2 = rig.http(host_sessions::Command::Settings(key, base_codec::json_stringify(base_codec::json_obj([("context", base_codec::json_int(200000))]))))
+    let set_rep2 = rig.http(host_sessions::Command::Settings(key, base_codec::json_stringify(base_codec::json_obj([("context", base_codec::json_int(200000))])), ""))
     rig_assert(set_rep2.status == 200, "Settings lower cap during turn 200: " + set_rep2.body)
     rig_assert(rig.session_field(key, "context_before") == "300000", "context_before keeps previous cap 300000 while running: " + rig.session_field(key, "context_before"))
     let _ = rig.mcp_ok(t2.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("done 2"))]))

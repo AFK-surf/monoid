@@ -7,7 +7,6 @@
 
 import "station_common"
 
-pub let AIRPLAY_DEFAULT_TTL_MS : Int64 = 300000.to_int64() // 5 * 60_000
 pub let AIRPLAY_MAX_JSON_BYTES : Int = 1048576
 pub let AIRPLAY_MAX_AUDIO_BYTES : Int = 104857600 // 100 MB
 
@@ -81,57 +80,6 @@ pub fn safe_audio_ext(filename : String) -> String {
   ext
 }
 
-pub struct AirPlayPairStep {
-  pub pair_id : String
-  pub done : Bool
-  pub step : Int
-  pub total : Int
-  pub protocol : Option[String]
-  pub device_provides_pin : Bool
-  pub protocols : Array[String]
-  pub paired_protocols : Array[String]
-}
-
-pub struct CompletedAirPlayPairing {
-  pub identifier : String
-  pub address : Option[String]
-  pub name : Option[String]
-  pub model : Option[String]
-  pub protocols : Array[String]
-  pub credentials : Array[(String, String)]
-}
-
-struct AirPlayPairSession {
-  pair_id : String
-  ws : String
-  identifier : String
-  address : Option[String]
-  name : Option[String]
-  model : Option[String]
-  protocols : Array[String]
-  mut index : Int
-  mut pair_token : Option[String]
-  mut device_provides_pin : Bool
-  mut paired_protocols : Array[String]
-  mut credentials : Array[(String, String)]
-  mut completed : Bool
-  mut expires_at_ms : Int64
-}
-
-pub struct AirPlayPairingManager {
-  ttl_ms : Int64
-  mut sessions : Array[AirPlayPairSession]
-  mut next_id : Int
-}
-
-pub fn AirPlayPairingManager::new(ttl_ms : Int64) -> AirPlayPairingManager {
-  AirPlayPairingManager::{
-    ttl_ms: if ttl_ms > 0.to_int64() { ttl_ms } else { AIRPLAY_DEFAULT_TTL_MS },
-    sessions: [],
-    next_id: 1,
-  }
-}
-
 /// Validate an AirPlay `/action` request payload; rejects `stream_audio` on `/action`.
 pub fn validate_airplay_action(action : String) -> Result[String, AirPlayError] {
   let trimmed = station_common::trim_ascii(action)
@@ -145,16 +93,4 @@ pub fn validate_airplay_action(action : String) -> Result[String, AirPlayError] 
     return Err(AirPlayError::{ code: "unknown_action", message: "unsupported action: " + trimmed })
   }
   Ok(trimmed)
-}
-
-pub fn AirPlayPairingManager::close_all(self : AirPlayPairingManager) -> Array[String] {
-  let tokens : Array[String] = []
-  for i in 0..<self.sessions.length() {
-    match self.sessions[i].pair_token {
-      Some(tok) => tokens.push(tok)
-      None => ()
-    }
-  }
-  self.sessions = []
-  tokens
 }

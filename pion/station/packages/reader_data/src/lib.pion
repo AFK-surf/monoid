@@ -1,5 +1,5 @@
 // 1:1 port of `station/mb/src/reader/main.mbt` lines 1-230, 1260-1271 (`--data <dir>`).
-// Exports `Reader`, `Answer`, `ReadResult`, `moved`, `say_answer`, and `run_data` for both
+// Exports `Reader`, `Answer`, `ReadResult`, `moved`, and `run_data` for both
 // `--data` and W7-G `--serve`.
 
 import "base_codec"
@@ -438,18 +438,6 @@ pub fn Reader::read_text(
   }
 }
 
-/// Lossless read entrypoint for `W7-G` (`--serve`): executes `op` in a read snapshot,
-/// discards `ReadSignals` (not used by `--serve`), and returns the exact wire JSON string
-/// without any lossy re-parse of `usage`.
-pub fn Reader::read_text_for_serve(
-  self : Reader,
-  op : String,
-  ask : base_codec::Json,
-) -> Result[String, readops_core::ReadError] {
-  let signals = readops_core::ReadSignals::new()
-  self.read_text(op, ask, signals)
-}
-
 /// Pure parsed/classified ask line (testable without native SQLite/shell linking).
 pub enum AskKind {
   Checkpoint(base_codec::Json, Bool)
@@ -580,10 +568,6 @@ fn Reader::data_answer(self : Reader, kind : AskKind, attach_us : Array[Int64]) 
 /// raw UTF-8 body bytes untouched) and `client.say_line` for error responses (`main.mbt:106-116`).
 /// A read that took this long says the statements of the most steps in it (`sql`, logged with it: station/src/read/pool.ts).
 pub let READ_SLOW_US : Int64 = 200000L
-
-pub fn say_answer(client : builders_core::ShellClient, ans : Answer, sql : String = "") -> Bool {
-  say_data_answer(client, ans, sql, -1L, -1L, -1L)
-}
 
 // Build the same header for stdout on success and for the refusal line on failure.
 // A success carries its UTF-8 byte count last, including for an empty body.

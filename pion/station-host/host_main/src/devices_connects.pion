@@ -132,6 +132,7 @@ fn resolve_session_chat_dir(data : String, chat_key : String) -> Option[String] 
 }
 
 extern "C" fn mkdir(path : Ptr, mode : Int) -> Int
+
 extern "C" fn unlink(path : Ptr) -> Int
 extern "C" fn rmdir(path : Ptr) -> Int
 extern "C" fn open(path : Ptr, flags : Int, mode : Int) -> Int

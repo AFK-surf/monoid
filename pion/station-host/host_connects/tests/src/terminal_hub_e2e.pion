@@ -403,9 +403,7 @@ fn test_terminal_hub_channel_gate_spectate_and_reconnect(w : World, base : Strin
             _ => host_connects::TerminalViewer::{ name: "", email: "", workspace: "", read_only: true }
           }
         }
-        host_connects::ConnectsRoutes::new(h.clone(), viewer_of)
-        .with_offered(fn() -> Bool { offered_flag.load() != 0 })
-        .register(routes)
+        mount_terminals(routes, h.clone(), viewer_of, offered=fn() -> Bool { offered_flag.load() != 0 })
         let _ = host_http::serve_routes(w, None, http_tok, listener, host_http::Door::Admin, inbox, fn() -> String { "{}" }, ready, routes)
         inbox.stop()
       })

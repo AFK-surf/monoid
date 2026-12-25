@@ -46,10 +46,6 @@ fn bytes_to_string_raw(b : Bytes) -> String {
   b.to_string()
 }
 
-pub fn sha256_bytes(data : Bytes) -> Bytes {
-  crypto::sha256(data)
-}
-
 pub fn sha256_hex_str(s : String) -> String {
   crypto::sha256_hex(s.to_bytes())
 }
@@ -589,25 +585,6 @@ pub fn vault_reset_history_ok(
   vault::vault_reset_history_ok(ws, sub, p.genesis, signers, raw, vault_crypto_with(verify_fn))
 }
 
-/// Cryptographic self-signature check for a historical `vault.reset` record whose `to` chain has since retired.
-pub fn vault_reset_sig_ok(
-  raw : form::Json,
-  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
-) -> Bool {
-  let text = match vault::vault_reset_text(raw) {
-    Ok(t) => t
-    Err(_) => return false
-  }
-  let prefix = "stillfail-vault-reset/1\n"
-  if !text.starts_with(prefix) { return false }
-  let body_canon = text.slice(prefix.length(), text.length())
-  let sig = match form::json_field(Some(raw), "sig") {
-    Some(s) => s
-    None => return false
-  }
-  record_sig_valid_with(sig, "stillfail-vault-reset/1", body_canon, verify_fn)
-}
-
 /// Validate a `vault.reset` record against a single-person `lock::LockState`.
 pub fn vault_reset_ok_for_lock(
   to_lock : lock::LockState,
@@ -633,10 +610,6 @@ pub fn vault_reset_ok_for_lock(
 }
 
 // ── High-level lock & form wrappers (1:1 with `shared/lock.ts` and `lock-form.ts`) ──
-
-pub fn canonical(v : form::Json) -> Result[String, String] {
-  form::canonical(v)
-}
 
 pub fn entry_hash(e : form::Json) -> Result[String, lock::LockError] {
   lock::entry_hash(e, lock_crypto())

@@ -398,8 +398,11 @@ test "parity(vault-held-bounded): Secrets.carry preserves session order, prunes 
   debug_assert(after.held_for_session("other", 11L) == ["other"], "other session intact")
 
   // Drop the two live grants: exhausted one-use grant STILL keeps holds_session("s") == true while held_for_session == []!
-  let _ = after.revoke_locked("w", "alice", station_vault::lock_view_of(lock_state), "first_live")
-  let _ = after.revoke_locked("w", "alice", station_vault::lock_view_of(lock_state), "second_live")
+  for id in ["first_live", "second_live"] {
+    let k = held_key("w", id)
+    after.held.with_lock(fn(entries) { let _ = entries.remove(k) })
+    after.unindex_held_grant(k, "s")
+  }
   debug_assert(after.holds_session("s"), "exhausted one-use retains holds_session until end_session")
   debug_assert(after.held_for_session("s", 11L) == [], "exhausted one-use excluded from active held_for_session")
 

@@ -187,13 +187,12 @@ test "profile_status patch T5 production usage and quota writes and rollback" (w
     direct_ack: 0,
     compact: false,
   })
-  let tokens = TokenQuotas::new()
   let tok_fn = fn(id : String) -> Option[String] { if id == "cc" { Some(tok_cc) } else { None } }
 
   let start_ms = 1800000000000L
   let _ = pspc_rows(db)
   let raw_20 = "{\"rateLimitType\":\"five_hour\",\"utilization\":0.20,\"status\":\"allowed\"}"
-  sched_must(match keep_usage_at(db, owner, tokens, "chat:pqh", "t-pqh", gen_cc, raw_20, start_ms + 60000L, tok_fn) { Ok(Some(("cc", _))) => true; _ => false }, "first reading kept")
+  sched_must(match keep_usage_actor_at(db, owner, door, "chat:pqh", "t-pqh", gen_cc, raw_20, start_ms + 60000L, start_ms + 60000L, tok_fn) { Ok(Some(("cc", _, _))) => true; _ => false }, "first reading kept")
   patch_oracle(db, oracle, 1, 0)
   let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
   let (ticket, _) = door.tokens.begin_quota("cc")

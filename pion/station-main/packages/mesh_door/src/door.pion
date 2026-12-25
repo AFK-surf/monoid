@@ -7,7 +7,6 @@ import "base_codec"
 import "mesh_wire"
 
 pub let REFUSED_CLOSE_MS : Int64 = 200.to_int64()
-pub let MAX_MESH_SCOPES : Int = 32
 pub let BACKUP_KEEP_ALIVE_MS : Int = 15000
 pub let BACKUP_IDLE_MS : Int = 45000
 
@@ -97,13 +96,6 @@ pub fn DoorConn::new(
     next_expiry_ms: None,
     control: mesh_wire::LineStreamReader::new(max_line=max_head),
     streams: Map::new(),
-  }
-}
-
-pub fn DoorConn::is_awaiting_hello(self : DoorConn) -> Bool {
-  match self.phase {
-    DoorPhase::AwaitingHello => true
-    _ => false
   }
 }
 
@@ -400,14 +392,6 @@ pub fn DoorConn::poll_deadlines(
 
 // ── Front control-socket NDJSON replies (`front.sock`) ──
 
-pub enum FrontReply {
-  Ok(Int64, base_codec::Json)
-  Err(Int64, String)
-  MeshScopesEvent(base_codec::Json)
-  StreamNotHandedEvent(Int64, Int64, String)
-  Ignored
-}
-
 // ── Direct iroh shell call envelope builders (aligned 1:1 with `client/shell/src/iroh_ops.rs`) ──
 
 pub struct ShellEnvelope {
@@ -430,47 +414,6 @@ fn alpns_hex_json(alpns : Array[String]) -> base_codec::Json {
     out.push(base_codec::json_str(base_codec::hex_encode(alpns[i].to_bytes())))
   }
   base_codec::json_arr(out)
-}
-
-/// Build `iroh.bind` shell call: 32-byte secret key goes in binary `bytes` payload,
-/// ALPNs are hex-encoded in `args.alpns` (`client/shell/src/iroh_ops.rs:629,650`).
-pub fn direct_iroh_bind(
-  secret_key : Bytes,
-  alpns : Array[String],
-  relay_urls : Array[String],
-  discovery : Bool,
-  dht : Bool,
-  congestion : String,
-  bind_addr : Option[String] = None,
-  relay_only : Bool = false,
-  relay_token : String = "",
-  backup_slow : Bool = true,
-) -> ShellEnvelope {
-  let fields : Array[(String, base_codec::Json)] = [
-    ("alpns", alpns_hex_json(alpns)),
-    ("relayUrls", str_arr_json(relay_urls)),
-    ("discovery", base_codec::json_bool(discovery)),
-    ("dht", base_codec::json_bool(dht)),
-    ("congestion", base_codec::json_str(congestion)),
-    ("relayOnly", base_codec::json_bool(relay_only)),
-  ]
-  match bind_addr {
-    Some(addr) => fields.push(("bindAddr", base_codec::json_str(addr)))
-    None => ()
-  }
-  // (the relay token the endpoint gives every relay from its first connect; none when empty)
-  if relay_token.length() > 0 {
-    fields.push(("relayToken", base_codec::json_str(relay_token)))
-  }
-  if backup_slow {
-    fields.push(("backupKeepAliveMs", base_codec::json_int(BACKUP_KEEP_ALIVE_MS)))
-    fields.push(("backupIdleMs", base_codec::json_int(BACKUP_IDLE_MS)))
-  }
-  ShellEnvelope::{
-    op: "iroh.bind",
-    args: base_codec::json_obj(fields),
-    bytes: Some(secret_key),
-  }
 }
 
 pub fn direct_iroh_close(endpoint_id : Int64, forget : Bool = true) -> ShellEnvelope {

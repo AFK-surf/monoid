@@ -63,7 +63,7 @@ fn suite_multi_workspace_agents(w : World) -> Unit {
     // Changing W2 session `k2` to withheld `cc2` via Settings MUST be refused!
     let bad_set = rig.http(host_sessions::Command::Settings(k2, base_codec::json_stringify(base_codec::json_obj([
       ("profile", base_codec::json_str("cc2")),
-    ]))))
+    ])), ""))
     rig_assert(bad_set.status >= 400, "W2 Settings to withheld cc2 refused: status=" + bad_set.status.to_string())
 
     // Start turns in W1 and W2 and verify MCP `chat_list` & `chat_read` isolate workspaces strictly!
@@ -104,21 +104,21 @@ fn suite_context_compact(w : World) -> Unit {
     let (key, tid) = rig.open_chat(runtime="claude", title="ctx-test")
 
     // Reject values below the Claude minimum or above the signed integer range.
-    let too_small = rig.http(host_sessions::Command::Settings(key, base_codec::json_stringify(base_codec::json_obj([("context", base_codec::json_int(50000))]))))
+    let too_small = rig.http(host_sessions::Command::Settings(key, base_codec::json_stringify(base_codec::json_obj([("context", base_codec::json_int(50000))])), ""))
     rig_assert(too_small.status == 400, "context < 100000 rejected: " + too_small.status.to_string())
-    let too_big = rig.http(host_sessions::Command::Settings(key, "{\"context\":2147483648}"))
+    let too_big = rig.http(host_sessions::Command::Settings(key, "{\"context\":2147483648}", ""))
     rig_assert(too_big.status == 400, "context beyond Int32 rejected: " + too_big.status.to_string())
 
-    let large = rig.http(host_sessions::Command::Settings(key, "{\"context\":20000000}"))
+    let large = rig.http(host_sessions::Command::Settings(key, "{\"context\":20000000}", ""))
     rig_assert(large.status == 200, "context 20000000 accepted: " + large.body)
     rig_assert(rig.session_field(key, "context") == "20000000", "large context persisted")
 
     // Valid context cap (200_000) persists in SQLite; null clears it.
-    let ok_cap = rig.http(host_sessions::Command::Settings(key, base_codec::json_stringify(base_codec::json_obj([("context", base_codec::json_int(200000))]))))
+    let ok_cap = rig.http(host_sessions::Command::Settings(key, base_codec::json_stringify(base_codec::json_obj([("context", base_codec::json_int(200000))])), ""))
     rig_assert(ok_cap.status == 200, "context 200000 accepted: " + ok_cap.body)
     rig_assert(rig.session_field(key, "context") == "200000", "DB context=200000: " + rig.session_field(key, "context"))
 
-    let clr_cap = rig.http(host_sessions::Command::Settings(key, base_codec::json_stringify(base_codec::json_obj([("context", base_codec::json_null())]))))
+    let clr_cap = rig.http(host_sessions::Command::Settings(key, base_codec::json_stringify(base_codec::json_obj([("context", base_codec::json_null())])), ""))
     rig_assert(clr_cap.status == 200, "context null accepted")
     rig_assert(rig.session_field(key, "context") == "", "DB context cleared to NULL")
 

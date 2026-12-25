@@ -79,14 +79,6 @@ pub enum HubCmd {
   PtyEnded(String, Bool, Option[Int], Option[String], Channel[Unit])
 }
 
-pub struct TerminalsHub {
-  cmds : Channel[HubCmd]
-}
-
-fn TerminalsHub::new() -> TerminalsHub {
-  TerminalsHub::{ cmds: Channel::new(256) }
-}
-
 fn own_str(s : String) -> String {
   let sb = StringBuilder()
   sb.write_string(s)
@@ -135,7 +127,6 @@ fn run_terminals_hub_pump(
   w : World,
   hub_cmds : Channel[HubCmd],
   data_dir : String,
-  _connects_box : host_runtime::Mailbox[ConnectsCmd],
   hub_ready : Channel[Unit],
   open : AtomicInt,
 ) -> Unit {

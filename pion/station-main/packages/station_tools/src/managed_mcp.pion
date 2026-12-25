@@ -1265,8 +1265,6 @@ pub fn local_tool_names(server : String, tools : Array[String]) -> Array[(String
   map_tool_names(server, tools, "", budget)
 }
 
-/// The fewest characters a tool's own part of `mcp__sf-<display>__<tool>` is left: a longer display is shortened.
-pub let MIN_LOCAL_TOOL_NAME_LEN : Int = 16
 /// The longest display name `sf-<display>` carries (38): `mcp__sf-` + display + `__` + 16 = 64.
 pub let MAX_MOUNT_DISPLAY_LEN : Int = 38
 
@@ -1362,7 +1360,6 @@ pub fn exported_tool_names(server : String, tools : Array[String]) -> Array[(Str
 
 fn is_image_content(item : ContentItem) -> Bool {
   match item {
-    ContentItem::Image(_, _) => true
     ContentItem::Raw(base_codec::Json::Obj(fields)) => {
       let is_img_type = match base_codec::json_obj_get(fields, "type") {
         Some(base_codec::Json::Str("image")) => true
@@ -1434,34 +1431,6 @@ pub fn truncate_content(
           out.push(ContentItem::Text(station_common::truncate_utf8(text, remaining) + notice))
         } else {
           out.push(ContentItem::Text(notice_trimmed))
-        }
-      }
-      ContentItem::Resource(res) => {
-        match base_codec::json_get(res, "text") {
-          Some(base_codec::Json::Str(rtext)) => {
-            let overhead = raw_size - rtext.to_bytes().length()
-            let text_budget = if remaining - overhead > 0 { remaining - overhead } else { 0 }
-            if text_budget > 0 {
-              match res {
-                base_codec::Json::Obj(fields) => {
-                  let next_fields : Array[(String, base_codec::Json)] = []
-                  for j in 0..<fields.length() {
-                    next_fields.push(fields[j])
-                  }
-                  base_codec::json_obj_set(
-                    next_fields,
-                    "text",
-                    base_codec::json_str(station_common::truncate_utf8(rtext, text_budget) + notice),
-                  )
-                  out.push(ContentItem::Resource(base_codec::json_obj(next_fields)))
-                }
-                _ => out.push(ContentItem::Text(notice_trimmed))
-              }
-            } else {
-              out.push(ContentItem::Text(notice_trimmed))
-            }
-          }
-          _ => out.push(ContentItem::Text(notice_trimmed))
         }
       }
       ContentItem::Raw(raw_json) => {
@@ -2478,19 +2447,4 @@ pub fn ManagedMcpAsks::load_json_strict(self : ManagedMcpAsks, j : base_codec::J
   if fitted.length() != parsed.length() { changed = true }
   self.asks = fitted
   Ok(changed)
-}
-
-/// Replace `self.asks` from a parsed JSON array, ignoring malformed items, dropping `patch` on decided asks, and capping to `MAX_PENDING_ASKS`.
-pub fn ManagedMcpAsks::load_json(self : ManagedMcpAsks, j : base_codec::Json) -> Unit {
-  match self.load_json_strict(j) {
-    Ok(_) => ()
-    Err(_) => self.asks = []
-  }
-}
-
-pub fn ManagedMcpAsks::load_json_str(self : ManagedMcpAsks, raw : String) -> Unit {
-  match base_codec::json_parse(raw) {
-    Ok(j) => self.load_json(j)
-    Err(_) => self.asks = []
-  }
 }

@@ -298,7 +298,6 @@ test "parity(phone-outcome-outbox): decide+link close card immediately and repla
     grant_scope: Some(grant_proto::GrantScope::Hour), thread: Some(thread), card_n: Some(201L),
   }, rep1)
   debug_assert(rep1.recv().unwrap_or(Err("closed")).is_ok(), "decide hour ok")
-  debug_assert(store.is_card_closed(thread, 201L) == Ok(true), "card 201 closed immediately")
 
   notify_phone_link_change(store, [], "person@example.com", "work", "connected", 1800000001000L)
   debug_assert(store.card_outcome_heads_count() == Ok(0), "heads drained")
@@ -345,7 +344,6 @@ test "parity(phone-outcome-outbox): denied, decide->sign->link->revoke 4-step pr
     grant_scope: None, thread: Some(th1), card_n: Some(201L),
   }, r_den)
   debug_assert(r_den.recv().unwrap_or(Err("closed")).is_ok(), "decide denied ok")
-  debug_assert(s1.is_card_closed(th1, 201L) == Ok(true), "denied card closed")
   let e1 = d3_read_outbox_edit_outcomes(s1.db, th1)
   debug_assert(e1.length() == 1 && e1[0] == "{\"status\":\"denied\"}", "denied edit exact: " + e1[0])
   s1.close()

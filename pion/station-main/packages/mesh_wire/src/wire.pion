@@ -5,14 +5,12 @@ import "base_codec"
 
 pub let MAX_HEAD : Int = 16384
 pub let MAX_PEER_MESSAGE : Int = 1048576
-pub let MAX_HTTP_HEAD : Int = 262144
 
 pub enum WireError {
   HeadTooLarge(Int)
   EndedMidLine
   InvalidJson(String)
   Refused(String)
-  HttpRefusal(Int, String, Bool)
 }
 
 pub fn ascii_lower(s : String) -> String {
@@ -27,61 +25,6 @@ pub fn ascii_lower(s : String) -> String {
     }
   }
   sb.to_string()
-}
-
-pub fn is_hop_header(name : String) -> Bool {
-  let k = ascii_lower(name)
-  k == "connection" || k == "keep-alive" || k == "proxy-connection" ||
-  k == "transfer-encoding" || k == "upgrade" || k == "te" ||
-  k == "trailer" || k == "host" || k == "content-length"
-}
-
-pub fn filter_hop_headers(
-  headers : Array[(String, String)],
-  extra_hop : Array[String],
-) -> Array[(String, String)] {
-  let named : Map[String, Bool] = Map::new()
-  for i in 0..<extra_hop.length() {
-    named.set(ascii_lower(extra_hop[i]), true)
-  }
-  for i in 0..<headers.length() {
-    let (k, v) = headers[i]
-    if ascii_lower(k) == "connection" {
-      let vb = v.to_bytes()
-      let mut start = 0
-      let mut idx = 0
-      while idx <= vb.length() {
-        if idx == vb.length() || (vb[idx].to_int() & 0xFF) == 44 {
-          let mut a = start
-          let mut b = idx
-          while a < b && ((vb[a].to_int() & 0xFF) == 32 || (vb[a].to_int() & 0xFF) == 9) {
-            a = a + 1
-          }
-          while b > a && ((vb[b - 1].to_int() & 0xFF) == 32 || (vb[b - 1].to_int() & 0xFF) == 9) {
-            b = b - 1
-          }
-          if b > a {
-            let sb = StringBuilder::new()
-            for j in a..<b {
-              sb.write_byte(vb[j])
-            }
-            named.set(ascii_lower(sb.to_string()), true)
-          }
-          start = idx + 1
-        }
-        idx = idx + 1
-      }
-    }
-  }
-  let out : Array[(String, String)] = []
-  for i in 0..<headers.length() {
-    let (k, v) = headers[i]
-    let lk = ascii_lower(k)
-    if !is_hop_header(lk) && !named.contains(lk) {
-      out.push((lk, v))
-    }
-  }
-  out
 }
 
 pub fn bytes_to_str(b : Bytes) -> String {
@@ -201,19 +144,6 @@ fn ChunkQueue::find_newline(self : ChunkQueue, limit : Int) -> Int {
     off = 0
   }
   -1
-}
-
-pub struct Answer {
-  pub status : Int
-  pub headers : Array[(String, String)]
-  pub body : Bytes
-}
-
-pub struct Asked {
-  pub head : base_codec::Json
-  pub carry : Bytes
-  pub accepted_wall_ms : Int64
-  pub accepted_mono_ms : Int64
 }
 
 /// Encode a single JSON value as a newline-terminated UTF-8 byte sequence.

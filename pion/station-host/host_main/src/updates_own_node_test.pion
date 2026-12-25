@@ -182,11 +182,11 @@ test "own_node: PATH ordering, deduplication, legacy symlink cleanup, and SHASUM
   debug_assert(station_sys::write_file_atomic(other_bin + "/npm", "#!/bin/sh\n".to_bytes()), "other npm")
 
   let base = "/usr/bin:/bin"
-  let got = put_own_nodes_in_path(base, data, "linux", "x64")
+  let got = host_upkeep::path_with_own_nodes_for(base, data, "linux", "x64")
   debug_assert(got == base + ":" + new_bin + ":" + old_bin, "newest OwnNode first, both behind system PATH: " + got)
-  debug_assert(put_own_nodes_in_path(got, data, "linux", "x64") == got, "idempotent append")
+  debug_assert(host_upkeep::path_with_own_nodes_for(got, data, "linux", "x64") == got, "idempotent append")
   debug_assert(prepend_path_for_os(got, new_bin, "linux") == new_bin + ":" + got, "prepend puts own bin first")
-  debug_assert(append_path_for_os("C:\\Windows;C:\\Node", "c:\\node", "win32") == "C:\\Windows;C:\\Node", "win32 case-insensitive dedup")
+  debug_assert(host_upkeep::append_path_for_os("C:\\Windows;C:\\Node", "c:\\node", "win32") == "C:\\Windows;C:\\Node", "win32 case-insensitive dedup")
 
   // Legacy symlinks into <data>/node/ are removed; symlinks pointing elsewhere and regular files are preserved.
   debug_assert(station_sys::symlink(new_bin + "/node", local_bin + "/node"), "sym node")

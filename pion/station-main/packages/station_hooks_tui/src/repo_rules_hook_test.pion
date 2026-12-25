@@ -181,14 +181,8 @@ test "shell command collects repo rules root-down once and ignores outside-repo 
   assert(str_contains(first, "x rule OSPREY"), "contains subdir rule")
   assert(!str_contains(first, "not a repository's"), "excludes non-repo rules")
   // Root must come before subdir.
-  let idx_root = match js_json::utf16_find_from(first, "root rule HERON", 0) {
-    Some(i) => i
-    None => -1
-  }
-  let idx_sub = match js_json::utf16_find_from(first, "x rule OSPREY", 0) {
-    Some(i) => i
-    None => -1
-  }
+  let idx_root = first.index_of("root rule HERON")
+  let idx_sub = first.index_of("x rule OSPREY")
   assert(idx_root >= 0 && idx_sub > idx_root, "root before subdir")
 
   // Second touch in same dir produces nothing.

@@ -209,10 +209,6 @@ fn rpc_int_id(frame : base_codec::Json) -> Option[Int] {
   }
 }
 
-fn extract_json_rpc_int_id(head : String) -> Option[Int] {
-  rpc_int_id(rpc_head(head))
-}
-
 fn extract_json_rpc_str_id(head : String) -> Option[String] {
   match prop(rpc_head(head),"id") { Str(s) => Some(s); _ => None }
 }

@@ -35,18 +35,6 @@ fn host_rss_bytes(w : World) -> Int64 {
   }
 }
 
-// macOS' physical footprint and Windows' private bytes; 0 on Linux, where /proc/self/status gives RssAnon.
-fn host_phys_footprint_bytes(w : World) -> Int64 {
-  if station_sys::os_name() == "linux" {
-    0L
-  } else {
-    match os::process_memory(w) {
-      Ok(m) => m.footprint_bytes
-      Err(_) => 0L
-    }
-  }
-}
-
 fn self_memory_cadence_step(
   sample_once : () -> (Int64, Int64, String),
   trim_process : () -> Unit,

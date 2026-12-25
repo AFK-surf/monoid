@@ -363,10 +363,10 @@ test "pool consumer: cross-workspace slot claim/adopt/renew preserves per-worksp
   debug_assert(spc_drain_asks(sharing).length() == 0, "unauthorized ws-other must send no RPC")
   debug_assert(ch_c.try_recv().unwrap_or(None) is Some(Err(_)), "unauthorized ws-other must be refused")
 
-  // 4) adopt_borrowed_slot ignores unauthorized ws-other and records exact cust-ws-2 for sess-b2.
-  sharing.adopt_borrowed_slot(1004L, "pool-multi", "sess-c-adopt", ws="ws-other")
+  // 4) adopt_borrowed_slots ignores unauthorized ws-other and records exact cust-ws-2 for sess-b2.
+  sharing.adopt_borrowed_slots(1004L, [("pool-multi", "sess-c-adopt", "ws-other", false)].to_imm())
   debug_assert(!sharing.slots.borrowed_held.contains("sess-c-adopt"), "unauthorized adopt must be ignored")
-  sharing.adopt_borrowed_slot(1005L, "pool-multi", "sess-b2", ws="cust-ws-2")
+  sharing.adopt_borrowed_slots(1005L, [("pool-multi", "sess-b2", "cust-ws-2", false)].to_imm())
   match sharing.slots.borrowed_held.get("sess-b2") {
     Some(h) => debug_assert(h.as_ws == "cust-ws-2", "adopted sess-b2 must record as_ws=cust-ws-2")
     None => debug_assert(false, "sess-b2 must be adopted")

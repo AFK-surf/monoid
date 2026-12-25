@@ -66,18 +66,6 @@ pub fn AppBundles::new() -> AppBundles {
   AppBundles::{ known: Mutex::new(Map::new()) }
 }
 
-/// Non-blocking cache lookup: if `bundle` is not yet known, marks it pending (`false`) and triggers
-/// `schedule(plist_path, on_ready)` once; returns `false` until `on_ready(plist)` updates the cache.
-pub fn AppBundles::check_deferred(
-  self : AppBundles,
-  command : String,
-  schedule : (String, (String) -> Unit) -> Unit,
-) -> Bool {
-  self.check_bundle(command, fn(path : String, bundle : String) -> Unit {
-    schedule(path, fn(plist : String) -> Unit { self.loaded(bundle, plist) })
-  })
-}
-
 fn AppBundles::loaded(self : AppBundles, bundle : String, plist : String) -> Unit {
   self.known.with_lock(fn(m) { m.set(bundle, is_desktop_app_plist(plist)) })
 }

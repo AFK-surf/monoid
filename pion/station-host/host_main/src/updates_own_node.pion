@@ -129,22 +129,11 @@ fn own_node_for_app(w : World, data : String, app : String) -> Option[OwnNode] {
   own_node_for(data, own_node_version_in(app), station_sys::os_name(), station_sys::arch_name(), sys_root)
 }
 
-/// Appends `dir` to `path` if not already present (case-insensitive on Windows, exact on POSIX).
-fn append_path_for_os(path : String, dir : String, os : String) -> String {
-  host_upkeep::append_path_for_os(path, dir, os)
-}
-
 /// Prepends `dir` to `path` (`platform.prependPath`), so an own-Node's npm runs on its own node first.
 fn prepend_path_for_os(path : String, dir : String, os : String) -> String {
   if dir == "" { return path }
   let sep = os_path_list_sep(os)
   if path == "" { dir } else { dir + sep + path }
-}
-
-/// `putOwnNodes` / `putOwnNodesSoon`: appends every installed `<data>/node/node-v*` bin (newest first) to `path`,
-/// behind anything already on the machine's PATH.
-fn put_own_nodes_in_path(path : String, data : String, os : String, arch : String) -> String {
-  host_upkeep::path_with_own_nodes_for(path, data, os, arch)
 }
 
 fn path_with_own_nodes(path : String, data : String) -> String {

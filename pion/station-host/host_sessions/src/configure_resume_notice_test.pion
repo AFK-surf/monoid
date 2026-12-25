@@ -321,7 +321,7 @@ test "cfgreg: active turn with now_switch=true posts runChanged before stopping 
     on_resume=Some(fn(_srow : Map[String, base_codec::Json], _tid : Int64, words : String) -> Bool { resumed.push(words); true }),
   )
   debug_assert(res.is_ok(), "configure_settings_at ok")
-  debug_assert(cfgreg_notices(db).length() == 1, "runChanged notice posted before switch_now stop")
+  debug_assert(cfgreg_notices(db).length() == 1, "runChanged notice posted before the turn is stopped")
   debug_assert(owner.switching.get(key) == Some("t-live") && owner.stopping.get(key) == Some("t-live"), "active turn marked switching + stopping")
   debug_assert(host_runtime::cancelled(run.stop), "active turn cancel token fired")
   debug_assert(resumed.length() == 0, "idle goOn skipped while active turn is stopping for switched_go_on")

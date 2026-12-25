@@ -273,7 +273,6 @@ test "desktop clipboard, Windows wire options, and real desktop_screen_route ent
     browser_archives: Mutex::new(Map::new()),
     running_browsers: Mutex::new([]),
     data_dir: data,
-    next_term_id: AtomicInt::new(1),
     hub_cmds: Channel::new(4),
     drive: DriveHttpState::open(data, 0L),
     screen_views,

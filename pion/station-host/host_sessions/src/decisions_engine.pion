@@ -268,21 +268,6 @@ fn parse_decision_response(config : DecisionConfig, question : ChoiceQuestion, r
   Ok(ChoiceResult::{ probabilities: probs, selected: selected, model: model, source: source, retained_mass: mass })
 }
 
-fn choice_result_json(r : ChoiceResult) -> base_codec::Json {
-  let ps : Array[(String, base_codec::Json)] = []
-  let keys : Array[String] = []
-  for k in r.probabilities.keys() { keys.push(k) }
-  keys.sort()
-  for k in keys { ps.push((k, base_codec::json_num(r.probabilities.get(k).unwrap_or(0.0)))) }
-  base_codec::json_obj([
-    ("probabilities", base_codec::json_obj(ps)),
-    ("selected", base_codec::json_str(r.selected)),
-    ("model", base_codec::json_str(r.model)),
-    ("source", base_codec::json_str(r.source)),
-    ("retainedMass", base_codec::json_num(r.retained_mass)),
-  ])
-}
-
 fn decide_http(w : World, stop : host_runtime::CancelToken, config : DecisionConfig, question : ChoiceQuestion, state : base_codec::Json, timeout_ms : Int = 12000, data~ : String = "") -> Result[ChoiceResult, String] {
   validate_decision_config(config)?
   let raw = decision_post(w, stop, config, decision_request_json(config, question, state)?, timeout_ms, data=data)?
@@ -464,10 +449,6 @@ fn decision_fingerprint_fs(data : String, entry : base_codec::Json) -> String {
   crypto::sha256_hex(base_codec::json_stringify(payload).to_bytes())
 }
 
-fn decision_fingerprint(_w : World, data : String, profile : base_codec::Json) -> String {
-  decision_fingerprint_fs(data, profile)
-}
-
 fn decision_priority(model : String) -> Int {
   let name = station_common::ascii_lower(model)
   let flash = name.contains("flash")
@@ -610,8 +591,4 @@ fn resolved_decision_model_fs(data : String, profile : base_codec::Json, check_j
   let ok = string_items(prop(cap, "models")).contains(chosen) || field(cap, "model") == chosen
   if !ok { return None }
   Some(decision_transport(conn, chosen))
-}
-
-fn resolved_decision_model(_w : World, data : String, profile : base_codec::Json, check_json : base_codec::Json, chosen : String) -> Option[DecisionConfig] {
-  resolved_decision_model_fs(data, profile, check_json, chosen)
 }

@@ -634,41 +634,6 @@ fn RigGrants::grant_of(self : RigGrants, ws : String, st : String, sess : String
   self.find_matching_grant(ws, st, sess, None)
 }
 
-pub fn RigGrants::device_refusal_detail(
-  self : RigGrants,
-  workspace : String,
-  station : String,
-  session : String,
-  id : String,
-  use_grant : Bool,
-) -> Option[Refusal] {
-  if self.held_flag { return Some(refusal_err(RefusalCode::Held, "the rig is stopping")) }
-  if self.load_failed { return Some(refusal_err(RefusalCode::IoError, LOAD_FAILED_MSG)) }
-  if (self.deps.self_for)(workspace) is None {
-    return Some(refusal_err(RefusalCode::WrongWorkspace, "this rig is of another workspace"))
-  }
-  if om2_get(self.kept.devices, workspace, id) is None {
-    return Some(refusal_err(RefusalCode::NoDevice, "no such device on this rig"))
-  }
-  if self.open(workspace) || self.device_open(workspace, id) { return None }
-  if use_grant { self.look() }
-  let live = match self.grant_of(workspace, station, session) {
-    Some(l) => Some(l)
-    None => self.device_grant_of(workspace, station, session, id)
-  }
-  match live {
-    None => Some(refusal_err(
-      RefusalCode::NoGrant,
-      "this chat has no grant of this device: ask for one with device_use (its owner approves it in still.fail)",
-    ))
-    Some(l) => { if use_grant { self.mark_used(l) }; None }
-  }
-}
-
-pub fn RigGrants::device_refusal(self : RigGrants, ws : String, st : String, sess : String, id : String, use_grant : Bool) -> Option[String] {
-  match self.device_refusal_detail(ws, st, sess, id, use_grant) { Some(r) => Some(r.message); None => None }
-}
-
 pub fn RigGrants::added(
   self : RigGrants,
   workspace : String,
@@ -1086,41 +1051,6 @@ fn RigGrants::purge_stale_person_state_tracked(self : RigGrants, workspace : Str
     None => ()
   }
   (changed, removed_devs)
-}
-
-pub fn RigGrants::clear_workspace(self : RigGrants, ws : String) -> Result[Bool, Refusal] {
-  let running = (self.deps.running)()
-  for i in 0..<running.length() {
-    if running[i].workspace == ws { (self.deps.stop)(ws, running[i].station, running[i].session) }
-  }
-  match self.kept.devices.get(ws) {
-    Some(ws_devs) => { let ids = ws_devs.keys(); for j in 0..<ids.length() { (self.deps.cut)(ws, ids[j], None, None) } }
-    None => ()
-  }
-  match self.kept.ws_persons.get(ws) {
-    Some(bound_p) => self.preserve_ws_settings_floors(ws, bound_p)
-    None => ()
-  }
-  let mut changed = false
-  if self.kept.grants.contains(ws) { self.kept.grants.remove(ws); changed = true }
-  if self.kept.settings.contains(ws) { self.kept.settings.remove(ws); changed = true }
-  if self.kept.adds.contains(ws) { self.kept.adds.remove(ws); changed = true }
-  self.pending_adds.remove(ws)
-  if self.kept.devices.contains(ws) { self.kept.devices.remove(ws); changed = true }
-  if self.kept.device_settings.contains(ws) { self.kept.device_settings.remove(ws); changed = true }
-  if self.kept.ws_persons.contains(ws) { self.kept.ws_persons.remove(ws); changed = true }
-  if !changed && !self.pending_clears.contains(ws) { return Ok(false) }
-  self.pending_clears.set(ws, true)
-  if self.held_flag {
-    self.look()
-    return Err(refusal_err(RefusalCode::IoError, "rig grants held pending handover"))
-  }
-  let res = self.save()
-  self.look()
-  match res {
-    Ok(_) => { self.pending_clears.remove(ws); Ok(true) }
-    Err(e) => Err(e)
-  }
 }
 
 pub fn RigGrants::active_workspaces(self : RigGrants) -> Array[String] {

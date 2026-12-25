@@ -294,11 +294,13 @@ test "parity(jobs-main-thread): read_log_file spans rotated .log.1 and clear_end
   // (their runs go with them: job_runs)
   match db.tx(fn(t : sql_db::Db) -> Result[String,sql_db::SqlError] { job_runs::job_run_open_in_tx(t, "j1", "notify", 3L, "tick") }) { Ok(_) => (); Err(e) => panic(e.message) }
   let events = MemberEvents::{ data: dir, db: db, log: host_http::EventLog::new("run-1"), clients: Map::new(), local_clients: Map::new(), next_local: 1L, last_overview: None, overview_seq: 0L, live_now: Map::new(), handed: Map::new(), listened: 0L, local_listened: false, next_ping: 0L, samples: EventSamples::new(), told_overviews: Map::new(), overviews: OverviewsTold::new(), status_sink: None, status_procs: None, last_rows_made_with: None, on_rows: None, shared: SharedEventsState::new() }
-  let cleared = match clear_ended_jobs(db, jobs, events, "s1") {
-    Ok(xs) => xs
-    Err(e) => panic("clear_ended_jobs failed: " + e.1)
-  }
-  debug_assert(cleared.length() == 2 && cleared.contains("j1") && cleared.contains("j2"), "cleared both ended jobs")
+  let waits = WaitPool::new(1, 1)
+  let said : Channel[(Int, String)] = Channel::new(1)
+  debug_assert(clear_ended_jobs_async(db, jobs, events, "s1", waits, ClearAnswer::Chan(said)).is_none(), "answered by the pool")
+  match waits.queue.try_recv() { Ok(Some(Job::ClearEndedUnlink(job))) => job.run(); _ => panic("expected the unlink") }
+  let cleared = match said.try_recv() { Ok(Some((200, body))) => body; _ => panic("clear_ended_jobs_async failed") }
+  waits.stop()
+  debug_assert(cleared.contains("\"j1\"") && cleared.contains("\"j2\""), "cleared both ended jobs: " + cleared)
   debug_assert(match db.first("SELECT COUNT(*) AS c FROM job_runs WHERE job_id = 'j1'", []) { Ok(Some(r)) => match sql_db::row_val(r, "c") { Num(n, _) => n == 0.0; _ => false }; _ => false }, "their runs gone with them")
   debug_assert((station_jobs::sys_fs().lstat)(log1).is_none(), "j1.log removed")
   debug_assert((station_jobs::sys_fs().lstat)(jobs.exit_file("j1")).is_none(), "j1 exit file removed")

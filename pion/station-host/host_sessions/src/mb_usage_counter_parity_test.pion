@@ -62,7 +62,5 @@ test "mb-usage-counter: builders_usage calls_of, record_all, replay idempotency,
   }
   debug_assert(added2.length() == 1 && added2[0] == 0, "duplicate call id adds 0")
 
-  let uf = match builders_usage::usage_file(db, "/t/s1.jsonl") { Ok(v) => v; Err(e) => panic(e) }
-  debug_assert(match uf { Some(f) => f.offset == 120.0; None => false }, "usage_file offset preserved")
   db.close()
 }

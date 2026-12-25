@@ -226,21 +226,6 @@ fn trim_start_by(s : String, space : (Int) -> Bool) -> String {
   slice_bytes_str(raw, start, n)
 }
 
-fn trim_end_by(s : String, space : (Int) -> Bool) -> String {
-  let raw = s.to_bytes()
-  let n = raw.length()
-  let mut last_non_space_end = 0
-  let mut cur = 0
-  while cur < n {
-    let (cp, next) = decode_utf8_at(raw, cur, n)
-    if !space(cp) {
-      last_non_space_end = next
-    }
-    cur = next
-  }
-  slice_bytes_str(raw, 0, last_non_space_end)
-}
-
 /// String.prototype.trim.
 pub fn trim(s : String) -> String {
   ecma_string::trim(s)
@@ -251,11 +236,6 @@ pub fn trim_start(s : String) -> String {
   ecma_string::trim_start(s)
 }
 
-/// String.prototype.trimEnd.
-pub fn trim_end(s : String) -> String {
-  ecma_string::trim_end(s)
-}
-
 /// core-ts whitespace.ts `trim` (Rust's: White_Space).
 pub fn trim_white(s : String) -> String {
   trim_by(s, is_white_space)
@@ -264,11 +244,6 @@ pub fn trim_white(s : String) -> String {
 /// Leading White_Space trimmed off.
 pub fn trim_start_white(s : String) -> String {
   trim_start_by(s, is_white_space)
-}
-
-/// Trailing White_Space trimmed off.
-pub fn trim_end_white(s : String) -> String {
-  trim_end_by(s, is_white_space)
 }
 
 fn to_utf16_units(s : String) -> Array[Int] {

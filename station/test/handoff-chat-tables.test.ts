@@ -15,6 +15,9 @@ function pionList(source: string, name: string): string[] {
   return [...m[1]!.matchAll(/"([^"]+)"/g)].map((x) => x[1]!);
 }
 
+/// Made at the target from the hand-over's prepare and activate requests, not carried as rows.
+const CHAT_MADE = ["threads", "sessions", "thread_sessions", "moved_notes", "handed_over", "session_stations"];
+
 /// A chat's own, not carried by a native handoff: what its runtime, turns and spending were on the station it leaves
 /// (the target begins it afresh and counts its own), files and marks of that station's disk, shares and cards answered
 /// there, the hand-over's own bookkeeping. Each is a choice: carrying one is adding it to HANDOFF_CHAT_ROW_TABLES.
@@ -71,8 +74,7 @@ const STATION_LOCAL = [
 test("every table of the store is carried by a native chat handoff or named as staying", () => {
   const source = readFileSync(PION, "utf8");
   const rows = pionList(source, "HANDOFF_CHAT_ROW_TABLES");
-  const made = pionList(source, "HANDOFF_CHAT_MADE_TABLES");
-  const named = [...rows, ...made, ...CHAT_LEFT, ...STATION_LOCAL];
+  const named = [...rows, ...CHAT_MADE, ...CHAT_LEFT, ...STATION_LOCAL];
   assert.equal(new Set(named).size, named.length, "a table named twice");
   const store = Store.open(":memory:");
   try {

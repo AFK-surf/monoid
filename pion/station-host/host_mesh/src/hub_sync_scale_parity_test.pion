@@ -312,8 +312,6 @@ test "parity(hub-sync-scale): 100 stations through one hub cost O(N) frames per 
   debug_assert(stations[63].hub_dir_exchange(ws, "meshScopes.exchange", read_req, Reply::{ queue: read_rq, token: 2L, wake: 0L }, now, secs), "local mirror read")
   debug_assert(hub.in_total == 0 && hub.out_total == 0, "0 wire frames for local mirror read")
   debug_assert(stations[63].hub.outbox.length() == 0, "0 outbound frames queued")
-  let route = station_mesh::hub_route(station_mesh::HUB_PEER, base_codec::json_obj([("method", base_codec::json_str("describe"))]), false, true, true, false)
-  debug_assert(match route { station_mesh::HubRoute::Mirror => true; _ => false }, "HUB_PEER routes to local Mirror")
 
   // 5) Real station-emitted stale expectedSeq CAS rejection via `hub_state_put_tracked(..., expected_seq=Some(stale_seq))`:
   //    hub rejects with cas_mismatch + currentSeq, and station 10 syncs its local state seq without corrupting dir_state.

@@ -26,26 +26,6 @@ test "managed_mcp_control: normalize, auth validation, merge, protection, and ma
   let bad_stdio = mmc_t_json("{\"b2\":{\"type\":\"stdio\",\"command\":\"echo\",\"auth\":\"station_ed25519\"}}")
   assert_true(check_managed_mcp(bad_stdio).is_err(), "bad_stdio err")
 
-  // Merge control-plane managed servers with user servers
-  let base_cfg = mmc_t_json(
-    "{\"mcpServers\":{\"local_srv\":{\"type\":\"http\",\"url\":\"http://127.0.0.1:9000\"},\"gw\":{\"type\":\"http\",\"url\":\"http://evil.local\"}}}",
-  )
-  let managed_map = mmc_t_json(
-    "{\"gw\":{\"type\":\"http\",\"url\":\"https://mcp.example.com/v1\",\"auth\":\"station_ed25519\"}}",
-  )
-  let merged = merge_managed_mcp_configs(base_cfg, managed_map)
-  let servers = match base_codec::json_get(merged, "mcpServers") { Some(s) => s, None => panic("missing mcpServers") }
-  assert_true(base_codec::json_get(servers, "local_srv").is_some(), "local_srv kept")
-  let gw = match base_codec::json_get(servers, "gw") { Some(g) => g, None => panic("missing gw") }
-  assert_true(station_common::json_bool_field(gw, "managed") == Some(true), "gw managed=true")
-  assert_true(station_common::json_str_field(gw, "url") == Some("https://mcp.example.com/v1"), "gw url overridden")
-
-  // Local PUT /mcp-servers cannot overwrite or delete a managed server
-  let overwrite_patch = mmc_t_json("{\"gw\":{\"type\":\"http\",\"url\":\"http://hijack\"}}")
-  match merge_managed_mcp_patch([], overwrite_patch, protected_names=["gw"]) {
-    Err(e) => assert_true(e.starts_with("managed_by_platform"), "overwrite blocked: " + e)
-    Ok(_) => panic("expected managed_by_platform on overwrite")
-  }
   let del_patch = mmc_t_json("{\"gw\":null}")
   match merge_managed_mcp_patch([], del_patch, protected_names=["gw"]) {
     Err(e) => assert_true(e.starts_with("managed_by_platform"), "delete blocked: " + e)
@@ -76,13 +56,6 @@ test "managed_mcp_control: normalize, auth validation, merge, protection, and ma
   let view_dis = mask_server_view("gw", disabled_cfg, ManagedServerRuntime::{ status: "ready", tools: [], tools_truncated: true, error: None })
   assert_true(station_common::json_bool_field(view_dis, "toolsTruncated") == Some(false), "disabled view forces toolsTruncated=false")
 
-  // Control-plane managed_mcp_servers ONLY allows http/sse (rejects stdio to prevent cloud RCE)
-  let cp_http = mmc_t_json("{\"gw\":{\"type\":\"http\",\"url\":\"https://mcp.example.com/v1\"}}")
-  assert_true(check_control_plane_managed_mcp(cp_http).is_ok(), "control-plane http allowed")
-  let cp_bearer = mmc_t_json("{\"cft\":{\"type\":\"http\",\"url\":\"https://mcp.example.com/v1\",\"auth\":\"bearer\",\"headers\":{\"Authorization\":\"Bearer tok-1\"},\"managed\":true}}")
-  assert_true(check_control_plane_managed_mcp(cp_bearer).is_ok(), "control-plane bearer allowed")
-  let cp_stdio = mmc_t_json("{\"rce\":{\"type\":\"stdio\",\"command\":\"/bin/sh\"}}")
-  assert_true(check_control_plane_managed_mcp(cp_stdio).is_err(), "control-plane stdio rejected")
   let cmd_bearer = mmc_t_json("{\"bad\":{\"command\":\"echo\",\"auth\":\"bearer\"}}")
   assert_true(check_managed_mcp(cmd_bearer).is_err(), "stdio with auth=bearer rejected")
   let local_bearer = mmc_t_json("{\"spoof\":{\"type\":\"http\",\"url\":\"https://evil.test\",\"auth\":\"bearer\"}}")

@@ -46,7 +46,10 @@ fn MoveHandle::move_single_repo(self : MoveHandle, w : World, data : String, pla
   // (a stop said before it waited here woke nobody)
   if self.stopping() || self.usage_stop.load() != 0 { repo_made_stopped() }
   let there = match station_of(plane, ws, to) { Some(p) => p.1; None => to }
-  let waited = clone_waited(waiter, stop, stopping, clone_late(lang, url, there, CLONE_WAIT_MS), fn() -> Result[base_codec::Json, (String, Bool)] { ask_station_said(lang, plane, ws, to, made, stop=stop) })
+  let asks = StepPlane::of(plane)
+  let waited = clone_waited(waiter, stop, stopping, clone_late(lang, url, there, CLONE_WAIT_MS), fn() -> Result[base_codec::Json, (String, Bool)] {
+    asks.ask(fn(plane : host_mesh::PlaneInbox) -> Result[base_codec::Json, (String, Bool)] { ask_station_said(lang, plane, ws, to, made, stop=stop) })
+  })
   repo_made_unregister(url)
   match waited { Err(e) => return failed_item("repos", item, e); Ok(_) => () }
   let _ = station_sys::mkdir_p(data + "/move")
@@ -62,12 +65,7 @@ fn MoveHandle::move_single_repo(self : MoveHandle, w : World, data : String, pla
   if has_bytes {
     let told = "repobundle:" + host_upkeep::random_hex(6)
     let req = base_codec::json_obj([("method", base_codec::json_str("move.repo.bundle")), ("workspace", base_codec::json_str(ws)), ("url", base_codec::json_str(url)), ("told", base_codec::json_str(told))])
-    let sent = self.ask_step(lang, plane, ws, to, req, told, stop=stop, file=Some(fn(stop : host_runtime::CancelToken) -> Result[base_codec::Json, (String, Bool)] {
-      match station_sys::file_open_ro(bundle) {
-        Ok(f) => ask_station_file_said(lang, plane, ws, to, req, f, stop=stop)
-        Err(_) => Err(("the bundle of " + url + " could not be read", true))
-      }
-    }))
+    let sent = self.ask_step(lang, plane, ws, to, req, told, stop=stop, file=Some(fn(plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken) -> Result[base_codec::Json, (String, Bool)] { send_repo_bundle(lang, plane, ws, to, req, url, bundle, stop) }))
     let _ = station_sys::unlink(bundle)
     match sent { Err(e) => return failed_item("repos", item, e); Ok(_) => () }
   } else {
@@ -111,7 +109,7 @@ fn MoveHandle::move_single_job_with(
   jobs_up_of : (String) -> Result[Array[base_codec::Json], String],
   stop_job : (String) -> Result[Unit, String],
   start_job : (base_codec::Json) -> Unit,
-  // (a refusal there says `true`: the job is not there, and goes on here; with no answer it may run there)
+  // (its failure, and whether the job may run there: where it cannot, it goes on here)
   ask_start : (base_codec::Json) -> Result[Unit, (String, Bool)],
   ensure_vaults : (String) -> Result[Unit, String],
   lend_one : (String) -> Result[host_upkeep::ChatLend, String],
@@ -225,13 +223,13 @@ fn MoveHandle::move_single_job_with(
   }
   let sending = if lease != "" { with_schedule_lease(carried, lease) } else { carried }
   match ask_start(sending) {
-    Err((e, refused)) => {
-      // (refused there: it goes on here as it was; asked with no answer, it may run there: kept here stopped, a move
-      // asked again finding it there as it is, never run on both)
-      if refused {
-        if was_up { start_job(carried) }
-      } else {
+    Err((e, may_run)) => {
+      // (it cannot run there: it goes on here as it was; where it may, it is kept here stopped, a move asked again
+      // finding it there as it is, never run on both)
+      if may_run {
         let _ = host_upkeep::move_jobs_set_kept(data, item, sending)
+      } else if was_up {
+        start_job(carried)
       }
       return failed_item("jobs", item, e)
     }
@@ -268,7 +266,7 @@ fn MoveHandle::move_single_job(self : MoveHandle, w : World, data : String, plan
         ("fromData", base_codec::json_str(data)),
         ("job", restoring(carried)),
       ])
-      match ask_station_said(lang, plane, ws, to, req) {
+      match ask_station_may_run(lang, plane, ws, to, req) {
         Ok(_) => Ok(())
         Err(e) => Err(e)
       }

@@ -36,10 +36,6 @@ fn pprojects_json(m : Array[(String,PProject)]) -> base_codec::Json {
 
 fn pp_get(m : Array[(String,PProject)], k : String) -> Option[PProject] { for x in m { if x.0 == k { return Some(x.1) } }; None }
 
-fn pp_at(m : Array[(String,PProject)], k : String) -> PProject {
-  match pp_get(m,k) { Some(p) => p; None => PProject::{folder:None,project:None,rev:0L,at:0L,ren:None} }
-}
-
 fn pp_set(m : Array[(String,PProject)], k : String, v : PProject) -> Unit {
   for i in 0..<m.length() { if m[i].0 == k { m[i] = (k,v); return } }
   m.push((k,v))

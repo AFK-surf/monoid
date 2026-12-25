@@ -10,7 +10,6 @@ pub enum HijackDecision {
 pub enum Route {
   Health
   Events
-  SessionEvents
   Status
   Handle((Request) -> Handler)
   HandleJson((Request) -> Handler)

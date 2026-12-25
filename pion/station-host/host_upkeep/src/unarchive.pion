@@ -316,16 +316,6 @@ fn unpack_archive_native(
   }
 }
 
-fn tar_zstd_argv(args : Array[String]) -> Array[String] {
-  let out : Array[String] = if station_sys::os_name() == "win32" {
-    ["tar", "--zstd"]
-  } else {
-    ["env", "-u", "TAR_OPTIONS", "tar", "--zstd"]
-  }
-  for a in args { out.push(a) }
-  out
-}
-
 // Empties an archived session's workspace (both unpacked `workspace/` and packed `workspace.tar.zst`),
 // preserving `uploads/` from the archive and any leftover staging directories (`workspace.retiring`,
 // `workspace.restored-old`, `workspace.restoring`), skipping mount points instead of aborting, and
@@ -549,19 +539,6 @@ fn mode_of(fields : Array[String]) -> Int {
   n
 }
 
-// Files written since the snapshot copied into the restored tree (archive.ts `overlay`): the archive's directories come
-// back with their modes, a read-only one too, written into for the overlay only.
-fn overlay(
-  _w : World,
-  t : host_runtime::CancelToken,
-  source : String,
-  dest : String,
-  refused : Map[String,String],
-  link_fn : (String, String, station_ops::StandIns) -> Result[station_ops::Made,station_ops::LinkErr] = fn(target, at, stand_ins) { station_ops::link_os(target,at,stand_ins) },
-) -> Result[Unit,String] {
-  overlay_dir(t,source,dest,refused,link_fn=link_fn)
-}
-
 fn overlay_dir(
   t : host_runtime::CancelToken,
   source : String,
@@ -635,18 +612,6 @@ fn overlay_entries(
     }
   }
   Ok(())
-}
-
-// What stands in for a link the machine refused to make (links.ts `link` with `junction`, `copy`): the link once more,
-// else a junction (directory) or copy (file) of what it names; nothing for one that names nothing.
-fn stand_in(
-  _w : World,
-  _t : host_runtime::CancelToken,
-  target : String,
-  at : String,
-  link_fn : (String, String, station_ops::StandIns) -> Result[station_ops::Made,station_ops::LinkErr] = fn(target, at, stand_ins) { station_ops::link_os(target,at,stand_ins) },
-) -> Unit {
-  let _ = link_fn(target, at, station_ops::StandIns::both())
 }
 
 // Where code unit `c` last is in `s`, -1 where it is not.

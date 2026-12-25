@@ -3,7 +3,6 @@
 // from answering or keeping what may be gone, and an answer asked in any order is a read's byte for byte.
 
 import "base_codec"
-import "host_http"
 import "sql_db"
 import "station_store"
 import "station_sys"
@@ -13,10 +12,6 @@ fn rjp_store(rig : RjcRig) -> station_store::Store {
     Ok(s) => s
     Err(e) => panic("store: " + e.message)
   }
-}
-
-fn rjp_events(rig : RjcRig) -> MemberEvents {
-  MemberEvents::{ data: rig.dir, db: rig.db, log: host_http::EventLog::new("run-1"), clients: Map::new(), local_clients: Map::new(), next_local: 1L, last_overview: None, overview_seq: 0L, live_now: Map::new(), handed: Map::new(), listened: 0L, local_listened: false, next_ping: 0L, samples: EventSamples::new(), told_overviews: Map::new(), overviews: OverviewsTold::new(), status_sink: None, status_procs: None, last_rows_made_with: None, on_rows: None, shared: SharedEventsState::new() }
 }
 
 // The answer `ids` gets from the desk, said as JSON text, and the ids its read on the lane asked in that order (none:
@@ -163,10 +158,6 @@ test "remote_jobs_ends preserve: every delete of jobs ends what it began, failed
   debug_assert(rjc_state(rig.direct(["a10000"], false), "a10000") == "exited", "its jobs still there")
   debug_assert(store.delete_session("s1").unwrap_or(false), "deleted")
   debug_assert(!station_store::jobs_deleted_committing(), "a delete ends")
-  match clear_ended_jobs(rig.db, rig.jobs, rjp_events(rig), "s2") {
-    Ok(xs) => debug_assert(xs.length() == 5, "cleared 5")
-    Err(e) => panic("clear: " + e.1)
-  }
   debug_assert(!station_store::jobs_deleted_committing(), "a clear ends")
   let _ = rjs_prune(rig, 64)
   debug_assert(!station_store::jobs_deleted_committing(), "a prune ends")

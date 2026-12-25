@@ -304,14 +304,6 @@ fn archive_marks_handover_open() -> Bool {
   }
 }
 
-/// Computes the sessions-actor wait delay (ms) for the auto-archive timer.
-/// Returns `-1L` while `!serving` (handover) or disabled (`auto_iv <= 0L`) so
-/// `engine.wait` never busy-spins with a `0L` deadline before serving begins.
-fn autoarchive_wait_delay_ms(serving : Bool, auto_iv : Int64, auto_next_at : Int64, now_tick : Int64) -> Int64 {
-  if !serving || auto_iv <= 0L { return -1L }
-  if auto_next_at > now_tick { auto_next_at - now_tick } else { 0L }
-}
-
 /// What a pass leaves in the lists: the `count` latest conversations of each workspace, those of none being `home`'s.
 pub struct ArchiveKeep {
   count : Int

@@ -649,58 +649,6 @@ fn parse_revocation_shape_only(raw : form::Json) -> Option[PreRegRevocation] {
   Some(PreRegRevocation::{ ws: ws, sub: sub, base: base, at: at })
 }
 
-/// Reload kept pre-registration records and tombstones from v2 object or legacy v1 array JSON text on disk.
-pub fn PreRegDeviceKeys::load_json_text(self : PreRegDeviceKeys, text : String) -> Unit {
-  let parsed = match base_codec::json_parse(text) {
-    base_codec::JsonParseResult::Ok(j) => station_rules_bridge::base_to_form(j)
-    base_codec::JsonParseResult::Err(_) => return
-  }
-  match parsed {
-    form::Json::Arr(arr) => {
-      for i in 0..<arr.length() {
-        match parse_prereg_shape_only(arr[i]) {
-          Some(rec) => {
-            let k = prereg_row_key(rec.ws, rec.sub, rec.base)
-            self.rows.set(k, rec)
-          }
-          None => ()
-        }
-      }
-    }
-    form::Json::Obj(m) => {
-      match form::json_obj_get(m, "devices") {
-        Some(form::Json::Arr(arr)) => {
-          for i in 0..<arr.length() {
-            match parse_prereg_shape_only(arr[i]) {
-              Some(rec) => {
-                let k = prereg_row_key(rec.ws, rec.sub, rec.base)
-                self.rows.set(k, rec)
-              }
-              None => ()
-            }
-          }
-        }
-        _ => ()
-      }
-      match form::json_obj_get(m, "revoked") {
-        Some(form::Json::Arr(arr)) => {
-          for i in 0..<arr.length() {
-            match parse_revocation_shape_only(arr[i]) {
-              Some(rv) => {
-                let k = prereg_row_key(rv.ws, rv.sub, rv.base)
-                self.revoked.set(k, rv)
-              }
-              None => ()
-            }
-          }
-        }
-        _ => ()
-      }
-    }
-    _ => ()
-  }
-}
-
 fn parse_prereg_shape_only(raw : form::Json) -> Option[PreRegDeviceKey] {
   let entries = match raw {
     form::Json::Obj(m) => m

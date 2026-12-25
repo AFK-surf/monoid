@@ -49,10 +49,6 @@ test "parity(chat-handover): record/get handed_over, save/load handover_in, impo
     Ok(Some(got)) => debug_assert(got.station == "st-b" && got.at == 2000L, "handed record exact")
     _ => panic("missing handed record")
   }
-  match station_store::handed_stations(src) {
-    Ok(sts) => debug_assert(sts.length() == 1 && sts[0] == "st-b", "handed_stations")
-    Err(e) => panic(e.message)
-  }
   debug_assert(station_store::save_handover_in(dst, "h-1", "{\"ok\":true}").is_ok(), "save handover_in")
   debug_assert(station_store::load_handover_in(dst, "h-1") is Ok(Some("{\"ok\":true}")), "load handover_in")
 

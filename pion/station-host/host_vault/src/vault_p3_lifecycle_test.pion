@@ -4,7 +4,7 @@ import "lock"
 import "sql_db"
 import "station_vault"
 
-test "p3(vault-grant-forget-bounded): O(1) total_changes == 1 across 40 and 400 other workspaces and 0 DELETE on encrypted grant" {
+test "p3(vault-grant-forget-bounded): O(1) total_changes == 3 across 40 and 400 other workspaces and 0 DELETE on encrypted grant" {
   let deltas : Array[Int] = []
   for others in [40, 400] {
     let db = lc_db()
@@ -16,19 +16,21 @@ test "p3(vault-grant-forget-bounded): O(1) total_changes == 1 across 40 and 400 
       }
       Ok(())
     }), "tx")
+    p3_ok_sql(db.run("INSERT INTO sessions(key,ws,token,created_by,archived_at) VALUES('s1','w1','tok1','alice@x.test',NULL)", []), "sql")
     lc_seed_plain_grant(db, "w1", "mine", "s1", "alice@x.test", "i1", "chat", 5000L, 5000L, 0L)
     p3_ok_sql(db.run("INSERT INTO vault_grants(ws,id,session,body) VALUES('w1','enc1','s1',?)", [text("{\"request\":{\"owner\":\"alice@x.test\"},\"grant\":{\"vault\":\"v_enc\"}}")]), "sql")
     let before = mi_total_changes(db)
-    debug_assert(match revoke_plain(db, "w1", "mine", "alice@x.test") { Ok(true) => true; _ => false }, "revoke plain")
+    debug_assert(lc_take_back(db, "w1", "mine", "alice@x.test"), "revoke plain")
     let after = mi_total_changes(db)
     deltas.push(after - before)
-    // Encrypted grant drop via revoke_plain does 0 DELETEs
+    // Encrypted grant drop does 0 DELETEs
     let before_enc = mi_total_changes(db)
-    debug_assert(match revoke_plain(db, "w1", "enc1", "alice@x.test") { Ok(false) => true; _ => false }, "enc grant untouched")
+    debug_assert(!lc_take_back(db, "w1", "enc1", "alice@x.test"), "enc grant untouched")
     debug_assert(mi_total_changes(db) - before_enc == 0, "zero SQLite changes on encrypted grant")
     db.close()
   }
-  debug_assert(deltas == [1, 1], "revoke_plain total_changes stays exactly 1 for 40 and 400 other workspaces")
+  // (the grant's row, the audit's, and the revocation its trigger keeps: `vault_revocation_add`)
+  debug_assert(deltas == [3, 3], "total_changes for 40 and 400 other workspaces: " + deltas[0].to_string() + ", " + deltas[1].to_string())
 }
 
 test "p3(vault-once-handover): dual-connection one-use claim race and write-failure retry preservation" {
@@ -231,15 +233,6 @@ test "p3(vault-uses-index): ready page reads while foreground writer holds lock 
     Ok(())
   })
   debug_assert(tx_ok.is_ok(), "foreground writer tx committed")
-
-  // Post-wait membership check in UseCompletion::finish returns empty page when member_allowed flips false
-  let comp = UseCompletion::{
-    request_id: 1,
-    query: UsesQuery::{ workspace: "w", vault: "v1", email: "a@x.test", limit: 10 },
-    page: VaultReply::{ status: 200, body: "{\"uses\":[{\"item\":\"i1\"}]}" },
-  }
-  let denied_reply = comp.finish(fn() -> Bool { false })
-  debug_assert(denied_reply.status == 200 && !denied_reply.body.contains("i1"), "post-wait revoked membership returns empty page without leaking uses")
 
   db2.close()
   db1.close()

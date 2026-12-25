@@ -1,4 +1,5 @@
 import "base_codec"
+import "builders_vault"
 import "form"
 import "lock"
 import "sql_db"
@@ -8,6 +9,15 @@ fn mi_put_raw(db : sql_db::Db, ws : String, id : String, seq : Int, body : Strin
   match db.run("INSERT INTO vaults(ws,id,seq,body) VALUES(?,?,?,?) ON CONFLICT(ws,id) DO UPDATE SET seq=excluded.seq,body=excluded.body", [text(ws), text(id), base_codec::json_int(seq), text(body)]) {
     Ok(_) => ()
     Err(e) => panic(e.message)
+  }
+}
+
+// One batch of the member index, as the page of vaults to approve prepares it.
+fn mi_backfill(db : sql_db::Db, ws : String, limit : Int = 32) -> Result[Bool, String] {
+  match builders_vault::backfill_vault_members(db, text(ws), limit=limit) {
+    Ok(done) => Ok(done)
+    Err(builders_vault::VaultError::Sql(e)) => Err(e.message)
+    Err(builders_vault::VaultError::App(e)) => Err(e)
   }
 }
 
@@ -42,16 +52,16 @@ test "parity(vault-member-index): bounded batches, unchanged members no-op, unpr
   // Unprepared workspace does not write lookup rows
   debug_assert(mi_members_of(db, "w", "alice").length() == 0, "unprepared has no lookup")
   // Bounded batch of 2 returns false, concurrent changes on both sides of cursor stay current
-  debug_assert(store.backfill_vault_members("w", limit=2) == Ok(false), "first batch incomplete")
+  debug_assert(mi_backfill(db, "w", limit=2) == Ok(false), "first batch incomplete")
   mi_put_raw(db, "w", "v0", 1, "{\"ws\":\"w\",\"id\":\"v0\",\"members\":[\"bob\"],\"seq\":1}")
   mi_put_raw(db, "w", "v1", 1, "{\"ws\":\"w\",\"id\":\"v1\",\"members\":[\"alice\",\"alice\"],\"seq\":1}")
   mi_put_raw(db, "w", "v5", 1, "{\"ws\":\"w\",\"id\":\"v5\",\"members\":[\"alice\"],\"seq\":1}")
   let _ = db.run("DELETE FROM vaults WHERE ws='w' AND id='v4'", [])
-  while store.backfill_vault_members("w", limit=2) == Ok(false) {}
+  while mi_backfill(db, "w", limit=2) == Ok(false) {}
   debug_assert(mi_members_of(db, "w", "alice") == ["v1", "v2", "v5"], "alice members after concurrent edits")
   debug_assert(mi_members_of(db, "w", "bob") == ["v0", "v3"], "bob members after concurrent edits")
   debug_assert(mi_members_of(db, "other", "alice").length() == 0, "other workspace untouched")
-  while store.backfill_vault_members("other", limit=2) == Ok(false) {}
+  while mi_backfill(db, "other", limit=2) == Ok(false) {}
   debug_assert(mi_members_of(db, "other", "alice") == ["v"], "other workspace prepared")
   // EXPLAIN QUERY PLAN uses primary key
   let plan = match db.all("EXPLAIN QUERY PLAN SELECT vault FROM vault_member_lookup WHERE ws=? AND sub=? ORDER BY vault", [text("w"), text("alice")]) { Ok(rs) => rs; Err(e) => panic(e.message) }
@@ -66,16 +76,16 @@ test "parity(vault-member-index): bounded batches, unchanged members no-op, unpr
   // Failed batch rolls entries and cursor back together
   mi_put_raw(db, "w2", "v", 0, "{\"ws\":\"w2\",\"id\":\"v\",\"members\":[\"alice\"],\"seq\":0}")
   let _ = db.exec("CREATE TRIGGER fail_member BEFORE INSERT ON vault_member_lookup BEGIN SELECT RAISE(ABORT, 'test failure'); END")
-  debug_assert(store.backfill_vault_members("w2").is_err(), "trigger aborts backfill")
+  debug_assert(mi_backfill(db, "w2").is_err(), "trigger aborts backfill")
   debug_assert(mi_members_of(db, "w2", "alice").length() == 0, "rolled back lookup")
   let _ = db.exec("DROP TRIGGER fail_member")
-  debug_assert(store.backfill_vault_members("w2") == Ok(true), "retry succeeds")
+  debug_assert(mi_backfill(db, "w2") == Ok(true), "retry succeeds")
   debug_assert(mi_members_of(db, "w2", "alice") == ["v"], "lookup populated after retry")
   // Unreadable/non-array old vaults recorded in vault_member_invalid and cleared on rewrite/delete
   mi_put_raw(db, "w3", "broken", 0, "{broken")
   mi_put_raw(db, "w3", "legacy", 0, "{\"members\":\"alice\"}")
   mi_put_raw(db, "w3", "valid", 0, "{\"ws\":\"w3\",\"id\":\"valid\",\"members\":[\"alice\"]}")
-  while store.backfill_vault_members("w3", limit=2) == Ok(false) {}
+  while mi_backfill(db, "w3", limit=2) == Ok(false) {}
   let inv1 = match db.all("SELECT vault FROM vault_member_invalid WHERE ws='w3' ORDER BY vault", []) { Ok(rs) => rs; Err(e) => panic(e.message) }
   debug_assert(inv1.length() == 2 && row_text(inv1[0], "vault") == "broken" && row_text(inv1[1], "vault") == "legacy", "invalid vaults tracked")
   mi_put_raw(db, "w3", "broken", 1, "{\"ws\":\"w3\",\"id\":\"broken\",\"members\":[\"bob\"]}")
@@ -100,7 +110,7 @@ test "parity(vault-member-list): member_vaults threshold 32->33, EXPLAIN plan, I
     let sub = if i == 0 { "alice" } else { "bob" }
     mi_put_raw(db, "w", "v" + mi_pad3(i), 0, "{\"ws\":\"w\",\"id\":\"v" + mi_pad3(i) + "\",\"seq\":0,\"members\":[\"" + sub + "\"]}")
   }
-  while store.backfill_vault_members("w", limit=32) == Ok(false) {}
+  while mi_backfill(db, "w", limit=32) == Ok(false) {}
   debug_assert(match store.member_vaults("w", "alice") { Ok(xs) => xs.length() == 32; _ => false }, "32 vaults uses full read")
   mi_put_raw(db, "w", "v032", 0, "{\"ws\":\"w\",\"id\":\"v032\",\"seq\":0,\"members\":[\"bob\"]}")
   let mv1 = match store.member_vaults("w", "alice") { Ok(xs) => xs; Err(e) => panic(e) }
@@ -148,10 +158,10 @@ test "parity(vault-member-duplicate): duplicate members audit v2, escaped key, f
   // Simulate pre-v2 completed backfill
   let _ = db.run("INSERT INTO vault_member_backfill(ws,after_id,done) VALUES('w','d',1)", [])
   for id in ["a", "b", "c", "d"] { let _ = db.run("INSERT INTO vault_member_lookup VALUES('w','bob',?)", [text(id)]) }
-  debug_assert(store.backfill_vault_members("w", limit=2) == Ok(false), "first v2 audit batch")
+  debug_assert(mi_backfill(db, "w", limit=2) == Ok(false), "first v2 audit batch")
   // Escaped property spelling `member\u0073` before cursor
   mi_put_raw(db, "w", "aa", 0, "{\"ws\":\"w\",\"id\":\"aa\",\"members\":[\"bob\"],\"member\\u0073\":[\"alice\"]}")
-  while store.backfill_vault_members("w", limit=2) == Ok(false) {}
+  while mi_backfill(db, "w", limit=2) == Ok(false) {}
   let dups = match db.all("SELECT vault FROM vault_member_duplicates_v2 WHERE ws='w' ORDER BY vault", []) { Ok(rs) => rs; Err(e) => panic(e.message) }
   let dup_ids : Array[String] = []
   for r in dups { dup_ids.push(row_text(r, "vault")) }
@@ -163,16 +173,16 @@ test "parity(vault-member-duplicate): duplicate members audit v2, escaped key, f
   // Failed duplicate audit rolls back marker and cursor together
   mi_put_raw(db, "w_dfail", "vd", 0, "{\"ws\":\"w_dfail\",\"id\":\"vd\",\"members\":[\"bob\"],\"members\":[\"alice\"]}")
   let _ = db.exec("CREATE TRIGGER fail_dup_audit BEFORE INSERT ON vault_member_duplicates_v2 BEGIN SELECT RAISE(ABORT,'audit failure'); END")
-  debug_assert(store.backfill_vault_members("w_dfail").is_err(), "duplicate audit trigger aborts")
+  debug_assert(mi_backfill(db, "w_dfail").is_err(), "duplicate audit trigger aborts")
   debug_assert(db.first("SELECT 1 FROM vault_member_audit_v2 WHERE ws='w_dfail'", []).unwrap_or(None).is_none(), "duplicate audit cursor rolled back")
   let _ = db.exec("DROP TRIGGER fail_dup_audit")
-  debug_assert(store.backfill_vault_members("w_dfail") == Ok(true), "duplicate audit retry succeeds")
+  debug_assert(mi_backfill(db, "w_dfail") == Ok(true), "duplicate audit retry succeeds")
   debug_assert(db.first("SELECT 1 FROM vault_member_duplicates_v2 WHERE ws='w_dfail' AND vault='vd'", []).unwrap_or(None).is_some(), "duplicate marker recorded after retry")
   // Rowid replacement clears stale duplicate marker (recursive OFF & ON)
   for rec in ["OFF", "ON"] {
     let _ = db.exec("PRAGMA recursive_triggers=" + rec)
     mi_put_raw(db, "w_r", "v", 0, "{\"ws\":\"w_r\",\"id\":\"v\",\"members\":[\"bob\"],\"members\":[\"alice\"]}")
-    while store.backfill_vault_members("w_r") == Ok(false) {}
+    while mi_backfill(db, "w_r") == Ok(false) {}
     let rowid = match db.first("SELECT rowid AS n FROM vaults WHERE ws='w_r' AND id='v'", []) { Ok(Some(r)) => match r.get("n") { Some(Num(n, _)) => n.to_int(); _ => panic("n") }; _ => panic("rowid") }
     let _ = db.run("INSERT OR REPLACE INTO vaults(rowid,ws,id,seq,body) VALUES(?,'w_r','other',0,?)", [base_codec::json_int(rowid), text("{\"ws\":\"w_r\",\"id\":\"other\",\"members\":[\"alice\"]}")])
     let left = match db.all("SELECT vault FROM vault_member_duplicates_v2 WHERE ws='w_r' AND vault IN (SELECT id FROM vaults WHERE ws='w_r')", []) { Ok(rs) => rs; Err(e) => panic(e.message) }
@@ -190,7 +200,7 @@ test "parity(vault-member-nul): NUL-suffixed members audit v4, unrelated NUL key
   }
   // Unrelated NUL key does NOT block member index
   let _ = db.run("UPDATE vaults SET body=? WHERE ws='w' AND id='v000'", [text("{\"ws\":\"w\",\"id\":\"v000\",\"other\\u0000ignored\":1,\"members\":[\"alice\"]}")])
-  while store.backfill_vault_members("w") == Ok(false) {}
+  while mi_backfill(db, "w") == Ok(false) {}
   let nul0 = match db.all("SELECT vault FROM vault_member_nul_v4 WHERE ws='w'", []) { Ok(rs) => rs; Err(e) => panic(e.message) }
   debug_assert(nul0.length() == 0, "unrelated NUL key produces no marker")
   debug_assert(match store.member_vaults("w", "alice") { Ok(xs) => xs.length() == 1; _ => false }, "member index still used")
@@ -205,17 +215,17 @@ test "parity(vault-member-nul): NUL-suffixed members audit v4, unrelated NUL key
   // Failed NUL audit rolls back marker and cursor
   mi_put_raw(db, "w_fail", "mine", 0, "{\"ws\":\"w_fail\",\"id\":\"mine\",\"members\\u0000ignored\":[\"bob\"],\"members\":[\"alice\"]}")
   let _ = db.exec("CREATE TRIGGER fail_nul_audit BEFORE INSERT ON vault_member_nul_v4 BEGIN SELECT RAISE(ABORT,'audit failure'); END")
-  debug_assert(store.backfill_vault_members("w_fail").is_err(), "NUL audit trigger aborts")
+  debug_assert(mi_backfill(db, "w_fail").is_err(), "NUL audit trigger aborts")
   debug_assert(db.first("SELECT 1 FROM vault_member_nul_audit_v4 WHERE ws='w_fail'", []).unwrap_or(None).is_none(), "cursor rolled back")
   let _ = db.exec("DROP TRIGGER fail_nul_audit")
-  debug_assert(store.backfill_vault_members("w_fail") == Ok(true), "NUL audit retry succeeds")
+  debug_assert(mi_backfill(db, "w_fail") == Ok(true), "NUL audit retry succeeds")
   db.close()
 }
 
 test "parity(vault-member-type): array-to-string members change triggers invalid marker, string-to-array restores lookup, failed type audit rollback" {
   let (db, store) = p_db()
   mi_put_raw(db, "w", "v", 0, "{\"ws\":\"w\",\"id\":\"v\",\"members\":\"[\\\"alice\\\"]\"}")
-  debug_assert(store.backfill_vault_members("w") == Ok(true), "backfill")
+  debug_assert(mi_backfill(db, "w") == Ok(true), "backfill")
   debug_assert(db.first("SELECT 1 FROM vault_member_invalid WHERE ws='w' AND vault='v'", []).unwrap_or(None).is_some(), "string members flagged invalid")
   // Change string back to array -> clears invalid marker & restores lookup
   mi_put_raw(db, "w", "v", 1, "{\"ws\":\"w\",\"id\":\"v\",\"members\":[\"alice\"]}")
@@ -238,10 +248,10 @@ test "parity(vault-member-type): array-to-string members change triggers invalid
   mi_put_raw(db, "w", "v", 5, "{\"ws\":\"w\",\"id\":\"v\",\"members\":[\"alice\"]}")
   let _ = db.run("DELETE FROM vault_member_lookup WHERE ws='w'", [])
   let _ = db.exec("CREATE TRIGGER fail_member_type BEFORE INSERT ON vault_member_lookup BEGIN SELECT RAISE(ABORT,'type audit failure'); END")
-  debug_assert(store.backfill_vault_members("w").is_err(), "type audit aborted")
+  debug_assert(mi_backfill(db, "w").is_err(), "type audit aborted")
   debug_assert(db.first("SELECT 1 FROM vault_member_type_audit_v3 WHERE ws='w'", []).unwrap_or(None).is_none(), "type audit cursor rolled back")
   let _ = db.exec("DROP TRIGGER fail_member_type")
-  debug_assert(store.backfill_vault_members("w") == Ok(true), "type audit retry succeeds")
+  debug_assert(mi_backfill(db, "w") == Ok(true), "type audit retry succeeds")
   debug_assert(mi_members_of(db, "w", "alice") == ["v"], "lookup repaired")
   db.close()
 }

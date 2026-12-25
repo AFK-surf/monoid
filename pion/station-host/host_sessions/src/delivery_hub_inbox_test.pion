@@ -93,7 +93,6 @@ test "delivery hub inbox P0-1: same-tx receipt, pre-commit rollback, post-commit
 
   // 1) Pre-insert pending row for seq=10, then deliver via real handler -> atomic write + receipt + pending delete.
   let k10 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 10L, msg_id: "dhi-m10" }
-  debug_assert(station_store::hub_inbox_record_transient(db, k10, "in_flight", 100L).is_ok(), "seed pending 10")
   let req10 = host_mesh::PeerRequest::local(ws, "st-peer", dhi_letter_body(ws, target, "s-1", "hello atomic"), plane).with_hub_inbox_key(k10)
   match letter_from_peer_local(w, data, ws, req10, has_plane=false) {
     AnsweredCommitted(Ok(_), false) => ()
@@ -355,7 +354,7 @@ test "delivery hub inbox Contract 1: separate hub_relay_dedup isolates spoofed/c
   // (a) Seed an unrelated pending row so we can prove hubRelayId NEVER touches hub_inbox_pending or hub_inbox_receipts.
   debug_assert(station_store::hub_inbox_ensure(db).is_ok(), "ensure hub inbox tables")
   let pending_key = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 5L, msg_id: "unrelated-pending" }
-  debug_assert(station_store::hub_inbox_record_transient(db, pending_key, "in_flight", 100L).is_ok(), "seed pending")
+  debug_assert(station_store::hub_inbox_record_transient_if_unreceipted(db, pending_key, "in_flight", 100L).is_ok(), "seed pending")
 
   // Outside peer carrying spoofed hubRelayId cannot write hub_relay_dedup or touch receipts/pending.
   let req_out = host_mesh::PeerRequest::{

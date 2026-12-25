@@ -7,17 +7,6 @@ pub struct SearchQuery { pub query : String; pub kinds : Option[Array[String]]; 
 pub struct SearchResult { pub groups : Array[base_codec::Json]; pub building : Bool }
 
 // @json
-pub struct LoginRequest {
-  pub service : Option[String]
-  pub access : Option[String]
-  pub runtime : Option[String]
-  pub kiro : Option[String]
-}
-
-// @json
-pub struct LoginCreated { pub id : String; pub job : base_codec::Json }
-
-// @json
 pub struct SearchAsker { pub workspace : String; pub home : Bool; pub scopes : Array[String] }
 
 // @json
