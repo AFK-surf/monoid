@@ -167,12 +167,18 @@ fn rig_cloud_revoke_on_batch_with(
       }
     }
     rig_cloud_revoke_schedule_sync_retry(state, retry_from, batch_is_full, now_ms)
+    if matches_expected && !rig_is_rev_fresh(rig_mod, now_ms) {
+      rig_freshness_enter_stale_grace_with(rigs, rig_mod, state, now_ms, send_fn, force_arm=true)
+    }
     return
   }
   if more {
     if last_seq > rig_mod.grants.rev_seq() {
       if rig_mod.grants.advance_rev_seq(last_seq) is Err(_) {
         rig_cloud_revoke_schedule_sync_retry(state, after, batch_is_full, now_ms)
+        if matches_expected && !rig_is_rev_fresh(rig_mod, now_ms) {
+          rig_freshness_enter_stale_grace_with(rigs, rig_mod, state, now_ms, send_fn, force_arm=true)
+        }
         return
       }
     }
@@ -181,6 +187,9 @@ fn rig_cloud_revoke_on_batch_with(
         rig_cloud_revoke_send_sync_with(rigs, rig_mod, state, last_seq, batch_is_full, now_ms, send_fn)
       } else {
         rig_cloud_revoke_schedule_sync_retry(state, after, batch_is_full, now_ms)
+        if !rig_is_rev_fresh(rig_mod, now_ms) {
+          rig_freshness_enter_stale_grace_with(rigs, rig_mod, state, now_ms, send_fn, force_arm=true)
+        }
       }
     }
     return
@@ -190,13 +199,16 @@ fn rig_cloud_revoke_on_batch_with(
   if target > prev_seq {
     if rig_mod.grants.advance_rev_seq(target) is Err(_) {
       rig_cloud_revoke_schedule_sync_retry(state, after, batch_is_full, now_ms)
+      if matches_expected && !rig_is_rev_fresh(rig_mod, now_ms) {
+        rig_freshness_enter_stale_grace_with(rigs, rig_mod, state, now_ms, send_fn, force_arm=true)
+      }
       return
     }
   }
   if batch_is_full {
     state.needs_full_sync = false
   }
-  rig_freshness_on_batch_done(rigs, rig_mod, state, has_head_seq, head_seq, prev_seq, batch_probe_gen, now_ms, send_fn)
+  rig_freshness_on_batch_done(rigs, rig_mod, state, matches_expected, has_head_seq, head_seq, prev_seq, batch_probe_gen, now_ms, send_fn)
 }
 
 fn handle_rig_cloud_revoke_event(

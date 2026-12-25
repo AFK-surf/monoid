@@ -186,13 +186,25 @@ test "rig freshness: cold start 503, 60s sync heartbeat, dropped heartbeat retry
   sent.clear()
   rig_cloud_revoke_on_batch_with(cfg, store, rigs, tunnels, rig_mod, st, evs, "{\"type\":\"rig_revoke.batch\",\"after\":0,\"more\":false,\"entries\":[]}", t0 + 500L, (t0 + 500L) / 1000L, send_fn)
   debug_assert(rig_mod.grants.rev_checked_at() == 0L, "batch without head_seq must not mark fresh")
-  rig_cloud_revoke_on_batch_with(cfg, store, rigs, tunnels, rig_mod, st, evs, "{\"type\":\"rig_revoke.batch\",\"after\":0,\"head_seq\":0,\"more\":true,\"entries\":[]}", t0 + 600L, (t0 + 600L) / 1000L, send_fn)
+
+  // Unmatched/unsolicited batch (no active_sync in flight) must be ignored.
+  rig_cloud_revoke_on_batch_with(cfg, store, rigs, tunnels, rig_mod, st, evs, "{\"type\":\"rig_revoke.batch\",\"after\":0,\"head_seq\":0,\"more\":false,\"entries\":[]}", t0 + 550L, (t0 + 550L) / 1000L, send_fn)
+  debug_assert(rig_mod.grants.rev_checked_at() == 0L, "unmatched batch without active sync must not mark fresh")
+
+  // 5s backoff retry fires a fresh rig_revoke.sync; reply with more=true & empty entries must not mark fresh.
+  rig_cloud_revoke_tick_with(store, rigs, rig_mod, st, t0 + 5500L, send_fn)
+  debug_assert(sent.length() == 1 && sent[0] == "{\"type\":\"rig_revoke.sync\",\"after\":0}", "5s retry sent rig_revoke.sync")
+  sent.clear()
+  rig_cloud_revoke_on_batch_with(cfg, store, rigs, tunnels, rig_mod, st, evs, "{\"type\":\"rig_revoke.batch\",\"after\":0,\"head_seq\":0,\"more\":true,\"entries\":[]}", t0 + 5600L, (t0 + 5600L) / 1000L, send_fn)
   debug_assert(rig_mod.grants.rev_checked_at() == 0L, "batch with more=true must not mark fresh")
 
-  // Authoritative batch with head_seq=0 & more=false marks fresh and clears grace.
-  rig_cloud_revoke_on_batch_with(cfg, store, rigs, tunnels, rig_mod, st, evs, "{\"type\":\"rig_revoke.batch\",\"after\":0,\"head_seq\":0,\"more\":false,\"entries\":[]}", t0 + 1000L, (t0 + 1000L) / 1000L, send_fn)
-  debug_assert(rig_mod.grants.rev_checked_at() == t0 + 1000L, "rev_checked_at updated on authoritative batch")
-  debug_assert(rig_freshness_refusal(rigs, rig, rig_mod, st, t0 + 1000L, send_fn, for_running=false).is_none(), "fresh allows calls")
+  // Next 5s retry sends rig_revoke.sync; authoritative batch with head_seq=0 & more=false marks fresh and clears grace.
+  rig_cloud_revoke_tick_with(store, rigs, rig_mod, st, t0 + 10600L, send_fn)
+  debug_assert(sent.length() == 1 && sent[0] == "{\"type\":\"rig_revoke.sync\",\"after\":0}", "second 5s retry sent rig_revoke.sync")
+  sent.clear()
+  rig_cloud_revoke_on_batch_with(cfg, store, rigs, tunnels, rig_mod, st, evs, "{\"type\":\"rig_revoke.batch\",\"after\":0,\"head_seq\":0,\"more\":false,\"entries\":[]}", t0 + 11000L, (t0 + 11000L) / 1000L, send_fn)
+  debug_assert(rig_mod.grants.rev_checked_at() == t0 + 11000L, "rev_checked_at updated on authoritative batch")
+  debug_assert(rig_freshness_refusal(rigs, rig, rig_mod, st, t0 + 11000L, send_fn, for_running=false).is_none(), "fresh allows calls")
   debug_assert(st.freshness.stale_grace_due_ms == 0L, "grace cleared on fresh confirmation")
 
   // 3. 60s heartbeat sends rig_revoke.sync; dropped heartbeat times out at 15s and retries at +5s without arming grace while fresh.
@@ -218,14 +230,26 @@ test "rig freshness: cold start 503, 60s sync heartbeat, dropped heartbeat retry
   debug_assert(sent.length() == 1 && sent[0] == "{\"type\":\"rig_revoke.sync\",\"after\":0}", "connected stale tick sent sync")
   rig_cloud_revoke_tick_with(store, rigs, rig_mod, st, t_stale_conn + RIG_CLOUD_REVOKE_ACK_TIMEOUT_MS, send_fn)
   debug_assert(st.freshness.stale_grace_due_ms == t_stale_conn + RIG_CLOUD_REVOKE_ACK_TIMEOUT_MS + RIG_REV_STALE_GRACE_MS, "sync timeout while stale arms 30s grace")
-  // Reply arrives before grace expires -> cancels grace!
-  let t_ok = t_stale_conn + RIG_CLOUD_REVOKE_ACK_TIMEOUT_MS + 1000L
+  // 5s retry fires before grace expires; authoritative reply arrives -> cancels grace!
+  sent.clear()
+  let t_retry_ok = t_stale_conn + RIG_CLOUD_REVOKE_ACK_TIMEOUT_MS + 5000L
+  rig_cloud_revoke_tick_with(store, rigs, rig_mod, st, t_retry_ok, send_fn)
+  debug_assert(sent.length() == 1 && sent[0] == "{\"type\":\"rig_revoke.sync\",\"after\":0}", "retry sent sync during grace")
+  let t_ok = t_retry_ok + 100L
   rig_cloud_revoke_on_batch_with(cfg, store, rigs, tunnels, rig_mod, st, evs, "{\"type\":\"rig_revoke.batch\",\"after\":0,\"head_seq\":0,\"more\":false,\"entries\":[]}", t_ok, t_ok / 1000L, send_fn)
   debug_assert(st.freshness.stale_grace_due_ms == 0L, "batch cancels stale grace")
 
-  // 5. Wall-clock backward jump (>60s): stale until authoritative batch overwrites rev_checked_at & persists!
+  // 5. Wall-clock backward jump (>60s): clamps next_heartbeat_ms, stale until authoritative batch overwrites rev_checked_at & persists!
   let t_back = t_ok - 120000L
   debug_assert(!rig_is_rev_fresh(rig_mod, t_back), "backward jump >60s treated as stale")
+  match rig_freshness_next_wait_ms(rigs, rig_mod, st, t_back) {
+    Some(w) => debug_assert(w <= RIG_REV_HEARTBEAT_MS, "next_wait_ms clamped after backward wall-clock jump")
+    None => panic("expected bounded next_wait_ms")
+  }
+  sent.clear()
+  rig_freshness_tick_with(rigs, tunnels, rig_mod, st, evs, t_back, send_fn)
+  debug_assert(st.freshness.next_heartbeat_ms == t_back + RIG_REV_HEARTBEAT_MS, "next_heartbeat_ms clamped on backward jump")
+  debug_assert(sent.length() == 1 && sent[0] == "{\"type\":\"rig_revoke.sync\",\"after\":0}", "backward jump stale tick triggers sync")
   rig_cloud_revoke_on_batch_with(cfg, store, rigs, tunnels, rig_mod, st, evs, "{\"type\":\"rig_revoke.batch\",\"after\":0,\"head_seq\":0,\"more\":false,\"entries\":[]}", t_back, t_back / 1000L, send_fn)
   debug_assert(rig_mod.grants.rev_checked_at() == t_back, "batch overwrites rev_checked_at on backward jump")
   debug_assert(rig_is_rev_fresh(rig_mod, t_back + 1000L), "fresh again after backward jump recovery")
@@ -248,14 +272,17 @@ test "rig freshness: cold start 503, 60s sync heartbeat, dropped heartbeat retry
   debug_assert(st.freshness.stale_swept && host_runtime::cancelled(tok) && tunnels.length() == 0, "stale grace expiry sweeps & cuts tunnels")
   debug_assert(rig_freshness_refusal(rigs, rig, rig_mod, st, t_stale + RIG_REV_STALE_GRACE_MS, send_fn, for_running=true) == Some(rig_rev_stale_refusal()), "running task refused after grace swept")
 
-  // 7. Offline LAN mode bypasses freshness; disabling offline re-arms grace while stale.
+  // 7. Non-transition settings reload (reset_swept=false) preserves stale_swept; offline LAN mode bypasses freshness;
+  //    disabling offline (reset_swept=true) re-arms grace while disconnected, or sends sync first while connected.
+  rig_freshness_on_settings_changed_with(rigs, rig_mod, st, t_stale + RIG_REV_STALE_GRACE_MS + 50L, send_fn, reset_swept=false)
+  debug_assert(st.freshness.stale_swept && st.freshness.stale_grace_due_ms == 0L, "SyncRigsFromCloud with reset_swept=false must not reset stale_swept")
   rig.offline = true
-  rig_freshness_on_settings_changed(rigs, rig_mod, st.freshness, t_stale + RIG_REV_STALE_GRACE_MS + 100L)
+  rig_freshness_on_settings_changed_with(rigs, rig_mod, st, t_stale + RIG_REV_STALE_GRACE_MS + 100L, send_fn, reset_swept=false)
   debug_assert(rig_freshness_refusal(rigs, rig, rig_mod, st, t_stale + RIG_REV_STALE_GRACE_MS + 100L, send_fn, for_running=false).is_none(), "offline=true bypasses freshness")
   rig.offline = false
-  rig_freshness_on_settings_changed(rigs, rig_mod, st.freshness, t_stale + RIG_REV_STALE_GRACE_MS + 200L)
+  rig_freshness_on_settings_changed_with(rigs, rig_mod, st, t_stale + RIG_REV_STALE_GRACE_MS + 200L, send_fn, reset_swept=true)
   debug_assert(rig_freshness_refusal(rigs, rig, rig_mod, st, t_stale + RIG_REV_STALE_GRACE_MS + 200L, send_fn, for_running=false) == Some(rig_rev_stale_refusal()), "offline=false re-enforces freshness")
-  debug_assert(st.freshness.stale_grace_due_ms == t_stale + RIG_REV_STALE_GRACE_MS + 200L + RIG_REV_STALE_GRACE_MS, "offline=false arms fresh 30s grace")
+  debug_assert(st.freshness.stale_grace_due_ms == t_stale + RIG_REV_STALE_GRACE_MS + 200L + RIG_REV_STALE_GRACE_MS, "offline=false while disconnected arms fresh 30s grace")
 
   let _ = station_sys::unlink(grants_path)
   let _ = station_sys::unlink(dir + "/commands.log")
@@ -378,4 +405,105 @@ test "verify_signed_rig_settings validates offline flag and rig_freshness_sync_c
   f.non_stillfail_provider = true
   rig_freshness_sync_cloud_origin(f, dir)
   debug_assert(!f.non_stillfail_provider && f.cloud_stillfail_origin, "corrupt cloud.json fails safe to stillfail enforcement")
+}
+
+test "rig freshness P1-A ioFailed arms 30s grace without RTT spam, connected offline=false syncs first, and peer denied backoff escalates" (w : World) {
+  station_sys::set_world(w)
+  let dir = rf_tmp_dir("iofail")
+  let grants_path = dir + "/grants.json"
+  let (_, _, genesis, _) = rf_make_person(64, "pat")
+  let rig_mod = rf_make_rig_mod(grants_path, genesis, 1800000000000L)
+  let cfg = DevicesConfig::{ db_path: dir + "/stillfail.db", home_workspace: RF_WS, self_pid: 0 }
+  let store = match DevicesStore::open(":memory:", RF_WS) { Ok(s) => s; Err(e) => panic(e) }
+  let rigs : Map[String, RigState] = Map::new()
+  let rig = RigState::new(RF_RIG, RF_WS, "pat", genesis, rig_proto::StationMode::Tasks, false)
+  rigs.set(rig_map_key(RF_WS, RF_RIG), rig)
+  let tunnels : Map[Int64, ActiveRigTunnel] = Map::new()
+  let evs : Array[DeviceEventsQueue] = [DeviceEventsQueue::new()]
+  let st = RigCloudRevokeState::new()
+  st.freshness.cloud_stillfail_origin = true
+  let t0 = 1800000000000L
+  let sent : Array[String] = []
+  let send_fn = fn(f : String) -> Bool {
+    sent.push(f)
+    true
+  }
+
+  // 1. Open and confirm fresh at t0.
+  rig_cloud_revoke_on_open_with(store, rigs, rig_mod, st, t0, send_fn)
+  rig_cloud_revoke_on_batch_with(cfg, store, rigs, tunnels, rig_mod, st, evs, "{\"type\":\"rig_revoke.batch\",\"after\":0,\"head_seq\":0,\"more\":false,\"entries\":[]}", t0 + 100L, (t0 + 100L) / 1000L, send_fn)
+  debug_assert(rig_is_rev_fresh(rig_mod, t0 + 200L), "fresh after open batch")
+
+  // 2. Persistent batch IoFailed (rig.held = true while entry present) after freshness expires:
+  //    must arm 30s grace, NEVER return 0ms busy wait while sync_retry is pending, respect 5s backoff, and cut tunnel at 30s.
+  let tok = host_runtime::CancelToken::new()
+  tunnels.set(7L, ActiveRigTunnel::{
+    tunnel_id: 7L, workspace: RF_WS, rig_id: RF_RIG, device_id: "dev-1", station: RF_PEER_A, session: "s-io",
+    token: tok, alive: AtomicInt::new(1),
+  })
+  let t_stale = t0 + 100L + RIG_REV_FRESH_MS + 1L
+  sent.clear()
+  rig_freshness_tick_with(rigs, tunnels, rig_mod, st, evs, t_stale, send_fn)
+  debug_assert(sent.length() == 1, "stale tick sent 1 sync")
+  sent.clear()
+  rig.held = true
+  rig_cloud_revoke_on_batch_with(
+    cfg, store, rigs, tunnels, rig_mod, st, evs,
+    "{\"type\":\"rig_revoke.batch\",\"after\":0,\"head_seq\":1,\"more\":false,\"entries\":[{\"seq\":1,\"workspace\":\"ws-rf\",\"signed\":{}}]}",
+    t_stale + 50L, (t_stale + 50L) / 1000L, send_fn,
+  )
+  debug_assert(st.sync_retry is Some(_), "ioFailed scheduled 5s sync retry")
+  debug_assert(st.freshness.stale_grace_due_ms == t_stale + 50L + RIG_REV_STALE_GRACE_MS, "ioFailed armed 30s stale grace")
+  // next_wait_ms must NOT return 0L while sync_retry is pending (no busy-spin / RTT spam).
+  match rig_freshness_next_wait_ms(rigs, rig_mod, st, t_stale + 100L) {
+    Some(w) => debug_assert(w > 0L, "next_wait_ms > 0 while sync_retry pending")
+    None => panic("expected positive next_wait_ms for grace/heartbeat")
+  }
+  // Tick / refusal during 5s backoff must NOT send another sync!
+  rig_freshness_tick_with(rigs, tunnels, rig_mod, st, evs, t_stale + 1000L, send_fn)
+  let _ = rig_freshness_refusal(rigs, rig, rig_mod, st, t_stale + 1000L, send_fn, for_running=false)
+  debug_assert(sent.length() == 0, "no sync spam during 5s backoff")
+  // At +30s grace expiry: cuts active tunnel!
+  rig_freshness_tick_with(rigs, tunnels, rig_mod, st, evs, t_stale + 50L + RIG_REV_STALE_GRACE_MS, send_fn)
+  debug_assert(st.freshness.stale_swept && host_runtime::cancelled(tok) && tunnels.length() == 0, "30s grace cuts tunnel on persistent ioFailed")
+  rig.held = false
+  st.sync_retry = None
+
+  // 3. Disabling offline while connected & stale sends sync first before arming grace.
+  rig.offline = true
+  rig_freshness_on_settings_changed_with(rigs, rig_mod, st, t_stale + 40000L, send_fn, reset_swept=false)
+  sent.clear()
+  rig.offline = false
+  rig_freshness_on_settings_changed_with(rigs, rig_mod, st, t_stale + 40100L, send_fn, reset_swept=true)
+  debug_assert(sent.length() == 1 && sent[0] == "{\"type\":\"rig_revoke.sync\",\"after\":0}", "offline=false while connected & stale sends sync first")
+  debug_assert(st.freshness.stale_grace_due_ms == 0L, "does not arm grace before sync finishes")
+  rig_cloud_revoke_on_batch_with(cfg, store, rigs, tunnels, rig_mod, st, evs, "{\"type\":\"rig_revoke.batch\",\"after\":0,\"head_seq\":0,\"more\":false,\"entries\":[]}", t_stale + 40200L, (t_stale + 40200L) / 1000L, send_fn)
+  debug_assert(rig_is_rev_fresh(rig_mod, t_stale + 40250L), "recovered after offline=false sync")
+
+  // 4. Per-peer denied revSeq exponential backoff (5s -> 10s -> 20s) + reset on real cloud advance.
+  let tp = t_stale + 41000L
+  sent.clear()
+  rig_freshness_note_peer_rev_seq_with(rigs, rig_mod, st, RF_PEER_A, 50L, tp, send_fn)
+  debug_assert(sent.length() == 1, "strike 1 sync")
+  sent.clear()
+  rig_cloud_revoke_on_batch_with(cfg, store, rigs, tunnels, rig_mod, st, evs, "{\"type\":\"rig_revoke.batch\",\"after\":0,\"head_seq\":0,\"more\":false,\"entries\":[]}", tp + 50L, (tp + 50L) / 1000L, send_fn)
+  // After 5s: strike 2 triggers (10s cooldown).
+  rig_freshness_note_peer_rev_seq_with(rigs, rig_mod, st, RF_PEER_A, 51L, tp + 5100L, send_fn)
+  debug_assert(sent.length() == 1, "strike 2 sync after 5s")
+  sent.clear()
+  rig_cloud_revoke_on_batch_with(cfg, store, rigs, tunnels, rig_mod, st, evs, "{\"type\":\"rig_revoke.batch\",\"after\":0,\"head_seq\":0,\"more\":false,\"entries\":[]}", tp + 5150L, (tp + 5150L) / 1000L, send_fn)
+  // At +6s after strike 2 (< 10s cooldown): suppressed!
+  rig_freshness_note_peer_rev_seq_with(rigs, rig_mod, st, RF_PEER_A, 52L, tp + 11150L, send_fn)
+  debug_assert(!st.freshness.peer_check_pending && sent.length() == 0, "strike 2 10s cooldown suppresses inflated peer revSeq at +6s")
+  // At +10s after strike 2: strike 3 triggers; cloud advances head_seq to 1 -> clears denied map!
+  rig_freshness_note_peer_rev_seq_with(rigs, rig_mod, st, RF_PEER_A, 52L, tp + 15150L, send_fn)
+  debug_assert(sent.length() == 1, "strike 3 sync after 10s")
+  sent.clear()
+  rig_cloud_revoke_on_batch_with(cfg, store, rigs, tunnels, rig_mod, st, evs, "{\"type\":\"rig_revoke.batch\",\"after\":0,\"head_seq\":1,\"more\":false,\"entries\":[]}", tp + 15200L, (tp + 15200L) / 1000L, send_fn)
+  // Cloud head_seq advanced to 1 -> denied map cleared -> at +5s global cooldown, revSeq=53 triggers immediately!
+  rig_freshness_note_peer_rev_seq_with(rigs, rig_mod, st, RF_PEER_A, 53L, tp + 20200L, send_fn)
+  debug_assert(st.freshness.peer_check_pending && sent.length() == 1 && sent[0] == "{\"type\":\"rig_revoke.sync\",\"after\":1}", "cloud head_seq advance clears denied backoff")
+
+  let _ = station_sys::unlink(grants_path)
+  let _ = station_sys::unlink(dir + "/commands.log")
 }

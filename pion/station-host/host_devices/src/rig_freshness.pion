@@ -13,6 +13,20 @@ let RIG_PEER_REV_CHECK_COOLDOWN_MS : Int64 = 5000L
 let RIG_REV_CLOCK_DRIFT_MS : Int64 = 60000L
 let RIG_PEER_DENIED_CAP : Int = 256
 
+struct RigPeerDenied {
+  seq : Int64
+  strikes : Int
+  at_ms : Int64
+}
+
+fn rig_peer_denied_cooldown_ms(strikes : Int) -> Int64 {
+  if strikes <= 1 { 5000L }
+  else if strikes == 2 { 10000L }
+  else if strikes == 3 { 20000L }
+  else if strikes == 4 { 40000L }
+  else { 60000L }
+}
+
 fn rig_rev_stale_refusal() -> String {
   station_ops::tr(station_ops::station_lang(), "station.rig.refusedStale")
 }
@@ -35,7 +49,7 @@ struct RigFreshnessState {
   mut last_cloud_confirmed_ms : Int64
   mut peer_check_retry_ms : Int64
   peer_claimed_rev_seq : Map[String, Int64]
-  peer_denied_rev_seq : Map[String, Int64]
+  peer_denied_rev_seq : Map[String, RigPeerDenied]
 }
 
 fn RigFreshnessState::new() -> RigFreshnessState {
@@ -123,23 +137,29 @@ fn rig_freshness_clear_peer_check(rig_mod : station_rig::Rig, f : RigFreshnessSt
   f.peer_check_retry_ms = 0L
 }
 
-fn rig_freshness_record_denied_peers(f : RigFreshnessState, head_seq : Int64) -> Unit {
+fn rig_freshness_record_denied_peers(f : RigFreshnessState, head_seq : Int64, now_ms : Int64) -> Unit {
   for peer in f.peer_claimed_rev_seq.keys() {
     let claimed = match f.peer_claimed_rev_seq.get(peer) {
       Some(n) => n
       None => continue
     }
     if claimed <= head_seq { continue }
-    let prev = f.peer_denied_rev_seq.get(peer).unwrap_or(0L)
-    if claimed > prev {
-      if !f.peer_denied_rev_seq.contains(peer) && f.peer_denied_rev_seq.length() >= RIG_PEER_DENIED_CAP {
-        let keys = f.peer_denied_rev_seq.keys()
-        if keys.length() > 0 {
-          let _ = f.peer_denied_rev_seq.remove(keys[0])
+    let (next_seq, next_strikes) = match f.peer_denied_rev_seq.get(peer) {
+      Some(prev) => (
+        if claimed > prev.seq { claimed } else { prev.seq },
+        if prev.strikes < 5 { prev.strikes + 1 } else { 5 },
+      )
+      None => {
+        if f.peer_denied_rev_seq.length() >= RIG_PEER_DENIED_CAP {
+          let keys = f.peer_denied_rev_seq.keys()
+          if keys.length() > 0 {
+            let _ = f.peer_denied_rev_seq.remove(keys[0])
+          }
         }
+        (claimed, 1)
       }
-      f.peer_denied_rev_seq.set(peer, claimed)
     }
+    f.peer_denied_rev_seq.set(peer, RigPeerDenied::{ seq: next_seq, strikes: next_strikes, at_ms: now_ms })
   }
 }
 
@@ -180,9 +200,9 @@ fn rig_freshness_enter_stale_grace_with(
   if f.stale_grace_due_ms > 0L || f.stale_swept { return }
   if rig_mod.grants.held() || !rig_freshness_active(rig_mod, f) || !rig_has_online_enforced_ws(rigs) { return }
   // Only arm the 30s stop/cut grace once disconnected or a cloud sync failed/timed out;
-  // while connected with no sync in flight yet, fire a sync first and let its 15s timeout arm grace if unanswered.
+  // while connected with no sync in flight or backoff retry pending, fire a sync first and let its 15s timeout arm grace.
   if !force_arm && state.cloud_ws_open {
-    if state.active_sync is None {
+    if state.active_sync is None && state.sync_retry is None {
       if state.needs_full_sync {
         if !rig_cloud_revoke_full_sync_pending(state) {
           rig_cloud_revoke_send_sync_with(rigs, rig_mod, state, 0L, true, now_ms, send_fn)
@@ -197,12 +217,15 @@ fn rig_freshness_enter_stale_grace_with(
   f.stale_grace_due_ms = now_ms + RIG_REV_STALE_GRACE_MS
 }
 
-fn rig_freshness_on_settings_changed(
+fn rig_freshness_on_settings_changed_with(
   rigs : Map[String, RigState],
   rig_mod : station_rig::Rig,
-  f : RigFreshnessState,
+  state : RigCloudRevokeState,
   now_ms : Int64,
+  send_fn : (String) -> Bool,
+  reset_swept : Bool = false,
 ) -> Unit {
+  let f = state.freshness
   if !rig_freshness_active(rig_mod, f) || !rig_has_online_enforced_ws(rigs) {
     f.stale_grace_due_ms = 0L
     f.stale_swept = false
@@ -211,13 +234,32 @@ fn rig_freshness_on_settings_changed(
   if rig_is_rev_fresh(rig_mod, now_ms) {
     f.stale_grace_due_ms = 0L
     f.stale_swept = false
-  } else {
-    f.stale_swept = false
-    if f.stale_grace_due_ms == 0L {
-      // timer: 30s grace window when offline mode is disabled while stale
-      f.stale_grace_due_ms = now_ms + RIG_REV_STALE_GRACE_MS
-    }
+    return
   }
+  if reset_swept {
+    f.stale_swept = false
+  }
+  if !f.stale_swept {
+    rig_freshness_enter_stale_grace_with(rigs, rig_mod, state, now_ms, send_fn)
+  }
+}
+
+fn rig_freshness_on_settings_changed(
+  store : DevicesStore,
+  rigs : Map[String, RigState],
+  rig_mod : station_rig::Rig,
+  state : RigCloudRevokeState,
+  now_ms : Int64,
+  reset_swept : Bool = false,
+) -> Unit {
+  rig_freshness_on_settings_changed_with(
+    rigs,
+    rig_mod,
+    state,
+    now_ms,
+    fn(f : String) -> Bool { rig_cloud_send_frame(store, f) },
+    reset_swept=reset_swept,
+  )
 }
 
 fn rig_freshness_send_heartbeat_with(
@@ -232,7 +274,7 @@ fn rig_freshness_send_heartbeat_with(
     if !rig_cloud_revoke_full_sync_pending(state) {
       rig_cloud_revoke_send_sync_with(rigs, rig_mod, state, 0L, true, now_ms, send_fn)
     }
-  } else if state.active_sync is None {
+  } else if state.active_sync is None && state.sync_retry is None {
     rig_cloud_revoke_send_sync_with(rigs, rig_mod, state, rig_mod.grants.rev_seq(), false, now_ms, send_fn)
   }
 }
@@ -245,7 +287,7 @@ fn rig_freshness_maybe_trigger_peer_check_with(
   send_fn : (String) -> Bool,
 ) -> Unit {
   if !state.cloud_ws_open || rig_mod.grants.held() { return }
-  if state.active_sync is Some(_) { return }
+  if state.active_sync is Some(_) || state.sync_retry is Some(_) { return }
   let f = state.freshness
   let elapsed = now_ms - f.last_peer_check_ms
   if f.last_peer_check_ms > 0L && elapsed >= 0L && elapsed < RIG_PEER_REV_CHECK_COOLDOWN_MS {
@@ -278,14 +320,15 @@ fn rig_freshness_note_peer_rev_seq_with(
   if peer_rev_seq <= 0L || !state.cloud_ws_open || !rig_freshness_active(rig_mod, state.freshness) { return }
   if peer_rev_seq <= rig_mod.grants.rev_seq() { return }
   let f = state.freshness
-  let denied = f.peer_denied_rev_seq.get(peer).unwrap_or(0L)
-  if denied > 0L {
-    if peer_rev_seq <= denied { return }
-    if f.last_cloud_confirmed_ms > 0L
-    && now_ms >= f.last_cloud_confirmed_ms
-    && now_ms - f.last_cloud_confirmed_ms < RIG_PEER_REV_CHECK_COOLDOWN_MS {
-      return
+  match f.peer_denied_rev_seq.get(peer) {
+    Some(denied) => {
+      if peer_rev_seq <= denied.seq { return }
+      let cd = rig_peer_denied_cooldown_ms(denied.strikes)
+      if now_ms >= denied.at_ms && now_ms - denied.at_ms < cd {
+        return
+      }
     }
+    None => ()
   }
   let prev_claim = f.peer_claimed_rev_seq.get(peer).unwrap_or(0L)
   if peer_rev_seq > prev_claim {
@@ -318,6 +361,7 @@ fn rig_freshness_on_batch_done(
   rigs : Map[String, RigState],
   rig_mod : station_rig::Rig,
   state : RigCloudRevokeState,
+  matches_expected : Bool,
   has_head_seq : Bool,
   head_seq : Int64,
   prev_seq : Int64,
@@ -326,15 +370,24 @@ fn rig_freshness_on_batch_done(
   send_fn : (String) -> Bool,
 ) -> Unit {
   let f = state.freshness
-  if rig_mod.grants.rev_seq() > prev_seq || (has_head_seq && head_seq > prev_seq) {
+  if rig_mod.grants.rev_seq() > prev_seq || (matches_expected && has_head_seq && head_seq > prev_seq) {
     f.peer_denied_rev_seq.clear()
   }
-  if state.needs_full_sync || !has_head_seq || rig_mod.grants.rev_seq() < head_seq { return }
+  if !matches_expected { return }
+  if state.needs_full_sync || !has_head_seq || rig_mod.grants.rev_seq() < head_seq {
+    if !has_head_seq || rig_mod.grants.rev_seq() < head_seq {
+      rig_cloud_revoke_schedule_sync_retry(state, rig_mod.grants.rev_seq(), state.needs_full_sync, now_ms)
+    }
+    if !rig_is_rev_fresh(rig_mod, now_ms) {
+      rig_freshness_enter_stale_grace_with(rigs, rig_mod, state, now_ms, send_fn, force_arm=true)
+    }
+    return
+  }
   f.last_cloud_confirmed_ms = now_ms
-  rig_mark_rev_fresh(rig_mod, f, now_ms, force_persist=true)
+  rig_mark_rev_fresh(rig_mod, f, now_ms, force_persist=false)
   if f.peer_check_pending {
     if rig_mod.grants.rev_seq() >= f.peer_max_rev_seq || batch_probe_gen >= f.peer_demand_gen {
-      rig_freshness_record_denied_peers(f, head_seq)
+      rig_freshness_record_denied_peers(f, head_seq, now_ms)
       rig_freshness_clear_peer_check(rig_mod, f)
     } else {
       rig_freshness_maybe_trigger_peer_check_with(rigs, rig_mod, state, now_ms, send_fn)
@@ -450,13 +503,23 @@ fn rig_freshness_tick_with(
 ) -> Unit {
   let f = state.freshness
   if state.cloud_ws_open && !rig_mod.grants.held() && rigs.length() > 0 {
-    if f.next_heartbeat_ms > 0L && now_ms >= f.next_heartbeat_ms {
-      rig_freshness_send_heartbeat_with(rigs, rig_mod, state, now_ms, send_fn)
-      f.next_heartbeat_ms = now_ms + RIG_REV_HEARTBEAT_MS
+    if f.next_heartbeat_ms > 0L {
+      if f.next_heartbeat_ms - now_ms > RIG_REV_HEARTBEAT_MS {
+        f.next_heartbeat_ms = now_ms + RIG_REV_HEARTBEAT_MS
+      }
+      if now_ms >= f.next_heartbeat_ms {
+        rig_freshness_send_heartbeat_with(rigs, rig_mod, state, now_ms, send_fn)
+        f.next_heartbeat_ms = now_ms + RIG_REV_HEARTBEAT_MS
+      }
     }
-    if f.peer_check_pending && f.peer_check_retry_ms > 0L && now_ms >= f.peer_check_retry_ms {
-      f.peer_check_retry_ms = 0L
-      rig_freshness_maybe_trigger_peer_check_with(rigs, rig_mod, state, now_ms, send_fn)
+    if f.peer_check_pending && f.peer_check_retry_ms > 0L {
+      if f.peer_check_retry_ms - now_ms > RIG_PEER_REV_CHECK_COOLDOWN_MS {
+        f.peer_check_retry_ms = now_ms + RIG_PEER_REV_CHECK_COOLDOWN_MS
+      }
+      if now_ms >= f.peer_check_retry_ms {
+        f.peer_check_retry_ms = 0L
+        rig_freshness_maybe_trigger_peer_check_with(rigs, rig_mod, state, now_ms, send_fn)
+      }
     }
   }
   if rig_mod.grants.held() || !rig_freshness_active(rig_mod, f) || !rig_has_online_enforced_ws(rigs) {
@@ -473,6 +536,9 @@ fn rig_freshness_tick_with(
   if f.stale_grace_due_ms == 0L {
     rig_freshness_enter_stale_grace_with(rigs, rig_mod, state, now_ms, send_fn)
     return
+  }
+  if f.stale_grace_due_ms - now_ms > RIG_REV_STALE_GRACE_MS {
+    f.stale_grace_due_ms = now_ms + RIG_REV_STALE_GRACE_MS
   }
   if now_ms >= f.stale_grace_due_ms {
     f.stale_grace_due_ms = 0L
@@ -497,18 +563,21 @@ fn rig_freshness_next_wait_ms(
   let mut best : Option[Int64] = None
   if state.cloud_ws_open && !rig_mod.grants.held() && rigs.length() > 0 {
     if f.next_heartbeat_ms > 0L {
-      best = rig_cloud_revoke_min_wait(best, f.next_heartbeat_ms - now_ms)
+      let hb_wait = f.next_heartbeat_ms - now_ms
+      best = rig_cloud_revoke_min_wait(best, if hb_wait > RIG_REV_HEARTBEAT_MS { RIG_REV_HEARTBEAT_MS } else { hb_wait })
     }
     if f.peer_check_pending && f.peer_check_retry_ms > 0L {
-      best = rig_cloud_revoke_min_wait(best, f.peer_check_retry_ms - now_ms)
+      let pr_wait = f.peer_check_retry_ms - now_ms
+      best = rig_cloud_revoke_min_wait(best, if pr_wait > RIG_PEER_REV_CHECK_COOLDOWN_MS { RIG_PEER_REV_CHECK_COOLDOWN_MS } else { pr_wait })
     }
   }
   if !rig_mod.grants.held() && rig_freshness_active(rig_mod, f) && rig_has_online_enforced_ws(rigs) {
     if rig_is_rev_fresh(rig_mod, now_ms) {
       best = rig_cloud_revoke_min_wait(best, rig_mod.grants.rev_checked_at() + RIG_REV_FRESH_MS - now_ms)
     } else if f.stale_grace_due_ms > 0L {
-      best = rig_cloud_revoke_min_wait(best, f.stale_grace_due_ms - now_ms)
-    } else if !f.stale_swept && (!state.cloud_ws_open || state.active_sync is None) {
+      let gr_wait = f.stale_grace_due_ms - now_ms
+      best = rig_cloud_revoke_min_wait(best, if gr_wait > RIG_REV_STALE_GRACE_MS { RIG_REV_STALE_GRACE_MS } else { gr_wait })
+    } else if !f.stale_swept && (!state.cloud_ws_open || (state.active_sync is None && state.sync_retry is None)) {
       best = rig_cloud_revoke_min_wait(best, 0L)
     }
   }

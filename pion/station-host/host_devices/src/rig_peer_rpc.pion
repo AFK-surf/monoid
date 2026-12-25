@@ -594,9 +594,11 @@ fn handle_rig_peer_rpc(w : World, cfg : DevicesConfig, store : DevicesStore, rig
         } else {
           match rig_opt {
             Some(r) => {
+              let was_offline = r.offline
+              let was_open = r.open
               let _ = reload_one_rig(cfg, store, r, rig_tunnels, now_secs)
               recheck_rig_tunnels_ws(rigs, rig_tunnels, workspace, r.rig_id, now_secs)
-              if method == "rig.settings" { rig_freshness_on_settings_changed(rigs, rig_mod, cloud_revokes.freshness, now_ms) }
+              if method == "rig.settings" { rig_freshness_on_settings_changed(store, rigs, rig_mod, cloud_revokes, now_ms, reset_swept=(was_offline && !r.offline) || (was_open && !r.open)) }
             }
             None => ()
           }

@@ -41,6 +41,9 @@ export const PEER_REV_CHECK_COOLDOWN_MS = 5_000;
 /// Allowed backward wall-clock drift (ms) before a persisted `revCheckedAt` is treated as untrusted/stale.
 const REV_CLOCK_DRIFT_MS = 60_000;
 const PEER_DENIED_CAP = 256;
+const PEER_DENIED_BACKOFF_MS = [5_000, 10_000, 20_000, 40_000, 60_000] as const;
+const peerDeniedCooldownMs = (strikes: number): number =>
+  PEER_DENIED_BACKOFF_MS[Math.min(Math.max(strikes, 1), PEER_DENIED_BACKOFF_MS.length) - 1]!;
 export const revStaleRefusal = (): string => tr(stationLang(), "station.rig.refusedStale");
 export const peerRevCheckRefusal = (): string => tr(stationLang(), "station.rig.refusedChecking");
 
@@ -106,7 +109,7 @@ export class Rig {
   #lastPeerCheckAt = 0;
   #lastCloudConfirmedAt = 0;
   readonly #peerClaimedRevSeq = new Map<string, number>();
-  readonly #peerDeniedRevSeq = new Map<string, number>();
+  readonly #peerDeniedRevSeq = new Map<string, { seq: number; strikes: number; atMs: number }>();
   #peerCheckTimer: (() => void) | null = null;
 
   constructor(deps: RigDeps) {
@@ -323,7 +326,7 @@ export class Rig {
   /// synthetic offline-only tests without an origin/cloud presence connection).
   #freshnessActive(): boolean {
     const s = this.#d.cloud.state;
-    if (s === null) return false;
+    if (s === null) return this.grants.revCheckedAt() > 0;
     if (s.provider !== undefined && s.provider !== "stillfail") return false;
     return (typeof s.origin === "string" && s.origin !== "") || this.#cloudEverOpened || this.grants.revCheckedAt() > 0;
   }
@@ -362,7 +365,7 @@ export class Rig {
       if (this.#closed || this.#cloudSend === null || this.grants.held() || this.workspaces().length === 0) return;
       if (this.#needsFullCloudSync) {
         if (!this.#fullCloudSyncPending()) this.#sendCloudSync(0, true);
-      } else if (this.#activeCloudSync === null) {
+      } else if (this.#activeCloudSync === null && this.#cloudSyncRetry === null) {
         this.#sendCloudSync(this.grants.revSeq(), false);
       }
       this.#armHeartbeat();
@@ -410,9 +413,9 @@ export class Rig {
     if (this.#staleGrace !== null || this.#staleSwept) return;
     if (this.#closed || this.grants.held() || !this.#freshnessActive() || !this.#hasOnlineEnforcedWorkspace()) return;
     // Only arm the 30s stop/cut grace once disconnected or a cloud sync check failed/timed out;
-    // while connected with no sync in flight yet, fire a sync first and let its 15s timeout arm grace if unanswered.
+    // while connected with no sync in flight or backoff retry pending, fire a sync first and let its 15s timeout arm grace.
     if (!forceArm && this.#cloudSend !== null) {
-      if (this.#activeCloudSync === null) this.#maybeSyncCloudRevokes();
+      if (this.#activeCloudSync === null && this.#cloudSyncRetry === null) this.#maybeSyncCloudRevokes();
       if (this.#activeCloudSync !== null) return;
     }
     // timer: 30s grace window before stopping running tasks and cutting open device tunnels when stale
@@ -460,23 +463,23 @@ export class Rig {
     this.#peerCheckTimer = null;
   }
 
-  #recordDeniedPeers(headSeq: number): void {
+  #recordDeniedPeers(headSeq: number, now: number): void {
     for (const [peer, claimed] of this.#peerClaimedRevSeq) {
       if (claimed <= headSeq) continue;
-      const prev = this.#peerDeniedRevSeq.get(peer) ?? 0;
-      if (claimed > prev) {
-        if (!this.#peerDeniedRevSeq.has(peer) && this.#peerDeniedRevSeq.size >= PEER_DENIED_CAP) {
-          const oldest = this.#peerDeniedRevSeq.keys().next().value;
-          if (oldest !== undefined) this.#peerDeniedRevSeq.delete(oldest);
-        }
-        this.#peerDeniedRevSeq.set(peer, claimed);
+      const prev = this.#peerDeniedRevSeq.get(peer);
+      if (prev === undefined && this.#peerDeniedRevSeq.size >= PEER_DENIED_CAP) {
+        const oldest = this.#peerDeniedRevSeq.keys().next().value;
+        if (oldest !== undefined) this.#peerDeniedRevSeq.delete(oldest);
       }
+      const nextSeq = prev !== undefined ? Math.max(prev.seq, claimed) : claimed;
+      const nextStrikes = prev !== undefined ? Math.min(prev.strikes + 1, PEER_DENIED_BACKOFF_MS.length) : 1;
+      this.#peerDeniedRevSeq.set(peer, { seq: nextSeq, strikes: nextStrikes, atMs: now });
     }
   }
 
   #maybeTriggerPeerRevCheck(): void {
     if (this.#closed || this.#cloudSend === null || this.grants.held()) return;
-    if (this.#activeCloudSync !== null) return;
+    if (this.#activeCloudSync !== null || this.#cloudSyncRetry !== null) return;
     const now = this.#fibers.now();
     const elapsed = now - this.#lastPeerCheckAt;
     if (this.#lastPeerCheckAt > 0 && elapsed >= 0 && elapsed < PEER_REV_CHECK_COOLDOWN_MS) {
@@ -510,10 +513,11 @@ export class Rig {
         : 0;
     if (peerRevSeq <= this.grants.revSeq()) return;
     const now = this.#fibers.now();
-    const denied = this.#peerDeniedRevSeq.get(peer) ?? 0;
-    if (denied > 0) {
-      if (peerRevSeq <= denied) return;
-      if (this.#lastCloudConfirmedAt > 0 && now >= this.#lastCloudConfirmedAt && now - this.#lastCloudConfirmedAt < PEER_REV_CHECK_COOLDOWN_MS) {
+    const denied = this.#peerDeniedRevSeq.get(peer);
+    if (denied !== undefined) {
+      if (peerRevSeq <= denied.seq) return;
+      const cd = peerDeniedCooldownMs(denied.strikes);
+      if (now >= denied.atMs && now - denied.atMs < cd) {
         return;
       }
     }
@@ -725,7 +729,10 @@ export class Rig {
           ? await this.grants.saveAndAdvanceRevSeq(lastSeq > this.grants.revSeq() ? lastSeq : undefined)
           : (lastSeq > this.grants.revSeq() ? await this.grants.advanceRevSeq(lastSeq) : true);
         if (ok) retryFrom = lastSeq;
-        if (this.#cloudSyncEpoch === epoch) this.#scheduleCloudSyncRetry(retryFrom, batchIsFull);
+        if (this.#cloudSyncEpoch === epoch) {
+          this.#scheduleCloudSyncRetry(retryFrom, batchIsFull);
+          if (matchesExpected && !this.#isRevFresh(this.#fibers.now())) this.#enterStaleGrace(true);
+        }
         return;
       }
       if (more) {
@@ -734,12 +741,19 @@ export class Rig {
           ? await this.grants.saveAndAdvanceRevSeq(nextSeq)
           : (nextSeq !== undefined ? await this.grants.advanceRevSeq(nextSeq) : true);
         if (!ok) {
-          if (this.#cloudSyncEpoch === epoch) this.#scheduleCloudSyncRetry(after, batchIsFull);
+          if (this.#cloudSyncEpoch === epoch) {
+            this.#scheduleCloudSyncRetry(after, batchIsFull);
+            if (matchesExpected && !this.#isRevFresh(this.#fibers.now())) this.#enterStaleGrace(true);
+          }
           return;
         }
         if (matchesExpected && this.#cloudSyncEpoch === epoch) {
-          if (lastSeq > after) this.#sendCloudSync(lastSeq, batchIsFull);
-          else this.#scheduleCloudSyncRetry(after, batchIsFull);
+          if (lastSeq > after) {
+            this.#sendCloudSync(lastSeq, batchIsFull);
+          } else {
+            this.#scheduleCloudSyncRetry(after, batchIsFull);
+            if (!this.#isRevFresh(this.#fibers.now())) this.#enterStaleGrace(true);
+          }
         }
         return;
       }
@@ -750,26 +764,36 @@ export class Rig {
         ? await this.grants.saveAndAdvanceRevSeq(nextSeq)
         : (nextSeq !== undefined ? await this.grants.advanceRevSeq(nextSeq) : true);
       if (!ok) {
-        if (this.#cloudSyncEpoch === epoch) this.#scheduleCloudSyncRetry(after, batchIsFull);
+        if (this.#cloudSyncEpoch === epoch) {
+          this.#scheduleCloudSyncRetry(after, batchIsFull);
+          if (matchesExpected && !this.#isRevFresh(this.#fibers.now())) this.#enterStaleGrace(true);
+        }
         return;
       }
-      if (this.grants.revSeq() > prevSeq || (hasHeadSeq && headSeq > prevSeq)) {
+      if (this.grants.revSeq() > prevSeq || (matchesExpected && hasHeadSeq && headSeq > prevSeq)) {
         this.#peerDeniedRevSeq.clear();
       }
       if (batchIsFull && this.#cloudSyncEpoch === epoch) {
         this.#needsFullCloudSync = false;
       }
-      if (!this.#needsFullCloudSync && this.#cloudSyncEpoch === epoch && hasHeadSeq && this.grants.revSeq() >= headSeq) {
-        const now = this.#fibers.now();
-        this.#lastCloudConfirmedAt = now;
-        this.#markRevFresh(now, true);
-        if (this.#peerCheckPending) {
-          if (this.grants.revSeq() >= this.#peerMaxRevSeq || batchProbeGen >= this.#peerDemandGen) {
-            this.#recordDeniedPeers(headSeq);
-            this.#clearPeerCheckPending();
-          } else {
-            this.#maybeTriggerPeerRevCheck();
+      if (matchesExpected && this.#cloudSyncEpoch === epoch) {
+        if (!this.#needsFullCloudSync && hasHeadSeq && this.grants.revSeq() >= headSeq) {
+          const now = this.#fibers.now();
+          this.#lastCloudConfirmedAt = now;
+          this.#markRevFresh(now, false);
+          if (this.#peerCheckPending) {
+            if (this.grants.revSeq() >= this.#peerMaxRevSeq || batchProbeGen >= this.#peerDemandGen) {
+              this.#recordDeniedPeers(headSeq, now);
+              this.#clearPeerCheckPending();
+            } else {
+              this.#maybeTriggerPeerRevCheck();
+            }
           }
+        } else {
+          if (!hasHeadSeq || this.grants.revSeq() < headSeq) {
+            this.#scheduleCloudSyncRetry(this.grants.revSeq(), this.#needsFullCloudSync);
+          }
+          if (!this.#isRevFresh(this.#fibers.now())) this.#enterStaleGrace(true);
         }
       }
     }
@@ -933,7 +957,9 @@ export class Rig {
           const wasOpen = this.grants.open(workspace);
           this.grants.settings(workspace, request.signed, request.chain);
           if (wasOffline !== this.grants.offline(workspace) || wasOpen !== this.grants.open(workspace)) {
-            if (wasOffline || wasOpen) this.#staleSwept = false;
+            if ((wasOffline && !this.grants.offline(workspace)) || (wasOpen && !this.grants.open(workspace))) {
+              this.#staleSwept = false;
+            }
             this.#armFreshnessTimers();
           }
           return { ok: true };

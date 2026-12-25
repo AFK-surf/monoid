@@ -145,11 +145,25 @@ test("Rig enforces freshness, 60s sync heartbeat, dropped heartbeat retry withou
     await rig.cloudRevokeSettled();
     assert.equal(rig.grants.revCheckedAt(), 0, "batch without head_seq must not mark fresh");
 
+    // Unsolicited batch (no active sync in flight) must be ignored and never mark fresh.
+    cloud.rigRevokeReceiver!.onFrame({ type: "rig_revoke.batch", after: 0, head_seq: 0, more: false, entries: [] }, send);
+    await rig.cloudRevokeSettled();
+    assert.equal(rig.grants.revCheckedAt(), 0, "unmatched batch without active sync must not mark fresh");
+
+    // 5s backoff retry fires a fresh rig_revoke.sync; reply with more=true & empty entries must not mark fresh.
+    await clock.adjust(5_000);
+    await settle(4);
+    assert.deepEqual(sent, [{ type: "rig_revoke.sync", after: 0 }]);
+    sent.length = 0;
     cloud.rigRevokeReceiver!.onFrame({ type: "rig_revoke.batch", after: 0, head_seq: 0, more: true, entries: [] }, send);
     await rig.cloudRevokeSettled();
     assert.equal(rig.grants.revCheckedAt(), 0, "batch with more=true must not mark fresh");
 
-    // Authoritative batch with head_seq=0 & more=false confirms freshness.
+    // Next 5s retry sends rig_revoke.sync; authoritative batch with head_seq=0 & more=false confirms freshness.
+    await clock.adjust(5_000);
+    await settle(4);
+    assert.deepEqual(sent, [{ type: "rig_revoke.sync", after: 0 }]);
+    sent.length = 0;
     cloud.rigRevokeReceiver!.onFrame({ type: "rig_revoke.batch", after: 0, head_seq: 0, more: false, entries: [] }, send);
     await rig.cloudRevokeSettled();
     assert.equal(rig.grants.revCheckedAt(), fibers.now());
@@ -184,8 +198,16 @@ test("Rig enforces freshness, 60s sync heartbeat, dropped heartbeat retry withou
     assert.equal(stopped[0], "s1");
     assert.ok(fibers.now() > confirmedAt + REV_FRESH_MS);
 
-    // Reconfirm with authoritative batch -> recovers!
+    // Reconfirm on next in-flight sync with authoritative batch -> recovers!
     stopped.length = 0;
+    sent.length = 0;
+    await clock.adjust(5_000);
+    await settle(4);
+    if (sent.length === 0) {
+      await clock.adjust(15_000);
+      await settle(4);
+    }
+    assert.ok(sent.length >= 1, "a rig_revoke.sync is in flight for recovery");
     cloud.rigRevokeReceiver!.onFrame({ type: "rig_revoke.batch", after: 0, head_seq: 0, more: false, entries: [] }, send);
     await rig.cloudRevokeSettled();
     assert.deepEqual(await bus.handle(WS, STATION, { method: "task.prepare", session: "s1", key: "k2" }), { ok: "task.prepare" });
@@ -223,7 +245,7 @@ test("Rig enforces freshness, 60s sync heartbeat, dropped heartbeat retry withou
     await settle(4);
     assert.deepEqual(stopped, [], "reconnecting during grace cancels stale stop");
 
-    // 7. Disconnect with no running tasks at 300s, then a task starts? No, stays disconnected past 300s + 30s -> stops running!
+    // 7. Stays disconnected past 300s + 30s grace -> stops running task.
     cloud.rigRevokeReceiver!.onClose();
     await clock.adjust(REV_FRESH_MS - 20_000 + 1);
     await settle(4);
@@ -371,6 +393,236 @@ test("Rig peer revSeq watermark ignores ungranted peers, suppresses denied peers
     );
 
     await rig.close();
+    await fibers.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Rig persistent batch I/O failure arms 30s grace and retries on 5s backoff without RTT spam; disabling offline while connected syncs first", async () => {
+  const clock = testClock();
+  await clock.adjust(START);
+  const dir = mkdtempSync(join(tmpdir(), "sf-rig-iofail-"));
+  const pat = person("pat");
+  const stopped: string[] = [];
+  const runningSessions = [{ workspace: WS, station: STATION, session: "s1" }];
+  const { fibers, cloud, bus, rig } = setupRig(clock, dir, pat, () => runningSessions, stopped);
+  const nowSec = () => Math.floor(fibers.now() / 1000);
+
+  try {
+    const at = nowSec();
+    const timeout: Timeout = { kind: "fixed", seconds: 3600 };
+    const grant = pat.says("grant", {
+      v: 1, sub: "pat", ws: WS, rig: RIG, station: STATION, session: "s1", chat: "CHAT/s1",
+      request: "rq-1", title: "s1", by: "lee@example.com", timeout, at, exp: latest(at, timeout),
+    });
+    await bus.handle(WS, STATION, { method: "rig.grant", signed: grant, chain: pat.chain } as unknown as Json);
+
+    const sent: Json[] = [];
+    const send = (f: Json) => {
+      sent.push(f);
+      return true;
+    };
+    cloud.rigRevokeReceiver!.onOpen(send);
+    cloud.rigRevokeReceiver!.onFrame({ type: "rig_revoke.batch", after: 0, head_seq: 0, more: false, entries: [] }, send);
+    await rig.cloudRevokeSettled();
+    sent.length = 0;
+
+    // 1. Force persistent save failure on rig_revoke.batch while stale:
+    //    must arm 30s grace, retry on 5s backoff (NOT RTT spam), and stop running task after 30s.
+    const origAdvance = rig.grants.advanceRevSeq.bind(rig.grants);
+    rig.grants.advanceRevSeq = () => Promise.resolve(false);
+    await clock.adjust(REV_FRESH_MS + 1);
+    await settle(4);
+    // Heartbeats fired and timed out or one sync is in flight; trigger a matched batch that fails to advance revSeq.
+    sent.length = 0;
+    await clock.adjust(20_000);
+    await settle(4);
+    assert.ok(sent.length >= 1, "a sync is in flight");
+    sent.length = 0;
+    stopped.length = 0;
+    cloud.rigRevokeReceiver!.onFrame({ type: "rig_revoke.batch", after: 0, head_seq: 1, more: false, entries: [] }, send);
+    await rig.cloudRevokeSettled();
+    // Calling a task while retry backoff is pending must NOT bypass 5s backoff to spam rig_revoke.sync!
+    await assert.rejects(
+      () => bus.handle(WS, STATION, { method: "task.prepare", session: "s1", key: "k-iofail" }),
+      (e: unknown) => e instanceof Refused && e.message === revStaleRefusal(),
+    );
+    assert.deepEqual(sent, [], "failed batch must follow 5s retry backoff rather than spamming sync immediately");
+    // Before 5s backoff elapses: still 0 syncs sent.
+    await clock.adjust(4_000);
+    await settle(4);
+    assert.deepEqual(sent, [], "no sync before 5s backoff elapses");
+    // At +5s: exactly 1 retry sync sent; reply fails again; after remaining 30s grace expires, running task is stopped.
+    await clock.adjust(1_000);
+    await settle(4);
+    assert.deepEqual(sent, [{ type: "rig_revoke.sync", after: 0 }]);
+    sent.length = 0;
+    cloud.rigRevokeReceiver!.onFrame({ type: "rig_revoke.batch", after: 0, head_seq: 1, more: false, entries: [] }, send);
+    await rig.cloudRevokeSettled();
+    await clock.adjust(REV_STALE_GRACE_MS);
+    await settle(4);
+    assert.deepEqual(stopped, ["s1"], "persistent batch write failure arms 30s grace and stops running task");
+
+    // 2. Restore advanceRevSeq; enable offline then disable offline while connected & stale (idle):
+    //    must fire rig_revoke.sync first before arming 30s grace.
+    rig.grants.advanceRevSeq = origAdvance;
+    cloud.rigRevokeReceiver!.onClose();
+    const setOfflineOn = pat.says("settings", { v: 1, sub: "pat", ws: WS, rig: RIG, open: false, offline: true, seq: 1, at: nowSec() });
+    await bus.handle(WS, STATION, { method: "rig.settings", signed: setOfflineOn, chain: pat.chain } as unknown as Json);
+    cloud.rigRevokeReceiver!.onOpen(send);
+    cloud.rigRevokeReceiver!.onFrame({ type: "rig_revoke.batch", after: 0, head_seq: 0, more: false, entries: [] }, send);
+    await rig.cloudRevokeSettled();
+    // Advance past 300s while offline=true (staying connected, replying to heartbeats stopped? No, reply only if needed; force stale via backward jump).
+    await clock.adjust(-120_000);
+    await settle(2);
+    sent.length = 0;
+    stopped.length = 0;
+    const setOfflineOff = pat.says("settings", { v: 1, sub: "pat", ws: WS, rig: RIG, open: false, offline: false, seq: 2, at: nowSec() });
+    await bus.handle(WS, STATION, { method: "rig.settings", signed: setOfflineOff, chain: pat.chain } as unknown as Json);
+    assert.deepEqual(sent, [{ type: "rig_revoke.sync", after: 0 }], "disabling offline while connected & stale fires sync first");
+
+    // Confirm recovery before 15s sync timeout -> running task is NOT stopped.
+    cloud.rigRevokeReceiver!.onFrame({ type: "rig_revoke.batch", after: 0, head_seq: 0, more: false, entries: [] }, send);
+    await rig.cloudRevokeSettled();
+    await clock.adjust(REV_STALE_GRACE_MS + 1_000);
+    await settle(4);
+    assert.deepEqual(stopped, [], "recovering via sync after offline=false does not stop running tasks");
+
+    // 3. Per-peer denied revSeq exponential backoff (5s -> 10s -> 20s) and reset on real cloud revSeq advance.
+    sent.length = 0;
+    // Strike 1 (cooldown 5s)
+    await assert.rejects(() => bus.handle(WS, STATION, { method: "task.prepare", session: "s1", key: "e1", revSeq: 50 }), (e: unknown) => e instanceof Refused && e.message === peerRevCheckRefusal());
+    assert.deepEqual(sent, [{ type: "rig_revoke.sync", after: 0 }]);
+    sent.length = 0;
+    cloud.rigRevokeReceiver!.onFrame({ type: "rig_revoke.batch", after: 0, head_seq: 0, more: false, entries: [] }, send);
+    await rig.cloudRevokeSettled();
+    await clock.adjust(5_000);
+    await settle(2);
+    // Strike 2 (cooldown 10s)
+    await assert.rejects(() => bus.handle(WS, STATION, { method: "task.prepare", session: "s1", key: "e2", revSeq: 51 }), (e: unknown) => e instanceof Refused && e.message === peerRevCheckRefusal());
+    assert.deepEqual(sent, [{ type: "rig_revoke.sync", after: 0 }]);
+    sent.length = 0;
+    cloud.rigRevokeReceiver!.onFrame({ type: "rig_revoke.batch", after: 0, head_seq: 0, more: false, entries: [] }, send);
+    await rig.cloudRevokeSettled();
+    // At +6s (< 10s strike-2 cooldown), peer revSeq=52 must STILL be suppressed!
+    await clock.adjust(6_000);
+    await settle(2);
+    assert.deepEqual(await bus.handle(WS, STATION, { method: "task.prepare", session: "s1", key: "e3", revSeq: 52 }), { ok: "task.prepare" });
+    assert.deepEqual(sent, [], "strike-2 10s exponential cooldown suppresses repeated inflated revSeq at +6s");
+    // At +10s total, strike 3 triggers (cooldown 20s).
+    await clock.adjust(4_000);
+    await settle(2);
+    await assert.rejects(() => bus.handle(WS, STATION, { method: "task.prepare", session: "s1", key: "e4", revSeq: 52 }), (e: unknown) => e instanceof Refused && e.message === peerRevCheckRefusal());
+    assert.deepEqual(sent, [{ type: "rig_revoke.sync", after: 0 }]);
+    sent.length = 0;
+    // Cloud advances head_seq to 1 -> clears denied map so peer revSeq=53 is checked immediately after 5s global cooldown!
+    cloud.rigRevokeReceiver!.onFrame({ type: "rig_revoke.batch", after: 0, head_seq: 1, more: false, entries: [] }, send);
+    await rig.cloudRevokeSettled();
+    await clock.adjust(5_000);
+    await settle(2);
+    await assert.rejects(() => bus.handle(WS, STATION, { method: "task.prepare", session: "s1", key: "e5", revSeq: 53 }), (e: unknown) => e instanceof Refused && e.message === peerRevCheckRefusal());
+    assert.deepEqual(sent, [{ type: "rig_revoke.sync", after: 1 }]);
+    cloud.rigRevokeReceiver!.onFrame({ type: "rig_revoke.batch", after: 1, head_seq: 1, more: false, entries: [] }, send);
+    await rig.cloudRevokeSettled();
+
+    await rig.close();
+    await fibers.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Rig freshness stays fail-safe across reload when cloud.json loses origin or cloud.state is null", async () => {
+  const clock = testClock();
+  await clock.adjust(START);
+  const dir = mkdtempSync(join(tmpdir(), "sf-rig-nullstate-"));
+  const pat = person("pat");
+  const { fibers, cloud, bus, rig } = setupRig(clock, dir, pat, () => [], []);
+  const nowSec = () => Math.floor(fibers.now() / 1000);
+
+  try {
+    const at = nowSec();
+    const timeout: Timeout = { kind: "fixed", seconds: 3600 };
+    const grant = pat.says("grant", {
+      v: 1, sub: "pat", ws: WS, rig: RIG, station: STATION, session: "s1", chat: "CHAT/s1",
+      request: "rq-1", title: "s1", by: "lee@example.com", timeout, at, exp: latest(at, timeout),
+    });
+    await bus.handle(WS, STATION, { method: "rig.grant", signed: grant, chain: pat.chain } as unknown as Json);
+    cloud.rigRevokeReceiver!.onOpen(() => true);
+    cloud.rigRevokeReceiver!.onFrame({ type: "rig_revoke.batch", after: 0, head_seq: 0, more: false, entries: [] }, () => true);
+    await rig.cloudRevokeSettled();
+    assert.ok(rig.grants.revCheckedAt() > 0);
+
+    const saved = rig.grants.revCheckedAt();
+    await rig.close();
+    await clock.adjust(REV_FRESH_MS + 1);
+    await settle(4);
+
+    // 1. Reload with origin cleared (""): persisted revCheckedAt > 0 still enforces freshness fail-closed with revStaleRefusal().
+    writeState(dir, {
+      workspace: WS,
+      workspace_name: "WS",
+      station: RIG,
+      name: "Rig",
+      origin: "",
+      relay_url: "",
+      relay_urls: [],
+      peers: [{ id: STATION }, { id: OTHER_STATION }],
+      grant_keys: [],
+      revocations: [],
+      rig: { owner: "pat", owner_email: "pat@example.com", owner_name: "Pat", person: pat.genesis() },
+    });
+    const cloudNoOrigin = new Cloud(dir, false, clock.clock);
+    const bus2 = new PeerBus({ sleep: async () => {} });
+    bus2.otherwise(async (_peer, req) => ({ ok: req.method }));
+    const rig2 = new Rig({
+      data: dir,
+      cloud: cloudNoOrigin,
+      bus: bus2,
+      busy: () => false,
+      stop: () => {},
+      running: () => [],
+      fibers,
+    });
+    assert.equal(rig2.grants.revCheckedAt(), saved);
+    await assert.rejects(
+      () => bus2.handle(WS, STATION, { method: "task.prepare", session: "s1", key: "k-noorigin" }),
+      (e: unknown) => e instanceof Refused && e.message === revStaleRefusal(),
+    );
+    await rig2.close();
+
+    // 2. Reload with cloud.state === null (e.g. corrupt/unloaded cloud.json): must still refuse fail-closed.
+    const fakeCloud = {
+      state: null,
+      home: () => WS,
+      removed: () => false,
+      rigIn: (ws: string) => (ws === WS ? { owner: "pat", owner_email: "pat@example.com", owner_name: "Pat", person: pat.genesis() } : null),
+      rigMemberships: () => [{ workspace: WS, rig: { owner: "pat", owner_email: "pat@example.com", owner_name: "Pat", person: pat.genesis() } }],
+      membership: () => ({ peers: [{ id: STATION }] }),
+      listen: () => () => {},
+      waiting: () => false,
+      locked: () => null,
+      chain: () => null,
+      rigRevokeReceiver: null as Cloud["rigRevokeReceiver"],
+    } as unknown as Cloud;
+    const bus3 = new PeerBus({ sleep: async () => {} });
+    bus3.otherwise(async (_peer, req) => ({ ok: req.method }));
+    const rig3 = new Rig({
+      data: dir,
+      cloud: fakeCloud,
+      bus: bus3,
+      busy: () => false,
+      stop: () => {},
+      running: () => [],
+      fibers,
+    });
+    assert.equal(rig3.grants.revCheckedAt(), saved);
+    await assert.rejects(
+      () => bus3.handle(WS, STATION, { method: "task.prepare", session: "s1", key: "k-nullstate" }),
+      (e: unknown) => e instanceof Refused,
+    );
+    await rig3.close();
     await fibers.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });

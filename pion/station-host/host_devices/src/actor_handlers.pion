@@ -252,7 +252,7 @@ fn handle_command(
         Some(e) => io_eprintln(w, "rig undelivered grant recovery failed: " + e)
         None => ()
       }
-      rig_freshness_on_settings_changed(rigs, rig_mod, rig_reqs.cloud_revokes.freshness, now_ms)
+      rig_freshness_on_settings_changed(store, rigs, rig_mod, rig_reqs.cloud_revokes, now_ms)
       rig_reqs.cloud_revokes.needs_full_sync = true
       rig_reqs.cloud_revokes.rig_synced_on_conn = false
       rig_cloud_revoke_resync(store, rigs, rig_mod, rig_reqs, now_ms)
@@ -263,7 +263,7 @@ fn handle_command(
       let sub_reply : Channel[Result[Int, String]] = Channel::new(1)
       handle_sync_rigs_from_cloud(cfg, store, rigs, rig_tunnels, now_secs, data_dir, sub_reply, event_subs=Some(event_subs), now_ms=now_ms)
       rig_freshness_sync_cloud_origin(rig_reqs.cloud_revokes.freshness, data_dir)
-      rig_freshness_on_settings_changed(rigs, rig_mod, rig_reqs.cloud_revokes.freshness, now_ms)
+      rig_freshness_on_settings_changed(store, rigs, rig_mod, rig_reqs.cloud_revokes, now_ms)
       sync_all_rig_person_chains_to_grants(cfg, store, rigs, rig_mod)
       match recover_undelivered_local_rig_grants(cfg, store, rigs, rig_mod, event_subs, now_ms, now_secs) {
         Ok(_) => ()
