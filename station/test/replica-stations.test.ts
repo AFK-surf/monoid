@@ -3103,6 +3103,20 @@ test("default backup leaves peer backup off and refuses incoming copies", async 
   assert.equal((b.copies.overview(HOME, true) as Json).backup.acceptOthers, false);
 });
 
+test("the overview says a station takes no backups only once it said so: one never heard from still counts as taking them", async () => {
+  const mesh = new Mesh();
+  const [A, B, C] = [id("a"), id("b"), id("c")];
+  mesh.rosters.set(HOME, [A, B, C]);
+  const a = mesh.add(A, [HOME], station());
+  mesh.add(B, [HOME], undefined, { backup: () => ({ mode: "manual", stations: [], acceptOthers: false, s3: [] }) });
+  const peers = () => (a.copies.overview(HOME, true) as Json).backup.peers.map((p: Json) => [p.station, p.acceptOthers, p.online]);
+  assert.deepEqual(peers(), [[B, true, false], [C, true, false]]);
+  for (const n of mesh.nodes.values()) await n.copies.start();
+  await mesh.settle();
+  // (C is in the workspace and never up)
+  assert.deepEqual(peers(), [[B, false, true], [C, true, false]]);
+});
+
 test("with acceptOthers off and every other station off the local network or refusing copies, the copy waits here saying nothing", async () => {
   const m = new Mesh();
   const A = id("a");

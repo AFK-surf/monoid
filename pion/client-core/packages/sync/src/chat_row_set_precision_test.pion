@@ -1,0 +1,366 @@
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+import "wire"
+
+fn crp_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("chat_row_set_precision_test: " + msg) }
+}
+
+fn crp_text(db : sql::Sql, q : String) -> String {
+  r20_text(db, q)
+}
+
+fn crp_count(db : sql::Sql, id : String) -> Int {
+  om_int(db, "SELECT count(*) FROM chat_row WHERE station='" + TS_ST + "' AND id='" + id + "'")
+}
+
+fn crp_read_list(core : ClientCore, cold : Bool = false) -> (Int, String) {
+  if cold {
+    core.events.rd.clear_hot()
+    core.rows_memo = views::RowsMemo::new()
+  }
+  let before = core.rows_memo.json_reads
+  let out = match core.answer_chats_topic(
+    1L,
+    protocol::Topic::{ name: "chats", params: [("scope", base_codec::json_str(CO_WS))] },
+    core.own_topic_host(),
+  ) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chats(v))) => core_bus::view_text(core_bus::TypedView::Chats(v)).1
+    _ => ""
+  }
+  core.rows_memo.flush_listed(core.db)
+  (core.rows_memo.json_reads - before, out)
+}
+
+fn crp_row_json(
+  id : String,
+  title : String,
+  last_active : Int64,
+  summary : String,
+  digest : String,
+  more_top : String,
+  agent_more : String,
+) -> String {
+  "{\"id\":\"" + id + "\",\"mineOf\":[],\"digest\":\"" + digest + "\",\"thread\":101,\"session\":\"" + id +
+  "\",\"title\":\"" + title + "\",\"lastActiveAt\":" + last_active.to_string() +
+  ",\"summary\":\"" + summary + "\",\"agents\":[{\"key\":\"a\",\"runtime\":\"claude\",\"model\":\"m1\"" + agent_more + "}]" + more_top + "}"
+}
+
+fn crp_kept_row(core : ClientCore, id : String, thread : Int, keep_state : Bool, state_text : String = "{\"v\":2,\"l\":\"en\",\"x\":1}") -> Unit {
+  let marks = views::ViewerMarks::new("").with_member_index(core.workspace_members(CO_WS))
+  let ctx = base_codec::json_stringify(base_codec::json_obj([
+    ("name", base_codec::json_str("Station A")), ("swipe", base_codec::json_bool(true)), ("multi", base_codec::json_bool(false)),
+    ("me", base_codec::json_str("")), ("selves", base_codec::json_arr([])), ("archiveHint", base_codec::json_str("done")),
+    ("members", base_codec::json_str(marks.members_key)), ("thread", base_codec::json_int(thread)),
+  ]))
+  let raw_key = store::LISTED_CHAT_KEY_PREFIX + "en/" + ctx
+  let state = if keep_state { base_codec::json_str(state_text) } else { base_codec::json_null() }
+  mt_run(core.db, "INSERT OR REPLACE INTO chat_row (station, id, key, state, whole, sent) VALUES (?, ?, ?, ?, '{}', '{}')", params=[
+    base_codec::json_str(TS_ST), base_codec::json_str(id), base_codec::json_str(raw_key), state,
+  ])
+}
+
+fn crp_legacy_trigger() -> String {
+  "CREATE TRIGGER chat_row_set AFTER UPDATE ON chat BEGIN DELETE FROM chat_row WHERE station = old.station AND id = old.id; DELETE FROM chat_row WHERE station = new.station AND id = new.id; END"
+}
+
+test "chat_row_set: upgrade and downgrade self-clear chat_row and re-opening keeps rows" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "crp-trigger-ddl"
+  let core = csb_core(rt, s, name)
+  let _ = dns_ok(core.events.apply_sse_batch([csh_shared(crp_row_json("c1", "Chat 1", 1797200001000L, "s1", "d1", "", ""))]))
+  let _ = crp_read_list(core, cold=true)
+  crp_must(crp_count(core.db, "c1") == 1, "listed row kept before downgrade")
+
+  // Simulate older app DDL (unguarded chat_row_set) -> upgrade clears chat_row once.
+  om_run(core.db, "DROP TRIGGER chat_row_set")
+  om_run(core.db, crp_legacy_trigger())
+  crp_must(!crp_text(core.db, "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='chat_row_set'").contains("OLD.made IS NEW.made"), "downgraded trigger installed")
+  let reopened = om_core_again(rt, s, name)
+  crp_must(crp_text(reopened.db, "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='chat_row_set'").contains("OLD.made IS NEW.made"), "upgraded trigger installed")
+  crp_must(crp_count(reopened.db, "c1") == 0, "upgrade clears stale chat_row rows")
+
+  // Re-populate and reopen again: trigger must not drop and row must stay intact.
+  let (_, _) = crp_read_list(reopened, cold=true)
+  crp_must(crp_count(reopened.db, "c1") == 1, "row repopulated")
+  let at2 = s.ran.length()
+  let reopened2 = om_core_again(rt, s, name)
+  crp_must(co_ran(s, at2, "DROP TRIGGER chat_row_set") == 0, "second reopen must not drop chat_row_set")
+  crp_must(crp_count(reopened2.db, "c1") == 1, "second reopen keeps chat_row")
+
+  // Downgrade trigger again (simulating old app recreating unguarded trigger) and re-upgrade.
+  om_run(reopened2.db, "DROP TRIGGER chat_row_set")
+  om_run(reopened2.db, crp_legacy_trigger())
+  let reopened3 = om_core_again(rt, s, name)
+  crp_must(crp_text(reopened3.db, "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='chat_row_set'").contains("OLD.made IS NEW.made"), "re-upgraded trigger installed")
+  crp_must(crp_count(reopened3.db, "c1") == 0, "re-upgrade clears rows once")
+
+  // Read-only handle (newer user_version) must perform no writes and leave trigger/row untouched.
+  let (_, _) = crp_read_list(reopened3, cold=true)
+  om_run(reopened3.db, "DROP TRIGGER chat_row_set")
+  om_run(reopened3.db, crp_legacy_trigger())
+  om_run(reopened3.db, "PRAGMA user_version = 9999")
+  let at_ro = s.ran.length()
+  let ro = store::open_account_db(s.sh, name)
+  match ro {
+    sql::SqlResult::Ok(h) => {
+      crp_must(h.db.is_read_only(), "read-only flag set")
+      crp_must(co_ran(s, at_ro, "DROP TRIGGER chat_row_set") == 0, "read-only handle did not drop trigger")
+      crp_must(co_ran(s, at_ro, "DELETE FROM chat_row") == 0, "read-only handle did not delete chat_row")
+      crp_must(crp_count(h.db, "c1") == 1, "read-only handle kept chat_row")
+      crp_must(!crp_text(h.db, "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='chat_row_set'").contains("OLD.made IS NEW.made"), "read-only handle did not rewrite trigger")
+    }
+    sql::SqlResult::Err(e) => panic("chat_row_set_precision_test: open read_only: " + e.message)
+  }
+  s.dispose()
+}
+
+test "chat_row_set: external SQL, derive, legacy unread, station/id/archived drop chat_row while ord keeps it" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = csb_core(rt, s, "crp-trigger-cases")
+  let seed = crp_row_json("c1", "Chat 1", 1797200001000L, "s1", "d1", ",\"unread\":true", "")
+  let _ = dns_ok(core.events.apply_sse_batch([csh_shared(seed)]))
+
+  // 1. UPDATE chat SET ord = ? leaves chat_row intact.
+  crp_kept_row(core, "c1", 101, false)
+  om_run(core.db, "UPDATE chat SET ord = 42.5 WHERE station='" + TS_ST + "' AND id='c1'")
+  crp_must(crp_count(core.db, "c1") == 1, "ord-only update keeps chat_row")
+
+  // 2. External SQL leaving made unchanged invalidates chat_row.
+  om_run(core.db, "UPDATE chat SET json = json_set(json, '$.title', 'External') WHERE station='" + TS_ST + "' AND id='c1'")
+  crp_must(crp_count(core.db, "c1") == 0, "external UPDATE chat invalidates chat_row")
+
+  // 3. chat.derive (OLD.made IS NULL -> 8) invalidates chat_row.
+  crp_kept_row(core, "c1", 101, false)
+  om_run(core.db, "UPDATE chat SET made = NULL WHERE station='" + TS_ST + "' AND id='c1'")
+  crp_must(crp_count(core.db, "c1") == 0, "clearing made invalidates chat_row")
+  crp_kept_row(core, "c1", 101, false)
+  let rowid = om_int(core.db, "SELECT rowid FROM chat WHERE station='" + TS_ST + "' AND id='c1'")
+  mt_run(core.db, store::sql_chat_derive_row(), params=[
+    base_codec::json_str("idle"), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(rowid),
+  ])
+  crp_must(crp_count(core.db, "c1") == 0, "chat.derive NULL->8 invalidates chat_row")
+
+  // 4. legacy unread clear (ops.pion sql_chat_set_unread_legacy_json) flips made AND unread -> invalidates.
+  om_run(core.db, "UPDATE chat SET unread = 1, json = json_set(json, '$.unread', json('true')) WHERE station='" + TS_ST + "' AND id='c1'")
+  crp_kept_row(core, "c1", 101, false)
+  mt_run(core.db, store::sql_chat_set_unread_legacy_json(), params=[
+    base_codec::json_int(999), base_codec::json_str(TS_ST), base_codec::json_int(101),
+  ])
+  crp_must(crp_count(core.db, "c1") == 0, "legacy unread clear invalidates chat_row")
+
+  // 5. archived / id / station change even when flipping made 8 <-> -8 invalidates chat_row.
+  crp_kept_row(core, "c1", 101, false)
+  om_run(core.db, "UPDATE chat SET archived = 1, made = CASE made WHEN 8 THEN -8 ELSE 8 END WHERE station='" + TS_ST + "' AND id='c1'")
+  crp_must(crp_count(core.db, "c1") == 0, "archived change invalidates chat_row")
+  om_run(core.db, "UPDATE chat SET archived = 0 WHERE station='" + TS_ST + "' AND id='c1'")
+
+  crp_kept_row(core, "c1", 101, false)
+  om_run(core.db, "UPDATE chat SET id = 'c1-moved', made = CASE made WHEN 8 THEN -8 ELSE 8 END WHERE station='" + TS_ST + "' AND id='c1'")
+  crp_must(crp_count(core.db, "c1") == 0 && crp_count(core.db, "c1-moved") == 0, "id change invalidates chat_row")
+
+  crp_kept_row(core, "c1-moved", 101, false)
+  om_run(core.db, "UPDATE chat SET station = 'ws/other', made = CASE made WHEN 8 THEN -8 ELSE 8 END WHERE station='" + TS_ST + "' AND id='c1-moved'")
+  crp_must(crp_count(core.db, "c1-moved") == 0, "station change invalidates chat_row")
+  s.dispose()
+}
+
+test "chat_row_set: volatile updates keep chat_row with 0 SQL writes and reflect updated last_active" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = csb_core(rt, s, "crp-volatile-keep")
+  let make = fn(la : Int64, sum : String, dig : String, top_more : String, agent_more : String) -> String {
+    crp_row_json("c1", "Chat 1", la, sum, dig, top_more, agent_more)
+  }
+  let _ = dns_ok(core.events.apply_sse_batch([csh_shared(make(
+    1797200001000L, "s1", "d1", ",\"~openedDigest\":\"od1\",\"updatedAt\":10",
+    ",\"process\":\"running\",\"transcriptLength\":10,\"usage\":{\"in\":1},\"compactions\":1,\"compactionTimes\":[1],\"note\":\"n1\",\"watch\":{\"names\":[\"w1\"],\"since\":1,\"at\":2},\"lastTurn\":{\"id\":\"t1\",\"turnId\":\"u1\",\"durationMs\":5,\"usage\":{\"a\":1},\"tokens\":2,\"cost\":1,\"messageSeq\":3,\"startedAt\":100}",
+  ))]))
+  let (_, first_out) = crp_read_list(core, cold=true)
+  crp_must(crp_count(core.db, "c1") == 1, "chat_row written by list read")
+  crp_must(!crp_text(core.db, "SELECT whole FROM chat_row WHERE station='" + TS_ST + "' AND id='c1'").contains("\"lastActive\""), "whole omits lastActive when matching chat.last_active")
+
+  let at = s.ran.length()
+  let _ = dns_ok(core.events.apply_sse_batch([csh_shared(make(
+    1797372801000L, "s2", "d2", ",\"~openedDigest\":\"od2\",\"updatedAt\":99",
+    ",\"process\":\"running\",\"transcriptLength\":25,\"usage\":{\"in\":9},\"compactions\":3,\"compactionTimes\":[1,2,3],\"note\":\"n2\",\"watch\":{\"names\":[\"w1\"],\"since\":10,\"at\":20},\"lastTurn\":{\"id\":\"t2\",\"turnId\":\"u2\",\"durationMs\":99,\"usage\":{\"a\":9},\"tokens\":99,\"cost\":9,\"messageSeq\":9,\"startedAt\":900}",
+  ))]))
+  crp_must(co_ran(s, at, "DELETE FROM chat_row") == 0, "volatile update must not delete chat_row")
+  crp_must(co_ran(s, at, "INSERT INTO chat_row") == 0, "volatile update must not insert chat_row")
+  crp_must(co_ran(s, at, "INSERT OR REPLACE INTO chat_row") == 0, "volatile update must not replace chat_row")
+  crp_must(crp_count(core.db, "c1") == 1, "chat_row kept intact")
+
+  let (json_reads, list_out) = crp_read_list(core, cold=true)
+  crp_must(json_reads == 0, "list read reused chat_row with 0 json_reads")
+  crp_must(crp_text(core.db, "SELECT CAST(last_active AS TEXT) FROM chat WHERE station='" + TS_ST + "' AND id='c1'") == "1797372801000", "chat.last_active updated")
+  crp_must(!first_out.contains("\"daysAgo\":-20802") && list_out.contains("\"daysAgo\":-20802"), "list read reflected updated chat.last_active: " + list_out)
+  s.dispose()
+}
+
+test "chat_row_set: rendered, keep_state, bool-pin, high-la, and failed-turn changes rewrite or drop chat_row" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = csb_core(rt, s, "crp-rendered-updates")
+  let seed = crp_row_json("c1", "Original", 1797200001000L, "s1", "d1", "", ",\"process\":\"idle\",\"lastTurn\":{\"startedAt\":100}")
+  let _ = dns_ok(core.events.apply_sse_batch([csh_shared(seed)]))
+
+  let expect_rewritten = fn(label : String, next_json : String) -> Unit {
+    let (_, _) = crp_read_list(core, cold=true)
+    let at = s.ran.length()
+    let _ = dns_ok(core.events.apply_sse_batch([csh_shared(next_json)]))
+    let touched = co_ran(s, at, "INSERT INTO chat_row") + co_ran(s, at, "DELETE FROM chat_row")
+    crp_must(touched >= 1, label + ": expected chat_row rewrite/delete")
+  }
+  expect_rewritten("title", crp_row_json("c1", "Renamed", 1797200001000L, "s1", "d1", "", ",\"process\":\"idle\",\"lastTurn\":{\"startedAt\":100}"))
+  expect_rewritten("last.text", crp_row_json("c1", "Renamed", 1797200001000L, "s1", "d1", ",\"last\":{\"text\":\"hi\",\"seq\":1}", ",\"process\":\"idle\",\"lastTurn\":{\"startedAt\":100}"))
+  expect_rewritten("waitingAsync", crp_row_json("c1", "Renamed", 1797200001000L, "s1", "d1", ",\"last\":{\"text\":\"hi\",\"seq\":1},\"waitingAsync\":true", ",\"process\":\"idle\",\"lastTurn\":{\"startedAt\":100}"))
+  expect_rewritten("openedCounts", crp_row_json("c1", "Renamed", 1797200001000L, "s1", "d1", ",\"last\":{\"text\":\"hi\",\"seq\":1},\"waitingAsync\":true,\"openedCounts\":[1,1,0]", ",\"process\":\"idle\",\"lastTurn\":{\"startedAt\":100}"))
+  expect_rewritten("watch.names", crp_row_json("c1", "Renamed", 1797200001000L, "s1", "d1", ",\"last\":{\"text\":\"hi\",\"seq\":1},\"waitingAsync\":true,\"openedCounts\":[1,1,0]", ",\"process\":\"idle\",\"watch\":{\"names\":[\"a\"],\"since\":1,\"at\":2},\"lastTurn\":{\"startedAt\":100}"))
+  expect_rewritten("card", crp_row_json("c1", "Renamed", 1797200001000L, "s1", "d1", ",\"last\":{\"text\":\"hi\",\"seq\":1},\"waitingAsync\":true,\"openedCounts\":[1,1,0],\"card\":{\"seq\":2,\"type\":\"options\"}", ",\"process\":\"idle\",\"watch\":{\"names\":[\"a\"],\"since\":1,\"at\":2},\"lastTurn\":{\"startedAt\":100}"))
+  expect_rewritten("tags", crp_row_json("c1", "Renamed", 1797200001000L, "s1", "d1", ",\"last\":{\"text\":\"hi\",\"seq\":1},\"waitingAsync\":true,\"openedCounts\":[1,1,0],\"card\":{\"seq\":2,\"type\":\"options\"},\"tags\":[\"bug\"]", ",\"process\":\"idle\",\"watch\":{\"names\":[\"a\"],\"since\":1,\"at\":2},\"lastTurn\":{\"startedAt\":100}"))
+  expect_rewritten("failed startedAt", crp_row_json("c1", "Renamed", 1797200001000L, "s1", "d1", ",\"last\":{\"text\":\"hi\",\"seq\":1},\"waitingAsync\":true,\"openedCounts\":[1,1,0],\"card\":{\"seq\":2,\"type\":\"options\"},\"tags\":[\"bug\"]", ",\"process\":\"exited\",\"status\":\"failed\",\"lastTurn\":{\"startedAt\":100}"))
+  // Failed agent changing only lastTurn.startedAt must rewrite/drop chat_row.
+  let (_, _) = crp_read_list(core, cold=true)
+  let at_fail = s.ran.length()
+  let _ = dns_ok(core.events.apply_sse_batch([csh_shared(crp_row_json("c1", "Renamed", 1797200001000L, "s1", "d1", ",\"last\":{\"text\":\"hi\",\"seq\":1},\"waitingAsync\":true,\"openedCounts\":[1,1,0],\"card\":{\"seq\":2,\"type\":\"options\"},\"tags\":[\"bug\"]", ",\"process\":\"exited\",\"status\":\"failed\",\"lastTurn\":{\"startedAt\":200}"))]))
+  crp_must(co_ran(s, at_fail, "INSERT INTO chat_row") + co_ran(s, at_fail, "DELETE FROM chat_row") >= 1, "failed lastTurn.startedAt change rewrites chat_row")
+
+  // keep_state == true must rewrite in place when lastActiveAt changes (updating state.a).
+  crp_kept_row(core, "c1", 101, true)
+  let at_ks = s.ran.length()
+  let _ = dns_ok(core.events.apply_sse_batch([csh_shared(crp_row_json("c1", "Renamed", 1797200055000L, "s1", "d1", ",\"last\":{\"text\":\"hi\",\"seq\":1},\"waitingAsync\":true,\"openedCounts\":[1,1,0],\"card\":{\"seq\":2,\"type\":\"options\"},\"tags\":[\"bug\"]", ",\"process\":\"exited\",\"status\":\"failed\",\"lastTurn\":{\"startedAt\":200}"))]))
+  crp_must(co_ran(s, at_ks, "INSERT INTO chat_row") == 1, "keep_state lastActiveAt change executes 1 INSERT INTO chat_row")
+  crp_must(co_ran(s, at_ks, "DELETE FROM chat_row") == 0, "keep_state lastActiveAt change does not delete chat_row")
+  crp_must(crp_count(core.db, "c1") == 1, "keep_state chat_row remains kept")
+  crp_must(crp_text(core.db, "SELECT state FROM chat_row WHERE station='" + TS_ST + "' AND id='c1'").contains("\"a\":1797200055000"), "keep_state updated state.a to 1797200055000")
+
+  // Non-targeted path (project change -> sql_chat_upsert) must delete a non-keep_state chat_row.
+  om_run(core.db, "DELETE FROM chat_row WHERE station='" + TS_ST + "' AND id='c1'")
+  let (_, _) = crp_read_list(core, cold=true)
+  crp_must(crp_count(core.db, "c1") == 1, "c1 repopulated without keep_state before project change")
+  let at_proj = s.ran.length()
+  let _ = dns_ok(core.events.apply_sse_batch([csh_shared(crp_row_json("c1", "Renamed", 1797200055000L, "s1", "d1", ",\"project\":\"proj-1\",\"last\":{\"text\":\"hi\",\"seq\":1}", ",\"process\":\"idle\""))]))
+  crp_must(co_ran(s, at_proj, "DELETE FROM chat_row") >= 1 && crp_count(core.db, "c1") == 0, "project change (upsert) deletes chat_row")
+
+  // bool-pin without pinnedAt timestamp must rewrite when lastActiveAt changes (both direct predicate and chat_row write).
+  let bp_prev = nr_json(crp_row_json("c2", "BoolPin", 1797200001000L, "s1", "d1", ",\"pinned\":true", ",\"process\":\"idle\""))
+  let bp_next = nr_json(crp_row_json("c2", "BoolPin", 1797200008000L, "s1", "d1", ",\"pinned\":true", ",\"process\":\"idle\""))
+  crp_must(!chat_row_unchanged(bp_prev, bp_next, None, None, None, None, Some(1797200001000L), 1797200008000L, false), "bool-pin lastActiveAt change fails chat_row_unchanged")
+  crp_must(chat_row_unchanged(bp_prev, bp_prev, None, None, None, None, Some(1797200001000L), 1797200001000L, false), "bool-pin unchanged passes chat_row_unchanged")
+  let _ = dns_ok(core.events.apply_sse_batch([csh_shared(crp_row_json("c2", "BoolPin", 1797200001000L, "s1", "d1", "", ",\"process\":\"idle\""))]))
+  let (_, _) = crp_read_list(core, cold=true)
+  crp_must(crp_count(core.db, "c2") == 1, "c2 chat_row populated before high-la test")
+
+  // prev.lastActiveAt > chat.last_active must rewrite on step 1 (no two-step stale whole.lastActive convergence).
+  om_run(core.db, "UPDATE chat SET last_active = 1797200001000 WHERE station='" + TS_ST + "' AND id='c2'")
+  let _ = dns_ok(core.events.apply_sse_batch([csh_shared(crp_row_json("c2", "BoolPin", 1797200010000L, "s1", "d1", "", ",\"process\":\"idle\""))]))
+  // Force chat.last_active behind raw.lastActiveAt directly, then repopulate chat_row (whole carries lastActive=1797200010000).
+  om_run(core.db, "UPDATE chat SET last_active = 1797200002000 WHERE station='" + TS_ST + "' AND id='c2'")
+  let (_, _) = crp_read_list(core, cold=true)
+  crp_must(crp_text(core.db, "SELECT whole FROM chat_row WHERE station='" + TS_ST + "' AND id='c2'").contains("1797200010000"), "whole holds lastActive when raw.lastActiveAt > chat.last_active")
+  // Step 1: changing a volatile field (same lastActiveAt=1797200010000) catches chat.last_active up; must drop/rewrite chat_row to strip whole.lastActive.
+  let at_hi1 = s.ran.length()
+  let _ = dns_ok(core.events.apply_sse_batch([csh_shared(crp_row_json("c2", "BoolPin", 1797200010000L, "s2", "d1", "", ",\"process\":\"idle\""))]))
+  crp_must(co_ran(s, at_hi1, "INSERT INTO chat_row") + co_ran(s, at_hi1, "DELETE FROM chat_row") >= 1, "high raw.lastActiveAt step 1 rewrites/drops chat_row")
+  let (_, list_hi1) = crp_read_list(core, cold=true)
+  crp_must(!crp_text(core.db, "SELECT whole FROM chat_row WHERE station='" + TS_ST + "' AND id='c2'").contains("\"lastActive\""), "step 1 strips whole.lastActive once chat.last_active catches up")
+  crp_must(list_hi1.contains("\"daysAgo\":-20800"), "step 1 keeps c2 on -20800: " + list_hi1)
+  // Step 2: advancing lastActiveAt by 2 days (1797372820000) must reflect -20802 in list_out (not stale 1797200010000).
+  let _ = dns_ok(core.events.apply_sse_batch([csh_shared(crp_row_json("c2", "BoolPin", 1797372820000L, "s3", "d1", "", ",\"process\":\"idle\""))]))
+  let (_, list_out_hi) = crp_read_list(core, cold=true)
+  crp_must(crp_text(core.db, "SELECT CAST(last_active AS TEXT) FROM chat WHERE station='" + TS_ST + "' AND id='c2'") == "1797372820000", "step 2 updates chat.last_active to 1797372820000")
+  crp_must(!crp_text(core.db, "SELECT whole FROM chat_row WHERE station='" + TS_ST + "' AND id='c2'").contains("1797200010000"), "step 2 whole has no stale 1797200010000")
+  crp_must(list_out_hi.contains("\"daysAgo\":-20802"), "two-step high-la list_out reflects -20802: " + list_out_hi)
+
+  // Legacy chat.unread IS NULL with json.unread=true must rewrite/drop chat_row when json drops unread (even with only a volatile field change).
+  let _ = dns_ok(core.events.apply_sse_batch([csh_shared(crp_row_json("c3", "LegacyUnread", 1797200001000L, "s1", "d1", ",\"unread\":true", ",\"process\":\"idle\""))]))
+  om_run(core.db, "UPDATE chat SET unread = NULL, json = json_set(json, '$.unread', json('true')) WHERE station='" + TS_ST + "' AND id='c3'")
+  let (_, unread_before) = crp_read_list(core, cold=true)
+  crp_must(crp_count(core.db, "c3") == 1 && unread_before.contains("\"id\":\"c3\"") && unread_before.contains("\"unread\":true"), "legacy unread row populated as unread")
+  let at_lu = s.ran.length()
+  let _ = dns_ok(core.events.apply_sse_batch([csh_shared(crp_row_json("c3", "LegacyUnread", 1797200001000L, "s2", "d1", "", ",\"process\":\"idle\""))]))
+  crp_must(co_ran(s, at_lu, "INSERT INTO chat_row") + co_ran(s, at_lu, "DELETE FROM chat_row") >= 1, "legacy unread removal rewrites/drops chat_row")
+  let (_, unread_after) = crp_read_list(core, cold=true)
+  crp_must(unread_after.contains("\"id\":\"c3\"") && !crp_text(core.db, "SELECT whole FROM chat_row WHERE station='" + TS_ST + "' AND id='c3'").contains("\"unread\":true"), "legacy unread cleared after removal")
+  crp_must(!chat_row_unchanged(
+    nr_json(crp_row_json("c3", "LegacyUnread", 1797200001000L, "s1", "d1", ",\"unread\":true", ",\"process\":\"idle\"")),
+    nr_json(crp_row_json("c3", "LegacyUnread", 1797200001000L, "s1", "d1", "", ",\"process\":\"idle\"")),
+    None, None, None, None, Some(1797200001000L), 1797200001000L, false,
+  ), "chat_row_unchanged compares unread when db unread is NULL")
+  crp_must(chat_row_unchanged(
+    nr_json(crp_row_json("c3", "LegacyUnread", 1797200001000L, "s1", "d1", ",\"unread\":true", ",\"process\":\"idle\"")),
+    nr_json(crp_row_json("c3", "LegacyUnread", 1797200001000L, "s1", "d1", "", ",\"process\":\"idle\"")),
+    Some(1L), Some(1L), None, None, Some(1797200001000L), 1797200001000L, false,
+  ), "chat_row_unchanged ignores json unread when db unread is present")
+  s.dispose()
+}
+
+test "chat_row_set: rewrite_kept_chat_checked skip, put_chat_edit, keep_opened_reply, and savepoint rollback" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = csb_core(rt, s, "crp-paths-rollback")
+  let raw = crp_row_json("c-30", "Target", 1797200001000L, "s1", "d1", ",\"~openedDigest\":\"od-1\",\"card\":{\"seq\":3,\"type\":\"options\"}", ",\"process\":\"idle\"")
+  let _ = dns_ok(core.events.apply_sse_batch([csh_shared(raw)]))
+
+  // 1. rewrite_kept_chat_checked returns None on thread mismatch, and burst deletes stale chat_row.
+  crp_kept_row(core, "c-30", 999, false)
+  let skip_res = views::rewrite_kept_chat_checked(
+    core.db, TS_ST, "c-30",
+    crp_text(core.db, "SELECT key FROM chat_row WHERE station='" + TS_ST + "' AND id='c-30'"),
+    nr_json(raw), None, 1797200001000L, None, fn(ws : String) -> views::Members { core.workspace_members(ws) },
+  )
+  match skip_res {
+    sql::SqlResult::Ok(None) => ()
+    _ => panic("chat_row_set_precision_test: expected Ok(None) on thread mismatch")
+  }
+  let _ = dns_ok(core.events.apply_sse_batch([csh_shared(crp_row_json("c-30", "Target2", 1797200001000L, "s1", "d1", ",\"~openedDigest\":\"od-1\",\"card\":{\"seq\":3,\"type\":\"options\"}", ",\"process\":\"idle\""))]))
+  crp_must(crp_count(core.db, "c-30") == 0, "skipped rewrite deletes stale chat_row")
+
+  // 2. put_chat_edit (hidden, pin, dismiss) deletes chat_row.
+  for pair in [
+    ("hidden", wire::Event::{ id: Some("h-1"), name: "hidden", data: "{\"thread\":101,\"hidden\":true}" }),
+    ("pin", wire::Event::{ id: Some("p-1"), name: "pin", data: "{\"session\":\"c-30\",\"at\":1234}" }),
+    ("dismiss", wire::Event::{ id: Some("d-1"), name: "dismiss", data: "{\"thread\":101,\"n\":3}" }),
+  ] {
+    crp_kept_row(core, "c-30", 101, false)
+    let _ = dns_ok(core.events.apply_sse_batch([pair.1]))
+    crp_must(crp_count(core.db, "c-30") == 0, pair.0 + " put_chat_edit deletes chat_row")
+  }
+
+  // 3. keep_opened_reply (update and clear ~opened) deletes chat_row.
+  om_run(core.db, "UPDATE chat SET json = json_set(json, '$.\"~openedDigest\"', 'od-1') WHERE station='" + TS_ST + "' AND id='c-30'")
+  let fetch = OpenedFetch::{
+    st: TS_ST, id: "c-30", key: "c-30", session: "c-30", th: Some(101), path: "/opened",
+    expected: "od-1", fence: "f1", stream: 1, gen: 1, auto_healed: false, settled_target: false, retry_after_ms: 0L,
+  }
+  crp_kept_row(core, "c-30", 101, false)
+  let updated = core.keep_opened_reply(fetch, [base_codec::json_obj([("id", base_codec::json_str("sub-1")), ("state", base_codec::json_str("run"))])], "od-2")
+  crp_must(updated && crp_count(core.db, "c-30") == 0, "keep_opened_reply update deletes chat_row")
+  let fetch2 = OpenedFetch::{ ..fetch, expected: "od-2" }
+  crp_kept_row(core, "c-30", 101, false)
+  let cleared = core.keep_opened_reply(fetch2, [], "")
+  crp_must(cleared && crp_count(core.db, "c-30") == 0, "keep_opened_reply clear deletes chat_row")
+
+  // 4. Outer soon/savepoint rollback restores both SQLite chat_row and HotChatRows.
+  let _ = dns_ok(core.events.apply_sse_batch([wire::Event::{ id: Some("h-0"), name: "hidden", data: "{\"thread\":101,\"hidden\":false}" }]))
+  let (_, _) = crp_read_list(core, cold=true)
+  crp_must(crp_count(core.db, "c-30") == 1, "chat_row populated before savepoint")
+  let _ = dns_ok(core.db.in_soon_tx(fn(_) { fn() {} }, fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = dns_ok(core.events.apply_sse_batch([csh_shared(crp_row_json("c-30", "RolledBack", 1797200001000L, "s1", "d1", "", ",\"process\":\"idle\""))]))
+    crp_must(crp_text(core.db, "SELECT title FROM chat WHERE station='" + TS_ST + "' AND id='c-30'") == "RolledBack", "title updated inside savepoint")
+    sql::SqlResult::Ok(())
+  }))
+  core.db.rollback_soon()
+  crp_must(crp_count(core.db, "c-30") == 1, "chat_row restored after savepoint rollback")
+  crp_must(crp_text(core.db, "SELECT title FROM chat WHERE station='" + TS_ST + "' AND id='c-30'") == "Target2", "title restored after rollback")
+  let (_, after_rb) = crp_read_list(core, cold=true)
+  crp_must(after_rb.contains("Target2") && !after_rb.contains("RolledBack"), "list view matches rolled back state")
+  s.dispose()
+}

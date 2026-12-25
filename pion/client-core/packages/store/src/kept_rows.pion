@@ -88,7 +88,16 @@ fn KeptDecl::triggers(self : KeptDecl) -> Array[(String, String)] {
     ("put", "AFTER INSERT ON " + self.source + only("new") + " BEGIN " + drop("new") + " END"),
     ("drop", "AFTER DELETE ON " + self.source + only("old") + " BEGIN " + drop("old") + " END"),
   ]
-  let update = if self.table == "profile_item" {
+  let update = if self.table == "chat_row" {
+    // Writers that flip `made` (8 <-> -8) maintain or delete `chat_row` directly; older/external SQL leaves `made`
+    // unchanged and still invalidates here. `ord` alone never changes a kept row.
+    "AFTER UPDATE OF station, archived, id, thread, session, client_key, last_active, pinned_at, unread, mine, running, tone, asks, desk, json, state, made ON chat" +
+    " WHEN OLD.made IS NEW.made OR (OLD.made IS NOT 8 AND OLD.made IS NOT -8) OR (NEW.made IS NOT 8 AND NEW.made IS NOT -8)" +
+    " OR OLD.station IS NOT NEW.station OR OLD.archived IS NOT NEW.archived OR OLD.id IS NOT NEW.id" +
+    " OR OLD.unread IS NOT NEW.unread OR OLD.tone IS NOT NEW.tone" +
+    " BEGIN DELETE FROM chat_row WHERE station = old.station AND id = old.id;" +
+    " DELETE FROM chat_row WHERE (new.station IS NOT old.station OR new.id IS NOT old.id) AND station = new.station AND id = new.id; END"
+  } else if self.table == "profile_item" {
     let count = fn(row : String) -> String {
       "(CASE WHEN json_valid(" + row + ".profiled) THEN CASE WHEN json_type(" + row + ".profiled, '$.profiles') = 'integer' THEN json_extract(" + row + ".profiled, '$.profiles') END END)"
     }

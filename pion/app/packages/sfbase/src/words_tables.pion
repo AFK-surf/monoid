@@ -8413,7 +8413,7 @@ let zh_packed : String =
 "批量设置\u{1e}" +
 "批量设置\u{1e}" +
 "仅聊天、缩略图和小附件\u{1e}" +
-"跨网自动备份聊天、缩略图和小附件。同一局域网内还可同步原图、大附件和执行历史，也可加密备份到 R2 / S3。\u{1e}" +
+"开启互备后，聊天、缩略图和小附件会备份到其他 Station，跨网也行。同一局域网内还可备份原图、大附件和执行历史。不开互备，也能加密备份到 R2 / S3。\u{1e}" +
 "备份执行历史\u{1e}" +
 "包含 Agent 的完整执行过程，占用空间较大，仅在同一局域网内同步。\u{1e}" +
 "原图与执行历史仅保存在本机\u{1e}" +
@@ -8421,7 +8421,7 @@ let zh_packed : String =
 "不含执行历史\u{1e}" +
 "不含原图和大附件\u{1e}" +
 "备份原始图片与大附件\u{1e}" +
-"聊天记录、缩略图与不超过 256 KB 的小附件始终跨网自动备份。原图和大附件仅在同一局域网内同步。\u{1e}" +
+"聊天记录、缩略图和不超过 256 KB 的小附件不受此开关影响，跨网也能备份。原图和大附件只在同一局域网内备份。\u{1e}" +
 "在此添加的对象存储会使用同一把端到端加密密钥，同步到全部 {n} 台在线 Station。\u{1f}在此添加的对象存储会自动开启端到端加密，并配置到这台在线 Station。\u{1e}" +
 "全部 {n} 台在线 Station 已配置\u{1e}" +
 "仅 {count}/{n} 台在线 Station 已配置\u{1e}" +
@@ -14093,7 +14093,7 @@ let zh_tw_packed : String =
 "批次設定\u{1e}" +
 "批次設定\u{1e}" +
 "僅聊天、縮圖和小型附件\u{1e}" +
-"跨網自動備份聊天、縮圖和小型附件。同一區域網路內還可同步原圖、大型附件和執行記錄，也可加密備份到 R2 / S3。\u{1e}" +
+"開啟互備後，聊天、縮圖和小型附件會備份到其他 Station，跨網也行。同一區域網路內還可備份原圖、大型附件和執行記錄。不開互備，也能加密備份到 R2 / S3。\u{1e}" +
 "備份執行記錄\u{1e}" +
 "包含 Agent 的完整執行過程，佔用空間較大，只在同一區域網路內同步。\u{1e}" +
 "原圖與執行記錄僅儲存在本機\u{1e}" +
@@ -14101,7 +14101,7 @@ let zh_tw_packed : String =
 "不含執行記錄\u{1e}" +
 "不含原圖和大型附件\u{1e}" +
 "備份原始圖片與大型附件\u{1e}" +
-"聊天記錄、縮圖與不超過 256 KB 的附件一律跨網自動備份。原圖和大型附件只在同一區域網路內同步。\u{1e}" +
+"聊天記錄、縮圖和不超過 256 KB 的小型附件不受此開關影響，跨網也能備份。原圖和大型附件只在同一區域網路內備份。\u{1e}" +
 "在此新增的物件儲存會使用同一把端對端加密金鑰，同步到全部 {n} 台線上 Station。\u{1f}在此新增的物件儲存會自動開啟端對端加密，並設定到這台線上 Station。\u{1e}" +
 "全部 {n} 台線上 Station 已設定\u{1e}" +
 "僅 {count}/{n} 台線上 Station 已設定\u{1e}" +
@@ -19773,7 +19773,7 @@ let en_packed : String =
 "Batch edit\u{1e}" +
 "Batch edit\u{1e}" +
 "Chats, thumbnails, and small files only\u{1e}" +
-"Stations automatically back up chats, thumbnails, and small files across networks. On the same LAN, they can also sync originals, large files, and agent activity. Encrypted backups to R2 / S3 are also available.\u{1e}" +
+"Turn on station backup to copy chats, thumbnails, and small files to other stations, even across networks. On the same LAN, it can also copy originals, large files, and agent activity. Encrypted backups to R2 / S3 work with or without it.\u{1e}" +
 "Back up agent activity\u{1e}" +
 "Full agent transcripts can take up a lot of space. They sync only on the same LAN.\u{1e}" +
 "Originals and agent activity stay on this station only\u{1e}" +
@@ -19781,7 +19781,7 @@ let en_packed : String =
 "Excludes agent activity\u{1e}" +
 "Excludes originals and large files\u{1e}" +
 "Back up original images and large files\u{1e}" +
-"Chats, thumbnails, and files up to 256 KB back up automatically across networks. Originals and large files sync only on the same LAN.\u{1e}" +
+"This switch does not affect chats, thumbnails, and files up to 256 KB, which can back up across networks. Originals and large files back up only on the same LAN.\u{1e}" +
 "Storage added here uses one shared end-to-end encryption key across all {n} online stations.\u{1f}Storage added here is encrypted end-to-end and configured on this online station.\u{1e}" +
 "Configured on all {n} online stations\u{1e}" +
 "Configured on {count} of {n} online stations\u{1e}" +
@@ -25453,7 +25453,7 @@ let ja_packed : String =
 "一括設定\u{1e}" +
 "一括設定\u{1e}" +
 "チャット、サムネイル、小さな添付ファイルのみ\u{1e}" +
-"ネットワークをまたいでチャット、サムネイル、小さな添付ファイルを自動でバックアップします。同じ LAN では元の画像、大きな添付ファイル、実行履歴も同期できます。R2 / S3 への暗号化バックアップにも対応しています。\u{1e}" +
+"相互バックアップをオンにすると、チャット、サムネイル、小さな添付ファイルを他の Station にバックアップします。ネットワークが違っていても使えます。同じ LAN では元の画像、大きな添付ファイル、実行履歴もバックアップできます。オフのままでも、R2 / S3 に暗号化してバックアップできます。\u{1e}" +
 "実行履歴をバックアップ\u{1e}" +
 "エージェントの実行過程をすべて含むため、容量が大きくなります。同じ LAN 内でのみ同期します。\u{1e}" +
 "元画像と実行履歴はこの端末にのみ保存されます\u{1e}" +
@@ -25461,7 +25461,7 @@ let ja_packed : String =
 "実行履歴を除く\u{1e}" +
 "元の画像と大きな添付ファイルを除く\u{1e}" +
 "元の画像と大きな添付ファイルをバックアップ\u{1e}" +
-"チャット、サムネイル、256 KB 以下の添付ファイルはネットワークをまたいで自動でバックアップします。元の画像と大きな添付ファイルは同じ LAN 内でのみ同期します。\u{1e}" +
+"チャット、サムネイル、256 KB 以下の添付ファイルはこのスイッチに関係なく、ネットワークをまたいでバックアップできます。元の画像と大きな添付ファイルは同じ LAN 内でのみバックアップします。\u{1e}" +
 "ここで追加したストレージは共通のエンドツーエンド暗号化キーで、オンラインの全 {n} 台に設定されます。\u{1f}ここで追加したストレージはエンドツーエンド暗号化を有効にして、このオンライン Station に設定されます。\u{1e}" +
 "オンラインの全 {n} 台に設定済み\u{1e}" +
 "オンライン {n} 台のうち {count} 台に設定済み\u{1e}" +
@@ -31133,7 +31133,7 @@ let ko_packed : String =
 "일괄 설정\u{1e}" +
 "일괄 설정\u{1e}" +
 "채팅, 썸네일, 작은 파일만 포함\u{1e}" +
-"네트워크가 달라도 채팅, 썸네일, 작은 첨부 파일은 자동으로 백업됩니다. 같은 LAN에서는 원본 이미지, 큰 첨부 파일, 실행 기록도 동기화할 수 있습니다. R2 / S3 암호화 백업도 지원합니다.\u{1e}" +
+"Station 백업을 켜면 채팅, 썸네일, 작은 첨부 파일을 다른 Station에 백업합니다. 네트워크가 달라도 됩니다. 같은 LAN에서는 원본 이미지, 큰 첨부 파일, 실행 기록도 백업할 수 있습니다. 켜지 않아도 R2 / S3에 암호화해 백업할 수 있습니다.\u{1e}" +
 "실행 기록 백업\u{1e}" +
 "에이전트의 전체 실행 기록은 용량이 커서 같은 LAN에서만 동기화됩니다.\u{1e}" +
 "원본 이미지와 실행 기록은 이 기기에만 저장됩니다\u{1e}" +
@@ -31141,7 +31141,7 @@ let ko_packed : String =
 "실행 기록 제외\u{1e}" +
 "원본 이미지 및 큰 파일 제외\u{1e}" +
 "원본 이미지 및 큰 첨부 파일 백업\u{1e}" +
-"채팅, 썸네일, 256 KB 이하의 첨부 파일은 네트워크가 달라도 자동으로 백업됩니다. 원본 이미지와 큰 파일은 같은 LAN에서만 동기화됩니다.\u{1e}" +
+"채팅, 썸네일, 256 KB 이하의 첨부 파일은 이 스위치와 관계없이 네트워크가 달라도 백업할 수 있습니다. 원본 이미지와 큰 파일은 같은 LAN에서만 백업됩니다.\u{1e}" +
 "여기에 추가한 스토리지는 동일한 종단간 암호화 키로 온라인 Station {n}대 모두에 설정됩니다.\u{1f}여기에 추가한 스토리지는 종단간 암호화를 켜고 이 온라인 Station에 설정됩니다.\u{1e}" +
 "온라인 Station {n}대 모두에 설정됨\u{1e}" +
 "온라인 Station {n}대 중 {count}대에 설정됨\u{1e}" +

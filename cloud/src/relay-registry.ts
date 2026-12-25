@@ -58,9 +58,11 @@ export type RelayHealthSnapshot = {
 /** A quarantine state transition to apply to `relays`. */
 export type QuarantineChange = { url: string; quarantined_at: number | null };
 
-/** Whether a single Globalping TCP probe reached the relay at all. Relays with partial/regional packet loss still return true. */
+/** Whether a single Globalping probe reached the relay at TCP level (preserves prior TCP-ping quarantine semantics even
+ * when a scheduled TLS + `/ping` probe fails at TLS regionally). Relays with partial/regional packet loss still return true. */
 export const isProbeReachable = (line: ProbeLine): boolean =>
-  line.status === "finished" && line.rtt_avg !== undefined && (line.loss === undefined || line.loss < 100);
+  (line.status === "finished" && line.rtt_avg !== undefined && (line.loss === undefined || line.loss < 100)) ||
+  line.tcp_ms !== undefined;
 
 /** Whether a probe's `GET /ping` got an answer that says the relay serves. A TCP or TLS timeout is no answer. */
 export const isHttpProbeReachable = (line: HttpProbeLine): boolean =>

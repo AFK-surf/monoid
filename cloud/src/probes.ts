@@ -1,32 +1,38 @@
-// still.fail's relays measured from inside the networks devices are on, every half hour (index.ts scheduled): a TCP
-// ping to each relay's port (the one its URL names, else its scheme's) from the same probes in China's carriers (China Mobile, China Telecom, China Unicom), its
-// data centres and Hong Kong, by Globalping (https://globalping.io: free, its probes run by people and hosts who
-// volunteer them). How a relay does for a network is seen before a device on it complains, and beside what devices
-// report themselves (mesh.speed): 2026-10-30 Guangzhou's China Telecom reached Hong Kong's relay in
-// 139 ms and Shenzhen's in 12. Each probe's result goes to Cloud Logging as a `relay probe` line of that relay (tracing.ts).
+// still.fail's relays measured from inside the networks devices are on, every half hour (index.ts scheduled): a real
+// TLS + `GET /ping` request to each relay's scheme and port (the one its URL names, else its scheme's) from the same
+// probes in China's carriers (China Mobile, China Telecom, China Unicom), its data centres and Hong Kong, by Globalping
+// (https://globalping.io: free, its probes run by people and hosts who volunteer them). TCP-only handshakes can pass
+// through a SYN proxy or SNI-based TLS middlebox while TLS fails (2026-12: Shaoxing passed TCP ping from China while
+// TLS ClientHello was reset with ECONNRESET); probing TLS + `/ping` catches both. Each probe's result goes to Cloud
+// Logging as a `relay probe` line of that relay (tracing.ts), together with a `relay probe cn` summary line recording
+// China mainland reachability (`cn_total`, `cn_ok`, `cn_failed`, `cn_tls_reset`, `cn_rate`).
 // A round trip says nothing of how fast a line carries much: that devices tell (mesh.speed).
-// A relay whose counters stopped coming, or one quarantined, is also asked for `/ping` from 5 probes in the same round
-// (probeRelaysHttp), what decides its quarantine (relay-registry.ts); one that reports asks Globalping nothing more.
+// A relay whose counters stopped coming, or one quarantined, is also asked for `/ping` from 4 global probes in the same
+// round (probeRelaysHttp), what decides its quarantine (relay-registry.ts); one that reports asks Globalping nothing more.
 
 import { isHttpProbeFailed, isHttpProbeReachable } from "./relay-registry";
 
 const GLOBALPING = "https://api.globalping.io/v1/measurements";
 
-/** How often the relays are probed, in minutes: 4 relays × 20 probes twice an hour is well within Globalping's free 250 an hour. */
+/** How often the relays are probed, in minutes: each round costs 8 probes per relay plus 4 per silent/quarantined relay
+ * (`probeRelaysHttp`), i.e. `16 * relays + 8 * silent` per hour (e.g. 12 relays with up to 4 silent = 224/h, or 14 with
+ * up to 3 silent = 248/h), staying within Globalping's free 250/h quota. */
 export const PROBE_EVERY_MIN = 30;
 
-/** Where the probes are: each of China's carriers, its data centres (where stations run) and Hong Kong. */
+/** Where the probes are (8 per relay): each of China's three major carriers (2 each), its data centres (1) and Hong Kong (1). */
 export const LOCATIONS = [
-  { magic: "China Mobile", limit: 5 },
-  { magic: "Chinanet", limit: 5 },
-  { magic: "China Unicom", limit: 5 },
-  { country: "CN", limit: 3 },
-  { country: "HK", limit: 2 },
+  { magic: "China Mobile", limit: 2 },
+  { magic: "Chinanet", limit: 2 },
+  { magic: "China Unicom", limit: 2 },
+  { country: "CN", limit: 1 },
+  { country: "HK", limit: 1 },
 ];
 
-/** How long the probes are given to answer before their results are read: 16 handshakes take a few seconds, but to
- * Cloudflare's from China over 20 (its round trips there are up to a second; 2026-10-30 two probes were still at it). */
+/** How long the probes are given to answer before their results are read: Globalping gives one HTTP request up to 30 s. */
 export const SETTLE_MS = 45_000;
+
+/** Normalized failure category for a scheduled TLS + `/ping` probe (never carries raw error text or IP addresses). */
+export type ProbeErrorKind = "tls_reset" | "tcp_reset" | "tls_alert" | "timeout" | "refused" | "http_error" | "other";
 
 /** What a probe found of a relay, as its `relay probe` line says it. */
 export type ProbeLine = {
@@ -35,47 +41,74 @@ export type ProbeLine = {
   probe_city: string;
   probe_asn: number;
   probe_network: string;
-  /** Round trips of a TCP handshake to the relay's port, ms (none when no packet came back). */
+  /** TCP handshake round trip, ms (set from `tcp_ms` when the relay answered 2xx/3xx, matching historical TCP ping scale). */
   rtt_avg?: number;
   rtt_min?: number;
   rtt_max?: number;
-  /** The share of handshakes that got no answer, %. */
+  /** End-to-end DNS + TCP + TLS + HTTP request duration, ms. */
+  total_ms?: number;
+  /** 0 when the relay answered 2xx/3xx, 100 when it failed at the target (kept as `loss` for legacy compatibility). */
   loss?: number;
   status: string;
+  status_code?: number;
+  dns_ms?: number;
+  tcp_ms?: number;
+  tls_ms?: number;
+  first_byte_ms?: number;
+  /** Globalping's `failureSource` on a failed probe (`internal` or `resolver` is probe-side, not the relay's fault). */
+  failure_source?: string;
+  /** Normalized failure category when a probe failed or got a non-2xx/3xx status. */
+  error_kind?: ProbeErrorKind;
+};
+
+/** China mainland reachability summary for one relay in a probe round (`relay probe cn`). */
+export type CnProbeSummary = {
+  cn_total: number;
+  cn_ok: number;
+  cn_failed: number;
+  cn_tls_reset: number;
+  /** Reachable share in China mainland, % rounded to 1 decimal place (0..100). */
+  cn_rate: number;
 };
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
 /**
- * Probes each relay (its URL) from the same probes and gives what each found, by relay. The first relay's measurement
- * picks the probes; the others' ask for those same ones (Globalping's `locations` given a measurement id), so the
- * relays are compared from the same places. A relay whose measurement could not be made has no lines.
+ * Probes each relay (its URL) with real TLS + `GET /ping` from the same probes and gives what each found, by relay.
+ * The first relay's measurement picks the probes; the others' ask for those same ones (Globalping's `locations` given a
+ * measurement id), so the relays are compared from the same places. A relay whose measurement could not be made has no lines.
  */
 export async function probeRelays(relays: string[], fetch: Fetch, wait: (ms: number) => Promise<void>): Promise<Map<string, ProbeLine[]>> {
   const found = new Map<string, ProbeLine[]>();
-  const ids = new Map<string, string>();
+  const ids = new Map<string, { id: string; protocol: "HTTP" | "HTTPS" }>();
   let first: string | null = null;
   for (const relay of relays) {
     const at = endpointOf(relay);
     if (at === null) continue;
     const { target, port } = at;
+    const protocol: "HTTP" | "HTTPS" = new URL(relay).protocol === "http:" ? "HTTP" : "HTTPS";
     const response: Response | null = await fetch(GLOBALPING, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ type: "ping", target, locations: first ?? LOCATIONS, measurementOptions: { protocol: "TCP", port, packets: 16 } }),
+      body: JSON.stringify({
+        type: "http",
+        target,
+        locations: first ?? LOCATIONS,
+        measurementOptions: { protocol, port, request: { path: "/ping", method: "GET" } },
+      }),
     }).catch(() => null);
     const id: unknown = response?.ok ? ((await response.json().catch(() => null)) as { id?: unknown } | null)?.id : null;
     if (typeof id !== "string") continue;
     first ??= id;
-    ids.set(relay, id);
+    ids.set(relay, { id, protocol });
   }
   if (ids.size === 0) return found;
   await wait(SETTLE_MS);
-  for (const [relay, id] of ids) {
+  for (const [relay, { id, protocol }] of ids) {
     const response: Response | null = await fetch(`${GLOBALPING}/${id}`).catch(() => null);
     const value = response?.ok ? ((await response.json().catch(() => null)) as { results?: unknown } | null) : null;
     if (!Array.isArray(value?.results)) continue;
-    found.set(relay, value.results.flatMap((r) => lineOf(r)));
+    found.set(relay, value.results.flatMap((r) => lineOf(r, protocol)));
   }
   return found;
 }
@@ -180,15 +213,134 @@ const probeOf = (probe: Record<string, unknown>) => ({
   probe_network: text(probe.network),
 });
 
-function lineOf(result: unknown): ProbeLine[] {
+/** Classify a probe failure into a normalized category without retaining raw error text or addresses.
+ * Classifies a reset as `tls_reset` only for HTTPS probes when TCP connected (`tcp_ms` set) and TLS did not finish
+ * (`tls_ms` unset); TCP-stage resets (`tcp_ms` unset) are `tcp_reset`, and plain HTTP or post-TLS resets are `other`. */
+export function classifyProbeError(
+  rawOutput: unknown,
+  statusCode?: number,
+  timings?: { tcp_ms?: number; tls_ms?: number; protocol?: "HTTP" | "HTTPS" },
+): ProbeErrorKind {
+  if (typeof statusCode === "number" && Number.isInteger(statusCode) && statusCode > 0 && (statusCode < 200 || statusCode >= 400)) {
+    return "http_error";
+  }
+  const s = typeof rawOutput === "string" ? rawOutput.toLowerCase() : "";
+  if (
+    s.includes("econnreset") ||
+    s.includes("connection reset") ||
+    s.includes("socket hang up") ||
+    s.includes("disconnected before secure tls connection") ||
+    s.includes("unexpected eof") ||
+    s.includes("epipe")
+  ) {
+    if (timings?.protocol === "HTTPS" && timings.tcp_ms !== undefined && timings.tls_ms === undefined) return "tls_reset";
+    if (timings?.tcp_ms === undefined) return "tcp_reset";
+    return "other";
+  }
+  if (
+    s.includes("ssl alert") ||
+    s.includes("tlsv1 alert") ||
+    s.includes("ssl routines") ||
+    s.includes("handshake failure") ||
+    s.includes("handshake_failure") ||
+    s.includes("err_tls") ||
+    s.includes("cert_") ||
+    s.includes("certificate")
+  ) {
+    return "tls_alert";
+  }
+  if (s.includes("etimedout") || s.includes("timed out") || s.includes("timeout")) {
+    return "timeout";
+  }
+  if (s.includes("econnrefused") || s.includes("connection refused")) {
+    return "refused";
+  }
+  return "other";
+}
+
+/** Whether a single scheduled probe line counts as reachable (supports both HTTP TLS+`/ping` lines and legacy TCP lines). */
+function isScheduledProbeOk(line: ProbeLine): boolean {
+  if (line.status !== "finished") return false;
+  if (line.status_code !== undefined) return line.status_code >= 200 && line.status_code < 400;
+  return line.rtt_avg !== undefined && (line.loss === undefined || line.loss < 100);
+}
+
+/** Whether a scheduled probe line is conclusive (excludes probe-side `internal`/`resolver`/`offline`/`in-progress` states). */
+function isScheduledProbeConclusive(line: ProbeLine): boolean {
+  if (line.status === "offline" || line.status === "in-progress") return false;
+  if (line.status === "failed") return line.failure_source !== "internal" && line.failure_source !== "resolver";
+  if (line.status === "finished") return line.status_code !== undefined || line.rtt_avg !== undefined || line.loss !== undefined;
+  return false;
+}
+
+/** Summarize China mainland (`CN`) reachability for a relay's probe round, excluding probe-side failures. */
+export function summarizeCnProbe(lines: readonly ProbeLine[]): CnProbeSummary | null {
+  let total = 0;
+  let ok = 0;
+  let tlsReset = 0;
+  for (const line of lines) {
+    if (line.probe_country !== "CN") continue;
+    if (!isScheduledProbeConclusive(line)) continue;
+    total += 1;
+    if (isScheduledProbeOk(line)) {
+      ok += 1;
+    } else if (line.error_kind === "tls_reset") {
+      tlsReset += 1;
+    }
+  }
+  if (total === 0) return null;
+  return {
+    cn_total: total,
+    cn_ok: ok,
+    cn_failed: total - ok,
+    cn_tls_reset: tlsReset,
+    cn_rate: Math.round((ok * 1000) / total) / 10,
+  };
+}
+
+function lineOf(result: unknown, protocol: "HTTP" | "HTTPS"): ProbeLine[] {
   if (!result || typeof result !== "object") return [];
-  const { probe, result: got } = result as { probe?: Record<string, unknown>; result?: { status?: unknown; stats?: Record<string, unknown> } };
+  const { probe, result: got } = result as {
+    probe?: Record<string, unknown>;
+    result?: {
+      status?: unknown;
+      statusCode?: unknown;
+      failureSource?: unknown;
+      rawOutput?: unknown;
+      timings?: Record<string, unknown> | null;
+    };
+  };
   if (!probe || !got) return [];
-  const stats = got.stats ?? {};
-  const line: ProbeLine = { ...probeOf(probe), status: text(got.status) };
-  for (const [key, from] of [["rtt_avg", "avg"], ["rtt_min", "min"], ["rtt_max", "max"], ["loss", "loss"]] as const) {
-    const v = num(stats[from]);
-    if (v !== undefined) line[key] = v;
+  const status = text(got.status);
+  const line: ProbeLine = { ...probeOf(probe), status };
+  const source = text(got.failureSource);
+  if (source !== "") line.failure_source = source;
+  const rawCode = num(got.statusCode);
+  const code = rawCode !== undefined && Number.isInteger(rawCode) && rawCode > 0 ? rawCode : undefined;
+  if (code !== undefined) line.status_code = code;
+
+  const timings = got.timings ?? undefined;
+  if (timings && typeof timings === "object") {
+    for (const [key, from] of [
+      ["total_ms", "total"],
+      ["dns_ms", "dns"],
+      ["tcp_ms", "tcp"],
+      ["tls_ms", "tls"],
+      ["first_byte_ms", "firstByte"],
+    ] as const) {
+      const v = num(timings[from]);
+      if (v !== undefined) line[key] = v;
+    }
+  }
+
+  const ok = status === "finished" && code !== undefined && code >= 200 && code < 400;
+  const probeSideFault = status === "failed" && (source === "internal" || source === "resolver");
+  if (ok) {
+    line.loss = 0;
+    if (line.tcp_ms !== undefined) line.rtt_avg = line.tcp_ms;
+  } else if ((status === "failed" && !probeSideFault) || (status === "finished" && code !== undefined)) {
+    line.loss = 100;
+    line.error_kind = classifyProbeError(got.rawOutput, code, { tcp_ms: line.tcp_ms, tls_ms: line.tls_ms, protocol });
   }
   return [line];
 }
