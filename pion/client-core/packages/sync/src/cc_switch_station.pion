@@ -2,6 +2,7 @@
 // and local dismissal persistence (`chat.dismissSwitchStation` -> `meta['switchStationDismissed']`).
 
 import "base_codec"
+import "i18n"
 import "present"
 import "protocol"
 import "session_state"
@@ -554,7 +555,8 @@ fn local_has_usable_account(
 }
 
 /// Project an in-flight native chat handoff stage from the session summary onto `ChatView.handoffStage`.
-/// Kept separate from `moving` so pre-commit handoffs never lock the composer or hide `switchStation`.
+/// Pre-commit stages (`preparing | contacting | transferring`) stay separate from `moving`; `activating`
+/// (post-Fence-2 202 window) is mapped to `ChatMoving` by `cc_chat_station.pion` so writes stay locked.
 fn ClientCore::handoff_stage_view(self : ClientCore, station : String, key : String) -> Option[base_codec::Json] {
   let sum = match store::session_summary(self.db, station, key) {
     Some(s) => s
@@ -565,7 +567,7 @@ fn ClientCore::handoff_stage_view(self : ClientCore, station : String, key : Str
     None => return None
   }
   let stage = cj_string(hs, "stage").unwrap_or("")
-  if stage != "preparing" && stage != "contacting" && stage != "transferring" && stage != "committing" {
+  if stage != "preparing" && stage != "contacting" && stage != "transferring" && stage != "activating" {
     return None
   }
   let done = present::cj_num(hs, "done").unwrap_or(0.0)
@@ -577,6 +579,18 @@ fn ClientCore::handoff_stage_view(self : ClientCore, station : String, key : Str
     ("total", base_codec::json_num(total)),
     ("toName", base_codec::json_str(to_name)),
   ]))
+}
+
+/// Build a `ChatMoving` payload for a native chat in post-Fence-2 `activating` stage,
+/// reusing existing `ChatMoving` fields and `core-logic.looks.moving*` copy.
+fn handoff_activating_moving(stage : base_codec::Json, lang : String) -> base_codec::Json {
+  let to = cj_string(stage, "toName").unwrap_or("")
+  base_codec::json_obj([
+    ("to", base_codec::json_str(to)),
+    ("text", base_codec::json_str(i18n::tr(lang, "core-logic.looks.moving", [("station", to)]))),
+    ("held", base_codec::json_bool(false)),
+    ("detail", base_codec::json_str(i18n::tr(lang, "core-logic.looks.moving.stage.show"))),
+  ])
 }
 
 /// Derive `ChatView.switchStation` when all preconditions hold (the caller asks only where the station can switch,

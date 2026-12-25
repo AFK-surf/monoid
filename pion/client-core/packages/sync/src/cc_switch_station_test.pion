@@ -504,7 +504,7 @@ test "switch_station: a station with no account for the chat is told in the pers
   }
 }
 
-test "switch_station: handoffStage projects onto ChatView without setting moving or hiding switchStation" {
+test "switch_station: handoffStage projects onto ChatView, activating locks composer via moving, and SessionChanged refreshes live" {
   let rt = effect::Runtime::new()
   let st = FileStation::new()
   let sim_db = SimAccountDb::new(rt)
@@ -517,27 +517,73 @@ test "switch_station: handoffStage projects onto ChatView without setting moving
   }
   let _ = core.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([row]))]))
   let topic = "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-hs\"}"
+  let topic_obj = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(DL_ST)), ("session", base_codec::json_str("k-hs"))] }
 
-  // Idle summary: no handoffStage key emitted.
+  // Open a single subscription and never reopen it across all stage transitions.
   let idle_sum = "{\"key\":\"k-hs\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false}"
   sim_db.sessions.set(DL_ST + ":k-hs", idle_sum)
-  let idle_page = lt_page(core, 80, topic)
+  let idle_page = match core.handle_wire("{\"id\":90,\"subscribe\":" + topic + "}") {
+    Some((txt, _)) => txt
+    None => panic("missing initial chat page")
+  }
   sws_must(idle_page.contains("\"switchStation\":{"), "idle stuck chat shows switchStation: " + idle_page)
   sws_must(!idle_page.contains("handoffStage"), "idle stuck chat omits handoffStage: " + idle_page)
+  sws_must(!idle_page.contains("\"moving\":{"), "idle stuck chat omits moving: " + idle_page)
 
-  // Active handoffStage: emitted alongside switchStation, moving stays absent.
+  let push_stage = fn(sum_json : String, why : String) -> String {
+    sim_db.sessions.set(DL_ST + ":k-hs", sum_json)
+    let _ = core.touched_refresh()
+    sws_must(core.tally_station_event(StationTally::new(), ChatTally::new(), CoreEvent::SessionChanged(DL_ST, "k-hs", false)), why + ": tallied SessionChanged")
+    let mut matched = false
+    for told in core.touched_refresh() {
+      if told.0 == "chat" && (told.1)(topic_obj) { matched = true }
+    }
+    sws_must(matched, why + ": touched_refresh includes open chat topic via session_touch/chat_reads_touched")
+    let mut pushed = ""
+    for pair in core.refresh_topic_wire("chat") {
+      if pair.0.contains("\"id\":90") { pushed = pair.0 }
+    }
+    pushed
+  }
+
+  // Pre-commit transferring stage: delta sets handoffStage alone (switchStation untouched, moving absent).
   let tr_sum = "{\"key\":\"k-hs\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false,\"handoffStage\":{\"stage\":\"transferring\",\"done\":1,\"total\":2,\"toName\":\"Maple\"}}"
-  sim_db.sessions.set(DL_ST + ":k-hs", tr_sum)
-  let tr_page = lt_page(core, 81, topic)
-  sws_must(tr_page.contains("\"switchStation\":{"), "handoffStage keeps switchStation visible: " + tr_page)
-  sws_must(!tr_page.contains("\"moving\":{"), "handoffStage must not set moving: " + tr_page)
-  sws_must(tr_page.contains("\"handoffStage\":{\"stage\":\"transferring\",\"done\":1,\"total\":2,\"toName\":\"Maple\"}"), "handoffStage projected: " + tr_page)
+  let tr_page = push_stage(tr_sum, "transferring")
+  sws_must(tr_page != "", "transferring pushed live delta on subscription 90")
+  sws_must(!tr_page.contains("\"switchStation\""), "transferring leaves switchStation untouched: " + tr_page)
+  sws_must(!tr_page.contains("\"moving\""), "transferring must not set moving: " + tr_page)
+  sws_must(tr_page.contains("\"path\":[\"handoffStage\"],\"set\":{\"stage\":\"transferring\",\"done\":1,\"total\":2,\"toName\":\"Maple\"}"), "transferring delta projected: " + tr_page)
 
-  // Cleared when omitted from the next summary.
-  sim_db.sessions.set(DL_ST + ":k-hs", idle_sum)
-  let cleared_page = lt_page(core, 82, topic)
-  sws_must(cleared_page.contains("\"switchStation\":{"), "switchStation stays after stage clear")
-  sws_must(!cleared_page.contains("handoffStage"), "handoffStage removed once omitted: " + cleared_page)
+  // Post-Fence-2 activating stage: delta sets moving (reusing ChatMoving + existing i18n) and removes switchStation.
+  let act_sum = "{\"key\":\"k-hs\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false,\"handoffStage\":{\"stage\":\"activating\",\"done\":2,\"total\":2,\"toName\":\"Maple\"}}"
+  let act_page = push_stage(act_sum, "activating")
+  sws_must(act_page != "", "activating pushed live delta on subscription 90")
+  sws_must(act_page.contains("\"path\":[\"switchStation\"]") && !act_page.contains("\"path\":[\"switchStation\"],\"set\""), "activating removes switchStation: " + act_page)
+  sws_must(act_page.contains("\"path\":[\"moving\"],\"set\":{"), "activating sets moving: " + act_page)
+  sws_must(act_page.contains("\"to\":\"Maple\"") && act_page.contains("\"held\":false"), "activating moving reuses to/held: " + act_page)
+  sws_must(act_page.contains(i18n::tr("en", "core-logic.looks.moving", [("station", "Maple")])) || act_page.contains(i18n::tr("zh", "core-logic.looks.moving", [("station", "Maple")])), "activating moving text reuses core-logic.looks.moving: " + act_page)
+  sws_must(act_page.contains(i18n::tr("en", "core-logic.looks.moving.stage.show")) || act_page.contains(i18n::tr("zh", "core-logic.looks.moving.stage.show")), "activating detail reuses moving.stage.show: " + act_page)
+
+  // Still activating after a failed activation retry: no delta emitted (view remains locked).
+  let retry_page = push_stage(act_sum, "activating retry")
+  sws_must(retry_page == "", "activating retry keeps view locked with no unlock delta: " + retry_page)
+
+  // Cleared once recovery omits handoffStage: moving and handoffStage removed, switchStation restored.
+  let cleared_page = push_stage(idle_sum, "recovery clear")
+  sws_must(cleared_page != "", "recovery clear pushed live delta on subscription 90")
+  sws_must(cleared_page.contains("\"path\":[\"moving\"]") && !cleared_page.contains("\"path\":[\"moving\"],\"set\""), "moving disappears after stage clear: " + cleared_page)
+  sws_must(cleared_page.contains("\"path\":[\"handoffStage\"]") && !cleared_page.contains("\"path\":[\"handoffStage\"],\"set\""), "handoffStage removed once omitted: " + cleared_page)
+  sws_must(cleared_page.contains("\"path\":[\"switchStation\"],\"set\":{"), "switchStation restored after clear: " + cleared_page)
+
+  // Activating projects moving independently of switch_station_view (e.g. stationAuto == true).
+  let unlocked_row = match base_codec::json_parse("{\"id\":\"k-auto\",\"session\":\"k-auto\",\"thread\":2,\"title\":\"Auto chat\",\"connect\":\"chat\",\"lastActiveAt\":2000,\"agents\":[{\"key\":\"k-auto\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":true}]}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad auto chat json")
+  }
+  let _ = core.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([unlocked_row]))]))
+  sim_db.sessions.set(DL_ST + ":k-auto", "{\"key\":\"k-auto\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":true,\"handoffStage\":{\"stage\":\"activating\",\"done\":1,\"total\":1,\"toName\":\"Maple\"}}")
+  let auto_page = lt_page(core, 91, "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-auto\"}")
+  sws_must(auto_page.contains("\"moving\":{") && !auto_page.contains("\"switchStation\":{"), "activating locks even without switchStation: " + auto_page)
 
   // Summary diff treats handoffStage as durable (not silently dropped as unknown).
   sws_must(summary_diff_key("handoffStage") == "handoffStage", "summary_diff_key knows handoffStage")
@@ -549,4 +595,5 @@ test "switch_station: handoffStage projects onto ChatView without setting moving
     VolatileDiff::Durable(reason) => sws_must(reason.contains("handoffStage"), "durable diff mentions handoffStage: " + reason)
     VolatileDiff::VolatileOnly(_, _) => sws_must(false, "handoffStage must be Durable, not VolatileOnly")
   }
+  let _ = core.handle_wire("{\"id\":90,\"unsubscribe\":true}")
 }

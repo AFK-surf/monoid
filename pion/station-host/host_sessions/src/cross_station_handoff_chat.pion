@@ -775,6 +775,9 @@ fn execute_native_chat_handoff_with(
       continue
     }
     cand_names.set(c.0, c.1)
+    if c.1 != "" {
+      match on_stage { Some(cb) => cb("contacting", 0, 0, c.1); None => () }
+    }
     match ask_fn(c.0, build_connect_describe_request(job.ws)) {
       Ok(desc) => {
         // Mixed-version fail-closed gate: target MUST advertise `sessionChatHandoff: true`.
@@ -905,9 +908,12 @@ fn execute_native_chat_handoff_with(
     }
     let (pages,exported_max_n,exported_max_letter_n) = match exported {
       Some(p) => p
-      None => match handoff_chat_export_pages_ro_full(job.data,job.key,job.home_thread_id) {
-        Ok(p) => { exported = Some(p); p }
-        Err(e) => return fail(e,false)
+      None => {
+        match on_stage { Some(cb) => cb("preparing", 0, 0, to_name); None => () }
+        match handoff_chat_export_pages_ro_full(job.data,job.key,job.home_thread_id) {
+          Ok(p) => { exported = Some(p); p }
+          Err(e) => return fail(e,false)
+        }
       }
     }
     let write_out = fn(state : String, tb : Int64, t_link : String) -> Unit {
@@ -931,7 +937,7 @@ fn execute_native_chat_handoff_with(
       ]))
     }
     write_out("preparing", 0L, "")
-    match on_stage { Some(cb) => cb("preparing", 0, 0, to_name); None => () }
+    match on_stage { Some(cb) => cb("contacting", 0, 0, to_name); None => () }
     let prep_req = base_codec::json_obj([
       ("method", base_codec::json_str(HANDOFF_CHAT_PREPARE)),
       ("workspace", base_codec::json_str(job.ws)),

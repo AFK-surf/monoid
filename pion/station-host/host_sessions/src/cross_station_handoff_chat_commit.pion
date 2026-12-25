@@ -313,11 +313,6 @@ fn handle_native_chat_handoff_prepared(
     fail_cleanup("session became busy before handoff commit", true)
     return
   }
-  let prev_total = match owner.failover.handoff_stages.get(outcome.key) {
-    Some(prev) => prev.total
-    None => 0
-  }
-  handle_native_chat_handoff_stage(owner, outcome.key, outcome.token, HandoffStage::{ stage: "committing", done: prev_total, total: prev_total, to_name: outcome.to_name })
   let (delta_entries, delta_deliveries, delta_letters, delta_letter_deliveries) = match handoff_chat_commit_source_db_deltas(db, data, outcome.handoff_id, outcome.key, outcome.to, outcome.thread_a, outcome.thread_b, outcome.exported_max_n, outcome.exported_max_letter_n, now_ms) {
     Ok(quad) => quad
     Err(e) => {
@@ -361,8 +356,14 @@ fn handle_native_chat_handoff_prepared(
     None => ()
   }
   // The source CAS is the commit point. Activation after it is recoverable,
-  // including when the pool is full. Member UI handoffs return 202 immediately
-  // after Fence 2 and clear stage; only local ManualMove waits for activation.
+  // including when the pool is full. Keep stage at `activating` across the
+  // post-Fence-2 409 window until ActivateDone(ok=true) or recovery clears it.
+  // Member UI handoffs return 202 immediately; ManualMove waits for activation.
+  let prev_total = match owner.failover.handoff_stages.get(outcome.key) {
+    Some(prev) => prev.total
+    None => 0
+  }
+  handle_native_chat_handoff_stage(owner, outcome.key, outcome.token, HandoffStage::{ stage: "activating", done: prev_total, total: prev_total, to_name: outcome.to_name })
   let activating_body = fn() -> String {
     base_codec::json_stringify(base_codec::json_obj([
       ("ok", base_codec::json_bool(true)), ("activating", base_codec::json_bool(true)),
@@ -374,12 +375,10 @@ fn handle_native_chat_handoff_prepared(
   let manual : Option[HandoffWaiter] = match outcome.pending_reply {
     Some(ManualMove(p)) => Some(HandoffWaiter::Http(p))
     Some(MemberHandoff(a)) => {
-      clear_handoff_stage(owner, outcome.key, token=Some(outcome.token))
       a.answer(202, "application/json", activating_body())
       None
     }
     Some(done) => {
-      clear_handoff_stage(owner, outcome.key, token=Some(outcome.token))
       let _ = done.send(model_change_success(outcome.to,outcome.to_name,outcome.key,outcome.target_link,outcome.handoff_id))
       None
     }
@@ -474,12 +473,12 @@ fn handle_native_chat_activate_done(
     return
   }
   let _ = owner.failover.handoff_active_jobs.remove(key)
-  clear_handoff_stage(owner, key, token=Some(token))
   let handoff_id = match handoff_read_json(handoff_out_path(data, key)) {
     Some(rec) => field(rec, "handoffId")
     None => ""
   }
   if ok {
+    clear_handoff_stage(owner, key, token=Some(token))
     let now_ms = owner.wall_ms(w)
     let _ = handoff_chat_finalize_source_db(db, key, ws, now_ms)
     abandon_waiting(owner, key)

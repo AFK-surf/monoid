@@ -424,7 +424,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["moving", opt("ChatMoving"), { doc: "It is going to another station of the workspace now (its station's overview `move.chats`): the composer\nshut, saying so in its place, till it is there (the page follows it) or stayed. Absent otherwise, and from a station\nbefore it." }],
     ["moveFailed", opt("ChatMoveFailed"), { doc: "Its latest move to another station failed or was refused (its station's overview `move.failed`): shown as a\ndismissible card at the bottom of the chat until dismissed locally or retried. Absent while moving or otherwise." }],
     ["switchStation", opt("ChatSwitchStation"), { doc: "A single-station native chat stuck on local account unavailability with at least one other online station in the workspace: offers one-click switch + unlock auto-handoff. Absent when unlocked, omitted by older stations, moving, offline, archived, or dismissed." }],
-    ["handoffStage", opt("ChatHandoffStage"), { doc: "Live stage of an in-flight native chat handoff for this chat (preparing | contacting | transferring | committing). Absent when idle or from older stations." }],
+    ["handoffStage", opt("ChatHandoffStage"), { doc: "Live stage of an in-flight native chat handoff for this chat (preparing | contacting | transferring | activating). Absent when idle or from older stations." }],
     ["cacheCold", opt("ChatCacheCold"), { doc: "Its agent at rest has a large context whose prompt cache is over: the line over the composer that says what\ngoing on would cost and offers a fresh context instead. Absent otherwise, and from a core before it." }],
     ["archivable", opt("bool"), { doc: "Nothing is left in it (as its row's `settled`), and it is not archived: offer to archive it with one tap\n(`chat.archive`). Absent otherwise." }],
     ["xshare", opt("ChatShare"), { doc: "Its sharing with the viewer's other workspaces; absent while it has no chat or agent, or\nthe viewer is in no other workspace." }],
@@ -495,7 +495,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["targets", vec("ChatSwitchStationTarget"), { doc: "Online peer stations that can take it: best-fit first, then the most quota left." }],
   ], { doc: "Prompt offering one-click station switch and auto-handoff unlock for a stuck single-station native chat." }),
   ChatHandoffStage: struct([
-    ["stage", "String", { doc: "Handoff stage: preparing | contacting | transferring | committing." }],
+    ["stage", "String", { doc: "Handoff stage: preparing | contacting | transferring | activating." }],
     ["done", "i64", { client: "I54", doc: "Completed transfer batches (0 before transfer)." }],
     ["total", "i64", { client: "I54", doc: "Total transfer batches (0 when unknown)." }],
     ["toName", "String", { doc: "Target station display name." }],
