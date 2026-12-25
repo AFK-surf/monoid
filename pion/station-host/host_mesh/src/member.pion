@@ -49,9 +49,12 @@ pub struct Viewer {
 // May read but not write (credential.ts `readOnly`).
 pub fn Viewer::read_only(self : Viewer) -> Bool { self.role == "viewer" }
 
+// Whether the organization that manages a station leaves its workspaces' owners and admins nothing to manage there.
+pub fn org_alone_manages(managed_by_org : Bool, org_mode : String) -> Bool { managed_by_org && org_mode != "agent" }
+
 // Workspace managers keep their tools when the organization takes control of an agent station.
 pub fn Viewer::manages(self : Viewer) -> Bool {
-  (!self.managed_by_org || self.org_mode == "agent") && (self.role == "owner" || self.role == "admin")
+  !org_alone_manages(self.managed_by_org, self.org_mode) && (self.role == "owner" || self.role == "admin")
 }
 
 pub fn Viewer::manages_station(self : Viewer) -> Bool {

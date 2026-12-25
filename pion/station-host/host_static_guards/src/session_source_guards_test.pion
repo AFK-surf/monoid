@@ -202,13 +202,15 @@ fn soft_decide_calls(w : World) -> Array[(String, Int)] {
   for name in names {
     if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
     let text = match guard_read_text(w, src + "/" + name) { Ok(s) => s; Err(_) => panic("read " + name) }
+    // (its two callees that take a policy and a world read once, in the door's own `sched_decide_read` alone)
+    if name != "scheduling_door.pion" && (text.contains("sched_core::decide_read(") || text.contains(".decide_read(") || text.contains("decide_read_with_plugins(")) { out.push((name, 1)) }
     let n = text.split("sched_core::decide_json(").length() - 1 + text.split("decide_json_with_plugins(").length() - 1 + text.split("decide_json_with_hooks(").length() - 1
     if n > 0 { out.push((name, n)) }
   }
   out
 }
 
-test "soft: every decision of this package goes through sched_decide_with_plugins or sched_decide_actor_soft" (w : World) {
+test "soft: every decision of this package goes through sched_decide_with_plugins, sched_decide_read or sched_decide_actor_soft" (w : World) {
   let calls = soft_decide_calls(w)
   debug_assert(calls.length() == 1 && calls[0].0 == "scheduling_door.pion" && calls[0].1 == 1, "decide_json only in sched_decide_core: " + calls.length().to_string() + " files, first " + (if calls.length() > 0 { calls[0].0 } else { "" }))
   let root = match guard_repo_root(w) { Some(r) => r; None => panic("root") }
