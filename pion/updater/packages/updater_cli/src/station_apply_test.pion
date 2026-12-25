@@ -328,3 +328,24 @@ test "path helpers, station exe ownership, node version validation, and stage ro
   debug_assert(is_old_app_dir_name("app", "app.old-12345"), "app.old-ts")
   debug_assert(!is_old_app_dir_name("app", "app.older"), "app.older ignored")
 }
+
+test "parse_service_template_rev, read_applied_template_rev, and read_staged_template_rev" {
+  debug_assert(parse_service_template_rev("#!/bin/sh\n# STILLFAIL_SERVICE_TEMPLATE_REV=2\n") == Some("2"), "unix rev")
+  debug_assert(parse_service_template_rev("\u{FEFF}# STILLFAIL_SERVICE_TEMPLATE_REV=3\r\n") == Some("3"), "bom crlf rev")
+  debug_assert(parse_service_template_rev("#!/bin/sh\necho hi\n") is None, "missing rev")
+
+  let dir = join_path(default_work_dir(), "sa-rev-" + updater_sys::random_hex(6))
+  let run_dir = join_path(dir, "run")
+  let staged_bin = join_path(dir, "staged/bin")
+  debug_assert(updater_sys::mkdir_p(run_dir) && updater_sys::mkdir_p(staged_bin), "mkdir rev dirs")
+  debug_assert(read_applied_template_rev(run_dir) == "1", "missing file defaults to 1")
+  debug_assert(updater_sys::write_text_atomic(join_path(run_dir, "service-template-rev"), "2\n"), "write rev 2")
+  debug_assert(read_applied_template_rev(run_dir) == "2", "reads rev 2")
+  debug_assert(updater_sys::write_text_atomic(join_path(staged_bin, "install.zh.sh"), "#!/bin/sh\n# STILLFAIL_SERVICE_TEMPLATE_REV=3\n"), "write zh sh")
+  debug_assert(read_staged_template_rev(join_path(dir, "staged"), false) == Some("3"), "falls back to zh sh")
+  debug_assert(updater_sys::write_text_atomic(join_path(staged_bin, "install.en.sh"), "#!/bin/sh\n# STILLFAIL_SERVICE_TEMPLATE_REV=4\n"), "write en sh")
+  debug_assert(read_staged_template_rev(join_path(dir, "staged"), false) == Some("4"), "prefers en sh")
+  debug_assert(updater_sys::write_text_atomic(join_path(staged_bin, "install.en.ps1"), "\u{FEFF}# comment\r\n# STILLFAIL_SERVICE_TEMPLATE_REV=5\r\n"), "write en ps1")
+  debug_assert(read_staged_template_rev(join_path(dir, "staged"), true) == Some("5"), "reads win ps1")
+  let _ = updater_sys::rm_rf(dir)
+}
