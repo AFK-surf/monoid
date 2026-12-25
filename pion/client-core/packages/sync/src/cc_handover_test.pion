@@ -226,6 +226,8 @@ test "handover: an intent or an answer that is not whole is none, and times end"
     None => panic("the answer not read back")
   }
   hv_must(handover_answer_of(HandoverAnswer::{ ..a, root: None }.to_json()).is_none() && handover_answer_of(HandoverAnswer::{ ..a, by: "" }.to_json()).is_none(), "one signed in names the lock and who approved")
+  let full = handover_answer_of(HandoverAnswer::{ ..a, end: HandoverEnd::TooManySessions, root: None, by: "" }.to_json())
+  hv_must(full is Some(x) && x.end is HandoverEnd::TooManySessions && x.root.is_none(), "one of too many devices, read back the same, names no root")
   hv_must(handover_answer_of(HandoverAnswer::{ ..a, end: HandoverEnd::Refused, root: None, by: "" }.to_json()).is_some(), "one refused names none")
   hv_done(c)
 }
@@ -338,6 +340,7 @@ test "handover: what the cloud says of the approval" {
     (HandoverSaid::Unauthorized, "fallback"),
     (HandoverSaid::NotApprover, "fallback"),
     (HandoverSaid::Refused("sessions_full"), "fallback"),
+    (HandoverSaid::Refused("too_many_sessions"), "too_many_sessions"),
     (HandoverSaid::Unanswered("offline"), "later"),
   ]
   for x in says {
