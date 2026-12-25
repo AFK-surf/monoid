@@ -314,7 +314,7 @@ test "w206 outer BEGIN..ROLLBACK, mid-flight delta SQL error, and apply_apart_sh
   let memo = RowsMemo::new()
   // 1a) Pure `changing` outer BEGIN IMMEDIATE .. db.run(INSERT) .. ROLLBACK (matches Burst::in_tx;
   // does not touch `chat` or bump `any_table_gen` before ROLLBACK so in-tx hits O(1) apart delta SQL).
-  let before = cab_ok(project_chats(db, "w", briefs, 100L, memo, marks, lang="en"))
+  let before = tv_chats_json(cab_ok(project_chats(db, "w", briefs, 100L, memo, marks, lang="en")))
   pic_exec(db, "BEGIN IMMEDIATE")
   pic_run(
     db,
@@ -323,17 +323,17 @@ test "w206 outer BEGIN..ROLLBACK, mid-flight delta SQL error, and apply_apart_sh
   )
   memo.invalidate_overlay("w1/s0")
   let at_tx = sh.ran.length()
-  let in_tx = cab_ok(project_chats(db, "w", briefs, 100L, memo, marks, lang="en"))
+  let in_tx = tv_chats_json(cab_ok(project_chats(db, "w", briefs, 100L, memo, marks, lang="en")))
   w206v_must(!base_codec::json_eq(before, in_tx), "Scenario A in-tx archive visible")
   w206v_must(
     pic_ran(sh, at_tx, "chat_thread") >= 1 && pic_ran(sh, at_tx, "c.thread, c.session") >= 1 && pic_ran(sh, at_tx, "FROM chat_counts") == 0,
     "Scenario A hit O(1) apart delta SQL without FROM chat_counts scan",
   )
-  let in_tx_cold = cab_ok(project_chats(db, "w", briefs, 100L, RowsMemo::new(), marks, lang="en"))
+  let in_tx_cold = tv_chats_json(cab_ok(project_chats(db, "w", briefs, 100L, RowsMemo::new(), marks, lang="en")))
   w206v_must(base_codec::json_eq(in_tx, in_tx_cold), "Scenario A in-tx memo matches cold")
   pic_exec(db, "ROLLBACK")
-  let after_rb = cab_ok(project_chats(db, "w", briefs, 100L, memo, marks, lang="en"))
-  let cold_rb = cab_ok(project_chats(db, "w", briefs, 100L, RowsMemo::new(), marks, lang="en"))
+  let after_rb = tv_chats_json(cab_ok(project_chats(db, "w", briefs, 100L, memo, marks, lang="en")))
+  let cold_rb = tv_chats_json(cab_ok(project_chats(db, "w", briefs, 100L, RowsMemo::new(), marks, lang="en")))
   w206v_must(base_codec::json_eq(before, after_rb) && base_codec::json_eq(after_rb, cold_rb), "Scenario A post-ROLLBACK matches before and cold")
 
   // 1b) Mixed `changing` + `DELETE FROM chat` outer BEGIN IMMEDIATE .. db.run .. ROLLBACK.
@@ -345,22 +345,22 @@ test "w206 outer BEGIN..ROLLBACK, mid-flight delta SQL error, and apply_apart_sh
   )
   memo.invalidate_overlay("w1/s0")
   let at_tx_b = sh.ran.length()
-  let in_tx_b1 = cab_ok(project_chats(db, "w", briefs, 100L, memo, marks, lang="en"))
+  let in_tx_b1 = tv_chats_json(cab_ok(project_chats(db, "w", briefs, 100L, memo, marks, lang="en")))
   w206v_must(!base_codec::json_eq(before, in_tx_b1), "Scenario B step 1 archive visible")
   w206v_must(
     pic_ran(sh, at_tx_b, "chat_thread") >= 1 && pic_ran(sh, at_tx_b, "FROM chat_counts") == 0,
     "Scenario B step 1 hit O(1) apart delta SQL without FROM chat_counts scan",
   )
-  let in_tx_b1_cold = cab_ok(project_chats(db, "w", briefs, 100L, RowsMemo::new(), marks, lang="en"))
+  let in_tx_b1_cold = tv_chats_json(cab_ok(project_chats(db, "w", briefs, 100L, RowsMemo::new(), marks, lang="en")))
   w206v_must(base_codec::json_eq(in_tx_b1, in_tx_b1_cold), "Scenario B step 1 matches cold")
   pic_run(db, "DELETE FROM chat WHERE station=? AND id=?", [base_codec::json_str("w1/s1"), base_codec::json_str("c-1001")])
-  let in_tx_b2 = cab_ok(project_chats(db, "w", briefs, 100L, memo, marks, lang="en"))
+  let in_tx_b2 = tv_chats_json(cab_ok(project_chats(db, "w", briefs, 100L, memo, marks, lang="en")))
   w206v_must(!base_codec::json_eq(before, in_tx_b2) && !base_codec::json_eq(in_tx_b1, in_tx_b2), "Scenario B step 2 delete visible")
-  let in_tx_b2_cold = cab_ok(project_chats(db, "w", briefs, 100L, RowsMemo::new(), marks, lang="en"))
+  let in_tx_b2_cold = tv_chats_json(cab_ok(project_chats(db, "w", briefs, 100L, RowsMemo::new(), marks, lang="en")))
   w206v_must(base_codec::json_eq(in_tx_b2, in_tx_b2_cold), "Scenario B step 2 matches cold")
   pic_exec(db, "ROLLBACK")
-  let after_rb2 = cab_ok(project_chats(db, "w", briefs, 100L, memo, marks, lang="en"))
-  let cold_rb2 = cab_ok(project_chats(db, "w", briefs, 100L, RowsMemo::new(), marks, lang="en"))
+  let after_rb2 = tv_chats_json(cab_ok(project_chats(db, "w", briefs, 100L, memo, marks, lang="en")))
+  let cold_rb2 = tv_chats_json(cab_ok(project_chats(db, "w", briefs, 100L, RowsMemo::new(), marks, lang="en")))
   w206v_must(base_codec::json_eq(before, after_rb2) && base_codec::json_eq(after_rb2, cold_rb2), "Scenario B post-ROLLBACK matches before and cold")
   sh.dispose()
 
@@ -404,7 +404,7 @@ test "w206 outer BEGIN..ROLLBACK, mid-flight delta SQL error, and apply_apart_sh
   // 3) apply_apart_shrink_state unconditionally clears drop_window() fields and resets tags_ready/tags_checked on tag_gen change.
   list_err.personal_loose = Some(PersonalLooseSummary::{ rest: group_counts_zero(), extra: Map::new() })
   list_err.open_read = Some(OpenRead::{ key: "k", window: [], gens: (1L, 1L), row: None })
-  list_err.open_hidden = [base_codec::json_str("h")]
+  list_err.open_hidden = [tv_dummy_item("h")]
   list_err.tags_ready = true
   list_err.tags_checked = true
   list_err.tag_gen = 1L
@@ -460,11 +460,11 @@ test "w206 bidirectional bad-key fallback empty->STX->NUL->empty and real projec
   let briefs = [make_station(stations[0], "s0", "S0"), make_station(stations[1], "s1", "S1")]
   let marks = ViewerMarks::new("lin@example.com")
   let memo = RowsMemo::new()
-  let initial = cab_ok(project_chats(db, "w", briefs, 100L, memo, marks, lang="en"))
+  let initial = tv_chats_json(cab_ok(project_chats(db, "w", briefs, 100L, memo, marks, lang="en")))
   pic_exec(db, "INSERT INTO changing(station,id,json) VALUES('w1/s0',1,'{\"kind\":\"chat.archive\",\"thread\":1,\"archived\":true}')")
   memo.invalidate_overlay("w1/s0")
-  let warm_out = cab_ok(project_chats(db, "w", briefs, 100L, memo, marks, lang="en"))
-  let cold_out = cab_ok(project_chats(db, "w", briefs, 100L, RowsMemo::new(), marks, lang="en"))
+  let warm_out = tv_chats_json(cab_ok(project_chats(db, "w", briefs, 100L, memo, marks, lang="en")))
+  let cold_out = tv_chats_json(cab_ok(project_chats(db, "w", briefs, 100L, RowsMemo::new(), marks, lang="en")))
   w206v_must(base_codec::json_eq(warm_out, cold_out), "project_chats archive matches cold")
   w206v_must(!base_codec::json_eq(initial, warm_out), "archive changed output")
 

@@ -1,4 +1,5 @@
 import "base_codec"
+import "core_bus"
 import "protocol"
 import "sql"
 import "sync"
@@ -163,12 +164,18 @@ test "marks drain: nested scopes restore standalone synchronous pushes" {
 fn overlay_sub_val(sess : RuntimeSession, id : Int64, label : String) -> String {
   match sess.core.router.active_sub_value(id) {
     Some(x) => base_codec::json_stringify(x)
-    None => match sess.runtime_subs.get(id) {
-      Some(sub) => match sub.last_val {
-        Some(x) => base_codec::json_stringify(x)
-        None => panic(label + ": missing runtime val for sub " + id.to_string())
+    None => match sess.core.router.active_sub_view(id) {
+      Some(v) => core_bus::view_text(v).1
+      None => match sess.runtime_subs.get(id) {
+        Some(sub) => match sub.last_val {
+          Some(x) => base_codec::json_stringify(x)
+          None => match sub.last_view {
+            Some(v) => core_bus::view_text(v).1
+            None => panic(label + ": missing runtime val for sub " + id.to_string())
+          }
+        }
+        None => panic(label + ": missing sub " + id.to_string())
       }
-      None => panic(label + ": missing sub " + id.to_string())
     }
   }
 }

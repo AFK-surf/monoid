@@ -67,19 +67,16 @@ test "fails_gone: listed_row_stood, project_chats, chat_row and chat_peek match 
 
   // 1. Direct `listed_row_stood`
   let stood_wait = listed_row_stood(raw_100, Some(10), false, false, me, marks.member_index, "done", "zh", station~)
-  let row_wait = base_codec::json_obj(stood_wait.fields)
-  assert_opt_eq(fg_stage_of(row_wait), Some("wait"))
-  assert(!fg_has_archive_read(row_wait))
+  assert_opt_eq(stood_wait.stage, Some("wait"))
+  assert(stood_wait.archive_read.is_none())
 
   let stood_gone = listed_row_stood(raw_100, Some(10), false, false, me, marks.member_index, "done", "zh", station~, fails_gone=gone_100)
-  let row_gone = base_codec::json_obj(stood_gone.fields)
-  assert_opt_eq(fg_stage_of(row_gone), None)
-  assert(!fg_has_archive_read(row_gone))
+  assert_opt_eq(stood_gone.stage, None)
+  assert(stood_gone.archive_read.is_none())
 
   let stood_newer = listed_row_stood(raw_200, Some(10), false, false, me, marks.member_index, "done", "zh", station~, fails_gone=gone_100)
-  let row_newer = base_codec::json_obj(stood_newer.fields)
-  assert_opt_eq(fg_stage_of(row_newer), Some("wait"))
-  assert(!fg_has_archive_read(row_newer))
+  assert_opt_eq(stood_newer.stage, Some("wait"))
+  assert(stood_newer.archive_read.is_none())
 
   // 2. `project_chats` across the same `RowsMemo`: initial -> dismissed -> cleared -> dismissed -> newer failure
   let fake = ViewsFakeDb::new()
@@ -94,7 +91,7 @@ test "fails_gone: listed_row_stood, project_chats, chat_row and chat_peek match 
   let now = 1795460000000L
 
   let v_init = match project_chats(db, "ws", briefs, now, memo, marks, lang="zh") {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => tv_chats_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   let r_init = fg_first_item(v_init)
@@ -104,7 +101,7 @@ test "fails_gone: listed_row_stood, project_chats, chat_row and chat_peek match 
   let by_st : Map[String, Array[String]] = Map::new()
   by_st.set(station, gone_100)
   let v_gone = match project_chats(db, "ws", briefs, now, memo, marks, lang="zh", fails_gone_by_station=by_st) {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => tv_chats_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   let r_gone = fg_first_item(v_gone)
@@ -113,21 +110,21 @@ test "fails_gone: listed_row_stood, project_chats, chat_row and chat_peek match 
 
   // Clearing `failsGone` invalidates `whole_sig` and `rfp` back to `wait`
   let v_cleared = match project_chats(db, "ws", briefs, now, memo, marks, lang="zh") {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => tv_chats_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   assert_opt_eq(fg_stage_of(fg_first_item(v_cleared)), Some("wait"))
 
   // Re-dismissing, then arriving with a newer failure (`endedAt = 200`) returns to `wait`
   let v_gone2 = match project_chats(db, "ws", briefs, now, memo, marks, lang="zh", fails_gone_by_station=by_st) {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => tv_chats_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   assert_opt_eq(fg_stage_of(fg_first_item(v_gone2)), None)
 
   fake.chats[0] = FakeChatEntry::{ ..fake.chats[0], last_active: 200L, json: base_codec::json_stringify(raw_200) }
   let v_newer = match project_chats(db, "ws", briefs, now, memo, marks, lang="zh", fails_gone_by_station=by_st) {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => tv_chats_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   let r_newer = fg_first_item(v_newer)
@@ -139,20 +136,20 @@ test "fails_gone: listed_row_stood, project_chats, chat_row and chat_peek match 
     sql::SqlResult::Ok(p) => p
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  assert_opt_eq(fg_stage_of(cr_wait), Some("wait"))
+  assert_opt_eq(match cr_wait { Some(r) => r.stage; None => None }, Some("wait"))
 
   let (cr_gone, _) = match project_chat_row_of_record(db, station, "c-0", "c-0", None, raw_100, briefs, marks, now, "zh", false, fails_gone=gone_100) {
     sql::SqlResult::Ok(p) => p
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  assert_opt_eq(fg_stage_of(cr_gone), None)
-  assert(!fg_has_archive_read(cr_gone))
+  assert_opt_eq(match cr_gone { Some(r) => r.stage; None => None }, None)
+  assert(match cr_gone { Some(r) => r.archive_read.is_none(); None => true })
 
-  let peek_wait = project_chat_peek_raw(station, "c-0", NormalizedChatRow::kept(raw_100), briefs, marks, now, lang="zh")
-  assert_opt_eq(fg_stage_of(peek_wait), Some("wait"))
+  let show = project_chat_peek_raw(station, "c-0", NormalizedChatRow::kept(raw_100), briefs, marks, now, lang="zh")
+  assert_opt_eq(show.stage, Some("wait"))
   let peek_gone = project_chat_peek_raw(station, "c-0", NormalizedChatRow::kept(raw_100), briefs, marks, now, lang="zh", fails_gone=gone_100)
-  assert_opt_eq(fg_stage_of(peek_gone), None)
-  assert(!fg_has_archive_read(peek_gone))
+  assert_opt_eq(peek_gone.stage, None)
+  assert(peek_gone.archive_read.is_none())
 }
 
 test "fails_gone: listed_key_prefix omits failsGone when empty and rewrite_kept_chat preserves dismissed state" {

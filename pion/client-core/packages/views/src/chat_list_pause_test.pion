@@ -5,7 +5,7 @@ fn clp_must(cond : Bool, msg : String) -> Unit { if !cond { panic("list pause: "
 /// A list with something of each kind of its reads held.
 fn clp_list(memo : RowsMemo) -> ListReads {
   let list = memo.list_for("clp")
-  list.body = Some(base_codec::Json::Null)
+  list.body = Some(tv_dummy_chats())
   list.window = Some([])
   list.window_gen = 4L
   list.adv_gen_from = 3L

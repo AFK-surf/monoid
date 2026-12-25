@@ -76,9 +76,9 @@ fn carry_list_read(c : ClientCore, memo : views::RowsMemo, mode : String) -> Str
     if mode != "other" || k > 0 { stations.push(cf_brief(pa_station(k), pa_station(k))) }
   }
   let filter = views::ChatFilter::{ ..views::chat_filter_none(), group_by_project: mode == "groups", unread: mode == "unread" }
-  let resolve = fn(rows : Array[base_codec::Json]) -> Array[base_codec::Json] { c.chat_list_openers(rows, "zh") }
+  let resolve = fn(rows : Array[core_bus::TypedChatItem]) -> Array[core_bus::TypedChatItem] { c.chat_list_openers(rows, "zh") }
   match views::project_chats(c.db, if mode == "other" { "other" } else { OPS_WS }, stations, 1790000000000L, memo, c.viewer_marks, filter=filter, row_openers=Some(resolve)) {
-    sql::SqlResult::Ok(j) => base_codec::json_stringify(j)
+    sql::SqlResult::Ok(j) => core_bus::chats_view_to_json(j)
     sql::SqlResult::Err(e) => panic(e.message)
   }
 }

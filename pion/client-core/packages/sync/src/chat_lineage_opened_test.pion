@@ -24,14 +24,14 @@ test "chat lineage: openers and an unled lineage read chat_opened_named once kep
   r5_first_chat_row(core, CO_ST, "{\"id\":\"sub-3\",\"session\":\"sub-3\",\"thread\":103,\"title\":\"子会话 3\",\"opener\":{\"session\":\"parent-0\",\"led\":true}}")
   r5_first_chat_row(core, CO_ST, "{\"id\":\"kid\",\"session\":\"kid\",\"thread\":300,\"title\":\"kid\",\"opener\":{\"session\":\"sub-3\",\"led\":true}}")
   let _ = core.db.flush_soon()
-  let rows = fn() -> Array[base_codec::Json] {
+  let rows = fn() -> Array[core_bus::TypedChatItem] {
     [
-      clo_row("{\"station\":\"ws/a\",\"opener\":{\"session\":\"sub-1\"}}"),
-      clo_row("{\"station\":\"ws/a\",\"opener\":{\"session\":\"sub-2\",\"led\":true}}"),
-      clo_row("{\"station\":\"ws/a\",\"opener\":{\"session\":\"parent-1\"}}"),
+      stv_item_from_json(clo_row("{\"id\":\"1\",\"session\":\"1\",\"title\":\"t\",\"unread\":false,\"agents\":[],\"station\":\"ws/a\",\"stationName\":\"A\",\"opener\":{\"station\":\"\",\"session\":\"sub-1\",\"title\":\"\",\"text\":\"\"}}")),
+      stv_item_from_json(clo_row("{\"id\":\"2\",\"session\":\"2\",\"title\":\"t\",\"unread\":false,\"agents\":[],\"station\":\"ws/a\",\"stationName\":\"A\",\"opener\":{\"station\":\"\",\"session\":\"sub-2\",\"title\":\"\",\"text\":\"\",\"led\":true}}")),
+      stv_item_from_json(clo_row("{\"id\":\"3\",\"session\":\"3\",\"title\":\"t\",\"unread\":false,\"agents\":[],\"station\":\"ws/a\",\"stationName\":\"A\",\"opener\":{\"station\":\"\",\"session\":\"parent-1\",\"title\":\"\",\"text\":\"\"}}")),
     ]
   }
-  let show = fn(xs : Array[base_codec::Json]) -> String { base_codec::json_stringify(base_codec::json_arr(xs)) }
+  let show = fn(xs : Array[core_bus::TypedChatItem]) -> String { base_codec::json_stringify(base_codec::json_arr(stv_items_json(xs))) }
   let cold_at = s.ran.length()
   let cold = show(core.chat_list_openers(rows(), "en"))
   co_must(co_ran(s, cold_at, store::sql_chat_named_many()) == 1, "cold: one batch of chat")

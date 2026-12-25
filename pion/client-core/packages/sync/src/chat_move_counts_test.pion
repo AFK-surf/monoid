@@ -45,7 +45,7 @@ test "chat move counts in one cross-station list follow the committed stream" {
       let filter = views::ChatFilter::{ ..views::chat_filter_none(), group_by_project: mode == "groups", tag: if mode == "tag" { Some("deploy") } else { None } }
       let read = fn(memo : views::RowsMemo) -> base_codec::Json {
         match views::project_chats(db, "ws", stations, rt.now(), memo, core.viewer_marks, window_limit=1, filter~) {
-          sql::SqlResult::Ok(j) => j
+          sql::SqlResult::Ok(j) => stv_chats_json(j)
           sql::SqlResult::Err(e) => panic(e.message)
         }
       }
@@ -95,7 +95,7 @@ test "chat move counts keep a renamed group and recover the next project maximum
   let read = fn(memo : views::RowsMemo) -> base_codec::Json {
     let filter = views::ChatFilter::{ ..views::chat_filter_none(), group_by_project: true }
     match views::project_chats(core.db, "ws", [cf_brief(TS_ST,"Maple")], rt.now(), memo, core.viewer_marks, filter~) {
-      sql::SqlResult::Ok(j) => j
+      sql::SqlResult::Ok(j) => stv_chats_json(j)
       sql::SqlResult::Err(e) => panic(e.message)
     }
   }

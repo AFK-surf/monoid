@@ -1,26 +1,17 @@
-// The `chats` list as it crosses typed (`CoreFrameKind::Typed`), where the app asked for it so (`enable(typed=true)`):
-// each row read once on the core's thread into the fields the app's list draws (`pion/app/packages/sfbase`'s
-// `ChatItem`, `ChatDay`, `ChatsView`, read by its `chat_item`, `chats_view_by`, `stations_said`, `opener_of`,
-// `chat_moving_of` and `interrupted_chats_of`, field for field), so the UI thread neither builds the list's JSON nor
-// reads it again. What the list says beside its rows (its stations, glyph, trouble, counts) crosses as it is (`head`:
-// the value without its `days` / `groups`), read by the app as before.
+// The `chats` list (`ChatsView`, `ListedChat`, `ChatItem`) as a view struct (`shared/shapes/chat.ts`):
+// made directly by `views`/`sync`, sent whole as `CoreEvent::View` to native hosts, and normalized in
+// `protocol`/`core_runtime` to `CoreEvent::Value` + `diff_keyed` on JSON wires (Web Wasm / TUI / `core_gate`).
+// Pure `#derive(Eq, Json)` matching `shared/shapes/chat.ts` 1:1; `view_text` strips `None`-as-`null` fields
+// via `strip_null_fields`, keeping `ChatsView`'s `keepNone` keys and `note.text`.
 //
-// A field is read as the app reads the JSON the core used to write: a key said twice by its last value, a number that
-// is no number (NaN, infinite: written `null`) as none, every other number as its value. A row the same JSON as the
-// one read last (`physical_equal`, as the core's shared values keep what did not change) is taken as it was read
-// (`row_memo`), so a change of one row reads one row.
-//
-// Every part is immutable and `Send`: `ImmArray`s, `String`s shared as the core made them.
+// Also retains the shared `b*` / `j*` / `head_of_value` / `rows_same` / `bus_json_equal` helpers used by
+// the remaining unmigrated `core_bus` bridge files (`typed_chat`, `typed_chat_letters`, `typed_history`,
+// `typed_profile`, `typed_station`, `typed_station_parts`, `typed_connect`, `typed_kept`).
 
 import "base_codec"
+import "json"
 
-/// A view the core hands the app typed: the `chats` list, a `chat` (`typed_chat.pion`), a job's output
-/// (`typed_job_log.pion`), a vault's items (`typed_vault_items.pion`), a vault item's uses (`typed_vault_uses.pion`), what is said of monoid.link chats (`typed_link_rooms.pion`), a
-/// drive folder, usage workload buckets, 远程's folders and bookmarks (`typed_ws_records.pion`), notices, a station's move, a chat's letters or things, or
-/// the archive by day, an agent's history, what a search finds (`typed_search.pion`), the changelog, a connect's
-/// candidates (`typed_changelog.pion`), the connects list and a connect page (`typed_connects.pion`,
-/// `typed_connect.pion`), a station page and its parts (`typed_station.pion`, `typed_station_parts.pion`), or an account
-/// handed from still.fail to monoid (`typed_handover.pion`).
+/// A view the core hands the app typed.
 pub enum TypedView {
   Chats(TypedChatsView)
   Chat(TypedChatView)
@@ -67,873 +58,458 @@ pub enum TypedView {
   Handover(TypedHandoverView)
 }
 
-/// An agent of a row (sfbase `RowAgent`).
-#derive(Eq)
-pub struct TypedRowAgent {
-  pub key : String
-  pub maker : String
-  pub runtime : String
-  pub text : String
+// ---------------------------------------------------------------------------------------------------------------------
+// `BusJson` JSON codec (used by `TypedRowDecision.card` without duplicating the full `MessageCard` ask union).
+
+fn bj_write_double(sb : StringBuilder, d : Double) -> Unit {
+  if d.is_finite() { d.write_json(sb) } else { sb.write_string("null") }
 }
 
-/// Someone in a chat (sfbase `Person`).
-#derive(Eq)
-pub struct TypedPerson {
-  pub id : String
-  pub email : String
-  pub name : String
-  pub display : String
-  pub picture : String
+pub impl json::WriteJson for BusJson {
+  fn write_json(self : BusJson, sb : StringBuilder) -> Unit {
+    match self {
+      BusJson::Null => sb.write_string("null")
+      BusJson::Bool(b) => sb.write_string(if b { "true" } else { "false" })
+      BusJson::Num(d, repr) => if repr.length() > 0 { sb.write_string(repr) } else { bj_write_double(sb, d) }
+      BusJson::Str(s) => json::write_json_string(sb, s)
+      BusJson::RawJson(s, _) => sb.write_string(s)
+      BusJson::Arr(xs) => {
+        sb.write_char('[')
+        for i in 0..<xs.length() {
+          if i > 0 { sb.write_char(',') }
+          xs[i].write_json(sb)
+        }
+        sb.write_char(']')
+      }
+      BusJson::Obj(fs) => {
+        sb.write_char('{')
+        for i in 0..<fs.length() {
+          if i > 0 { sb.write_char(',') }
+          json::write_json_string(sb, fs[i].0)
+          sb.write_char(':')
+          fs[i].1.write_json(sb)
+        }
+        sb.write_char('}')
+      }
+    }
+  }
+}
+
+pub impl json::FromJson for BusJson {
+  fn read_json(r : json::Reader) -> Result[BusJson, json::DecodeError] {
+    match r.peek()? {
+      json::ValueKind::Null => { r.expect_null()?; Ok(BUS_NULL) }
+      json::ValueKind::Bool => Ok(if r.read_bool()? { BUS_TRUE } else { BUS_FALSE })
+      json::ValueKind::Number => {
+        let d = r.read_double()?
+        let repr = if d.is_finite() && d == d.floor() && d >= -9007199254740991.0 && d <= 9007199254740991.0 {
+          d.to_int64().to_string()
+        } else { "" }
+        Ok(BusJson::Num(d, repr))
+      }
+      json::ValueKind::String => {
+        let s = r.read_string()?
+        Ok(if s.length() == 0 { BUS_EMPTY_STR } else { BusJson::Str(s) })
+      }
+      json::ValueKind::Array => {
+        r.begin_array()?
+        let out : Array[BusJson] = []
+        while r.next_element()? { out.push(BusJson::read_json(r)?) }
+        Ok(if out.length() == 0 { BUS_EMPTY_ARR } else { BusJson::Arr(out.take_imm()) })
+      }
+      json::ValueKind::Object => {
+        r.begin_object()?
+        let out : Array[(String, BusJson)] = []
+        while r.next_key()? {
+          let k = r.key()
+          out.push((k, json::at_key(BusJson::read_json(r), k)?))
+        }
+        Ok(if out.length() == 0 { BUS_EMPTY_OBJ } else { BusJson::Obj(out.take_imm()) })
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 1:1 `shared/shapes/chat.ts` structs for `ChatsView`, `ListedChat`, `ChatItem`, `SearchView`, `ChatSearchView`.
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedRowAgent {
+  pub runtime : String
+  pub agent_text : String
+  pub maker : Option[TypedMaker]
+}
+
+#derive(Eq, Json)
+pub struct TypedLastBy {
   pub mine : Bool
 }
 
-/// The chat a chat was opened from (sfbase `Opener`, its `chat`'s `station_name` "").
-#derive(Eq)
+#derive(Eq, Json)
+pub struct TypedRowStamp {
+  pub ago : String
+  pub full : String
+}
+
+#derive(Eq, Json)
+pub struct TypedRowTime {
+  #json(rename = "lastActiveAt")
+  pub last_active_at : Option[TypedRowStamp]
+}
+
+#derive(Eq, Json)
+pub struct TypedRowMessage {
+  pub seq : Int64
+  pub by : Option[TypedLastBy]
+  pub preview : String
+}
+
+#derive(Eq, Json)
+pub struct TypedRowFace {
+  pub name : String
+  pub picture : Option[String]
+  pub mine : Bool
+}
+
+#derive(Eq, Json)
+pub struct TypedPerson {
+  pub id : String
+  pub email : Option[String]
+  pub shown : TypedRowFace
+}
+
+#derive(Eq, Json)
+pub struct TypedRowCreator {
+  pub id : String
+}
+
+#derive(Eq, Json)
+pub struct TypedRowShare {
+  pub to : Rows[String]
+  pub write : Bool
+}
+
+#derive(Eq, Json)
+pub struct TypedRowWatch {
+  pub text : String
+  pub ask : String
+}
+
+#derive(Eq, Json)
 pub struct TypedOpener {
   pub station : String
   pub session : String
   pub title : String
+  pub archived : Option[Bool]
+  pub note : Option[String]
   pub text : String
-  pub archived : Bool
-  pub note : String
-  pub led : Bool
+  pub led : Option[Bool]
 }
 
-/// How far a move is (sfbase `MoveProgress`).
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedMoveProgress {
-  pub done : Double
-  pub total : Double
+  pub done : Int64
+  pub total : Int64
   pub unit : String
   pub text : String
 }
 
-/// A chat going to another station (sfbase `ChatMoving`).
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedChatMoving {
+  pub paused : Option[Bool]
+  pub stopping : Option[Bool]
+  pub can_move : Option[Bool]
+  pub can_pause : Option[Bool]
   pub to : String
   pub text : String
   pub held : Bool
-  pub detail : String
+  pub detail : Option[String]
   pub progress : Option[TypedMoveProgress]
 }
 
-/// A move that failed (sfbase `ChatItem.move_failed`: to, its name, the error, when).
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedMoveFailed {
   pub to : String
   pub to_name : String
   pub error : String
-  pub at : Double
+  pub at : Int64
 }
 
-/// A row of the list as its JSON says it (sfbase `ChatItem`, before its station's state is put on it: `station_on`).
-#derive(Eq)
+#derive(Eq, Json)
+pub struct TypedDecisionOption {
+  pub label : String
+  pub detail : Option[String]
+  pub recommended : Option[Bool]
+  pub closes : Option[Bool]
+}
+
+#derive(Eq, Json)
+pub struct TypedRowDecision {
+  pub seq : Int64
+  pub options : Rows[TypedDecisionOption]
+  pub card : Option[BusJson]
+  pub dismissed : Option[Bool]
+  pub text : Option[String]
+}
+
+#derive(Eq, Json)
+pub struct TypedTextMark {
+  pub from : Int
+  pub to : Int
+}
+
+/// One chat row (`shared/shapes/chat.ts` `CHAT_ITEM`; `LISTED_CHAT` is the subset whose extra fields are `None`).
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedChatItem {
   pub id : String
   pub session : String
-  pub thread : Option[Double]
+  pub thread : Option[Int64]
   pub title : String
+  pub agents : Rows[TypedRowAgent]
+  pub last : Option[TypedRowMessage]
   pub unread : Bool
+  pub connect : Option[String]
   pub station : String
   pub station_name : String
-  pub station_emoji : String
-  pub station_icon : String
-  pub state : String
-  pub tone : String
-  pub state_text : Option[String]
-  pub state_lead : String
-  pub state_lead_text : String
-  pub state_rest : String
-  pub state_about : Option[Double]
-  pub unsent : Bool
-  pub decision_text : Option[String]
-  pub last : Option[String]
-  pub last_seq : Option[Double]
-  pub decision_seq : Option[Double]
-  pub wrote : Option[Double]
+  pub station_emoji : Option[String]
+  pub station_icon : Option[String]
+  pub state : Option[String]
+  pub origin_text : Option[String]
+  pub origin_kind : Option[String]
+  pub origin_thread : Option[Int64]
   pub offline : Option[String]
-  pub updating : Bool
+  pub updating : Option[Bool]
   pub reconnecting : Option[String]
-  pub connect : Bool
-  pub origin_text : String
-  pub origin_kind : String
-  pub origin_thread : Option[Double]
-  pub people_text : String
-  pub pending : Bool
-  /// Whether no one named it yet (its `title` the new chat's words).
-  pub untitled : Bool
-  pub settled : Bool
-  pub swipe_archive : Bool
-  pub watch_ask : Option[String]
-  pub swipe_ask : Option[String]
-  pub ago : String
-  pub full : String
-  pub agents : ImmArray[TypedRowAgent]
-  pub people : ImmArray[TypedPerson]
-  pub creator : String
-  pub pin_folder : Option[String]
+  pub time : Option[TypedRowTime]
+  pub pending : Option[Bool]
+  pub untitled : Option[Bool]
+  pub people : Option[Rows[TypedPerson]]
+  pub creator : Option[TypedRowCreator]
+  pub people_text : Option[String]
+  pub client_key : Option[String]
   pub pinned : Option[Bool]
-  pub kept : Bool
+  pub watch : Option[TypedRowWatch]
+  pub decision : Option[TypedRowDecision]
+  pub ask_seq : Option[Int64]
+  pub settled : Option[Bool]
+  pub swipe_archive : Option[Bool]
+  pub swipe_ask : Option[String]
+  pub kept : Option[Bool]
   pub hidden : Option[Bool]
   pub muted : Option[Bool]
   pub mentioned_seq : Option[Int64]
-  pub client_key : String
+  pub state_text : Option[String]
+  pub state_lead : Option[String]
+  pub state_lead_text : Option[String]
+  pub state_rest : Option[String]
+  pub unsent : Option[Bool]
+  pub state_about : Option[Int64]
+  pub tone : Option[String]
+  pub xshare : Option[TypedRowShare]
+  pub may_share : Option[Bool]
+  pub may_move : Option[Bool]
+  pub may_publish : Option[Bool]
+  pub slack_url : Option[String]
+  pub slack_app : Option[String]
+  pub feishu_url : Option[String]
+  pub comma_url : Option[String]
+  pub comma_app : Option[String]
   pub opener : Option[TypedOpener]
-  pub may_share : Bool
-  pub may_publish : Bool
-  pub may_move : Bool
-  pub deletable : Bool
-  pub has_opened : Bool
-  pub moving : Option[TypedChatMoving]
-  pub move_failed : Option[TypedMoveFailed]
-  pub slack_url : String
-  pub slack_app : String
-  pub feishu_url : String
-  pub comma_url : String
-  pub comma_app : String
-  pub stage : String
-  pub subchats : String
-  pub opener_led : Bool
-  pub archive_read : Bool
+  pub stage : Option[String]
+  pub subchats : Option[String]
+  pub archive_read : Option[Bool]
+  pub outside : Option[String]
+  pub outside_emoji : Option[String]
+  pub outside_icon : Option[String]
+  pub outside_workspace : Option[String]
+  pub other_station : Option[Bool]
+  pub archived : Option[Bool]
+  pub found_text : Option[String]
+  pub found_marks : Option[Rows[TypedTextMark]]
   pub project : Option[String]
-  pub project_locked : Bool
-  pub tags : ImmArray[String]
+  pub project_locked : Option[Bool]
+  pub tags : Option[Rows[String]]
+  pub move_failed : Option[TypedMoveFailed]
+  pub moving : Option[TypedChatMoving]
+  pub deletable : Option[Bool]
+  pub has_opened : Option[Bool]
+  pub pin_folder : Option[String]
+  pub pin_folder_at : Option[Int64]
 }
 
-/// Where a day starts within a group (sfbase `ChatDay.day_breaks`).
-#derive(Eq)
-pub struct TypedDayBreak {
-  pub at : Int
-  pub label : String
+pub fn TypedChatItem::empty(id : String, session : String, station : String, station_name : String, title : String, unread : Bool) -> TypedChatItem {
+  TypedChatItem::{
+    id, session, thread: None, title, agents: Rows::of([]), last: None, unread, connect: None, station, station_name,
+    station_emoji: None, station_icon: None, state: None, origin_text: None, origin_kind: None, origin_thread: None,
+    offline: None, updating: None, reconnecting: None, time: None, pending: None, untitled: None, people: None, creator: None,
+    people_text: None, client_key: None, pinned: None, watch: None, decision: None, ask_seq: None, settled: None,
+    swipe_archive: None, swipe_ask: None, kept: None, hidden: None, muted: None, mentioned_seq: None, state_text: None,
+    state_lead: None, state_lead_text: None, state_rest: None, unsent: None, state_about: None, tone: None, xshare: None,
+    may_share: None, may_move: None, may_publish: None, slack_url: None, slack_app: None, feishu_url: None, comma_url: None,
+    comma_app: None, opener: None, stage: None, subchats: None, archive_read: None, outside: None, outside_emoji: None,
+    outside_icon: None, outside_workspace: None, other_station: None, archived: None, found_text: None, found_marks: None,
+    project: None, project_locked: None, tags: None, move_failed: None, moving: None, deletable: None, has_opened: None,
+    pin_folder: None, pin_folder_at: None,
+  }
 }
 
-/// A day or project group of the list (sfbase `ChatDay`).
+/// Compact JSON text of a `TypedChatItem` (`None` fields omitted), for SQLite `chat_row.sent` and `chatRow` boundary exit.
+pub fn chat_item_to_json(row : TypedChatItem) -> String {
+  strip_null_fields(json::to_string(row), [], [])
+}
+
+pub fn chat_moving_to_json(m : TypedChatMoving) -> String {
+  strip_null_fields(json::to_string(m), [], [])
+}
+
+pub fn move_failed_to_json(f : TypedMoveFailed) -> String {
+  strip_null_fields(json::to_string(f), [], [])
+}
+
+/// Decode a `TypedChatItem` directly from JSON text (SQLite `chat_row.sent`), without building a `base_codec::Json` tree.
+pub fn chat_item_from_json(text : String) -> Option[TypedChatItem] {
+  let got : Result[TypedChatItem, json::DecodeError] = json::from_str(text)
+  match got {
+    Ok(v) => Some(v)
+    Err(_) => None
+  }
+}
+
+/// Compact JSON text of a `TypedChatsView` (`keepNone` keys and `note.text` preserved).
+pub fn chats_view_to_json(v : TypedChatsView) -> String {
+  strip_null_fields(
+    json::to_string(v),
+    ["note"],
+    ["groups", "more", "trouble", "members", "leading", "glyph", "note", "syncing", "interrupted", "projects", "projectsWritable"],
+  )
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedChatDay {
-  pub key : String
+  pub days_ago : Int64
   pub label : String
-  pub group_kind : String
-  pub group_project : Option[String]
-  pub group_icon : String
-  pub chat_count : Int
-  pub running_count : Int
-  pub alert_count : Int
-  pub asking_count : Int
-  pub unread_count : Int
-  /// A project group the list was made with collapsed (it carries no rows but the chat open in it); never a time day.
-  pub collapsed : Bool
-  pub day_breaks : ImmArray[TypedDayBreak]
-  pub items : ImmArray[TypedChatItem]
+  pub items : Rows[TypedChatItem]
 }
 
-/// What a list with no rows says (sfbase `ListNote`).
+#derive(Eq, Json)
+pub struct TypedGroupDayBreak {
+  pub at : Int64
+  pub label : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedChatProjectGroup {
+  pub key : String
+  pub kind : String
+  pub label : String
+  pub project : Option[String]
+  pub chat_count : Int64
+  pub running_count : Int64
+  pub alert_count : Option[Int64]
+  pub asking_count : Int64
+  pub unread_count : Int64
+  pub latest_active_at : Int64
+  pub collapsed : Option[Bool]
+  pub day_breaks : Option[Rows[TypedGroupDayBreak]]
+  pub has_info : Option[Bool]
+  pub icon : Option[String]
+  pub items : Rows[TypedChatItem]
+}
+
+#derive(Eq, Json)
+pub struct TypedStationState {
+  pub station : String
+  pub folders : Option[Bool]
+  pub offline : Option[String]
+  pub updating : Option[Bool]
+  pub late : Option[Bool]
+  pub reconnecting : Option[String]
+}
+
+#derive(Eq, Json)
+pub struct TypedStationTrouble {
+  pub text : String
+  pub state : String
+  pub retry : Option[Bool]
+  pub station : Option[String]
+}
+
+#derive(Eq, Json)
+pub struct TypedStationsGlyph {
+  pub online : Int64
+  pub dim : Int64
+  pub connecting : Option[Int64]
+  pub failing : Int64
+  pub working : Int64
+  pub asleep : Option[Bool]
+  pub summary : String
+  pub label : String
+  pub running : Option[Int64]
+  pub now : Option[String]
+  pub unit : Option[String]
+}
+
+#derive(Eq, Json)
+pub struct TypedStationFailing {
+  pub station : String
+  pub text : String
+  pub message : Option[String]
+}
+
+#derive(Eq, Json)
 pub struct TypedListNote {
   pub reading : Bool
   pub text : Option[String]
-  pub failing : ImmArray[String]
+  pub failing : Rows[TypedStationFailing]
   pub empty : Bool
 }
 
-/// A station of the list that says something of each of its rows (sfbase `stations_said`, read by `station_on`).
-pub struct TypedStationSaid {
-  pub station : String
-  pub offline : Option[String]
-  pub reconnecting : Option[String]
-  pub updating : Bool
-  pub late : Bool
-}
-
-/// A chat a restart cut off (sfbase `InterruptedChat`).
+#derive(Eq, Json)
 pub struct TypedInterruptedChat {
   pub key : String
-  pub thread : Option[Int]
+  pub thread : Option[Int64]
   pub title : String
-  pub at : Option[Double]
-  pub last : String
-  pub led : Bool
+  pub at : Option[Int64]
+  pub last : Option[String]
+  pub led : Option[Bool]
 }
 
-/// A station's chats a restart cut off (sfbase `InterruptedStation`).
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedInterruptedStation {
   pub station : String
   pub station_name : String
-  pub count : Int
-  pub chats : ImmArray[TypedInterruptedChat]
+  pub count : Int64
+  pub chats : Rows[TypedInterruptedChat]
 }
 
-/// A workspace's chats as the list shows them (sfbase `ChatsView`), with what the list says beside its rows.
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedChatsView {
-  pub stations : Int
-  pub stations_said : ImmArray[TypedStationSaid]
-  pub days : ImmArray[TypedChatDay]
-  pub leading : String
+  pub stations : Rows[TypedStationState]
+  pub days : Rows[TypedChatDay]
+  pub groups : Option[Rows[TypedChatProjectGroup]]
+  pub more : Option[Int64]
+  pub trouble : Option[TypedStationTrouble]
+  pub members : Option[Int64]
+  pub leading : Option[String]
+  pub glyph : Option[TypedStationsGlyph]
   pub note : Option[TypedListNote]
   pub syncing : Option[String]
-  pub interrupted : ImmArray[TypedInterruptedStation]
-  pub folders : Bool
-  pub projects : Bool
-  pub projects_writable : Bool
-  pub grouped : Bool
-  /// The rows past those sent (`more`).
-  pub more : Int
-  /// How many rows it holds, in all its days.
-  pub rows : Int
-  /// The value without its `days` and `groups`: what is read of the list beside its rows.
-  pub head : BusJson
+  pub interrupted : Option[Rows[TypedInterruptedStation]]
+  pub folders : Option[Bool]
+  pub projects : Option[Bool]
+  pub projects_writable : Option[Bool]
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// Reading a field as the app reads the JSON the core used to write (`settings::field`, `text`, `flag`, ...).
-
-/// Field `key` of `v` (its last where said twice), None where `v` is no object or has none.
-fn bfield(v : Option[base_codec::Json], key : String) -> Option[base_codec::Json] {
-  match v {
-    Some(base_codec::Json::Obj(fields)) => {
-      let mut i = fields.length() - 1
-      while i >= 0 {
-        if fields[i].0 == key {
-          return Some(fields[i].1)
-        }
-        i = i - 1
-      }
-      None
-    }
-    _ => None
-  }
-}
-
-fn bdouble_eq(a : Double, b : Double) -> Bool { a == b || (a != a && b != b) }
-
-fn bopt_double_eq(a : Option[Double], b : Option[Double]) -> Bool {
-  match (a, b) {
-    (Some(x), Some(y)) => bdouble_eq(x, y)
-    (None, None) => true
-    _ => false
-  }
-}
-
-/// A number as the app reads it: none where it was written `null` (no number).
-fn bnum_of(j : Option[base_codec::Json]) -> Option[Double] {
-  match j {
-    Some(base_codec::Json::Num(d, repr)) => {
-      if repr.length() == 0 {
-        if d != d || d - d != 0.0 {
-          return None
-        }
-        if d == 0.0 {
-          return Some(0.0)
-        }
-      }
-      Some(d)
-    }
-    _ => None
-  }
-}
-
-fn btext(v : Option[base_codec::Json], key : String) -> String {
-  match bfield(v, key) {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
-}
-
-fn bopt_text(v : Option[base_codec::Json], key : String) -> Option[String] {
-  match bfield(v, key) {
-    Some(base_codec::Json::Str(s)) => Some(s)
-    _ => None
-  }
-}
-
-fn bflag(v : Option[base_codec::Json], key : String) -> Bool {
-  match bfield(v, key) {
-    Some(base_codec::Json::Bool(true)) => true
-    _ => false
-  }
-}
-
-fn bnumber(v : Option[base_codec::Json], key : String) -> Double {
-  bnum_of(bfield(v, key)).unwrap_or(0.0)
-}
-
-fn bitems(v : Option[base_codec::Json], key : String) -> Array[base_codec::Json] {
-  match bfield(v, key) {
-    Some(base_codec::Json::Arr(a)) => a
-    _ => []
-  }
-}
-
-fn bfields(j : base_codec::Json) -> Array[(String, base_codec::Json)] {
-  match j { base_codec::Json::Obj(fs) => fs; _ => [] }
-}
-
-fn bis_obj(v : Option[base_codec::Json]) -> Bool {
-  match v {
-    Some(base_codec::Json::Obj(_)) => true
-    _ => false
-  }
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
-// The rows.
-
-fn typed_row_agent(a : base_codec::Json) -> TypedRowAgent {
-  let s = Some(a)
-  TypedRowAgent::{ key: btext(s, "key"), maker: btext(bfield(s, "maker"), "id"), runtime: btext(s, "runtime"), text: btext(s, "agentText") }
-}
-
-fn typed_person(p : base_codec::Json) -> TypedPerson {
-  let shown = bfield(Some(p), "shown")
-  TypedPerson::{
-    id: btext(Some(p), "id"),
-    email: btext(Some(p), "email"),
-    name: btext(shown, "name"),
-    display: btext(shown, "display"),
-    picture: btext(shown, "picture"),
-    mine: bflag(shown, "mine"),
-  }
-}
-
-fn typed_opener(o : Option[base_codec::Json]) -> Option[TypedOpener] {
-  if !bis_obj(o) {
-    return None
-  }
-  Some(TypedOpener::{
-    station: btext(o, "station"),
-    session: btext(o, "session"),
-    title: btext(o, "title"),
-    text: btext(o, "text"),
-    archived: bflag(o, "archived"),
-    note: btext(o, "note"),
-    led: bflag(o, "led"),
-  })
-}
-
-/// sfbase `chat_moving_of`: a progress with nothing to measure is none.
-fn typed_moving(m : Option[base_codec::Json]) -> Option[TypedChatMoving] {
-  if !bis_obj(m) {
-    return None
-  }
-  let p = bfield(m, "progress")
-  let progress = if bis_obj(p) {
-    let done = bnumber(p, "done")
-    let total = bnumber(p, "total")
-    let unit = btext(p, "unit")
-    if bnum_of(bfield(p, "done")) is Some(_) && (unit == "bytes" || unit == "files") && total > 0.0 && done >= 0.0 && done <= total {
-      Some(TypedMoveProgress::{ done, total, unit, text: btext(p, "text") })
-    } else {
-      None
-    }
-  } else {
-    None
-  }
-  Some(TypedChatMoving::{ to: btext(m, "to"), text: btext(m, "text"), held: bflag(m, "held"), detail: btext(m, "detail"), progress })
-}
-
-fn agents_of(items : Array[base_codec::Json]) -> ImmArray[TypedRowAgent] {
-  let out : Array[TypedRowAgent] = Array::with_capacity(items.length())
-  for a in items {
-    out.push(typed_row_agent(a))
-  }
-  out.take_imm()
-}
-
-fn people_of(items : Array[base_codec::Json]) -> ImmArray[TypedPerson] {
-  let out : Array[TypedPerson] = Array::with_capacity(items.length())
-  for p in items {
-    out.push(typed_person(p))
-  }
-  out.take_imm()
-}
-
-fn tags_of(items : Array[base_codec::Json]) -> ImmArray[String] {
-  let out : Array[String] = []
-  for t in items {
-    match t {
-      base_codec::Json::Str(x) => out.push(x)
-      _ => ()
-    }
-  }
-  out.take_imm()
-}
-
-/// The fields of a row read (`row_key_name`): the row's own fields, each by its place among them.
-let ROW_KEYS : Int = 64
-
-/// The name of field `k` of a row (`ROW_KEYS` of them).
-fn row_key_name(k : Int) -> String {
-  match k {
-    0 => "id"
-    1 => "session"
-    2 => "thread"
-    3 => "title"
-    4 => "unread"
-    5 => "station"
-    6 => "stationName"
-    7 => "stationEmoji"
-    8 => "stationIcon"
-    9 => "state"
-    10 => "tone"
-    11 => "stateText"
-    12 => "stateLead"
-    13 => "stateLeadText"
-    14 => "stateRest"
-    15 => "stateAbout"
-    16 => "unsent"
-    17 => "decision"
-    18 => "last"
-    19 => "askSeq"
-    20 => "offline"
-    21 => "updating"
-    22 => "reconnecting"
-    23 => "connect"
-    24 => "originText"
-    25 => "originKind"
-    26 => "originThread"
-    27 => "peopleText"
-    28 => "pending"
-    29 => "settled"
-    30 => "swipeArchive"
-    31 => "watch"
-    32 => "swipeAsk"
-    33 => "time"
-    34 => "agents"
-    35 => "people"
-    36 => "creator"
-    37 => "pinned"
-    38 => "kept"
-    39 => "hidden"
-    40 => "muted"
-    41 => "clientKey"
-    42 => "opener"
-    43 => "mayShare"
-    44 => "mayPublish"
-    45 => "mayMove"
-    46 => "deletable"
-    47 => "hasOpened"
-    48 => "moving"
-    49 => "moveFailed"
-    50 => "slackUrl"
-    51 => "slackApp"
-    52 => "feishuUrl"
-    53 => "commaUrl"
-    54 => "commaApp"
-    55 => "stage"
-    56 => "subchats"
-    57 => "archiveRead"
-    58 => "project"
-    59 => "projectLocked"
-    60 => "tags"
-    61 => "untitled"
-    62 => "pinFolder"
-    63 => "mentionedSeq"
-    _ => ""
-  }
-}
-
-/// Where each field of a row (`row_key_name`) stands among the fields of rows said with the very keys `keys`: its last
-/// place, -1 where none says it. The core says its rows with a few such orders of keys, found once each.
-struct RowLayout {
-  keys : Array[String]
-  slots : Array[Int]
-}
-
-/// A row's fields, read by their places (`RowLayout`).
-struct RowFields {
-  fields : Array[(String, base_codec::Json)]
-  slots : Array[Int]
-}
-
-/// The places of the fields of a row said with `fields`, from `layouts` where one has its very keys.
-fn row_slots(fields : Array[(String, base_codec::Json)], layouts : Array[RowLayout]) -> Array[Int] {
-  let n = fields.length()
-  for l in layouts {
-    if l.keys.length() != n {
-      continue
-    }
-    let mut same = true
-    for i in 0..<n {
-      let a = l.keys[i]
-      let b = fields[i].0
-      if !physical_equal(a, b) && a != b {
-        same = false
-        break
-      }
-    }
-    if same {
-      return l.slots
-    }
-  }
-  let keys : Array[String] = Array::with_capacity(n)
-  for f in fields {
-    keys.push(f.0)
-  }
-  let slots : Array[Int] = Array::make(ROW_KEYS, -1)
-  for k in 0..<ROW_KEYS {
-    let name = row_key_name(k)
-    let mut i = n - 1
-    while i >= 0 {
-      if fields[i].0 == name {
-        slots[k] = i
-        break
-      }
-      i = i - 1
-    }
-  }
-  // (a few orders of keys at most: past them, those found let go of and found again)
-  if layouts.length() >= 16 {
-    layouts.clear()
-  }
-  layouts.push(RowLayout::{ keys, slots })
-  slots
-}
-
-fn row_fields(v : base_codec::Json, layouts : Array[RowLayout]) -> RowFields {
-  match v {
-    base_codec::Json::Obj(fields) => RowFields::{ fields, slots: row_slots(fields, layouts) }
-    _ => RowFields::{ fields: [], slots: Array::make(ROW_KEYS, -1) }
-  }
-}
-
-/// Field `k` of row `r` (`row_key_name`).
-fn rf(r : RowFields, k : Int) -> Option[base_codec::Json] {
-  let i = r.slots[k]
-  if i >= 0 { Some(r.fields[i].1) } else { None }
-}
-
-fn jtext(j : Option[base_codec::Json]) -> String {
-  match j {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
-}
-
-fn jopt_text(j : Option[base_codec::Json]) -> Option[String] {
-  match j {
-    Some(base_codec::Json::Str(s)) => Some(s)
-    _ => None
-  }
-}
-
-fn jflag(j : Option[base_codec::Json]) -> Bool {
-  match j {
-    Some(base_codec::Json::Bool(true)) => true
-    _ => false
-  }
-}
-
-fn jopt_bool(j : Option[base_codec::Json]) -> Option[Bool] {
-  match j {
-    Some(base_codec::Json::Bool(b)) => Some(b)
-    _ => None
-  }
-}
-
-fn jopt_i64(j : Option[base_codec::Json]) -> Option[Int64] {
-  match j {
-    Some(base_codec::Json::Num(n, repr)) => match base_codec::parse_int64_str(repr) {
-      Some(v) => Some(v)
-      None => Some(n.to_int64())
-    }
-    _ => None
-  }
-}
-
-fn jitems(j : Option[base_codec::Json]) -> Array[base_codec::Json] {
-  match j {
-    Some(base_codec::Json::Arr(a)) => a
-    _ => []
-  }
-}
-
-/// A row of the list read as sfbase's `chat_item` reads it.
-pub fn typed_chat_item(v : base_codec::Json) -> TypedChatItem {
-  typed_chat_item_in(row_fields(v, []))
-}
-
-fn typed_chat_item_in(r : RowFields) -> TypedChatItem {
-  let time = bfield(rf(r, 33), "lastActiveAt")
-  let decision = rf(r, 17)
-  let last = rf(r, 18)
-  let moving = typed_moving(rf(r, 48))
-  let mf = rf(r, 49)
-  let opener = rf(r, 42)
-  TypedChatItem::{
-    id: jtext(rf(r, 0)),
-    session: jtext(rf(r, 1)),
-    thread: bnum_of(rf(r, 2)),
-    title: jtext(rf(r, 3)),
-    unread: jflag(rf(r, 4)),
-    station: jtext(rf(r, 5)),
-    station_name: jtext(rf(r, 6)),
-    station_emoji: jtext(rf(r, 7)),
-    station_icon: jtext(rf(r, 8)),
-    state: jtext(rf(r, 9)),
-    tone: jtext(rf(r, 10)),
-    state_text: jopt_text(rf(r, 11)),
-    state_lead: jtext(rf(r, 12)),
-    state_lead_text: jtext(rf(r, 13)),
-    state_rest: jtext(rf(r, 14)),
-    state_about: bnum_of(rf(r, 15)),
-    unsent: jflag(rf(r, 16)),
-    decision_text: bopt_text(decision, "text"),
-    last: bopt_text(last, "preview"),
-    last_seq: bnum_of(bfield(last, "seq")),
-    // (the row's `askSeq` where its core says it; else, from a core before it, its card's not dismissed)
-    decision_seq: match bnum_of(rf(r, 19)) {
-      Some(n) => Some(n)
-      None => if bflag(decision, "dismissed") { None } else { bnum_of(bfield(decision, "seq")) }
-    },
-    wrote: if last is Some(_) && bflag(bfield(last, "by"), "mine") { bnum_of(bfield(last, "seq")) } else { None },
-    offline: jopt_text(rf(r, 20)),
-    updating: jflag(rf(r, 21)),
-    reconnecting: jopt_text(rf(r, 22)),
-    connect: rf(r, 23) is Some(base_codec::Json::Str(_)),
-    origin_text: jtext(rf(r, 24)),
-    origin_kind: jtext(rf(r, 25)),
-    origin_thread: bnum_of(rf(r, 26)),
-    people_text: jtext(rf(r, 27)),
-    pending: jflag(rf(r, 28)),
-    untitled: jflag(rf(r, 61)),
-    settled: jflag(rf(r, 29)),
-    swipe_archive: jflag(rf(r, 30)) && moving is None,
-    watch_ask: bopt_text(rf(r, 31), "ask"),
-    swipe_ask: jopt_text(rf(r, 32)),
-    ago: btext(time, "ago"),
-    full: btext(time, "full"),
-    agents: agents_of(jitems(rf(r, 34))),
-    people: people_of(jitems(rf(r, 35))),
-    creator: btext(rf(r, 36), "id"),
-    pin_folder: jopt_text(rf(r, 62)),
-    pinned: jopt_bool(rf(r, 37)),
-    kept: jflag(rf(r, 38)),
-    hidden: jopt_bool(rf(r, 39)),
-    muted: jopt_bool(rf(r, 40)),
-    mentioned_seq: jopt_i64(rf(r, 63)),
-    client_key: jtext(rf(r, 41)),
-    opener: typed_opener(opener),
-    may_share: jflag(rf(r, 43)),
-    may_publish: jflag(rf(r, 44)),
-    may_move: jflag(rf(r, 45)),
-    deletable: jflag(rf(r, 46)),
-    has_opened: jflag(rf(r, 47)),
-    moving,
-    move_failed: if bis_obj(mf) {
-      Some(TypedMoveFailed::{ to: btext(mf, "to"), to_name: btext(mf, "toName"), error: btext(mf, "error"), at: bnumber(mf, "at") })
-    } else {
-      None
-    },
-    slack_url: jtext(rf(r, 50)),
-    slack_app: jtext(rf(r, 51)),
-    feishu_url: jtext(rf(r, 52)),
-    comma_url: jtext(rf(r, 53)),
-    comma_app: jtext(rf(r, 54)),
-    stage: jtext(rf(r, 55)),
-    subchats: jtext(rf(r, 56)),
-    opener_led: bflag(opener, "led"),
-    archive_read: jflag(rf(r, 57)),
-    project: jopt_text(rf(r, 58)),
-    project_locked: jflag(rf(r, 59)),
-    tags: tags_of(jitems(rf(r, 60))),
-  }
-}
-
-/// The rows `rows` read, each taken from `memo` where it is the same JSON as the one read last for its key (`station`
-/// and `id`, as the core keys them), put in `next` as read.
-fn rows_typed(
-  rows : Array[base_codec::Json],
-  memo : Map[String, (base_codec::Json, TypedChatItem)],
-  next : Array[(String, base_codec::Json, TypedChatItem)],
-  layouts : Array[RowLayout],
-) -> ImmArray[TypedChatItem] {
-  let out : Array[TypedChatItem] = Array::with_capacity(rows.length())
-  for row in rows {
-    let r = row_fields(row, layouts)
-    let key = jtext(rf(r, 5)) + "\u{1}" + jtext(rf(r, 0))
-    let item = match memo.get(key) {
-      Some((was, made)) if physical_equal(was, row) => made
-      _ => typed_chat_item_in(r)
-    }
-    next.push((key, row, item))
-    out.push(item)
-  }
-  out.take_imm()
-}
-
-fn interrupted_of(items : Array[base_codec::Json]) -> ImmArray[TypedInterruptedStation] {
-  let out : Array[TypedInterruptedStation] = []
-  for x in items {
-    let v = Some(x)
-    let station = btext(v, "station")
-    let count = bnumber(v, "count").to_int()
-    if station == "" || count <= 0 {
-      continue
-    }
-    let chats : Array[TypedInterruptedChat] = []
-    for c in bitems(v, "chats") {
-      let cv = Some(c)
-      let key = btext(cv, "key")
-      if key == "" {
-        continue
-      }
-      chats.push(TypedInterruptedChat::{
-        key,
-        thread: match bnum_of(bfield(cv, "thread")) { Some(n) => Some(n.to_int()); None => None },
-        title: btext(cv, "title"),
-        at: bnum_of(bfield(cv, "at")),
-        last: btext(cv, "last"),
-        led: bflag(cv, "led"),
-      })
-    }
-    out.push(TypedInterruptedStation::{ station, station_name: btext(v, "stationName"), count, chats: chats.take_imm() })
-  }
-  out.take_imm()
-}
-
-/// A value without its fields `rows` (a list's days and groups, an output's lines), as it crosses (`head`).
-fn head_of_value(j : base_codec::Json, rows : Array[String]) -> BusJson {
-  match j {
-    base_codec::Json::Obj(fields) => {
-      let out : Array[(String, BusJson)] = Array::with_capacity(fields.length())
-      for f in fields {
-        if rows.contains(f.0) {
-          continue
-        }
-        out.push((f.0, from_base(f.1)))
-      }
-      BusJson::Obj(out.take_imm())
-    }
-    _ => from_base(j)
-  }
-}
-
-/// The `chats` list `j` read typed, as sfbase's `chats_view_by` and `chats_read` read its JSON: each row read
-/// again only where it is not the JSON read last for its key (`row_memo`, left holding the rows of `j` alone).
-pub fn typed_chats_from_base(j : base_codec::Json, row_memo : Map[String, (base_codec::Json, TypedChatItem)]) -> TypedChatsView {
-  let s = Some(j)
-  let next : Array[(String, base_codec::Json, TypedChatItem)] = []
-  let layouts : Array[RowLayout] = []
-  let note_j = bfield(s, "note")
-  let note = if bis_obj(note_j) {
-    let failing : Array[String] = []
-    for f in bitems(note_j, "failing") {
-      failing.push(btext(Some(f), "text"))
-    }
-    Some(TypedListNote::{ reading: bflag(note_j, "reading"), text: bopt_text(note_j, "text"), failing: failing.take_imm(), empty: bflag(note_j, "empty") })
-  } else {
-    None
-  }
-  let grouped = bfield(s, "groups") is Some(base_codec::Json::Arr(_))
-  let days : Array[TypedChatDay] = []
-  if grouped {
-    for g in bitems(s, "groups") {
-      let gs = Some(g)
-      let rows = bitems(gs, "items")
-      let items = rows_typed(rows, row_memo, next, layouts)
-      let label = btext(gs, "label")
-      let key = match btext(gs, "key") {
-        "" => label
-        k => k
-      }
-      let breaks : Array[TypedDayBreak] = []
-      for b in bitems(gs, "dayBreaks") {
-        let lbl = btext(Some(b), "label")
-        if lbl != "" {
-          breaks.push(TypedDayBreak::{ at: bnumber(Some(b), "at").to_int(), label: lbl })
-        }
-      }
-      days.push(TypedChatDay::{
-        key,
-        label,
-        group_kind: btext(gs, "kind"),
-        group_project: bopt_text(gs, "project"),
-        group_icon: btext(gs, "icon"),
-        chat_count: match bnum_of(bfield(gs, "chatCount")) { Some(n) => n.to_int(); None => rows.length() },
-        running_count: bnumber(gs, "runningCount").to_int(),
-        alert_count: bnumber(gs, "alertCount").to_int(),
-        asking_count: bnumber(gs, "askingCount").to_int(),
-        unread_count: bnumber(gs, "unreadCount").to_int(),
-        collapsed: bflag(gs, "collapsed"),
-        day_breaks: breaks.take_imm(),
-        items,
-      })
-    }
-  } else {
-    for d in bitems(s, "days") {
-      let label = btext(Some(d), "label")
-      let rows = bitems(Some(d), "items")
-      let items = rows_typed(rows, row_memo, next, layouts)
-      days.push(TypedChatDay::{
-        key: label,
-        label,
-        group_kind: "",
-        group_project: None,
-        group_icon: "",
-        chat_count: rows.length(),
-        running_count: 0,
-        alert_count: 0,
-        asking_count: 0,
-        unread_count: 0,
-        collapsed: false,
-        day_breaks: ImmArray::from_array([]),
-        items,
-      })
-    }
-  }
-  // (what is kept for the next read: this list's rows alone)
-  row_memo.clear()
-  for e in next {
-    row_memo.set(e.0, (e.1, e.2))
-  }
-  let stations = bitems(s, "stations")
-  let said : Array[TypedStationSaid] = []
-  for st in stations {
-    let sv = Some(st)
-    if bfield(sv, "offline") is Some(_) || bfield(sv, "reconnecting") is Some(_) {
-      said.push(TypedStationSaid::{ station: btext(sv, "station"), offline: bopt_text(sv, "offline"), reconnecting: bopt_text(sv, "reconnecting"), updating: bflag(sv, "updating"), late: bflag(sv, "late") })
-    }
-  }
-  TypedChatsView::{
-    stations: stations.length(),
-    stations_said: said.take_imm(),
-    days: days.take_imm(),
-    leading: match btext(s, "leading") {
-      "" => "agents"
-      l => l
-    },
-    note,
-    syncing: bopt_text(s, "syncing"),
-    interrupted: interrupted_of(bitems(s, "interrupted")),
-    folders: bflag(s, "folders"),
-    projects: bflag(s, "projects"),
-    projects_writable: bflag(s, "projectsWritable"),
-    grouped,
-    more: bnumber(s, "more").to_int(),
-    rows: next.length(),
-    head: head_of_value(j, ["days", "groups"]),
-  }
-}
-
-/// Whether `a` and `b` show the same: the same rows (as read, `physical_equal`), the same of everything else.
 pub fn typed_chats_same(a : TypedChatsView, b : TypedChatsView) -> Bool {
-  if a.days.length() != b.days.length() || a.rows != b.rows || a.more != b.more || a.stations != b.stations || a.grouped != b.grouped {
-    return false
-  }
-  for i in 0..<a.days.length() {
-    let x = a.days[i]
-    let y = b.days[i]
-    if x.items.length() != y.items.length() || x.key != y.key || x.label != y.label || x.group_kind != y.group_kind ||
-    x.group_project != y.group_project || x.chat_count != y.chat_count || x.running_count != y.running_count ||
-    x.alert_count != y.alert_count || x.asking_count != y.asking_count || x.unread_count != y.unread_count || x.collapsed != y.collapsed ||
-    x.group_icon != y.group_icon || x.day_breaks != y.day_breaks {
-      return false
-    }
-    for k in 0..<x.items.length() {
-      if !physical_equal(x.items[k], y.items[k]) {
-        return false
-      }
-    }
-  }
-  bus_json_equal(a.head, b.head)
+  physical_equal(a, b) || a == b
 }
 
 /// Whether `a` and `b` show the same: views of one kind by its own `typed_*_same`, never two of different kinds.
@@ -986,7 +562,118 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
   }
 }
 
-/// Whether rows `a` and `b` are the same, a row the router kept (`physical_equal`) taken at once.
+// ---------------------------------------------------------------------------------------------------------------------
+// Shared helpers retained for the remaining unmigrated `core_bus` bridge files.
+
+fn bfield(v : Option[base_codec::Json], key : String) -> Option[base_codec::Json] {
+  match v {
+    Some(base_codec::Json::Obj(fields)) => {
+      let mut i = fields.length() - 1
+      while i >= 0 {
+        if fields[i].0 == key { return Some(fields[i].1) }
+        i = i - 1
+      }
+      None
+    }
+    _ => None
+  }
+}
+
+fn bdouble_eq(a : Double, b : Double) -> Bool { a == b || (a != a && b != b) }
+
+fn bopt_double_eq(a : Option[Double], b : Option[Double]) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) => bdouble_eq(x, y)
+    (None, None) => true
+    _ => false
+  }
+}
+
+fn bnum_of(j : Option[base_codec::Json]) -> Option[Double] {
+  match j {
+    Some(base_codec::Json::Num(d, repr)) => {
+      if repr.length() == 0 {
+        if d != d || d - d != 0.0 { return None }
+        if d == 0.0 { return Some(0.0) }
+      }
+      Some(d)
+    }
+    _ => None
+  }
+}
+
+fn btext(v : Option[base_codec::Json], key : String) -> String {
+  match bfield(v, key) { Some(base_codec::Json::Str(s)) => s; _ => "" }
+}
+
+fn bopt_text(v : Option[base_codec::Json], key : String) -> Option[String] {
+  match bfield(v, key) { Some(base_codec::Json::Str(s)) => Some(s); _ => None }
+}
+
+fn bflag(v : Option[base_codec::Json], key : String) -> Bool {
+  match bfield(v, key) { Some(base_codec::Json::Bool(true)) => true; _ => false }
+}
+
+fn bnumber(v : Option[base_codec::Json], key : String) -> Double {
+  bnum_of(bfield(v, key)).unwrap_or(0.0)
+}
+
+fn bitems(v : Option[base_codec::Json], key : String) -> Array[base_codec::Json] {
+  match bfield(v, key) { Some(base_codec::Json::Arr(a)) => a; _ => [] }
+}
+
+fn bfields(j : base_codec::Json) -> Array[(String, base_codec::Json)] {
+  match j { base_codec::Json::Obj(fs) => fs; _ => [] }
+}
+
+fn bis_obj(v : Option[base_codec::Json]) -> Bool {
+  match v { Some(base_codec::Json::Obj(_)) => true; _ => false }
+}
+
+fn jtext(j : Option[base_codec::Json]) -> String {
+  match j { Some(base_codec::Json::Str(s)) => s; _ => "" }
+}
+
+fn jopt_text(j : Option[base_codec::Json]) -> Option[String] {
+  match j { Some(base_codec::Json::Str(s)) => Some(s); _ => None }
+}
+
+fn jflag(j : Option[base_codec::Json]) -> Bool {
+  match j { Some(base_codec::Json::Bool(true)) => true; _ => false }
+}
+
+fn jopt_bool(j : Option[base_codec::Json]) -> Option[Bool] {
+  match j { Some(base_codec::Json::Bool(b)) => Some(b); _ => None }
+}
+
+fn jopt_i64(j : Option[base_codec::Json]) -> Option[Int64] {
+  match j {
+    Some(base_codec::Json::Num(n, repr)) => match base_codec::parse_int64_str(repr) {
+      Some(v) => Some(v)
+      None => Some(n.to_int64())
+    }
+    _ => None
+  }
+}
+
+fn jitems(j : Option[base_codec::Json]) -> Array[base_codec::Json] {
+  match j { Some(base_codec::Json::Arr(a)) => a; _ => [] }
+}
+
+fn head_of_value(j : base_codec::Json, rows : Array[String]) -> BusJson {
+  match j {
+    base_codec::Json::Obj(fields) => {
+      let out : Array[(String, BusJson)] = Array::with_capacity(fields.length())
+      for f in fields {
+        if rows.contains(f.0) { continue }
+        out.push((f.0, from_base(f.1)))
+      }
+      BusJson::Obj(out.take_imm())
+    }
+    _ => from_base(j)
+  }
+}
+
 fn rows_same[T : Eq](a : ImmArray[T], b : ImmArray[T]) -> Bool {
   if a.length() != b.length() { return false }
   for i in 0..<a.length() { if !physical_equal(a[i], b[i]) && a[i] != b[i] { return false } }
@@ -997,7 +684,6 @@ pub impl Eq for BusJson {
   fn equal(a : BusJson, b : BusJson) -> Bool { bus_json_equal(a, b) }
 }
 
-/// Whether two values say the same JSON.
 pub fn bus_json_equal(a : BusJson, b : BusJson) -> Bool {
   match (a, b) {
     (BusJson::RawJson(x, _), BusJson::RawJson(y, _)) if x == y => true
@@ -1011,31 +697,15 @@ pub fn bus_json_equal(a : BusJson, b : BusJson) -> Bool {
     (BusJson::Num(x, rx), BusJson::Num(y, ry)) => rx == ry && bdouble_eq(x, y)
     (BusJson::Str(x), BusJson::Str(y)) => x == y
     (BusJson::Arr(xs), BusJson::Arr(ys)) => {
-      if physical_equal(xs, ys) {
-        return true
-      }
-      if xs.length() != ys.length() {
-        return false
-      }
-      for i in 0..<xs.length() {
-        if !bus_json_equal(xs[i], ys[i]) {
-          return false
-        }
-      }
+      if physical_equal(xs, ys) { return true }
+      if xs.length() != ys.length() { return false }
+      for i in 0..<xs.length() { if !bus_json_equal(xs[i], ys[i]) { return false } }
       true
     }
     (BusJson::Obj(xs), BusJson::Obj(ys)) => {
-      if physical_equal(xs, ys) {
-        return true
-      }
-      if xs.length() != ys.length() {
-        return false
-      }
-      for i in 0..<xs.length() {
-        if xs[i].0 != ys[i].0 || !bus_json_equal(xs[i].1, ys[i].1) {
-          return false
-        }
-      }
+      if physical_equal(xs, ys) { return true }
+      if xs.length() != ys.length() { return false }
+      for i in 0..<xs.length() { if xs[i].0 != ys[i].0 || !bus_json_equal(xs[i].1, ys[i].1) { return false } }
       true
     }
     _ => false

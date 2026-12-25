@@ -6,6 +6,7 @@
 //      on savepoint rollback, soon rollback, raw DELETE, read_only, and close.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "protocol"
 import "sql"
@@ -65,10 +66,10 @@ fn w2g_group_topic() -> protocol::Topic {
   protocol::Topic::{ name: "chats", params: [("scope", base_codec::json_str(OPS_WS)), ("groupBy", base_codec::json_str("arc"))] }
 }
 
-fn w2g_show_group(core : ClientCore, topic : protocol::Topic, host : TopicHost) -> base_codec::Json {
+fn w2g_show_group(core : ClientCore, topic : protocol::Topic, host : TopicHost) -> core_bus::TypedChatsView {
   match core.answer_chats_topic(1L, topic, host, for_sub=true) {
-    Some(protocol::CoreEvent::Value(_, source, _)) => source
-    _ => panic("expected Value from answer_chats_topic")
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chats(source))) => source
+    _ => panic("expected View from answer_chats_topic")
   }
 }
 
@@ -151,7 +152,7 @@ test "w2_153 real SQLite EXPLAIN QUERY PLAN selects chat_thread over chat_unread
   sh.dispose()
 }
 
-fn w2g_keep(core : ClientCore, topic : protocol::Topic, source : base_codec::Json, host : TopicHost, key : String = "", thread : Int = 0) -> Bool {
+fn w2g_keep(core : ClientCore, topic : protocol::Topic, source : core_bus::TypedChatsView, host : TopicHost, key : String = "", thread : Int = 0) -> Bool {
   let targets : Array[(String, Option[Int], Option[String])] = if key == "" { [] } else { [(DL_ST, Some(thread), Some(key))] }
   core.begin_focus_bindings(targets)
   if key != "" { let _ = core.focus_target_thread((DL_ST, Some(thread), Some(key))) }

@@ -9,6 +9,7 @@ import "words"
 // current walk before starting another so that frequent writes cannot keep the first results from reaching the page.
 
 import "base_codec"
+import "core_bus"
 import "present"
 import "protocol"
 import "sql"
@@ -579,7 +580,7 @@ fn ClientCore::search_chat_matches(
     let doc = search_decode(r.json)
     let rank = search_doc_rank(doc, names.get(r.station).unwrap_or(""), words, self.lang)
     guard search_rank_candidate(rank,original) is Some(score) else { return }
-    let boost = search_chat_frecency(frec, r.station, r.id, doc, now) + words::search_activity_bonus(r.last_active, now)
+    let boost = search_chat_doc_frecency(frec, r.station, r.id, doc, now) + words::search_activity_bonus(r.last_active, now)
     ranked.push((SearchOrder::{ rank: score, archived: r.archived != 0, local: true, boost, active_at: r.last_active }, r))
     seen.set(id, true)
   }
@@ -753,13 +754,13 @@ fn search_body_filter(base : Option[(String) -> Bool], filters : Option[SearchFi
   })
 }
 
-fn ClientCore::with_local_search_messages(
-  self : ClientCore, doc : base_codec::Json, topic : protocol::Topic, ws : String,
+fn ClientCore::local_search_messages(
+  self : ClientCore, topic : protocol::Topic, ws : String,
   briefs : Array[views::StationBrief], words : Array[String], limit : Int, ctx : SearchWholeCtx, active : Map[String, Int64], only_station : String = "", filters : Option[SearchFilters] = None,
-) -> base_codec::Json {
+) -> Option[(core_bus::Rows[core_bus::TypedFoundMessage], Bool)] {
   let operators = filters is Some(f) && f.query.has_operators
   if (words.length() == 0 && !operators) || briefs.length() == 0 || limit <= 0 {
-    return doc
+    return None
   }
   let by_station : Map[String, views::StationBrief] = Map::new()
   let stations : Array[String] = []
@@ -770,7 +771,7 @@ fn ClientCore::with_local_search_messages(
     }
   }
   if stations.length() == 0 {
-    return doc
+    return None
   }
   self.ensure_search_chat_observer()
   let held = self.search_local_state(topic, ws)
@@ -844,9 +845,9 @@ fn ClientCore::with_local_search_messages(
   }
   let hits = match held.hits {
     Some(rows) => rows
-    None => return doc
+    None => return None
   }
-  let messages : Array[base_codec::Json] = []
+  let messages : Array[core_bus::TypedFoundMessage] = []
   let clock = self.station_clock()
   // (the chats of the messages shown: their drafts and the unread marks they do not say, read together)
   let shown : Array[(String, Int, String, Option[Int], base_codec::Json)] = []
@@ -877,34 +878,40 @@ fn ClientCore::with_local_search_messages(
   for at in 0..<accepted.length() {
     let (hit, brief, by) = accepted[at]
     let doc = shown[at].4
-    let chat = match self.search_listed_whole(ctx, briefs, hit.station, hit.archived, hit.chat_id, doc, hit.pinned_at, hit.last_active, hit.unread) {
-      Some(whole) => present::as_shaped("ChatItem", present::present_times(whole, clock), tolerant=true)
+    let mut chat = match self.search_listed_whole(ctx, briefs, hit.station, hit.archived, hit.chat_id, doc, hit.pinned_at, hit.last_active, hit.unread) {
+      Some(whole) => whole
       None => views::search_message_chat(
         brief, briefs.length() > 1, hit.chat_id, hit.thread, doc, hit.last_active,
         self.viewer_marks, self.lang, pinned_at=hit.pinned_at, unread=hit.unread,
       )
     }
-    let chat = if hit.archived == 0 { chat } else {
-      search_fields(chat, [
-        ("archived", base_codec::json_bool(true)),
-        ("stateText", base_codec::json_str(i18n::tr(self.lang, "core-views.search.archived"))),
-      ])
+    if hit.last_active > 0L {
+      chat = core_bus::TypedChatItem::{ ..chat, time: Some(core_bus::TypedRowTime::{ last_active_at: Some(search_row_stamp(hit.last_active, clock)) }) }
+    }
+    if hit.archived != 0 {
+      chat = core_bus::TypedChatItem::{ ..chat, archived: Some(true), state_text: Some(i18n::tr(self.lang, "core-views.search.archived")) }
     }
     if hit.last_active > 0L && !active.contains(search_chat_key(chat)) { active.set(search_chat_key(chat), hit.last_active) }
-    let fields = search_marked(hit.text, words)
-    fields.push(("station", base_codec::json_str(hit.station)))
-    fields.push(("thread", base_codec::json_int(hit.thread)))
-    fields.push(("seq", base_codec::json_int(hit.seq)))
-    fields.push(("chat", chat))
-    fields.push(("by", base_codec::json_str(by)))
-    match hit.at {
-      Some(at) => fields.push(("createdAt", base_codec::json_int64(at)))
-      None => ()
+    let (excerpt, marks) = present::excerpt(hit.text, words)
+    let time = match hit.at {
+      Some(ms) => Some(core_bus::TypedItemTime::{ created_at: Some(search_item_stamp(ms.to_double(), clock)) })
+      None => None
     }
-    let row = base_codec::json_obj(fields)
-    messages.push(present::present_times(row, clock))
+    messages.push(core_bus::TypedFoundMessage::{
+      station: hit.station,
+      thread: hit.thread.to_int64(),
+      seq: hit.seq.to_int64(),
+      chat,
+      by,
+      text: excerpt,
+      marks: search_marks(marks),
+      created_at: hit.at,
+      time,
+      more_in_chat: None,
+      more_in_chat_at_least: None,
+    })
   }
-  search_fields(doc, [("messages", base_codec::json_arr(messages)), ("messagesMore", base_codec::json_bool(more))])
+  Some((core_bus::Rows::of(messages), more))
 }
 
 fn search_decode(json : String) -> base_codec::Json {

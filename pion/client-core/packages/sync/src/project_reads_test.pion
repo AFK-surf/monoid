@@ -47,7 +47,10 @@ test "project summaries share only confirmed unchanged stations across pages" {
   ts_must(!memo.has_list_counts(TS_ST), "project pages do not read thread or session")
   write("two","p","x",true)
   check("project only",0,0)
-  let _ = page(views::project_chats(core.db, "ws", [cf_brief(TS_ST,"Maple")], rt.now(), memo, core.viewer_marks, window_limit=1))
+  let _ = page(match views::project_chats(core.db, "ws", [cf_brief(TS_ST,"Maple")], rt.now(), memo, core.viewer_marks, window_limit=1) {
+    sql::SqlResult::Ok(v) => sql::SqlResult::Ok(stv_chats_json(v))
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  })
   ts_must(memo.has_list_counts(TS_ST), "ordinary chat list active")
   write("three","p","x",true)
   check("rename",0,0)

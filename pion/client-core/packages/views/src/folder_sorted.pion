@@ -3,17 +3,17 @@ import "store"
 
 /// The status a chat's row shows (`store::folder_sort_statuses`), as the app draws it (`sfbase::row_tone`, else what its
 /// line leads with, `sfbase::row_lead`): at work but only waiting on something is `waiting`, nothing to say `idle`.
-fn folder_row_status(row : base_codec::Json) -> String {
-  match j_str(row, "tone") {
-    "busy" => if j_str(row, "stateLead") == "wait" { "waiting" } else { "busy" }
-    "alert" => "alert"
-    "done" => "done"
-    "wait" => "wait"
-    _ => match j_str(row, "stateLead") {
-      "need" => "wait"
-      "wait" => "waiting"
-      "watch" => "watch"
-      _ => if j_bool(row, "settled") { "settled" } else { "idle" }
+fn folder_row_status(row : core_bus::TypedChatItem) -> String {
+  match row.tone {
+    Some("busy") => if row.state_lead == Some("wait") { "waiting" } else { "busy" }
+    Some("alert") => "alert"
+    Some("done") => "done"
+    Some("wait") => "wait"
+    _ => match row.state_lead {
+      Some("need") => "wait"
+      Some("wait") => "waiting"
+      Some("watch") => "watch"
+      _ => if row.settled == Some(true) { "settled" } else { "idle" }
     }
   }
 }
@@ -28,8 +28,7 @@ fn folder_sorted(rows : Array[DayRow], sort : String, active : Map[String, Int64
   let keyed : Array[FolderSortRow] = []
   for i in 0..<rows.length() {
     let r = rows[i]
-    let told = active.get(j_str(r.row, "station") + "/" + j_str(r.row, "id"))
-    let last = match told { Some(at) => Some(at); None => j_opt_int64(r.row, "lastActiveAt") }
+    let last = active.get(r.row.station + "/" + r.row.id)
     let rank = match how {
       Status(order) => folder_status_rank(order, folder_row_status(r.row))
       _ => 0

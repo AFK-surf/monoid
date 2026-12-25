@@ -256,7 +256,7 @@ fn RowsMemo::queue_listed(self : RowsMemo, wr : store::ChatWindowRow, key : Stri
   state.push(("asked", match e.asked { Some(n) => base_codec::json_int(n); None => base_codec::json_null() }))
   self.pending_listed.set(memo_key(wr.station, wr.id), base_codec::json_arr([
     base_codec::json_str(wr.station), base_codec::json_str(wr.id), base_codec::json_int(wr.archived),
-    base_codec::json_str(key), base_codec::json_obj(state), e.row, base_codec::json_str(e.raw_json), unread,
+    base_codec::json_str(key), base_codec::json_obj(state), base_codec::json_str(core_bus::chat_item_to_json(e.row)), base_codec::json_str(e.raw_json), unread,
     base_codec::json_int64(wr.last_active), match wr.pinned_at { Some(n) => base_codec::json_int64(n); None => base_codec::json_null() },
   ]))
 }
@@ -269,7 +269,7 @@ pub fn RowsMemo::flush_listed(self : RowsMemo, db : sql::Sql, in_soon : Option[(
   }
   self.pending_listed.clear()
   // (a chat kept read's state beside it (`marks_kept.pion`) stays: made of the same record)
-  let stmt = "INSERT INTO chat_row(station,id,key,whole,sent) SELECT c.station,c.id,j.value->>3,j.value->4,j.value->5 FROM json_each(?) j CROSS JOIN chat c WHERE c.station=j.value->>0 AND c.id=j.value->>1 AND c.archived=j.value->>2 AND c.json=j.value->>6 AND c.unread IS j.value->>7 AND c.last_active IS j.value->>8 AND c.pinned_at IS j.value->>9 " +
+  let stmt = "INSERT INTO chat_row(station,id,key,whole,sent) SELECT c.station,c.id,j.value->>3,j.value->4,j.value->>5 FROM json_each(?) j CROSS JOIN chat c WHERE c.station=j.value->>0 AND c.id=j.value->>1 AND c.archived=j.value->>2 AND c.json=j.value->>6 AND c.unread IS j.value->>7 AND c.last_active IS j.value->>8 AND c.pinned_at IS j.value->>9 " +
   "ON CONFLICT(station,id) DO UPDATE SET key=excluded.key,whole=excluded.whole,sent=excluded.sent WHERE chat_row.key IS NOT excluded.key OR chat_row.whole IS NOT excluded.whole OR chat_row.sent IS NOT excluded.sent"
   let params = [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(batch)))]
   match in_soon {
@@ -337,13 +337,14 @@ pub fn rewrite_kept_chat(db : sql::Sql, station : String, id : String, key : Str
   state.push(("asked", match answerable_seq(raw) { Some(n) => base_codec::json_int(n); None => base_codec::json_null() }))
   let omit = if count.is_some() { ["read", "quoted", "kept"] } else { ["quoted", "kept"] }
   let normalized = store::LISTED_CHAT_KEY_PREFIX + lang + "/" + base_codec::json_stringify(cl_without(ctx, omit))
+  let sent_text = core_bus::chat_item_to_json(sent)
   if keep_state {
     let text = marks_kept_state_text_of_parsed(id, state_raw.unwrap_or(raw), count, lang)
     return db.run(KEPT_CHAT_STATE_PUT,
       params=[base_codec::json_str(station),base_codec::json_str(id),base_codec::json_str(normalized),base_codec::json_str(text),
-        base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(state))),base_codec::json_str(base_codec::json_stringify(sent))])
+        base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(state))),base_codec::json_str(sent_text)])
   }
   db.run("INSERT OR REPLACE INTO chat_row(station,id,key,whole,sent) VALUES (?,?,?,?,?)",
     params=[base_codec::json_str(station),base_codec::json_str(id),base_codec::json_str(normalized),
-      base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(state))),base_codec::json_str(base_codec::json_stringify(sent))])
+      base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(state))),base_codec::json_str(sent_text)])
 }

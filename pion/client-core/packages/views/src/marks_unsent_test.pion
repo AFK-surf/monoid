@@ -239,7 +239,7 @@ test "chats and chatRow: a chat asked for here whose first message did not go is
   ))
   let briefs = [make_station(st, "st-1", "Studio")]
   let view = match project_chats(db, "ws", briefs, now, RowsMemo::new(), ViewerMarks::new("alice@example.com"), lang="en") {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => tv_chats_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   let mut failed : Option[base_codec::Json] = None
@@ -262,27 +262,28 @@ test "chats and chatRow: a chat asked for here whose first message did not go is
   assert_eq(j_opt_str(other, "tone"), None)
 
   // its own row whole, as the list's, when it was asked for with it
-  let whole = match project_pending_chat_row(db, st, "new:abc", briefs, now, "en") {
-    sql::SqlResult::Ok(v) => v
+  let (whole, whole_at) = match project_pending_chat_row(db, st, "new:abc", briefs, now, "en") {
+    sql::SqlResult::Ok(Some((v, at))) => (tv_item_json(v), at)
+    sql::SqlResult::Ok(None) => (base_codec::Json::Null, 0L)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   assert(j_bool(whole, "pending"))
   assert(j_bool(whole, "unsent"))
   assert_eq(j_str(whole, "tone"), "alert")
   assert_eq(j_str(whole, "stateText"), j_str(row, "stateText"))
-  assert_eq(j_opt_int64(whole, "lastActiveAt"), Some(now))
+  assert_eq(whole_at, now)
   // none for a key not asked here, one asked of another station, or one its station made
   match project_pending_chat_row(db, st, "new:zzz", briefs, now, "en") {
-    sql::SqlResult::Ok(v) => assert(v is base_codec::Json::Null)
+    sql::SqlResult::Ok(v) => assert(v is None)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   match project_pending_chat_row(db, "ws/st-9", "new:abc", briefs, now, "en") {
-    sql::SqlResult::Ok(v) => assert(v is base_codec::Json::Null)
+    sql::SqlResult::Ok(v) => assert(v is None)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   fake.pending.push(("new:made", st, "{\"createdAt\":1700000000000,\"made\":[\"c-top\",1],\"queue\":[]}"))
   match project_pending_chat_row(db, st, "new:made", briefs, now, "en") {
-    sql::SqlResult::Ok(v) => assert(v is base_codec::Json::Null)
+    sql::SqlResult::Ok(v) => assert(v is None)
     sql::SqlResult::Err(e) => panic(e.message)
   }
 }
@@ -305,7 +306,7 @@ test "archive metadata and numeric flags agree across chat rows, session details
     assert_eq(marks_unsent_raw_of(Some(rec), 7).raw_live, !archived)
     assert_eq(cab_ok(marks_kept_build_item(db, memo, "ws", station, rec, 1L, None, "en")).is_none(), archived)
     let (row, _) = cab_ok(project_chat_row_of_record(db, station, "k", "k", Some(1), raw, [], ViewerMarks::new(me), 1L, "en", false))
-    assert_eq(row is base_codec::Json::Null, archived)
+    assert_eq(row is None, archived)
     let detail = cab_ok(project_chat_by_params(db, station, None, Some("k"), false, me, 1L, chat_meta=Some(raw)))
     assert_eq(base_codec::json_get(detail, "archived") is Some(base_codec::Json::Bool(true)), archived)
   }

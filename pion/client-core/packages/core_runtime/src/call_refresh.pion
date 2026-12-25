@@ -200,7 +200,7 @@ fn read_lists_ready(sess : RuntimeSession, readers : Array[RuntimeSub]) -> Bool 
   if now.length() != readers.length() { return false }
   for i in 0..<now.length() {
     let sub = now[i]
-    if !physical_equal(sub, readers[i]) || sub.unseen_change || sub.last_val.is_none() || sub.last_err.is_some() { return false }
+    if !physical_equal(sub, readers[i]) || sub.unseen_change || (sub.last_val.is_none() && sub.last_view.is_none()) || sub.last_err.is_some() { return false }
     let (ag, vg) = runtime_gens(sess, sub.topic)
     if sub.auth_gen != ag || sub.vault_gen != vg { return false }
   }

@@ -70,10 +70,18 @@ pub fn marks_of(v : Option[codec::Json], key : String) -> Array[(Int, Int)] {
 }
 
 /// Marks as a list of words takes them.
-pub fn marks_typed(xs : ImmArray[(Int, Int)]) -> Array[(Int, Int)] {
+pub fn marks_typed(xs : ImmArray[core_bus::TypedTextMark]) -> Array[(Int, Int)] {
   let out : Array[(Int, Int)] = Array::with_capacity(xs.length())
-  for m in xs { out.push(m) }
+  for m in xs { out.push((m.from, m.to)) }
   out
+}
+
+/// When a found item was made, in words.
+pub fn found_item_ago(it : core_bus::TypedFoundItem) -> String {
+  match it.time {
+    Some(tm) => match tm.created_at { Some(st) => st.ago; None => "" }
+    None => ""
+  }
 }
 
 fn found_chat_of(c : codec::Json) -> FoundChat {
@@ -85,25 +93,34 @@ fn found_chat_of(c : codec::Json) -> FoundChat {
   }
 }
 
-fn found_chat_typed(t : core_bus::TypedFoundChat) -> FoundChat {
+fn found_chat_typed(t : core_bus::TypedChatItem) -> FoundChat {
   FoundChat::{
-    item: chat_item_from_typed(t.item), found: t.found, marks: marks_typed(t.marks), archived: t.archived, outside: t.outside,
-    outside_emoji: t.outside_emoji, outside_icon: t.outside_icon, outside_workspace: t.outside_workspace, other_station: t.other_station,
+    item: chat_item_from_typed(t),
+    found: t.found_text,
+    marks: match t.found_marks { Some(ms) => marks_typed(ms.items); None => [] },
+    archived: t.archived.unwrap_or(false),
+    outside: t.outside.unwrap_or(""),
+    outside_emoji: t.outside_emoji.unwrap_or(""),
+    outside_icon: t.outside_icon.unwrap_or(""),
+    outside_workspace: t.outside_workspace.unwrap_or(""),
+    other_station: t.other_station.unwrap_or(false),
   }
 }
 
-fn found_chats_typed(xs : ImmArray[core_bus::TypedFoundChat]) -> Array[FoundChat] {
+fn found_chats_typed(xs : core_bus::Rows[core_bus::TypedChatItem]) -> Array[FoundChat] {
   let out : Array[FoundChat] = Array::with_capacity(xs.length())
-  for x in xs { out.push(found_chat_typed(x)) }
+  for x in xs.items { out.push(found_chat_typed(x)) }
   out
 }
 
-fn found_messages_typed(ms : ImmArray[core_bus::TypedFoundMessage]) -> Array[FoundMessage] {
+fn found_messages_typed(ms : core_bus::Rows[core_bus::TypedFoundMessage]) -> Array[FoundMessage] {
   let out : Array[FoundMessage] = Array::with_capacity(ms.length())
-  for m in ms {
+  for m in ms.items {
     out.push(FoundMessage::{
-      station: m.station, seq: m.seq, chat: chat_item_from_typed(m.chat), more_in_chat: m.more_in_chat, more_in_chat_at_least: m.more_in_chat_at_least,
-      by: m.by, text: m.text, marks: marks_typed(m.marks), ago: m.ago,
+      station: m.station, seq: m.seq.to_double(), chat: chat_item_from_typed(m.chat),
+      more_in_chat: m.more_in_chat.unwrap_or(0), more_in_chat_at_least: m.more_in_chat_at_least.unwrap_or(false),
+      by: m.by, text: m.text, marks: marks_typed(m.marks.items),
+      ago: match m.time { Some(tm) => match tm.created_at { Some(st) => st.ago; None => "" }; None => "" },
     })
   }
   out
@@ -122,77 +139,49 @@ pub fn search_view(v : codec::Json) -> SearchView {
   let wait = settings::field(s, "wait")
   let typed = match (chats_typed_lookup.v)(v) { Some(core_bus::TypedView::Search(snap)) => Some(snap); _ => Option::None }
   SearchView::{
-    recent_queries: collections::arr_map(settings::items(s, "recentQueries"), fn(w) {
-      match w { codec::Json::String(t) => t; _ => "" }
-    }),
+    recent_queries: match typed { Some(t) => match t.recent_queries { Some(rs) => rs.items.to_array(); None => [] }; None => collections::arr_map(settings::items(s, "recentQueries"), fn(w) { match w { codec::Json::String(t) => t; _ => "" } }) },
     chats: match typed { Some(t) => found_chats_typed(t.items); Option::None => collections::arr_map(settings::items(s, "items"), found_chat_of) },
-    chats_more: settings::flag(s, "chatsMore"),
-    words: collections::arr_map(settings::items(s, "words"), fn(w) {
-      match w {
-        codec::Json::String(t) => t
-        _ => ""
-      }
-    }),
+    chats_more: match typed { Some(t) => t.chats_more; None => settings::flag(s, "chatsMore") },
+    words: match typed { Some(t) => t.words.items.to_array(); None => collections::arr_map(settings::items(s, "words"), fn(w) { match w { codec::Json::String(t) => t; _ => "" } }) },
     messages: if typed is Some(t) { found_messages_typed(t.messages) } else { collections::arr_map(settings::items(s, "messages"), fn(m) {
       let o = Some(m)
       FoundMessage::{
-        station: settings::text(o, "station"),
-        seq: settings::number(o, "seq"),
-        chat: match settings::field(o, "chat") {
-          Some(c) => chat_item(c)
-          Option::None => chat_item(codec::Json::Object(collections::ordered_map_new()))
-        },
-        by: settings::text(o, "by"),
-        more_in_chat: count(o, "moreInChat"),
-        more_in_chat_at_least: settings::flag(o, "moreInChatAtLeast"),
-        text: settings::text(o, "text"),
-        marks: marks_of(o, "marks"),
-        ago: settings::text(settings::field(settings::field(o, "time"), "createdAt"), "ago"),
+        station: settings::text(o, "station"), seq: settings::number(o, "seq"),
+        chat: match settings::field(o, "chat") { Some(c) => chat_item(c); Option::None => chat_item(codec::Json::Object(collections::ordered_map_new())) },
+        by: settings::text(o, "by"), more_in_chat: count(o, "moreInChat"), more_in_chat_at_least: settings::flag(o, "moreInChatAtLeast"),
+        text: settings::text(o, "text"), marks: marks_of(o, "marks"), ago: settings::text(settings::field(settings::field(o, "time"), "createdAt"), "ago"),
       }
     }) },
-    messages_more: settings::flag(s, "messagesMore"),
-    groups: if typed is Some(t) { t.groups } else { collections::arr_map(settings::items(s, "groups"), fn(g) {
+    messages_more: match typed { Some(t) => t.messages_more; None => settings::flag(s, "messagesMore") },
+    groups: if typed is Some(t) { t.groups.items } else { collections::arr_map(settings::items(s, "groups"), fn(g) {
       let o = Some(g)
       core_bus::TypedFoundGroup::{
-        kind: settings::text(o, "kind"),
-        title: settings::text(o, "title"),
-        more: settings::flag(o, "more"),
-        items: collections::arr_map(settings::items(o, "items"), fn(it) {
+        kind: settings::text(o, "kind"), title: settings::text(o, "title"), more: settings::flag(o, "more"),
+        items: core_bus::Rows::of(collections::arr_map(settings::items(o, "items"), fn(it) {
           let i = Some(it)
+          let marks = collections::arr_map(marks_of(i, "marks"), fn(m) { core_bus::TypedTextMark::{ from: m.0, to: m.1 } })
+          let ago = settings::text(settings::field(settings::field(i, "time"), "createdAt"), "ago")
           core_bus::TypedFoundItem::{
-            kind: settings::text(i, "kind"),
-            key: settings::text(i, "key"),
-            station: settings::text(i, "station"),
-            station_name: settings::text(i, "stationName"),
-            station_emoji: settings::text(i, "stationEmoji"),
-            station_icon: settings::text(i, "stationIcon"),
-            title: settings::text(i, "title"),
-            text: settings::text(i, "text"),
-            marks: marks_of(i, "marks").take_imm(),
-            chat_title: settings::text(i, "chatTitle"),
-            dir: settings::flag(i, "dir"),
-            ago: settings::text(settings::field(settings::field(i, "time"), "createdAt"), "ago"),
+            kind: settings::text(i, "kind"), key: settings::text(i, "key"), station: settings::text(i, "station"), station_name: settings::text(i, "stationName"),
+            station_emoji: settings::opt_text(i, "stationEmoji"), station_icon: settings::opt_text(i, "stationIcon"),
+            title: settings::text(i, "title"), text: settings::text(i, "text"), marks: core_bus::Rows::of(marks),
+            chat: settings::opt_text(i, "chat"), chat_title: settings::opt_text(i, "chatTitle"), thread: None, job: settings::opt_text(i, "job"), port: None,
+            path: settings::opt_text(i, "path"), root: settings::opt_text(i, "root"), rel: settings::opt_text(i, "rel"), dir: match settings::field(i, "dir") { Some(codec::Json::True) => Some(true); Some(codec::Json::False) => Some(false); _ => None },
+            file_kind: settings::opt_text(i, "fileKind"), size: None, size_text: settings::opt_text(i, "sizeText"), email: settings::opt_text(i, "email"), archived: None, created_at: None,
+            time: if ago != "" { Some(core_bus::TypedItemTime::{ created_at: Some(core_bus::TypedStamp::{ at: 0.0, ago, full: "", until: "", past: false }) }) } else { None },
             open: match settings::field(i, "open") {
-              o if (match o { Some(codec::Json::Object(_)) => true, _ => false }) => Some(core_bus::TypedFoundOpen::{
-                to: settings::text(o, "to"),
-                station: settings::text(o, "station"),
-                chat: settings::opt_text(o, "chat"),
-                job: settings::opt_text(o, "job"),
-                root: settings::opt_text(o, "root"),
-                path: settings::text(o, "path"),
-                how: settings::text(o, "how"),
-              })
+              o if (match o { Some(codec::Json::Object(_)) => true, _ => false }) => Some(core_bus::TypedFoundOpen::{ to: settings::text(o, "to"), station: settings::text(o, "station"), chat: settings::opt_text(o, "chat"), job: settings::opt_text(o, "job"), root: settings::opt_text(o, "root"), path: settings::opt_text(o, "path"), how: settings::opt_text(o, "how") })
               _ => Option::None
             },
           }
-        }).take_imm(),
+        })),
       }
     }).take_imm() },
-    local_reading: settings::flag(s, "localReading"),
-    reading: settings::flag(wait, "reading"),
-    wait_text: settings::opt_text(wait, "text"),
-    failing: collections::arr_map(settings::items(wait, "failing"), fn(f) { settings::text(Some(f), "text") }),
-    note: settings::opt_text(s, "note"),
+    local_reading: match typed { Some(t) => t.local_reading.unwrap_or(false); None => settings::flag(s, "localReading") },
+    reading: match typed { Some(t) => t.wait.reading; None => settings::flag(wait, "reading") },
+    wait_text: match typed { Some(t) => t.wait.text; None => settings::opt_text(wait, "text") },
+    failing: match typed { Some(t) => collections::arr_map(t.wait.failing.items.to_array(), fn(f) { f.text }); None => collections::arr_map(settings::items(wait, "failing"), fn(f) { settings::text(Some(f), "text") }) },
+    note: match typed { Some(t) => t.note; None => settings::opt_text(s, "note") },
   }
 }
 
@@ -224,15 +213,15 @@ pub fn open_found(it : core_bus::TypedFoundItem, src? : Source) -> Unit {
     Option::None => return
   }
   let chat : Option[ChatRef] = match o.chat {
-    Some(k) => Some(ChatRef::{ station: o.station, session: k, title: it.chat_title, station_name: it.station_name })
+    Some(k) => Some(ChatRef::{ station: o.station, session: k, title: it.chat_title.unwrap_or(""), station_name: it.station_name })
     Option::None => Option::None
   }
   match o.to {
     "station" => open_page(.Setting(settings::Route::Station(o.station)))
     "members" => open_page(.Setting(settings::Members))
     "files" => {
-      let at : DriveAt = DriveAt::{ station: o.station, root: o.root, path: o.path }
-      open_page(match o.how {
+      let at : DriveAt = DriveAt::{ station: o.station, root: o.root, path: o.path.unwrap_or("") }
+      open_page(match o.how.unwrap_or("") {
         "read" => .DriveRead(at)
         "play" => .DrivePlay(at)
         _ => .Drive(at)

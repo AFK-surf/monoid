@@ -142,11 +142,17 @@ fn w196_chat_val_str(sess : RuntimeSession, id : Int64) -> String {
   match sess.runtime_subs.get(id) {
     Some(sub) => match sub.last_val {
       Some(v) => base_codec::json_stringify(v)
-      None => "null"
+      None => match sub.last_view {
+        Some(v) => core_bus::view_text(v).1
+        None => "null"
+      }
     }
     None => match sess.core.router.active_sub_value(id) {
       Some(v) => base_codec::json_stringify(v)
-      None => "missing"
+      None => match sess.core.router.active_sub_view(id) {
+        Some(v) => core_bus::view_text(v).1
+        None => "missing"
+      }
     }
   }
 }

@@ -387,6 +387,10 @@ fn emit_topic_refresh_sliced(
       None => ()
     }
     if !runtime_current(sess, sub) { continue }
+    let got = match got {
+      Some(ev) => Some(runtime_wire_view(sub, ev))
+      None => None
+    }
     let opening = match got {
       Some(protocol::CoreEvent::Value(_, _, _)) | Some(protocol::CoreEvent::Err(_, _)) =>
       take_runtime_chat_opening(sess, sub)
@@ -468,6 +472,7 @@ fn emit_topic_refresh_sliced(
           note_runtime_sent(sess, sub, None)
           sub.last_err = None
           emit_runtime(sess, sub, protocol::CoreEvent::View(sub.id, now))
+          pool_chats_sent(sess, sub.topic)
         }
       }
       _ => drop_chat_stamp(sess, sub.id)
