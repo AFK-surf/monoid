@@ -513,6 +513,7 @@ pub fn ClientCore::end_confirmed_lock(self : ClientCore, ws : String, genesis : 
   self.moved_span.remove(ws)
   self.moved_unread.remove(ws)
   self.lock_writes.cloud_only.set(ws, false)
+  self.lock_writes.note_seen_put(ws, None)
   // (a read begun before is never held after: it would pin what ended again, `lock_read_part`'s `ends`)
   let p = self.lock_read_part(ws)
   p.ends += 1
