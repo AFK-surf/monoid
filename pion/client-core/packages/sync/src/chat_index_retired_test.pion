@@ -1,6 +1,7 @@
-// What this core keeps no more of `chat`: `chat_station_active`, `chat_ws_group` and the workspace buckets that second
-// index served (`chat_ws_counts`). An older app's are read past, the buckets dropped as the database opens, the indexes
-// by the register's step; made again by a downgrade they go again; a handle that may not write leaves them.
+// What this core keeps no more of `chat`: `chat_ws_group` and the workspace buckets that index served
+// (`chat_ws_counts`). An older app's are read past, the buckets dropped as the database opens, the index by the
+// register's step; made again by a downgrade they go again; a handle that may not write leaves them.
+// `chat_station_active` is kept for fleet's per-station active-today probe.
 
 import "base_codec"
 import "effect"
@@ -10,7 +11,6 @@ import "store"
 
 /// The older app's statements of them.
 let CRT_INDEXES : Array[String] = [
-  "CREATE INDEX chat_station_active ON chat (station, archived, last_active DESC) WHERE archived = 0 AND last_active IS NOT NULL",
   "CREATE INDEX chat_ws_group ON chat (substr(station,1,instr(station,'/')-1),project,coalesce(mine = 1, 0),(coalesce(hidden, 0) = 1),coalesce(watched = 1, 0),coalesce(unread = 1, 0),last_active DESC) WHERE archived = 0 AND coalesce(led, 0) = 0",
 ]
 let CRT_WHOLE : Array[String] = [
@@ -34,7 +34,11 @@ fn crt_left(db : sql::Sql, like : String) -> Int {
 }
 
 fn crt_indexes_left(db : sql::Sql) -> Int {
-  prb_count(db, "SELECT count(*) FROM sqlite_master WHERE name IN ('chat_station_active', 'chat_ws_group')")
+  prb_count(db, "SELECT count(*) FROM sqlite_master WHERE name = 'chat_ws_group'")
+}
+
+fn crt_active_kept(db : sql::Sql) -> Int {
+  prb_count(db, "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'chat_station_active'")
 }
 
 fn crt_older(db : sql::Sql, filling : Bool) -> Unit {
@@ -67,11 +71,11 @@ fn crt_right(db : sql::Sql, label : String) -> Unit {
   }
 }
 
-test "an older app's chat_station_active, chat_ws_group and workspace buckets go, and go again after a downgrade" {
+test "an older app's chat_ws_group and workspace buckets go, while chat_station_active stays" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let made = mt_core(rt, s)
-  cis_must(crt_left(made.db, "chat_ws_*") == 0 && crt_indexes_left(made.db) == 0, "a new database makes none")
+  cis_must(crt_left(made.db, "chat_ws_*") == 0 && crt_indexes_left(made.db) == 0 && crt_active_kept(made.db) == 1, "a new database keeps chat_station_active and makes no chat_ws_*")
   cis_seed(made.db)
   cis_must(store::maint_chat_counts(made.db, None) is store::MaintStepped::More(false), "counted")
   made.db.close()
@@ -85,12 +89,12 @@ test "an older app's chat_station_active, chat_ws_group and workspace buckets go
     let core = cis_open(rt, s)
     let db = core.db
     cis_must(crt_left(db, "chat_ws_counts*") == 0, label + ": the buckets go at the open")
-    cis_must(crt_indexes_left(db) == 2 && db.indexes_later.length() == 0, label + ": the indexes stay till after the first views, no read without its own")
+    cis_must(crt_indexes_left(db) == 1 && crt_active_kept(db) == 1 && db.indexes_later.length() == 0, label + ": chat_ws_group stays till after the first views, chat_station_active stays, no read without its own")
     crt_right(db, label + " opened")
     mt_run(db, "UPDATE chat SET tone = 'done', last_active = last_active + 5000 WHERE id = 'c" + (3 + i * 3).to_string() + "'")
     core.maint_open()
     let _ = core.maint_run()
-    cis_must(crt_indexes_left(db) == 0 && cis_slim_made(db), label + ": the indexes go")
+    cis_must(crt_indexes_left(db) == 0 && crt_active_kept(db) == 1 && cis_slim_made(db), label + ": chat_ws_group goes and chat_station_active stays")
     crt_right(db, label + " after")
     db.close()
     let from = s.ran.length()
@@ -103,7 +107,7 @@ test "an older app's chat_station_active, chat_ws_group and workspace buckets go
   s.dispose()
 }
 
-test "a database that may not be written keeps an older app's indexes and buckets, and reads past them" {
+test "a database that may not be written keeps an older app's chat_ws_group and buckets, and reads past them" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let made = mt_core(rt, s)
@@ -119,14 +123,14 @@ test "a database that may not be written keeps an older app's indexes and bucket
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  cis_must(h.read_only && crt_left(h.db, "chat_ws_counts*") == 4 && crt_indexes_left(h.db) == 2, "left as they are")
+  cis_must(h.read_only && crt_left(h.db, "chat_ws_counts*") == 4 && crt_indexes_left(h.db) == 1 && crt_active_kept(h.db) == 1, "left as they are")
   crt_right(h.db, "read only")
   h.db.close()
   let raw = prb_open(s, MT_ACCT)
   prb_exec(raw, "PRAGMA user_version=" + version.to_string())
   raw.close()
   let core = cis_open(rt, s)
-  cis_must(crt_left(core.db, "chat_ws_counts*") == 0, "written again, they go")
+  cis_must(crt_left(core.db, "chat_ws_counts*") == 0 && crt_active_kept(core.db) == 1, "written again, buckets go and chat_station_active stays")
   crt_right(core.db, "writable")
   core.db.close()
   s.dispose()

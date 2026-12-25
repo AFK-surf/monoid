@@ -540,13 +540,9 @@ pub fn sql_fleet_running() -> String {
   "SELECT c.id, c.session FROM chat AS c INDEXED BY chat_at_work WHERE c.station = ?1 AND c.archived = 0 AND c.state = 'run'"
 }
 
-/// The stations with a chat active in `[from, to)` (`chat-reads.ts` `atWork` today arm), of every station at once:
-/// `chat_recent` holds the chats by when they were active, those pinned apart, so it walks that range and the pinned.
-/// Pass `indexed=false` while `chat_recent` is deferred (`db.indexes_later`).
-pub fn sql_fleet_active_today(indexed~ : Bool = true) -> String {
-  let hint = if indexed { " INDEXED BY chat_recent" } else { "" }
-  "SELECT DISTINCT station FROM (SELECT c.station FROM chat AS c" + hint + " WHERE c.archived = 0 AND c.pinned_at IS NULL AND c.last_active >= ?1 AND c.last_active < ?2 " +
-  "UNION ALL SELECT c.station FROM chat AS c" + hint + " WHERE c.archived = 0 AND c.pinned_at IS NOT NULL AND c.last_active >= ?1 AND c.last_active < ?2)"
+/// Indexed `chat` existence probe for whether any chat on `station` was active in `[from, to)` (`chat-reads.ts` `atWork` today arm; `chat_station_active` when ready).
+pub fn sql_fleet_active_today() -> String {
+  "SELECT 1 FROM chat AS c WHERE c.station = ?1 AND c.archived = 0 AND c.last_active IS NOT NULL AND c.last_active >= ?2 AND c.last_active < ?3 LIMIT 1"
 }
 
 /// Indexed `chat` day-grouped count of archived chats on `station` since `from` (`chat-reads.ts` `archivedCount` day arm).

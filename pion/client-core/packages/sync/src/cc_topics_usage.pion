@@ -411,8 +411,6 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
   for b in briefs {
     fleet_here.set(b.address, true)
   }
-  let active_from = if synthetic_clock { 1L } else { today_from }
-  let active_today = if allowed.length() > 0 { self.rows_memo.fleet_active_today(self.db, active_from, today_to) } else { Map::new() }
   for i in 0..<briefs.length() {
     let b = briefs[i]
     let st = b.address
@@ -422,7 +420,8 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
     let mut had_today = false
     let archived_days : Array[(Int64, Int)] = []
     if st_ok {
-      had_today = active_today.contains(st)
+      let active_from = if synthetic_clock { 1L } else { today_from }
+      had_today = self.rows_memo.fleet_active_today(self.db, st, active_from, today_to)
       let arch_from = if synthetic_clock { 1L } else { today_from - 8L * 86400000L }
       let off_ms = offset.to_int64() * 60000L
       // Keep the shared fleet memo authoritative. Subtract just the rows still present beneath pending deletions.

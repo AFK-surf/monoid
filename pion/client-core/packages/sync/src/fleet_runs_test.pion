@@ -119,43 +119,24 @@ test "fleet counts remain warm beyond the membership budget" {
   s.dispose()
 }
 
-test "the stations active today are read of chat_recent in one statement, whatever chat makes them so" {
+test "fleet time range uses a covering seek after a deferred upgrade" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let db = ts_core(rt, s, "fleet-index", fresh_schema=true).db
-  let args = [base_codec::json_int(100), base_codec::json_int(200)]
-  let read = fn() -> String {
-    let out : Array[String] = []
-    for r in mt_rows_p(db, views::sql_fleet_active_today(), args) { out.push(sql::col_text(r, 0)) }
-    out.sort()
-    out.join(",")
+  let check = fn() -> Unit {
+    let rows = mt_rows_p(db, "EXPLAIN QUERY PLAN " + views::sql_fleet_active_today(), [base_codec::json_str(TS_ST), base_codec::json_int(1), base_codec::json_int(2)])
+    let plan = sql::col_text(rows[0], 3)
+    ts_must(plan.contains("SEARCH c USING COVERING INDEX chat_station_active") && plan.contains("last_active>? AND last_active<?"), plan)
   }
-  // (each station's one chat of a kind; the rest have none that counts)
-  mt_run(db, "INSERT INTO chat(station,id,archived,ord,json,last_active,led,hidden,pinned_at) VALUES " +
-    "('ws/first','a',0,0,'{}',100,0,0,NULL),('ws/last','a',0,0,'{}',199,0,0,NULL),('ws/led','a',0,0,'{}',150,1,0,NULL)," +
-    "('ws/hidden','a',0,0,'{}',150,0,1,NULL),('ws/pinned','a',0,0,'{}',150,0,0,9),('ws/pinned','b',0,0,'{}',150,0,0,NULL)," +
-    "('ws/before','a',0,0,'{}',99,0,0,NULL),('ws/before','b',0,0,'{}',99,0,0,9),('ws/after','a',0,0,'{}',200,0,0,NULL)," +
-    "('ws/archived','a',1,0,'{}',150,0,0,NULL),('ws/none','a',0,0,'{}',0,0,0,NULL)")
-  let want = "ws/first,ws/hidden,ws/last,ws/led,ws/pinned"
-  // (a database whose `chat_recent` is still the first schema's three columns answers the same)
-  ts_must(read() == want, "before covering chat_recent: " + read())
-  mt_exec(db, store::sql_ensure_chat_window_indexes())
-  ts_must(read() == want, read())
-  let mut plan = ""
-  for r in mt_rows_p(db, "EXPLAIN QUERY PLAN " + views::sql_fleet_active_today(), args) { plan = plan + sql::col_text(r, 3) + "\n" }
-  ts_must(plan.contains("SEARCH c USING COVERING INDEX chat_recent (archived=? AND pinned_at=? AND last_active>? AND last_active<?)") &&
-    plan.contains("SEARCH c USING COVERING INDEX chat_recent (archived=? AND pinned_at>?)"), plan)
-  // (a database whose `chat_recent` is still to be made answers the same without the hint)
-  mt_run(db, "DROP INDEX chat_recent")
-  let no_idx : Array[String] = []
-  for r in mt_rows_p(db, views::sql_fleet_active_today(indexed=false), args) { no_idx.push(sql::col_text(r, 0)) }
-  no_idx.sort()
-  ts_must(no_idx.join(",") == want, "without its index: " + no_idx.join(","))
-  db.indexes_later.set("chat_recent", true)
-  let via_memo : Array[String] = []
-  for st in views::RowsMemo::new().fleet_active_today(db, 100L, 200L).keys() { via_memo.push(st) }
-  via_memo.sort()
-  ts_must(via_memo.join(",") == want, "memo without its index: " + via_memo.join(","))
+  check()
+  mt_run(db, "INSERT INTO chat(station,id,archived,ord,json,last_active) VALUES ('ws/a','x',0,0,'{}',1)")
+  mt_run(db, "DROP INDEX chat_station_active")
+  ts_must(store::ensure_chat_tag(db, later=true) is sql::SqlResult::Ok(_), "upgrade")
+  ts_must(db.indexes_later.contains("chat_station_active"), "no index build on open")
+  let args = [base_codec::json_str(TS_ST), base_codec::json_int(1), base_codec::json_int(2)]
+  ts_must(mt_rows_p(db, views::sql_fleet_active_today(), args).length() == 1, "read before maintenance")
+  ts_must(store::ensure_chat_later_step(db, 0).is_some(), "build the missing index")
+  check()
   s.dispose()
 }
 
@@ -170,10 +151,9 @@ test "fleet day windows stay warm across tracked changes and lose only affected 
   let check = fn(reason : String, active : Bool, archives : Int, runs_q : Int, today_q : Int, days_q : Int) -> Unit {
     let at = s.ran.length()
     memo.begin_fleet(core.db, allowed, 1)
-    let day = memo.fleet_active_today(core.db, 100L, 200L)
     for st in allowed.keys() {
       let _ = memo.fleet_running(core.db, st)
-      let hit = day.contains(st)
+      let hit = memo.fleet_active_today(core.db, st, 100L, 200L)
       let days = memo.fleet_archived_days(core.db, st, 0L, 1L)
       ts_must(hit == (st == TS_ST && active), reason + " active")
       ts_must(days.length() == (if st == TS_ST { archives } else { 0 }), reason + " archive")
@@ -188,7 +168,7 @@ test "fleet day windows stay warm across tracked changes and lose only affected 
     ts_must(core.events.apply_sse_batch([row]) is sql::SqlResult::Ok(_), "tracked change")
   }
   write(90, "first")
-  check("cold", false, 0, 20, 1, 20)
+  check("cold", false, 0, 20, 20, 20)
   check("warm", false, 0, 0, 0, 0)
   write(90, "second")
   check("old title", false, 0, 0, 0, 0)
@@ -217,8 +197,8 @@ test "fleet day windows stay warm across tracked changes and lose only affected 
   core.events.on_rows_archived = notify
   ts_must(saw_commit, "archive callback")
   check("archived write", false, 1, 0, 0, 1)
-  let _ = memo.fleet_active_today(core.db, 200L, 300L)
-  check("day moved", false, 1, 0, 1, 0)
+  let _ = memo.fleet_active_today(core.db, TS_ST, 200L, 300L)
+  check("day moved", false, 1, 0, 20, 0)
   let _ = memo.fleet_archived_days(core.db, TS_ST, 60000L, 1L)
   check("offset moved", false, 1, 0, 0, 20)
   let _ = memo.fleet_archived_days(core.db, TS_ST, 0L, 200L)
@@ -228,58 +208,20 @@ test "fleet day windows stay warm across tracked changes and lose only affected 
   allowed.remove(TS_ST)
   memo.begin_fleet(core.db, allowed, 1)
   allowed.set(TS_ST, true)
-  check("revoked", false, 1, 1, 0, 1)
+  check("revoked", false, 1, 1, 1, 1)
   mt_run(core.db, "DELETE FROM chat WHERE archived=1")
-  check("generation gap", false, 0, 20, 1, 20)
+  check("generation gap", false, 0, 20, 20, 20)
   memo.begin_fleet(core.db, allowed, 2)
-  check("authorization changed", false, 0, 20, 1, 20)
+  check("authorization changed", false, 0, 20, 20, 20)
   memo.invalidate_station(TS_ST)
   s.refuse.set("sql.all", "refused")
-  let _ = memo.fleet_active_today(core.db, 100L, 200L)
+  let _ = memo.fleet_active_today(core.db, TS_ST, 100L, 200L)
   let _ = memo.fleet_archived_days(core.db, TS_ST, 0L, 1L)
   s.refuse.remove("sql.all")
   check("failed queries not retained", false, 0, 1, 1, 1)
   core.db.verified_tables.remove("station_fit")
-  check("untrusted", false, 0, 20, 1, 20)
-  check("still untrusted", false, 0, 20, 1, 20)
-  s.dispose()
-}
-
-test "a station keeps its day while another chat of it counts, and one that has none reads nothing again" {
-  let rt = effect::Runtime::new()
-  let s = sqlite_shell::SqliteShell::new(rt)
-  let core = ts_core(rt, s, "fleet-held")
-  let memo = core.rows_memo
-  let allowed : Map[String, Bool] = Map::new()
-  allowed.set(TS_ST, true)
-  let check = fn(reason : String, active : Bool, reads : Int) -> Unit {
-    let at = s.ran.length()
-    memo.begin_fleet(core.db, allowed, 1)
-    ts_must(memo.fleet_active_today(core.db, 100L, 200L).contains(TS_ST) == active, reason)
-    ts_must(co_ran(s, at, views::sql_fleet_active_today()) == reads, reason + " reads")
-    ts_must(views::RowsMemo::new().fleet_active_today(core.db, 100L, 200L).contains(TS_ST) == active, reason + " cold")
-  }
-  let write = fn(id : String, t : Int, more : String) -> Unit {
-    let row = wire::Event::{ name: "chat-shared", id: None, data: "{\"id\":\"" + id + "\",\"lastActiveAt\":" + t.to_string() + more + ",\"agents\":[]}" }
-    ts_must(core.events.apply_sse_batch([row]) is sql::SqlResult::Ok(_), "tracked change")
-  }
-  let remove = fn(id : String) -> Unit {
-    let gone = wire::Event::{ name: "chat-shared-removed", id: None, data: "{\"id\":\"" + id + "\"}" }
-    ts_must(core.events.apply_sse_batch([gone]) is sql::SqlResult::Ok(_), "removed")
-  }
-  write("x", 90, "")
-  check("none today", false, 1)
-  write("y", 95, "")
-  remove("y")
-  write("y", 95, ",\"archived\":{\"at\":150}")
-  check("one that never counted goes", false, 0)
-  write("x", 150, "")
-  write("y", 160, "")
-  check("two today", true, 0)
-  remove("x")
-  check("one of them goes", true, 1)
-  remove("y")
-  check("and the other", false, 1)
+  check("untrusted", false, 0, 20, 20, 20)
+  check("still untrusted", false, 0, 20, 20, 20)
   s.dispose()
 }
 

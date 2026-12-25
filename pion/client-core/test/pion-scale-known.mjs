@@ -5,8 +5,7 @@
 
 /// `<way> | <knob> | <fingerprint> | <kind>`: the most of its measure with the knob three times.
 export const KNOWN_RUN = {
-  "fleet | stations | a43ac043d08dcbe9 | steps": 1794,
-  "fleet | stations | a43ac043d08dcbe9 | stepsMax": 1794,
+  "fleet | stations | ecdcf16cd4c9ccef | calls": 15,
   "fleet | stations | 9b5c994343b63ef7 | calls": 12,
   "fleet | stations | 7a00ead359814dd8 | calls": 15,
   "tags | stations | a8d3780a0d8bd51c | calls": 15,
@@ -34,6 +33,7 @@ export const KNOWN_RUN = {
 /// The daily run checks each violation against its own 10x upper limit. Keys use the same format as KNOWN_RUN.
 /// Remove entries that no longer fail. Each fingerprint needs an explanation and a mender in WHY.
 export const KNOWN_TEN = {
+  "fleet | stations | ecdcf16cd4c9ccef | calls": 50,
   "fleet | stations | 9b5c994343b63ef7 | calls": 40,
   "fleet | stations | 7a00ead359814dd8 | calls": 50,
   "otherPresets | stations | 183936e5fd467a1b | new": 13,
@@ -60,8 +60,8 @@ export const FULLSCAN = {};
 export const WHY = {
   "183936e5fd467a1b":
     "The station row cache checks one hit every 64 calls (cc_topics_workspace.pion, station_rows_of). With fifty stations otherPresets spans calls 292 through 373. Call 320 checks row (320/64)%50 = 5 and reads station_fit once. With five stations calls 40 through 49 include no check. Mender: the Pion core line.",
-  "a43ac043d08dcbe9":
-    "Fleet checks which stations were active today in one SELECT DISTINCT UNION ALL over chat_recent (pinned_at IS NULL range + pinned_at IS NOT NULL scan) after retiring chat_station_active. Because chat_recent leads with (archived, pinned_at, last_active), steps grow with active-today chats across stations (690 -> 1794 at 3x stations, 1 call instead of 5 -> 15). Mender: the database performance line.",
+  "ecdcf16cd4c9ccef":
+    "Fleet checks the active time range once per authorized station on first read. Mender: the database performance line.",
   "9b5c994343b63ef7":
     "Fleet reads one running count per online station by primary key. Mender: the database performance line.",
   "7a00ead359814dd8":

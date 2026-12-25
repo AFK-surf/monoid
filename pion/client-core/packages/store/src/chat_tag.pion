@@ -456,9 +456,9 @@ let CHAT_LISTED_ID_INDEX : String = "CREATE INDEX IF NOT EXISTS chat_listed_id O
 
 /// Indexes no read names (`chat_listed` once what replaces it is made: `listed_scan_index`). An older app makes them
 /// again at its open, so an open that finds one makes `chat_at_work` again, whose step drops them
-/// (`replace_chat_index_with`). `chat_station_active` and `chat_ws_group` were written each time a chat worked, for one
-/// read each: a day's stations are read of `chat_recent`, a workspace's groups of its stations' (`chat_group`).
-let CHAT_INDEXES_RETIRED : Array[String] = ["chat_listed", "chat_station_active", "chat_ws_group"]
+/// (`replace_chat_index_with`). `chat_ws_group` was written each time a chat worked for one read: a workspace's groups
+/// are read of its stations' (`chat_group`). `chat_station_active` stays for `fleet` active-today O(1) station probes.
+let CHAT_INDEXES_RETIRED : Array[String] = ["chat_listed", "chat_ws_group"]
 
 /// Whether the index waits for `chat_counts` (`maint_chat_index_task`): until that table is whole the list is counted
 /// of the wide indexes these replace.
@@ -469,6 +469,10 @@ pub fn chat_index_after_counts(name : String) -> Bool {
 let CHAT_PIN_FOLDER_COVERS : Array[String] = [
   "thread", "session", "pinned_at", "last_active", "ord", "mine", "hidden", "led", "watched", "unread", "project", "state", "created_at",
 ]
+
+// A time range implies last_active IS NOT NULL. Without this predicate
+// SQLite can choose the whole station range over the smaller chat_marks.
+let chat_station_active_ddl : String = "CREATE INDEX IF NOT EXISTS chat_station_active ON chat (station, archived, last_active DESC) WHERE archived = 0 AND last_active IS NOT NULL"
 
 /// `chat_agent`, `chat_tag`, their indexes, `chat_project`, `chat_unread` and the covering `chat_session`,
 /// `chat_named_id` and `chat_thread` (schema.ts `ensureChatColumns`).
@@ -492,10 +496,10 @@ pub fn sql_chat_tag_ddl() -> String {
   "CREATE INDEX IF NOT EXISTS chat_station_archive_top ON chat (station, archived, archived_mark, coalesce(archived_at, 0) DESC, ord, id) WHERE archived = 1 AND archived_mark = 1 AND coalesce(led, 0) = 0;\n" +
   "CREATE INDEX IF NOT EXISTS chat_station_archive_project_top ON chat (station, archived, archived_mark, coalesce(project, ''), coalesce(archived_at, 0) DESC, ord, id, thread, session, project) WHERE archived = 1 AND archived_mark = 1 AND coalesce(led, 0) = 0;\n" +
   "CREATE INDEX IF NOT EXISTS chat_archived_at ON chat (station, archived, archived_mark, archived_at DESC, thread, session) WHERE archived_mark = 1;\n" +
+  chat_station_active_ddl + ";\n" +
   CHAT_AT_WORK_INDEX + ";\n" +
   CHAT_LISTED_ID_INDEX + ";\n" +
   "DROP INDEX IF EXISTS chat_listed;\n" +
-  "DROP INDEX IF EXISTS chat_station_active;\n" +
   "DROP INDEX IF EXISTS chat_ws_group;\n" +
   "DROP INDEX IF EXISTS chat_running;\n" +
   "DROP INDEX IF EXISTS chat_desk;\n" +
@@ -560,6 +564,7 @@ pub fn chat_indexes() -> Array[(String, String, String)] {
     ("chat_archive", "chat", "CREATE INDEX IF NOT EXISTS chat_archive ON chat (archived, archived_mark, coalesce(archived_at, 0) DESC, station, ord, id, thread, session) WHERE archived = 1 AND archived_mark = 1"),
     ("chat_station_archive", "chat", "CREATE INDEX IF NOT EXISTS chat_station_archive ON chat (station, archived, archived_mark, coalesce(archived_at, 0) DESC, ord, id) WHERE archived = 1 AND archived_mark = 1"),
     ("chat_station_archive_project", "chat", "CREATE INDEX IF NOT EXISTS chat_station_archive_project ON chat (station, archived, archived_mark, coalesce(project, ''), coalesce(archived_at, 0) DESC, ord, id, thread, session, project) WHERE archived = 1 AND archived_mark = 1"),
+    ("chat_station_active", "chat", chat_station_active_ddl),
     ("chat_listed_id", "chat", CHAT_LISTED_ID_INDEX),
     ("chat_at_work", "chat", CHAT_AT_WORK_INDEX),
     ("chat_marks", "chat", "CREATE INDEX IF NOT EXISTS chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)"),
@@ -868,7 +873,7 @@ pub fn sql_chat_agent_refill() -> String {
 }
 
 fn chat_indexes_checked() -> Array[String] {
-  ["chat_pin_folder","chat_project_folder","chat_project_active","chat_tag_active","chat_unread","chat_watched","chat_hidden","chat_mine","chat_visible","chat_group","chat_tag_unread","chat_listed_id","chat_at_work","chat_archive","chat_station_archive","chat_station_archive_project","chat_tag_archive","chat_archive_top","chat_station_archive_top","chat_station_archive_project_top","chat_tag_archive_top","chat_archived_at","chat_unmade","chat_named_id","chat_session","chat_thread","chat_origin_thread","chat_summary_plain"]
+  ["chat_pin_folder","chat_project_folder","chat_project_active","chat_tag_active","chat_unread","chat_watched","chat_hidden","chat_mine","chat_visible","chat_group","chat_tag_unread","chat_station_active","chat_listed_id","chat_at_work","chat_archive","chat_station_archive","chat_station_archive_project","chat_tag_archive","chat_archive_top","chat_station_archive_top","chat_station_archive_project_top","chat_tag_archive_top","chat_archived_at","chat_unmade","chat_named_id","chat_session","chat_thread","chat_origin_thread","chat_summary_plain"]
 }
 
 /// The indexes of a schema from before that `client/core-ts` drops (schema.ts `ensureChatColumns`' `legacyIndexes`, but

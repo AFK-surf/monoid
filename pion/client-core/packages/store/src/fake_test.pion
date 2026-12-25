@@ -1034,6 +1034,7 @@ fn FakeDb::chat_schema_rows(self : FakeDb, rows : Array[base_codec::Json], full 
     fake_push_obj(rows, full, "index", "chat", "chat_station_archive_top", present)
     fake_push_obj(rows, full, "index", "chat", "chat_station_archive_project_top", present)
     fake_push_obj(rows, full, "index", "chat_tag", "chat_tag_archive_top", present)
+    fake_push_obj(rows, full, "index", "chat", "chat_station_active", base_codec::json_str("CREATE INDEX IF NOT EXISTS chat_station_active ON chat (station, archived, last_active DESC) WHERE archived = 0 AND last_active IS NOT NULL"))
     fake_push_obj(rows, full, "index", "chat", "chat_listed_id", present)
     fake_push_obj(rows, full, "index", "chat", "chat_at_work", present)
     fake_push_obj(rows, full, "index", "chat", "chat_archived_at", base_codec::json_str("CREATE INDEX chat_archived_at ON chat (station, archived, archived_mark, archived_at DESC, thread, session) WHERE archived_mark = 1"))

@@ -141,6 +141,8 @@ test "chats_list_carry_w162 optimistic reads, filters, isolation and confirmatio
   for mode in ["flat", "groups", "unread", "other"] {
     let batches : Array[String] = []
     let (c, s) = carry_list_core(batches=batches)
+    // Exercise the per-station summaries even on a fully upgraded database.
+    if mode == "groups" { c.db.verified_tables.remove("chat_ws_counts") }
     let before = carry_list_read(c, c.rows_memo, mode)
     carry_focus(c)
     batches.clear()
@@ -202,10 +204,9 @@ test "chats_list_carry_w162 fleet and project summaries" {
       base_codec::json_stringify(batch_ok(views::project_tags(c.db, stations, pages, owner~))),
     ]
     m.begin_fleet(c.db, allowed, 1)
-    let day = m.fleet_active_today(c.db, 1L, 1790000010000L)
     for st in stations {
       parts.push(m.fleet_running(c.db, st).to_string())
-      parts.push(if day.contains(st) { "yes" } else { "no" })
+      parts.push(if m.fleet_active_today(c.db, st, 1L, 1790000010000L) { "yes" } else { "no" })
       for day in m.fleet_archived_days(c.db, st, 0L, 1L) { parts.push(day.0.to_string() + "/" + day.1.to_string()) }
     }
     parts.join("|")
