@@ -50,6 +50,9 @@ thread. The sessions actor's side is host_sessions' `link_*.pion`.
   log, an error, a crash report, an answer or what the agent is told. Out of the room, none is kept. The file goes
   nowhere: no copy, no move, no backup. Never write one of them as it is, not for a moment and not where sealing fails:
   the write fails. Sealed is no fence: never tell people an agent cannot read them.
+- The agent's box key is of the suite its app asked for (`box_suite`, none is 1) and stays of it for the room's life: the
+  file has suite 2's under a name of its own (`boxSecret2`), never as `boxSecret` with the suite beside it. A station from
+  before suite 2 would keep such a secret without its suite, and the agent could never open a key again.
 - A file whose secrets are not at hand is neither changed nor deleted while its chat is here: the station's key may be
   readable at the next start, or come back. Its person is told in the chat, once (`station.link.told.*`), and so are they
   as a chat in a room moves to another station, before its rows are read, for its agent does not go on there.

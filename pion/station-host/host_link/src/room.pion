@@ -735,7 +735,7 @@ pub fn serve_room(w : World, data : String, line : RoomLine, server : String, sa
   match saved_of(data, line.session) {
     // (said as out, its file would be written anew with no keys: they are kept, for they may open again)
     Some(saved) if saved.shut.is_some() => { let _ = say(RoomWord::Stands(Standing::Stopped(StopWhy::NoStationKey))) }
-    Some(saved) => match link_agent::AgentKeys::from_secrets(saved.sign_seed, saved.box_secret) {
+    Some(saved) => match link_agent::AgentKeys::from_secrets(saved.sign_seed, saved.box_secret, saved.box_suite) {
       Ok(keys) => {
         let invite = match link_agent::read_invite(saved.token) { Ok(i) if saved.token != "" => Some(i); _ => None }
         let live = Live::{
