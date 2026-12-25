@@ -30,7 +30,7 @@ test "outside: a station of another workspace is heard for what is open to other
   }
   // (an account pool's consumer asks this pool station what its lease lends, the share part judging `as`; never what
   // moves or writes a share, nor a pool's notice, which this host does not borrow)
-  debug_assert(OUTSIDE_SHARE_METHODS.length() == 13, "all 3 host tells + 10 consumer asks")
+  debug_assert(OUTSIDE_SHARE_METHODS.length() == 14, "all 3 host tells + 10 consumer asks + share.poolTake")
   for m in OUTSIDE_SHARE_METHODS {
     debug_assert(outside_admits(store, OUT_ME, true, "w1", "st-x", m, false, OUT_SECS), m + " heard")
   }

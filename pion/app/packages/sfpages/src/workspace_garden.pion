@@ -2,6 +2,7 @@ import "codec"
 import "collections"
 import "settings"
 import "sf"
+import "sfbase"
 import "signals"
 import "ui"
 import "utf16"
@@ -33,6 +34,26 @@ fn garden_workspace_url(origin : String, slug : String) -> String {
     base
   } else {
     base + "/" + slug
+  }
+}
+
+fn suggest_garden_station(core : settings::Core, here : settings::Here) -> String {
+  match settings::stations_of(core, here).value {
+    Some(codec::Json::Array(arr)) => {
+      let mut fallback = ""
+      for s in arr {
+        let raw = {
+          let addr = settings::text(Some(s), "station")
+          if addr != "" { addr } else { settings::text(Some(s), "id") }
+        }
+        if raw == "" { continue }
+        let addr = if raw.contains("/") { raw } else { here.workspace + "/" + raw }
+        if fallback == "" { fallback = addr }
+        if settings::flag(Some(s), "online") { return addr }
+      }
+      fallback
+    }
+    _ => ""
   }
 }
 
@@ -193,6 +214,16 @@ pub fn ws_garden_panel(
 
     // 2. Connected state (visible read-only to all members; managers may reconnect or disconnect).
     v.show(fn() { !is_pending() && bound() }, fn(body) {
+      let pref_sig = sfbase::suggest_pref_signal(here.workspace, here.email)
+      let garden_station = fn() { suggest_garden_station(core, here) }
+      let loaded_station : signals::Ref[String] = signals::ref_new("")
+      body.reacts(garden_station, fn(st) {
+        if st != "" && st != loaded_station.v {
+          loaded_station.v = st
+          sfbase::suggest_pref_load(core, here, st)
+        }
+      })
+      let pref_available = fn() { garden_station() != "" && pref_sig.get().available }
       sf::style_node(body, fn() { ui::style(gap=.S3) }, loc="src/sfpages/workspace_garden.pion@stillfail")
       body.each_of(fn() {
         match binding() { Some(value) => [value]; None => [] }
@@ -206,6 +237,23 @@ pub fn ws_garden_panel(
       body.box(fn(note) {
         sf::style_node(note, fn() { sf::panel_words_in_node(note) }, loc="src/sfpages/workspace_garden.pion@stillfail")
         sf::words_node(note, fn() { sf::t("web-pages.settings.garden.connectedNote") }, fn() { pf_muted }, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
+      }, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
+      body.show(pref_available, fn(pref_box) {
+        sf::dialog_group_node(pref_box, fn(rows) {
+          sf::switch_row_node(
+            rows,
+            fn() { sf::t("web-pages.settings.garden.replySuggest.title") },
+            fn() { pref_sig.get().enabled },
+            fn(next) {
+              let st = signals::untracked(garden_station)
+              if st != "" { sfbase::suggest_pref_set(core, here, st, next) }
+            },
+            note=fn() { sf::t("web-pages.settings.garden.replySuggest.description") },
+            busy=fn() { pref_sig.get().pending },
+            disabled=fn() { pref_sig.get().pending },
+            loc="src/sfpages/workspace_garden.pion@stillfail",
+          )
+        }, loc="src/sfpages/workspace_garden.pion@stillfail")
       }, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
       sf::dialog_group_node(body, fn(rows) {
         sf::link_row_node(rows, fn() { sf::t("web-pages.settings.garden.openGarden") }, fn() {

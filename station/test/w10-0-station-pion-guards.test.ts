@@ -373,6 +373,7 @@ test("scripts/check.sh Pion static guards reject negative mutations and allow co
   putIn(baseDir, "scripts/agents-paths.ts", "process.exit(0);\n");
   putIn(baseDir, "scripts/features-check.ts", "process.exit(0);\n");
   putIn(baseDir, "scripts/front-generation.ts", "process.exit(0);\n");
+  putIn(baseDir, "scripts/orphan-tests.ts", "process.exit(0);\n");
   putIn(baseDir, "scripts/pion-station-hygiene.mjs", "process.exit(0);\n");
   putIn(baseDir, "scripts/pion-station-gaps.ts", "process.exit(0);\n");
   putIn(baseDir, "test/pion-station-gaps.test.ts", "");

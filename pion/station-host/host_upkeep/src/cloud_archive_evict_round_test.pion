@@ -144,6 +144,55 @@ test "cloud archive: a target pointed elsewhere or a stop while a round checks a
   ca_cleanup(rig2.root)
 }
 
+test "cloud archive: a check longer than a round has lets go what it checked, leaves the rest as it was and goes on to seal" (w : World) {
+  station_sys::set_world(w)
+  let (rig, transcripts) = ca_round_sealed(3)
+  // s1, the first archived, is the largest: it is checked last, and its check does not end in the round's time.
+  cb_run(rig.db, "UPDATE cloud_archives SET bytes_transcripts = 900000000 WHERE conversation_key = 's1'")
+  let _ = rig.add_archived("s4", 4L, rig.now_ref[0] - 2L * CLOUD_DAY_MS, "rt-4")
+  let holder : Array[CloudArchive] = []
+  let mut checks = 0
+  let cloud = rig.cloud(yield_asks=fn() -> Unit {
+    if holder.length() == 0 || holder[0].active_anchor != "s1" || holder[0].check_until.is_none() { return }
+    checks = checks + 1
+    rig.now_ref[0] = rig.now_ref[0] + CLOUD_EVICT_CHECK_MS
+  })
+  holder.push(cloud)
+  let at = rig.now_ref[0]
+  let r = match cloud.upkeep(rig.db, at) { Ok(v) => v; Err(e) => panic(e) }
+  ca_round_must(checks > 0 && r.evicted == 2, "the two checked in time let go")
+  ca_round_must(ca_round_thread_gone(rig, 2L) && ca_round_thread_gone(rig, 3L), "s2 and s3")
+  ca_round_must(!ca_round_thread_gone(rig, 1L) && station_sys::lstat_raw(transcripts[0]).is_some(), "s1 stays")
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM cloud_archives WHERE conversation_key = 's1' AND has_transcripts = 1") == 1, "its archive still counts")
+  ca_round_must(r.sealed == 1 && cb_count(rig.db, "SELECT COUNT(*) AS c FROM cloud_archives WHERE conversation_key = 's4'") == 1, "s4 sealed in the same round")
+  // Not begun again at once by the next round of this process, and let go once a round may again.
+  let seen = checks
+  let _ = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  ca_round_must(checks == seen, "not checked again at once")
+  holder.clear()
+  rig.now_ref[0] = at + CLOUD_EVICT_EVERY_MS
+  let last = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  ca_round_must(last.evicted == 1 && ca_round_thread_gone(rig, 1L), "s1 let go later")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "cloud archive: a round whose check ran out of time with none let go does not check what it seals too" (w : World) {
+  station_sys::set_world(w)
+  let (rig, _) = ca_round_sealed(1)
+  let _ = rig.add_archived("s2", 2L, 1000L, "rt-2")
+  let holder : Array[CloudArchive] = []
+  let cloud = rig.cloud(yield_asks=fn() -> Unit {
+    if holder.length() > 0 && holder[0].active_anchor == "s1" && holder[0].check_until.is_some() { rig.now_ref[0] = rig.now_ref[0] + CLOUD_EVICT_CHECK_MS }
+  })
+  holder.push(cloud)
+  let r = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  ca_round_must(r.sealed == 1 && r.evicted == 0 && !ca_round_thread_gone(rig, 2L), "s2 sealed, its check left to a later round")
+  holder.clear()
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
 test "cloud archive: one conversation not held as it is, or refused by the store between two that go, holds back none of the others" (w : World) {
   station_sys::set_world(w)
   let (rig, transcripts) = ca_round_sealed(4)

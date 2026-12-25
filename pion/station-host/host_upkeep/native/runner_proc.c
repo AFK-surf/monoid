@@ -9,6 +9,7 @@
 // (a runner there never leaves the process the station started, and is served on a named pipe, no file: runner_win.c)
 int hu_runner_count(const char *dir, const char *id) { (void)dir; (void)id; return -1; }
 int hu_runner_is(int pid, const char *dir, const char *id) { (void)pid; (void)dir; (void)id; return 0; }
+int hu_runner_held(int pid) { (void)pid; return -1; }
 uint64_t hu_proc_start(int pid) { (void)pid; return 0; }
 int hu_runner_end(const char *dir, const char *id, int launcher, uint64_t since, int wait_ms) {
     (void)dir; (void)id; (void)launcher; (void)since; (void)wait_ms;
@@ -302,7 +303,11 @@ static int held(int pid) {
         char to[128];
         if (e->d_name[0] == '.') continue;
         ssize_t len = readlinkat(dirfd(d), e->d_name, to, sizeof to - 1);
-        if (len < 0) { is = -1; break; }
+        if (len < 0) {
+            if (errno == ENOENT) continue;
+            is = -1;
+            break;
+        }
         to[len] = '\0';
         unsigned long inode;
         if (sscanf(to, "socket:[%lu]", &inode) != 1) continue;
@@ -325,6 +330,10 @@ static int held(int pid) {
     fclose(f);
     return is;
 #endif
+}
+
+int hu_runner_held(int pid) {
+    return pid > 1 ? held(pid) : -1;
 }
 
 static int among(const Proc *ps, int n, int pid) {

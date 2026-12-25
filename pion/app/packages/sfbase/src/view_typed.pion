@@ -1,5 +1,6 @@
 import "codec"
 import "core_bus"
+import "json"
 
 /// Topic `name`'s value `v` as the struct the core made it (`core_bus::is_view_topic`): the one it came with, one kept
 /// beside it as it was last said, or read of its JSON (a source of made-up words, a recording).
@@ -26,6 +27,31 @@ pub fn station_move_of(v : Option[codec::Json]) -> Option[core_bus::TypedStation
 
 pub fn usage_recap_of(v : Option[codec::Json]) -> Option[core_bus::TypedUsageRecapView] {
   match view_said("usageRecap", v) { Some(core_bus::TypedView::UsageRecap(x)) => Some(x); _ => Option::None }
+}
+
+pub fn connects_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedConnectsView] {
+  match view_said("connects", v) { Some(core_bus::TypedView::Connects(x)) => Some(x); _ => Option::None }
+}
+
+/// A connect's page, none while not answered or where there is no such connect.
+pub fn connect_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedConnectView] {
+  match view_said("connect", v) { Some(core_bus::TypedView::Connect(x)) => Some(x); _ => Option::None }
+}
+
+/// Whether `a` and `b` are the very same view, or neither is one.
+pub fn same_held[T](a : Option[T], b : Option[T]) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) => physical_equal(x, y)
+    (Option::None, Option::None) => true
+    _ => false
+  }
+}
+
+/// A part of a value still told as JSON (a form's, a call's answer) as the struct a view says it as.
+pub fn part_of[T : json::FromJson](v : Option[codec::Json]) -> Option[T] {
+  guard v is Some(j) else { return Option::None }
+  let got : Result[T, json::DecodeError] = json::from_str(j.stringify())
+  match got { Ok(x) => Some(x); Err(_) => Option::None }
 }
 
 /// The sessions a station's connect could deliver into, none while not answered.

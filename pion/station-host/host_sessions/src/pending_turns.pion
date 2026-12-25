@@ -553,7 +553,10 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
     }
     if written { written_steers_read_in_tx(t, key, pending)? }
     station_store::mark_widget_models_told(t, key, pending.widgets, at)?
-    if pending.moved { station_store::mark_moved_note_told(t, key, at)? }
+    if pending.moved {
+      station_store::mark_moved_note_told(t, key, at)?
+      station_store::mark_left_files_told(t, key, at)?
+    }
     if pending.deliveries.length() > 0 { Ok(Some(station_store::count_pending_in_tx(t, key)?)) } else { Ok(None) }
   })? } else { None }
   // (the job runs they woke bound to the turn first, then let go of: a bind that fails leaves them waiting)
@@ -1082,7 +1085,12 @@ fn deliver_pending_with(
     if let Some(r) = running {
       for b in r.queue.written { if b.pending.moved { sent_moved = true } }
     }
-    let moved = if sent_moved { "" } else { match station_store::untold_moved_note(db, key) { Ok(Some(m)) => m; _ => "" } }
+    let moved = if sent_moved { "" } else {
+      let here = match station_store::untold_moved_note(db, key) { Ok(Some(m)) => m; _ => "" }
+      // (and what it left where it was: moved_rooms.pion)
+      let left = station_store::say_left_files(db, key, now_ms).unwrap_or("")
+      if here == "" || left == "" { here + left } else { here + "\n" + left }
+    }
     let moved_prefix = if moved == "" { "" } else if after_moved == "" { moved } else { moved + "\n\n" }
     let prompt = user_line(notes_prefix + tags_prefix + moved_prefix + after_moved)
     let pending = PendingInput::{ deliveries: batch.deliveries, notices_upto: batch.notices_upto, choices: told, widgets: widget_pairs, moved: moved != "", newest: newest }
@@ -1251,8 +1259,16 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       match (match thawing { Some(why) => Err(why); None => start_runner(w, s, e, db, owner, row, key, turn, prompt, false, cmft_prepared=cmft_prep, login=looked.get(key), failure~) }) {
         Err(err) => {
           let tid_live = match batch.live_thread { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
-          if thawing.is_none() && handle_open_failure_failover(Some(w), Some(s), e, db, owner, row, key, turn, prompt, err, Some(pending), tid_live, batch.trigger_ts, owner.wall_ms(w), fail_kind=failure[0]) {
-            return pending_failover_started(e, keyarg)
+          if thawing.is_none() {
+            match handle_open_failure_failover_outcome(Some(w), Some(s), e, db, owner, row, key, turn, prompt, err, Some(pending), tid_live, batch.trigger_ts, owner.wall_ms(w), fail_kind=failure[0]) {
+              OpenFailoverOutcome::Launched => return pending_failover_started(e, keyarg)
+              OpenFailoverOutcome::DeferredWithoutPrompt => {
+                let _ = pending_failover_started(e, keyarg)
+                owner.unclaim(key)
+                return Ok(false)
+              }
+              OpenFailoverOutcome::NotHandled => ()
+            }
           }
           if thawing.is_none() && borrow_open_failed(Some(w), e, db, owner, key, turn, Some(pending), err, owner.wall_ms(w), owner.mono_ms()) { return Ok(false) }
           borrow_forget(owner, key)

@@ -230,6 +230,7 @@ HOST_TOKEN_TESTS_EXACT = frozenset({
     "pion/station-host/tests/e2e/rows-parity-compare.test.ts",
     "pion/station-host/tests/e2e/lock-logins-parity.test.ts",
     "pion/station-host/tests/e2e/profiles-residual-parity.test.ts",
+    "pion/station-host/tests/r5-astra-regressions.test.mjs",
 })
 
 # The real client core against the host (tests/e2e/core-station.test.ts in station-host-token): the core's own sources,
@@ -1329,6 +1330,7 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/ci-time.ts",
     "scripts/crash-symbols.ts",
     "scripts/deployed-marker.py",
+    "scripts/orphan-tests.ts",
     "scripts/pion-station-gaps.allow",
     "scripts/pion-station-gaps.ts",
     "scripts/pion-station-uncalled.allow",
@@ -1380,6 +1382,7 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/pion-station-words.allow",
     "scripts/pion-tui-words.allow",
     "scripts/pion-ui-words.allow",
+    "scripts/pipeline-closure.rb",
     "scripts/plan-covers.ts",
     "scripts/plan-inline-guards.sh",
     "scripts/plan-job.sh",
@@ -1405,7 +1408,6 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/sqlite-table-lock.py",
     "scripts/stable-published.ts",
     "scripts/station-deltas.sh",
-    "scripts/ci-mac-state.sh",
     "scripts/station-host-macos-cleanup.sh",
     "scripts/station-shared-table-guard.ts",
     "scripts/station-slice.sh",

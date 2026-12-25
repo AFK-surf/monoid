@@ -86,6 +86,15 @@ pub fn HandInIndex::new() -> HandInIndex {
   HandInIndex::{ loaded: false, coming: Map::new(), shown_by_key: Map::new(), taking: Map::new(), gate_deltas: [], disk_reads: 0, dir_scans: 0 }
 }
 
+/// Whether a hand-over of chat `key` is coming in; so too while what is on the disk was not read yet.
+pub fn HandInIndex::is_coming(self : HandInIndex, key : String) -> Bool {
+  if !self.loaded { return true }
+  for id in self.coming.keys() {
+    if self.coming[id].contains(key) { return true }
+  }
+  false
+}
+
 fn hand_in_index_add_shown(shown_by_key : Map[String, Array[String]], id : String, keys : Array[String]) -> Unit {
   for k in keys {
     let arr = match shown_by_key.get(k) { Some(xs) => xs; None => { let a : Array[String] = []; shown_by_key.set(k, a); a } }

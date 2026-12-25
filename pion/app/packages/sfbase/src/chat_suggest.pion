@@ -2,6 +2,7 @@ import "codec"
 import "collections"
 import "settings"
 import "signals"
+import "utf16"
 
 // What the viewer may want to say next in a chat, as its workspace's Monoid Garden suggests it (the core's
 // `chat.suggest`): asked once for each end the chat comes to, kept while the app runs so a chat left and come back to
@@ -59,6 +60,99 @@ pub fn suggested_items(v : codec::Json) -> Array[String] {
     match x {
       codec::Json::String(s) if s.trim() != "" => Some(s)
       _ => Option::None
+    }
+  })
+}
+
+/// Per-viewer per-workspace prompt suggestion preference kept in Garden (fetched through a station).
+#derive(Eq)
+pub struct SuggestPref {
+  pub loaded : Bool
+  pub available : Bool
+  pub enabled : Bool
+  pub pending : Bool
+}
+
+fn suggest_pref_key(workspace : String, me : String) -> String {
+  utf16::to_lower(me.trim()) + "\u{1}" + signals::untracked(fn() { workspace_auth_epoch(workspace) }).to_string() + "\u{1}" + workspace
+}
+
+/// Signal holding this viewer's prompt suggestion preference in `workspace`.
+pub fn suggest_pref_signal(workspace : String, me : String) -> signals::Signal[SuggestPref] {
+  let key = suggest_pref_key(workspace, me)
+  match collections::ordered_map_get_mapkey(suggest_pref_kept, key) {
+    Some(s) => s
+    Option::None => {
+      if suggest_pref_kept.length() >= suggested_most { suggest_pref_kept.clear() }
+      let s = signals::signal(SuggestPref::{ loaded: false, available: false, enabled: true, pending: false }, same=fn(a, b) { a == b })
+      suggest_pref_kept.set(key, s)
+      s
+    }
+  }
+}
+
+/// Whether reply suggestions are enabled for `me` on `station` (defaults to `true` before Settings loads it; Garden
+/// enforces opt-out server-side even before the app has fetched the preference).
+pub fn suggest_pref_enabled(station : String, me : String) -> Bool {
+  let ws = settings::workspace_of(station)
+  let _ = workspace_auth_epoch(ws)
+  suggest_pref_signal(ws, me).get().enabled
+}
+
+/// Fetch this viewer's prompt suggestion preference from Garden through `station`.
+pub fn suggest_pref_load(core : settings::Core, here : settings::Here, station : String) -> Unit {
+  if station == "" { return }
+  let sig = suggest_pref_signal(here.workspace, here.email)
+  let params = settings::obj([("station", settings::str(station))])
+  (core.call)("suggest.preference", params, fn(res) {
+    let cur = sig.untracked()
+    if cur.pending { return }
+    match res {
+      Ok(v) => {
+        let available = settings::flag(Some(v), "available")
+        let enabled = if settings::field(Some(v), "enabled") is Some(_) {
+          settings::flag(Some(v), "enabled")
+        } else {
+          true
+        }
+        sig.set(SuggestPref::{ loaded: true, available, enabled, pending: false })
+      }
+      Err(_) => sig.set(SuggestPref::{ ..cur, loaded: true, available: false })
+    }
+  })
+}
+
+/// Update this viewer's prompt suggestion preference in Garden through `station`.
+pub fn suggest_pref_set(core : settings::Core, here : settings::Here, station : String, enabled : Bool) -> Unit {
+  if station == "" { return }
+  let sig = suggest_pref_signal(here.workspace, here.email)
+  let cur = sig.untracked()
+  if cur.pending { return }
+  sig.set(SuggestPref::{ ..cur, pending: true })
+  let params = settings::obj([
+    ("station", settings::str(station)),
+    ("enabled", if enabled { codec::Json::True } else { codec::Json::False }),
+  ])
+  (core.call)("suggest.setPreference", params, fn(res) {
+    let now = sig.untracked()
+    match res {
+      Ok(v) => {
+        let available = if settings::field(Some(v), "available") is Some(_) {
+          settings::flag(Some(v), "available")
+        } else {
+          now.available
+        }
+        let saved = if settings::field(Some(v), "enabled") is Some(_) {
+          settings::flag(Some(v), "enabled")
+        } else {
+          enabled
+        }
+        sig.set(SuggestPref::{ loaded: true, available, enabled: saved, pending: false })
+      }
+      Err(e) => {
+        sig.set(SuggestPref::{ ..now, pending: false })
+        (core.say)(settings::error_text(e))
+      }
     }
   })
 }

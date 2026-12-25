@@ -512,7 +512,11 @@ pub fn uuid_of(b : Bytes) -> String {
 fn Live::said_settled(self : Live, s : Settled, kept~ : Bool = false) -> (String, Bool) {
   let unread = match self.kept { Some(k) => k.unread(); None => false }
   match s {
-    Went => (self.words(if unread { Answer::SentNew } else { Answer::Sent }), false)
+    Went => {
+      // (told that an answer wakes it: a wake that brought nothing to read, only that it can speak again, holds none back)
+      if !unread { match self.kept { Some(k) => k.rung = false; None => () } }
+      (self.words(if unread { Answer::SentNew } else { Answer::Sent }), false)
+    }
     NotYet => (self.words(Answer::Unsettled), false)
     PeerOut => (self.words(Answer::PeerNotIn), false)
     Refused => (self.words(Answer::Refused), true)

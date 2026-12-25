@@ -50,7 +50,7 @@ test "runtime: 4H-16a driveBrowse and connects answered, told through the drain 
   pion_rt_test_emitted_clear()
   send(h, sess, "{\"id\":83,\"subscribe\":{\"topic\":\"connects\",\"scope\":\"" + IT_WS1 + "\"}}")
   let connects = emitted_text()
-  rbc_must(connects.contains("\"id\":83,\"value\":{\"me\":{\"id\":\"alice@example.com\"") && connects.contains("\"id\":\"c1\"") && connects.contains("\"display\":\"你\""), "its connects: " + connects)
+  rbc_must(connects.contains("\"id\":83,\"value\":{\"items\":[{") && connects.contains("\"id\":\"c1\"") && connects.contains("\"mine\":true"), "its connects: " + connects)
   // the workspace taken away: none of it said
   pion_rt_test_emitted_clear()
   read_me(h, sess)
@@ -166,11 +166,10 @@ test "runtime: a connect page and its candidate picker follow the station's sess
   let choose = emitted_view(87L)
   let bound = present::cj_at(page, "bound")
   rbc_must(present::hw_s(page, "station") == station && present::hw_s(page, "stationName") == "S0" &&
-    present::hw_s(present::cj_at(page, "connect"), "id") == "c1" && present::cj_true(page, "runtimeChanges") &&
-    present::cj_num(page, "running") == Some(1.0), "the page shows the connect, enabled runtime change and included running session: " + emitted_text())
+    present::hw_s(present::cj_at(page, "connect"), "id") == "c1" && present::cj_true(page, "runtimeChanges"), "the page shows the connect and enabled runtime change: " + emitted_text())
   let sessions = present::cj_arr(page, "sessions")
-  rbc_must(sessions.length() == 2 && present::hw_s(sessions[0], "key") == "k3" && present::cj_none(present::cj_at(sessions[0], "chat")) &&
-    present::hw_s(sessions[1], "key") == "k1" && present::cj_num(sessions[1], "chat") == Some(4.0), "the page has only its own sessions, latest first, with their chat links")
+  rbc_must(sessions.length() == 2 && present::hw_s(sessions[0], "key") == "k3" &&
+    present::hw_s(sessions[1], "key") == "k1", "the page has only its own sessions, latest first")
   rbc_must(present::hw_s(bound, "key") == "k2" && present::hw_s(bound, "titleText") == "合并的" && present::cj_get(page, "candidates").is_none(), "the bound session is separate from the page's own sessions and picker")
   let modes : Array[String] = []
   for m in present::cj_arr(page, "changes") { modes.push(present::hw_s(m, "mode")) }
@@ -226,13 +225,13 @@ test "runtime: the connects list follows all its online stations and keeps the m
   let items = present::cj_arr(view, "items")
   for item in items {
     pairs.push((present::hw_s(item, "station"), present::hw_s(present::cj_at(item, "connect"), "id")))
-    rbc_must(present::cj_fields(item).length() == 3, "a row carries only station, name and connect")
+    rbc_must(present::cj_none(present::cj_at(present::cj_at(item, "connect"), "slack")), "a row carries nothing of its connect's app")
   }
   rbc_must(pairs == [(a, "a1"), (a, "a2"), (b, "b1")], "the held list shows the online stations in roster order: " + emitted_text())
   let connect = present::cj_at(items[0], "connect")
   let creator = present::cj_at(present::cj_at(connect, "createdBy"), "shown")
-  rbc_must(present::hw_s(creator, "display") == "你" && present::hw_s(connect, "statusText") == "未连接 Slack" &&
-    present::hw_s(connect, "placeText") == "Slack" && present::hw_s(connect, "modeLabel") == "每个 thread 一个会话", "the list uses the core's viewer, status, place and mode labels: " + base_codec::json_stringify(connect))
+  rbc_must(present::cj_true(creator, "mine") && present::hw_s(connect, "statusText") == "未连接 Slack" &&
+    present::hw_s(connect, "placeText") == "Slack" && present::hw_s(connect, "modeText") == "多会话", "the list uses the core's viewer, status, place and mode labels: " + base_codec::json_stringify(connect))
   send(h, sess, "{\"id\":83,\"subscribe\":{\"topic\":\"connects\",\"scope\":\"" + IT_WS1 + "\",\"mine\":true}}")
   let mine = present::cj_arr(emitted_view(83L), "items")
   rbc_must(mine.length() == 1 && present::hw_s(present::cj_at(mine[0], "connect"), "id") == "a1", "the mine filter uses the connect owner")

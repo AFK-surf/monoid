@@ -399,45 +399,79 @@ jobs:
             pion/plugin_sdk
             pion/tools/codecgen
       - uses: ./.github/actions/node
-      - name: Try reuse merge_group station-pion artifact
+      - name: Try reuse merge_group Pion reader/station archives
         id: mq-station-pion
-        if: (matrix.target == 'linux-x64' || matrix.target == 'linux-arm64') && contains(matrix.parts, format('station-pion:{0}', matrix.target))
+        if: (matrix.target == 'linux-x64' || matrix.target == 'linux-arm64' || matrix.target == 'win32-x64' || matrix.target == 'win32-arm64') && (contains(matrix.parts, format('station-pion:{0}', matrix.target)) || contains(matrix.parts, format('pion-reader:{0}', matrix.target)))
+        continue-on-error: true
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          PARTS: ${{ matrix.parts }}
+          TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          key="$(node scripts/native.ts key station-pion "${{ matrix.target }}")"
-          python3 scripts/ci_mq_native_artifact.py fetch \
-            --part station-pion \
-            --target "${{ matrix.target }}" \
-            --native-key "$key" \
-            --inbox-dir "$RUNNER_TEMP/mq-native-inbox" \
-            --timeout 30 \
-            --github-output "$GITHUB_OUTPUT"
-      - if: ${{ !(steps.mq-station-pion.outputs.hit == 'true' && matrix.parts == format('station-pion:{0}', matrix.target)) }}
+          any_hit=false
+          all_hit=true
+          read -ra parts <<< "$PARTS"
+          if [ "${#parts[@]}" -eq 0 ]; then all_hit=false; fi
+          for tok in "${parts[@]}"; do
+            part="${tok%%:*}"
+            case "$part" in
+              station-pion|pion-reader)
+                if (( JOB_END - $(date +%s) < 60 )); then
+                  all_hit=false
+                  break
+                fi
+                if ! key="$(node scripts/native.ts key "$part" "$TARGET")"; then
+                  all_hit=false
+                  continue
+                fi
+                out="$(mktemp)"
+                python3 scripts/ci_mq_native_artifact.py fetch \
+                  --part "$part" \
+                  --target "$TARGET" \
+                  --native-key "$key" \
+                  --inbox-dir "$RUNNER_TEMP/mq-native-inbox" \
+                  --timeout 15 \
+                  --github-output "$out" || true
+                if grep -qx 'hit=true' "$out"; then
+                  any_hit=true
+                else
+                  all_hit=false
+                fi
+                rm -f "$out"
+                ;;
+              *)
+                all_hit=false
+                ;;
+            esac
+          done
+          echo "hit=$any_hit" >> "$GITHUB_OUTPUT"
+          echo "all_hit=$all_hit" >> "$GITHUB_OUTPUT"
+      - if: steps.mq-station-pion.outputs.all_hit != 'true'
         uses: ./.github/actions/setup-native-linux
         with:
           parts: ${{ matrix.parts }}
       - name: Restore Pion toolchain cache
-        if: ${{ !(steps.mq-station-pion.outputs.hit == 'true' && matrix.parts == format('station-pion:{0}', matrix.target)) }}
+        if: steps.mq-station-pion.outputs.all_hit != 'true'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
           restore-keys: pion-station-toolchain-linux-x64-v1-
       - id: pion-cas
-        if: ${{ !(steps.mq-station-pion.outputs.hit == 'true' && matrix.parts == format('station-pion:{0}', matrix.target)) }}
+        if: steps.mq-station-pion.outputs.all_hit != 'true'
         uses: ./.github/actions/pion-cas
         with: { slot: "${{ matrix.cas_slot }}" }
       - name: Restore Zig cache (reader)
-        if: ${{ !(steps.mq-station-pion.outputs.hit == 'true' && matrix.parts == format('station-pion:{0}', matrix.target)) }}
+        if: steps.mq-station-pion.outputs.all_hit != 'true'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/zig
           key: native-zig-cache-v1-${{ matrix.target }}-reader-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
           restore-keys: native-zig-cache-v1-${{ matrix.target }}-reader-
       - name: Build and publish Pion reader/station archives
+        id: build
         env:
           GH_TOKEN: ${{ github.token }}
           PION_TOKEN: ${{ secrets.PION_TOKEN }}

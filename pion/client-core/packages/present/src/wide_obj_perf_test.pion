@@ -94,7 +94,7 @@ test "connects_view: 500+ stations preserve platform key order, overwrite duplic
   let stations : Array[ConnectsStation] = []
   for i in 0..<520 {
     let ov = if i % 5 == 0 {
-      // Default ["slack", "feishu"] -> omitted from stationPlatforms
+      // Default ["slack", "feishu"] -> not said
       base_codec::json_obj([
         ("platforms", base_codec::json_arr([base_codec::json_str("slack"), base_codec::json_str("feishu")])),
         ("connects", base_codec::json_arr([])),
@@ -124,15 +124,12 @@ test "connects_view: 500+ stations preserve platform key order, overwrite duplic
     ])),
     refused: None,
   })
-  let clock = PresentClock::{ now: 1700000000000L, offset_min: 0, lang: "en", origin: "https://app.monoid.build" }
-  let view = connects_view(stations, Some("lin@example.com"), views::Members::none(), false, clock)
-  let sp = cj_at(view, "stationPlatforms")
-  let pfs = cj_fields(sp)
+  let pfs = connects_view(stations, Some("lin@example.com"), views::Members::none(), false, "en").offered.items
   // 520 - 104 (multiples of 5) = 416 distinct non-plain stations
-  wo_must(pfs.length() == 416, "expected 416 stationPlatforms entries, got " + pfs.length().to_string())
-  wo_must(pfs[0].0 == "ws1/st1", "first stationPlatform is ws1/st1")
-  wo_must(pfs[1].0 == "ws1/st2", "second stationPlatform is ws1/st2")
-  wo_must(pfs[415].0 == "ws1/st519", "last stationPlatform is ws1/st519")
-  let st1_ps = match pfs[0].1 { base_codec::Json::Arr(xs) => xs; _ => [] }
-  wo_must(st1_ps.length() == 1 && cj_text_of(st1_ps[0]) == Some("feishu"), "duplicate ws1/st1 overwritten in place")
+  wo_must(pfs.length() == 416, "expected 416 stations, got " + pfs.length().to_string())
+  wo_must(pfs[0].station == "ws1/st1", "first station is ws1/st1")
+  wo_must(pfs[1].station == "ws1/st2", "second station is ws1/st2")
+  wo_must(pfs[415].station == "ws1/st519", "last station is ws1/st519")
+  let st1_ps = pfs[0].platforms.items
+  wo_must(st1_ps.length() == 1 && st1_ps[0] == "feishu", "duplicate ws1/st1 overwritten in place")
 }
