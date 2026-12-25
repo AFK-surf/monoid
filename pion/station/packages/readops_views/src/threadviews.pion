@@ -408,8 +408,8 @@ fn list_threads(
   let eff_mine = match mine_email {
     Some(m) => m
     None => match visible_to {
-      Some(v) => match readops_core::accounts_of(db) {
-        Ok(a) => a.viewer(v)
+      Some(v) => match readops_core::viewer_account_email(db, v) {
+        Ok(e) => e
         Err(e) => return Err(readops_core::ReadError::Sql(e))
       }
       None => viewer
@@ -1294,7 +1294,7 @@ fn thread_views(
     Some(base_codec::Json::Str(e)) => e
     _ => ""
   }
-  let mine_email = known.accounts()?.viewer(viewer)
+  let mine_email = known.viewer_email(viewer)?
   let (visible, wanted, more) = match list_threads(db, email, session, None, Some(viewer), true, include_archived, page=page, mine_email=Some(mine_email)) {
     Ok(vs) => vs
     Err(e) => return Err(e)
@@ -1666,7 +1666,7 @@ pub fn thread_of(
     _ => ""
   }
   let known = readops_core::Known::of(db, client, data, sep, ask)
-  let mine_email = known.accounts()?.viewer(viewer)
+  let mine_email = known.viewer_email(viewer)?
   let (listed, _, _) = match list_threads(db, email, None, Some(n), None, false, true, mine_email=Some(mine_email)) {
     Ok(ls) => ls
     Err(e) => return Err(e)

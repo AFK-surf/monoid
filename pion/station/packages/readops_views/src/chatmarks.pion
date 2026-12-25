@@ -918,8 +918,8 @@ pub fn chat_marks(
   }
   // store.ts `dismissed` and `keptChats` of these chats, the viewer's: read by each chat's id (never the viewer's
   // whole history), "thread:n" for each dismissed, in the order of the chats.
-  let mine_email = match readops_core::accounts_of(db) {
-    Ok(a) => a.viewer(viewer)
+  let mine_email = match readops_core::viewer_account_email(db, viewer) {
+    Ok(e) => e
     Err(e) => return Err(readops_core::ReadError::Sql(e))
   }
   let (kept_list, dismissed_list, dismissed) = match dismissed_kept(db, email, ids) {
