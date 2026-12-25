@@ -169,6 +169,15 @@ test "a quota in a line names only the window running low; an allowance with cre
   cpt_must(spent_until(cpj("{\"state\":\"ok\"," + full + ",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"0 / 300\",\"overage\":false}}"), 0L) == Some(1800000000000.0), "no additional budget")
 }
 
+test "overage_credits accepts string and positive finite numeric balance" {
+  cpt_must(overage_credits(cpj("{\"state\":\"ok\",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"$12.50\"}}")), "string balance")
+  cpt_must(overage_credits(cpj("{\"state\":\"ok\",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":12.5}}")), "numeric balance")
+  cpt_must(!overage_credits(cpj("{\"state\":\"ok\",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":0}}")), "zero numeric balance")
+  cpt_must(!overage_credits(cpj("{\"state\":\"ok\",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":-1}}")), "negative numeric balance")
+  cpt_must(!overage_credits(cpj("{\"state\":\"ok\",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"5 / 300\"}}")), "ratio balance rejected")
+  cpt_must(overage_credits(cpj("{\"state\":\"ok\",\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"0 / 300\",\"overage\":true}}")), "overage flag")
+}
+
 test "frequent configurations keep Ultrafast apart; Claude's terminal mode offered only where the station runs it" {
   let option = cpj_arr("[{\"model\":\"gpt-6-astra\",\"name\":\"GPT-6 Astra\",\"runtimes\":[\"codex\"]}]")
   let mut history : Array[base_codec::Json] = []

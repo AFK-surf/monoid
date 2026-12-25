@@ -3,6 +3,7 @@ import "station_common"
 // cooldowns, and profile selection / failover with local + cross-station
 // `maxConcurrentSessions` slot coordination.
 
+import "account_rules"
 import "base_codec"
 import "crypto"
 
@@ -294,37 +295,7 @@ pub fn quota_within_windows(quota : Option[ProfileQuota], now_ms : Int64) -> Boo
 }
 
 fn parse_positive_credit_balance(raw : String) -> Bool {
-  if station_common::str_contains(raw, "/") {
-    return false
-  }
-  let mut s = station_common::trim_ascii(raw)
-  if station_common::str_has_prefix(s, "$") {
-    s = station_common::trim_ascii(str_slice_bytes(s, 1, s.to_bytes().length()))
-  }
-  if s == "" {
-    return false
-  }
-  let bs = s.to_bytes()
-  let mut seen_dot = false
-  let mut seen_digit = false
-  let mut seen_nonzero = false
-  for i in 0..<bs.length() {
-    let c = bs[i].to_int() & 0xFF
-    if c == 46 {
-      if seen_dot {
-        return false
-      }
-      seen_dot = true
-    } else if c >= 48 && c <= 57 {
-      seen_digit = true
-      if c > 48 {
-        seen_nonzero = true
-      }
-    } else {
-      return false
-    }
-  }
-  seen_digit && seen_nonzero
+  account_rules::parse_positive_credit_balance(raw)
 }
 
 pub fn quota_overage_credits(quota : Option[ProfileQuota]) -> Bool {

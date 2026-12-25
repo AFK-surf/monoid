@@ -3,6 +3,7 @@
 // `contextSteps`, `contextWindow`, `effortDefault`, `subsetEfforts`, `quotaFor`, `spentUntil`, `overageCredits`,
 // `quotaLine`, `spentView`, `sourced`, `borrowable`, `lends`).
 
+import "account_rules"
 import "base_codec"
 import "i18n"
 
@@ -936,34 +937,7 @@ pub fn quota_for(quota : base_codec::Json, m : Option[String]) -> base_codec::Js
 
 /// `overageCredits`: whether a subscription's allowance reports usable credits past its windows.
 pub fn overage_credits(quota : base_codec::Json) -> Bool {
-  if cj_string(quota, "state") != Some("ok") {
-    return false
-  }
-  let c = cj_at(quota, "credits")
-  if !cj_is_obj(c) || !cj_true(c, "hasCredits") {
-    return false
-  }
-  if cj_true(c, "unlimited") || cj_true(c, "overage") {
-    return true
-  }
-  let bal = match cj_string(c, "balance") {
-    Some(b) => b
-    None => return false
-  }
-  if bal.contains("/") {
-    return false
-  }
-  let mut cleaned = bal.trim()
-  if cleaned.starts_with("$") {
-    cleaned = cleaned.slice(1, cleaned.length())
-  }
-  if cleaned.length() == 0 {
-    return false
-  }
-  match base_codec::json_parse(cleaned) {
-    base_codec::JsonParseResult::Ok(base_codec::Json::Num(n, _)) => n > 0.0 && n < CH_FOREVER
-    _ => false
-  }
+  account_rules::overage_credits_json(quota)
 }
 
 /// `spentUntil`: when an allowance with a window used up can be run on again; `None` when nothing is used up or

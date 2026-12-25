@@ -3,6 +3,7 @@
 - Keep the lock and vault rules pure. Native and wasm32 use the same Pion packages without `World`.
   The pairing code (`packages/pair/AGENTS.md`) uses the crypto dependency pinned in `pion.lock`.
 - `packages/usage_summary` shares the pure usage rollup between Station and Client Core. Pass calendar functions in from the caller.
+- `packages/account_rules` shares pure account eligibility, stuck-reason classification, overage-credit parsing, and quota-window rules between Station and Client Core (only `base_codec`, zero `World`/IO). Pass `profile_quota` and `team_refuses` callbacks in from the caller.
 - Rebuild and commit the Wasm module and its runtime with `bash pion/rules/build.sh` when the rules change.
   Node preloads the compiled module at startup through `shared/rules-runtime.ts`. Workers pass a compiled module to
   `initWasm`. Keep file access and random calls out of Worker module evaluation. Instantiate only on first use.

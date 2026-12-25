@@ -2,6 +2,7 @@
 // that station with the model (`session.handoff` with `settings`), a new chat begun there. Neither shares an account,
 // so any member may, where borrowing (`choose_borrow`) is for owners and admins.
 
+import "account_rules"
 import "base_codec"
 import "i18n"
 import "present"
@@ -17,7 +18,7 @@ fn ClientCore::choose_elsewhere_route(self : ClientCore, station : String, o : p
     present::ChooseOf::New => Some(("start", false))
     present::ChooseOf::Session(key) => {
       let s = match self.agent_session(station, key) { Some(x) => x; None => return None }
-      if !switch_station_is_native(cj_string(s, "connect").unwrap_or("")) || !present::cj_none(present::cj_at(s, "archivedAt")) { return None }
+      if !account_rules::is_native_connect(cj_string(s, "connect").unwrap_or("")) || !present::cj_none(present::cj_at(s, "archivedAt")) { return None }
       if !store::station_moves_with_model(self.choose_overview_or_null(station)) { return None }
       Some(("move", present::cj_true(s, "running") || session_state::raw_session(s).at_work()))
     }
