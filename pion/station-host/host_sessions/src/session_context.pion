@@ -616,11 +616,12 @@ fn context_cleared(db : sql_db::Db, owner : TurnOwner, key : String, read_back :
 // sign-in as a turn's would be. Nothing where one runs or is warm already, the session is archived, held or busy, or
 // its runtime's process is a turn's own.
 // `left_only`: a runner left running alone is taken up, none started (`settle_background`). `waiting`: whether
-// what that needs is not ready yet (its login being read or renewed, the chat held, a turn of it, its runner looked for).
+// what that needs is not ready yet (its login being read or renewed, the chat held, a turn of it, its runner looked for,
+// a process that holds messages unread).
 fn warm_now(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, key : String, left_only~ : Bool = false, waiting~ : Array[Bool] = [false]) -> Result[Unit,String] {
   // (none kept warm here: one started would only be ended again, `trim_warm_runners`)
   if owner.warm_count <= 0 && !left_only { return Ok(()) }
-  if owner.active.contains(key) || owner.warm.contains(key) || owner.rooms.held(key) || has_suspended_turn(owner, key) { waiting[0] = true; return Ok(()) }
+  if owner.active.contains(key) || owner.warm.contains(key) || owner.rooms.held(key) || has_suspended_turn(owner, key) || owner.failover.held_runners.contains(key) { waiting[0] = true; return Ok(()) }
   let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL",[base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     Ok(None) => return Ok(())

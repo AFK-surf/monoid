@@ -583,6 +583,7 @@ fn pending_batches_read(
   bots : Map[String, (String, String)] = Map::new(),
   data~ : String = "",
   people~ : Option[host_connects::PeopleNames] = None,
+  held~ : Map[String, HeldRunner] = Map::new(),
 ) -> Result[(Array[InputBatch], Bool), sql_db::SqlError] {
   db.savepoint_swallow_err(
     "pending_batches_read",
@@ -652,6 +653,7 @@ fn pending_batches_read(
           }
         }
       }
+      let with_process = if has_pending { written_steers_with(sp_db, held)? } else { Map::new() }
       let by_key : Map[String,InputBatch] = Map::new()
       let ordered : Array[InputBatch] = []
       for key in keys {
@@ -695,7 +697,7 @@ fn pending_batches_read(
             j = j + 1
             (r, None)
           }
-          if in_flight_row(active.get(key), row, !is_said) { continue }
+          if in_flight_row(active.get(key), row, !is_said) || with_process.contains(written_ref_key(base_codec::json_str(key), if is_said { 0 } else { 1 }, row)) { continue }
           let batch = match by_key.get(key) {
             Some(b) => b
             None => {
@@ -759,8 +761,8 @@ fn pending_batches_read(
   )
 }
 
-fn pending_batches(db : sql_db::Db, notices : InboxNotices, bots : Map[String, (String, String)] = Map::new(), data~ : String = "", people~ : Option[host_connects::PeopleNames] = None) -> Result[Array[InputBatch],sql_db::SqlError] {
-  let (batches, _) = pending_batches_read(db, notices, bots=bots, data=data, people=people)?
+fn pending_batches(db : sql_db::Db, notices : InboxNotices, bots : Map[String, (String, String)] = Map::new(), data~ : String = "", people~ : Option[host_connects::PeopleNames] = None, held~ : Map[String, HeldRunner] = Map::new()) -> Result[Array[InputBatch],sql_db::SqlError] {
+  let (batches, _) = pending_batches_read(db, notices, bots=bots, data=data, people=people, held~)?
   Ok(batches)
 }
 
@@ -886,7 +888,7 @@ fn deliver_pending_prepare(
   start_prep : (String, host_runtime::CancelToken, host_runtime::Mailbox[Request]) -> Unit,
 ) -> Result[Array[InputBatch], String] {
   owner.borrow.reconcile_slots(owner)
-  let (batches, has_unprepared) = match pending_batches_read(db, owner.notices, active=owner.active, bots=owner.connect_bots, data=owner.data, people=owner.people) {
+  let (batches, has_unprepared) = match pending_batches_read(db, owner.notices, active=owner.active, bots=owner.connect_bots, data=owner.data, people=owner.people, held=owner.failover.held_runners) {
     Ok(v) => v
     Err(err) => return Err(err.message)
   }
@@ -1000,6 +1002,8 @@ fn deliver_pending_with(
     match running { Some(r) if !r.can_send_batch() => continue; _ => () }
     // (a turn being stopped is given nothing more: what came after waits for the next one)
     if running.is_some() && owner.stopping.contains(key) { continue }
+    // (nothing begins beside a process that may act on what it holds unread; asked again as it is over: written_held.pion)
+    if running.is_none() && owner.failover.held_runners.contains(key) { continue }
     let rt = text_column(row, "runtime")
     if rt != "claude" && rt != "codex" && !is_acp_runtime(rt) && !is_bridge_wire_runtime(rt) { continue }
     let prof_id = text_column(row, "profile")

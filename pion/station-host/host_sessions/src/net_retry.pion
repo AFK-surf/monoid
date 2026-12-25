@@ -367,7 +367,7 @@ fn net_redeliver_due(owner : TurnOwner, now_mono_ms : Int64) -> Array[String] {
     let gone : Array[String] = []
     for rk in m.keys() {
       match m.get(rk) {
-        Some(r) if rk.starts_with(prefix) && r.due_mono_ms <= now_mono_ms && !owner.rooms.held(r.key) => {
+        Some(r) if rk.starts_with(prefix) && r.due_mono_ms <= now_mono_ms && !begins_held(owner, r.key) => {
           due.push(r.key)
           gone.push(rk)
         }
@@ -394,7 +394,7 @@ fn net_redeliver_delay_ms(owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
   NET_REDELIVER.with_lock(fn(m : Map[String, NetRedeliver]) -> Unit {
     for rk in m.keys() {
       match m.get(rk) {
-        Some(r) if rk.starts_with(prefix) && !owner.rooms.held(r.key) => {
+        Some(r) if rk.starts_with(prefix) && !begins_held(owner, r.key) => {
           let left = r.due_mono_ms - now_mono_ms
           let d = if left > 0L { left } else { 0L }
           if best < 0L || d < best { best = d }
