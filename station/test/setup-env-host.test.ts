@@ -35,14 +35,24 @@ test("a host station's own variables are gone before any test reads them", () =>
   for (const key of Object.keys(host)) assert.equal(seen[key], null, `${key} reached the test`);
 });
 
-test("a restrictive host umask (077) is reset to 022 before tests create files", { skip: process.platform === "win32" ? "no POSIX umask" : false }, () => {
+test("a restrictive host umask (077) is reset to 022 before tests create files and worker threads still start", { skip: process.platform === "win32" ? "no POSIX umask" : false }, () => {
   const dir = mkdtempSync(join(tmpdir(), "setup-env-umask-"));
   const out = join(dir, "probe.txt");
+  const workerOut = join(dir, "worker-probe.txt");
   try {
-    execFileSync("sh", ["-c", `umask 077 && exec "$1" --import "$2" -e 'require("node:fs").writeFileSync(process.argv[1], "ok")' "$3"`, "sh", process.execPath, setup, out], {
-      stdio: "ignore",
+    const script = [
+      `const fs = require("node:fs");`,
+      `const { Worker } = require("node:worker_threads");`,
+      `fs.writeFileSync(process.argv[1], "ok");`,
+      `const w = new Worker('require("node:fs").writeFileSync(require("node:worker_threads").workerData, "ok")', { eval: true, workerData: process.argv[2] });`,
+      `w.on("error", (e) => { console.error(e); process.exit(1); });`,
+      `w.on("exit", (code) => { if (code !== 0) process.exit(code); });`,
+    ].join(" ");
+    execFileSync("sh", ["-c", `umask 077 && exec "$1" --import "$2" -e "$3" "$4" "$5"`, "sh", process.execPath, setup, script, out, workerOut], {
+      stdio: "inherit",
     });
     assert.equal(statSync(out).mode & 0o777, 0o644, "file created under setup-env.mjs must not inherit host umask 077");
+    assert.equal(statSync(workerOut).mode & 0o777, 0o644, "worker thread under setup-env.mjs must start cleanly and share umask 022");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
