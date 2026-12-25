@@ -272,6 +272,8 @@ interface ClientOptions {
    * Google's sign-in, 2026-10-09).
    */
   endWithPage?: boolean;
+  /** Runs once when `close()` retires this client, e.g. to detach page lifecycle listeners. */
+  onClose?: () => void;
 }
 
 // A worker that keeps failing (a broken build, a panic on start) is retried
@@ -284,6 +286,7 @@ export class CoreClient {
   readonly #open: Opener;
   readonly #schedule: (ms: number, run: () => void) => void;
   readonly #onFault: (error: Error) => void;
+  readonly #onClose: (() => void) | undefined;
   #channel: Channel | null = null;
   #nextId = 1;
   readonly #calls = new Map<number, Pending>();
@@ -291,6 +294,7 @@ export class CoreClient {
   /** Calls made while the worker is being replaced, sent once it is up. */
   #queue: unknown[] = [];
   #failures = 0;
+  #retryGen = 0;
   #closed = false;
   /** The current channel has answered: it was up, so silence from it means something. */
   #up = false;
@@ -317,6 +321,7 @@ export class CoreClient {
     this.#open = open;
     this.#schedule = options.schedule ?? ((ms, run) => void setTimeout(run, ms));
     this.#onFault = options.onFault ?? (() => undefined);
+    this.#onClose = options.onClose;
     this.#endWithPage = options.endWithPage ?? false;
     this.#connect();
   }
@@ -404,7 +409,7 @@ export class CoreClient {
     // While the worker is being replaced, #connect subscribes everything anew.
     if (this.#channel) this.#post({ id, subscribe: topic, keyed: true });
     return () => {
-      if (this.#subs.delete(id) && this.#channel) this.#post({ id, unsubscribe: true });
+      if (this.#subs.delete(id) && this.#channel) this.#tryPost({ id, unsubscribe: true });
     };
   }
 
@@ -420,13 +425,18 @@ export class CoreClient {
 
   /** The page is going away (or into the back/forward cache): the worker drops this client, or ends (`endWithPage`). */
   suspend(reason: "leave" | "freeze" = "leave"): void {
+    if (this.#closed) return;
     if (this.#channel) {
-      if (reason === "leave" || !this.#endWithPage) this.#post({ bye: true });
+      if (reason === "leave" || !this.#endWithPage) this.#tryPost({ bye: true });
       if (!this.#endWithPage) return;
-      this.#channel.close();
+      const channel = this.#channel;
       this.#channel = null;
+      try { channel.close(); } catch { /* channel is already being torn down */ }
     }
-    if (this.#endWithPage) this.#left = reason;
+    if (this.#endWithPage) {
+      this.#left = reason;
+      this.#retryGen++;
+    }
   }
 
   /**
@@ -434,10 +444,11 @@ export class CoreClient {
    * subscribe again. Calls in flight were lost with the old client.
    */
   resume(): void {
+    if (this.#closed) return;
     if (this.#left) return this.#back();
     this.#invalidateConnectionState();
     this.#rejectCalls(t("web-main.core.resumed"));
-    if (this.#channel) for (const [id, sub] of this.#subs) this.#post({ id, subscribe: sub.topic, keyed: true });
+    if (this.#channel) this.#resubscribeAll();
     this.#refocus();
   }
 
@@ -469,7 +480,7 @@ export class CoreClient {
     this.#schedule(WAKE_ANSWER_MS, () => {
       if (this.#channel !== channel || this.#heard !== heard) return;
       // A worker only frozen longer than this, not gone, drops this page's client rather than keep it.
-      this.#post({ bye: true });
+      this.#tryPost({ bye: true });
       this.#restart(t("web-main.core.wakeSilent"));
     });
   }
@@ -495,15 +506,19 @@ export class CoreClient {
   }
 
   close(): void {
+    if (this.#closed) return;
     this.#closed = true;
+    this.#retryGen++;
     this.#rejectCalls(t("web-main.core.closed"));
     this.#subs.clear();
-    this.#channel?.close();
+    const channel = this.#channel;
     this.#channel = null;
+    try { channel?.close(); } finally { this.#onClose?.(); }
   }
 
   #connect(): void {
     if (this.#closed || this.#left || this.#channel) return;
+    this.#retryGen++;
     let channel: Channel | null = null;
     // Late news from a channel already replaced is ignored.
     const current = () => channel !== null && channel === this.#channel;
@@ -521,7 +536,7 @@ export class CoreClient {
     this.#channel = channel;
     this.#up = false;
     this.#authConn = 0;
-    for (const [id, sub] of this.#subs) this.#post({ id, subscribe: sub.topic, keyed: true });
+    this.#resubscribeAll();
     const queued = this.#queue;
     this.#queue = [];
     for (const message of queued) this.#post(message);
@@ -827,8 +842,9 @@ export class CoreClient {
   #restart(reason: string): void {
     console.error("still.fail core: worker failed:", reason);
     this.#onFault(Object.assign(new Error(reason), { name: "CoreFailed" }));
-    this.#channel?.close();
+    const channel = this.#channel;
     this.#channel = null;
+    try { channel?.close(); } catch { /* channel is already failed */ }
     this.#invalidateConnectionState();
     // Whether they ran is unknown: the caller decides whether to try again.
     this.#rejectCalls(t("web-main.core.restarted"));
@@ -838,7 +854,10 @@ export class CoreClient {
   #retry(): void {
     const ms = RETRY_MS[Math.min(this.#failures, RETRY_MS.length - 1)] ?? 0;
     this.#failures++;
-    this.#schedule(ms, () => this.#connect());
+    const gen = ++this.#retryGen;
+    this.#schedule(ms, () => {
+      if (gen === this.#retryGen) this.#connect();
+    });
   }
 
   #rejectCalls(message: string): void {
@@ -852,6 +871,25 @@ export class CoreClient {
   #send(message: unknown): void {
     if (this.#channel) this.#post(message);
     else this.#queue.push(message);
+  }
+
+  #tryPost(message: unknown): void {
+    try {
+      this.#channel?.post(message);
+    } catch {
+      // Best-effort teardown or unsubscribe notice on a broken or closing worker channel.
+    }
+  }
+
+  #resubscribeAll(): void {
+    for (const [id, sub] of this.#subs) {
+      if (!this.#channel) break;
+      try {
+        this.#channel.post({ id, subscribe: sub.topic, keyed: true });
+      } catch (error) {
+        sub.onError(new CoreError({ code: "core_post_failed", message: error instanceof Error ? error.message : String(error) }));
+      }
+    }
   }
 
   #post(message: unknown): void {
@@ -969,7 +1007,17 @@ function same(a: ChatShown, b: ChatShown): boolean {
 
 /** Starts (or joins) the core and keeps the page's client in step with the page's lifecycle. */
 export function connectCore(): CoreClient {
-  const client = new CoreClient(workerOpener(), { onFault: (error) => console.error("still.fail core:", error), endWithPage: true });
+  const events = new AbortController();
+  const { signal } = events;
+  const client = new CoreClient(workerOpener(), {
+    onFault: (error) => console.error("still.fail core:", error),
+    endWithPage: true,
+    onClose: () => events.abort(),
+  });
+  const withSignal = (target: Pick<EventTarget, "addEventListener">): Pick<EventTarget, "addEventListener"> => ({
+    addEventListener: (type, listener, opts) =>
+      target.addEventListener(type, listener, typeof opts === "object" && opts !== null ? { ...opts, signal } : { capture: Boolean(opts), signal }),
+  });
   // Hidden since when (wall clock: a frozen page's monotonic clock may stand still).
   let hidden = document.visibilityState === "hidden" ? Date.now() : null;
   const back = () => {
@@ -978,7 +1026,7 @@ export function connectCore(): CoreClient {
     hidden = null;
     client.wake(away);
   };
-  const suspended = pageLife(globalThis, document, {
+  const suspended = pageLife(withSignal(globalThis), withSignal(document), {
     leave: () => client.suspend(),
     suspend: () => client.suspend("freeze"),
     resume: () => {
@@ -986,18 +1034,18 @@ export function connectCore(): CoreClient {
       if (document.visibilityState === "visible") back();
     },
   });
-  addEventListener("pageshow", back);
+  addEventListener("pageshow", back, { signal });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") hidden ??= Date.now();
     else back();
-  });
+  }, { signal });
   // In view, and looked at: what is read and which notices this page leaves out follow (client/core-ts/src/attend.ts).
   const attend = () => void client.focus({ visible: document.visibilityState === "visible", focused: document.hasFocus() }).catch(() => undefined);
   attend();
-  document.addEventListener("visibilitychange", attend);
-  addEventListener("focus", attend);
-  addEventListener("blur", attend);
-  addEventListener("online", () => client.networkChanged());
+  document.addEventListener("visibilitychange", attend, { signal });
+  addEventListener("focus", attend, { signal });
+  addEventListener("blur", attend, { signal });
+  addEventListener("online", () => client.networkChanged(), { signal });
   // Another network with no time offline between (Wi-Fi to mobile data): only where the browser says which kind it is
   // on (Chrome on Android); its other changes (speed, round trip) are the same network.
   const connection = (navigator as { connection?: EventTarget & { type?: string } }).connection;
@@ -1008,6 +1056,6 @@ export function connectCore(): CoreClient {
     const was = kind;
     kind = now;
     if (was !== undefined && now !== undefined && now !== "none") client.networkChanged();
-  });
+  }, { signal });
   return client;
 }
