@@ -122,6 +122,18 @@ fn rig_outbox_delete(db : sqlite_ffi::Db, n : Int64) -> Unit {
   }
 }
 
+fn rig_outbox_delete_if_body(db : sqlite_ffi::Db, n : Int64, expected_body : String) -> Unit {
+  match db.prepare("DELETE FROM rig_outbox WHERE n = ?1 AND body = ?2") {
+    Ok(s) => {
+      let _ = s.bind_int64(1, n)
+      let _ = s.bind_text(2, expected_body)
+      let _ = s.step()
+      s.finalize()
+    }
+    Err(_) => ()
+  }
+}
+
 fn rig_outbox_has_added(db : sqlite_ffi::Db, ws : String, rig : String) -> Bool {
   ensure_rig_outbox_schema(db)
   let stmt = match db.prepare("SELECT 1 FROM rig_outbox WHERE ws = ?1 AND rig = ?2 AND kind = 'added' LIMIT 1") {

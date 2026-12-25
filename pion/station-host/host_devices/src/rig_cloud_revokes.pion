@@ -289,7 +289,6 @@ fn rig_cloud_revoke_queue_with(
 
 fn rig_cloud_revoke_sync_known_workspaces(
   rigs : Map[String, RigState],
-  rev_seq : Int64,
   state : RigCloudRevokeState,
 ) -> Bool {
   let current : Map[String, Bool] = Map::new()
@@ -307,7 +306,6 @@ fn rig_cloud_revoke_sync_known_workspaces(
   }
   state.known_rig_workspaces.clear()
   for ws in current.keys() { state.known_rig_workspaces.set(ws, true) }
-  let _ = rev_seq
   if added { state.needs_full_sync = true }
   added
 }
@@ -360,7 +358,7 @@ fn rig_cloud_revoke_on_open_with(
   state.inflight.clear()
   state.retries.clear()
   rig_cloud_revoke_replay_all_with(store, state, now_ms, send_fn)
-  let _ = rig_cloud_revoke_sync_known_workspaces(rigs, rig_mod.grants.rev_seq(), state)
+  let _ = rig_cloud_revoke_sync_known_workspaces(rigs, state)
   if state.needs_full_sync {
     rig_cloud_revoke_send_sync_with(rigs, rig_mod, state, 0L, true, now_ms, send_fn)
   } else {
@@ -757,7 +755,7 @@ fn rig_cloud_revoke_resync_with(
   now_ms : Int64,
   send_fn : (String) -> Bool,
 ) -> Unit {
-  let added = rig_cloud_revoke_sync_known_workspaces(rigs, rig_mod.grants.rev_seq(), state)
+  let added = rig_cloud_revoke_sync_known_workspaces(rigs, state)
   if added {
     state.rig_synced_on_conn = false
     rig_cloud_revoke_send_sync_with(rigs, rig_mod, state, 0L, state.needs_full_sync, now_ms, send_fn)

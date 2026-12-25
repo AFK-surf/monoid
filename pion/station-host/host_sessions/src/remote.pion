@@ -575,24 +575,9 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
     }
     return
   }
-  if req.method() == "rig.revoke.carry" && !is_rig_ws {
-    let plane = match self.plane { Some(p) => p; None => { req.answer(Err("mesh unavailable")); return } }
-    let svc = match self.devices { Some(d) => d; None => { req.answer(Err("devices unavailable")); return } }
-    let job = RigRevokeCarryJob::{
-      plane: plane,
-      svc: svc.clone(),
-      req: req,
-    }
-    if !waits.submit(Job::RigRevokeCarry(job)) {
-      req.answer(Err(if waits.stopped.load() != 0 { "station stopping" } else { "station busy" }))
-    }
-    return
-  }
+  if req.method() == "rig.revoke.carry" && !is_rig_ws { serve_rig_revoke_carry(self.plane, self.devices, req, waits); return }
   if (req.method() == "rig.hello" || req.method() == "rig.changed") && !is_rig_ws {
-    match self.devices {
-      Some(devs) => devs.on_rig_heard(req.workspace, req.peer, req.request)
-      None => ()
-    }
+    if let Some(devs) = self.devices { devs.on_rig_heard(req.workspace, req.peer, req.request) }
     req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)))
     return
   }
@@ -1063,50 +1048,5 @@ fn RigAddJob::run(self : RigAddJob) -> Unit {
       Ok(_) => req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("vouched", base_codec::json_bool(true))]), None)))
       Err((_, why)) => req.answer(Err(why))
     }
-  }
-}
-
-struct RigRevokeCarryJob {
-  plane : host_mesh::PlaneInbox
-  svc : host_devices::DevicesService
-  req : host_mesh::PeerRequest
-}
-
-fn RigRevokeCarryJob::run(self : RigRevokeCarryJob) -> Unit {
-  let req = self.req
-  if req.request.to_bytes().length() > RIG_SIGNED_MAX {
-    req.answer(Err("too large"))
-    return
-  }
-  let parsed = match base_codec::json_parse(req.request) {
-    Ok(v) => v
-    Err(_) => { req.answer(Err("invalid request")); return }
-  }
-  let rig_id = field(parsed, "rig")
-  let signed_v = prop(parsed, "signed")
-  if rig_id == "" || (signed_v is Null) {
-    req.answer(Err("not a rig's revoke"))
-    return
-  }
-  let signed_json = base_codec::json_stringify(signed_v)
-  let chain_opt : Option[String] = match prop(parsed, "chain") {
-    Null => None
-    c => Some(base_codec::json_stringify(c))
-  }
-  let req_id_hint = field(prop(signed_v, "body"), "request")
-  let (_, heard_person, req_chain_genesis) = match self.svc.lookup_rig_revoke_carry_hints(req.workspace, rig_id, req_id_hint) {
-    Ok(h) => h
-    Err(_) => ("", "", "")
-  }
-  let verified_req_id = match self.plane.verify_rig_revoke(req.workspace, rig_id, signed_json, chain_opt, heard_person, req_chain_genesis) {
-    Ok(rid) => rid
-    Err((_, msg)) => { req.answer(Err(msg)); return }
-  }
-  match self.svc.apply_rig_revoke_carry(req.workspace, rig_id, verified_req_id, signed_json, chain_opt) {
-    Ok(raw) => match base_codec::json_parse(raw) {
-      Ok(j) => req.answer(Ok(host_mesh::PeerAnswer::of(j, None)))
-      Err(_) => req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("queued", base_codec::json_bool(true))]), None)))
-    }
-    Err(e) => req.answer(Err(if e == "not a rig's revoke" { e } else { "station busy" }))
   }
 }

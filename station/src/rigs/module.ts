@@ -159,7 +159,8 @@ function reconcileAnchoredPersonChain(
 /// Pure cryptographic & trust verification for an inbound `rig.revoke.carry` peer RPC on Station B.
 /// Never trusts the peer station blindly: requires a full-station peer, valid signature over a well-formed
 /// `RevokeBody` matching a roster rig in `ws`, and key authorization anchored to the workspace lock, the rig's
-/// heard/existing personal-lock genesis, or a valid owner personal chain.
+/// heard/existing personal-lock genesis, or an already-kept owner personal chain. Returns the reconciled chain
+/// to forward to the rig so offline rigs receive any newer device entries.
 export function verifyCarriedRigRevoke(opts: {
   isRigPeer: boolean;
   isSelfRigInWs: boolean;
@@ -175,11 +176,11 @@ export function verifyCarriedRigRevoke(opts: {
   requestChainGenesis: string;
   keptChain: (genesis: string) => unknown[] | null;
   ownerChains: (owner: string) => [string, unknown[]][];
-}): { ok: true; signed: Signed<RevokeBody> } | { ok: false; transient: boolean; error: string } {
+}): { ok: true; signed: Signed<RevokeBody>; chain: unknown[] | null } | { ok: false; transient: boolean; error: string } {
   if (opts.isRigPeer) return { ok: false, transient: false, error: "tasks-only stations cannot carry rig revocations" };
   if (opts.isSelfRigInWs) return { ok: false, transient: false, error: "this station is a tasks-only station in this workspace" };
   if (opts.ws === "" || opts.rigId === "") return { ok: false, transient: false, error: "not a rig's revoke" };
-  if (JSON.stringify([opts.signed ?? null, opts.chain ?? null]).length > SIGNED_MAX) {
+  if (Buffer.byteLength(JSON.stringify([opts.signed ?? null, opts.chain ?? null]), "utf8") > SIGNED_MAX) {
     return { ok: false, transient: false, error: "too large" };
   }
   if (!wellFormed("revoke", opts.signed)) return { ok: false, transient: false, error: "not a rig's revoke" };
@@ -191,6 +192,7 @@ export function verifyCarriedRigRevoke(opts: {
   if (!signatureHolds("revoke", s)) return { ok: false, transient: false, error: "the signature does not hold" };
   if (opts.waitingForLock) return { ok: false, transient: true, error: "waiting for workspace lock" };
 
+  const fallbackChain = Array.isArray(opts.chain) && opts.chain.length > 0 ? opts.chain : null;
   const anchorHint = opts.heardPerson || opts.requestChainGenesis;
   if (opts.lock !== null) {
     const bound = opts.lock.persons.get(opts.rig.owner);
@@ -201,18 +203,18 @@ export function verifyCarriedRigRevoke(opts: {
       if (!activePersonKeys(rec.chain, opts.rig.owner).has(s.sig.key)) {
         return { ok: false, transient: false, error: "signed by a key that is not on this rig's person's own lock" };
       }
-      return { ok: true, signed: s };
+      return { ok: true, signed: s, chain: rec.chain };
     }
     const by = signer(opts.lock, { key: s.sig.key }, opts.now);
     const ownBySigner = by !== null && by.sub === opts.rig.owner && by.own && !by.passkey;
     const ownInAll = allDeviceEntries(opts.lock).some(({ device: d }) =>
       d.sub === opts.rig!.owner && d.kind === "app" && d.own && d.sign_key === s.sig.key && (d.exp === undefined || d.exp > opts.now));
-    if (ownBySigner || ownInAll) return { ok: true, signed: s };
+    if (ownBySigner || ownInAll) return { ok: true, signed: s, chain: fallbackChain };
     if (anchorHint !== "") {
       const rec = reconcileAnchoredPersonChain(anchorHint, opts.rig.owner, opts.keptChain(anchorHint), opts.chain);
       if (!rec.ok) return { ok: false, transient: false, error: rec.error };
       if (rec.chain === null) return { ok: false, transient: true, error: "waiting for owner's personal lock" };
-      if (activePersonKeys(rec.chain, opts.rig.owner).has(s.sig.key)) return { ok: true, signed: s };
+      if (activePersonKeys(rec.chain, opts.rig.owner).has(s.sig.key)) return { ok: true, signed: s, chain: rec.chain };
     }
     return { ok: false, transient: false, error: "signed by a key that is not on this rig's person's own lock" };
   }
@@ -224,9 +226,15 @@ export function verifyCarriedRigRevoke(opts: {
     if (!activePersonKeys(rec.chain, opts.rig.owner).has(s.sig.key)) {
       return { ok: false, transient: false, error: "signed by a key that is not on this rig's person's own lock" };
     }
-    return { ok: true, signed: s };
+    return { ok: true, signed: s, chain: rec.chain };
   }
 
+  // Unlocked workspace with no heard/request genesis anchor: never self-anchor from an unverified request chain.
+  // Require an already-kept personal lock chain for `rig.owner`; if none is kept yet, wait transiently.
+  const keptList = opts.ownerChains(opts.rig.owner);
+  if (keptList.length === 0) {
+    return { ok: false, transient: true, error: "waiting for owner's personal lock" };
+  }
   if (opts.chain !== undefined && opts.chain !== null) {
     if (!Array.isArray(opts.chain) || opts.chain.length === 0) {
       return { ok: false, transient: false, error: "the lock brought is malformed" };
@@ -237,22 +245,86 @@ export function verifyCarriedRigRevoke(opts: {
     } catch {
       return { ok: false, transient: false, error: "the lock brought is malformed" };
     }
-    const rec = reconcileAnchoredPersonChain(genesis, opts.rig.owner, opts.keptChain(genesis), opts.chain);
+    const matched = keptList.find(([g]) => g === genesis);
+    if (matched === undefined) {
+      return { ok: false, transient: false, error: "the lock brought is not the one this rig's person pinned on it" };
+    }
+    const rec = reconcileAnchoredPersonChain(genesis, opts.rig.owner, matched[1], opts.chain);
     if (!rec.ok) return { ok: false, transient: false, error: rec.error };
     if (rec.chain === null || !activePersonKeys(rec.chain, opts.rig.owner).has(s.sig.key)) {
       return { ok: false, transient: false, error: "signed by a key that is not on this rig's person's own lock" };
     }
-    return { ok: true, signed: s };
-  }
-
-  const keptList = opts.ownerChains(opts.rig.owner);
-  if (keptList.length === 0) {
-    return { ok: false, transient: true, error: "waiting for owner's personal lock" };
+    return { ok: true, signed: s, chain: rec.chain };
   }
   for (const [, c] of keptList) {
-    if (activePersonKeys(c, opts.rig.owner).has(s.sig.key)) return { ok: true, signed: s };
+    if (activePersonKeys(c, opts.rig.owner).has(s.sig.key)) return { ok: true, signed: s, chain: c };
   }
   return { ok: false, transient: false, error: "signed by a key that is not on this rig's person's own lock" };
+}
+
+/// Production body of `remote.bus.on("rig.revoke.carry")`: validates byte size, treats `{ state: null }`
+/// workspace locks as transient waiting (`waitingForLock`), verifies via `verifyCarriedRigRevoke`,
+/// persists `revokeFromCarry`, and enqueues the reconciled chain for the rig.
+export function handleCarriedRigRevokeRpc(deps: {
+  peer: string;
+  request: Json;
+  ws: string;
+  cloud: Pick<Cloud, "home" | "rigsNamed" | "rigOf" | "rigIn" | "waiting" | "locked"> & Cloud;
+  requests: Pick<RigRequests, "get" | "revokeFromCarry">;
+  heardPerson: string;
+  now: number;
+  queue: (ws: string, rig: string, kind: "revoke", body: Json) => void;
+  flush: (ws: string, rig: string) => unknown;
+}): { ok: true; ended: boolean; tombstone: boolean; queued: true } {
+  if (Buffer.byteLength(JSON.stringify(deps.request ?? null), "utf8") > SIGNED_MAX) {
+    throw new PeerRefused("too large");
+  }
+  const { peer, request, ws, cloud, requests } = deps;
+  const rigId = typeof request?.rig === "string" ? request.rig : "";
+  const rigObj = cloud.rigsNamed(ws).find((x) => x.id === rigId) ?? null;
+  const w = ws === cloud.home() ? null : ws;
+  const reqId = typeof request?.signed?.body?.request === "string" ? request.signed.body.request : "";
+  const existingReq = reqId !== "" ? requests.get(reqId) : null;
+  let requestChainGenesis = "";
+  if (existingReq !== null && existingReq.ws === ws && existingReq.rig === rigId && Array.isArray(existingReq.chain) && existingReq.chain.length > 0) {
+    try {
+      requestChainGenesis = entryHash(existingReq.chain[0] as Entry);
+    } catch {
+      requestChainGenesis = "";
+    }
+  }
+  const chains = personChainsOf(cloud);
+  const locked = cloud.locked(w);
+  const waitingForLock = cloud.waiting(w) || (locked !== null && locked.state === null);
+  const checked = verifyCarriedRigRevoke({
+    isRigPeer: cloud.rigOf(peer, ws) !== null,
+    isSelfRigInWs: cloud.rigIn(ws) !== null,
+    ws,
+    rigId,
+    rig: rigObj,
+    signed: request?.signed,
+    chain: request?.chain,
+    waitingForLock,
+    lock: locked?.state ?? null,
+    now: deps.now,
+    heardPerson: deps.heardPerson,
+    requestChainGenesis,
+    keptChain: (genesis) => chains.kept(genesis),
+    ownerChains: (owner) => chains.of(owner),
+  });
+  if (!checked.ok) throw new PeerRefused(checked.error);
+  const forwardChain = checked.chain ?? (Array.isArray(request?.chain) ? request.chain : null);
+  let outcome: { ended: boolean; tombstone: boolean };
+  try {
+    outcome = requests.revokeFromCarry(ws, rigId, checked.signed.body.request);
+    deps.queue(ws, rigId, "revoke", { signed: checked.signed, chain: forwardChain } as unknown as Json);
+  } catch (error) {
+    if (error instanceof PeerRefused) throw error;
+    log.warn("rigs", "carried rig revoke failed to persist", { ws, rig: rigId.slice(0, 12), error: (error as Error).message });
+    throw new PeerRefused("station busy");
+  }
+  void deps.flush(ws, rigId);
+  return { ok: true, ended: outcome.ended, tombstone: outcome.tombstone, queued: true };
 }
 
 /// Find the owner's personal lock chain kept on this station that actually contains `sigKey`, preferring the
@@ -1068,47 +1140,17 @@ export const RigsLive = Layer.effectDiscard(
     remote.bus.on("rig.revoke.carry", async (peer, request, workspace) => {
       const ws = workspace ?? "";
       const rigId = typeof request?.rig === "string" ? request.rig : "";
-      const rigObj = cloud.rigsNamed(ws).find((x) => x.id === rigId) ?? null;
-      const w = ws === cloud.home() ? null : ws;
-      const reqId = typeof request?.signed?.body?.request === "string" ? request.signed.body.request : "";
-      const existingReq = reqId !== "" ? requests.get(reqId) : null;
-      let requestChainGenesis = "";
-      if (existingReq !== null && existingReq.ws === ws && existingReq.rig === rigId && Array.isArray(existingReq.chain) && existingReq.chain.length > 0) {
-        try {
-          requestChainGenesis = entryHash(existingReq.chain[0] as Entry);
-        } catch {
-          requestChainGenesis = "";
-        }
-      }
-      const chains = personChainsOf(cloud);
-      const checked = verifyCarriedRigRevoke({
-        isRigPeer: cloud.rigOf(peer, ws) !== null,
-        isSelfRigInWs: cloud.rigIn(ws) !== null,
+      return handleCarriedRigRevokeRpc({
+        peer,
+        request,
         ws,
-        rigId,
-        rig: rigObj,
-        signed: request?.signed,
-        chain: request?.chain,
-        waitingForLock: cloud.waiting(w),
-        lock: cloud.locked(w)?.state ?? null,
-        now: secs(),
+        cloud,
+        requests,
         heardPerson: heard.get(key(ws, rigId))?.rig?.person ?? "",
-        requestChainGenesis,
-        keptChain: (genesis) => chains.kept(genesis),
-        ownerChains: (owner) => chains.of(owner),
+        now: secs(),
+        queue: (w, r, kind, body) => queue(w, r, kind, body),
+        flush: (w, r) => flush(w, r),
       });
-      if (!checked.ok) throw new PeerRefused(checked.error);
-      let outcome: { ended: boolean; tombstone: boolean };
-      try {
-        outcome = requests.revokeFromCarry(ws, rigId, checked.signed.body.request);
-        queue(ws, rigId, "revoke", { signed: checked.signed, chain: Array.isArray(request?.chain) ? request.chain : null } as unknown as Json);
-      } catch (error) {
-        if (error instanceof PeerRefused) throw error;
-        log.warn("rigs", "carried rig revoke failed to persist", { ws, rig: rigId.slice(0, 12), error: (error as Error).message });
-        throw new PeerRefused("station busy");
-      }
-      void flush(ws, rigId);
-      return { ok: true, ended: outcome.ended, tombstone: outcome.tombstone, queued: true };
     });
 
     // What a member's app asks of the rigs (the admin API: a read-only member reads, and changes nothing).

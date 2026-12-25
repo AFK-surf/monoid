@@ -9,12 +9,12 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { entryHash, fold, signedBytes as lockSignedBytes, type Entry } from "../../shared/lock.ts";
 import { latest, signedBytes as rigSignedBytes, type GrantBody, type Kind, type RevokeBody, type Signed, type Timeout } from "../../shared/rig-form.ts";
-import { Cloud, writeState, type Rig as CloudRig } from "../src/cloud/state.ts";
+import { Cloud, personChainsOf, writeState, type Rig as CloudRig } from "../src/cloud/state.ts";
 import { PeerBus, Refused as PeerRefused } from "../src/mesh/bus.ts";
 import { Fibers } from "../src/ops/fibers.ts";
 import { Rig } from "../src/rig/module.ts";
 import { RigOutbox, isTransientRigRefusal } from "../src/rigs/carry.ts";
-import { verifyCarriedRigRevoke } from "../src/rigs/module.ts";
+import { handleCarriedRigRevokeRpc, verifyCarriedRigRevoke } from "../src/rigs/module.ts";
 import { Refused, RigRequests } from "../src/rigs/requests.ts";
 import { STILLFAIL_SURFACE, type Json } from "../src/store/store.ts";
 import { settle, testClock } from "./hub-fakes.ts";
@@ -146,18 +146,19 @@ test("verifyCarriedRigRevoke enforces full-station caller, signature, lock ancho
   assert.equal(rRollback.ok, false);
   assert.equal(!rRollback.ok && rRollback.transient, false);
 
-  // Valid revoke signed by active second key succeeds.
+  // Valid revoke signed by active second key succeeds and returns reconciled chain containing second key.
   const rev2 = pat.says("revoke", { v: 1, sub: "pat", ws: WS, rig: RIG, request: "rq-1", at: now }, second);
   const rSecondOk = verifyCarriedRigRevoke({
     ...base,
     lock: lockedBound.state,
     signed: rev2,
-    chain: null,
+    chain: oldPrefix,
     keptChain: (g) => (g === pat.genesis() ? pat.chain : null),
   });
   assert.equal(rSecondOk.ok, true);
+  assert.equal(rSecondOk.ok && Array.isArray(rSecondOk.chain) && rSecondOk.chain.length === pat.chain.length, true);
 
-  // Unlocked workspace anchored to requestChainGenesis blocks forged-chain DoS against a live grant.
+  // Unlocked workspace anchored to requestChainGenesis rejects mismatched chain against a live grant.
   const rUnlockedForged = verifyCarriedRigRevoke({
     ...base,
     signed: evilRev,
@@ -167,10 +168,129 @@ test("verifyCarriedRigRevoke enforces full-station caller, signature, lock ancho
   assert.equal(rUnlockedForged.ok, false);
   assert.equal(!rUnlockedForged.ok && rUnlockedForged.transient, false);
 
+  // Unlocked workspace unanchored with no kept owner chain never self-anchors incoming chain -> transient wait.
+  const rUnanchoredWithChain = verifyCarriedRigRevoke({ ...base, signed: evilRev, chain: evil.chain });
+  assert.equal(rUnanchoredWithChain.ok, false);
+  assert.equal(!rUnanchoredWithChain.ok && rUnanchoredWithChain.transient, true);
+  assert.equal(!rUnanchoredWithChain.ok && rUnanchoredWithChain.error, "waiting for owner's personal lock");
+
+  // Unlocked workspace unanchored with kept owner chain refuses mismatched chain permanently and accepts matching chain.
+  const rUnanchoredKeptMismatch = verifyCarriedRigRevoke({
+    ...base,
+    signed: evilRev,
+    chain: evil.chain,
+    ownerChains: (owner) => (owner === "pat" ? [[pat.genesis(), pat.chain]] : []),
+  });
+  assert.equal(rUnanchoredKeptMismatch.ok, false);
+  assert.equal(!rUnanchoredKeptMismatch.ok && rUnanchoredKeptMismatch.transient, false);
+
+  const rUnanchoredKeptOk = verifyCarriedRigRevoke({
+    ...base,
+    signed: rev2,
+    chain: oldPrefix,
+    ownerChains: (owner) => (owner === "pat" ? [[pat.genesis(), pat.chain]] : []),
+  });
+  assert.equal(rUnanchoredKeptOk.ok, true);
+  assert.equal(rUnanchoredKeptOk.ok && Array.isArray(rUnanchoredKeptOk.chain) && rUnanchoredKeptOk.chain.length === pat.chain.length, true);
+
   // Unlocked workspace unanchored with no chain and no kept chains -> transient wait.
   const rUnanchoredWait = verifyCarriedRigRevoke({ ...base, signed: rev2, chain: null });
   assert.equal(rUnanchoredWait.ok, false);
   assert.equal(!rUnanchoredWait.ok && rUnanchoredWait.transient, true);
+});
+
+test("handleCarriedRigRevokeRpc treats {state:null} lock as transient waiting, forwards reconciled chain, and caps payload size", () => {
+  const pat = person("pat");
+  const second = ed();
+  const secondDevId = ed().hex;
+  const oldPrefix = [...pat.chain];
+  pat.add("device", { key: second.id, id: secondDevId, label: "second" }, pat.first);
+  const rigObj: CloudRig = { id: RIG, name: "Rig", owner: "pat", owner_email: "pat@example.com", owner_name: "Pat" };
+  const now = 1_800_000_000;
+  const rev2 = pat.says("revoke", { v: 1, sub: "pat", ws: WS, rig: RIG, request: "rq-rpc-1", at: now }, second);
+  const lockedBound = makeWorkspaceLock("pat", pat.genesis());
+
+  const dir = mkdtempSync(join(tmpdir(), "sf-carry-rpc-"));
+  try {
+    writeState(dir, {
+      workspace: WS,
+      workspace_name: "WS",
+      station: CHILD_ST,
+      name: "Child",
+      origin: "https://app.still.fail",
+      relay_url: "",
+      relay_urls: [],
+      peers: [],
+      grant_keys: [],
+      revocations: [],
+    });
+    const cloud = new Cloud(dir);
+    personChainsOf(cloud).take(pat.genesis(), "pat", pat.chain, WS);
+    let lockedReturn: ReturnType<Cloud["locked"]> = null;
+    (cloud as any).rigsNamed = () => [rigObj];
+    (cloud as any).rigOf = () => null;
+    (cloud as any).rigIn = () => null;
+    (cloud as any).waiting = () => false;
+    (cloud as any).locked = () => lockedReturn;
+
+    const queued: { ws: string; rig: string; kind: string; body: Json }[] = [];
+    const fakeRequests = {
+      get: () => null,
+      revokeFromCarry: () => ({ ended: false, tombstone: true }),
+    };
+
+    // 1. Oversized request rejected immediately.
+    assert.throws(
+      () => handleCarriedRigRevokeRpc({
+        peer: "dd".repeat(32),
+        request: { method: "rig.revoke.carry", rig: RIG, signed: rev2, pad: "x".repeat(600_000) } as unknown as Json,
+        ws: WS,
+        cloud,
+        requests: fakeRequests,
+        heardPerson: pat.genesis(),
+        now,
+        queue: (ws, rig, kind, body) => queued.push({ ws, rig, kind, body }),
+        flush: () => {},
+      }),
+      (err: unknown) => err instanceof PeerRefused && err.message === "too large",
+    );
+
+    // 2. Workspace lock present with { state: null } (waiting == false) -> transient "waiting for workspace lock".
+    lockedReturn = { state: null, hash: "00".repeat(32), seq: 0, chain: [] } as unknown as ReturnType<Cloud["locked"]>;
+    assert.throws(
+      () => handleCarriedRigRevokeRpc({
+        peer: "dd".repeat(32),
+        request: { method: "rig.revoke.carry", rig: RIG, signed: rev2, chain: oldPrefix } as unknown as Json,
+        ws: WS,
+        cloud,
+        requests: fakeRequests,
+        heardPerson: pat.genesis(),
+        now,
+        queue: (ws, rig, kind, body) => queued.push({ ws, rig, kind, body }),
+        flush: () => {},
+      }),
+      (err: unknown) => err instanceof PeerRefused && isTransientRigRefusal(err.message) && err.message === "waiting for workspace lock",
+    );
+
+    // 3. Valid carry with older prefix forwards reconciled 2-entry chain to rig_outbox("revoke").
+    lockedReturn = { state: lockedBound.state, hash: "00".repeat(32), seq: 0, chain: [] } as unknown as ReturnType<Cloud["locked"]>;
+    const res = handleCarriedRigRevokeRpc({
+      peer: "dd".repeat(32),
+      request: { method: "rig.revoke.carry", rig: RIG, signed: rev2, chain: oldPrefix } as unknown as Json,
+      ws: WS,
+      cloud,
+      requests: fakeRequests,
+      heardPerson: pat.genesis(),
+      now,
+      queue: (ws, rig, kind, body) => queued.push({ ws, rig, kind, body }),
+      flush: () => {},
+    });
+    assert.deepEqual(res, { ok: true, ended: false, tombstone: true, queued: true });
+    assert.equal(queued.length, 1);
+    assert.equal((queued[0]!.body as any).chain.length, pat.chain.length);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("RigOutbox deduplicates revoke & revoke.carry, excludes revoke.carry from hasEnd, and retries transient lock waits", async () => {
@@ -217,6 +337,56 @@ test("RigOutbox deduplicates revoke & revoke.carry, excludes revoke.carry from h
   assert.equal(outbox.hasEnd(WS, RIG), true);
   const revRows = db.prepare("SELECT n FROM rig_outbox WHERE ws = ? AND rig = ? AND kind = 'revoke'").all(WS, RIG);
   assert.equal(revRows.length, 1);
+  db.close();
+});
+
+test("RigOutbox prevents revoke.carry head-of-line blocking, bounds retries, and guards permanent delete against concurrent upgrade", async () => {
+  const db = new DatabaseSync(":memory:");
+  const pat = person("pat");
+  const rev = pat.says("revoke", { v: 1, sub: "pat", ws: WS, rig: RIG, request: "rq-hol", at: 1_800_000_000 });
+  const deliveredMethods: string[] = [];
+  let carryBehavior: "transient_missing" | "perm_after_upgrade" = "transient_missing";
+  let upgradeOnNextAsk = false;
+  const outbox = new RigOutbox(
+    db,
+    async (_rig, req) => {
+      const m = String(req.method);
+      if (m === "rig.revoke.carry") {
+        if (upgradeOnNextAsk) {
+          upgradeOnNextAsk = false;
+          // Simulate concurrent in-place chain upgrade while the old body is in flight.
+          outbox.queue(WS, CHILD_ST, "revoke.carry", { rig: RIG, signed: rev, chain: pat.chain } as unknown as Json);
+          throw new PeerRefused("signed by a key that is not on this rig's person's own lock");
+        }
+        if (carryBehavior === "transient_missing") throw new PeerRefused("no such rig in this workspace");
+      }
+      deliveredMethods.push(m);
+      return { ok: true };
+    },
+    () => {},
+  );
+
+  // 1. HOL prevention: revoke.carry queued BEFORE release must NOT block release on transient failure.
+  outbox.queue(WS, CHILD_ST, "revoke.carry", { rig: RIG, signed: rev, chain: null } as unknown as Json);
+  outbox.queue(WS, CHILD_ST, "release", { request: "rq-other", ws: WS } as unknown as Json);
+  const ok1 = await outbox.flush(WS, CHILD_ST);
+  assert.equal(ok1, false);
+  assert.deepEqual(deliveredMethods, ["rig.release"]);
+  assert.equal(outbox.has(WS, CHILD_ST), true);
+
+  // 2. Body-guarded permanent refusal delete (P2-A): concurrent upgrade survives old body's refusal.
+  upgradeOnNextAsk = true;
+  await outbox.flush(WS, CHILD_ST);
+  const rowsAfterUpgrade = db.prepare("SELECT body FROM rig_outbox WHERE ws = ? AND rig = ? AND kind = 'revoke.carry'").all(WS, CHILD_ST) as { body: string }[];
+  assert.equal(rowsAfterUpgrade.length, 1);
+  assert.equal(JSON.parse(rowsAfterUpgrade[0]!.body).chain.length, 1);
+
+  // 3. Bounded retry cap (12): repeated transient "no such rig in this workspace" drops revoke.carry after 12 attempts.
+  carryBehavior = "transient_missing";
+  for (let i = 0; i < 12; i++) {
+    await outbox.flush(WS, CHILD_ST);
+  }
+  assert.equal(outbox.has(WS, CHILD_ST), false);
   db.close();
 });
 

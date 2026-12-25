@@ -1,22 +1,28 @@
-// Zero-sleep tests for `verify_rig_revoke_in_store` and rig-peer gate for `rig.revoke.carry`.
+// Zero-sleep tests for `verify_rig_revoke_in_store`, P1-1/P1-3/P1-5/P1-6, and `Plane::request_head` gate.
+import "base_codec"
 import "crypto"
 import "form"
 import "lock"
 import "station_cloud"
 import "station_rig"
 
-fn rrv_test_store(ws : String, self_id : String, rig_id : String, owner : String, is_self_rig : Bool) -> station_cloud::CloudStore {
+fn rrv_test_store(ws : String, self_id : String, rig_id : String, owner : String, is_self_rig : Bool, peers_json~ : String = "[]", locked~ : Bool = false) -> station_cloud::CloudStore {
   let rigs_json = "[{\"id\":\"" + rig_id + "\",\"name\":\"Rig\",\"owner\":\"" + owner + "\",\"owner_email\":\"pat@example.com\",\"owner_name\":\"Pat\"}]"
   let rig_self = if is_self_rig { ",\"rig\":{\"owner\":\"" + owner + "\",\"owner_email\":\"pat@example.com\",\"owner_name\":\"Pat\",\"person\":\"1111111111111111111111111111111111111111111111111111111111111111\"}" } else { "" }
-  let raw = "{\"workspace\":\"" + ws + "\",\"workspace_name\":\"WS\",\"station\":\"" + self_id + "\",\"name\":\"st\",\"origin\":\"https://app.still.fail\",\"peers\":[],\"rigs\":" + rigs_json + rig_self + "}"
+  let locked_str = if locked { ",\"locked\":true" } else { "" }
+  let raw = "{\"workspace\":\"" + ws + "\",\"workspace_name\":\"WS\",\"station\":\"" + self_id + "\",\"name\":\"st\",\"origin\":\"https://app.still.fail\",\"peers\":" + peers_json + ",\"rigs\":" + rigs_json + locked_str + rig_self + "}"
   let st = match station_cloud::parse_cloud_state(raw) { Ok(s) => s; Err(e) => panic("parse failed: " + e) }
+  let files : Map[String, String] = Map::new()
   let fs = station_cloud::CloudFs::{
-    read_text: fn(_ : String) -> Result[Option[String], String] { Ok(None) },
-    write_private_text: fn(_ : String, _ : String) -> Result[Unit, String] { Ok(()) },
-    remove_file: fn(_ : String) -> Result[Unit, String] { Ok(()) },
-    rename_file: fn(_ : String, _ : String) -> Result[Unit, String] { Ok(()) },
+    read_text: fn(p : String) -> Result[Option[String], String] { Ok(files.get(p)) },
+    write_private_text: fn(p : String, s : String) -> Result[Unit, String] { files.set(p, s); Ok(()) },
+    remove_file: fn(p : String) -> Result[Unit, String] { let _ = files.remove(p); Ok(()) },
+    rename_file: fn(a : String, b : String) -> Result[Unit, String] {
+      match files.get(a) { Some(v) => { let _ = files.remove(a); files.set(b, v) }; None => () }
+      Ok(())
+    },
     mkdir_p: fn(_ : String) -> Result[Unit, String] { Ok(()) },
-    exists: fn(_ : String) -> Bool { false },
+    exists: fn(p : String) -> Bool { files.contains(p) },
     with_lock: None,
   }
   let store = station_cloud::CloudStore::open("/rrv_test", fs)
@@ -26,13 +32,42 @@ fn rrv_test_store(ws : String, self_id : String, rig_id : String, owner : String
   store
 }
 
-fn rrv_make_person(seed_byte : Int, sub : String) -> (Bytes, String, String, Array[form::Json]) {
+fn rrv_key_id(seed_byte : Int) -> (Bytes, String, String) {
   let seed = Bytes::new(32)
   for i in 0..<32 { seed[i] = seed_byte.to_byte() }
-  let rc = station_rig::default_rig_crypto()
-  let lc = rc.lock_crypto
   let pub_hex = match station_cloud::StationKey::from_seed(seed) { Ok(k) => k.id; Err(e) => panic(e) }
-  let key_id = "ed25519:" + pub_hex
+  (seed, "ed25519:" + pub_hex, pub_hex)
+}
+
+fn rrv_sign_entry(unsigned : form::Json, signer_seed : Bytes, signer_key_id : String, lc : lock::Crypto) -> form::Json {
+  let h = match lock::entry_hash(unsigned, lc) { Ok(v) => v; Err(e) => panic(lock::error_msg(e)) }
+  let hbytes = match crypto::hex_to_bytes(h) { Some(b) => b; None => panic("bad hex hash") }
+  let prefix = "stillfail-lock/1 sig\u{0000}".to_bytes()
+  let msg = Bytes::new(prefix.length() + hbytes.length())
+  for i in 0..<prefix.length() { msg[i] = prefix[i] }
+  for j in 0..<hbytes.length() { msg[prefix.length() + j] = hbytes[j] }
+  let sig_hex = match station_cloud::StationKey::from_seed(signer_seed) {
+    Ok(k) => match k.sign_bytes(msg) { Ok(s) => s; Err(e) => panic(e) }
+    Err(e) => panic(e)
+  }
+  match unsigned {
+    form::Json::Obj(fs) => {
+      let out : Array[(String, form::Json)] = []
+      for kv in fs { out.push(kv) }
+      out.push(("sig", form::Json::Obj([
+        ("key", form::Json::Str(signer_key_id)),
+        ("alg", form::Json::Str("Ed25519")),
+        ("sig", form::Json::Str(sig_hex)),
+      ])))
+      form::Json::Obj(out)
+    }
+    _ => panic("unexpected")
+  }
+}
+
+fn rrv_make_person(seed_byte : Int, sub : String) -> (Bytes, String, String, Array[form::Json]) {
+  let (seed, key_id, pub_hex) = rrv_key_id(seed_byte)
+  let lc = station_rig::default_rig_crypto().lock_crypto
   let unsigned = form::Json::Obj([
     ("v", form::Json::Num(1.0)),
     ("ws", form::Json::Str("person:" + sub)),
@@ -49,31 +84,54 @@ fn rrv_make_person(seed_byte : Int, sub : String) -> (Bytes, String, String, Arr
       ])),
     ])),
   ])
-  let h = match lock::entry_hash(unsigned, lc) { Ok(v) => v; Err(e) => panic(lock::error_msg(e)) }
-  let hbytes = match crypto::hex_to_bytes(h) { Some(b) => b; None => panic("bad hex hash") }
-  let prefix = "stillfail-lock/1 sig\u{0000}".to_bytes()
-  let msg = Bytes::new(prefix.length() + hbytes.length())
-  for i in 0..<prefix.length() { msg[i] = prefix[i] }
-  for j in 0..<hbytes.length() { msg[prefix.length() + j] = hbytes[j] }
-  let sig_hex = match station_cloud::StationKey::from_seed(seed) {
-    Ok(k) => match k.sign_bytes(msg) { Ok(s) => s; Err(e) => panic(e) }
-    Err(e) => panic(e)
-  }
-  let signed = match unsigned {
-    form::Json::Obj(fs) => {
-      let out : Array[(String, form::Json)] = []
-      for kv in fs { out.push(kv) }
-      out.push(("sig", form::Json::Obj([
-        ("key", form::Json::Str(key_id)),
-        ("alg", form::Json::Str("Ed25519")),
-        ("sig", form::Json::Str(sig_hex)),
-      ])))
-      form::Json::Obj(out)
-    }
-    _ => panic("unexpected")
-  }
+  let signed = rrv_sign_entry(unsigned, seed, key_id, lc)
   let genesis = match lock::entry_hash(signed, lc) { Ok(v) => v; Err(e) => panic(lock::error_msg(e)) }
   (seed, key_id, genesis, [signed])
+}
+
+fn rrv_append_device(chain : Array[form::Json], sub : String, new_seed_byte : Int, label : String, at : Double, signer_seed : Bytes, signer_key_id : String) -> (Bytes, String, Array[form::Json]) {
+  let (nseed, nkey, npub) = rrv_key_id(new_seed_byte)
+  let lc = station_rig::default_rig_crypto().lock_crypto
+  let prev = match lock::entry_hash(chain[chain.length() - 1], lc) { Ok(v) => v; Err(e) => panic(lock::error_msg(e)) }
+  let unsigned = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:" + sub)),
+    ("seq", form::Json::Num(chain.length().to_double())),
+    ("prev", form::Json::Str(prev)),
+    ("at", form::Json::Num(at)),
+    ("kind", form::Json::Str("device")),
+    ("body", form::Json::Obj([
+      ("key", form::Json::Str(nkey)),
+      ("id", form::Json::Str(npub)),
+      ("label", form::Json::Str(label)),
+    ])),
+  ])
+  let signed = rrv_sign_entry(unsigned, signer_seed, signer_key_id, lc)
+  let out : Array[form::Json] = []
+  for e in chain { out.push(e) }
+  out.push(signed)
+  (nseed, nkey, out)
+}
+
+fn rrv_append_remove(chain : Array[form::Json], sub : String, rm_key : String, at : Double, signer_seed : Bytes, signer_key_id : String) -> Array[form::Json] {
+  let lc = station_rig::default_rig_crypto().lock_crypto
+  let prev = match lock::entry_hash(chain[chain.length() - 1], lc) { Ok(v) => v; Err(e) => panic(lock::error_msg(e)) }
+  let unsigned = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:" + sub)),
+    ("seq", form::Json::Num(chain.length().to_double())),
+    ("prev", form::Json::Str(prev)),
+    ("at", form::Json::Num(at)),
+    ("kind", form::Json::Str("device.remove")),
+    ("body", form::Json::Obj([
+      ("key", form::Json::Str(rm_key)),
+    ])),
+  ])
+  let signed = rrv_sign_entry(unsigned, signer_seed, signer_key_id, lc)
+  let out : Array[form::Json] = []
+  for e in chain { out.push(e) }
+  out.push(signed)
+  out
 }
 
 fn rrv_sign_revoke(seed : Bytes, key_id : String, sub : String, ws : String, rig_id : String, req_id : String) -> String {
@@ -99,15 +157,22 @@ fn rrv_sign_revoke(seed : Bytes, key_id : String, sub : String, ws : String, rig
   ]))
 }
 
-test "verify_rig_revoke_in_store verifies signature, anchors, waiting states, and rig_station_only_refusal blocks rigs" {
+test "verify_rig_revoke_in_store P1-1/P1-5/P1-6: no self-anchor, merged chain returned, same_as_kept fork allowed, rollback blocked" {
   let ws = "ws-rrv"
   let rig_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let self_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-  let (seed, key_id, genesis, chain) = rrv_make_person(41, "pat")
+  let (seed, key_id, genesis, chain1) = rrv_make_person(41, "pat")
+  let (seed2, key_id2, chain2) = rrv_append_device(chain1, "pat", 43, "second", 1010.0, seed, key_id)
+  let chain3_removed = rrv_append_remove(chain2, "pat", key_id, 1020.0, seed2, key_id2)
+  let (_, _, fork_short) = rrv_append_device(chain1, "pat", 44, "fork-loser", 1015.0, seed, key_id)
   let (evil_seed, evil_key_id, _, evil_chain) = rrv_make_person(42, "pat")
-  let chain_str = form::json_stringify(form::Json::Arr(chain))
+
+  let chain1_str = form::json_stringify(form::Json::Arr(chain1))
+  let chain2_str = form::json_stringify(form::Json::Arr(chain2))
+  let fork_short_str = form::json_stringify(form::Json::Arr(fork_short))
   let evil_chain_str = form::json_stringify(form::Json::Arr(evil_chain))
   let rev_str = rrv_sign_revoke(seed, key_id, "pat", ws, rig_id, "rq-1")
+  let rev2_str = rrv_sign_revoke(seed2, key_id2, "pat", ws, rig_id, "rq-1")
   let evil_rev_str = rrv_sign_revoke(evil_seed, evil_key_id, "pat", ws, rig_id, "rq-1")
 
   // Gate rejects rigs calling rig.revoke.carry at the door.
@@ -115,16 +180,22 @@ test "verify_rig_revoke_in_store verifies signature, anchors, waiting states, an
 
   // Rig-mode receiver rejects rig.revoke.carry.
   let rig_store = rrv_test_store(ws, self_id, rig_id, "pat", true)
-  match verify_rig_revoke_in_store(rig_store, ws, rig_id, rev_str, Some(chain_str), genesis, "", 1700000000L) {
+  match verify_rig_revoke_in_store(rig_store, ws, rig_id, rev_str, Some(chain1_str), genesis, "", 1700000000L) {
     Err((false, msg)) => debug_assert(msg == "this station is a tasks-only station in this workspace", "expected rig-mode refusal, got: " + msg)
     _ => panic("rig-mode receiver must permanently refuse")
   }
 
   let store = rrv_test_store(ws, self_id, rig_id, "pat", false)
-  // Valid signed revoke with anchored genesis & chain succeeds.
-  match verify_rig_revoke_in_store(store, ws, rig_id, rev_str, Some(chain_str), genesis, "", 1700000000L) {
-    Ok(rid) => debug_assert(rid == "rq-1", "verified req_id")
-    Err((_, e)) => panic("expected valid revoke, got: " + e)
+  // P1-1: Unlocked workspace with no anchor & no kept person chain MUST NOT self-anchor request chain (returns transient wait).
+  match verify_rig_revoke_in_store(store, ws, rig_id, evil_rev_str, Some(evil_chain_str), "", "", 1700000000L) {
+    Err((true, msg)) => debug_assert(msg == "waiting for owner's personal lock", "P1-1 unanchored evil chain must wait transiently, got: " + msg)
+    _ => panic("P1-1: unanchored unlocked store must not self-anchor")
+  }
+
+  // Valid signed revoke with anchored genesis & chain succeeds and returns serialized chain.
+  match verify_rig_revoke_in_store(store, ws, rig_id, rev_str, Some(chain1_str), genesis, "", 1700000000L) {
+    Ok((rid, Some(ch))) => debug_assert(rid == "rq-1" && ch.contains(key_id), "verified req_id + chain")
+    _ => panic("expected valid revoke with returned chain")
   }
 
   // Missing chain & no kept chain -> transient waiting refusal.
@@ -139,10 +210,176 @@ test "verify_rig_revoke_in_store verifies signature, anchors, waiting states, an
     _ => panic("forged chain against request genesis must be permanently refused")
   }
 
-  // Kept personal chain on store allows chain-less carry verification.
-  store.set_person_chains([(genesis, chain)])
-  match verify_rig_revoke_in_store(store, ws, rig_id, rev_str, None, "", "", 1700000000L) {
-    Ok(rid) => debug_assert(rid == "rq-1", "verified via kept person chain")
-    Err((_, e)) => panic("expected kept chain verify ok, got: " + e)
+  // P1-5: Kept 2-entry chain on store is returned when incoming carry sends chain=None or old 1-entry prefix.
+  store.set_person_chains([(genesis, chain2)])
+  match verify_rig_revoke_in_store(store, ws, rig_id, rev2_str, Some(chain1_str), genesis, "", 1700000000L) {
+    Ok((rid, Some(merged))) => {
+      debug_assert(rid == "rq-1", "verified req_id")
+      debug_assert(merged.contains(key_id2), "P1-5: returned chain must include kept newer device2")
+    }
+    _ => panic("P1-5: expected merged chain returned")
+  }
+
+  // P1-1: With kept owner chain, unlocked unanchored mismatched chain is permanently refused.
+  match verify_rig_revoke_in_store(store, ws, rig_id, evil_rev_str, Some(evil_chain_str), "", "", 1700000000L) {
+    Err((false, _)) => ()
+    _ => panic("P1-1: mismatched chain against kept owner chain must be permanently refused")
+  }
+
+  // P1-6: Diverging shorter fork reconciles back to `kept` (same_as_kept == true) -> MUST succeed with kept chain!
+  // Kept is chain3_removed (len 3, key_id2 active, key_id removed); brought is fork_short (len 2, diverges at seq 1).
+  store.set_person_chains([(genesis, chain3_removed)])
+  match verify_rig_revoke_in_store(store, ws, rig_id, rev2_str, Some(fork_short_str), genesis, "", 1700000000L) {
+    Ok((rid, Some(merged))) => {
+      debug_assert(rid == "rq-1" && merged.contains(key_id2) && merged.contains("device.remove"), "P1-6: same_as_kept fork must pass and return kept chain")
+    }
+    Err((tr, e)) => panic("P1-6: same_as_kept fork was wrongly refused (transient=" + tr.to_string() + "): " + e)
+    _ => panic("P1-6: expected merged chain")
+  }
+
+  // Non-rollback: removed key_id signed revoke with old 1-entry prefix is permanently refused against chain3_removed.
+  match verify_rig_revoke_in_store(store, ws, rig_id, rev_str, Some(chain1_str), genesis, "", 1700000000L) {
+    Err((false, _)) => ()
+    _ => panic("removed key rollback must be permanently refused")
+  }
+}
+
+test "Plane::request_head P1-3: returns transient refusals for !peers_current and waiting_for_lock, permanent for outsiders" {
+  let ws_home = "ws-p13-home"
+  let ws = "ws-p13-joined"
+  let self_tag = 61
+  let self_id = lp_pub_hex(lp_seed(self_tag))
+  let peer_id = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  let out_id = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+  let rig_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let peers_json = "[{\"id\":\"" + peer_id + "\",\"name\":\"Peer\"}]"
+  let rigs_json = "[{\"id\":\"" + rig_id + "\",\"name\":\"Rig\",\"owner\":\"pat\",\"owner_email\":\"pat@example.com\",\"owner_name\":\"Pat\"}]"
+  let raw = "{\"workspace\":\"" + ws_home + "\",\"workspace_name\":\"Home\",\"station\":\"" + self_id + "\",\"name\":\"st\",\"origin\":\"https://app.still.fail\",\"peers\":[],\"joined\":[{\"workspace\":\"" + ws + "\",\"workspace_name\":\"Joined\",\"name\":\"st\",\"locked\":true,\"peers\":" + peers_json + ",\"rigs\":" + rigs_json + "}]}"
+  let st = match station_cloud::parse_cloud_state(raw) { Ok(s) => s; Err(e) => panic("parse failed: " + e) }
+  let store = rrv_test_store(ws_home, self_id, rig_id, "pat", false)
+  store.state = Some(st)
+  let p = lo_plane(store, self_tag, self_id, true)
+  let req = base_codec::json_obj([("method", base_codec::json_str("rig.revoke.carry")), ("rig", base_codec::json_str(rig_id))])
+
+  // 1. !peers_current -> transient roster-not-current refusal (even when connection arrived as outsider).
+  store.peers_current = false
+  match fsb_send(p, peer_id, ws, req, 1000L, 1700000000L, outsider=true) {
+    Err(e) => debug_assert(e == ROSTER_NOT_CURRENT_ERR, "P1-3 !peers_current expected ROSTER_NOT_CURRENT_ERR, got: " + e)
+    Ok(_) => panic("P1-3 !peers_current must refuse")
+  }
+
+  // 2. peers_current = true, workspace locked & missing chain (waiting_for_lock / lock not given) -> NOT_GIVEN_LOCK_ERR for known peer.
+  store.peers_current = true
+  match fsb_send(p, peer_id, ws, req, 2000L, 1700000000L) {
+    Err(e) => debug_assert(e == NOT_GIVEN_LOCK_ERR, "P1-3 missing lock chain expected NOT_GIVEN_LOCK_ERR, got: " + e)
+    Ok(_) => panic("P1-3 missing lock chain must refuse")
+  }
+
+  // 3. Unknown outsider STILL gets permanent "peer not admitted".
+  match fsb_send(p, out_id, ws, req, 3000L, 1700000000L) {
+    Err(e) => debug_assert(e == "peer not admitted", "P1-3 outsider must stay peer not admitted, got: " + e)
+    Ok(_) => panic("P1-3 outsider must refuse")
+  }
+}
+
+fn rrv_make_workspace_lock(ws : String, owner_sub : String, self_id : String, root_seed : Bytes, root_key : String, root_pub : String, bind_person : Option[(String, String)]) -> Array[form::Json] {
+  let lc = station_rig::default_rig_crypto().lock_crypto
+  let unsigned0 = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("seq", form::Json::Num(0.0)),
+    ("prev", form::Json::Null),
+    ("at", form::Json::Num(1000.0)),
+    ("kind", form::Json::Str("genesis")),
+    ("body", form::Json::Obj([
+      ("owner", form::Json::Str(owner_sub)),
+      ("origins", form::Json::Arr([form::Json::Str("https://stillfail.test")])),
+      ("rp_id", form::Json::Str("stillfail.test")),
+      ("cloud_keys", form::Json::Obj([("keys", form::Json::Arr([]))])),
+      ("members", form::Json::Arr([form::Json::Obj([("sub", form::Json::Str(owner_sub)), ("email", form::Json::Str("pat@example.com")), ("role", form::Json::Str("owner"))])])),
+      ("devices", form::Json::Arr([form::Json::Obj([("id", form::Json::Str(root_pub)), ("sub", form::Json::Str(owner_sub)), ("kind", form::Json::Str("app")), ("label", form::Json::Str("mac")), ("sign_key", form::Json::Str(root_key))])])),
+      ("passkeys", form::Json::Arr([])),
+      ("stations", form::Json::Arr([form::Json::Obj([("key", form::Json::Str(self_id)), ("name", form::Json::Str("st"))])])),
+      ("gateways", form::Json::Arr([])),
+    ])),
+  ])
+  let e0 = rrv_sign_entry(unsigned0, root_seed, root_key, lc)
+  match bind_person {
+    None => [e0]
+    Some((sub, genesis)) => {
+      let prev = match lock::entry_hash(e0, lc) { Ok(h) => h; Err(e) => panic(lock::error_msg(e)) }
+      let unsigned1 = form::Json::Obj([
+        ("v", form::Json::Num(1.0)),
+        ("ws", form::Json::Str(ws)),
+        ("seq", form::Json::Num(1.0)),
+        ("prev", form::Json::Str(prev)),
+        ("at", form::Json::Num(1005.0)),
+        ("kind", form::Json::Str("person")),
+        ("body", form::Json::Obj([("sub", form::Json::Str(sub)), ("person", form::Json::Str(genesis))])),
+      ])
+      let e1 = rrv_sign_entry(unsigned1, root_seed, root_key, lc)
+      [e0, e1]
+    }
+  }
+}
+
+test "verify_rig_revoke_in_store locked workspace: bound ls.persons + rollback + own app device" {
+  let ws = "ws-locked-rrv"
+  let rig_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let self_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let (root_seed, root_key, root_pub) = rrv_key_id(51)
+  let (pat_seed, pat_key, pat_gen, pat_chain1) = rrv_make_person(52, "pat")
+  let (pat_seed2, pat_key2, pat_chain2) = rrv_append_device(pat_chain1, "pat", 53, "second", 1010.0, pat_seed, pat_key)
+  let pat_chain3 = rrv_append_remove(pat_chain2, "pat", pat_key, 1020.0, pat_seed2, pat_key2)
+  let (evil_seed, evil_key, _, evil_chain) = rrv_make_person(54, "pat")
+
+  let pat_chain1_str = form::json_stringify(form::Json::Arr(pat_chain1))
+  let evil_chain_str = form::json_stringify(form::Json::Arr(evil_chain))
+  let rev_root = rrv_sign_revoke(root_seed, root_key, "pat", ws, rig_id, "rq-lock-1")
+  let rev_pat1 = rrv_sign_revoke(pat_seed, pat_key, "pat", ws, rig_id, "rq-lock-1")
+  let rev_pat2 = rrv_sign_revoke(pat_seed2, pat_key2, "pat", ws, rig_id, "rq-lock-1")
+  let rev_evil = rrv_sign_revoke(evil_seed, evil_key, "pat", ws, rig_id, "rq-lock-1")
+
+  // 1. Locked workspace without person.bind: own app device in lock succeeds; unrelated key fails.
+  let store_unbound = rrv_test_store(ws, self_id, rig_id, "pat", false, locked=true)
+  match store_unbound.take_lock(rrv_make_workspace_lock(ws, "pat", self_id, root_seed, root_key, root_pub, None), Some(1700000000.0)) {
+    Ok(_) => ()
+    Err(e) => panic("take_lock unbound failed: " + e)
+  }
+  match verify_rig_revoke_in_store(store_unbound, ws, rig_id, rev_root, None, "", "", 1700000000L) {
+    Ok((rid, _)) => debug_assert(rid == "rq-lock-1", "own app device in lock succeeds")
+    Err((_, e)) => panic("own app device in lock failed: " + e)
+  }
+  match verify_rig_revoke_in_store(store_unbound, ws, rig_id, rev_evil, Some(evil_chain_str), "", "", 1700000000L) {
+    Err((false, _)) => ()
+    _ => panic("unbound locked workspace must reject unanchored non-device key")
+  }
+
+  // 2. Locked workspace with person -> pat_gen: missing chain waits transiently; valid chain succeeds; evil/rollback fail permanently.
+  let store_bound = rrv_test_store(ws, self_id, rig_id, "pat", false, locked=true)
+  match store_bound.take_lock(rrv_make_workspace_lock(ws, "pat", self_id, root_seed, root_key, root_pub, Some(("pat", pat_gen))), Some(1700000000.0)) {
+    Ok(n) => debug_assert(n == 2, "take_lock bound must take 2 entries, got: " + n.to_string())
+    Err(e) => panic("take_lock bound failed: " + e)
+  }
+  match verify_rig_revoke_in_store(store_bound, ws, rig_id, rev_pat1, None, "", "", 1700000000L) {
+    Err((true, msg)) => debug_assert(msg == "waiting for owner's personal lock" || msg == "waiting for workspace lock", "bound lock missing chain waits transiently, got: " + msg)
+    Err((false, msg)) => panic("expected transient wait, got permanent: " + msg)
+    Ok(_) => panic("expected transient wait, got Ok")
+  }
+  store_bound.set_person_chains([(pat_gen, pat_chain3)])
+  match verify_rig_revoke_in_store(store_bound, ws, rig_id, rev_evil, Some(evil_chain_str), "", "", 1700000000L) {
+    Err((false, _)) => ()
+    Err((true, msg)) => panic("bound lock must reject evil chain permanently, got transient: " + msg)
+    Ok(_) => panic("bound lock must reject evil chain permanently, got Ok")
+  }
+  match verify_rig_revoke_in_store(store_bound, ws, rig_id, rev_pat1, Some(pat_chain1_str), "", "", 1700000000L) {
+    Err((false, _)) => ()
+    Err((true, msg)) => panic("bound lock must reject removed key rollback, got transient: " + msg)
+    Ok(_) => panic("bound lock must reject removed key rollback, got Ok")
+  }
+  match verify_rig_revoke_in_store(store_bound, ws, rig_id, rev_pat2, Some(pat_chain1_str), "", "", 1700000000L) {
+    Ok((rid, Some(merged))) => debug_assert(rid == "rq-lock-1" && merged.contains(pat_key2), "bound lock returns reconciled chain")
+    Err((tr, msg)) => panic("bound lock valid second key failed (transient=" + tr.to_string() + "): " + msg)
+    Ok((_, None)) => panic("bound lock valid second key must return reconciled chain")
   }
 }

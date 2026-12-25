@@ -11,6 +11,7 @@ let RIG_OUTBOX_DDL : String =
 "CREATE INDEX IF NOT EXISTS rig_outbox_by_rig ON rig_outbox (ws, rig, n);"
 
 let CARRY_FOR_MS : Int64 = 3600000L
+let REVOKE_CARRY_MAX_RETRIES : Int = 12
 
 struct RigCarryEntry {
   ws : String
@@ -48,10 +49,11 @@ struct RigOutboxState {
   in_flight : Map[String, Bool]
   rescan : Map[String, Bool]
   proof_healed : Map[String, Bool]
+  carry_retries : Map[Int64, Int]
 }
 
 fn RigOutboxState::new() -> RigOutboxState {
-  RigOutboxState::{ async_flush: None, carry: Map::new(), heard: Map::new(), order: Map::new(), describe_in_flight: Map::new(), flush_waiters: Map::new(), bring_asked: Map::new(), in_flight: Map::new(), rescan: Map::new(), proof_healed: Map::new() }
+  RigOutboxState::{ async_flush: None, carry: Map::new(), heard: Map::new(), order: Map::new(), describe_in_flight: Map::new(), flush_waiters: Map::new(), bring_asked: Map::new(), in_flight: Map::new(), rescan: Map::new(), proof_healed: Map::new(), carry_retries: Map::new() }
 }
 
 /// 1:1 with Node `station/src/rigs/module.ts` (`RigSnapshotOrder::accept`):
@@ -104,7 +106,7 @@ fn carry_backoff_ms(step : Int) -> Int64 {
 fn rig_outbox_rows_checked(db : sqlite_ffi::Db, ws : String, rig : String) -> Result[Array[(Int64, String, String)], String] {
   ensure_rig_outbox_schema(db)
   let out : Array[(Int64, String, String)] = []
-  let stmt = match db.prepare("SELECT n, kind, body FROM rig_outbox WHERE ws = ?1 AND rig = ?2 ORDER BY (kind != 'added'), n ASC") {
+  let stmt = match db.prepare("SELECT n, kind, body FROM rig_outbox WHERE ws = ?1 AND rig = ?2 ORDER BY (kind != 'added'), (kind = 'revoke.carry'), n ASC") {
     Ok(s) => s
     Err(e) => return Err(e.message)
   }
@@ -221,14 +223,26 @@ fn snapshot_undelivered_grants(rig_reqs : RigReqHostState, ws : String, rig_id :
   out.to_imm()
 }
 
+struct RigOutboxBatchResult {
+  accepted : ImmArray[Int64]
+  refused : ImmArray[(Int64, String)]
+  carry_transient : ImmArray[(Int64, String)]
+  outcomes : ImmArray[RigGrantDeliveryOutcome]
+  had_transient : Bool
+}
+
+fn is_revoke_carry_transient_err(err : RigRpcError) -> Bool {
+  !is_permanent_rig_rpc_refusal(err) || err.message == "no such rig in this workspace"
+}
+
 fn run_rig_outbox_worker_batch(
   bridge : Channel[RigHostOp],
   ws_copy : String,
   rig_copy : String,
   rows : ImmArray[(Int64, String, String)],
   grants : ImmArray[RigPendingGrant],
-) -> (ImmArray[Int64], ImmArray[RigGrantDeliveryOutcome], Bool) {
-  run_rig_outbox_worker_batch_with(
+) -> RigOutboxBatchResult {
+  run_rig_outbox_worker_batch_full(
     ws_copy,
     rig_copy,
     rows,
@@ -240,17 +254,20 @@ fn run_rig_outbox_worker_batch(
   )
 }
 
-fn run_rig_outbox_worker_batch_with(
+fn run_rig_outbox_worker_batch_full(
   ws_copy : String,
   rig_copy : String,
   rows : ImmArray[(Int64, String, String)],
   grants : ImmArray[RigPendingGrant],
   rpc_fn : (String, String, Array[(String, base_codec::Json)]) -> Result[base_codec::Json, RigRpcError],
   drop_fn : (String, String, String) -> Unit,
-) -> (ImmArray[Int64], ImmArray[RigGrantDeliveryOutcome], Bool) {
-  let deleted : Array[Int64] = []
+) -> RigOutboxBatchResult {
+  let accepted : Array[Int64] = []
+  let refused : Array[(Int64, String)] = []
+  let carry_transient : Array[(Int64, String)] = []
   let outcomes : Array[RigGrantDeliveryOutcome] = []
   let mut had_transient = false
+  let mut had_blocking_transient = false
   for row in rows {
     let (n, kind, body_str) = row
     let rpc_fields : Array[(String, base_codec::Json)] = [
@@ -266,19 +283,25 @@ fn run_rig_outbox_worker_batch_with(
       _ => ()
     }
     match rpc_fn(ws_copy, rig_copy, rpc_fields) {
-      Ok(_) => deleted.push(n)
+      Ok(_) => accepted.push(n)
       Err(err) => {
+        if kind == "revoke.carry" && is_revoke_carry_transient_err(err) {
+          carry_transient.push((n, own_str(body_str)))
+          had_transient = true
+          continue
+        }
         if !is_permanent_rig_rpc_refusal(err) {
           had_transient = true
+          had_blocking_transient = true
           break
         } else {
           on_rig_outbox_permanent_refusal_with(ws_copy, rig_copy, kind, body_str, err.message, drop_fn)
-          deleted.push(n)
+          refused.push((n, own_str(body_str)))
         }
       }
     }
   }
-  if !had_transient {
+  if !had_blocking_transient {
     for g in grants {
       if g.rpc_json == "" {
         outcomes.push(RigGrantDeliveryOutcome::GrantRefused(g.req_id, "missing signed grant"))
@@ -317,7 +340,13 @@ fn run_rig_outbox_worker_batch_with(
       }
     }
   }
-  (deleted.to_imm(), outcomes.to_imm(), had_transient)
+  RigOutboxBatchResult::{
+    accepted: accepted.to_imm(),
+    refused: refused.to_imm(),
+    carry_transient: carry_transient.to_imm(),
+    outcomes: outcomes.to_imm(),
+    had_transient: had_transient,
+  }
 }
 
 fn spawn_rig_outbox_dispatch(
@@ -443,12 +472,34 @@ fn handle_rig_outbox_async_done_with(
   had_transient : Bool,
   now_ms : Int64,
   dispatch_fn : (String, String, ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant], Channel[RigHostOp]) -> Unit,
+  refused_bodies~ : ImmArray[(Int64, String)] = [].to_imm(),
+  carry_transient~ : ImmArray[(Int64, String)] = [].to_imm(),
+  max_carry_retries~ : Int = REVOKE_CARRY_MAX_RETRIES,
 ) -> Unit {
   let k = rig_pair_key(ws, rig_id)
   let _ = rig_reqs.outbox.in_flight.remove(k)
   let needs_rescan = rig_reqs.outbox.rescan.contains(k)
   let _ = rig_reqs.outbox.rescan.remove(k)
-  for n in deleted { rig_change_done(store, ws, rig_id, n) }
+  for n in deleted {
+    let _ = rig_reqs.outbox.carry_retries.remove(n)
+    rig_change_done(store, ws, rig_id, n)
+  }
+  for pair in refused_bodies {
+    let _ = rig_reqs.outbox.carry_retries.remove(pair.0)
+    rig_change_done(store, ws, rig_id, pair.0, expected_body=Some(pair.1))
+  }
+  let limit = if max_carry_retries < 1 { 1 } else { max_carry_retries }
+  let mut dropped_carry = false
+  for pair in carry_transient {
+    let tries = rig_reqs.outbox.carry_retries.get(pair.0).unwrap_or(0) + 1
+    if tries >= limit {
+      let _ = rig_reqs.outbox.carry_retries.remove(pair.0)
+      rig_change_done(store, ws, rig_id, pair.0, expected_body=Some(pair.1))
+      dropped_carry = true
+    } else {
+      rig_reqs.outbox.carry_retries.set(pair.0, tries)
+    }
+  }
   for outcome in grant_outcomes {
     match outcome {
       RigGrantDeliveryOutcome::GrantDelivered(req_id, until, raw_res) => {
@@ -468,9 +519,25 @@ fn handle_rig_outbox_async_done_with(
   }
   let mut failed = had_transient
   if had_transient {
-    rig_carry_schedule_later(rig_reqs.outbox, ws, rig_id, now_ms)
-    if needs_rescan {
-      let _ = dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig_id, now_ms, dispatch_fn)
+    let all_cleared = if dropped_carry {
+      match rig_outbox_rows_checked(store.db, ws, rig_id) {
+        Ok(rem) if rem.length() == 0 && rig_reqs.reqs.undelivered(ws, rig_id).length() == 0 => {
+          rig_outbox_peer_clear(store, ws, rig_id)
+          rig_carry_clear(rig_reqs.outbox, ws, rig_id)
+          true
+        }
+        _ => false
+      }
+    } else {
+      false
+    }
+    if all_cleared {
+      failed = false
+    } else {
+      rig_carry_schedule_later(rig_reqs.outbox, ws, rig_id, now_ms)
+      if needs_rescan {
+        let _ = dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig_id, now_ms, dispatch_fn)
+      }
     }
   } else {
     match rig_outbox_rows_checked(store.db, ws, rig_id) {
@@ -515,6 +582,7 @@ fn rig_outbox_drain_rows_with(
     Ok(rs) => rs
     Err(_) => return false
   }
+  let mut had_carry_transient = false
   for row in rows {
     let (n, kind, body_str) = row
     let rpc_fields : Array[(String, base_codec::Json)] = [
@@ -532,6 +600,10 @@ fn rig_outbox_drain_rows_with(
     match rpc_fn(ws, rig_id, rpc_fields) {
       Ok(_) => rig_change_done(store, ws, rig_id, n)
       Err(err) => {
+        if kind == "revoke.carry" && is_revoke_carry_transient_err(err) {
+          had_carry_transient = true
+          continue
+        }
         if !is_permanent_rig_rpc_refusal(err) {
           return false
         } else {
@@ -539,11 +611,12 @@ fn rig_outbox_drain_rows_with(
             Some(df) => on_rig_outbox_permanent_refusal_with(ws, rig_id, kind, body_str, err.message, df)
             None => on_rig_outbox_permanent_refusal(store.rig_host_bridge, ws, rig_id, kind, body_str, err.message)
           }
-          rig_change_done(store, ws, rig_id, n)
+          rig_change_done(store, ws, rig_id, n, expected_body=Some(body_str))
         }
       }
     }
   }
+  if had_carry_transient { return false }
   match rig_outbox_rows_checked(store.db, ws, rig_id) {
     Ok(rem) if rem.length() == 0 => { rig_outbox_peer_clear(store, ws, rig_id); true }
     Ok(_) => false

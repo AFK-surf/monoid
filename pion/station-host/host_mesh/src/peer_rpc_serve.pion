@@ -522,18 +522,12 @@ fn Plane::answer_head(self : Plane, q : Exchange, head : base_codec::Json, secs 
   }
 }
 
-let RIG_CANNOT_DELEGATE : String = "tasks-only stations cannot delegate rig requests"
-let RIG_CANNOT_CARRY_REVOKE : String = "tasks-only stations cannot carry rig revocations"
-
-fn rig_station_only_refusal(method : String) -> Option[String] {
-  if method == "rig.child.info" || method == "rig.delegate.grant" || method == "rig.delegate.release" { Some(RIG_CANNOT_DELEGATE) }
-  else if method == "rig.revoke.carry" { Some(RIG_CANNOT_CARRY_REVOKE) }
-  else { None }
-}
-
 fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : Int64,secs : Int64) -> Unit {
   let env=match station_mesh::decode_peer_request(head) { Ok(v) => v; Err(_) => { self.reply(q,station_mesh::encode_peer_answer_err("invalid request",true),None); return } }
   let method=station_common::json_str_field(env.request,"method").unwrap_or("")
+  if !self.client.store.peers_current && !self.client.store.removed() {
+    self.reply(q,station_mesh::encode_peer_answer_err(ROSTER_NOT_CURRENT_ERR,true),None); return
+  }
   if q.outsider || outside_declared_as(env, method) { self.outside_request(q, env, method, secs); return }
   let allow_off=method=="lock.kept" || method=="lock.offer" || method=="lock.get" || method.starts_with("lock.person.") || method.starts_with("lock.bodies.")
   let mut req_is_rig = false
@@ -549,17 +543,22 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
       req_is_rig=true
     } else if bootstrap_waiting_peer(self.client.store,self.client.key.id,env.workspace,q.peer,secs) {
       if self.client.store.rig_in(env.workspace).is_some() {
-        // (and, told nothing, the persons' logs and the bodies its lock is made of: peer.ts `answerLockBootstrap`)
         match rig_station_only_refusal(method) { Some(msg) => { self.reply(q,station_mesh::encode_peer_answer_err(msg,true),None); return }; None => () }
-        if method!="rig.added" && method!="rig.proof" && !(bootstrap_person_method(method) && !env.has_bytes) { self.reply(q,station_mesh::encode_peer_answer_err("peer not admitted",true),None); return }
+        if method!="rig.added" && method!="rig.proof" && !(bootstrap_person_method(method) && !env.has_bytes) {
+          self.reply(q,station_mesh::encode_peer_answer_err(if !method.starts_with("lock.") && !env.has_bytes { NOT_GIVEN_LOCK_ERR } else { "peer not admitted" },true),None); return
+        }
         q.allow_rig=true; q.bootstrap_peer=true; req_is_rig=true; req_bootstrap=true
       } else {
-        if !bootstrap_person_method(method) || env.has_bytes { self.reply(q,station_mesh::encode_peer_answer_err("peer not admitted",true),None); return }
+        if !bootstrap_person_method(method) || env.has_bytes {
+          self.reply(q,station_mesh::encode_peer_answer_err(if !method.starts_with("lock.") && !env.has_bytes { NOT_GIVEN_LOCK_ERR } else { "peer not admitted" },true),None); return
+        }
         q.bootstrap_peer=true; req_bootstrap=true
       }
     } else if bootstrap_rig_pinning_peer(self.client.store,self.client.key.id,env.workspace,q.peer,secs) {
       match rig_station_only_refusal(method) { Some(msg) => { self.reply(q,station_mesh::encode_peer_answer_err(msg,true),None); return }; None => () }
-      if method!="rig.added" && method!="rig.proof" { self.reply(q,station_mesh::encode_peer_answer_err("peer not admitted",true),None); return }
+      if method!="rig.added" && method!="rig.proof" {
+        self.reply(q,station_mesh::encode_peer_answer_err(if !method.starts_with("lock.") { NOT_GIVEN_LOCK_ERR } else { "peer not admitted" },true),None); return
+      }
       q.allow_rig=true; q.bootstrap_peer=true; req_is_rig=true; req_bootstrap=true
     } else if rig_station_only_refusal(method) is Some(msg) && rig_peer(self.client.store,env.workspace,q.peer,secs).is_some() {
       self.reply(q,station_mesh::encode_peer_answer_err(msg,true),None); return
@@ -581,6 +580,8 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
       req_ctrl_notify=true
     } else if accepts_rig_notification(self.client.store,env.workspace,q.peer,method,secs) {
       q.allow_rig=true
+    } else if !method.starts_with("lock.") && plane_peer_in(self.client.store,self.client.key.id,env.workspace,q.peer) && (waiting_for_lock(self.client.store,env.workspace,secs) || workspace_missing_lock_chain(self.client.store,env.workspace,secs)) {
+      self.reply(q,station_mesh::encode_peer_answer_err(NOT_GIVEN_LOCK_ERR,true),None); return
     } else { self.outside_request(q,env,method,secs); return }
   }
   q.workspace=env.workspace

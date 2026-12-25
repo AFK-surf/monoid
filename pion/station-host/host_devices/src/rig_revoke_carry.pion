@@ -1,9 +1,12 @@
 // Station-to-station `rig.revoke.carry` host helpers:
-// 1. Lookup cached `heard` grant holder station / rig person genesis / local request chain genesis.
+// 1. Lookup cached `heard` grant holder station / rig person genesis / local request chain genesis / self station id.
 // 2. Queue durable `(ws, holder_station, "revoke.carry", ...)` outbox items without blocking HTTP.
-// 3. Apply a verified inbound `rig.revoke.carry` on Station B: end local request or persist revoked tombstone,
-//    queue `(ws, rig, "revoke", ...)` into `rig_outbox` (arming `rig_unsent` gate), and flush asynchronously.
+// 3. Apply a verified inbound `rig.revoke.carry` on Station B: re-check trust-anchor hints atomically on the
+//    DevicesActor thread (preventing lookup->verify->apply TOCTOU), end local request with rollback on SQLite
+//    failure and post-persistence notification (or persist revoked tombstone), queue `(ws, rig, "revoke", ...)`
+//    into `rig_outbox` (arming `rig_unsent` gate), and flush asynchronously.
 import "base_codec"
+import "host_runtime"
 import "lock"
 import "station_rig"
 
@@ -12,8 +15,8 @@ pub fn DevicesService::lookup_rig_revoke_carry_hints(
   workspace : String,
   rig_id : String,
   request_id : String,
-) -> Result[(String, String, String), String] {
-  let reply : Channel[Result[(String, String, String), String]] = Channel::new(1)
+) -> Result[(String, String, String, String), String] {
+  let reply : Channel[Result[(String, String, String, String), String]] = Channel::new(1)
   if !self.mailbox.send(DeviceCommand::LookupRigRevokeCarryHints(workspace, rig_id, request_id, reply)) {
     return Err("devices actor stopped")
   }
@@ -40,21 +43,22 @@ pub fn DevicesService::apply_rig_revoke_carry(
   request_id : String,
   signed_json : String,
   chain_json_opt : Option[String],
+  expected_heard_person~ : String = "",
+  expected_req_chain_genesis~ : String = "",
 ) -> Result[String, String] {
   let reply : Channel[Result[String, String]] = Channel::new(1)
-  if !self.mailbox.send(DeviceCommand::ApplyRigRevokeCarry(workspace, rig_id, request_id, signed_json, chain_json_opt, reply)) {
+  if !self.mailbox.send(DeviceCommand::ApplyRigRevokeCarry(workspace, rig_id, request_id, signed_json, chain_json_opt, expected_heard_person, expected_req_chain_genesis, reply)) {
     return Err("devices actor stopped")
   }
   reply.recv().unwrap_or(Err("devices actor stopped"))
 }
 
-fn handle_lookup_rig_revoke_carry_hints(
+fn current_rig_revoke_carry_hints(
   rig_reqs : RigReqHostState,
   ws : String,
   rig_id : String,
   req_id : String,
-  reply : Channel[Result[(String, String, String), String]],
-) -> Unit {
+) -> (String, String, String) {
   let mut heard_holder = ""
   let mut heard_person = ""
   match rig_reqs.outbox.heard.get(rig_pair_key(ws, rig_id)) {
@@ -99,7 +103,50 @@ fn handle_lookup_rig_revoke_carry_hints(
       _ => ()
     }
   }
-  let _ = reply.send(Ok((heard_holder, heard_person, req_chain_genesis)))
+  (heard_holder, heard_person, req_chain_genesis)
+}
+
+fn handle_lookup_rig_revoke_carry_hints(
+  store : DevicesStore,
+  rig_reqs : RigReqHostState,
+  ws : String,
+  rig_id : String,
+  req_id : String,
+  reply : Channel[Result[(String, String, String, String), String]],
+) -> Unit {
+  let (heard_holder, heard_person, req_chain_genesis) = current_rig_revoke_carry_hints(rig_reqs, ws, rig_id, req_id)
+  let _ = reply.send(Ok((heard_holder, heard_person, req_chain_genesis, own_str(store.station_id))))
+}
+
+fn queue_delegated_revoke_carry_host(
+  store : DevicesStore,
+  outbox : RigOutboxState,
+  ws : String,
+  rig_id : String,
+  target_station : Option[String],
+  body_fields : Array[(String, base_codec::Json)],
+  defer_flush : Bool,
+  now_ms : Int64,
+) -> Unit {
+  match target_station {
+    Some(ts) if ts != "" && ts != store.station_id && ts != rig_id => {
+      let carry_fields : Array[(String, base_codec::Json)] = [("rig", base_codec::json_str(rig_id))]
+      for kv in body_fields { carry_fields.push(kv) }
+      let carry_body = base_codec::json_stringify(base_codec::json_obj(carry_fields))
+      if rig_change_queue(store, ws, ts, "revoke.carry", carry_body) {
+        if defer_flush {
+          rig_carry_schedule_later(outbox, ws, ts, now_ms)
+        } else if outbox.async_flush is Some(flush) && store.rig_host_bridge.is_some() {
+          flush(ws, ts)
+        } else if !rig_outbox_drain_rows(store, ws, ts) {
+          rig_carry_schedule_later(outbox, ws, ts, now_ms)
+        }
+      } else {
+        host_runtime::log_out("WARN rigs: failed to persist delegated revoke.carry outbox row ws=" + ws + " rig=" + rig_id + " target=" + ts + "\n")
+      }
+    }
+    _ => ()
+  }
 }
 
 fn handle_queue_rig_revoke_carry_with(
@@ -141,7 +188,14 @@ fn handle_apply_rig_revoke_carry_with(
   now_ms : Int64,
   reply : Channel[Result[String, String]],
   dispatch_fn : (String, String, ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant], Channel[RigHostOp]) -> Unit,
+  expected_heard_person~ : String = "",
+  expected_req_chain_genesis~ : String = "",
 ) -> Unit {
+  let (_, cur_heard_person, cur_req_chain_genesis) = current_rig_revoke_carry_hints(rig_reqs, ws, rig_id, req_id)
+  if (cur_heard_person != "" && cur_heard_person != expected_heard_person) || (cur_req_chain_genesis != "" && cur_req_chain_genesis != expected_req_chain_genesis) {
+    let _ = reply.send(Err("anchor_changed"))
+    return
+  }
   let signed_v = match base_codec::json_parse(signed_json) {
     Ok(v) => v
     Err(_) => { let _ = reply.send(Err("not a rig's revoke")); return }
@@ -160,7 +214,7 @@ fn handle_apply_rig_revoke_carry_with(
     return
   }
   let _ = rig_reqs.persist_err.remove(req_id)
-  let (ended, tomb_opt) = rig_reqs.reqs.revoke_from_carry(ws, rig_id, req_id)
+  let (ended, tomb_opt, rollback_opt) = rig_reqs.reqs.revoke_from_carry(ws, rig_id, req_id)
   let mut tombstone = false
   match tomb_opt {
     Some(tomb) => {
@@ -178,10 +232,17 @@ fn handle_apply_rig_revoke_carry_with(
   match rig_reqs.persist_err.get(req_id) {
     Some(_) => {
       let _ = rig_reqs.persist_err.remove(req_id)
+      match rollback_opt {
+        Some(snap) => rig_reqs.reqs.restore_revoke_carry(req_id, snap)
+        None => ()
+      }
       let _ = reply.send(Err("station busy"))
       return
     }
     None => ()
+  }
+  if ended {
+    rig_reqs.reqs.notify_settled(req_id)
   }
   let outbox = rig_reqs.outbox
   let k = rig_pair_key(ws, rig_id)

@@ -60,7 +60,7 @@ test("a retry that fails with a non-PeerStopped error stops immediately without 
 });
 
 test("a statement its person signed rides out the handover too: the rig takes it again as the same (FB-100)", async () => {
-  for (const method of ["rig.grant", "rig.revoke", "rig.release", "rig.delegate.release", "rig.settings", "rig.device", "rig.added"]) {
+  for (const method of ["rig.grant", "rig.revoke", "rig.revoke.carry", "rig.release", "rig.delegate.release", "rig.settings", "rig.device", "rig.added"]) {
     const waits: number[] = [];
     const { ask, asked } = asking(new PeerStopped());
     assert.deepEqual(await askRig(ask, RIG, { method, workspace: "ws" }, async (ms) => { waits.push(ms); }), { answered: method });

@@ -15,6 +15,8 @@ import type { RigRequests } from "./requests.ts";
 
 /// The waits between tries after a failure: then a minute apart.
 export const CARRY_RETRY_MS = [5_000, 10_000, 20_000, 40_000, 60_000] as const;
+/// Maximum transient retry attempts for best-effort station-to-station `revoke.carry` rows before dropping.
+export const REVOKE_CARRY_MAX_RETRIES = 12;
 /// How long failures are tried again before what waits is left to the rig's next word (`rig.hello`), station_list or
 /// the chat asking again: as long as a rig tries to tell a station it changed (rig/module.ts `AGAIN_FOR_MS`).
 export const CARRY_FOR_MS = 3_600_000;
@@ -173,6 +175,9 @@ export class RigOutbox {
   /// In-memory index of peers that currently have at least one queued `rig_outbox` row (peer -> workspaces),
   /// so inbound peer traffic and `station_list` wakeups skip SQLite when nothing waits for that peer.
   readonly #peers = new Map<string, Set<string>>();
+  /// Bounded per-row transient retry counter for best-effort `revoke.carry` rows so they never loop forever.
+  readonly #carryRetries = new Map<number, number>();
+  readonly #maxCarryRetries: number;
 
   /// `failed`: a flush that did not get through (brought again later).
   constructor(
@@ -180,11 +185,13 @@ export class RigOutbox {
     ask: (rig: string, request: Json) => Promise<Json>,
     failed: (ws: string, rig: string) => void,
     onRefused?: (ws: string, rig: string, kind: string, body: Json, error: string) => void,
+    maxCarryRetries = REVOKE_CARRY_MAX_RETRIES,
   ) {
     this.#db = db;
     this.#ask = ask;
     this.#failed = failed;
     this.#onRefused = onRefused;
+    this.#maxCarryRetries = Math.max(1, maxCarryRetries);
     db.exec(SCHEMA);
     this.#end = db.prepare("SELECT 1 FROM rig_outbox WHERE ws = ? AND rig = ? AND kind IN ('revoke', 'release') LIMIT 1");
     for (const row of db.prepare("SELECT DISTINCT ws, rig FROM rig_outbox").all() as { ws: string; rig: string }[]) {
@@ -221,6 +228,7 @@ export class RigOutbox {
         if (existing !== undefined) {
           if (Array.isArray(body?.chain) && body.chain.length > 0 && existing.body !== serialized) {
             this.#db.prepare("UPDATE rig_outbox SET body = ? WHERE n = ?").run(serialized, existing.n);
+            this.#carryRetries.delete(existing.n);
           }
           this.#markPeer(ws, rig);
           return;
@@ -268,24 +276,56 @@ export class RigOutbox {
     let going = this.#flushing.get(k);
     if (going === undefined) {
       going = (async () => {
+        const skipped = new Set<number>();
+        let hadTransient = false;
         for (;;) {
           // Deliver `added` ahead of other queued messages so a rig in `rig-pinning` or `waiting` (which only accepts
-          // `rig.added`/`rig.proof`) is never deadlocked behind an earlier `settings`/`revoke`/`device`/`release` row.
-          const row = this.#db.prepare("SELECT n, kind, body FROM rig_outbox WHERE ws = ? AND rig = ? ORDER BY (kind != 'added'), n LIMIT 1").get(ws, rig) as { n: number; kind: string; body: string } | undefined;
+          // `rig.added`/`rig.proof`) is never deadlocked behind an earlier `settings`/`revoke`/`device`/`release` row,
+          // and order best-effort `revoke.carry` after `delegate.release` / primary rows so transient carry refusals
+          // never head-of-line block other RPCs to the same peer.
+          const rows = this.#db
+            .prepare("SELECT n, kind, body FROM rig_outbox WHERE ws = ? AND rig = ? ORDER BY (kind != 'added'), (kind = 'revoke.carry'), n")
+            .all(ws, rig) as { n: number; kind: string; body: string }[];
+          const row = rows.find((r) => !skipped.has(r.n));
           if (row === undefined) {
-            this.#clearPeer(ws, rig);
-            return true;
+            if (rows.length === 0) this.#clearPeer(ws, rig);
+            return !hadTransient && rows.length === 0;
           }
           const parsed = JSON.parse(row.body) as Json;
+          let accepted = false;
           try {
             await this.#ask(rig, { method: `rig.${row.kind}`, workspace: ws, ...parsed });
+            accepted = true;
           } catch (error) {
+            const isRefused = error instanceof PeerRefused;
+            const msg = (error as Error).message;
+            // Best-effort `revoke.carry` rows retry transiently (including roster lag `no such rig in this workspace`)
+            // up to a bounded cap without blocking sibling rows for the same peer.
+            if (row.kind === "revoke.carry" && (!isRefused || isTransientRigRefusal(msg) || msg === "no such rig in this workspace")) {
+              const tries = (this.#carryRetries.get(row.n) ?? 0) + 1;
+              if (tries >= this.#maxCarryRetries) {
+                this.#carryRetries.delete(row.n);
+                log.warn("rigs", "dropping revoke.carry after bounded transient retries", { rig: rig.slice(0, 12), tries, error: msg });
+                this.#db.prepare("DELETE FROM rig_outbox WHERE n = ? AND body = ?").run(row.n, row.body);
+                continue;
+              }
+              this.#carryRetries.set(row.n, tries);
+              skipped.add(row.n);
+              hadTransient = true;
+              continue;
+            }
             // Refused: it heard, and will not take it however often it is brought — except transient startup/waiting states.
-            if (!(error instanceof PeerRefused) || isTransientRigRefusal(error.message)) return false;
-            log.warn("rigs", "a rig refused what its person signed", { rig: rig.slice(0, 12), kind: row.kind, error: (error as Error).message });
-            this.#onRefused?.(ws, rig, row.kind, parsed, (error as Error).message);
+            if (!isRefused || isTransientRigRefusal(msg)) return false;
+            log.warn("rigs", "a rig refused what its person signed", { rig: rig.slice(0, 12), kind: row.kind, error: msg });
+            this.#onRefused?.(ws, rig, row.kind, parsed, msg);
           }
-          this.#db.prepare("DELETE FROM rig_outbox WHERE n = ?").run(row.n);
+          this.#carryRetries.delete(row.n);
+          if (accepted) {
+            this.#db.prepare("DELETE FROM rig_outbox WHERE n = ?").run(row.n);
+          } else {
+            const res = this.#db.prepare("DELETE FROM rig_outbox WHERE n = ? AND body = ?").run(row.n, row.body);
+            if (res.changes === 0) continue;
+          }
         }
       })().finally(() => this.#flushing.delete(k));
       this.#flushing.set(k, going);
