@@ -317,7 +317,7 @@ test "copies_no_speculative_lan: would_target_if_lan false skips probe with 0 RP
   ]))
   debug_assert(c.would_target_if_lan(ws, top0), "manual listed peer is eligible")
   debug_assert(!c.would_target_if_lan(ws, top1), "manual unlisted peer is not eligible")
-  c.backup = station_replica::read_backup_config(base_codec::json_null())
+  c.backup = station_replica::read_backup_config(base_codec::json_obj([("backup", base_codec::json_obj([("stations", base_codec::json_str("auto")), ("acceptOthers", base_codec::json_bool(true))]))]))
   c.accepts.set(top0, false)
   debug_assert(!c.would_target_if_lan(ws, top0), "refusing peer is not eligible")
   debug_assert(c.would_target_if_lan(ws, low), "low becomes eligible when top0 refuses")

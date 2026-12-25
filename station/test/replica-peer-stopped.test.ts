@@ -40,7 +40,7 @@ async function drain(b: AsyncIterable<Buffer>): Promise<Buffer> {
 /// is taken, or after (`after`: the keeper took it and its answer was lost as its process stopped).
 function keeperOf(root: string, fail: (req: any, n: number) => { err: Error; after?: boolean } | null) {
   const place = new FolderPlace(root);
-  const handler = serve({ place, inWorkspace: () => true, hello: () => [] });
+  const handler = serve({ place, inWorkspace: () => true, acceptOthers: () => true, hello: () => [] });
   const asks = new Map<string, number>();
   const bodies: Buffer[] = [];
   const ask = async (_s: string, req: any) => {

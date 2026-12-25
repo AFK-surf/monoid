@@ -39,7 +39,7 @@ const keptOn = (data: string, origin: string, chats: number, messages = 2) => {
 describe("copies-handoff", { concurrency: 2 }, () => {
 test("a chat of a station gone on with on another from its copy, over the member door", { skip, timeout: 150_000 }, async () => {
   const profiles = [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-handoff-test" }, models: ["claude-opus-5-5"] }];
-  const config = { language: "en", updateChannel: "beta", profiles, maxNudges: 0 };
+  const config = { language: "en", updateChannel: "beta", profiles, maxNudges: 0, backup: { stations: "auto", acceptOthers: true } };
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const { a, b, stations, store } = await pair(["alpha", "beta"], [config, config], [{}, {}], [false, false], grantKeys);
   const [alpha, beta] = stations;
@@ -106,7 +106,7 @@ test("a chat of a station gone on with on another from its copy, over the member
 
 test("a lost station's copy brought to a station with no chat of its own and taken back as it starts again, over the member door", { skip, timeout: 150_000 }, async () => {
   const profiles = [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-restore-test" }, models: ["claude-opus-5-5"] }];
-  const config = { language: "en", updateChannel: "beta", profiles, maxNudges: 0 };
+  const config = { language: "en", updateChannel: "beta", profiles, maxNudges: 0, backup: { stations: "auto", acceptOthers: true } };
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const { a, b, stations, start, store } = await pair(["alpha", "beta"], [config, config], [{}, {}], [false, false], grantKeys);
   const [alpha, beta] = stations;

@@ -455,7 +455,7 @@ export function serve(s: Serving) {
             heads,
             request.probe === true,
           );
-          const accepting = (s.acceptOthers ? s.acceptOthers() : true) && !(s.diskLow ? s.diskLow() : false);
+          const accepting = (s.acceptOthers ? s.acceptOthers() : false) && !(s.diskLow ? s.diskLow() : false);
           return { formerly, acceptCopies: accepting, encodings: [...REPLICA_ENCODINGS], heads: [...REPLICA_HEADS] };
         }
         case "replica.list": {
@@ -495,7 +495,7 @@ export function serve(s: Serving) {
           return withBytes({ kept: true, size: body.length, ...(encoding !== undefined ? { encoding } : {}) }, oneBytes(body));
         }
         case "replica.put": {
-          if (s.acceptOthers !== undefined && !s.acceptOthers()) throw new Refused("not accepting copies");
+          if (s.acceptOthers === undefined || !s.acceptOthers()) throw new Refused("not accepting copies");
           if (s.diskLow !== undefined && s.diskLow()) throw new Refused(DISK_LOW_REFUSAL);
           if (bytes === null) throw new Refused("nothing sent");
           const encoding = request.encoding;

@@ -68,7 +68,7 @@ function headOf(n: number, extra: Partial<Head> = {}): Head {
 /// A keeper (`serve` over a FolderPlace) asked in process, every request's head kind and body size noted.
 function keeperOf(root: string, opts: { patches?: boolean; noDigest?: boolean } = {}) {
   const place = new FolderPlace(root);
-  const handler = serve({ place, inWorkspace: () => true, hello: () => [] });
+  const handler = serve({ place, inWorkspace: () => true, acceptOthers: () => true, hello: () => [] });
   const sent: { kind: string; bytes: number }[] = [];
   const ask = async (_s: string, req: any) => {
     if (opts.patches === false && req.kind === "head-patch") throw new Error("not a kind of copy");

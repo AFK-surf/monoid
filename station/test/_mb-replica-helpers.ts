@@ -226,7 +226,7 @@ export function written(replica: string): Json {
 /// Send successive heads to the same keeper. It drops batches and files that the new head no longer needs.
 export function keeper(both: Both) {
   const folder = new FolderPlace(join(both.made.data, "keeper"));
-  const serveCopy = serve({ place: folder, inWorkspace: () => true, hello: () => [] });
+  const serveCopy = serve({ place: folder, inWorkspace: () => true, acceptOthers: () => true, hello: () => [] });
   const peer = new PeerPlace("b".repeat(64), async (_, req) => serveCopy(ORIGIN, req, HOME));
   const replica = both.replica("mb");
   let known: Known | null = null;

@@ -2462,6 +2462,7 @@ test("PeerPlace + serve negotiate zstd wire compression, preserve legacy/rollbac
   const handler = serve({
     place: serverPlace,
     inWorkspace: () => true,
+    acceptOthers: () => true,
     hello: (_p, _ws, _f, _a, enc) => {
       lastHelloEncodings = enc;
       return [];
@@ -2623,6 +2624,7 @@ test("PeerPlace + serve negotiate zstd wire compression, preserve legacy/rollbac
   const guardedHandler = serve({
     place: serverPlace,
     inWorkspace: () => true,
+    acceptOthers: () => true,
     hello: () => [],
     guardWrite: async (_ws, _orig, fn) => {
       guardDepth++;
