@@ -8,9 +8,13 @@ import "station_store"
 import "station_sys"
 
 extern "C" fn fu_allocator_stats(out : Ptr, count : Int) -> Unit = "pion_rt_allocator_stats"
+extern "C" fn fu_trim() -> Unit = "pion_rt_trim"
+extern "C" fn fu_trim_thread() -> Unit = "pion_rt_trim_thread"
 
-// Slab objects the allocator holds live now.
+// Slab objects the allocator holds live now (it counts them as it trims).
 fn fu_live_objects() -> Int64 {
+  fu_trim_thread()
+  fu_trim()
   let buf = ptr_alloc(104L)
   fu_allocator_stats(buf, 13)
   let n = ptr_read_i64(buf, 72L)

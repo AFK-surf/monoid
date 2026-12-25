@@ -66,7 +66,8 @@ fn full_membership_view(w : World, data : String) -> FullMembershipView {
 }
 
 // Compute pending `WorkspaceBack` / `WorkspaceLeft` deltas aligned with Node `agents.ts:1144-1155`:
-// - When station is unbound (either before or after), do not emit per-workspace `WorkspaceLeft`/`WorkspaceBack`.
+// - When station is unbound (either before or after), do not emit per-workspace `WorkspaceLeft`/`WorkspaceBack`:
+//   `WorkspaceBinding` tells of all of them at once (unbound.pion).
 // - When a previously joined workspace `W2` is promoted to the new home workspace (`curr.home == W2`),
 //   exclude `W2` from `left` so active turns in the new home are never suspended.
 fn reconcile_joined_workspace_queues(
@@ -223,6 +224,7 @@ fn collect_live_session_candidates(owner : TurnOwner) -> Array[String] {
   for k in owner.warm.keys() { add(k) }
   for k in owner.waiting.keys() { add(k) }
   for id in owner.left.keys() { add(owner.left[id].key) }
+  for k in owner.failover.held_runners.keys() { add(k) }
   out
 }
 
@@ -266,6 +268,11 @@ fn suspend_workspace_actors_in_actor(
 ) -> Result[Array[String], String] {
   let candidates = collect_live_session_candidates(owner)
   let matched = filter_live_keys_in_workspaces(db, candidates, [ws], home_ws)?
+  suspend_sessions(owner, matched)
+  Ok(matched)
+}
+
+fn suspend_sessions(owner : TurnOwner, matched : Array[String]) -> Unit {
   let matched_set : Map[String, Bool] = Map::new()
   for key in matched { matched_set.set(key, true) }
   for key in matched {
@@ -278,6 +285,8 @@ fn suspend_workspace_actors_in_actor(
       None => ()
     }
     match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
+    // (a process held already is let be as one held from now on is, written_held.pion)
+    match owner.failover.held_runners.get(key) { Some(h) => h.away = true; None => () }
   }
   let left_ids : Array[String] = []
   for id in owner.left.keys() {
@@ -287,7 +296,6 @@ fn suspend_workspace_actors_in_actor(
     // (one that does not end, or holds messages, is kept as it was: `trim_left_runners`)
     if owner.data == "" { owner.left_drop(id) } else { let _ = owner.end_left_one(id) }
   }
-  Ok(matched)
 }
 
 // Handles `Ended` for a turn suspended by `WorkspaceLeft` (`hub.ts` `leftWorkspace` / `mb-actor.ts` `suspend`):

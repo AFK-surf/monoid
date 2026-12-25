@@ -46,7 +46,7 @@ fn pb_delta(keep : Int, before : Option[Int]) -> PolicyBase {
 /// `TOPIC_POLICY[name]` for a topic `stationPart` / `stationMove` do not specialize by a param.
 fn policy_base_of(name : String) -> PolicyBase {
   if name == "accounts" || name == "machineLogins" || name == "machineLogin" || name == "machineLoginScreen" ||
-  name == "loginSessions" || name == "rigs" || name == "devices" ||
+  name == "loginSessions" || name == "handover" || name == "rigs" || name == "devices" ||
   name == "slackTokens" || name == "lock" || name == "joinable" || name == "memberships" ||
   name == "lockDraft" || name == "lockPrompts" || name == "vaults" || name == "passwords" || name == "linkRooms" || name == "plugins" || name == "plugin" ||
   name == "sttSession" || name == "vaultItems" || name == "vaultUses" || name == "vaultGrants" {

@@ -1163,7 +1163,7 @@ pub fn open_jobs(
     }
     return Ok(base_codec::json_arr(out))
   }
-  let known = readops_core::Known::of(client, data, sep, ask)
+  let known = readops_core::Known::of(db, client, data, sep, ask)
   let words = readops_core::json_val_or_null(args, "words")
   let open_keys : Array[String] = []
   for i in 0..<open.length() {

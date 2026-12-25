@@ -6,6 +6,8 @@ import "sync"
 
 extern "C" fn mb_core_queued() -> Int64
 extern "C" fn mb_core_queued_word() -> Ptr
+extern "C" fn mb_core_open_waiting() -> Int64
+extern "C" fn mb_core_open_waiting_word() -> Ptr
 
 /// A different refresh can carry new rows or an authorization change. Never fold it into
 /// a focus transition, even if it is still waiting for a wake.
@@ -79,6 +81,17 @@ fn app_waits() -> Bool {
   mb_core_queued() > 0L
 }
 
+/// Whether a chat pressed waits to be opened now (its `subscribe`, `core_pion.c` `mb_core_open_waiting`): what a chat list
+/// being made gives way to part way through. Words typed or sent never stop one.
+fn opening_waits() -> Bool {
+  mb_core_open_waiting() > 0L
+}
+
+/// How often in a row a chat list gives way part way through, and for how long from its first time, before it is made
+/// to its end whatever waits: chats opened one after another never keep the list from being shown.
+let LIST_GIVES_MOST : Int = 4
+let LIST_GIVES_US : Int64 = 500000L
+
 /// A topic a frame says again (`emit_topic_refresh`'s arguments), waiting its turn.
 struct FrameRefresh {
   place_only : Bool
@@ -100,6 +113,9 @@ struct FrameRefresh {
   skip_core_deltas : Bool
   /// What had a whole chat list made again, as it is reported (`chat_list_why`).
   why : Option[String]
+  /// How often in a row its next list gave way to a chat being opened, and when it first did (`LIST_GIVES_MOST`).
+  gave : Int
+  gave_from : Int64
 }
 
 /// The topics the frames drained said again, in the order they were said, under the account they were said of: each
@@ -327,6 +343,8 @@ fn refresh_later(
     only_sub_ids: None,
     skip_core_deltas: false,
     why,
+    gave: 0,
+    gave_from: 0L,
   })
 }
 
@@ -349,6 +367,12 @@ fn run_frame_refresh(
 ) -> Option[FrameRefresh] {
   let from = pion_core_mono_us()
   if r.place_only && r.only is Some(pick) && keep_group_on_focus(sess, pick) { return None }
+  // (a chat list, part way through too, to a chat being opened; while the caller lets it give way at all)
+  let gives = match may_yield {
+    Some(may) if r.name == "chats" && r.gave < LIST_GIVES_MOST && (r.gave == 0 || from - r.gave_from < LIST_GIVES_US) =>
+    Some(fn() -> Bool { opening_waits() && may() })
+    _ => None
+  }
   let left = emit_topic_refresh_sliced(
     sess,
     r.name,
@@ -364,13 +388,22 @@ fn run_frame_refresh(
     skip_core_deltas=r.skip_core_deltas,
     should_yield=may_yield,
     why=r.why,
+    gives_way=gives,
   )
-  sess.telemetry.steps.note_part("refresh", r.name, from, pion_core_mono_us())
+  sess.telemetry.steps.note_part("refresh", if r.name == "chats" { "chats:" + r.list_reason() } else { r.name }, from, pion_core_mono_us())
   let rest = match left {
     RefreshLeft::Done => None
     // (its pages' dirty marks not all cleared: the same refresh again, its readers after them)
     RefreshLeft::DirtyPages => Some(r)
-    RefreshLeft::Readers(ids) => Some(FrameRefresh::{ ..r, dirty_pages: false, skip_core_deltas: true, only_sub_ids: Some(ids) })
+    RefreshLeft::Readers(ids) => Some(FrameRefresh::{ ..r, dirty_pages: false, skip_core_deltas: true, only_sub_ids: Some(ids), gave: 0 })
+    RefreshLeft::GaveWay(ids, owed) => {
+      // (the list given up begins the count anew where one was made before it)
+      let again = r.gave > 0 && (match r.only_sub_ids { Some(was) => was.length() == ids.length(); None => false })
+      Some(FrameRefresh::{
+        ..r, dirty_pages: false, skip_core_deltas: true, only_sub_ids: Some(ids), changed_keys: keys_owed(r.changed_keys, owed),
+        gave: if again { r.gave + 1 } else { 1 }, gave_from: if again { r.gave_from } else { pion_core_mono_us() },
+      })
+    }
   }
   if r.sliced is Some(s) && rest.is_none() { s.complete = true }
   if r.lists is Some(l) && rest.is_none() && (l.read_key.is_none() || r.only_sub_ids.is_none()) { l.complete = true }
@@ -381,6 +414,35 @@ fn run_frame_refresh(
     names.push(r.name)
   }
   rest
+}
+
+/// Why a chat list is said again, as its step is named: one of these six, never of an id.
+fn FrameRefresh::list_reason(self : FrameRefresh) -> String {
+  match chat_list_why(self.why, self.changed_keys.is_some(), self.header_only, self.deferred_only) {
+    "header" => "header"
+    "changed" => "changed"
+    "shown" => "shown"
+    "event" => "event"
+    "overlay" => "overlay"
+    _ => "other"
+  }
+}
+
+/// The rows a list that gave way is made again for: those it was told of and those it took meanwhile, every row where
+/// either says every one.
+fn keys_owed(keys : Option[Array[(String, String)]], owed : Option[sync::ChatsOwed]) -> Option[Array[(String, String)]] {
+  let (told, more) = match (keys, owed) {
+    (Some(k), Some(o)) => if o.all { return None } else { (k, o.rows) }
+    _ => return keys
+  }
+  let out = told.copy()
+  let seen : Map[String, Bool] = Map::new()
+  for k in told { seen.set(k.0 + "\u{1}" + k.1, true) }
+  for k in more {
+    let id = k.0 + "\u{1}" + k.1
+    if !seen.contains(id) { seen.set(id, true); out.push(k) }
+  }
+  Some(out)
 }
 
 /// The topics waiting made, the first at once, then each while the app sends nothing and any background wake slice

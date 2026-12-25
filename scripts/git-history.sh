@@ -41,6 +41,16 @@ run_git() {
     "$git_bin" -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=20 "$@"
   fi
 }
+# Exit 124 means the timeout already killed git's whole process tree, so a shallow.lock it held is stale and would
+# fail every retry with "File exists". Any other status may come from a lock another live git holds: leave it.
+run_fetch() {
+  local status=0 lock
+  run_git fetch "$@" || status=$?
+  if [ "$status" -eq 124 ] && lock=$("$git_bin" rev-parse --git-path shallow.lock 2>/dev/null) && [ -e "$lock" ]; then
+    rm -f "$lock" 2>/dev/null || echo "git-history.sh: warning: could not remove stale $lock" >&2
+  fi
+  return "$status"
+}
 # A hidden parent can change the merge base only if its shallow tip is reachable from either side
 # outside the base's own ancestry. Walk both sides, including second parents, before trusting the base.
 check_diff() {
@@ -106,7 +116,7 @@ if "$bounded" || "$undone"; then
   if "$bounded"; then
     # Word checks compare the range via its merge base. A visible left tree alone is insufficient.
     if [ -s "$boundary" ]; then
-      if run_git fetch -q --depth=64 --filter=blob:none --no-tags origin "${refs[@]}" &&
+      if run_fetch -q --depth=64 --filter=blob:none --no-tags origin "${refs[@]}" &&
          GIT_NO_LAZY_FETCH=1 check_history 2>/dev/null &&
          { [ "${GIT_HISTORY_REQUIRE_ANCESTOR:-}" != 1 ] || GIT_NO_LAZY_FETCH=1 "$git_bin" merge-base --is-ancestor "$left" "$head" 2>/dev/null; }; then
         echo "git-history.sh: verified endpoints at depth 64 (${SECONDS}s)"
@@ -116,7 +126,7 @@ if "$bounded" || "$undone"; then
     fi
   elif [ "${GITHUB_REF:-}" != refs/heads/main ] && [ "${PLAN_RANGE:-}" != all ] && [ -s "$boundary" ]; then
     shallow_since="${GIT_HISTORY_UNDONE_SINCE:-5 days ago}"
-    if run_git fetch -q --shallow-since="$shallow_since" --filter=blob:none --no-tags origin "${refs[@]}" &&
+    if run_fetch -q --shallow-since="$shallow_since" --filter=blob:none --no-tags origin "${refs[@]}" &&
        GIT_NO_LAZY_FETCH=1 check_undone_history 2>/dev/null; then
       echo "git-history.sh: verified undone window since $shallow_since (${SECONDS}s)"
       exit 0
@@ -138,10 +148,10 @@ while :; do
   [ ! -f "$("$git_bin" rev-parse --git-dir)/shallow" ] || shallow=(--unshallow)
   status=0
   # Bash 3.2 with nounset treats an empty array expansion as unbound.
-  run_git fetch -q ${shallow[@]+"${shallow[@]}"} --filter=blob:none "$tags" origin "${refs[@]}" || status=$?
+  run_fetch -q ${shallow[@]+"${shallow[@]}"} --filter=blob:none "$tags" origin "${refs[@]}" || status=$?
   if [ "$status" -eq 0 ] && { "$bounded" || "$undone"; }; then
     if [ -n "$left" ] && [ "$left" != HEAD^1 ] && ! "$git_bin" cat-file -e "$left^{commit}" 2>/dev/null; then
-      run_git fetch -q --no-tags --filter=blob:none --depth=1 origin "$left" || status=$?
+      run_fetch -q --no-tags --filter=blob:none --depth=1 origin "$left" || status=$?
     fi
     if [ "$status" -eq 0 ]; then
       GIT_NO_LAZY_FETCH=1 check_history || exit 1
@@ -152,7 +162,7 @@ while :; do
     if [[ "${PLAN_RANGE:-}" != *..* ]] || "$git_bin" cat-file -e "${PLAN_RANGE%%..*}^{commit}" 2>/dev/null; then
       exit 0
     fi
-    run_git fetch -q --no-tags --depth=1 origin "${PLAN_RANGE%%..*}" || status=$?
+    run_fetch -q --no-tags --depth=1 origin "${PLAN_RANGE%%..*}" || status=$?
     if [ "$status" -eq 0 ]; then
       exit 0
     fi

@@ -301,3 +301,27 @@ test "the door's gateway answers 503 for what was not sent, 502 for what failed"
   debug_assert(held.starts_with("HTTP/1.1 503 ") && held.contains(RIG_NOT_BROUGHT) && !held.contains(GREET_UNSENT + "nothing"), held)
   debug_assert(gateway_error_reply("refused").starts_with("HTTP/1.1 502 "), "as before")
 }
+
+test "Plane::with_rig_rev_seq attaches latest known revSeq onto gated rig asks and skips zero or ungated methods" (w : World) {
+  let r = rig_gate_rig(w, "rig-gate-revseq")
+  let req_task = slots_req("task.prepare", "k1")
+  let req_ungated = slots_req("rig.revoke", "k2")
+  // Known revSeq == 0 -> omitted.
+  debug_assert(base_codec::json_get(r.p.with_rig_rev_seq(RIG_GATE_PEER, req_task), "revSeq").is_none(), "omitted when rev_seq == 0")
+  // Note revSeq == 4 -> attached to gated ask, omitted on ungated method.
+  r.unsent.note_rev_seq(RIG_GATE_PEER, 4L)
+  let attached = r.p.with_rig_rev_seq(RIG_GATE_PEER, req_task)
+  match base_codec::json_get(attached, "revSeq") {
+    Some(Num(v, _)) => debug_assert(v.to_int64() == 4L, "revSeq=4 attached")
+    _ => panic("expected revSeq=4 attached to task.prepare")
+  }
+  debug_assert(base_codec::json_get(r.p.with_rig_rev_seq(RIG_GATE_PEER, req_ungated), "revSeq").is_none(), "ungated rig.revoke omits revSeq")
+  // Monotonic: lower revSeq does not regress; higher revSeq updates.
+  r.unsent.note_rev_seq(RIG_GATE_PEER, 2L)
+  debug_assert(r.unsent.known_rev_seq(RIG_GATE_PEER) == 4L, "monotonic known_rev_seq")
+  r.unsent.note_rev_seq(RIG_GATE_PEER, 7L)
+  match base_codec::json_get(r.p.with_rig_rev_seq(RIG_GATE_PEER, req_task), "revSeq") {
+    Some(Num(v, _)) => debug_assert(v.to_int64() == 7L, "revSeq=7 updated")
+    _ => panic("expected revSeq=7 attached")
+  }
+}

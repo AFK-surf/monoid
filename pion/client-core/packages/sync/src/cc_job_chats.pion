@@ -536,13 +536,17 @@ fn ClientCore::viewer_slack_users_at(self : ClientCore, stations : Array[views::
 }
 
 /// Whether the chat found for a job on `station` is the viewer's own (`long_job_chat_is_mine`), by the Slack
-/// identities `station` knows (`viewer_slack_users_at`); none found is not.
+/// identities `station` knows (`viewer_slack_users_at`), asked only where its creator is one of Slack's
+/// (`viewer_matches_person`); none found is not.
 fn ClientCore::long_job_found_mine(
   self : ClientCore, station : String, found : Option[(String, Option[String], Bool, Bool, Option[String])],
-  slack_at : Map[String, Array[String]],
+  slack_at : (String) -> Array[String],
 ) -> Bool {
   match found {
-    Some((_, _, _, m, creator)) => long_job_chat_is_mine(self.viewer_marks.me, slack_at.get(station).unwrap_or(self.viewer_marks.selves), m, creator)
+    Some((_, _, _, m, creator)) => {
+      let selves = match creator { Some(c) if c.contains("slack") => slack_at(station); _ => [] }
+      long_job_chat_is_mine(self.viewer_marks.me, selves, m, creator)
+    }
     None => false
   }
 }

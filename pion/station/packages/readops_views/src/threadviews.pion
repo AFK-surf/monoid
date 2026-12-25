@@ -1163,7 +1163,7 @@ fn thread_view(
   v.push(("lastMessage", last_msg))
   v.push(("read", t.read))
   v.push(("unread", t.unread))
-  let people = match known.people(t.people) {
+  let people = match known.people_of(t.thread.id, t.people) {
     Ok(ps) => ps
     Err(e) => return Err(e)
   }
@@ -1185,7 +1185,7 @@ fn thread_view(
     }
   }
   v.push(("channelName", ch_name))
-  let creator = match known.creator(t.thread.created_by) {
+  let creator = match known.creator_at(t.thread.created_by, t.thread.created_at, session=t.thread.home) {
     Ok(c) => c
     Err(e) => return Err(e)
   }
@@ -1498,7 +1498,7 @@ pub fn thread_list_of(
   }
   let (views, next) = match thread_views(
     db,
-    readops_core::Known::of(client, data, sep, ask),
+    readops_core::Known::of(db, client, data, sep, ask),
     readops_core::json_val_or_null(args, "viewer"),
     session,
     include_archived,
@@ -1661,7 +1661,7 @@ pub fn thread_of(
     return Err(readops_core::refused_coded(404, "unknown thread " + readops_core::js_text(n), "station.refused.chat.gone"))
   }
   let found = listed[0]
-  let known = readops_core::Known::of(client, data, sep, ask)
+  let known = readops_core::Known::of(db, client, data, sep, ask)
   thread_view(
     db,
     known,
@@ -1831,7 +1831,7 @@ pub fn session_page(
       Err(e) => return Err(e)
     }
   }
-  let known = readops_core::Known::of(client, data, sep, ask)
+  let known = readops_core::Known::of(db, client, data, sep, ask)
   let lists = match lists_of(db, [key]) {
     Ok(l) => l
     Err(e) => return Err(e)

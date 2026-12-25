@@ -98,6 +98,7 @@ fn setting_made(p : view::View, src : sfbase::Source, route : settings::Route, w
   let frame = fn() -> sf::PageFrame { sf::PageFrame::{ back: collections::opt_map(sfbase::app.nav.under(), sfbase::back_label), top: 0.0, foot: 0.0, named: false } }
   p.grow(.Is(1.0), loc="src/sfpages/settings_rig_wbtest.mbt:99:3-99:18@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/settings_rig_wbtest.mbt:99:3-99:44@stillfail") |> ignore
   match route {
+    .Members => members_node(p, core, here, on_back=core.pop, frame=frame, stint=fn() { 0 }, width=width)
     .About => about_node(p, core, on_back=core.pop, frame=frame, width=width)
     .Changelog => changelog_node(p, core, on_back=core.pop, frame=frame, width=width)
     .Memories => memories_node(p, core, here, on_back=core.pop, frame=frame, width=width)

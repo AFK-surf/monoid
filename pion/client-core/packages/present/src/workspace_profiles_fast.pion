@@ -9,18 +9,8 @@ fn wp_used_windows(ws : Array[base_codec::Json], scoped : Array[base_codec::Json
   let all = ws.copy()
   for w in scoped { all.push(w) }
   let marks = views::window_marks_for(all, lang)
-  let order : Array[Int] = []
-  for i in 0..<all.length() {
-    order.push(i)
-    let mut j = i
-    while j > 0 && marks[order[j - 1]].1 > marks[i].1 {
-      order[j] = order[j - 1]
-      j -= 1
-    }
-    order[j] = i
-  }
   let out : Array[base_codec::Json] = Array::with_capacity(all.length())
-  for i in order {
+  for i in views::window_order(marks) {
     let w = all[i]
     let (left, level) = pt_left_level(cj_num(w, "usedPercent").unwrap_or(0.0))
     let fields : Array[(String, base_codec::Json)] = Array::with_capacity(8)
@@ -101,6 +91,13 @@ fn wp_row_quota(q : base_codec::Json, c : PresentClock) -> base_codec::Json {
     }
     fields.push(("windows", value))
   }
+  // (what was last read of one that cannot be read now: said of now as the row is read, `quota_row_last_said`)
+  let last = cj_at(q, "last")
+  if cj_is_obj(last) {
+    let kept = wp_picked(last, ["checkedAt"])
+    kept.push(("windows", wp_used_windows(cj_arr(last, "windows"), cj_arr(last, "scoped"), c.lang)))
+    fields.push(("last", base_codec::json_obj(kept)))
+  }
   base_codec::json_obj(fields)
 }
 
@@ -124,7 +121,7 @@ fn profile_listed_row_fast(shown : base_codec::Json, lang : String, index : Opti
       ("workspaces", base_codec::Json::Arr(xs)) if xs.length() == 0 => ()
       ("trouble", base_codec::Json::Obj(_)) => out.push((key, base_codec::json_obj(wp_shown_fields(x, ["title", "action"], c))))
       ("access", base_codec::Json::Obj(_)) => out.push((key, base_codec::json_obj(wp_shown_fields(x, ["kind", "key", "provider", "service", "endpoint", "protocol", "login"], c))))
-      ("share", base_codec::Json::Obj(_)) => out.push((key, base_codec::json_obj(wp_shown_fields(x, ["id", "role", "host", "allow", "allowAuto", "reachable", "pausable", "hostOff", "users", "origin", "poolName"], c))))
+      ("share", base_codec::Json::Obj(_)) => out.push((key, base_codec::json_obj(wp_shown_fields(x, ["id", "role", "host", "allow", "allowAuto", "selector", "reachable", "pausable", "hostOff", "users", "origin", "poolName"], c))))
       _ => out.push((key, wp_present_leaf_or_walk(x, c)))
     }
   }
@@ -179,6 +176,7 @@ struct WpSharePre {
   cut : Bool
   auto : Bool
   open : Bool
+  /// The stations it may be used on: those its own list names, its pool's members, or those its selector matches.
   ids : Option[Map[String, Bool]]
   pool : Bool
 }
@@ -186,11 +184,20 @@ struct WpSharePre {
 fn WpCtx::prepare_share(self : WpCtx, share : base_codec::Json, pool : Bool, list : Array[(ProfilesStation, base_codec::Json)]) -> WpSharePre {
   let host = wp_str(cj_at(share, "host"))
   let allow = cj_at(share, "allow")
-  let auto = cj_true(share, "allowAuto")
+  let sel = share_selector_of(share)
+  let by_selector = !pool && sel is base_codec::Json::Obj(_)
+  let auto = !by_selector && cj_true(share, "allowAuto")
   let ids = if pool {
     let members : Map[String, Bool] = Map::new()
     for x in list { members.set(x.0.id, true) }
     Some(members)
+  } else if by_selector {
+    // (a selector is never read as a list: what it matches of the stations given, fail closed, share_selector.pion)
+    let matched : Map[String, Bool] = Map::new()
+    for x in self.stations {
+      if share_selector_lets(sel, host, x) { matched.set(x.id, true) }
+    }
+    Some(matched)
   } else {
     match allow {
       base_codec::Json::Arr(xs) if xs.length() > 0 => Some(wp_set(ch_strings(xs, empty=true)))
@@ -199,7 +206,7 @@ fn WpCtx::prepare_share(self : WpCtx, share : base_codec::Json, pool : Bool, lis
   }
   WpSharePre::{
     host, pool, ids, auto,
-    open: !auto && allow is base_codec::Json::Null,
+    open: !auto && !by_selector && allow is base_codec::Json::Null,
     cut: self.cut_of(host),
     unprotected: match self.by_id(host) { Some(h) => h.unprotected; None => false },
   }

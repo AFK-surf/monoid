@@ -46,15 +46,20 @@ pub fn legacy_is_full(t : Target) -> Bool {
   (t.has_load1m && t.raw_cpus > 0.0 && t.load1m / t.raw_cpus >= legacy_load_per_core_full)
 }
 
-///| Its busy weight as `#pickBest` ranks it (`station-busy.ts` `weight`, a whole number: an agent running counts one,
-///| each quarter of its CPUs busy one more), less the shown station's step and a half.
+///| Core count assumed when an older station does not report `cpus` (`shared/station-busy.ts` `DEFAULT_CORES`).
+pub let legacy_default_cores : Double = 4.0
+
+///| Its core-normalized busy weight as `#pickBest` and `connect_peer_routing` rank it (`station-busy.ts` `weight`:
+///| `agents * DEFAULT_CORES / effCores + floor(cpu * 4)`), less the shown station's step and a half when not full and
+///| not the one just chosen.
 pub fn legacy_busy_effective(t : Target, req : Request) -> Double {
-  let agents = if t.has_turns && t.turns > 0.0 { t.turns.to_int() } else { 0 }
+  let agents = if t.has_turns && t.turns > 0.0 { t.turns.to_int().to_double() } else { 0.0 }
+  let cores = if t.raw_cpus > 0.0 { t.raw_cpus } else { legacy_default_cores }
   let cpu = if t.has_cpu { clamp01(t.cpu) } else { 0.0 }
-  let base = agents + (cpu * 4.0 + 0.5).to_int()
+  let base = agents * legacy_default_cores / cores + (cpu * 4.0).floor()
   let shown = !legacy_is_full(t) && req.sticky_station != "" && t.id == req.sticky_station &&
   t.id != req.avoid_station
-  base.to_double() - (if shown { legacy_shown_bonus } else { 0.0 })
+  base - (if shown { legacy_shown_bonus } else { 0.0 })
 }
 
 pub fn default_scorers(kind : String) -> Array[Scorer] {

@@ -90,19 +90,21 @@ pub fn agent_scope_probe(w : World, data : String, stop : host_runtime::CancelTo
   let io = live_agent_scope_io(w, stop)
   let said = station_jobs::probe_agent_scope(io)
   match said.systemd_run {
-    Some(run) => {
-      let weight = match station_jobs::set_background_weight((io.env)("STILLFAIL_BACKGROUND_CPU_WEIGHT"), io.find, io.run, io.read, station_jobs::agent_scope_argv(run, said.keep_words)) {
-        Ok(n) => " backgroundCpuWeight=" + n.to_string()
-        Err(why) => " noBackgroundCpuWeight=" + why
-      }
-      io_eprintln(w, "agents: agents' processes start in cgroup scopes slice=" + station_jobs::AGENTS_SLICE + weight)
-    }
+    Some(_) => io_eprintln(w, "agents: agents' processes start in cgroup scopes slice=" + station_jobs::AGENTS_SLICE)
     None => io_eprintln(w, "agents: agents' processes start in the station's cgroup: " + said.why)
   }
   let found = said.systemd_run.unwrap_or("")
   AGENT_SCOPE.with_lock(fn(xs : Array[AgentScopeState]) -> Unit {
     xs[0] = AgentScopeState::{ probed_at: host_shim::wall_ms(), probing: false, systemd_run: found, keep_words: said.keep_words }
   })
+  // (after the scope is there for starts: none waits for a weight)
+  match said.systemd_run {
+    Some(run) => io_eprintln(w, "agents: " + (match station_jobs::set_background_weight((io.env)("STILLFAIL_BACKGROUND_CPU_WEIGHT"), io.find, io.run, io.read, station_jobs::agent_scope_argv(run, said.keep_words)) {
+      Ok(n) => "the background's CPU weight backgroundCpuWeight=" + n.to_string()
+      Err(why) => "the background's CPU weight not set: " + why
+    }))
+    None => ()
+  }
   said.systemd_run
 }
 

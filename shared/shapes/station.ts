@@ -46,6 +46,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["machineLogins", vec("MachineLogin"), { default: true, doc: "This machine's own logins (none from a station older than them)." }],
     ["sharing", "bool", { default: true, doc: "It can share profiles and skills with the workspace's other stations." }],
     ["shareAllowAuto", "bool", { default: true, doc: "A profile it shares can follow the workspace's whitelist (`profile.share` `allowAuto`); false from a station older\nthan it, which then is not offered." }],
+    ["shareSelector", opt("bool"), { doc: "A profile it shares can be lent by its stations' labels (`profile.share` `selector`); absent from a station older\nthan it, which then is not offered." }],
     ["consoleSignIn", "bool", { default: true, doc: "An OpenCode Go profile can be signed in to the OpenCode Console rather than given a key (false from a station\nolder than it: not offered)." }],
     // (not `apiProviders`, the providers a key can be added for: the core's own forms read it, no client; a third of
     // each station the `stations` list sent, 2026-11-08)
@@ -85,6 +86,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["machineLogins", vec("MachineLogin"), { default: true, doc: "As Overview's." }],
     ["sharing", "bool", { default: true, doc: "As Overview's." }],
     ["shareAllowAuto", "bool", { default: true, doc: "As Overview's." }],
+    ["shareSelector", opt("bool"), { doc: "As Overview's." }],
     ["claudeTokenSignIn", opt("bool"), { doc: "As Overview's." }],
     ["qoderProfiles", opt("bool"), { doc: "As Overview's." }],
     ["canManageAcp", opt("bool"), { doc: "As Overview's." }],
@@ -542,6 +544,8 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["home", opt("String"), { said: true, doc: "As StationView's." }],
     ["mine", "bool", { default: true, doc: "As StationView's." }],
     ["acceptAutoChats", "bool", { default: true, doc: "Whether this station is opted into automatic assignment for new chats and presets (`autoChats.enabled`)." }],
+    ["labels", opt(map("String")), { doc: "Its scheduling labels (`scheduling.station.labels`), which a share's `selector` is matched against; absent\nwhere it says none." }],
+    ["egressGroup", opt("String"), { doc: "Its egress group (`scheduling.station.egressGroup`); absent where none." }],
     ["profileMode", opt("String"), { doc: "As Overview's." }],
     ["consoleManaged", opt("bool"), { doc: "As Overview's." }],
     ["host", opt("HostRow")],
@@ -682,9 +686,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["via", opt("NetVia"), { doc: "The same as a word to tell apart (a chat's bar marks it with a dot)." }],
   ], { doc: "How this device reaches a station, without its figures: what changes seldom, for the places that name it." }),
   DiagHop: struct([
-    ["kind", "String", { doc: "local_relay | relay_station" }],
     ["status", "String", { doc: "ok | error | warn | wait | unknown" }],
-    ["label", "String", { said: true, doc: "Short segment status word." }],
   ], { doc: "One segment of the three-node connection chain (this device -> relay/cloud -> station)." }),
   DiagWay: struct([
     ["name", "String", { said: true }],
@@ -692,10 +694,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["resultText", "String", { said: true }],
   ], { doc: "One route tried when dialling a station (or this device's status to a relay when no dial attempt is recorded yet)." }),
   StationDiag: struct([
-    ["cause", "String", { doc: "network | unreached | station | lock | updating | update_late | error | silent" }],
-    ["summary", "String", { said: true }],
     ["detail", opt("String"), { said: true }],
-    ["lastOnlineText", opt("String"), { said: true }],
     ["cloudStatus", "String", { said: true }],
     ["retryText", opt("String"), { said: true }],
     ["lastNetText", opt("String"), { said: true }],
@@ -711,15 +710,10 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["path", "String", { doc: "直连, 北京中继 (the relay's name, or 中继 host), or 正在选路." }],
     ["via", opt("NetVia"), { doc: "The same as a word to tell apart (a chat's bar marks it with a dot). Missing from a core from before." }],
     ["rtt", opt("NetFigure")],
-    ["rttHistory", vec("f64"), { doc: "Round trips over the last minute, oldest first, in milliseconds." }],
     ["down", "String", { doc: "Bytes a second now, each way: 1.4 MB/s." }],
     ["up", "String"],
     ["total", "String", { doc: "What went over it today on this device: 今天共 ↓ 212 MB · ↑ 9.6 MB (a core from before: 本次共, since it opened)." }],
-    ["downTotal", opt("String"), { doc: "The same each way: 212 MB. Missing from a core from before." }],
-    ["upTotal", opt("String")],
     ["loss", opt("NetFigure"), { doc: "Packets lost over the last minute, when some were." }],
-    ["measured", opt("NetMeasured"), { doc: "The way through each relay as last measured, once it was (natively and in the browser: the mesh). Missing from\na core from before." }],
-    ["lan", vec("String"), { default: true, doc: "Where the station said it is on its LAN (`ip:port`): the desktop app sends there to tell\nwhether macOS lets it reach them (Local Network)." }],
     ["hub", opt("bool"), { doc: "True when the primary station link goes via a Hub rather than directly over P2P (iroh)." }],
     ["p2p", opt("StationNetP2p"), { doc: "Live P2P (iroh) link reading when primary traffic goes via a Hub (remote desktop, terminals, previews, and bulk transfers still use P2P). Absent otherwise or before P2P connects." }],
   ], { doc: "This device's connection to a station, in words (its card's network line): how it goes, its round trip now and\nover the last minute, and what goes over it (the `stationNet` view: sampled while shown; none before a connection\nof its own is open)." }),
@@ -735,8 +729,6 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["refused", opt("HubRefused"), { doc: "Why the Hub last refused or ended a connection of this device, until it lets one in (while `online`: one that was to replace the link on a new token); none where it did not." }],
     ["routedStations", "u32", { doc: "How many of the workspace's stations the Hub reaches now." }],
     ["routedStationIds", vec("String"), { default: true, doc: "Their addresses (`<workspace>/<station>`, as the stations list names them), in order." }],
-    ["connectorsAvailable", "bool", { default: true, doc: "The Hub runs connects for this workspace." }],
-    ["connectsCount", "u32", { default: true, doc: "How many connects the Hub runs for this workspace." }],
   ], { doc: "The workspace's Monoid Hub as a row of its own on the stations list and its own page (the `hub` view): one\nlink carries every station of the workspace, so its round trip is told here once, not on each station's row." }),
   NetP2pVia: words(["direct", "relay", "choosing", "standby"]),
   StationNetP2p: struct([
@@ -746,16 +738,6 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["rtt", opt("NetFigure"), { doc: "Round trip on the P2P link, when known." }],
     ["loss", opt("NetFigure"), { doc: "Packets lost on the P2P link over the last minute, when some were." }],
   ], { doc: "P2P (iroh) link metrics beside a Hub connection, used by remote desktop and station detail latency display." }),
-  NetMeasured: struct([
-    ["measuring", "bool"],
-    ["relays", vec("NetRelay")],
-    ["moved", opt("String"), { doc: "The relay the connection moved to as they were measured (its name), if it did." }],
-  ], { doc: "A station's ways through each relay as last measured, and whether they are being measured again." }),
-  NetRelay: struct([
-    ["name", "String", { doc: "What still.fail calls it (北京), or its host." }],
-    ["rtt", opt("NetFigure")],
-    ["current", "bool", { doc: "The connection goes through it now." }],
-  ], { doc: "The way through one relay: its round trip, or none if it was not reached in time." }),
   NetFigure: struct([
     ["text", "String"],
     ["level", "Level"],
@@ -779,6 +761,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["modules", vec("MoveModule"), { doc: "Its modules that have items, in the order their needs make." }],
     ["nothing", "String", { said: true, doc: "Every module empty: the one line its card says then (none otherwise)." }],
     ["fullOnly", "bool", { default: true, doc: "Its station is too old for a light move: a chat of it goes with its files or not at all." }],
+    ["canSkipModules", "bool", { default: true, doc: "Its station honors skipModules on whole-station move requests." }],
     ["size", opt("MoveSize"), { doc: "What moving the chat asked (`item`) takes; none where its station does not say." }],
   ], { doc: "What of a station moves to another, module by module (the `stationMove` topic: move.ts, of the station's GET /move)." }),
   MoveSize: struct([

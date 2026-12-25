@@ -142,7 +142,7 @@ test "claude_self_started_turn live runner admits an idle turn, accepts state an
   "echo '{\"type\":\"result\",\"result\":\"two\"}'\n"
   let (_,ready) = mbw_spawn_runner_script(bin,dir,station_drivers::RuntimeKind::Claude,"self",script,949781L)
   let base = warm_input("")
-  let input = RunnerInput::{ ..base, data:dir, data_slot: data_slot_of(dir), sessions:owner.box, events:owner.events }
+  let input = RunnerInput::{ ..base, data:dir, mid_turn_waits: Some(owner.retries.mid_waits), sessions:owner.box, events:owner.events }
   let first = WarmTurn::{mar:None,input:input,prompt:user_line("first"),warm_only:false}
   let box = slot.box
   let stop = slot.stop

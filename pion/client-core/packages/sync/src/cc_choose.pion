@@ -63,7 +63,8 @@ struct ChooseState {
   hub_sent : Map[String, Int64]
   hub_saved : Map[String, Int64]
   next : Map[String, ChooseNext]
-  auto_recent : Map[String, String]
+  /// Bounded oldest-to-newest LRU queue of station ids recently chosen for auto-assigned chats per workspace.
+  auto_recent : Map[String, Array[String]]
   auto_shown : Map[String, String]
   auto_pick_stations : Map[String, Bool]
   /// The same of a preset's automatic control (`connect-new:preset-auto`), whose pool is not the new chat page's.
@@ -927,6 +928,55 @@ fn ClientCore::choose_listed(self : ClientCore, scope_ws : String) -> Array[base
   match self.choose_stations_answer(scope_ws) {
     Some(protocol::CoreEvent::Value(_, v, _)) => present::cj_arr_of(v)
     _ => []
+  }
+}
+
+/// Maximum number of recently used stations remembered per workspace for auto-assign LRU spreading.
+let AUTO_RECENT_MAX : Int = 64
+
+/// Record `sid` as the most recently used auto-assigned station for `scope_ws` (deduplicated, bounded LRU).
+fn ClientCore::choose_note_recent(self : ClientCore, scope_ws : String, sid : String) -> Unit {
+  if sid.length() == 0 {
+    return
+  }
+  let next : Array[String] = []
+  match self.choose.auto_recent.get(scope_ws) {
+    Some(xs) => {
+      for i in 0..<xs.length() {
+        if xs[i] != sid {
+          next.push(xs[i])
+        }
+      }
+    }
+    None => ()
+  }
+  next.push(sid)
+  while next.length() > AUTO_RECENT_MAX {
+    let _ = next.remove(0)
+  }
+  self.choose.auto_recent.set(scope_ws, next)
+}
+
+/// The most recently used auto-assigned station id for `scope_ws`, if any.
+fn ClientCore::choose_last_recent(self : ClientCore, scope_ws : String) -> Option[String] {
+  match self.choose.auto_recent.get(scope_ws) {
+    Some(xs) if xs.length() > 0 => Some(xs[xs.length() - 1])
+    _ => None
+  }
+}
+
+/// LRU rank of `id` in `scope_ws`: 0 if not recently used (preferred first), 1 for oldest remembered, up to len for most recent.
+fn ClientCore::choose_recent_rank(self : ClientCore, scope_ws : String, id : String) -> Int {
+  match self.choose.auto_recent.get(scope_ws) {
+    Some(xs) => {
+      for i in 0..<xs.length() {
+        if xs[i] == id {
+          return i + 1
+        }
+      }
+      0
+    }
+    None => 0
   }
 }
 

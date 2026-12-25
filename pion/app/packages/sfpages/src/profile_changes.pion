@@ -502,7 +502,7 @@ fn pb_open(edit : ProfileEdit, wide : Bool, known? : () -> Array[(String, String
 fn pb_share_delta(r : ProfileRow, d : Option[codec::Json], ids : Array[String], add : Bool) -> ProfileChange {
   let share = settings::field(settings::field(d, "profile"), "share")
   if !r.can_share || r.share_stations is None ||
-  settings::flag(share, "allowAuto") || settings::text(share, "role") == "user" ||
+  settings::flag(share, "allowAuto") || settings::field(share, "selector") is Some(codec::Json::Object(_)) || settings::text(share, "role") == "user" ||
   !(settings::field(share, "allow") is Some(codec::Json::Array(_))) { return .Unsupported }
   if settings::strings(d, "cut").contains("share.allow") { return .Unconfirmed }
   let host = share_station_id(r.station)

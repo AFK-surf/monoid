@@ -67,6 +67,11 @@
         <intent>
             <action android:name="android.speech.RecognitionService" />
         </intent>
+        <!-- Handover: still.fail and monoid, each looking at whose app the other is -->
+        <package android:name="fail.still.android" />
+        <package android:name="fail.still.android.beta" />
+        <package android:name="build.monoid.android" />
+        <package android:name="build.monoid.android.beta" />
     </queries>
     <!-- Not backed up (as still.fail's app): the core's data and sealed files restored elsewhere would not match this
          device's Keystore keys. Plain HTTP to a local still.fail alone (xml/local_network.xml). -->
@@ -157,6 +162,11 @@
                 <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
+        <!-- Handover: going on in monoid with still.fail's account. still.fail's two are open to other apps and answer
+             monoid's alone, by its package and certificate (HandoverPeers), looked at before a word is read. -->
+        <provider android:name=".HandoverProvider" android:authorities="${applicationId}.handover" android:exported="true" />
+        <activity android:name=".HandoverActivity" android:exported="true" android:theme="@style/Theme.StillFail.Share" />
+        <activity android:name=".HandoverAsk" android:exported="false" android:theme="@style/Theme.StillFail.Share" />
         <!-- Invar's Shares: a file handed to another app, read only (the cache's shared/) -->
         <provider android:name=".Shares$Files" android:authorities="${applicationId}.shared" android:exported="false" android:grantUriPermissions="true" />
         <!-- Invar's Updates: what the installer says of a newer build handed to it -->

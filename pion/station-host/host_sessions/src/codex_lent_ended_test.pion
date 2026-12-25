@@ -1,5 +1,6 @@
 // A lent Codex login not renewed under an app-server that then ended (codex_lent.pion, borrow.pion).
 
+import "base_codec"
 import "host_mesh"
 
 test "codex lent: a new app-server asks for its login though the one before went on without a new one" (w : World) {
@@ -12,4 +13,16 @@ test "codex lent: a new app-server asks for its login though the one before went
     owner.account_drop(BPR_PROFILE)
     debug_assert(owner.borrow.waits(w, owner, BPR_PROFILE, "codex", BPR_WS) && bpr_asks(owner) == 1, "a new one waits for a login of its own")
   })
+}
+
+test "a lent login says how long its host waited to renew it, where the host says so" (w : World) {
+  // (no share actor here: a real one answers the same ask itself, and whichever answer comes first is the one heard)
+  let asked = Borrowing::new(None)
+  for said in [("{\"expiresAt\":9,\"waitedMs\":7400}", Some(7400L)), ("{\"expiresAt\":9}", None)] {
+    asked.next += 1L
+    asked.asked.set(asked.next, bpr_loan())
+    let answer = match base_codec::json_parse(said.0) { Ok(j) => j; Err(e) => panic(e) }
+    host_mesh::Reply::{ queue: asked.replies, token: asked.next, wake: MESH_WAKE }.tell(Ok(host_mesh::PeerAnswer::of(answer, None)))
+    debug_assert(asked.drain(w) && asked.lent_waited.get(bpr_loan()) == said.1, said.0)
+  }
 }

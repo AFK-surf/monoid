@@ -29,7 +29,7 @@ pub struct CardOutcomeWorker {
   pub mut again : Bool
   pub mut next_at : Int64
   mut installed_ok : Bool
-  mut installed_conn : Int
+  mut installed_conn : Int64
   mut installed_dv : Int64
   mut installed_tg : Int64
   mut vault_repair_at : Int64
@@ -48,7 +48,7 @@ pub fn CardOutcomeWorker::new() -> CardOutcomeWorker {
     again: false,
     next_at: 0L,
     installed_ok: false,
-    installed_conn: 0,
+    installed_conn: 0L,
     installed_dv: -1L,
     installed_tg: -1L,
     vault_repair_at: 0L,
@@ -236,7 +236,7 @@ pub fn CardOutcomeWorker::tick(
   // Skip `has_card_outbox` while this autocommit connection's `data_version` and `card_outbox_meta`
   // generation are unchanged (preserving row-only version bump and external DDL detection).
   let can_check = db.autocommit() && !db.is_closed()
-  let conn_tok = if can_check { db.conn_token() } else { 0 }
+  let conn_tok = if can_check { db.conn_token() } else { 0L }
   let dv0 = if can_check { match db.data_version() { Ok(v) => v; Err(_) => -1L } } else { -1L }
   let tg0 = if can_check { db.table_generation("card_outbox_meta") } else { -1L }
   let cached_ok = can_check && self.installed_ok && dv0 >= 0L && conn_tok == self.installed_conn && dv0 == self.installed_dv && tg0 == self.installed_tg

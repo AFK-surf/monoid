@@ -4,7 +4,7 @@ import "sql"
 
 pub fn focus_threads(db : sql::Sql, station : String, a : String, b : String) -> Array[(String, String, Int)] {
   let rows : Array[(String, String, Int)] = []
-  // With id IN, SQLite can walk every active row of the station in chat_listed.
+  // With id IN, SQLite can walk every listed chat of the station in an index.
   // Give each distinct id its own primary key lookup.
   let stmt = "SELECT thread, id, session FROM chat WHERE station=?1 AND archived=0 AND id=?2" +
   " UNION ALL SELECT thread, id, session FROM chat WHERE station=?1 AND archived=0 AND id=?3 AND ?3<>?2" +

@@ -3,30 +3,21 @@ import "json"
 // `stillfail engine`: which engine the station runs on, why, and when that ends, for the person whose machine it is.
 // It only reads. It names no path, account or chat, so its output can be sent on as it is.
 
-// Who chose the engine, said in station.json as a station takes over: the command may run in another environment.
-fn chosen_by(w : World, c : Config) -> String {
-  match engine_choice(w, c) {
-    Err(_) => "config_invalid"
-    Ok("pion") => "default"
-    Ok(_) => if env(w, "STATION_ENGINE", "").trim() != "" { "env" } else { "config" }
-  }
-}
-
 fn in_words(ms : Int64, english : Bool) -> String {
   let minutes = if ms <= 0L { 1L } else { (ms + 59999L) / 60000L }
   if minutes < 120L { return minutes.to_string() + (if english { " min" } else { " 分钟" }) }
   ((minutes + 59L) / 60L).to_string() + (if english { " h" } else { " 小时" })
 }
 
-fn explained(said : json::JsonValue, by_now : String, named : String, record : json::JsonValue, trips : Int, wall : Int64, english : Bool) -> String {
+fn explained(said : json::JsonValue, record : json::JsonValue, trips : Int, wall : Int64, english : Bool) -> String {
   let say = fn(en : String, zh : String) -> String { if english { en } else { zh } }
   let fallback = str(record, "fallbackEngine")
-  let waiting = fallback == "none" && str(said, "version") == ""
-  let kind = if waiting { "none" } else if str(said, "engine") != "" { str(said, "engine") } else if fallback != "" { fallback } else if named == "node" { "node" } else { "pion" }
-  let by = if str(said, "engineBy") != "" { str(said, "engineBy") } else { by_now }
+  // (a launcher healing itself says so with a start at 0: `enter_self_heal`)
+  let waiting = str(said, "version") == "" && (fallback == "none" || fallback == "node" || wide(said, "startedAt") == 0L)
+  let kind = if waiting { "none" } else if str(said, "engine") != "" { str(said, "engine") } else if fallback != "" { fallback } else { "pion" }
   let out : Array[String] = []
   out.push(match kind {
-    "node" => say("The station uses the Node engine.", "station 用的是 Node 版。")
+    "node" => say("The station still uses the Node engine, which is retired.", "station 还在用已经停用的 Node 版。")
     "pion-prev" => say("The station uses the previous Pion engine.", "station 用的是上一个 Pion 版。")
     "none" => say("The station is not running: Pion stopped and there is no other engine here.", "station 现在没有运行：Pion 版停了，这台机器上没有别的引擎可换。")
     _ => say("The station uses the Pion engine, the default.", "station 用的是 Pion 版，这是默认的引擎。")
@@ -35,45 +26,52 @@ fn explained(said : json::JsonValue, by_now : String, named : String, record : j
     if trips > 0 { out.push(say("It stalled repeatedly not long ago and was put back on Pion.", "它不久前反复卡住过，已经自动换回 Pion 版。")) }
     return out.join("\n")
   }
-  if by == "env" && kind == "node" {
-    out.push(say("Why: someone set STILLFAIL_STATION_ENGINE for the station's service.", "原因：有人给 station 的服务设置了环境变量 STILLFAIL_STATION_ENGINE。"))
-    out.push(say("This does not change by itself. To go back: remove that variable from the service, then restart the station.", "这不会自动改变。想换回：从服务里删掉这个变量，再重启 station。"))
-  } else if by == "config" && kind == "node" {
-    out.push(say("Why: config.json in the station's data folder names another engine (\"engine\").", "原因：station 数据目录里的 config.json 用 \"engine\" 指定了别的引擎。"))
-    out.push(say("This does not change by itself. To go back: remove \"engine\" from config.json, then restart the station.", "这不会自动改变。想换回：删掉 config.json 里的 \"engine\" 这一项，再重启 station。"))
-  } else if by == "config_invalid" && kind == "node" {
-    out.push(say("Why: \"engine\" in config.json in the station's data folder does not read.", "原因：station 数据目录里的 config.json 读不出 \"engine\" 这一项。"))
-    out.push(say("To go back: correct config.json, then restart the station.", "想换回：改好 config.json，再重启 station。"))
+  let retries = say("It tries Pion again by itself: about a minute after it stopped, then after twice as long each time, an hour at most. It looks for updates meanwhile.", "它会自动重试 Pion 版：停下后约 1 分钟先试一次，之后每次间隔翻倍，最长 1 小时；同时检查更新。")
+  if kind == "node" {
+    out.push(say("Nothing to do: it changes to Pion by itself the next time it is restarted or updated.", "不用做什么：下次重启或更新时会自动换到 Pion 版。"))
   } else if stall_record(record) {
     let n = num(record, "stalls").to_string()
     out.push(say("Why: the station kept stalling on Pion, " + n + " times within 30 minutes. A very busy machine can cause this.", "原因：station 在 Pion 版上反复卡住，30 分钟内 " + n + " 次。机器太忙时会这样。"))
     if str(record, "step") != "" { out.push(say("It last stalled on: ", "最后一次卡在：") + str(record, "step")) }
     let left = if stall_due(record, wall) { 0L } else { wide(record, "retryAtMs") - wall }
-    out.push(if kind == "none" { say("It tries Pion again by itself, within an hour at most, and looks for updates meanwhile.", "它会自动重试 Pion 版，最长隔 1 小时一次，同时检查更新。") } else {
+    out.push(if kind == "none" { retries } else {
       say("Nothing to do: it tries Pion again by itself in about " + in_words(left, true) + ", and as soon as it is updated.", "不用做什么：大约 " + in_words(left, false) + "后会自动换回 Pion 版再试；更新到新版本时也会马上再试。")
     })
   } else if fallback != "" {
     out.push(say("Why: the station crashed 3 times within 15 minutes on Pion " + str(record, "pionVersion") + ".", "原因：station 在 Pion 版 " + str(record, "pionVersion") + " 上 15 分钟内崩溃了 3 次。"))
-    out.push(if kind == "none" { say("It tries Pion again by itself, within an hour at most, and looks for updates meanwhile.", "它会自动重试 Pion 版，最长隔 1 小时一次，同时检查更新。") } else {
+    out.push(if kind == "none" { retries } else {
       say("Nothing to do: it goes back to Pion by itself once the station is updated.", "不用做什么：station 更新到新版本后会自动换回 Pion 版。")
     })
   } else {
     out.push(say("Why: this release's Pion engine is missing or does not start.", "原因：这个版本的 Pion 程序不在，或者启动不了。"))
-    out.push(say("It goes back to Pion by itself once the station is updated.", "station 更新到新版本后会自动换回 Pion 版。"))
+    out.push(if kind == "none" { retries } else { say("It goes back to Pion by itself once the station is updated.", "station 更新到新版本后会自动换回 Pion 版。") })
   }
   out.push(say("When you report a problem, send these lines along.", "报告问题时，把这几行一起发来。"))
   out.join("\n")
 }
 
+// For a machine whose person picked a retired engine: that choice is why they look here.
+fn setting_words(choice : Result[String, String], english : Bool) -> String {
+  let name = match choice {
+    Ok("node") => "Node"
+    Ok("moonbit") => "MoonBit"
+    _ => return ""
+  }
+  if english {
+    "\nThe engine is set to " + name + " here (\"engine\" in config.json, or STILLFAIL_STATION_ENGINE). That setting no longer does anything: the station always runs Pion. You can remove it."
+  } else {
+    "\n这台机器上选了 " + name + " 引擎（config.json 里的 \"engine\"，或环境变量 STILLFAIL_STATION_ENGINE）。这个选项已经不起作用了：station 只用 Pion 版。可以把它删掉。"
+  }
+}
+
 fn explain(w : World, c : Config) -> String {
   let lang = ascii_lower(str(parse(read(w, config_file(w, c))), "language").trim())
+  let english = lang != "" && !lang.starts_with("zh")
   explained(
     parse(read(w, c.run + "station.json")),
-    chosen_by(w, c),
-    requested(w, c),
     breaker(read(w, c.run + "engine-circuit-breaker.json")),
     num(parse(read(w, stalls_file(c))), "trips"),
     clock_now_ms(w),
-    lang != "" && !lang.starts_with("zh")
-  )
+    english
+  ) + setting_words(engine_choice(w, c), english)
 }

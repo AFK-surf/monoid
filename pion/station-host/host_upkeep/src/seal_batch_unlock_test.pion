@@ -1,0 +1,796 @@
+// Deterministic tests proving CloudArchive::seal_batch_taking releases with_catalog_write_lock during
+// slow S3 object uploads, merges concurrent catalog commits without re-uploading immutable objects,
+// retries on concurrent removal of reused entries, cleans up unpublished uploads on cancel/failure/change,
+// replaces broken prior entries, and streams mixed bundle + large attachment + large chat JSONL payloads.
+import "crypto"
+import "host_runtime"
+import "station_replica"
+import "station_store"
+import "station_sys"
+
+fn sbu_noise(seed : Int64, n : Int) -> Bytes {
+  let out = Bytes::new(n)
+  let mut state = if seed == 0L { 1L } else { seed }
+  for i in 0..<n {
+    state = state ^ (state << 13L)
+    state = state ^ ((state >> 7L) & 0x01FFFFFFFFFFFFFFL)
+    state = state ^ (state << 17L)
+    out[i] = (state & 0xFFL).to_int().to_byte()
+  }
+  out
+}
+
+fn sbu_key_from_url(bucket : String, url : String) -> String {
+  let prefix = "http://127.0.0.1:9000/" + bucket + "/"
+  let without_q = url.split("?")[0]
+  if without_q.starts_with(prefix) {
+    ca_unquote(without_q.slice(prefix.length(), without_q.length()))
+  } else {
+    ca_unquote(without_q)
+  }
+}
+
+fn sbu_snapshot_keys(bucket : CaBucket, name : String) -> Map[String, Bool] {
+  let snap : Map[String, Bool] = Map::new()
+  for k in bucket.objects_in(name).keys() { snap.set(k, true) }
+  snap
+}
+
+fn sbu_same_keys(a : Map[String, Bool], b : Map[String, Bool]) -> Bool {
+  if a.length() != b.length() { return false }
+  for k in a.keys() {
+    if !b.contains(k) { return false }
+  }
+  true
+}
+
+fn sbu_custom_cloud(
+  rig : CaRig,
+  send : (String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String],
+  is_stopping : () -> Bool = fn() -> Bool { false },
+  seal_wait_ms : Int64 = CLOUD_SEAL_WAIT_MS,
+) -> CloudArchive {
+  ca_archive(CloudArchiveConfig::{
+    joined: fn() { None }, disk: fn() { None }, changed: fn() { }, home_again_most: 16,
+    data: rig.root,
+    origin: CA_ORIGIN,
+    home: fn() -> Option[String] { Some("ws") },
+    formerly: fn() -> Array[String] { [] },
+    backup: fn() -> station_replica::NormalizedBackupConfig { ca_backup_cfg(true, true, 15, "kept") },
+    now: fn() -> Int64 { rig.now_ref[0] },
+    send: send,
+    abort_send: None,
+    pace: fn() -> Option[station_replica::S3Pace] { None },
+    config_held: fn(f : () -> Result[Bool, String]) -> Result[Bool, String] { f() },
+    restoring: fn(_ : String) -> Bool { false },
+    profiles: fn() -> Array[(String, String)] { [("cc", rig.home_dir)] },
+    locate_fn: ca_test_locate(rig.home_dir),
+    is_stopping: is_stopping,
+    yield_asks: fn() -> Unit {},
+    on_evicted: fn(_ : Array[Int64], _ : Array[String]) -> Unit {},
+    log_info: fn(_ : String) -> Unit {},
+    log_warn: fn(_ : String) -> Unit {},
+    check_most: CLOUD_CHECK_MOST,
+    seal_most: CLOUD_SEAL_MOST,
+    seal_wait_ms: seal_wait_ms,
+    evict_most: CLOUD_EVICT_MOST,
+    seal_step_ms: 0L,
+    evict_every_ms: CLOUD_EVICT_EVERY_MS,
+    disk_low: fn() -> Bool { false },
+    disk_low_evict_most: CLOUD_DISK_LOW_EVICT_MOST,
+    disk_low_evict_every_ms: CLOUD_DISK_LOW_EVICT_EVERY_MS,
+  })
+}
+
+fn sbu_verify_restore(rig : CaRig, anchor : String, files : Array[(String, Bytes)], expected_entries : Int) -> Unit {
+  let targets = ca_backup_cfg(true, true, 15, "kept").s3
+  // Remove local copies and entries to prove everything is recovered from S3.
+  for pair in files {
+    if station_sys::lstat_raw(pair.0).is_some() {
+      debug_assert(station_sys::unlink(pair.0), "unlink before restore: " + pair.0)
+    }
+  }
+  match rig.db.first("SELECT thread FROM thread_sessions WHERE session = ?1", [base_codec::json_str(anchor)]) {
+    Ok(Some(row)) => {
+      let tid = row_i64_opt_j(row, "thread").unwrap_or(-1L)
+      cb_run(rig.db, "DELETE FROM entries WHERE thread = " + tid.to_string())
+      cb_run(rig.db, "UPDATE threads SET cloud_evicted_at = 1 WHERE id = " + tid.to_string())
+      cb_run(rig.db, "UPDATE sessions SET cloud_evicted_at = 1 WHERE key = '" + anchor + "'")
+      cb_run(rig.db, "UPDATE cloud_archives SET evicted_at = 1 WHERE conversation_key = '" + anchor + "'")
+    }
+    _ => panic("missing thread for " + anchor)
+  }
+  match cloud_bring_back(rig.root, CA_ORIGIN, rig.db, targets, rig.bucket.send("kept"), rig.now_ref[0], anchor, true, true) {
+    Ok(_) => ()
+    Err(e) => panic("cloud_bring_back failed for " + anchor + ": " + e)
+  }
+  for pair in files {
+    let (got_sha, got_sz) = match ca_file_sha256(pair.0) { Ok(v) => v; Err(e) => panic("read restored " + pair.0 + ": " + e) }
+    debug_assert(got_sz == pair.1.length().to_int64() && got_sha == crypto::sha256_hex(pair.1),
+      "restored content mismatch for " + pair.0)
+  }
+  match rig.db.first("SELECT thread FROM thread_sessions WHERE session = ?1", [base_codec::json_str(anchor)]) {
+    Ok(Some(row)) => {
+      let tid = row_i64_opt_j(row, "thread").unwrap_or(-1L)
+      debug_assert(cb_count(rig.db, "SELECT COUNT(*) AS c FROM entries WHERE thread = " + tid.to_string()) == expected_entries,
+        "restored entry count mismatch")
+    }
+    _ => panic("missing thread after restore")
+  }
+}
+
+test "seal_batch releases catalog write lock during slow S3 object PUT" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (tr, _, ws_dir) = rig.add_archived("s1", 1L, 1000L, "rt-1")
+  let tr_bytes = match station_sys::read_file_strict(tr) { Ok(b) => b; Err(_) => panic("read tr") }
+  let big_bytes = sbu_noise(11L, 614400)
+  let big_path = ws_dir + "/uploads/big.bin"
+  debug_assert(station_sys::write_file_mode(big_path, big_bytes), "write big")
+  let small_path = ws_dir + "/uploads/shot.png"
+  let small_bytes = match station_sys::read_file_strict(small_path) { Ok(b) => b; Err(_) => panic("read small") }
+  rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+
+  let entered : Channel[Bool] = Channel::new(1)
+  let release : Channel[Bool] = Channel::new(1)
+  let blocked_once = AtomicInt::new(0)
+  let held_during = AtomicInt::new(-1)
+  let try_ok = AtomicInt::new(0)
+  let base_send = rig.bucket.send("kept")
+  let cloud = sbu_custom_cloud(rig, fn(method, url, headers, body) {
+    let named = sbu_key_from_url("kept", url)
+    if method == "PUT" && named.contains("/objects/cas/") && blocked_once.fetch_add(1) == 0 {
+      let _ = entered.send(true)
+      let _ = release.recv()
+    }
+    base_send(method, url, headers, body)
+  })
+  let t = cloud.targets(true)[0]
+  let mut got : Result[(Array[station_store::CloudReceipt], Int), String] = Err("not run")
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = entered.recv()
+      held_during.store(catalog_write_locks_held())
+      let r = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() { Ok(42) }, try_only=true, op="live_publish")
+      if r == Ok(42) { try_ok.store(1) }
+      let _ = release.send(true)
+    })
+    got = cloud.seal_batch_taking(rig.db, t, "ws", ["s1"])
+  })
+  debug_assert(held_during.load() == 0, "catalog write lock must not be held during seal_batch CAS PUT, got " + held_during.load().to_string())
+  debug_assert(try_ok.load() == 1, "concurrent live_publish lock must succeed during seal_batch S3 PUT")
+  let (receipts, took) = match got { Ok(v) => v; Err(e) => panic("seal_batch_taking failed: " + e) }
+  debug_assert(receipts.length() == 1 && took == 1, "one receipt sealed")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  sbu_verify_restore(rig, "s1", [(tr, tr_bytes), (big_path, big_bytes), (small_path, small_bytes)], 2)
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "seal_batch merges concurrent catalog commit without re-uploading immutable objects" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let _ = rig.add_archived("s0", 1L, 1000L, "rt-0")
+  let (tr1, small1, ws1) = rig.add_archived("s1", 2L, 1000L, "rt-1")
+  let tr1_bytes = "{\"type\":\"user\",\"text\":\"s1 unique transcript\"}\n".to_bytes()
+  let small1_bytes = "s1 unique small upload".to_bytes()
+  let big1_bytes = sbu_noise(22L, 614400)
+  let big1_path = ws1 + "/uploads/big.bin"
+  debug_assert(station_sys::write_file_mode(tr1, tr1_bytes), "write tr1")
+  debug_assert(station_sys::write_file_mode(small1, small1_bytes), "write small1")
+  debug_assert(station_sys::write_file_mode(big1_path, big1_bytes), "write big1")
+  rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+
+  let plain_cloud = rig.cloud()
+  let t = plain_cloud.targets(true)[0]
+  debug_assert(match plain_cloud.seal_batch_taking(rig.db, t, "ws", ["s0"]) { Ok((rs, _)) => rs.length() == 1; Err(_) => false }, "seed s0")
+
+  let marker_id = "0123456789abcdef0123456789abcdef"
+  let marker_val = crypto::sha256_hex("concurrent-seal-writer".to_bytes())
+  let mut committed_side = false
+  let mut side_ok = false
+  let mut cas_puts = 0
+  let mut bundle_puts = 0
+  let base_send = rig.bucket.send("kept")
+  let cloud = sbu_custom_cloud(rig, fn(method, url, headers, body) {
+    let named = sbu_key_from_url("kept", url)
+    if method == "PUT" {
+      if named.contains("/objects/cas/") { cas_puts += 1 }
+      if named.contains("/objects/bundle/") { bundle_puts += 1 }
+    }
+    if method == "PUT" && named.contains("/objects/cas/") && !committed_side {
+      committed_side = true
+      let side = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+        let side_cloud = rig.cloud()
+        let cat = side_cloud.catalog(rig.db, t, "ws", CA_ORIGIN)?
+        cat.set("x:" + marker_id, Some(marker_val))?
+        cat.commit([], rig.now_ref[0] + 1000L)
+      }, try_only=true, op="concurrent_commit")
+      side_ok = side.is_ok()
+    }
+    base_send(method, url, headers, body)
+  })
+  let (receipts, took) = match cloud.seal_batch_taking(rig.db, t, "ws", ["s1"]) { Ok(v) => v; Err(e) => panic("seal_batch failed: " + e) }
+  debug_assert(committed_side && side_ok, "concurrent writer committed during Phase 1B")
+  debug_assert(receipts.length() == 1 && took == 1, "s1 sealed")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  let final_cat = live_ok(plain_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(live_ok(final_cat.get("x:" + marker_id)) == Some(marker_val), "concurrent writer entry preserved")
+  debug_assert(cas_puts == 1 && bundle_puts == 1,
+    "expected exactly 1 cas PUT and 1 bundle PUT (zero re-uploads), got cas=" + cas_puts.to_string() + " bundle=" + bundle_puts.to_string())
+  sbu_verify_restore(rig, "s1", [(tr1, tr1_bytes), (small1, small1_bytes), (big1_path, big1_bytes)], 2)
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "seal_batch retries when concurrent delete removes reused CAS or bundle object" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (tr1, small1, ws1) = rig.add_archived("s1", 1L, 1000L, "rt-1")
+  let (tr2, small2, ws2) = rig.add_archived("s2", 2L, 1000L, "rt-2")
+  let shared_tr = "{\"type\":\"user\",\"text\":\"shared reused transcript\"}\n".to_bytes()
+  let shared_small = "shared reused small upload".to_bytes()
+  let shared_big = sbu_noise(33L, 614400)
+  let unique_big = sbu_noise(44L, 614400)
+  let tr_hash = crypto::sha256_hex(shared_tr)
+  let small_hash = crypto::sha256_hex(shared_small)
+  let shared_big_hash = crypto::sha256_hex(shared_big)
+  debug_assert(station_sys::write_file_mode(tr1, shared_tr), "tr1")
+  debug_assert(station_sys::write_file_mode(tr2, shared_tr), "tr2")
+  debug_assert(station_sys::write_file_mode(small1, shared_small), "small1")
+  debug_assert(station_sys::write_file_mode(small2, shared_small), "small2")
+  debug_assert(station_sys::write_file_mode(ws1 + "/uploads/aa-shared.bin", shared_big), "shared big1")
+  debug_assert(station_sys::write_file_mode(ws2 + "/uploads/aa-shared.bin", shared_big), "shared big2")
+  // Sorted after aa-shared.bin and shot.png so all reused entries are verified before this PUT fires.
+  let unique_path = ws2 + "/uploads/zz-trigger.bin"
+  debug_assert(station_sys::write_file_mode(unique_path, unique_big), "unique big2")
+  rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+
+  let plain_cloud = rig.cloud()
+  let t = plain_cloud.targets(true)[0]
+  let s1_rs = match plain_cloud.seal_batch_taking(rig.db, t, "ws", ["s1"]) { Ok((rs, _)) => rs; Err(e) => panic("seal s1: " + e) }
+  debug_assert(s1_rs.length() == 1, "s1 sealed")
+  let seed_cat = live_ok(plain_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let shared_big_key = live_ok(seed_cat.get("c:" + shared_big_hash)).unwrap_or("")
+  debug_assert(shared_big_key.contains("/objects/cas/"), "shared big stored as CAS")
+  debug_assert(live_ok(seed_cat.get("b:r:" + tr_hash)).is_some(), "shared tr stored in bundle")
+  debug_assert(live_ok(seed_cat.get("c:" + small_hash)).is_some(), "shared small stored in bundle")
+
+  let mut deleted_once = false
+  let mut delete_ok = false
+  let mut trigger_key = ""
+  let cas_puts : Map[String, Int] = Map::new()
+  let base_send = rig.bucket.send("kept")
+  let cloud = sbu_custom_cloud(rig, fn(method, url, headers, body) {
+    let named = sbu_key_from_url("kept", url)
+    let resp = base_send(method, url, headers, body)
+    if method == "PUT" && named.contains("/objects/cas/") {
+      cas_puts.set(named, cas_puts.get(named).unwrap_or(0) + 1)
+      if !deleted_once {
+        deleted_once = true
+        trigger_key = named
+        let del = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+          let dc = rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)?
+          dc.set(s1_rs[0].manifest_key, None)?
+          dc.set("m:" + s1_rs[0].archive_id, None)?
+          dc.set("c:" + shared_big_hash, None)?
+          dc.retire(shared_big_key)?
+          dc.forget_pack_item("b:r:" + tr_hash)?
+          dc.forget_small(small_hash)?
+          dc.commit([], rig.now_ref[0] + 1000L)
+        }, try_only=true, op="delete_batch")
+        delete_ok = del.is_ok()
+      }
+    }
+    resp
+  })
+  let (receipts, took) = match cloud.seal_batch_taking(rig.db, t, "ws", ["s2"]) { Ok(v) => v; Err(e) => panic("seal s2 retry: " + e) }
+  debug_assert(deleted_once && delete_ok, "concurrent delete removed reused objects")
+  debug_assert(receipts.length() == 1 && took == 1, "s2 sealed after retry")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  debug_assert(cas_puts.get(trigger_key).unwrap_or(0) == 1, "trigger CAS object uploaded once and reused on retry")
+  // Trigger (1) + re-uploaded shared_big (1) = 2 distinct CAS puts.
+  debug_assert(cas_puts.length() == 2, "expected trigger + re-uploaded shared big CAS, got " + cas_puts.length().to_string())
+  sbu_verify_restore(rig, "s2", [
+    (tr2, shared_tr),
+    (small2, shared_small),
+    (ws2 + "/uploads/aa-shared.bin", shared_big),
+    (unique_path, unique_big),
+  ], 2)
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "seal_batch cancel, S3 500, and conversation change leave no lock and delete unpublished uploads" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let _ = rig.add_archived("s0", 1L, 1000L, "rt-0")
+  rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+  let plain_cloud = rig.cloud()
+  let t = plain_cloud.targets(true)[0]
+  debug_assert(match plain_cloud.seal_batch_taking(rig.db, t, "ws", ["s0"]) { Ok((rs, _)) => rs.length() == 1; Err(_) => false }, "seed s0")
+  let before = sbu_snapshot_keys(rig.bucket, "kept")
+  let base_send = rig.bucket.send("kept")
+
+  // Subcase A: cancel after first CAS PUT succeeds (before second CAS PUT).
+  let (_, _, ws_c) = rig.add_archived("s-cancel", 2L, 1000L, "rt-cancel")
+  debug_assert(station_sys::write_file_mode(ws_c + "/uploads/a1.bin", sbu_noise(51L, 614400)), "c1")
+  debug_assert(station_sys::write_file_mode(ws_c + "/uploads/a2.bin", sbu_noise(52L, 614400)), "c2")
+  let stop = host_runtime::CancelToken::new()
+  let mut c_puts = 0
+  let cancel_cloud = sbu_custom_cloud(rig, fn(method, url, headers, body) {
+    let named = sbu_key_from_url("kept", url)
+    if method == "PUT" && named.contains("/objects/cas/") {
+      c_puts += 1
+      if c_puts == 1 {
+        let r = base_send(method, url, headers, body)
+        host_runtime::cancel(stop)
+        return r
+      }
+    }
+    base_send(method, url, headers, body)
+  }, is_stopping=fn() { host_runtime::cancelled(stop) })
+  debug_assert(cancel_cloud.seal_batch_taking(rig.db, t, "ws", ["s-cancel"]).is_err(), "cancel returns Err")
+  debug_assert(c_puts == 1, "cancelled after first upload")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked on cancel")
+  debug_assert(sbu_same_keys(before, sbu_snapshot_keys(rig.bucket, "kept")), "unpublished uploads deleted after cancel")
+
+  // Subcase B: S3 HTTP 500 on second CAS PUT after first succeeds.
+  let (_, _, ws_f) = rig.add_archived("s-fail", 3L, 1000L, "rt-fail")
+  debug_assert(station_sys::write_file_mode(ws_f + "/uploads/b1.bin", sbu_noise(61L, 614400)), "f1")
+  debug_assert(station_sys::write_file_mode(ws_f + "/uploads/b2.bin", sbu_noise(62L, 614400)), "f2")
+  let mut f_puts = 0
+  let fail_cloud = sbu_custom_cloud(rig, fn(method, url, headers, body) {
+    let named = sbu_key_from_url("kept", url)
+    if method == "PUT" && named.contains("/objects/cas/") {
+      f_puts += 1
+      if f_puts == 2 {
+        return Ok(station_replica::S3HttpResponse::{ status: 500, headers: Map::new(), body: "boom".to_bytes() })
+      }
+    }
+    base_send(method, url, headers, body)
+  })
+  debug_assert(fail_cloud.seal_batch_taking(rig.db, t, "ws", ["s-fail"]).is_err(), "PUT 500 returns Err")
+  debug_assert(f_puts == 2, "failed on second CAS PUT")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked on PUT 500")
+  debug_assert(sbu_same_keys(before, sbu_snapshot_keys(rig.bucket, "kept")), "unpublished uploads deleted after PUT 500")
+
+  // Subcase C: conversation mutates during Phase 1B (Phase 2 check() rejects).
+  let (_, _, ws_m) = rig.add_archived("s-mut", 4L, 1000L, "rt-mut")
+  debug_assert(station_sys::write_file_mode(ws_m + "/uploads/m1.bin", sbu_noise(71L, 614400)), "m1")
+  let mut mutated = false
+  let mut_cloud = sbu_custom_cloud(rig, fn(method, url, headers, body) {
+    let named = sbu_key_from_url("kept", url)
+    let r = base_send(method, url, headers, body)
+    if method == "PUT" && named.contains("/objects/cas/") && !mutated {
+      mutated = true
+      cb_run(rig.db, "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (4, 3, 'message', 'm3-s-mut', 'person', 'lin@example.com', 'new msg', 3)")
+    }
+    r
+  })
+  let mut_res = mut_cloud.seal_batch_taking(rig.db, t, "ws", ["s-mut"])
+  let mut_err = match mut_res { Err(e) => e; Ok(_) => "" }
+  debug_assert(mutated && mut_err == "Conversation changed during seal", "changed conversation rejected, got: " + mut_err)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked on conversation change")
+  debug_assert(sbu_same_keys(before, sbu_snapshot_keys(rig.bucket, "kept")), "unpublished uploads deleted after conversation change")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "seal_batch replaces broken prior c:<stored> entry and restores cleanly" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (tr, small, ws_dir) = rig.add_archived("s1", 1L, 1000L, "rt-1")
+  let tr_bytes = match station_sys::read_file_strict(tr) { Ok(b) => b; Err(_) => panic("read tr") }
+  let small_bytes = match station_sys::read_file_strict(small) { Ok(b) => b; Err(_) => panic("read small") }
+  // Repetitive PDF payload so cas_pack compresses it (stored_sha256 != orig_sha256).
+  let sb = StringBuilder::new()
+  let unit = "%PDF-compressible-seal-batch-"
+  for _ in 0..<(614400 / unit.length() + 1) { sb.write_string(unit) }
+  let pdf_bytes = sb.to_string().to_bytes()
+  let pdf_path = ws_dir + "/uploads/doc.pdf"
+  debug_assert(station_sys::write_file_mode(pdf_path, pdf_bytes), "write pdf")
+  let (packed_meta, _) = cas_pack(pdf_bytes)
+  let stored = packed_meta.stored_sha256
+  debug_assert(stored != packed_meta.orig_sha256, "expected compression stored != orig")
+  rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+
+  let cloud = rig.cloud()
+  let t = cloud.targets(true)[0]
+  let seed_cat = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let missing_key = seed_cat.base + "/objects/cas/" + crypto::sha256_hex("missing-seal-prior".to_bytes()) + ".enc"
+  live_ok(seed_cat.set("c:" + stored, Some(missing_key)))
+  live_ok(seed_cat.commit([], rig.now_ref[0]))
+  debug_assert(!rig.bucket.objects.contains(missing_key), "broken prior absent from S3")
+
+  let (receipts, took) = match cloud.seal_batch_taking(rig.db, t, "ws", ["s1"]) { Ok(v) => v; Err(e) => panic("seal broken prior: " + e) }
+  debug_assert(receipts.length() == 1 && took == 1, "sealed replacing broken prior")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  let after_cat = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let kept_key = live_ok(after_cat.get("c:" + stored)).unwrap_or("")
+  debug_assert(kept_key != "" && kept_key != missing_key, "broken prior replaced")
+  debug_assert(rig.bucket.objects.contains(kept_key), "replacement exists in S3")
+  sbu_verify_restore(rig, "s1", [(tr, tr_bytes), (small, small_bytes), (pdf_path, pdf_bytes)], 2)
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "seal_batch handles mixed small bundle, large streamed attachment, and large streamed chat JSONL" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (tr, small, ws_dir) = rig.add_archived("s-mix", 1L, 1000L, "rt-mix")
+  let tr_bytes = match station_sys::read_file_strict(tr) { Ok(b) => b; Err(_) => panic("read tr") }
+  let small_bytes = match station_sys::read_file_strict(small) { Ok(b) => b; Err(_) => panic("read small") }
+  // 5.5 MiB incompressible raw attachment takes the S3 multipart streaming path.
+  let big_bytes = sbu_noise(88L, 5767168)
+  let big_path = ws_dir + "/uploads/big-stream.bin"
+  debug_assert(station_sys::write_file_mode(big_path, big_bytes), "write big stream")
+  // Push chat JSONL well over 524288 bytes so writer streams to objects/chat/.
+  let chunk_sb = StringBuilder::new()
+  for _ in 0..<2500 { chunk_sb.write_string("chat-line-") }
+  let long_text = chunk_sb.to_string()
+  let extra_entries = 26
+  debug_assert(
+    rig.db.tx(fn(d : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<extra_entries {
+        let n = 3 + i
+        let _ = d.run(
+          "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (1, " +
+          n.to_string() + ", 'message', 'mx-" + n.to_string() + "', 'person', 'lin@example.com', '" + long_text + "', " + n.to_string() + ")",
+          [],
+        )?
+      }
+      Ok(())
+    }).is_ok(),
+    "insert large chat entries",
+  )
+  rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+
+  let mut saw_bundle = false
+  let mut saw_cas = false
+  let mut saw_chat = false
+  let mut lock_held_on_chat = -1
+  let mut lock_held_on_bundle = -1
+  let base_send = rig.bucket.send("kept")
+  let cloud = sbu_custom_cloud(rig, fn(method, url, headers, body) {
+    let named = sbu_key_from_url("kept", url)
+    if method == "PUT" {
+      if named.contains("/objects/bundle/") {
+        saw_bundle = true
+        lock_held_on_bundle = catalog_write_locks_held()
+      }
+      if named.contains("/objects/cas/") { saw_cas = true }
+      if named.contains("/objects/chat/") {
+        saw_chat = true
+        lock_held_on_chat = catalog_write_locks_held()
+      }
+    }
+    base_send(method, url, headers, body)
+  })
+  let t = cloud.targets(true)[0]
+  let (receipts, took) = match cloud.seal_batch_taking(rig.db, t, "ws", ["s-mix"]) { Ok(v) => v; Err(e) => panic("seal mixed: " + e) }
+  debug_assert(receipts.length() == 1 && took == 1, "mixed session sealed")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  debug_assert(saw_bundle && saw_cas && saw_chat, "uploaded bundle, cas, and chat objects")
+  debug_assert(lock_held_on_bundle == 0 && lock_held_on_chat == 0, "bundle and chat PUTs ran without catalog write lock")
+  debug_assert(rig.bucket.multiparts_completed >= 1, "large raw attachment used multipart streaming upload")
+  sbu_verify_restore(rig, "s-mix", [(tr, tr_bytes), (small, small_bytes), (big_path, big_bytes)], 2 + extra_entries)
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "seal_batch refreshes snapshot in place across 5 concurrent leaf rotations without failing" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let _ = rig.add_archived("s0", 1L, 1000L, "rt-0")
+  let (tr1, small1, ws1) = rig.add_archived("s1", 2L, 1000L, "rt-1")
+  let tr1_bytes = "{\"type\":\"user\",\"text\":\"s1 leaf-rotation transcript\"}\n".to_bytes()
+  let small1_bytes = "s1 leaf-rotation small upload".to_bytes()
+  let big1_bytes = sbu_noise(91L, 614400)
+  let big1_path = ws1 + "/uploads/big.bin"
+  debug_assert(station_sys::write_file_mode(tr1, tr1_bytes), "write tr1")
+  debug_assert(station_sys::write_file_mode(small1, small1_bytes), "write small1")
+  debug_assert(station_sys::write_file_mode(big1_path, big1_bytes), "write big1")
+  rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+
+  let plain_cloud = rig.cloud()
+  let t = plain_cloud.targets(true)[0]
+  debug_assert(match plain_cloud.seal_batch_taking(rig.db, t, "ws", ["s0"]) { Ok((rs, _)) => rs.length() == 1; Err(_) => false }, "seed s0")
+
+  let mut rotations = 0
+  let mut cas_puts = 0
+  let mut in_phase1b = false
+  let mut active_leaf_read = false
+  let marker_ids : Array[String] = [
+    "11111111111111111111111111111111",
+    "22222222222222222222222222222222",
+    "33333333333333333333333333333333",
+    "44444444444444444444444444444444",
+    "55555555555555555555555555555555",
+  ]
+  let marker_val = crypto::sha256_hex("leaf-rot".to_bytes())
+  let base_send = rig.bucket.send("kept")
+  let cloud = sbu_custom_cloud(rig, fn(method, url, headers, body) {
+    let named = sbu_key_from_url("kept", url)
+    // Once Phase 1A releases the lock (after its own open), `GET /idx/<leaf>.enc` runs in Phase 1B.
+    if method == "GET" && named.contains("/idx/") && in_phase1b && !active_leaf_read && rotations < 5 {
+      // Only intercept leaf reads from Phase 1B (when no catalog write lock is held).
+      if catalog_write_locks_held() == 0 {
+        active_leaf_read = true
+        let id = marker_ids[rotations]
+        rotations += 1
+        let r = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+          let side = rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)?
+          side.set("x:" + id, Some(marker_val))?
+          side.commit([], rig.now_ref[0] + rotations.to_int64() * 1000L)
+        }, try_only=true, op="leaf_rotate")
+        debug_assert(r.is_ok(), "concurrent leaf rotation commit succeeded")
+        active_leaf_read = false
+      }
+    }
+    if method == "PUT" && named.contains("/objects/cas/") { cas_puts += 1 }
+    if method == "GET" && url.ends_with("/fence.enc") { in_phase1b = true }
+    base_send(method, url, headers, body)
+  })
+  let (receipts, took) = match cloud.seal_batch_taking(rig.db, t, "ws", ["s1"]) { Ok(v) => v; Err(e) => panic("seal across 5 leaf rotations failed: " + e) }
+  debug_assert(rotations == 5, "simulated 5 concurrent leaf rotations, got " + rotations.to_string())
+  debug_assert(receipts.length() == 1 && took == 1, "s1 sealed in one pass")
+  debug_assert(cas_puts == 1, "CAS object uploaded exactly once, got " + cas_puts.to_string())
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  let final_cat = live_ok(plain_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  for id in marker_ids {
+    debug_assert(live_ok(final_cat.get("x:" + id)) == Some(marker_val), "concurrent rotation entry preserved: " + id)
+  }
+  sbu_verify_restore(rig, "s1", [(tr1, tr1_bytes), (small1, small1_bytes), (big1_path, big1_bytes)], 2)
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "seal_batch drops carried multi-conversation bundle on retry so evicted conversation leaves no orphan entries" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (_, _, ws0) = rig.add_archived("s0", 1L, 1000L, "rt-0")
+  let shared_big = sbu_noise(77L, 614400)
+  let shared_big_hash = crypto::sha256_hex(shared_big)
+  debug_assert(station_sys::write_file_mode(ws0 + "/uploads/aa-shared.bin", shared_big), "s0 shared big")
+
+  let (tr_a, small_a, _) = rig.add_archived("sA", 2L, 1000L, "rt-a")
+  let tr_a_bytes = "{\"type\":\"user\",\"text\":\"sA exclusive secret transcript\"}\n".to_bytes()
+  let small_a_bytes = "sA exclusive secret upload".to_bytes()
+  let tr_a_hash = crypto::sha256_hex(tr_a_bytes)
+  let small_a_hash = crypto::sha256_hex(small_a_bytes)
+  debug_assert(station_sys::write_file_mode(tr_a, tr_a_bytes), "write trA")
+  debug_assert(station_sys::write_file_mode(small_a, small_a_bytes), "write smallA")
+
+  let (tr_b, small_b, ws_b) = rig.add_archived("sB", 3L, 1000L, "rt-b")
+  let tr_b_bytes = "{\"type\":\"user\",\"text\":\"sB kept transcript\"}\n".to_bytes()
+  let small_b_bytes = "sB kept upload".to_bytes()
+  let tr_b_hash = crypto::sha256_hex(tr_b_bytes)
+  let small_b_hash = crypto::sha256_hex(small_b_bytes)
+  let trigger_big = sbu_noise(79L, 614400)
+  let trigger_path = ws_b + "/uploads/zz-trigger.bin"
+  debug_assert(station_sys::write_file_mode(tr_b, tr_b_bytes), "write trB")
+  debug_assert(station_sys::write_file_mode(small_b, small_b_bytes), "write smallB")
+  debug_assert(station_sys::write_file_mode(ws_b + "/uploads/aa-shared.bin", shared_big), "sB shared big")
+  debug_assert(station_sys::write_file_mode(trigger_path, trigger_big), "sB trigger big")
+  rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+
+  let plain_cloud = rig.cloud()
+  let t = plain_cloud.targets(true)[0]
+  let s0_rs = match plain_cloud.seal_batch_taking(rig.db, t, "ws", ["s0"]) { Ok((rs, _)) => rs; Err(e) => panic("seal s0: " + e) }
+  debug_assert(s0_rs.length() == 1, "s0 sealed")
+  let seed_cat = live_ok(plain_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let shared_big_key = live_ok(seed_cat.get("c:" + shared_big_hash)).unwrap_or("")
+  debug_assert(shared_big_key.contains("/objects/cas/"), "s0 shared big in CAS")
+
+  let mut triggered_retry = false
+  let mut first_bundle_path = ""
+  let mut trigger_key = ""
+  let cas_puts : Map[String, Int] = Map::new()
+  let base_send = rig.bucket.send("kept")
+  let cloud = sbu_custom_cloud(rig, fn(method, url, headers, body) {
+    let named = sbu_key_from_url("kept", url)
+    let resp = base_send(method, url, headers, body)
+    if method == "PUT" && named.contains("/objects/bundle/") && first_bundle_path == "" {
+      first_bundle_path = named
+    }
+    if method == "PUT" && named.contains("/objects/cas/") {
+      cas_puts.set(named, cas_puts.get(named).unwrap_or(0) + 1)
+      if !triggered_retry {
+        triggered_retry = true
+        trigger_key = named
+        // Delete s0's reused shared CAS object so Phase 2 triggers SealRetry,
+        // and mark sA evicted so Pass 2 skips sA entirely.
+        let del = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+          let dc = rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)?
+          dc.set(s0_rs[0].manifest_key, None)?
+          dc.set("m:" + s0_rs[0].archive_id, None)?
+          dc.set("c:" + shared_big_hash, None)?
+          dc.retire(shared_big_key)?
+          dc.commit([], rig.now_ref[0] + 1000L)
+        }, try_only=true, op="delete_reused")
+        debug_assert(del.is_ok(), "deleted reused shared CAS")
+        cb_run(rig.db, "UPDATE sessions SET cloud_evicted_at = 1 WHERE key = 'sA'")
+      }
+    }
+    resp
+  })
+  let (receipts, took) = match cloud.seal_batch_taking(rig.db, t, "ws", ["sA", "sB"]) { Ok(v) => v; Err(e) => panic("seal retry failed: " + e) }
+  debug_assert(triggered_retry && first_bundle_path != "", "triggered retry with mixed bundle")
+  debug_assert(receipts.length() == 1 && receipts[0].conversation_key == "sB" && took == 2, "only sB sealed on retry")
+  debug_assert(cas_puts.get(trigger_key).unwrap_or(0) == 1, "sB trigger CAS reused across retry")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  let final_cat = live_ok(plain_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  // sA must have zero orphaned entries in the catalog!
+  debug_assert(live_ok(final_cat.get("c:" + small_a_hash)).is_none(), "sA c: must not leak into catalog")
+  debug_assert(live_ok(final_cat.get("b:s:" + small_a_hash)).is_none(), "sA b:s: must not leak into catalog")
+  debug_assert(live_ok(final_cat.get("b:r:" + tr_a_hash)).is_none(), "sA b:r: must not leak into catalog")
+  // Pass 1's mixed bundle must be deleted from S3!
+  debug_assert(!rig.bucket.objects.contains(first_bundle_path), "Pass 1 mixed bundle cleaned up from S3")
+  // sB must be fully present and restorable!
+  debug_assert(live_ok(final_cat.get("c:" + small_b_hash)).is_some(), "sB small attachment present")
+  debug_assert(live_ok(final_cat.get("b:r:" + tr_b_hash)).is_some(), "sB transcript present")
+  sbu_verify_restore(rig, "sB", [
+    (tr_b, tr_b_bytes),
+    (small_b, small_b_bytes),
+    (ws_b + "/uploads/aa-shared.bin", shared_big),
+    (trigger_path, trigger_big),
+  ], 2)
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "seal_batch allows more than 8 total snapshot refreshes across distinct CAS entries" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let _ = rig.add_archived("s0", 1L, 1000L, "rt-0")
+  let (tr1, small1, ws1) = rig.add_archived("s1", 2L, 1000L, "rt-1")
+  let tr1_bytes = "{\"type\":\"user\",\"text\":\"s1 per-entry refresh budget transcript\"}\n".to_bytes()
+  let small1_bytes = "s1 per-entry refresh budget small upload".to_bytes()
+  debug_assert(station_sys::write_file_mode(tr1, tr1_bytes), "write tr1")
+  debug_assert(station_sys::write_file_mode(small1, small1_bytes), "write small1")
+
+  // Craft 11 distinct incompressible CAS files (> 8) whose `c:<stored>` keys land in 11 distinct `B<nibble>` leaves
+  // disjoint from `tr1` and `shot.png` so each `u01..u10` misses cache and `tr1`'s leaf is fetched once pre-commit.
+  let tr_bucket = catalog_route("b:r:" + crypto::sha256_hex(tr1_bytes)).slice(0, 2)
+  let small_bucket = catalog_route("c:" + crypto::sha256_hex(small1_bytes)).slice(0, 2)
+  let base_noise = sbu_noise(123L, 614400)
+  let used_nibbles : Map[String, Bool] = Map::new()
+  used_nibbles.set(tr_bucket, true)
+  used_nibbles.set(small_bucket, true)
+  let restore_files : Array[(String, Bytes)] = [(tr1, tr1_bytes), (small1, small1_bytes)]
+  let mut seed_idx = 0
+  let total_cas = 11
+  let mut created = 0
+  while created < total_cas {
+    let candidate = bytes_concat([base_noise], base_noise.length())
+    candidate[0] = (seed_idx & 0xFF).to_byte()
+    candidate[1] = ((seed_idx >> 8) & 0xFF).to_byte()
+    seed_idx += 1
+    let stored = crypto::sha256_hex(candidate)
+    let bucket = catalog_route("c:" + stored).slice(0, 2)
+    if used_nibbles.contains(bucket) { continue }
+    used_nibbles.set(bucket, true)
+    let name = (if created < 10 { "u0" } else { "u" }) + created.to_string() + ".bin"
+    let path = ws1 + "/uploads/" + name
+    debug_assert(station_sys::write_file_mode(path, candidate), "write " + name)
+    restore_files.push((path, candidate))
+    created += 1
+  }
+  rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+
+  let plain_cloud = rig.cloud()
+  let t = plain_cloud.targets(true)[0]
+  debug_assert(match plain_cloud.seal_batch_taking(rig.db, t, "ws", ["s0"]) { Ok((rs, _)) => rs.length() == 1; Err(_) => false }, "seed s0")
+
+  // Split the catalog's B family into 16 leaf pages (`B0`..`Bf`) so consecutive distinct CAS entries
+  // miss the 8-leaf cache after each snapshot refresh and hit a fresh `/idx/` read.
+  let seed_cat = live_ok(plain_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let a_rows : Map[String, String] = Map::new()
+  let b_buckets : Map[String, Map[String, String]] = Map::new()
+  let hex_digits = "0123456789abcdef"
+  for i in 0..<16 {
+    b_buckets.set("B" + hex_digits.slice(i, i + 1), Map::new())
+  }
+  let orig_page = live_ok(seed_cat.page(""))
+  for k in orig_page.keys() {
+    if catalog_family(k) == "A" {
+      a_rows.set(k, orig_page[k])
+    } else {
+      let bp = catalog_route(k).slice(0, 2)
+      b_buckets[bp].set(k, orig_page[k])
+    }
+  }
+  seed_cat.remove_page("")
+  let a_wire = live_ok(catalog_pack_page(catalog_encode("P1", a_rows)))
+  seed_cat.set_page("A", live_ok(seed_cat.write_page("P1", a_wire)))
+  for i in 0..<16 {
+    let p = "B" + hex_digits.slice(i, i + 1)
+    let b_wire = live_ok(catalog_pack_page(catalog_encode("P1", b_buckets[p])))
+    seed_cat.set_page(p, live_ok(seed_cat.write_page("P1", b_wire)))
+  }
+  seed_cat.root_dirty = true
+  live_ok(seed_cat.commit([], rig.now_ref[0]))
+  let split_cat = live_ok(plain_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(split_cat.pages.length() == 17, "catalog split into A + B0..Bf")
+  let tr_leaf_id = split_cat.pages[tr_bucket]
+
+  let total_rotations = 10
+  // Precompute one `x:<id>` marker key per `B<nibble>` bucket so each concurrent write rotates
+  // the exact leaf page Phase 1B is currently reading.
+  let marker_by_bucket : Map[String, String] = Map::new()
+  let mut m_idx = 0
+  while marker_by_bucket.length() < 16 {
+    let raw_hex = crypto::sha256_hex(("p22-marker-" + m_idx.to_string()).to_bytes()).slice(0, 32)
+    m_idx += 1
+    let bp = catalog_route("x:" + raw_hex).slice(0, 2)
+    if !marker_by_bucket.contains(bp) { marker_by_bucket.set(bp, raw_hex) }
+  }
+  let used_markers : Array[String] = []
+  let marker_val = crypto::sha256_hex("per-entry-refresh-budget".to_bytes())
+  let mut rotations = 0
+  let mut cas_puts = 0
+  let mut fence_gets = 0
+  let mut pre_commit_tr_gets = 0
+  let mut active_leaf_read = false
+  let rotated_for_put : Map[Int, Bool] = Map::new()
+  let base_send = rig.bucket.send("kept")
+  let cloud = sbu_custom_cloud(rig, fn(method, url, headers, body) {
+    let named = sbu_key_from_url("kept", url)
+    if method == "GET" && url.ends_with("/fence.enc") {
+      fence_gets += 1
+    }
+    if method == "GET" && named.ends_with("/idx/" + tr_leaf_id + ".enc") && cas_puts < total_cas {
+      pre_commit_tr_gets += 1
+    }
+    if method == "GET" && named.contains("/idx/") && fence_gets >= 1 && !active_leaf_read &&
+    cas_puts >= 1 && cas_puts < total_cas && rotations < total_rotations && !rotated_for_put.contains(cas_puts) {
+      if catalog_write_locks_held() == 0 {
+        active_leaf_read = true
+        let parts = named.split("/")
+        let req_file = parts[parts.length() - 1]
+        let req_id = if req_file.ends_with(".enc") { req_file.slice(0, req_file.length() - 4) } else { req_file }
+        let mut rotated_id = ""
+        let r = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+          let side = rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)?
+          let mut target_p = ""
+          for p in side.pages.keys() {
+            if side.pages[p] == req_id && p.starts_with("B") { target_p = p; break }
+          }
+          if target_p == "" { return Ok(()) }
+          rotated_id = marker_by_bucket[target_p]
+          side.set("x:" + rotated_id, Some(marker_val))?
+          side.commit([], rig.now_ref[0] + (rotations + 1).to_int64() * 1000L)
+        }, try_only=true, op="leaf_rotate")
+        debug_assert(r.is_ok(), "concurrent leaf rotation commit succeeded")
+        if rotated_id != "" {
+          rotated_for_put.set(cas_puts, true)
+          used_markers.push(rotated_id)
+          rotations += 1
+        }
+        active_leaf_read = false
+      }
+    }
+    if method == "PUT" && named.contains("/objects/cas/") { cas_puts += 1 }
+    base_send(method, url, headers, body)
+  })
+  let (receipts, took) = match cloud.seal_batch_taking(rig.db, t, "ws", ["s1"]) {
+    Ok(v) => v
+    Err(e) => panic("seal across 10 per-entry leaf rotations failed: " + e)
+  }
+  debug_assert(rotations == total_rotations, "expected 10 leaf rotations, got " + rotations.to_string())
+  debug_assert(cas_puts == total_cas, "expected 11 distinct CAS PUTs, got " + cas_puts.to_string())
+  // Single pass: 1 (Phase 1A) + 10 (1 refresh per u01..u10) + 1 (Phase 2 contended open) = 12,
+  // and `tr1`'s disjoint leaf is read once before all 11 CAS PUTs complete (SealRetry reads it >= 2 times).
+  debug_assert(fence_gets == 1 + total_rotations + 1, "expected single-pass 12 fence GETs, got " + fence_gets.to_string())
+  debug_assert(pre_commit_tr_gets == 1, "expected single-pass seal without SealRetry, got " + pre_commit_tr_gets.to_string())
+  debug_assert(receipts.length() == 1 && took == 1, "s1 sealed in one pass")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  let final_cat = live_ok(plain_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  for id in used_markers {
+    debug_assert(live_ok(final_cat.get("x:" + id)) == Some(marker_val), "concurrent rotation entry preserved: " + id)
+  }
+  sbu_verify_restore(rig, "s1", restore_files, 2)
+  rig.db.close()
+  ca_cleanup(rig.root)
+}

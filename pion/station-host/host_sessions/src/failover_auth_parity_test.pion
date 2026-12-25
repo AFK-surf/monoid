@@ -149,6 +149,7 @@ test "parity(api-key-priority): overage subscription stays usable ahead of API k
   fo_set_status(db1, "cx-over", ok_chk, over_q)
   fo_set_status(db1, "or-cx", ok_chk, api_q)
   fo_seed_session(db1, "s-over", "codex", "cx-inc", 0, "NULL", "gpt-6.2-astra")
+  debug_assert(db1.exec("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('s-over','rs','cx-inc',1,'codex')").is_ok(), "it ran on cx-inc")
 
   // 1) Included subscription beats overage subscription.
   match select_profile_at(None, db1, owner1, "codex", Some("gpt-6.2-astra"), Some("ws1"), [], [], true, now) {

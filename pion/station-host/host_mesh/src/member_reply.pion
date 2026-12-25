@@ -4,7 +4,7 @@ import "mesh_door"
 import "mesh_wire"
 import "station_common"
 
-enum MemberStep { Credentials; CredentialRead; CredentialWrite; CredentialStopped; NextAsk; AskRead(Int64); AskStopped(Int64); DiscardRead(Int64); AnswerWrite(Int64); AnswerEnd(Int64); ZstdWhole(Int64, Int, String, String); StreamZstdOpen(Int64); StreamZstdPush(Int64, Bool); StreamWrite(Int64); StreamEnd(Int64); DuplexRead(Int64); DuplexWrite(Int64); DuplexEnd(Int64); DuplexMedia(Int64,Channel[Bool]); DuplexPathsReply(Channel[String]); ReverseOpen(Int64); ClosedWhy; Closing }
+enum MemberStep { Credentials; OlderAnswers; CredentialRead; CredentialWrite; CredentialStopped; NextAsk; AskRead(Int64); AskStopped(Int64); DiscardRead(Int64); AnswerWrite(Int64); AnswerEnd(Int64); ZstdWhole(Int64, Int, String, String); StreamZstdOpen(Int64); StreamZstdPush(Int64, Bool); StreamWrite(Int64); StreamEnd(Int64); DuplexRead(Int64); DuplexWrite(Int64); DuplexEnd(Int64); DuplexMedia(Int64,Channel[Bool]); DuplexPathsReply(Channel[String]); ReverseOpen(Int64); PhoneAnswers(Int64); ClosedWhy; Closing }
 
 struct MemberCall {
   conn : Int64
@@ -100,6 +100,7 @@ fn Plane::members_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
   }
   self.members.builds.tick(self.client.store, now, secs)
   self.local_tick(now)
+  self.phone_beats_tick(now)
   for token in self.members.asked.keys() {
     let a = self.members.asked[token]
     if a.deadline <= now {

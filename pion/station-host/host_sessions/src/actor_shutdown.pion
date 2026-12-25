@@ -31,6 +31,7 @@ fn drain_archived(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remo
     enroll_withdraw_session(db, remoting.box, key, clock_now_ms(w))
     folder_proposals_withdraw_session(db, remoting.box, key, clock_now_ms(w))
     sched_proposals_withdraw_session(db, remoting.box, key, clock_now_ms(w))
+    let _ = label_share_withdraw_session(db, remoting.box, key, clock_now_ms(w))
     match devices { Some(d) => d.notify_session_archived(key); None => () }
   }
   owner.archived.clear()
@@ -81,6 +82,7 @@ fn refuse_stopping(req : Request, data : String = "") -> Unit {
     }
     RelayClaim(req) => { let _ = req.reply.send(Err("station stopping")) }
     RelayCommitTarget(req) => { let _ = req.reply.send(Err("station stopping")) }
+    PostSaid(said) => answer(said.rid, Ok(said.text), said.done)
     KeptWrite(_,Begin(ch)) => { let _ = ch.send(false) }
     KeptWrite(_,Answer(ask,h)) => answer_headed(ask,h)
     RelayOriginPosted(req) => { let _ = req.reply.send(Err("station stopping")) }
@@ -109,7 +111,9 @@ fn refuse_stopping(req : Request, data : String = "") -> Unit {
     CommitShared(req) => if req.claimed.fetch_add(1) == 0 { let _ = req.answer.send(Err(reply(503, "station stopping"))) }
     Titled(done) => { done.expire(); let _ = done.reply.send(reply(503, "station stopping")) }
     TaskPlaced(tp) => answer(tp.rid, Err("station stopping"), tp.done)
+    ChatPlaced(cp) => answer(cp.rid, Err("station stopping"), cp.done)
     SchedCompared(c) => answer(c.rid, Err("station stopping"), c.done)
+    LabelShare(c) => match c.done { Some(d) => answer(c.rid, Err("station stopping"), d); None => () }
     SiteSigninFound(sr) => answer(sr.rid, Err("station stopping"), sr.done)
     SiteSigninRechecked(sr) => answer(sr.rid, Err("station stopping"), sr.done)
     ProfileCreated(id, ask, _, _) => if id != "" { ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}") }
@@ -123,6 +127,10 @@ fn drain_stopping_request(w : Option[World], db : sql_db::Db, owner : TurnOwner,
     StationNotice(key, text) => match owner.notices.push(db, key, text, remote_now()) {
       Ok(_) => ()
       Err(e) => match w { Some(ww) => io_eprintln(ww, "could not keep a station notice: " + e.message); None => () }
+    }
+    LabelShare(s) if s.kind == "told" => match owner.notices.push(db, s.session, s.text, remote_now()) {
+      Ok(_) => ()
+      Err(e) => match w { Some(ww) => io_eprintln(ww, "could not keep a label share notice: " + e.message); None => () }
     }
     Release(k) => owner.rooms.end(k)
     // (said once in the room's life: handed on with the notices, never lost to a stop)

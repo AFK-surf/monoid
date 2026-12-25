@@ -44,6 +44,9 @@ const profile = (id) => ({ id, name: id, runtime: "claude", home: `homes/${id}`,
 async function station(envOf = () => ({})) {
   const data = await mkdtemp(join(tmpdir(), "host-log-stall-"));
   await writeFile(join(data, "BUILD"), "");
+  // (in a workspace: a station in none keeps what is said to its chats and starts no turn)
+  await mkdir(join(data, "mesh"));
+  await writeFile(join(data, "mesh/cloud.json"), JSON.stringify({ workspace: "workspace", station: "station" }));
   await writeFile(join(data, "config.json"), JSON.stringify({ language: "en", profiles: [profile("cc")] }));
   const fifo = join(data, "stderr");
   execFileSync("mkfifo", [fifo]);

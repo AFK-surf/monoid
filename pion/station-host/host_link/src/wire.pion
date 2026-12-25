@@ -37,6 +37,8 @@ struct Wire {
   w : World
   server : String
   stop : host_runtime::CancelToken
+  /// No socket is opened before this, on the monotonic clock: the server asked for the time.
+  mut not_before : Int64
 }
 
 fn random(n : Int) -> Result[Bytes, link_agent::AgentError] {
@@ -46,9 +48,20 @@ fn random(n : Int) -> Result[Bytes, link_agent::AgentError] {
   }
 }
 
+/// The server is left alone for `ms` from now, or for longer if it said so before.
+fn Wire::told(self : Wire, ms : Int64) -> Unit {
+  let at = clock_monotonic_us() / 1000L + ms
+  if ms > 0L && at > self.not_before { self.not_before = at }
+}
+
+fn Wire::roll(self : Wire) -> Int64 { match random(2) { Ok(b) => (b[0].to_int() * 256 + b[1].to_int()).to_int64(); Err(_) => 0L } }
+
 fn Wire::send(self : Wire, ask : link_agent::Ask) -> Result[(Int, String), String] {
-  match host_connects::http_request_cancel(self.w, self.stop, ask.verb, self.server + ask.target, ask.headers, ask.body.to_string(), ASK_MS) {
-    Ok((status, body, _)) => Ok((status, body))
+  match host_connects::http_request_head_cancel(self.w, self.stop, ask.verb, self.server + ask.target, ask.headers, ask.body.to_string(), ASK_MS) {
+    Ok((status, body, head)) => {
+      if status == 429 || status == 503 { self.told(told_wait(head)) }
+      Ok((status, body))
+    }
     Err(e) => Err(e)
   }
 }

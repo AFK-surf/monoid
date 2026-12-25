@@ -1,3 +1,4 @@
+import "account_rules"
 import "base_codec"
 import "effect"
 import "i18n"
@@ -132,7 +133,7 @@ test "choice health skips failed checks even when transient for a switch" {
   for state in ["failed", "login", "error", "invalid", "disabled"] {
     let p = present::cj_arr(store::station_part_parsed(choice_health_patch(state)), "profiles")[0]
     let check = present::cj_with(present::cj_at(p, "check"), "reason", base_codec::json_str("transient"))
-    ch_must(profile_list_fit([present::cj_with(p, "check", check)], "claude", "", 0.0).is_none(), state)
+    ch_must(account_rules::profile_list_fit([present::cj_with(p, "check", check)], "claude", "", 0.0, present::profile_quota, present::team_refuses).is_none(), state)
   }
 }
 

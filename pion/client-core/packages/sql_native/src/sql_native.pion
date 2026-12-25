@@ -1080,8 +1080,8 @@ fn all(id : Int, sql : String, params : Array[sql::SqlParam], b : Option[sql::Bu
   }
 }
 
-fn query_each(id : Int, sql : String, params : Array[sql::SqlParam], on_row : (sql::SqlRow) -> Bool) -> Result[Unit, shell::ShellError] {
-  match statement(id, "sql.all", sql, params, None, Sink::Each(on_row)) {
+fn query_each(id : Int, sql : String, params : Array[sql::SqlParam], on_row : (sql::SqlRow) -> Bool, b : Option[sql::Budget]) -> Result[Unit, shell::ShellError] {
+  match statement(id, "sql.all", sql, params, b, Sink::Each(on_row)) {
     Ok(_) => Ok(())
     Err(e) => Err(e)
   }

@@ -769,13 +769,13 @@ fn McpServers::call_later(self : McpServers, grants : WaitPool, ws : String, nam
 }
 
 enum PostMcpCardTx {
-  Posted(Int, String)
+  Posted(Int, Int64, String)
   NeedPrepare(Int64)
 }
 
 // The session's latest thread of the station's own chats, where an `mcp_servers` card goes (agents.ts: a still.fail
 // chat of the workspace alone); checks pending-card occupancy atomically inside the insert transaction.
-fn post_mcp_card(w : World, db : sql_db::Db, session : String, text : String, card : base_codec::Json) -> Result[Option[(Int, String)], String] {
+fn post_mcp_card(w : World, db : sql_db::Db, session : String, text : String, card : base_codec::Json, box~ : Option[host_runtime::Mailbox[Request]] = None) -> Result[Option[(Int, String)], String] {
   let now = clock_now_ms(w)
   let mut prepared_once = false
   for _ in 0..<2 {
@@ -802,11 +802,14 @@ fn post_mcp_card(w : World, db : sql_db::Db, session : String, text : String, ca
         station_store::PendingCardHeader::Ready(None) => ()
       }
       let msg = station_store::NewMessage::{ thread: tid, ts: None, author_kind: "agent", author: session, agent_identity: None, text: Some(text), attachments: None, quotes: None, declared: None, client: None, card: Some(base_codec::json_stringify(card)), options: None, proposal: None, at: now }
-      let (n, _) = station_store::insert_message_in_tx(t, msg)?
-      Ok(PostMcpCardTx::Posted(tid.to_int(), station_store::format_message_ts(now, n)))
+      let (n, _) = station_store::insert_agent_message_in_tx(t, msg)?
+      Ok(PostMcpCardTx::Posted(tid.to_int(), n, station_store::format_message_ts(now, n)))
     })
     match res {
-      Ok(PostMcpCardTx::Posted(tid, ts)) => return Ok(Some((tid, ts)))
+      Ok(PostMcpCardTx::Posted(tid, n, ts)) => {
+        thread_told(box, tid.to_int64(), [card_thread_entry(tid.to_int64(), n, ts, session, text, card, now)])
+        return Ok(Some((tid, ts)))
+      }
       Ok(PostMcpCardTx::NeedPrepare(tid)) => {
         prepared_once = true
         if match db.has_schema("table", "card_post_meta") { Ok(true) => true; _ => false } {
@@ -867,7 +870,7 @@ fn McpServers::tool(self : McpServers, w : World, db : sql_db::Db, data : String
     Ok(station_tools::McpToolPlan::PostCard(p)) => p
     Err(e) => return text_result(e, true)
   }
-  let (thread, ts) = match post_mcp_card(w, db, session, prepared.text, prepared.card) {
+  let (thread, ts) = match post_mcp_card(w, db, session, prepared.text, prepared.card, box=self.writer.box) {
     Ok(Some(p)) => p
     Ok(None) => return text_result("cannot post confirmation card", true)
     Err(e) => return text_result(e, true)
@@ -911,7 +914,7 @@ fn McpServers::tool_later(
     Ok(station_tools::McpToolPlan::PostCard(p)) => p
     Err(e) => return Some(text_result(e, true))
   }
-  let (thread, ts) = match post_mcp_card(w, db, session, prepared.text, prepared.card) {
+  let (thread, ts) = match post_mcp_card(w, db, session, prepared.text, prepared.card, box=self.writer.box) {
     Ok(Some(p)) => p
     Ok(None) => return Some(text_result("cannot post confirmation card", true))
     Err(e) => return Some(text_result(e, true))

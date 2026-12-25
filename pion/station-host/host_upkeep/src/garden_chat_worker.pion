@@ -70,7 +70,7 @@ fn GardenChatSync::run(self : GardenChatSync, w : World) -> Unit {
   let mut adopt_limits : Map[String, Map[Int64, Int]] = Map::new()
   let mut files = GcFileProgress::new()
   let mut turns_ready = false
-  let mut caps_cache : Option[(Int, Int64, GcStationCaps)] = None
+  let mut caps_cache : Option[(Int64, Int64, GcStationCaps)] = None
   let watches_cache = GcWatchesCache::new()
   let mut retry_rr_idx = 0
   let mut backfill_rr_idx = 0

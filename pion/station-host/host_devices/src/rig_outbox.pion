@@ -48,10 +48,11 @@ struct RigOutboxState {
   in_flight : Map[String, Bool]
   rescan : Map[String, Bool]
   proof_healed : Map[String, Bool]
+  carry_first_failed_ms : Map[Int64, Int64]
 }
 
 fn RigOutboxState::new() -> RigOutboxState {
-  RigOutboxState::{ async_flush: None, carry: Map::new(), heard: Map::new(), order: Map::new(), describe_in_flight: Map::new(), flush_waiters: Map::new(), bring_asked: Map::new(), in_flight: Map::new(), rescan: Map::new(), proof_healed: Map::new() }
+  RigOutboxState::{ async_flush: None, carry: Map::new(), heard: Map::new(), order: Map::new(), describe_in_flight: Map::new(), flush_waiters: Map::new(), bring_asked: Map::new(), in_flight: Map::new(), rescan: Map::new(), proof_healed: Map::new(), carry_first_failed_ms: Map::new() }
 }
 
 /// 1:1 with Node `station/src/rigs/module.ts` (`RigSnapshotOrder::accept`):
@@ -104,7 +105,7 @@ fn carry_backoff_ms(step : Int) -> Int64 {
 fn rig_outbox_rows_checked(db : sqlite_ffi::Db, ws : String, rig : String) -> Result[Array[(Int64, String, String)], String] {
   ensure_rig_outbox_schema(db)
   let out : Array[(Int64, String, String)] = []
-  let stmt = match db.prepare("SELECT n, kind, body FROM rig_outbox WHERE ws = ?1 AND rig = ?2 ORDER BY (kind != 'added'), n ASC") {
+  let stmt = match db.prepare("SELECT n, kind, body FROM rig_outbox WHERE ws = ?1 AND rig = ?2 ORDER BY (kind != 'added'), (kind = 'revoke.carry'), n ASC") {
     Ok(s) => s
     Err(e) => return Err(e.message)
   }
@@ -221,14 +222,26 @@ fn snapshot_undelivered_grants(rig_reqs : RigReqHostState, ws : String, rig_id :
   out.to_imm()
 }
 
+struct RigOutboxBatchResult {
+  accepted : ImmArray[Int64]
+  refused : ImmArray[(Int64, String)]
+  carry_transient : ImmArray[(Int64, String)]
+  outcomes : ImmArray[RigGrantDeliveryOutcome]
+  had_transient : Bool
+}
+
+fn is_revoke_carry_transient_err(err : RigRpcError) -> Bool {
+  !is_permanent_rig_rpc_refusal(err) || err.message == "no such rig in this workspace"
+}
+
 fn run_rig_outbox_worker_batch(
   bridge : Channel[RigHostOp],
   ws_copy : String,
   rig_copy : String,
   rows : ImmArray[(Int64, String, String)],
   grants : ImmArray[RigPendingGrant],
-) -> (ImmArray[Int64], ImmArray[RigGrantDeliveryOutcome], Bool) {
-  run_rig_outbox_worker_batch_with(
+) -> RigOutboxBatchResult {
+  run_rig_outbox_worker_batch_full(
     ws_copy,
     rig_copy,
     rows,
@@ -240,17 +253,20 @@ fn run_rig_outbox_worker_batch(
   )
 }
 
-fn run_rig_outbox_worker_batch_with(
+fn run_rig_outbox_worker_batch_full(
   ws_copy : String,
   rig_copy : String,
   rows : ImmArray[(Int64, String, String)],
   grants : ImmArray[RigPendingGrant],
   rpc_fn : (String, String, Array[(String, base_codec::Json)]) -> Result[base_codec::Json, RigRpcError],
   drop_fn : (String, String, String) -> Unit,
-) -> (ImmArray[Int64], ImmArray[RigGrantDeliveryOutcome], Bool) {
-  let deleted : Array[Int64] = []
+) -> RigOutboxBatchResult {
+  let accepted : Array[Int64] = []
+  let refused : Array[(Int64, String)] = []
+  let carry_transient : Array[(Int64, String)] = []
   let outcomes : Array[RigGrantDeliveryOutcome] = []
   let mut had_transient = false
+  let mut had_blocking_transient = false
   for row in rows {
     let (n, kind, body_str) = row
     let rpc_fields : Array[(String, base_codec::Json)] = [
@@ -266,19 +282,25 @@ fn run_rig_outbox_worker_batch_with(
       _ => ()
     }
     match rpc_fn(ws_copy, rig_copy, rpc_fields) {
-      Ok(_) => deleted.push(n)
+      Ok(_) => accepted.push(n)
       Err(err) => {
+        if kind == "revoke.carry" && is_revoke_carry_transient_err(err) {
+          carry_transient.push((n, own_str(body_str)))
+          had_transient = true
+          continue
+        }
         if !is_permanent_rig_rpc_refusal(err) {
           had_transient = true
+          had_blocking_transient = true
           break
         } else {
           on_rig_outbox_permanent_refusal_with(ws_copy, rig_copy, kind, body_str, err.message, drop_fn)
-          deleted.push(n)
+          refused.push((n, own_str(body_str)))
         }
       }
     }
   }
-  if !had_transient {
+  if !had_blocking_transient {
     for g in grants {
       if g.rpc_json == "" {
         outcomes.push(RigGrantDeliveryOutcome::GrantRefused(g.req_id, "missing signed grant"))
@@ -317,7 +339,13 @@ fn run_rig_outbox_worker_batch_with(
       }
     }
   }
-  (deleted.to_imm(), outcomes.to_imm(), had_transient)
+  RigOutboxBatchResult::{
+    accepted: accepted.to_imm(),
+    refused: refused.to_imm(),
+    carry_transient: carry_transient.to_imm(),
+    outcomes: outcomes.to_imm(),
+    had_transient: had_transient,
+  }
 }
 
 fn spawn_rig_outbox_dispatch(
@@ -443,17 +471,45 @@ fn handle_rig_outbox_async_done_with(
   had_transient : Bool,
   now_ms : Int64,
   dispatch_fn : (String, String, ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant], Channel[RigHostOp]) -> Unit,
+  refused_bodies~ : ImmArray[(Int64, String)] = [].to_imm(),
+  carry_transient~ : ImmArray[(Int64, String)] = [].to_imm(),
+  carry_ttl_ms~ : Int64 = CARRY_FOR_MS,
 ) -> Unit {
   let k = rig_pair_key(ws, rig_id)
   let _ = rig_reqs.outbox.in_flight.remove(k)
   let needs_rescan = rig_reqs.outbox.rescan.contains(k)
   let _ = rig_reqs.outbox.rescan.remove(k)
-  for n in deleted { rig_change_done(store, ws, rig_id, n) }
+  for n in deleted {
+    let _ = rig_reqs.outbox.carry_first_failed_ms.remove(n)
+    rig_change_done(store, ws, rig_id, n)
+  }
+  for pair in refused_bodies {
+    let _ = rig_reqs.outbox.carry_first_failed_ms.remove(pair.0)
+    rig_change_done(store, ws, rig_id, pair.0, expected_body=Some(pair.1))
+  }
+  let ttl = if carry_ttl_ms < 1L { 1L } else { carry_ttl_ms }
+  let mut dropped_carry = false
+  for pair in carry_transient {
+    let first_at = match rig_reqs.outbox.carry_first_failed_ms.get(pair.0) {
+      Some(t) => t
+      None => now_ms
+    }
+    if now_ms - first_at >= ttl {
+      let _ = rig_reqs.outbox.carry_first_failed_ms.remove(pair.0)
+      rig_change_done(store, ws, rig_id, pair.0, expected_body=Some(pair.1))
+      dropped_carry = true
+    } else {
+      rig_reqs.outbox.carry_first_failed_ms.set(pair.0, first_at)
+    }
+  }
   for outcome in grant_outcomes {
     match outcome {
       RigGrantDeliveryOutcome::GrantDelivered(req_id, until, raw_res) => {
         match base_codec::json_parse(raw_res) {
-          Ok(res) => { let _ = rig_snapshot_order_accept(rig_reqs.outbox, ws, rig_id, res) }
+          Ok(res) => {
+            let _ = rig_snapshot_order_accept(rig_reqs.outbox, ws, rig_id, res)
+            match json_nonneg_i64(res, "revSeq") { Some(seq) if seq > 0L => store.rig_unsent.note_rev_seq(rig_id, seq); _ => () }
+          }
           Err(_) => ()
         }
         rig_reqs.reqs.apply_delivery(req_id, Ok(until))
@@ -468,9 +524,25 @@ fn handle_rig_outbox_async_done_with(
   }
   let mut failed = had_transient
   if had_transient {
-    rig_carry_schedule_later(rig_reqs.outbox, ws, rig_id, now_ms)
-    if needs_rescan {
-      let _ = dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig_id, now_ms, dispatch_fn)
+    let all_cleared = if dropped_carry {
+      match rig_outbox_rows_checked(store.db, ws, rig_id) {
+        Ok(rem) if rem.length() == 0 && rig_reqs.reqs.undelivered(ws, rig_id).length() == 0 => {
+          rig_outbox_peer_clear(store, ws, rig_id)
+          rig_carry_clear(rig_reqs.outbox, ws, rig_id)
+          true
+        }
+        _ => false
+      }
+    } else {
+      false
+    }
+    if all_cleared {
+      failed = false
+    } else {
+      rig_carry_schedule_later(rig_reqs.outbox, ws, rig_id, now_ms)
+      if needs_rescan {
+        let _ = dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig_id, now_ms, dispatch_fn)
+      }
     }
   } else {
     match rig_outbox_rows_checked(store.db, ws, rig_id) {
@@ -498,10 +570,25 @@ fn handle_rig_outbox_async_done_with(
   }
 }
 
-fn rig_outbox_drain_rows(store : DevicesStore, ws : String, rig_id : String) -> Bool {
-  rig_outbox_drain_rows_with(store, ws, rig_id, fn(w : String, r : String, fields : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, RigRpcError] {
-    forward_rig_rpc_raw(store.rig_host_bridge, w, r, fields)
-  })
+fn rig_outbox_drain_rows(
+  store : DevicesStore,
+  ws : String,
+  rig_id : String,
+  carry_first_failed_ms~ : Option[Map[Int64, Int64]] = None,
+  now_ms~ : Int64 = 0L,
+  carry_ttl_ms~ : Int64 = CARRY_FOR_MS,
+) -> Bool {
+  rig_outbox_drain_rows_with(
+    store,
+    ws,
+    rig_id,
+    fn(w : String, r : String, fields : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, RigRpcError] {
+      forward_rig_rpc_raw(store.rig_host_bridge, w, r, fields)
+    },
+    carry_first_failed_ms=carry_first_failed_ms,
+    now_ms=now_ms,
+    carry_ttl_ms=carry_ttl_ms,
+  )
 }
 
 fn rig_outbox_drain_rows_with(
@@ -510,11 +597,16 @@ fn rig_outbox_drain_rows_with(
   rig_id : String,
   rpc_fn : (String, String, Array[(String, base_codec::Json)]) -> Result[base_codec::Json, RigRpcError],
   drop_fn : Option[(String, String, String) -> Unit] = None,
+  carry_first_failed_ms~ : Option[Map[Int64, Int64]] = None,
+  now_ms~ : Int64 = 0L,
+  carry_ttl_ms~ : Int64 = CARRY_FOR_MS,
 ) -> Bool {
   let rows = match rig_outbox_rows_checked(store.db, ws, rig_id) {
     Ok(rs) => rs
     Err(_) => return false
   }
+  let ttl = if carry_ttl_ms < 1L { 1L } else { carry_ttl_ms }
+  let mut had_carry_transient = false
   for row in rows {
     let (n, kind, body_str) = row
     let rpc_fields : Array[(String, base_codec::Json)] = [
@@ -530,20 +622,41 @@ fn rig_outbox_drain_rows_with(
       _ => ()
     }
     match rpc_fn(ws, rig_id, rpc_fields) {
-      Ok(_) => rig_change_done(store, ws, rig_id, n)
+      Ok(_) => {
+        match carry_first_failed_ms { Some(m) => { let _ = m.remove(n) }; None => () }
+        rig_change_done(store, ws, rig_id, n)
+      }
       Err(err) => {
+        if kind == "revoke.carry" && is_revoke_carry_transient_err(err) {
+          match carry_first_failed_ms {
+            Some(m) => {
+              let first_at = match m.get(n) { Some(t) => t; None => now_ms }
+              if now_ms - first_at >= ttl {
+                let _ = m.remove(n)
+                rig_change_done(store, ws, rig_id, n, expected_body=Some(body_str))
+              } else {
+                m.set(n, first_at)
+                had_carry_transient = true
+              }
+            }
+            None => { had_carry_transient = true }
+          }
+          continue
+        }
         if !is_permanent_rig_rpc_refusal(err) {
           return false
         } else {
+          match carry_first_failed_ms { Some(m) => { let _ = m.remove(n) }; None => () }
           match drop_fn {
             Some(df) => on_rig_outbox_permanent_refusal_with(ws, rig_id, kind, body_str, err.message, df)
             None => on_rig_outbox_permanent_refusal(store.rig_host_bridge, ws, rig_id, kind, body_str, err.message)
           }
-          rig_change_done(store, ws, rig_id, n)
+          rig_change_done(store, ws, rig_id, n, expected_body=Some(body_str))
         }
       }
     }
   }
+  if had_carry_transient { return false }
   match rig_outbox_rows_checked(store.db, ws, rig_id) {
     Ok(rem) if rem.length() == 0 => { rig_outbox_peer_clear(store, ws, rig_id); true }
     Ok(_) => false
@@ -569,116 +682,4 @@ fn record_rig_heard(outbox : RigOutboxState, ws : String, rig_id : String, reach
       })
     }
   }
-}
-
-/// 1:1 with Node `station/src/rigs/module.ts` (`take`):
-/// reconcile local `RigRequests` against a rig snapshot (`rig.hello` / `rig.changed` / `rig.describe`).
-fn reconcile_rig_snapshot(
-  store : DevicesStore,
-  rig_reqs : RigReqHostState,
-  ws : String,
-  rig_id : String,
-  snap : base_codec::Json,
-) -> Unit {
-  // 1. Optional `ended: { request, station, why }` explicit end notice.
-  //    Strictly verify target whole (`st_id == store.station_id`), request workspace (`r.ws == ws`),
-  //    and authenticated sender peer (`r.rig == rig_id`) so no other rig/workspace can forge `ended`.
-  match base_codec::json_get(snap, "ended") {
-    Some(Obj(fs)) => {
-      let ended = base_codec::json_obj(fs)
-      let req_id = json_str_field(ended, "request")
-      let st_id = json_str_field(ended, "station")
-      let why = json_str_field(ended, "why")
-      if req_id != "" {
-        match rig_reqs.reqs.get(req_id) {
-          Some(r) if r.ws == ws && r.rig == rig_id && st_id == r.target_station.unwrap_or(store.station_id) => {
-            rig_reqs.reqs.ended_there(req_id, if why != "" { why } else { "over" })
-          }
-          _ => ()
-        }
-      }
-    }
-    _ => ()
-  }
-  // 2. Compare rig's live `grants` against our delivered `Granted` requests (local or delegated child).
-  let rig_obj = match base_codec::json_get(snap, "rig") {
-    Some(Obj(fs)) => base_codec::json_obj(fs)
-    _ => snap
-  }
-  match base_codec::json_get(rig_obj, "grants") {
-    Some(Arr(gs)) => {
-      let by_req : Map[String, (String, Int64)] = Map::new()
-      for g in gs {
-        let rid = json_str_field(g, "request")
-        let st = json_str_field(g, "station")
-        if rid != "" && st != "" {
-          let until = match base_codec::json_get(g, "until") { Some(Num(u, _)) => u.to_int64(); _ => 0L }
-          by_req.set(rid, (st, until))
-        }
-      }
-      for r in rig_reqs.reqs.of_rig(ws, rig_id) {
-        if (r.status is station_rig::RequestStatus::Granted) && r.delivered {
-          let want_st = r.target_station.unwrap_or(store.station_id)
-          match by_req.get(r.id) {
-            Some((st, u)) if st == want_st => if u > 0L { rig_reqs.reqs.held_there(r.id, u) }
-            _ => rig_reqs.reqs.ended_there(r.id, "over")
-          }
-        }
-      }
-    }
-    _ => ()
-  }
-}
-
-fn rig_snapshot_item(store : DevicesStore, rig_reqs : RigReqHostState, outbox : RigOutboxState, ws : String, rid : String) -> base_codec::Json {
-  let k = rig_pair_key(ws, rid)
-  let h_opt = outbox.heard.get(k)
-  let req_arr : Array[base_codec::Json] = []
-  let open_reqs = rig_reqs.reqs.of_rig(ws, rid)
-  for r in open_reqs {
-    let is_pending = match r.status { station_rig::RequestStatus::Pending => true; _ => false }
-    if is_pending || !r.delivered {
-      let eff_to = match r.signed { Some(s) => s.body.timeout; None => r.timeout }
-      let rf : Array[(String, base_codec::Json)] = [
-        ("id", base_codec::json_str(r.id)),
-        ("station", base_codec::json_str(store.station_id)),
-        ("session", base_codec::json_str(r.session)),
-        ("chat", base_codec::json_str(r.chat)),
-        ("title", base_codec::json_str(r.title)),
-        ("by", base_codec::json_str(r.by)),
-        ("reason", base_codec::json_str(r.reason)),
-        ("timeout", host_form_to_base(station_rig::timeout_to_json(eff_to))),
-        ("at", base_codec::json_int64(r.at)),
-        ("status", base_codec::json_str(station_rig::request_status_str(r.status))),
-      ]
-      match r.device {
-        Some(d) => {
-          rf.push(("device", base_codec::json_str(d)))
-          rf.push(("deviceName", base_codec::json_str(r.device_name.unwrap_or(""))))
-        }
-        None => ()
-      }
-      req_arr.push(base_codec::json_obj(rf))
-    }
-  }
-  let item_fields : Array[(String, base_codec::Json)] = [
-    ("requests", base_codec::json_arr(req_arr)),
-  ]
-  match h_opt {
-    Some(h) => {
-      item_fields.push(("reached", base_codec::json_bool(h.reached)))
-      if h.at_ms > 0L { item_fields.push(("at", base_codec::json_int64(h.at_ms))) } else { item_fields.push(("at", base_codec::json_null())) }
-      if h.describe_json != "" {
-        match base_codec::json_parse(h.describe_json) {
-          Ok(dj) => item_fields.push(("describe", dj))
-          Err(_) => ()
-        }
-      }
-    }
-    None => {
-      item_fields.push(("reached", base_codec::json_null()))
-      item_fields.push(("at", base_codec::json_null()))
-    }
-  }
-  base_codec::json_obj(item_fields)
 }

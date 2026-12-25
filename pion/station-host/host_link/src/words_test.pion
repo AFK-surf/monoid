@@ -82,7 +82,24 @@ test "every wake is told as the room's own in the language it was said in, and n
       debug_assert(is_wake(lang, text, if text.contains("Fields") { "Fields" } else { "" }) && !text.contains("{") && !text.contains("station.link"), lang + ": " + text)
     }
     debug_assert(!is_wake(lang, "something else", ""), lang)
+    // (a wake of a station from before may still wait as this one starts)
+    let before = tr(lang, "station.link.wake.news")
+    debug_assert(before != news_words(lang) && is_news(lang, before) && is_wake(lang, before, ""), lang + ": " + before)
+    debug_assert(is_wake(lang, before + "\n\n" + tr(lang, "station.link.wake.again"), "") && !is_news(lang, again_words(lang)), lang)
   }
+}
+
+test "the agent is told to answer only what is asked of it, after the messages, and only where there are some" (w : World) {
+  for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+    let asked = base_codec::json_stringify(base_codec::json_str(tr(lang, "station.link.read.asked")))
+    let read = read_of(w, LIN_LINK, true, lang, "", "")
+    let at = read.index_of("\"answering\":" + asked)
+    debug_assert(at > read.index_of("\"messages\":") && read.contains("\"messages\":"), read)
+  }
+  let none = reading_words(Reading::{
+    lang: "en", inside: true, again: false, other_agent_in: true, task: "", task_own: false, rule: "", events: [], messages: [], unreadable: 0, more: false,
+  })
+  debug_assert(!none.contains("answering"), none)
 }
 
 test "no word about an invite that cannot be used has any of it" {

@@ -19,7 +19,8 @@ import "base_codec"
 /// drive folder, usage workload buckets, 远程's folders and bookmarks (`typed_ws_records.pion`), notices, a station's move, a chat's letters or things, or
 /// the archive by day, an agent's history, what a search finds (`typed_search.pion`), the changelog, a connect's
 /// candidates (`typed_changelog.pion`), the connects list and a connect page (`typed_connects.pion`,
-/// `typed_connect.pion`), or a station page and its parts (`typed_station.pion`, `typed_station_parts.pion`).
+/// `typed_connect.pion`), a station page and its parts (`typed_station.pion`, `typed_station_parts.pion`), or an account
+/// handed from still.fail to monoid (`typed_handover.pion`).
 pub enum TypedView {
   Chats(TypedChatsView)
   Chat(TypedChatView)
@@ -52,8 +53,18 @@ pub enum TypedView {
   Presets(TypedPresetsView)
   Preset(TypedPresetOne)
   OtherPresets(TypedOtherPresetsView)
+  StationNet(TypedStationNet)
+  StationDiag(TypedStationDiag)
+  Hub(TypedHubView)
+  Doing(TypedDoingView)
+  Downloads(TypedDownloadsView)
+  ConnectFlow(TypedConnectFlow)
+  ProfileFlow(TypedProfileFlow)
+  SlackTokens(TypedTokenForm)
+  AgentEnvForm(TypedAgentEnvForm)
   Station(TypedStationView)
   StationPart(TypedStationPartView)
+  Handover(TypedHandoverView)
 }
 
 /// An agent of a row (sfbase `RowAgent`).
@@ -940,11 +951,11 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Usage(x), TypedView::Usage(y)) => x == y
     (TypedView::WsRecords(x), TypedView::WsRecords(y)) => x == y
     (TypedView::StationRecords(x), TypedView::StationRecords(y)) => x == y
-    (TypedView::Notices(x), TypedView::Notices(y)) => typed_notices_same(x, y)
+    (TypedView::Notices(x), TypedView::Notices(y)) => x == y
     (TypedView::StationMove(x), TypedView::StationMove(y)) => x == y
     (TypedView::ChatThings(x), TypedView::ChatThings(y)) => typed_chat_things_same(x, y)
     (TypedView::ChatLetters(x), TypedView::ChatLetters(y)) => typed_chat_letters_same(x, y)
-    (TypedView::Archive(x), TypedView::Archive(y)) => typed_archive_same(x, y)
+    (TypedView::Archive(x), TypedView::Archive(y)) => x == y
     (TypedView::History(x), TypedView::History(y)) => typed_history_same(x, y)
     (TypedView::Search(x), TypedView::Search(y)) => typed_search_same(x, y)
     (TypedView::ChatSearch(x), TypedView::ChatSearch(y)) => typed_chat_search_same(x, y)
@@ -959,8 +970,18 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Presets(x), TypedView::Presets(y)) => x == y
     (TypedView::Preset(x), TypedView::Preset(y)) => x == y
     (TypedView::OtherPresets(x), TypedView::OtherPresets(y)) => x == y
+    (TypedView::StationNet(x), TypedView::StationNet(y)) => x == y
+    (TypedView::StationDiag(x), TypedView::StationDiag(y)) => x == y
+    (TypedView::Hub(x), TypedView::Hub(y)) => x == y
+    (TypedView::Doing(x), TypedView::Doing(y)) => x == y
+    (TypedView::Downloads(x), TypedView::Downloads(y)) => x == y
+    (TypedView::ConnectFlow(x), TypedView::ConnectFlow(y)) => x == y
+    (TypedView::ProfileFlow(x), TypedView::ProfileFlow(y)) => x == y
+    (TypedView::SlackTokens(x), TypedView::SlackTokens(y)) => x == y
+    (TypedView::AgentEnvForm(x), TypedView::AgentEnvForm(y)) => x == y
     (TypedView::Station(x), TypedView::Station(y)) => typed_station_same(x, y)
     (TypedView::StationPart(x), TypedView::StationPart(y)) => typed_station_part_same(x, y)
+    (TypedView::Handover(x), TypedView::Handover(y)) => typed_handover_same(x, y)
     _ => false
   }
 }

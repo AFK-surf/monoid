@@ -251,14 +251,20 @@ fn perf_physical_write_gate(
     ("writes", perf_meter_obj(ps)),
     ("misses", base_codec::json_int64(ps.cache_misses())),
   ])
-  // Baseline writes 4 dirty pages per commit (81 across 20 updates); maintaining `session_job_meta` and its
-  // partial covering index `session_job_meta_current` adds 2 dirty pages per commit (6/commit, 121 total).
-  // `7L * summary_updates` (140) catches even +1 extra dirty page per commit (141), preserving the same tightness
-  // as the prior 100-vs-81 gate alongside unchanged `misses <= 24`, `commits`, and `session_detail` guards.
-  if before_jobs != db.table_generation("session_detail") || ps.dirty_pages() > 7L * summary_updates.to_int64() ||
+  // An open job's text stands in its `job` row alone, written in place (`job_open_text.pion`): 26 pages across 20 updates,
+  // 121 when its slot among its session's jobs was written with it.
+  if before_jobs != db.table_generation("session_detail") || ps.dirty_pages() > 2L * summary_updates.to_int64() ||
   ps.cache_misses() > 24L || ps.commits() != summary_updates.to_int64() || store::session_jobs(db, station, "s-big").unwrap_or([]).length() != 1 {
     ps.close()
     return Err("session job writes exceeded their budget or lost a job " + base_codec::json_stringify(jobs_meter))
+  }
+
+  let job_runs = match perf_job_runs(ps, core, station) {
+    Ok(j) => j
+    Err(e) => {
+      ps.close()
+      return Err(e)
+    }
   }
 
   // ── C. Batch sync real COMMIT coalescing (50 entries in one burst) ──
@@ -327,8 +333,63 @@ fn perf_physical_write_gate(
     ])),
     ("sessionDetailSplit", split_summary),
     ("sessionJobUpdates", jobs_meter),
+    ("jobRuns", job_runs),
     ("burstCommit", burst),
   ]))
+}
+
+/// A job of session `k<j>` with its latest 20 runs up to run `n`, as its station says it (some 5 KB; each run's words of
+/// a length of their own, so no text is written over in place for being as long as the one before).
+fn perf_job_with_runs(j : Int, n : Int, state : String) -> wire::Event {
+  let runs : Array[base_codec::Json] = []
+  for k in 0..<20 {
+    let r = n - k
+    runs.push(base_codec::json_obj([
+      ("id", base_codec::json_str("run_" + (1000000 + j * 1000 + r).to_string())), ("triggerKind", base_codec::json_str("notify")),
+      ("at", base_codec::json_int(100000 + r * 60)), ("endedAt", base_codec::json_int(100009 + r * 60)), ("outcome", base_codec::json_str("noop")),
+      ("turnId", base_codec::json_str("turn_" + (2000000 + j * 1000 + r).to_string())), ("messageSeq", base_codec::json_int(r)),
+      ("summary", base_codec::json_str("build " + r.to_string() + " looked at" + perf_repeat_char("w", 40 + (r * 53 + j) % 97))),
+    ]))
+  }
+  let data = base_codec::json_stringify(base_codec::json_obj([
+    ("id", base_codec::json_str("runs-" + j.to_string())), ("session", base_codec::json_str("k" + j.to_string())), ("name", base_codec::json_str("watch " + j.to_string())),
+    ("command", base_codec::json_str(perf_repeat_char("c", 200))),
+    ("state", base_codec::json_str(state)), ("port", base_codec::json_null()), ("startedAt", base_codec::json_int(1000)),
+    ("endedAt", if state == "running" { base_codec::json_null() } else { base_codec::json_int(2000) }), ("runs", base_codec::json_arr(runs)), ("runCount", base_codec::json_int(n)),
+  ]))
+  wire::Event::{ id: None, name: "job", data }
+}
+
+/// What the steps of open jobs with runs write, 60 sessions of one such job and 3 short ones over each held: 20 steps
+/// of a job each, each committed (`steps`), 10 commits of 10 jobs' (`tens`), and 20 jobs over (`ends`).
+fn perf_job_runs(ps : PhysSql, core : sync::ClientCore, station : String) -> Result[base_codec::Json, String] {
+  let db = core.db
+  let say = fn(evs : Array[wire::Event]) -> Result[Unit, String] {
+    match core.events.apply_sse_batch(evs) { sql::SqlResult::Err(e) => return Err("job runs: " + e.to_string()); _ => () }
+    perf_flushed(db, "job runs")
+  }
+  for j in 0..<60 {
+    let short : Array[base_codec::Json] = []
+    for i in 0..<3 { short.push(base_codec::json_obj([("id", base_codec::json_str("short-" + (j * 3 + i).to_string())), ("state", base_codec::json_str("exited")), ("log", base_codec::json_str(perf_repeat_char("l", 500)))])) }
+    if !store::session_detail_put(db, station, "k" + j.to_string(), base_codec::json_obj([("threads", base_codec::json_arr([])), ("jobs", base_codec::json_arr(short))])) { return Err("job runs: detail not taken") }
+    say([perf_job_with_runs(j, 30, "running")])?
+  }
+  let meter = fn(times : Int, evs : (Int) -> Array[wire::Event]) -> Result[base_codec::Json, String] {
+    ps.reset_meter()
+    for i in 0..<times { say(evs(i))? }
+    Ok(perf_meter_obj(ps))
+  }
+  let of = fn(i : Int) -> Int { i * 37 % 60 }
+  let steps = meter(20, fn(i : Int) -> Array[wire::Event] { [perf_job_with_runs(of(i), 40 + i, "running")] })?
+  let tens = meter(10, fn(i : Int) -> Array[wire::Event] {
+    let evs : Array[wire::Event] = []
+    for k in 0..<10 { evs.push(perf_job_with_runs(of(i * 10 + k), 100 + i * 10 + k, "running")) }
+    evs
+  })?
+  let last = store::session_jobs(db, station, "k" + of(99).to_string()).unwrap_or([])
+  if last.length() != 4 || base_codec::json_stringify(j_get(last[0], "runCount")) != "199" { return Err("job runs: a session's jobs are not as last said") }
+  let ends = meter(20, fn(i : Int) -> Array[wire::Event] { [perf_job_with_runs(of(i), 300 + i, "exited")] })?
+  Ok(base_codec::json_obj([("steps", steps), ("tens", tens), ("ends", ends), ("jobBytes", base_codec::json_int(base_codec::json_stringify(last[0]).length()))]))
 }
 
 /// A station's overview of `overview_bytes` told as an `overview` event, then told again as it is (`station`: what the

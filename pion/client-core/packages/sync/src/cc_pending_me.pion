@@ -226,6 +226,14 @@ fn pending_deletes_in(doc : base_codec::Json, keys : Array[String]) -> base_code
   present::cj_with(doc, "pendingCredentialDeletes", base_codec::json_arr(items))
 }
 
+/// The credential kept under `key` is given no more: it is deleted, tried again till it is, a restart between or not.
+pub fn ClientCore::queue_credential_delete(self : ClientCore, key : String, enqueue : (base_codec::Json) -> Unit) -> Result[Unit, String] {
+  let keys = self.queued_credential_keys()
+  if keys.contains(key) { return Ok(()) }
+  keys.push(key)
+  self.save_recovery_choice(pending_deletes_in(self.choose.device, keys), enqueue=Some(enqueue))
+}
+
 pub fn ClientCore::credentials_deleted(self : ClientCore, keys : Array[String], enqueue : (base_codec::Json) -> Unit) -> Result[Unit, String] {
   let deleted : Map[String, Bool] = Map::new()
   for k in keys { deleted.set(k, true) }

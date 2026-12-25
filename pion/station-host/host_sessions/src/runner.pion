@@ -30,8 +30,8 @@ struct RunnerInput {
   // Share actor handle for renewing borrowed Claude logins mid-turn (`share.lend`); None when sharing is absent.
   share : Option[host_upkeep::ShareHandle]
   data : String
-  // `data`'s registry prefix (`data_slot_of`), the owner's, so a runner's slide of a mid-turn wait keys it alike.
-  data_slot : String
+  // Handle to the owner's `MidTurnWaits` registry so runner threads can slide active waits directly.
+  mid_turn_waits : Option[MidTurnWaits]
   key : String
   turn : String
   inbox : host_runtime::Mailbox[String]
@@ -117,7 +117,7 @@ fn run_child_typed(w : World, spec : station_drivers::DriverLaunchSpec, prompt :
 }
 
 fn write_line(w : World, child : proc::Child, line : String) -> Result[Unit,String] {
-  if proc::child_write_stdin_str(w,child,line)? != line.length() { return Err("agent input closed") }
+  if proc::child_write_stdin_str(w,child,line)? != line.length() { return Err(AGENT_INPUT_CLOSED) }
   Ok(())
 }
 
@@ -366,7 +366,7 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
           Skipped(_,head,_) => {
             let kind = field(rpc_head(head),"type")
             if kind == "assistant" || kind == "stream_event" {
-              let _ = slide_mid_turn_wait_at(input.data_slot, input.key)
+              let _ = slide_mid_turn_wait_input(input)
             } else if kind == "result" {
               scanner.ack_line(consumed)
               scanner.flush_ack(consumed)
@@ -407,7 +407,7 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
           }
         }
         if kind == "assistant" || kind == "stream_event" {
-          let _ = slide_mid_turn_wait_at(input.data_slot, input.key)
+          let _ = slide_mid_turn_wait_input(input)
         }
         if kind == "system" && field(frame, "subtype") == "api_retry" {
           let status = match prop(frame, "error_status") { Num(n, _) => n.to_int(); _ => 0 }
@@ -606,7 +606,7 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
           None => ()
         }
         if limited { return Err("claude exited during the turn: rate_limit_error") }
-        return Err("agent disconnected before the turn ended")
+        return Err("agent" + LOST_AT_WORK)
       }
     }
   }

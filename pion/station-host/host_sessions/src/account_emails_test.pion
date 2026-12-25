@@ -1,0 +1,159 @@
+import "base_codec"
+import "host_mesh"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+// The Node station's twin: station/test/account-emails.test.ts.
+
+let AE_HOUR : Int64 = 3600000L
+
+fn ae_db() -> sql_db::Db { su_open_db(":memory:") }
+
+fn ae_lin() -> host_mesh::Viewer {
+  host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "acct-lin", email: "Lin@Example.com ", name: "Lin", role: "member", workspace: "w1", home: true, device: "d1", lock_base: None, lock_proof: None }
+}
+
+fn ae_rows(db : sql_db::Db) -> String {
+  match db.all("SELECT ws||' '||sub||' '||email||' '||first_at||' '||last_at AS x FROM account_emails ORDER BY ws,sub,email", []) {
+    Ok(rows) => {
+      let out : Array[String] = []
+      for r in rows { match r.get("x") { Some(Str(s)) => out.push(s); _ => () } }
+      out.join("|")
+    }
+    Err(e) => panic(e.message)
+  }
+}
+
+test "a member's request keeps the email their account came with, and a changed one beside it" {
+  let db = ae_db()
+  let e = AccountEmails::new()
+  e.came(db, "", ae_lin(), 10L * AE_HOUR)
+  e.came(db, "", ae_lin(), 11L * AE_HOUR - 1L)
+  debug_assert(ae_rows(db) == "w1 acct-lin lin@example.com 36000000 36000000", "not written at every request: " + ae_rows(db))
+  let at = 11L * AE_HOUR
+  e.came(db, "", ae_lin(), at)
+  e.came(db, "", host_mesh::Viewer::{ ..ae_lin(), email: "lin.new@example.com" }, at)
+  // (the email goes to another account, and each is kept with its own)
+  e.came(db, "", host_mesh::Viewer::{ ..ae_lin(), sub: "acct-mei" }, at)
+  e.came(db, "", host_mesh::Viewer::{ ..ae_lin(), workspace: "w2" }, at)
+  debug_assert(
+    ae_rows(db) == "w1 acct-lin lin.new@example.com 39600000 39600000|w1 acct-lin lin@example.com 36000000 39600000|w1 acct-mei lin@example.com 39600000 39600000|w2 acct-lin lin@example.com 39600000 39600000",
+    ae_rows(db),
+  )
+  db.close()
+}
+
+test "one who names no account, and the app beside the station, are not kept" {
+  let db = ae_db()
+  let e = AccountEmails::new()
+  for v in [
+    host_mesh::Viewer::{ ..ae_lin(), sub: "" },
+    host_mesh::Viewer::{ ..ae_lin(), email: " " },
+    host_mesh::Viewer::{ ..ae_lin(), workspace: "" },
+    host_mesh::Viewer::{ ..ae_lin(), workspace: host_mesh::LOCAL_WORKSPACE },
+    host_mesh::Viewer::{ ..ae_lin(), sub: "lin@example.com" },
+  ] { e.came(db, "", v, 1L) }
+  debug_assert(ae_rows(db) == "", ae_rows(db))
+  db.close()
+}
+
+test "what the mesh saw before is taken once it can be read, its times kept" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("account_emails")
+  let _ = station_sys::mkdir_mode(dir + "/mesh", mode=448)
+  let file = dir + "/mesh/seen-devices.json"
+  // (a directory in its place: there, and not to be read)
+  let _ = station_sys::mkdir_mode(file, mode=448)
+  let db = ae_db()
+  let e = AccountEmails::new()
+  e.take_seen(db, dir)
+  debug_assert(!e.taken && ae_rows(db) == "", "not to be read yet")
+  debug_assert(station_sys::rmdir(file), "gone")
+  let rows = "[{\"workspace\":\"w1\",\"sub\":\"acct-lin\",\"email\":\"lin.new@example.com\",\"device\":\"d1\",\"last_seen\":20,\"emails_before\":[\"Lin@example.com\"]},{\"workspace\":\"w1\",\"sub\":\"acct-lin\",\"email\":\"lin.new@example.com\",\"device\":\"d2\",\"last_seen\":9}]"
+  debug_assert(station_sys::write_file_atomic(file, rows.to_bytes(), mode=384), "file")
+  e.came(db, dir, host_mesh::Viewer::{ ..ae_lin(), email: "lin.new@example.com" }, 30000L)
+  let kept = "w1 acct-lin lin.new@example.com 9000 30000|w1 acct-lin lin@example.com 0 0"
+  debug_assert(ae_rows(db) == kept, ae_rows(db))
+  AccountEmails::new().take_seen(db, dir)
+  debug_assert(ae_rows(db) == kept, "taken again by the next process, nothing goes back: " + ae_rows(db))
+  db.close()
+}
+
+test "an email kept with its time keeps it as the mesh names it with none" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("account_emails_time")
+  let _ = station_sys::mkdir_mode(dir + "/mesh", mode=448)
+  let db = ae_db()
+  AccountEmails::new().came(db, "", ae_lin(), 36000000L)
+  let rows = "[{\"workspace\":\"w1\",\"sub\":\"acct-lin\",\"email\":\"lin.new@example.com\",\"device\":\"d1\",\"last_seen\":40000,\"emails_before\":[\"lin@example.com\"]}]"
+  debug_assert(station_sys::write_file_atomic(dir + "/mesh/seen-devices.json", rows.to_bytes(), mode=384), "file")
+  AccountEmails::new().take_seen(db, dir)
+  debug_assert(ae_rows(db) == "w1 acct-lin lin.new@example.com 40000000 40000000|w1 acct-lin lin@example.com 36000000 36000000", ae_rows(db))
+  db.close()
+}
+
+test "a store that cannot be written is tried again" {
+  let db = ae_db()
+  debug_assert(db.exec("DROP TABLE account_emails").is_ok(), "no table")
+  let e = AccountEmails::new()
+  e.came(db, "", ae_lin(), 1000L)
+  debug_assert(db.exec(station_store::ACCOUNT_EMAILS_DDL).is_ok(), "the table")
+  e.came(db, "", ae_lin(), 2000L)
+  debug_assert(ae_rows(db) == "", "not at once")
+  e.came(db, "", ae_lin(), 61000L)
+  debug_assert(ae_rows(db) == "w1 acct-lin lin@example.com 61000 61000", ae_rows(db))
+  db.close()
+}
+
+fn ae_cred_iat(db : sql_db::Db) -> String {
+  match db.all("SELECT CAST(cred_iat AS TEXT) AS x FROM account_emails ORDER BY ws,sub,email", []) {
+    Ok(rows) => {
+      let out : Array[String] = []
+      for r in rows { match r.get("x") { Some(Str(s)) => out.push(s); _ => () } }
+      out.join("|")
+    }
+    Err(e) => panic(e.message)
+  }
+}
+
+test "retry backoff is not bypassed by a newer credential iat" {
+  let db = ae_db()
+  debug_assert(db.exec("DROP TABLE account_emails").is_ok(), "no table")
+  let e = AccountEmails::new()
+  let _ = e.came(db, "", ae_lin(), 1000L, iat=100L)
+  debug_assert(db.exec(station_store::ACCOUNT_EMAILS_DDL).is_ok(), "the table")
+  let _ = e.came(db, "", ae_lin(), 2000L, iat=200L)
+  debug_assert(ae_rows(db) == "", "newer iat must not bypass 60s retry backoff: " + ae_rows(db))
+  let _ = e.came(db, "", ae_lin(), 61000L, iat=300L)
+  debug_assert(ae_rows(db) == "w1 acct-lin lin@example.com 61000 61000", ae_rows(db))
+  debug_assert(ae_cred_iat(db) == "300", "expected cred_iat=300, got: " + ae_cred_iat(db))
+  db.close()
+}
+
+test "a newer credential iat still refreshes cred_iat within the success debounce window" {
+  let db = ae_db()
+  let e = AccountEmails::new()
+  let _ = e.came(db, "", ae_lin(), 10L * AE_HOUR, iat=100L)
+  debug_assert(ae_cred_iat(db) == "100", ae_cred_iat(db))
+  let _ = e.came(db, "", ae_lin(), 10L * AE_HOUR + 1000L, iat=200L)
+  debug_assert(ae_cred_iat(db) == "200", "newer iat must refresh cred_iat within AGAIN_MS: " + ae_cred_iat(db))
+  db.close()
+}
+
+test "take_seen with no account rows marks taken without opening a write transaction" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("account_emails_empty_seen")
+  let _ = station_sys::mkdir_mode(dir + "/mesh", mode=448)
+  let db = ae_db()
+  debug_assert(db.exec("PRAGMA query_only = ON").is_ok(), "query_only")
+  let e1 = AccountEmails::new()
+  e1.take_seen(db, dir)
+  debug_assert(e1.taken, "missing/empty seen-devices must mark taken under query_only")
+  let rows = "[{\"workspace\":\"w1\",\"sub\":\"lin@example.com\",\"email\":\"lin@example.com\",\"device\":\"d1\",\"last_seen\":20}]"
+  debug_assert(station_sys::write_file_atomic(dir + "/mesh/seen-devices.json", rows.to_bytes(), mode=384), "file")
+  let e2 = AccountEmails::new()
+  e2.take_seen(db, dir)
+  debug_assert(e2.taken, "filtered-empty seen-devices must mark taken without writing under query_only")
+  db.close()
+}

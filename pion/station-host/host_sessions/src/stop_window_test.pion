@@ -1,0 +1,666 @@
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+// Between the stop's beginning and the settling (stop_window.pion). The same through the real actor and its successor:
+// tests/hub_rig/src/stop_window_suite.pion.
+
+struct StopWindowRig {
+  dir : String
+  db : sql_db::Db
+  engine : SessionEngine
+  owner : TurnOwner
+  box : host_runtime::Mailbox[Request]
+  leaving : host_runtime::CancelToken
+}
+
+fn sw_rig(name : String, keys : Array[String]) -> StopWindowRig {
+  let dir = scratch(name)
+  let config = "{\"language\":\"zh\",\"profiles\":[{\"id\":\"cc\",\"name\":\"lin\",\"runtime\":\"claude\",\"home\":\"homes/cc\",\"access\":{\"kind\":\"subscription\"}}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", config.to_bytes()), "config")
+  let db = hr_open_db(dir)
+  let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(64)
+  let admin = match admin_r { Ok(m) => m; Err(e) => panic(e) }
+  let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
+  let owner = TurnOwner::{ ..wt_test_owner(dir), events: admin }
+  let leaving = host_runtime::CancelToken::new()
+  owner.failover.waits = Some(WaitPool::new(1, 1, leaving~))
+  for i in 0..<keys.length() {
+    let (id, key) = ((i + 1).to_string(), keys[i])
+    let sql =
+    "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(" + id + ",'chat','CHAT','" + id + "','" + key + "',1000);" +
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at) VALUES('" + key + "','chat','CHAT/" + id + "','claude','cc','m','/tmp','tok-" + key + "',1,1000,1000);" +
+    "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(" + id + ",'" + key + "','chat',1000);" +
+    "INSERT INTO turns(id,session_key,thread,kind,profile,started_at) VALUES('t-" + key + "','" + key + "'," + id + ",'message','cc',1000)"
+    debug_assert(db.exec(sql).is_ok(), "seed " + key)
+    owner.active.set(key, hr_mk_running("t-" + key, (i + 1).to_int64(), None, opening=false))
+  }
+  StopWindowRig::{ dir, db, engine: r2_test_engine(dir, admin), owner, box, leaving }
+}
+
+fn StopWindowRig::ends(self : StopWindowRig, key : String, error : Option[String], fail_kind~ : TurnFailKind = TurnFailKind::Other) -> Unit {
+  let _ = actor_handle_ended_with(None, None, self.engine, self.db, self.owner, key, "t-" + key, error, self.dir, 2000L, 2000L, fail_kind=fail_kind)
+}
+
+fn StopWindowRig::settles(self : StopWindowRig) -> Map[String, String] {
+  let (handed, _) = settle_for_handover_at(None, self.engine, self.db, self.owner, self.box, fn() -> Int64 { 3000L }, wait_ms=20L)
+  handed
+}
+
+// The turn of `key` as the store has it: its outcome ("open" for one under way), and the code of what its chat was told.
+fn StopWindowRig::told(self : StopWindowRig, key : String) -> String {
+  let outcome = match self.db.first("SELECT outcome,ended_at FROM turns WHERE id=?1", [base_codec::json_str("t-" + key)]) {
+    Ok(Some(r)) => if sql_db::row_val(r, "ended_at") is Null { "open" } else { text_column(r, "outcome") }
+    _ => panic("turn of " + key)
+  }
+  let mut codes = ""
+  match self.db.all("SELECT e.notice FROM entries e JOIN threads t ON t.id=e.thread WHERE t.home=?1 AND e.author_kind='station' ORDER BY e.n", [base_codec::json_str(key)]) {
+    Ok(rows) => { for r in rows { codes = codes + " " + (match base_codec::json_parse(text_column(r, "notice")) { Ok(j) => field(j, "key"); Err(_) => "?" }) } }
+    Err(e) => panic(e.message)
+  }
+  outcome + codes
+}
+
+fn StopWindowRig::says(self : StopWindowRig, key : String, state : String) -> Unit {
+  debug_assert(self.db.run("UPDATE turns SET declared=?2 WHERE id=?1", [base_codec::json_str("t-" + key), base_codec::json_str(state)]).is_ok(), "state")
+}
+
+fn StopWindowRig::close(self : StopWindowRig) -> Unit {
+  self.engine.close()
+  self.db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(self.dir)
+}
+
+fn sw_must(got : String, want : String, why : String) -> Unit { debug_assert(got == want, why + ": " + got) }
+
+test "stop window: a turn whose agent goes after the stop began is cut by the stop, and the next process goes on with it" (w : World) {
+  station_sys::set_world(w)
+  let rig = sw_rig("stop-window-gone", ["join", "exec", "line", "server", "late", "manual"])
+  host_runtime::cancel(rig.leaving)
+  rig.ends("join", Some("claude exited (code 126) during the turn"), fail_kind=TurnFailKind::Exited)
+  rig.ends("exec", Some("claude exited (code 127) during the turn"), fail_kind=TurnFailKind::Exited)
+  rig.ends("line", Some("agent disconnected before the turn ended"))
+  rig.ends("server", Some("Codex app-server disconnected"))
+  rig.ends("manual", Some("Pi disconnected before the turn ended (stderr: gone)"))
+  // One the settling itself hears of.
+  debug_assert(rig.box.try_send(Request::Ended("late", "t-late", Some("claude exited (code 137) during the turn"), TurnFailKind::Exited)), "sent")
+  for key in ["join", "exec", "line", "server", "manual"] { sw_must(rig.told(key), "open", key + " is no crash") }
+  let handed = rig.settles()
+  for key in ["join", "exec", "line", "server", "late", "manual"] {
+    debug_assert(!handed.contains(key) && !rig.owner.active.contains(key), key + ": no runner is left to follow")
+    sw_must(rig.told(key), "open", key + " left to the next process")
+    debug_assert(hr_running_flag(rig.db, key) == 1, key + " still at work")
+  }
+
+  // The next process, by the way it takes up every turn a restart cut off: goes on by itself, or where it does not, says so.
+  let resumed : Array[String] = []
+  let next = wt_test_owner(rig.dir)
+  adopt_cut_off_turns_with(rig.engine, rig.db, next, handed, true, 4000L,
+    fn(key : String, _t : String, _i : Int64) -> Unit { resumed.push(key) },
+    fn(key : String, _t : String) -> Unit { panic("not gone on with: " + key) },
+    fn(msg : String) -> Unit { panic(msg) },
+  )
+  resumed.sort()
+  sw_must(resumed.join(","), "exec,join,late,line,manual,server", "gone on with")
+  sw_must(rig.told("join"), "aborted", "said nothing")
+  rig.close()
+}
+
+test "stop window: a turn cut by the stop that is not gone on with by itself says the station restarted" (w : World) {
+  station_sys::set_world(w)
+  let rig = sw_rig("stop-window-words", ["a"])
+  host_runtime::cancel(rig.leaving)
+  rig.ends("a", Some("claude exited (code 127) during the turn"), fail_kind=TurnFailKind::Exited)
+  let handed = rig.settles()
+  let manual : Array[String] = []
+  adopt_cut_off_turns_with(rig.engine, rig.db, wt_test_owner(rig.dir), handed, false, 4000L,
+    fn(key : String, _t : String, _i : Int64) -> Unit { panic("gone on with: " + key) },
+    fn(key : String, turn : String) -> Unit {
+      manual.push(key)
+      debug_assert(end_cut_off_in_db(rig.db, key, turn, 4000L, words=Some(host_upkeep::words_for("zh"))) is Ok(true), "ended")
+    },
+    fn(msg : String) -> Unit { panic(msg) },
+  )
+  debug_assert(manual == ["a"], "left for a person")
+  let text = match rig.db.first("SELECT text FROM entries WHERE author_kind='station'", []) { Ok(Some(r)) => text_column(r, "text"); _ => "" }
+  debug_assert(text.starts_with("station 重启导致本轮中断"), text)
+  rig.close()
+}
+
+test "stop window: before the stop an agent gone is a crash, and in it every other end stays what it is" (w : World) {
+  station_sys::set_world(w)
+  let rig = sw_rig("stop-window-others", ["crash", "done", "said", "refused", "stopped", "stopped-late", "said-late", "crash-late"])
+  rig.ends("crash", Some("claude exited (code 137) during the turn"), fail_kind=TurnFailKind::Exited)
+  sw_must(rig.told("crash"), "failed station.notice.exited", "a crash before the stop")
+
+  host_runtime::cancel(rig.leaving)
+  rig.says("done", "all_done")
+  rig.ends("done", None)
+  sw_must(rig.told("done"), "completed", "one that completed")
+  rig.says("said", "need_human")
+  rig.ends("said", Some("claude exited (code 137) during the turn"), fail_kind=TurnFailKind::Exited)
+  sw_must(rig.told("said"), "completed", "one that had said its state")
+  rig.ends("refused", Some("403 Forbidden"), fail_kind=TurnFailKind::Refused)
+  sw_must(rig.told("refused"), "failed station.notice.refused", "one its account refused")
+  // (stopped by a person: ended as stopped by the callback the actor gives)
+  rig.owner.stopping.set("stopped", "t-stopped")
+  let stopped : Array[String] = []
+  let _ = actor_handle_ended_with(None, None, rig.engine, rig.db, rig.owner, "stopped", "t-stopped", Some("claude exited (code 137) during the turn"), rig.dir, 2000L, 2000L, fail_kind=TurnFailKind::Exited, on_stopping=fn(run : Running) -> Unit { stopped.push(run.turn) })
+  debug_assert(stopped == ["t-stopped"], "one a person stopped")
+  // (and those the settling hears of)
+  rig.owner.stopping.set("stopped-late", "t-stopped-late")
+  rig.says("said-late", "all_done")
+  for key in ["stopped-late", "said-late"] {
+    debug_assert(rig.box.try_send(Request::Ended(key, "t-" + key, Some("claude exited (code 137) during the turn"), TurnFailKind::Exited)), "sent")
+  }
+  debug_assert(rig.box.try_send(Request::Ended("crash-late", "t-crash-late", Some("403 Forbidden"), TurnFailKind::Refused)), "sent")
+  let _ = rig.settles()
+  sw_must(rig.told("stopped-late"), "aborted station.notice.stopped", "one a person stopped, at the settling")
+  sw_must(rig.told("said-late"), "completed", "one that had said its state, at the settling")
+  sw_must(rig.told("crash-late"), "failed station.notice.refused", "one refused, at the settling")
+  rig.close()
+}
+
+test "stop window: a runner still at work is handed over as ever" (w : World) {
+  station_sys::set_world(w)
+  let rig = sw_rig("stop-window-hot", ["works", "gone"])
+  rig.owner.warm.set("works", osr_make_warm("works", "t-works"))
+  host_runtime::cancel(rig.leaving)
+  rig.ends("gone", Some("claude exited (code 137) during the turn"), fail_kind=TurnFailKind::Exited)
+  let handed = rig.settles()
+  debug_assert(handed.get("works") == Some("t-works") && !handed.contains("gone"), "the turn on the runner left is followed")
+  sw_must(rig.told("works"), "open", "under way")
+  rig.close()
+}
+
+test "stop window: what waits begins no turn once the stop began, and is there for the next process" (w : World) {
+  station_sys::set_world(w)
+  let rig = sw_rig("stop-window-input", ["a"])
+  rig.owner.active_drop("a")
+  debug_assert(rig.db.exec("UPDATE turns SET ended_at=1500,outcome='completed',declared='all_done'; UPDATE sessions SET running=0; INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,1,'1000.1','message','person','lin@example.com','go on',1600); INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,1,'a',NULL)").is_ok(), "waits")
+  let begun : Array[String] = []
+  let gives = fn(owner : TurnOwner) -> Unit {
+    let r = deliver_pending_with(rig.db, owner, None,
+      fn(_k : String, _t : host_runtime::CancelToken, _b : host_runtime::Mailbox[Request]) -> Unit { () },
+      fn(_k : String) -> Bool { true },
+      fn(_row : Map[String, base_codec::Json]) -> Option[String] { None },
+      fn(_row : Map[String, base_codec::Json], _k : String, _rt : String, _p : String, _pin : Bool) -> Bool { true },
+      fn(_tids : Array[Int64]) -> Unit { () },
+      fn(_b : InputBatch, _r : Map[String, base_codec::Json], key : String, _ka : base_codec::Json, _th : Option[String], _pr : String, _pend : PendingInput, _new : String) -> Result[Bool, String] { begun.push(key); Ok(true) },
+      2000L,
+    )
+    debug_assert(r.is_ok(), "given")
+  }
+  host_runtime::cancel(rig.leaving)
+  gives(rig.owner)
+  debug_assert(begun.length() == 0, "begun as the station stops: " + begun.join(","))
+  debug_assert(has_pending_delivery(rig.db, "a"), "still waits")
+  // (a wait that is over neither begins one nor keeps the actor awake: handed over as armed)
+  rig.owner.waiting.set("a", WaitingTimer::{ due_mono_ms: 1L, seconds: 1L })
+  debug_assert(waiting_delay_ms(rig.owner, 2000L) < 0L, "the actor sleeps")
+  gives(wt_test_owner(rig.dir))
+  debug_assert(begun == ["a"], "the next process begins it")
+  rig.close()
+}
+
+// The words person `lin` said to `key` (thread `id`), which its turn opens on: read by nobody yet.
+fn StopWindowRig::opens(self : StopWindowRig, key : String, id : Int64) -> Unit {
+  let n = id.to_string()
+  debug_assert(self.db.exec("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(" + n + ",1,'1000.1','message','person','lin@example.com','go on',1600); INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(" + n + ",1,'" + key + "',NULL)").is_ok(), "said")
+  let run = self.owner.active[key]
+  run.opening = true
+  run.pending = Some(PendingInput::{ deliveries: [InputMark::{ thread: sql_db::int64_to_json(id), n: base_codec::json_int(1), letter: false }], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "1000.1" })
+}
+
+// How the next process goes on with what was left under way: each session with the words its turn is given.
+fn StopWindowRig::next_goes_on(self : StopWindowRig, at : Int64) -> Map[String, String] {
+  let said : Map[String, String] = Map::new()
+  let next = wt_test_owner(self.dir)
+  adopt_cut_off_turns_with(self.engine, self.db, next, Map::new(), true, at,
+    fn(key : String, turn : String, tid : Int64) -> Unit {
+      auto_resume_turn_with(None, self.db, next, key, turn, tid, fn(_row : Map[String, base_codec::Json]) -> Bool { false },
+        fn(_row : Map[String, base_codec::Json], words : String, _pending : Option[PendingInput]) -> Result[ResumeTurnOutcome, (Int, String)] { said.set(key, words); Ok(ResumeTurnOutcome::Started) }, at)
+    },
+    fn(key : String, _t : String) -> Unit { panic("not gone on with: " + key) },
+    fn(msg : String) -> Unit { panic(msg) },
+  )
+  said
+}
+
+// What a driver says as its agent goes, while it opens, on its prompt and at work, with the kind it says it with.
+fn sw_gone_said() -> Array[(String, TurnFailKind)] {
+  let other = TurnFailKind::Other
+  [
+    ("runner closed before ready", other),
+    ("runner connection closed", other),
+    ("runner connection closed, its last line perhaps taken", other),
+    ("runner closed", other),
+    ("cannot attach to agent runner", other),
+    ("agent input closed", other),
+    ("agent exited (code 137)", other),
+    ("agent disconnected", other),
+    ("agent disconnected before the turn ended", other),
+    ("ACP agent exited", other),
+    ("ACP agent exited (code 137)", TurnFailKind::Exited),
+    ("ACP agent disconnected", other),
+    ("Codex app-server stopped", other),
+    ("Codex app-server disconnected", other),
+    ("Codex's runner stopped taking input", TurnFailKind::Network),
+    ("Cursor disconnected before opening session (stderr: gone)", other),
+    ("session lost: Cursor disconnected before opening session", other),
+    ("Copilot disconnected before opening session", other),
+    ("dsh disconnected before opening session", other),
+    ("Pi disconnected before get_state reply", other),
+    ("MAR disconnected before the turn ended", other),
+  ]
+}
+
+test "stop window: whatever its driver says as its agent goes, a turn is cut by the stop in it and fails before it" (w : World) {
+  station_sys::set_world(w)
+  let said = sw_gone_said()
+  let keys : Array[String] = []
+  for i in 0..<said.length() { keys.push("before-" + i.to_string()) }
+  for i in 0..<said.length() { keys.push("in-" + i.to_string()) }
+  keys.push("let-go")
+  let rig = sw_rig("stop-window-said", keys)
+  for i in 0..<said.length() {
+    if said[i].1 is TurnFailKind::Network { continue }
+    let key = "before-" + i.to_string()
+    rig.ends(key, Some(said[i].0), fail_kind=said[i].1)
+    debug_assert(rig.told(key).starts_with("failed station.notice."), said[i].0 + " before the stop: " + rig.told(key))
+  }
+  host_runtime::cancel(rig.leaving)
+  for i in 0..<said.length() {
+    let key = "in-" + i.to_string()
+    rig.ends(key, Some(said[i].0), fail_kind=said[i].1)
+    sw_must(rig.told(key), "open", said[i].0 + " in the stop")
+  }
+  // (one the station itself ends as it answers no more is no agent gone with the machine)
+  rig.ends("let-go", Some("exited: Codex app-server stopped answering"), fail_kind=TurnFailKind::Exited)
+  debug_assert(rig.told("let-go").starts_with("failed "), "let go of: " + rig.told("let-go"))
+  let _ = rig.settles()
+  for i in 0..<said.length() { sw_must(rig.told("in-" + i.to_string()), "open", said[i].0 + " settled") }
+  rig.close()
+}
+
+test "stop window: a turn whose agent goes as it opens is given its words by the next process, never twice" (w : World) {
+  station_sys::set_world(w)
+  let unsent = ["runner closed before ready", "runner connection closed", "Codex app-server stopped", "Pi disconnected before get_state reply"]
+  let keys = ["maybe", "maybe-late"]
+  for i in 0..<unsent.length() { keys.push("unsent-" + i.to_string()) }
+  let rig = sw_rig("stop-window-opening", keys)
+  for i in 0..<keys.length() { rig.opens(keys[i], (i + 1).to_int64()) }
+  host_runtime::cancel(rig.leaving)
+  for i in 0..<unsent.length() { rig.ends("unsent-" + i.to_string(), Some(unsent[i])) }
+  let maybe = "runner connection closed, its last line perhaps taken"
+  rig.ends("maybe", Some(maybe))
+  debug_assert(rig.box.try_send(Request::Ended("maybe-late", "t-maybe-late", Some(maybe), TurnFailKind::Other)), "sent")
+  let _ = rig.settles()
+  // Its words never went: they wait, and the next process begins on them.
+  for i in 0..<unsent.length() {
+    let key = "unsent-" + i.to_string()
+    sw_must(rig.told(key), "aborted", unsent[i] + " says nothing")
+    debug_assert(has_pending_delivery(rig.db, key), unsent[i] + ": its words wait")
+  }
+  // They may have gone: never given again, and the turn that goes on is told that they may not have arrived.
+  for key in ["maybe", "maybe-late"] {
+    sw_must(rig.told(key), "open", key + " left to the next process")
+    debug_assert(!has_pending_delivery(rig.db, key), key + ": not given again")
+  }
+  let said = rig.next_goes_on(4000L)
+  debug_assert(said.length() == 2, "those alone are gone on with")
+  for key in ["maybe", "maybe-late"] {
+    let words = said.get(key).unwrap_or("")
+    debug_assert(words.contains("The station restarted") && words.contains(READ_CHAT_FIRST) && !words.contains("go on"), key + ": " + words)
+  }
+  rig.close()
+}
+
+test "stop window: a turn that would go on in a new process of its account is left to the next station" (w : World) {
+  station_sys::set_world(w)
+  let rig = sw_rig("stop-window-reopen", ["unheard", "lent"])
+  host_runtime::cancel(rig.leaving)
+  rig.ends("unheard", Some(AGENT_UNHEARD))
+  rig.ends("lent", Some(ACP_LENT_REOPEN + "sign-in expired"), fail_kind=TurnFailKind::Auth)
+  let _ = rig.settles()
+  for key in ["unheard", "lent"] {
+    sw_must(rig.told(key), "open", key)
+    debug_assert(!rig.owner.failover.auth_reopens.contains(key), key + ": no try counted")
+  }
+  rig.close()
+}
+
+test "stop window: a cut-off turn not gone on with as the station stops again is left as it was" (w : World) {
+  station_sys::set_world(w)
+  // `mid`: the stop begins as its resume is under way.
+  let rig = sw_rig("stop-window-resume", ["asked", "mid"])
+  let reading = fn(_row : Map[String, base_codec::Json]) -> Bool { false }
+  let resume = fn(_row : Map[String, base_codec::Json], _words : String, _pending : Option[PendingInput]) -> Result[ResumeTurnOutcome, (Int, String)] {
+    host_runtime::cancel(rig.leaving)
+    Err((503, "station stopping"))
+  }
+  for key in ["asked", "mid"] { rig.owner.active_drop(key) }
+  for item in [("mid", 2L), ("asked", 1L)] {
+    let (key, tid) = item
+    debug_assert(end_cut_off_in_db(rig.db, key, "t-" + key, 2000L, bind_notice=false) is Ok(true), "cut off")
+    auto_resume_turn_with(None, rig.db, rig.owner, key, "t-" + key, tid, reading, resume, 2100L)
+    sw_must(rig.told(key), "open", key + ": told nothing, under way as before")
+    debug_assert(hr_running_flag(rig.db, key) == 1 && !rig.owner.interrupted.contains(key), key + ": not left for a person")
+  }
+  // (a station told to stop as it takes them up ends none)
+  adopt_cut_off_turns_with(rig.engine, rig.db, rig.owner, Map::new(), true, 2200L,
+    fn(key : String, _t : String, _i : Int64) -> Unit { panic("gone on with: " + key) },
+    fn(key : String, _t : String) -> Unit { panic("ended: " + key) },
+    fn(msg : String) -> Unit { panic(msg) },
+  )
+  let said = rig.next_goes_on(4000L)
+  debug_assert(said.length() == 2 && !said["mid"].contains(READ_CHAT_FIRST), "the next process goes on with both")
+  rig.close()
+}
+
+test "stop window: a retry asked in it is refused with nothing of the chat's changed" (w : World) {
+  station_sys::set_world(w)
+  let rig = sw_rig("stop-window-retry", ["a"])
+  rig.ends("a", Some("claude exited (code 137) during the turn"), fail_kind=TurnFailKind::Exited)
+  let n = match rig.db.first("SELECT about_n FROM turns WHERE id='t-a'", []) { Ok(Some(r)) => int_column(r, "about_n"); _ => panic("its notice") }
+  let owner = rig.owner
+  owner.nudging.set("a", Nudging::new())
+  owner.failover.held_said.set("a", "1000.1")
+  owner.waiting.set("a", WaitingTimer::{ due_mono_ms: 9000L, seconds: 1L })
+  host_runtime::cancel(rig.leaving)
+  scope(w, fn(s : Scope) -> Unit {
+    let got = retry_failed_checked(w, s, rig.engine, rig.db, owner, "a", "{\"thread\":1,\"seq\":" + n.to_string() + "}")
+    debug_assert(got is Err(RetryFailedErr::RetryTransient(503, _)), "refused for now")
+  })
+  debug_assert(owner.nudging.contains("a") && owner.failover.held_said.contains("a") && owner.waiting.contains("a"), "kept as it was")
+  sw_must(rig.told("a"), "failed station.notice.exited", "told no more")
+  rig.close()
+}
+
+test "stop window: a Codex update done in it begins nothing, and its turn is ended by the settling" (w : World) {
+  station_sys::set_world(w)
+  let rig = cxu_rig("stop-window-codex-update")
+  rig.end("t", 100L)
+  let ask = rig.asked()
+  let leaving = host_runtime::CancelToken::new()
+  rig.owner.failover.waits = Some(WaitPool::new(1, 1, leaving~))
+  host_runtime::cancel(leaving)
+  rig.answer(ask, "{}", 200L)
+  debug_assert(rig.starts.length() == 0 && has_suspended_turn(rig.owner, "s"), "it waits still")
+  debug_assert(ma_row(rig.st.db, "SELECT ended_at FROM turns WHERE id='t'")["ended_at"] is Null, "not ended without a word")
+  settle_auth_recheck_for_handover(w, rig.engine, rig.st.db, rig.owner)
+  let turn = ma_row(rig.st.db, "SELECT outcome,about_n FROM turns WHERE id='t'")
+  let codes = rig.codes()
+  debug_assert(!has_suspended_turn(rig.owner, "s") && text_column(turn, "outcome") == "failed" && codes.length() == 2, "settled, its chat told: " + text_column(turn, "outcome") + " " + codes.join(","))
+  debug_assert(int_column(turn, "about_n") > 0L, "to be taken up again from what it was told")
+  rig.close()
+}
+
+test "stop window: what waits for a login, a loan or a check of its account is the settling's" (w : World) {
+  station_sys::set_world(w)
+  let rig = sw_rig("stop-window-pumps", ["login", "loan", "check"])
+  let owner = rig.owner
+  let row = match rig.db.first("SELECT * FROM sessions WHERE key='loan'", []) { Ok(Some(r)) => r; _ => panic("row") }
+  let started : Array[String] = []
+  let on_start = Some(fn(_row : Map[String, base_codec::Json], turn : String, _prompt : String, _tried : Array[String]) -> Result[Unit, String] { started.push(turn); Ok(()) })
+  owner.active_drop("loan")
+  owner.active_drop("check")
+  owner.failover.pending_borrowed_failover.set("loan", PendingFailover::{ row, turn: "t-loan", prompt: "go on", tried: [], pending: None, thread_id: 2L, trigger_ts: "", unsupported_from: None, on_start })
+  owner.borrow.slot_capped.set("loan", SlotDenial::{ profile: "cc", at: 100L, answer: base_codec::json_null() })
+  owner.failover.auth_recheck_waiters.set("cc", [SuspendedAuthTurn::{ key: "check", run: hr_mk_running("t-check", 3L, None, opening=false), error_msg: "401 revoked", fail_kind: TurnFailKind::Auth, login_gen: 1L, suspended_at_mono_ms: 1L }])
+  owner.active["login"].opening = true
+  owner.failover.login_starts.set("login", LoginStart::{ row: Map::new(), key: "login", turn: "t-login", given: "", compact: false, prior: [], cmft_prepared: None, afresh_note: None, resume_id: "", plan_row: Map::new(), prompt: "", pending_long: false })
+  owner.failover.login_starts["login"].row.set("profile", base_codec::json_str("cc"))
+  let due = 100L + SLOT_CAPPED_TTL_MS + AUTH_RECHECK_WAIT_MAX_MS
+  debug_assert(borrowed_cap_delay(owner, due) == 0L && auth_recheck_delay(owner, due) == 0L, "due")
+  host_runtime::cancel(rig.leaving)
+  // (nothing due wakes the actor over and over)
+  debug_assert(borrowed_cap_delay(owner, due) < 0L && auth_recheck_delay(owner, due) < 0L, "the actor sleeps")
+  settle_borrowed_failover_waiters(None, None, rig.engine, rig.db, owner, due)
+  debug_assert(pop_next_auth_recheck_waiter(owner, "cc", false, 1L) is None, "the check begins nothing")
+  scope(w, fn(s : Scope) -> Unit {
+    resume_login_starts(w, s, rig.engine, rig.db, owner, Some("cc"), fn(key : String, _t : String, _e : Option[String], _k : TurnFailKind) -> Unit { panic("ended: " + key) })
+  })
+  debug_assert(started.length() == 0 && has_suspended_turn(owner, "loan") && has_suspended_turn(owner, "check") && owner.failover.login_starts.contains("login"), "each waits still")
+  let _ = settle_for_handover_at(Some(w), rig.engine, rig.db, owner, rig.box, fn() -> Int64 { 3000L }, wait_ms=20L)
+  debug_assert(!has_suspended_turn(owner, "loan") && !has_suspended_turn(owner, "check") && !owner.active.contains("login"), "each is settled")
+  sw_must(rig.told("login"), "open", "a start with no words of its own goes on in the next process")
+  for key in ["loan", "check"] { debug_assert(rig.told(key).starts_with("failed station.notice."), key + ": " + rig.told(key)) }
+  rig.close()
+}
+
+test "stop window: an agent that goes is cut by the stop even where its account is used up" (w : World) {
+  station_sys::set_world(w)
+  let said = sw_gone_said()
+  let keys : Array[String] = ["before"]
+  for i in 0..<said.length() { keys.push("in-" + i.to_string()) }
+  let rig = sw_rig("stop-window-limit", keys)
+  let full = "{\"state\":\"ok\",\"checkedAt\":0,\"windows\":[{\"label\":\"5h\",\"usedPercent\":100,\"minutes\":300}]}"
+  debug_assert(rig.db.run("INSERT INTO profile_status(profile,check_json,checked_at,quota_json,quota_at) VALUES('cc','{\"state\":\"ok\"}',1,?1,1)", [base_codec::json_str(full)]).is_ok(), "allowance used up")
+  // (the actor's own two steps, `Request::Ended` and the round after)
+  let ends = fn(key : String, error : String, fail_kind : TurnFailKind) -> Unit {
+    if !limit_asked(rig.owner, key, "t-" + key, Some(error), fail_kind, 1000L, fn(_id : String) -> Option[Bool] { Some(true) }) { rig.ends(key, Some(error), fail_kind~) }
+    for d in limit_checks_due(None, rig.db, rig.owner, 1000L, 2000L) { rig.ends(d.0, d.2, fail_kind=d.3) }
+  }
+  ends("before", "agent disconnected before the turn ended", TurnFailKind::Other)
+  let detail = text_column(ma_row(rig.db, "SELECT detail FROM turns WHERE id='t-before'"), "detail")
+  debug_assert(detail.starts_with("limit"), "before the stop its limit is told: " + detail)
+  host_runtime::cancel(rig.leaving)
+  for i in 0..<said.length() {
+    ends("in-" + i.to_string(), said[i].0, said[i].1)
+    sw_must(rig.told("in-" + i.to_string()), "open", said[i].0)
+  }
+  let _ = rig.settles()
+  for i in 0..<said.length() { sw_must(rig.told("in-" + i.to_string()), "open", said[i].0 + " settled") }
+  debug_assert(rig.next_goes_on(4000L).length() == said.length(), "each goes on")
+  rig.close()
+}
+
+test "stop window: words that may not have arrived are said so by whatever goes on with a turn left for a person" (w : World) {
+  for out in [true, false] {
+    for how in ["left", "failed", "switched", "back"] {
+      bpr_run(w, "stop-window-by-hand-" + how + "-" + out.to_string(), ["s1"], fn(s, engine, db, owner, told) {
+        r2_seed_turn(db, "s1", "t2", BPR_PROFILE, "input", 2000L)
+        debug_assert(leave_to_next(db, "s1", "t2", out).is_ok(), "left by the stop")
+        let by_hand = fn(key : String, turn : String) -> Unit { end_cut_off(w, engine, db, owner, key, turn) }
+        // (its workspace back on this station)
+        if how == "back" {
+          debug_assert(settle_cut_off_open_turn_in_db(db, "s1", 2100L, owner=Some(owner)) == Ok(Some("t2")), "ended")
+          let line = cut_off_words(db, owner, "s1")
+          debug_assert(line.contains(READ_CHAT_FIRST) == out, how + ": " + line)
+          return
+        }
+        adopt_cut_off_turns_with(engine, db, owner, Map::new(), how != "left", 2100L,
+          fn(key : String, turn : String, tid : Int64) -> Unit {
+            // (it does not go on by itself: its account cannot run it, or it waits for the loan another account ends)
+            if how == "switched" { debug_assert(borrow_schedule_auto_resume(None, db, owner, key, turn, tid, 0L), "waits"); return }
+            auto_resume_turn_with(None, db, owner, key, turn, tid, fn(_row : Map[String, base_codec::Json]) -> Bool { false },
+              fn(_row : Map[String, base_codec::Json], _words : String, _pending : Option[PendingInput]) -> Result[ResumeTurnOutcome, (Int, String)] { Err((500, "no program")) }, 2200L)
+          },
+          by_hand,
+          fn(msg : String) -> Unit { panic(msg) },
+        )
+        if how == "switched" {
+          let words : Array[String] = []
+          let shown = fn(profile : String) -> RunShown { match run_shown_from_db(db, "s1", base_codec::json_obj([])) { Ok(r) => RunShown::{ ..r, profile }; Err(e) => panic(e.message) } }
+          after_session_configured_with(None, db, owner, "s1", ConfigureEffect::{ before: shown(BPR_PROFILE), after: shown("other"), updated: true, afresh_only: false, by: "", afresh: None }, 2300L, on_resume=Some(fn(_, _, line) { words.push(line); true }))
+          debug_assert(words.length() == 1 && words[0].contains("The station restarted") && words[0].contains(READ_CHAT_FIRST) == out, how + ": " + words.join("|"))
+          return
+        }
+        let last = ma_row(db, "SELECT about_thread,about_n FROM turns WHERE id='t2'")
+        let about = "{\"thread\":" + int_column(last, "about_thread").to_string() + ",\"seq\":" + int_column(last, "about_n").to_string() + "}"
+        match retry_failed(w, s, engine, db, owner, "s1", about) { Ok(_) => (); Err((c, e)) => panic("refused: " + c.to_string() + " " + e) }
+        bpr_answered(w, s, engine, db, owner, Ok(""))
+        let launched = bpr_launched(told)
+        debug_assert(launched.length() == 1 && launched[0].contains("The station restarted") && launched[0].contains(READ_CHAT_FIRST) == out, how + ": " + launched.join("|"))
+      })
+    }
+  }
+}
+
+// A turn the last restart cut off, whose resume waits here for its room, its login, a loan, a place on its account or
+// its workspace.
+fn sw_resume_waits(rig : StopWindowRig, how : String, key : String, unread : Bool) -> Unit {
+  let (owner, turn) = (rig.owner, "t-" + key)
+  owner.active_drop(key)
+  debug_assert(leave_to_next(rig.db, key, turn, unread).is_ok(), "left by the last stop")
+  if how == "room" { debug_assert(owner.rooms.start(key, true), "in use") }
+  adopt_cut_off_turns_with(rig.engine, rig.db, owner, Map::new(), true, 2000L,
+    fn(key : String, turn : String, tid : Int64) -> Unit {
+      match how {
+        "login" => auto_resume_turn_with(None, rig.db, owner, key, turn, tid, fn(_row : Map[String, base_codec::Json]) -> Bool { true },
+          fn(_row : Map[String, base_codec::Json], _words : String, _pending : Option[PendingInput]) -> Result[ResumeTurnOutcome, (Int, String)] { panic("not begun") }, 2000L)
+        "loan" => owner.retries.borrow_queue_set(BorrowQueueKind::AutoResume, key, BorrowRetry::{ key, host: "h", cache: "c", turn, tid, due_mono_ms: 9000L, scheduled_at: 0L })
+        "workspace" => owner.failover.unbound_resumes.set(key, (turn, tid))
+        "place" => keep_auto(owner, key, "cc", ResumeWake(tid, cut_off_words(rig.db, owner, key), true, None, turn))
+        _ => panic("its room is in use: " + key)
+      }
+    },
+    fn(key : String, _t : String) -> Unit { panic("ended: " + key) },
+    fn(msg : String) -> Unit { panic(msg) },
+  )
+  sw_must(rig.told(key), "aborted", key + " waits, told nothing")
+}
+
+test "stop window: a restart's resume still waiting as the station stops is the next process's, its chat told nothing" (w : World) {
+  station_sys::set_world(w)
+  let ways = ["room", "login", "loan", "place", "workspace"]
+  let keys : Array[String] = []
+  for how in ways { keys.push(how); keys.push(how + "-unread") }
+  let rig = sw_rig("stop-window-waits", keys)
+  // (taken up one by one: each ended as cut off before the next is left)
+  for key in keys { rig.owner.active_drop(key); debug_assert(end_cut_off_in_db(rig.db, key, "t-" + key, 1500L, bind_notice=false) is Ok(true) && rig.db.run("UPDATE sessions SET running=0 WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "cut off") }
+  for i in 0..<keys.length() { sw_resume_waits(rig, ways[i / 2], keys[i], i % 2 == 1) }
+  host_runtime::cancel(rig.leaving)
+  let handed = rig.settles()
+  for key in keys {
+    sw_must(rig.told(key), "open", key)
+    debug_assert(!handed.contains(key) && !rig.owner.interrupted.contains(key) && hr_running_flag(rig.db, key) == 1, key + ": left to the next process")
+  }
+  let said = rig.next_goes_on(4000L)
+  for key in keys {
+    let words = said.get(key).unwrap_or("")
+    debug_assert(words.contains("The station restarted") && words.contains(READ_CHAT_FIRST) == key.ends_with("-unread"), key + ": " + words)
+  }
+  rig.close()
+}
+
+test "stop window: a restart's resume that waited is left to a person behind a newer turn, and let be in a chat stopped, archived or handed over" (w : World) {
+  station_sys::set_world(w)
+  let keys = ["newer", "archived", "handed", "stopped"]
+  let rig = sw_rig("stop-window-waits-not", keys)
+  for key in keys { rig.owner.active_drop(key); debug_assert(end_cut_off_in_db(rig.db, key, "t-" + key, 1500L, bind_notice=false) is Ok(true) && rig.db.run("UPDATE sessions SET running=0 WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "cut off") }
+  for i in 0..<keys.length() { sw_resume_waits(rig, if keys[i] == "stopped" { "login" } else { "room" }, keys[i], false) }
+  rig.owner.stopping.set("stopped", "t-stopped")
+  let sql = "INSERT INTO turns(id,session_key,thread,kind,profile,started_at,ended_at,outcome) VALUES('t2','newer',1,'message','cc',2500,2600,'completed');" +
+  "UPDATE sessions SET archived_at=2500 WHERE key='archived';UPDATE sessions SET ws='handed:W2' WHERE key='handed'"
+  debug_assert(rig.db.exec(sql).is_ok(), "changed meanwhile")
+  let _ = rig.settles()
+  let told = rig.told("newer")
+  debug_assert(told.starts_with("aborted station.notice.") && rig.owner.interrupted.contains("newer"), "newer: " + told)
+  for key in ["archived", "handed", "stopped"] { sw_must(rig.told(key), "aborted", key + " let be") }
+  debug_assert(rig.next_goes_on(4000L).length() == 0, "none is gone on with")
+  rig.close()
+}
+
+// Chats whose restart's resume waits for its room or its workspace, each stopped by a person the two ways there are: the
+// chat's own stop, and its thread's as the hub gives it.
+fn sw_put_off_stopped(w : World, rig : StopWindowRig, keys : Array[String]) -> Unit {
+  let jobs = waiting_jobs(rig.dir)
+  for i in 0..<keys.length() {
+    let key = keys[i]
+    rig.owner.active_drop(key)
+    debug_assert(end_cut_off_in_db(rig.db, key, "t-" + key, 1500L, bind_notice=false) is Ok(true) && rig.db.run("UPDATE sessions SET running=0 WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "cut off")
+    sw_resume_waits(rig, if key.starts_with("room") { "room" } else { "workspace" }, key, false)
+    if key.ends_with("-thread") {
+      let inbox = station_store::HubInboxScope::{ hub_id: "ws://hub.example/v1/hub/ws", station_id: "st", workspace_id: "W1", seq: (i + 1).to_int64(), msg_id: "stop-" + key }
+      debug_assert(stop_remote_connect_sessions(rig.db, rig.owner, jobs, "chat", "CHAT", (i + 1).to_string(), "W1", 2500L, fn(_k : String) -> Result[Unit, (Int, String)] { Ok(()) }, hub_inbox_key=Some(inbox)) is Ok(()), key + ": thread stopped")
+    } else {
+      debug_assert(stop_session(w, rig.db, rig.owner, key, jobs) is Ok(()), key + ": stopped")
+    }
+    sw_must(rig.told(key), "aborted station.notice.stopped", key + " told it stopped")
+  }
+}
+
+test "stop window: a restart's resume a person stopped as it waited is not the next process's" (w : World) {
+  station_sys::set_world(w)
+  let keys = ["room", "room-thread", "workspace", "workspace-thread"]
+  let rig = sw_rig("stop-window-stopped-waits", keys)
+  sw_put_off_stopped(w, rig, keys)
+  host_runtime::cancel(rig.leaving)
+  let _ = rig.settles()
+  let bad : Array[String] = []
+  for key in keys { if rig.told(key) != "aborted station.notice.stopped" || rig.owner.interrupted.contains(key) { bad.push(key + ": " + rig.told(key)) } }
+  let next = rig.next_goes_on(4000L).keys()
+  debug_assert(bad.length() == 0 && next.length() == 0, "stopped for good: " + bad.join("|") + " gone on with: " + next.join("|"))
+  rig.close()
+}
+
+test "stop window: a restart's resume a person stopped as it waited does not begin once its room or workspace is there" (w : World) {
+  station_sys::set_world(w)
+  let keys = ["room", "room-thread", "workspace", "workspace-thread"]
+  let rig = sw_rig("stop-window-stopped-lifted", keys)
+  let (owner, jobs) = (rig.owner, waiting_jobs(rig.dir))
+  sw_put_off_stopped(w, rig, keys)
+  let bad : Array[String] = []
+  scope(w, fn(s : Scope) -> Unit {
+    // (in no workspace yet: a room's resume that began would wait for that next)
+    for key in ["room", "room-thread"] {
+      handle_release(w, s, rig.engine, rig.db, jobs, owner, key, false, None, None, None)
+      if owner.failover.unbound_resumes.contains(key) { bad.push(key + " began") }
+      let _ = owner.failover.unbound_resumes.remove(key)
+    }
+    let _ = station_sys::mkdir_p(rig.dir + "/mesh")
+    debug_assert(station_sys::write_file_atomic(rig.dir + "/mesh/cloud.json", "{\"workspace\":\"W1\",\"station\":\"st\"}".to_bytes()), "in a workspace")
+    debug_assert(session_in_a_workspace(w, rig.db, rig.dir, "workspace"), "in a workspace again")
+    handle_in_workspace_again(w, s, rig.engine, rig.db, jobs, JobSchedule::new(), owner)
+    for key in keys {
+      if owner.active.contains(key) || owner.interrupted.contains(key) || has_suspended_turn(owner, key) || rig.told(key) != "aborted station.notice.stopped" { bad.push(key + " went on: " + rig.told(key)) }
+    }
+  })
+  debug_assert(bad.length() == 0, bad.join("|"))
+  rig.close()
+}
+
+test "stop window: a restart's resume the stop finds under way is left to a person behind a newer turn" (w : World) {
+  station_sys::set_world(w)
+  let keys = ["refused", "before"]
+  let rig = sw_rig("stop-window-leave-newer", keys)
+  for key in keys {
+    rig.owner.active_drop(key)
+    debug_assert(end_cut_off_in_db(rig.db, key, "t-" + key, 1500L, bind_notice=false) is Ok(true), "cut off")
+    debug_assert(rig.db.run("INSERT INTO turns(id,session_key,kind,profile,started_at,ended_at,outcome) VALUES(?1,?2,'message','cc',2500,2600,'completed')", [base_codec::json_str("t2-" + key), base_codec::json_str(key)]).is_ok(), "a newer turn")
+  }
+  // (the first is refused as the stop begins, the second comes to it begun)
+  let bad : Array[String] = []
+  for key in keys {
+    auto_resume_turn_with(None, rig.db, rig.owner, key, "t-" + key, 1L, fn(_row : Map[String, base_codec::Json]) -> Bool { false },
+      fn(_row : Map[String, base_codec::Json], _words : String, _pending : Option[PendingInput]) -> Result[ResumeTurnOutcome, (Int, String)] {
+        debug_assert(key == "refused", "not begun in the stop")
+        host_runtime::cancel(rig.leaving)
+        Err((503, "station stopping"))
+      }, 3000L)
+    let told = rig.told(key)
+    if !told.starts_with("aborted station.notice.") || !rig.owner.interrupted.contains(key) { bad.push(key + ": " + told) }
+  }
+  debug_assert(bad.length() == 0, bad.join("|"))
+  rig.close()
+}
+
+test "stop window: a turn cut off as the station left its workspace is not ended as it comes back in it" (w : World) {
+  station_sys::set_world(w)
+  let rig = sw_rig("stop-window-back", ["a"])
+  rig.owner.active_drop("a")
+  host_runtime::cancel(rig.leaving)
+  scope(w, fn(s : Scope) -> Unit { debug_assert(!recover_cut_off(w, s, rig.engine, rig.db, rig.owner, "a"), "nothing given instead") })
+  sw_must(rig.told("a"), "open", "left as it was")
+  let _ = rig.settles()
+  debug_assert(rig.next_goes_on(4000L).contains("a"), "the next process goes on with it")
+  rig.close()
+}

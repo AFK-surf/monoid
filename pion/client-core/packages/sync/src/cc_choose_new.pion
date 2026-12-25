@@ -188,8 +188,94 @@ fn ClientCore::choose_pool_spent(self : ClientCore, pool : Array[base_codec::Jso
   back
 }
 
-/// `#pickBest`: the least busy station of `pool` (`station-busy.ts`) that runs `pm` (any, where none), held while
-/// another is not a step and a half less busy, the one just used last among equals. One with an account that can run
+/// Maximum number of station IDs forwarded in `prefer.stationOrder` to `/scheduling/place`.
+let CHOOSE_STATION_ORDER_MAX : Int = 256
+
+/// Shared tie-break key for `choose_pick_best` and `choose_place_decide`:
+/// `(recent_rank asc, cores desc, free_mem_bytes desc)`.
+fn ClientCore::choose_station_tie_key(self : ClientCore, scope_ws : String, row : base_codec::Json, info : present::BusyInfo) -> (Int, Double, Double) {
+  let recent_rank = match cj_string(row, "id") {
+    Some(sid) => self.choose_recent_rank(scope_ws, sid)
+    None => 0
+  }
+  let cores_tie = match info.cores {
+    Some(c) if c > 0.0 => c
+    _ => 0.0
+  }
+  let free_mem = match info.free_mem_bytes {
+    Some(b) if b >= 0.0 => b
+    _ => -1.0
+  }
+  (recent_rank, cores_tie, free_mem)
+}
+
+/// Bare station IDs from the workspace's online stations ordered by the same tie-break rules as `choose_pick_best`
+/// (`choose_recent_rank` asc -> `cores` desc -> `free_mem_bytes` desc -> original order), deduplicated and capped.
+fn ClientCore::choose_station_order(self : ClientCore, scope_ws : String) -> Array[String] {
+  let rows = match self.choose_online(scope_ws) {
+    Ok((up, _)) => up
+    Err(_) => return []
+  }
+  let entries : Array[(String, (Int, Double, Double))] = []
+  let seen : Map[String, Bool] = Map::new()
+  for i in 0..<rows.length() {
+    let row = rows[i]
+    let addr = cj_string(row, "station")
+    let raw_id = match cj_string(row, "id") {
+      Some(s) if s.length() > 0 => s
+      _ => match addr { Some(a) => a; None => "" }
+    }
+    let bare = present::choose_station_id(raw_id)
+    if bare.length() == 0 || seen.contains(bare) {
+      continue
+    }
+    seen.set(bare, true)
+    let reading = match addr {
+      Some(st) => self.station_host.readings.get(st)
+      None => None
+    }
+    let info = present::busy_info_of(row, reading=reading)
+    entries.push((bare, self.choose_station_tie_key(scope_ws, row, info)))
+  }
+  let order : Array[Int] = []
+  for i in 0..<entries.length() {
+    let mut pos = order.length()
+    while pos > 0 {
+      let (ra, ca, ma) = entries[order[pos - 1]].1
+      let (rb, cb, mb) = entries[i].1
+      let after = if ra != rb {
+        ra > rb
+      } else if ca != cb {
+        ca < cb
+      } else {
+        ma < mb
+      }
+      if after {
+        pos -= 1
+      } else {
+        break
+      }
+    }
+    order.push(i)
+    let mut q = order.length() - 1
+    while q > pos {
+      order[q] = order[q - 1]
+      q -= 1
+    }
+    order[pos] = i
+  }
+  let out : Array[String] = []
+  let limit = if order.length() < CHOOSE_STATION_ORDER_MAX { order.length() } else { CHOOSE_STATION_ORDER_MAX }
+  for i in 0..<limit {
+    out.push(entries[order[i]].0)
+  }
+  out
+}
+
+/// `#pickBest`: the least busy station of `pool` (`station-busy.ts`) that runs `pm` (any, where none), core-normalized
+/// with a 25% CPU floor bucket (moving the old 12.5% round jump so idle CPU noise ties), held while another is not a
+/// step and a half less busy, then spread across tied stations by a bounded LRU queue (`auto_recent`), then more CPU
+/// cores and more absolute free memory bytes (never static registration order alone). One with an account that can run
 /// `pm` now comes before every one whose accounts are used up or out of reach, however busy.
 fn ClientCore::choose_pick_best(self : ClientCore, pool : Array[base_codec::Json], scope_ws : String, pm : Option[base_codec::Json], remember : Bool = true, sticky : Bool = true) -> Option[base_codec::Json] {
   let list : Array[base_codec::Json] = []
@@ -209,32 +295,54 @@ fn ClientCore::choose_pick_best(self : ClientCore, pool : Array[base_codec::Json
   if list.length() == 0 {
     return None
   }
-  let recent = self.choose.auto_recent.get(scope_ws)
+  let last_recent = self.choose_last_recent(scope_ws)
   let shown = if sticky { self.choose.auto_shown.get(scope_ws) } else { None }
-  let ranks : Array[(Int, Int, Double, Int)] = []
+  let ranks : Array[(Int, Int, Double, Int, Double, Double)] = []
   for i in 0..<list.length() {
-    let (agents, cpu) = present::busy_of(list[i])
-    let f = present::busy_full(cpu)
-    let id = cj_string(list[i], "id")
-    let held = !f && id.is_some() && id == shown && id != recent
-    let is_recent = match recent {
-      Some(_) => id == recent
-      None => false
+    let addr = cj_string(list[i], "station")
+    let reading = match addr {
+      Some(st) => self.station_host.readings.get(st)
+      None => None
     }
+    let info = present::busy_info_of(list[i], reading=reading)
+    let f = present::busy_full(info.cpu, load_per_core=info.load_per_core)
+    let id = cj_string(list[i], "id")
+    let held = !f && id.is_some() && id == shown && id != last_recent
+    let (recent_rank, cores_tie, free_mem) = self.choose_station_tie_key(scope_ws, list[i], info)
     let unready = match pm {
       Some(m) if list.length() > 1 => match self.choose_bound_state(row_text(list[i], "station"), m) { present::BoundState::Ready => 0; _ => 1 }
       _ => 0
     }
-    ranks.push((unready, if f { 1 } else { 0 }, present::busy_weight(agents, cpu) - (if held { 1.5 } else { 0.0 }), if is_recent { 1 } else { 0 }))
+    ranks.push((
+      unready,
+      if f { 1 } else { 0 },
+      present::busy_weight(info.agents, info.cpu, cores=info.cores) - (if held { 1.5 } else { 0.0 }),
+      recent_rank,
+      cores_tie,
+      free_mem,
+    ))
   }
-  // (those that cannot run it now last, then full ones, then by weight, then the one just used last: a stable sort)
+  // (those that cannot run it now last, then full ones, then by core-normalized weight, then LRU recency, then more
+  // cores and absolute free memory bytes: a stable sort)
   let order : Array[Int] = []
   for i in 0..<list.length() {
     let mut pos = order.length()
     while pos > 0 {
-      let (ua, fa, wa, ra) = ranks[order[pos - 1]]
-      let (ub, fb, wb, rb) = ranks[i]
-      let after = if ua != ub { ua > ub } else if fa != fb { fa > fb } else if wa != wb { wa > wb } else { ra > rb }
+      let (ua, fa, wa, ra, ca, ma) = ranks[order[pos - 1]]
+      let (ub, fb, wb, rb, cb, mb) = ranks[i]
+      let after = if ua != ub {
+        ua > ub
+      } else if fa != fb {
+        fa > fb
+      } else if wa != wb {
+        wa > wb
+      } else if ra != rb {
+        ra > rb
+      } else if ca != cb {
+        ca < cb
+      } else {
+        ma < mb
+      }
       if after {
         pos -= 1
       } else {

@@ -88,7 +88,7 @@ test "newChat.place asks the station shown once with the draft's key; a station 
   ch_must(cp_at(cp_place(rt, core, oak, 2, "st3", "new:k1", 200, CP_OFF)) == ch_st("st3"), "off")
   ch_must(oak.count("POST", "/scheduling/place") == 1, "asked once")
   let asked = oak.asked[0].2
-  ch_must(asked == "{\"request\":{\"kind\":\"chat\",\"workspace\":\"" + CH_WS + "\",\"key\":\"new:k1\",\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\"}}", "what it asked: " + asked)
+  ch_must(asked == "{\"request\":{\"kind\":\"chat\",\"workspace\":\"" + CH_WS + "\",\"key\":\"new:k1\",\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"stickyStation\":\"st3\",\"stationOrder\":[\"st1\",\"st2\",\"st3\"]}}", "what it asked: " + asked)
   let mut id = 3
   for status in [404, 405, 501] {
     // (each by a key of its own on a stream of its own: what a station from before answered stands for its stream,
@@ -102,12 +102,23 @@ test "newChat.place asks the station shown once with the draft's key; a station 
   ch_must(cp_at(shadow) == ch_st("st3"), "shadow: decided, not followed")
   let same = cp_place(rt, core, oak, id + 1, "st3", "new:k1-enforce", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st3\",\"accountId\":\"q2\"}}"))
   ch_must(cp_at(same) == ch_st("st3"), "enforce on the station shown")
-  // (made: the next asks to stay with it, `prefer.stickyStation`, by its own key)
+  // (made: the next asks to avoid the station just used, `prefer.avoidStation`, keeps the shown station as
+  // `prefer.stickyStation`, and forwards `stationOrder` by LRU -> cores -> free_mem)
   let made = ch_ok(core, id + 2, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:k1\"}")
   ch_must(ch_s(made, "station") == ch_st("st3") && oak.count("POST", "/scheduling/place") == 6, "made on Oak where it was placed, not asked again")
   let _ = cp_place(rt, core, elm, id + 3, "st2", "new:k2", 200, CP_OFF)
   let again = elm.asked[0].2
-  ch_must(again.contains("\"key\":\"new:k2\"") && again.contains("\"stickyStation\":\"st3\""), "sticky: " + again)
+  ch_must(again.contains("\"key\":\"new:k2\"") && again.contains("\"avoidStation\":\"st3\"") && again.contains("\"stickyStation\":\"st3\"") && again.contains("\"stationOrder\":[\"st1\",\"st2\",\"st3\"]"), "avoid + sticky + order: " + again)
+  // (when the station shown differs from the one just used, both are forwarded independently, and stationOrder
+  // honors LRU recency ahead of cores ahead of free_mem)
+  core.choose.auto_shown.set(CH_WS, "st2")
+  let gib = 1073741824.0
+  core.station_host.readings.set(ch_st("st1"), base_codec::json_obj([("cpus", base_codec::json_int(4)), ("memory", base_codec::json_obj([("totalBytes", base_codec::json_num(16.0 * gib)), ("usedBytes", base_codec::json_num(8.0 * gib))]))]))
+  core.station_host.readings.set(ch_st("st2"), base_codec::json_obj([("cpus", base_codec::json_int(18)), ("memory", base_codec::json_obj([("totalBytes", base_codec::json_num(64.0 * gib)), ("usedBytes", base_codec::json_num(15.0 * gib))]))]))
+  core.station_host.readings.set(ch_st("st3"), base_codec::json_obj([("cpus", base_codec::json_int(18)), ("memory", base_codec::json_obj([("totalBytes", base_codec::json_num(64.0 * gib)), ("usedBytes", base_codec::json_num(15.0 * gib))]))]))
+  let _ = cp_place(rt, core, elm, id + 4, "st2", "new:k3", 200, CP_OFF)
+  let split = elm.asked[1].2
+  ch_must(split.contains("\"key\":\"new:k3\"") && split.contains("\"stickyStation\":\"st2\"") && split.contains("\"avoidStation\":\"st3\"") && split.contains("\"stationOrder\":[\"st2\",\"st1\",\"st3\"]"), "distinct sticky, avoid, and LRU->cores order: " + split)
 }
 
 test "enforce elsewhere: placed on the policy's station in one go, made there as picked on the one shown, never its first account" {

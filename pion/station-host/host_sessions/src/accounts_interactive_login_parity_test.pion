@@ -752,6 +752,8 @@ test "interactive login R4: drop_login preserves already-committed fresh & exist
   debug_assert(pl.on_interactive_started("copilot-subscription", run2, Ok(("dc2", "UC2", "https://example.test", 60000L, 5000L, "", ""))), "existing started")
   debug_assert(pl.on_interactive_polled("copilot-subscription", run2, InteractivePollOutcome::Approved("gho_r4_relogin", "", 31536000000L, None)), "existing approved")
   run_finish_to_mailbox()
+  let relogged : Array[String] = []
+  door.tokens.on_login_generation = Some(fn(pid : String) -> Unit { relogged.push(pid) })
   let del2 = pl.drop_login("copilot-subscription", workspace=Some("ws1"))
   debug_assert(del2.status == 409 && pl.pending.contains("copilot-subscription"), "drop_login preserves committed existing re-login")
   // Same-ID replacement while committing must also 409 without clobbering the pending commit.
@@ -767,6 +769,7 @@ test "interactive login R4: drop_login preserves already-committed fresh & exist
   debug_assert(pl.pending["copilot-subscription"].state == "done", "existing settled to done")
   debug_assert(il_read_str(dir + "/homes/copilot-subscription/copilot/github-token") == "gho_r4_relogin\n", "existing token updated")
   debug_assert(share_notified.length() == 2 && share_notified[1] == "copilot-subscription", "existing LoginUpdated #2 fired")
+  debug_assert(relogged.length() == 1 && relogged[0] == "copilot-subscription", "a login finished on its page is another login")
   debug_assert(has_check_any("copilot-subscription"), "existing CheckAny queued")
   // Once settled to `done`, a subsequent `drop_login` succeeds with 200 cleanly.
   debug_assert(pl.drop_login("copilot-subscription", workspace=Some("ws1")).status == 200, "drop_login succeeds after settlement")

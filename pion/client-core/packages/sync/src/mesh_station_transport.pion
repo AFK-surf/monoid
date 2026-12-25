@@ -168,6 +168,8 @@ pub struct MeshStationTransport {
   mut trace_reports : Option[ClientReports]
   /// Whether the station said it keeps a write to once (`stillfail-idempotent`): a write with its key may repeat.
   mut idempotent : Bool
+  /// What the station's answers say of it, on this way or the Hub's (`Transport`'s is the same).
+  pub said : StationBuildSaid
   /// The `/events` stream asked on its link now (`mesh_station_hedge.pion`): its number, and the link its head came on.
   mut events_asked : Int
   mut events_on : Option[(Int, Option[mesh::Link])]
@@ -211,6 +213,7 @@ pub fn MeshStationTransport::new(
     on_demand: false,
     trace_reports: None,
     idempotent: false,
+    said: StationBuildSaid::new(),
     events_asked: 0,
     events_on: None,
     events_serving: None,
@@ -1202,7 +1205,7 @@ fn MeshStationTransport::request_k_inner(
             }
           }
           // (one asked again where it may: on another way as well when slow, on the link in its place, `mesh-wire.ts`)
-          (Some(_), None) if self.repeats(method_name, headers) => self.request_hedged_k(link, method_name, path, headers, body, trace, may, told, k)
+          (Some(_), None) if self.repeats(method_name, path, headers) => self.request_hedged_k(link, method_name, path, headers, body, trace, may, told, k)
           _ => send_on(link)
         }
       }

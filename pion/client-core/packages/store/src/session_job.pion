@@ -390,16 +390,18 @@ pub fn maint_session_job_cols(db : sql::Sql, b : Option[sql::Budget], n : Int) -
             return sql::SqlResult::Ok(more)
           }
         }
-        let rep_rows : Array[(Int64, Option[String], Option[String])] = []
+        // (`json` as the slot holds it guards the write; the job's own text, its open row's where the slot leaves it there,
+        // makes the columns)
+        let rep_rows : Array[(Int64, Option[String], Option[String], Option[String])] = []
         match burst.query_each(
-          "SELECT m.ord, sj.jid, sj.json " +
+          "SELECT m.ord, sj.jid, sj.json, " + sj_text("sj") + " " +
           "FROM session_job_meta m INDEXED BY session_job_meta_current " +
           "LEFT JOIN session_job sj ON sj.station = m.station AND sj.key = m.key AND sj.ord = m.ord " +
           "WHERE m.station = ?1 AND m.key = ?2 AND m.is_service < 0 AND m.is_service = -1 " +
           "ORDER BY m.ord LIMIT ?3",
           [sql::SqlParam::Text(rep_st), sql::SqlParam::Text(rep_key), sql::SqlParam::Int(limit)],
           fn(r : sql::SqlRow) -> Bool {
-            rep_rows.push((r.col_int64(0), r.col_opt_text(1), r.col_opt_text(2)))
+            rep_rows.push((r.col_int64(0), r.col_opt_text(1), r.col_opt_text(2), r.col_opt_text(3)))
             true
           },
         ) {
@@ -417,7 +419,7 @@ pub fn maint_session_job_cols(db : sql::Sql, b : Option[sql::Budget], n : Int) -
               _ => ()
             }
             Some(raw) => {
-              let cols = match base_codec::json_parse(raw) {
+              let cols = match base_codec::json_parse(row.3.unwrap_or(raw)) {
                 base_codec::JsonParseResult::Ok(v) => session_job_cols(v)
                 base_codec::JsonParseResult::Err(_) => (-2, "", 0L)
               }
@@ -542,14 +544,14 @@ pub fn maint_session_job_cols(db : sql::Sql, b : Option[sql::Budget], n : Int) -
         _ => sql::SqlResult::Ok(true)
       }
     }
-    let pending : Array[(String, String, Int64, Option[String], String, Bool)] = []
+    let pending : Array[(String, String, Int64, Option[String], String, Bool, String)] = []
     let mut last_st = cursor.2
     let mut last_key = cursor.3
     let mut last_ord = cursor.4
     let q = if cursor.0 == 4 {
-      "SELECT sj.station, sj.key, sj.ord, sj.jid, sj.json, m.is_service FROM session_job sj LEFT JOIN session_job_meta m ON m.station = sj.station AND m.key = sj.key AND m.ord = sj.ord WHERE (sj.station, sj.key, sj.ord) > (?1, ?2, ?3) ORDER BY sj.station, sj.key, sj.ord LIMIT ?4"
+      "SELECT sj.station, sj.key, sj.ord, sj.jid, sj.json, m.is_service, " + sj_text("sj") + " FROM session_job sj LEFT JOIN session_job_meta m ON m.station = sj.station AND m.key = sj.key AND m.ord = sj.ord WHERE (sj.station, sj.key, sj.ord) > (?1, ?2, ?3) ORDER BY sj.station, sj.key, sj.ord LIMIT ?4"
     } else {
-      "SELECT sj.station, sj.key, sj.ord, sj.jid, sj.json, m.is_service FROM session_job sj LEFT JOIN session_job_meta m ON m.station = sj.station AND m.key = sj.key AND m.ord = sj.ord WHERE sj.station >= '' ORDER BY sj.station, sj.key, sj.ord LIMIT ?1"
+      "SELECT sj.station, sj.key, sj.ord, sj.jid, sj.json, m.is_service, " + sj_text("sj") + " FROM session_job sj LEFT JOIN session_job_meta m ON m.station = sj.station AND m.key = sj.key AND m.ord = sj.ord WHERE sj.station >= '' ORDER BY sj.station, sj.key, sj.ord LIMIT ?1"
     }
     let params = if cursor.0 == 4 {
       [sql::SqlParam::Text(cursor.2), sql::SqlParam::Text(cursor.3), sql::SqlParam::Int64(cursor.4), sql::SqlParam::Int(limit)]
@@ -566,7 +568,7 @@ pub fn maint_session_job_cols(db : sql::Sql, b : Option[sql::Budget], n : Int) -
       last_st = st
       last_key = key
       last_ord = ord
-      pending.push((st, key, ord, jid, raw, needs_fill))
+      pending.push((st, key, ord, jid, raw, needs_fill, if needs_fill { r.col_text(6) } else { "" }))
       true
     }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -574,7 +576,7 @@ pub fn maint_session_job_cols(db : sql::Sql, b : Option[sql::Budget], n : Int) -
     }
     for row in pending {
       if !row.5 { continue }
-      let cols = match base_codec::json_parse(row.4) {
+      let cols = match base_codec::json_parse(row.6) {
         base_codec::JsonParseResult::Ok(v) => session_job_cols(v)
         base_codec::JsonParseResult::Err(_) => (-2, "", 0L)
       }

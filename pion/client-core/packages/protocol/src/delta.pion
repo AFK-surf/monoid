@@ -96,15 +96,7 @@ pub fn spec_for_topic(topic_name : String) -> Option[KeyedSpec] {
       ("opened", opened_spec),
     ]))
   }
-  if topic_name == "archive" {
-    let day_spec = KeyedSpec::{
-      key: ["label"],
-      item: Some(spec_fields([("items", spec_rows())])),
-      fields: [],
-    }
-    return Some(spec_fields([("days", day_spec)]))
-  }
-  if topic_name == "chatRows" || topic_name == "archivedRows" || topic_name == "threads" || topic_name == "jobs" {
+  if topic_name == "jobs" {
     return Some(spec_items("id"))
   }
   if topic_name == "sessions" {
@@ -143,9 +135,6 @@ pub fn spec_for_topic(topic_name : String) -> Option[KeyedSpec] {
   }
   if topic_name == "driveTransfers" {
     return Some(spec_fields([("transfers", spec_rows())]))
-  }
-  if topic_name == "downloads" {
-    return Some(spec_fields([("downloads", spec_items("id"))]))
   }
   if topic_name == "jobLog" {
     return Some(spec_fields([("lines", spec_items("n"))]))

@@ -1,4 +1,5 @@
 import "base_codec"
+import "core_bus"
 import "effect"
 import "present"
 import "sql"
@@ -42,7 +43,7 @@ fn cow_read(core : ClientCore, kind : String) -> String {
     "notices" => {
       let row = nr_json(nr_row("a", 1, "", 9, true, "U1", "hello"))
       core.notices_rows_changed(DL_ST, [RowTold::{ opened: None, counts: None, id: "a", before: None, after: Some(row) }], false)
-      base_codec::json_stringify(views::notices_in_order(core.notices_items(None), core.lang))
+      core_bus::view_text(core_bus::TypedView::Notices(views::notices_in_order(core.notices_items(None)))).1
     }
     "viewer" => {
       let (viewer, users) = core.page_viewer(DL_ST)

@@ -274,10 +274,25 @@ pub fn sort_head_button_node(parent : view::View, label : () -> String, sort_key
 }
 
 ///|
+/// Lays `cell`, one of a row's that has what the others leave, to keep `keeps` of it before one that yields
+/// (col_yields) has given all it has to give.
+pub fn col_keeps(cell : view::View, keeps : Double) -> Unit {
+  cell.basis(keeps)
+}
+
+///|
+/// Lays `cell`, one of a row's with a width of its own, to give way down to `least` where the row is narrow, before the
+/// one that keeps its own (col_keeps) does.
+pub fn col_yields(cell : view::View, least : Double) -> Unit {
+  cell.shrink(1000.0).min_width(least)
+}
+
+///|
 /// Adds a column header cell. When `sort_key` and `on_sort` are given, marks the outer header cell as `ColumnHeader`
 /// (announcing sort direction) and renders a `sort_head_button_node` inside so `Button` semantics and actions stay intact.
+/// `keeps`: without a `width`, col_keeps; `least`: with one, col_yields. The rows' cells are laid the same way.
 
-pub fn DataTableHead::col(self : DataTableHead, label : () -> String, width? : () -> Option[Double], align? : ColAlign, sort_key? : String, sort? : () -> Option[TableSort], on_sort? : (String) -> Unit, loc~ : String = "") -> Unit {
+pub fn DataTableHead::col(self : DataTableHead, label : () -> String, width? : () -> Option[Double], keeps? : Double, least? : Double, align? : ColAlign, sort_key? : String, sort? : () -> Option[TableSort], on_sort? : (String) -> Unit, loc~ : String = "") -> Unit {
   let align = match align { Some(v) => v, None => ColAlign::Start }
 
   let justify : view::Lies = match align {
@@ -304,6 +319,8 @@ pub fn DataTableHead::col(self : DataTableHead, label : () -> String, width? : (
       self.grid_row.sort_head(loc=loc, self.row_view, label, cur_dir, sort_label=dt_sort_dir_label, fn(th) {
         th.row(.Is(true), loc="src/controls/data_table_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/data_table_node.pion@ui").lies_along(.Is(justify), loc="src/controls/data_table_node.pion@ui") |> ignore
         dt_apply_col_width(th, width)
+        if keeps is Some(k) { col_keeps(th, k) }
+        if least is Some(l) { col_yields(th, l) }
         sort_head_button_node(loc=loc, th, label, sk, read_sort, cb, align=align, plain=plain) |> ignore
       })
       |> ignore
@@ -312,6 +329,8 @@ pub fn DataTableHead::col(self : DataTableHead, label : () -> String, width? : (
     self.grid_row.head(loc=loc, self.row_view, fn(th) {
       th.row(.Is(true), loc="src/controls/data_table_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/data_table_node.pion@ui").lies_along(.Is(justify), loc="src/controls/data_table_node.pion@ui") |> ignore
       dt_apply_col_width(th, width)
+      if keeps is Some(k) { col_keeps(th, k) }
+      if least is Some(l) { col_yields(th, l) }
       let plain = self.surface is DataTableSurface::Plain
       words_node(th, label, fn() { if plain { dt_head_plain } else { dt_head_card } }, loc="src/controls/data_table_node.pion@ui")
       .shrink(.Is(1.0), loc="src/controls/data_table_node.pion@ui")

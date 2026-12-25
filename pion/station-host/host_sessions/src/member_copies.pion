@@ -190,7 +190,7 @@ fn MemberCopies::restore(self : MemberCopies, w : World) -> Unit {
   }
   answer(reply(202,"{\"restoring\":true}"))
   let (here,_) = here_of(plane)
-  let from_name = if from_station != "" { host_upkeep::peer_name_in(w,self.data,ws,from_station) } else { host_upkeep::s3_target_name(w,self.data,from_s3) }
+  let from_name = if from_station != "" { host_upkeep::peer_name_in(w,self.data,ws,from_station) } else { host_upkeep::s3_target_name(w,self.data,ws,from_s3) }
   self.copies.restore_bring(w,self.data,plane,here,ws,origin,g,from,from_name,fn() -> Bool { self.copies.request_restart() })
 }
 

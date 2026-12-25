@@ -84,10 +84,10 @@ fn runner_ack(out_from : Int64, taken : Int64, err : Int64, keep~ : Int64 = -1L)
 // What a write that failed says where its line may have arrived all the same (`RunnerBreak.unsent` is false): the one
 // place that tells. Any other failure means that it certainly did not. (In the words of the other, which is read as a
 // connection lost: failover_notices.pion)
-let RUNNER_MAY_HAVE_IT : String = "runner connection closed, its last line perhaps taken"
+let RUNNER_MAY_HAVE_IT : String = RUNNER_LINE_LOST + ", its last line perhaps taken"
 
 fn RunnerBreak::error(self : RunnerBreak) -> String {
-  if self.unsent { "runner connection closed" } else { RUNNER_MAY_HAVE_IT }
+  if self.unsent { RUNNER_LINE_LOST } else { RUNNER_MAY_HAVE_IT }
 }
 
 fn RunnerSocket::send(self : RunnerSocket, line : String) -> Result[Unit,String] {
@@ -113,7 +113,7 @@ fn runner_sent(fd : Int, line : String, cut : Bool) -> Option[RunnerBreak] {
 }
 
 fn runner_send(fd : Int, line : String) -> Result[Unit,String] {
-  if host_runner_write(fd,line.as_cstr(),line.to_bytes().length().to_int64()) < 0 { Err("runner connection closed") } else { Ok(()) }
+  if host_runner_write(fd,line.as_cstr(),line.to_bytes().length().to_int64()) < 0 { Err(RUNNER_LINE_LOST) } else { Ok(()) }
 }
 
 // A runner attached (`runner_linked`) and not read yet: what is handed to the thread that follows it, which opens its
@@ -129,7 +129,7 @@ fn RunnerLinked::open(self : RunnerLinked, w : World) -> Result[RunnerSocket,Str
   let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,self.stop)
   let reactor = match opened { Ok(r) => r; Err(e) => { tcp_close(w,self.fd); if self.exit_handle >= 0 { tcp_close(w,self.exit_handle) }; return Err(e) } }
   let link = RunnerSocket::{pid:self.pid,exit_handle:self.exit_handle,fd:self.fd,reactor:reactor,parts:pieces::Pieces::new(),queue:station_common::FifoQueue::new(),out_from:-1L,taken:0L,err:0L,keep:-1L,kept:-1L,unheard:false,broke:None}
-  if !reactor.add(w,self.fd,1,net::EV_READ) { let _ = link.close(w); return Err("cannot attach to agent runner") }
+  if !reactor.add(w,self.fd,1,net::EV_READ) { let _ = link.close(w); return Err(RUNNER_NOT_ATTACHED) }
   Ok(link)
 }
 
@@ -170,7 +170,7 @@ fn runner_attach_ex(w : World, child : proc::Child, stop : host_runtime::CancelT
     }
     match read_res {
       Timeout => ()
-      Eof => return AttachOutcome::NaturalEof("runner closed before ready")
+      Eof => return AttachOutcome::NaturalEof(RUNNER_NOT_READY)
       Data(bytes) => {
         for line in parts.lines(bytes) {
           let ready = match RunnerReady::from_json(line.to_string()) { Ok(f) => f; _ => continue }
@@ -198,7 +198,7 @@ fn runner_linked(w : World, socket : String, pid : Int, stop : host_runtime::Can
   let fd = host_runner_connect(socket.as_cstr(),pid)
   if fd < 0 { return Err("cannot connect to agent runner") }
   let linked = RunnerLinked::{pid:pid,exit_handle:host_runner_exit_handle(fd),fd:fd,stop:stop}
-  if runner_send(fd,RunnerCommand::{op:"attach",signal:None,group:None}.to_json()+"\n").is_err() { let _ = linked.close(w); return Err("cannot attach to agent runner") }
+  if runner_send(fd,RunnerCommand::{op:"attach",signal:None,group:None}.to_json()+"\n").is_err() { let _ = linked.close(w); return Err(RUNNER_NOT_ATTACHED) }
   Ok(linked)
 }
 

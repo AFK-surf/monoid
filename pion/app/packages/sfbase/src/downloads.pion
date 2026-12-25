@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "hostapi"
 import "settings"
 import "sf"
@@ -19,9 +20,9 @@ import "utf16"
 
 struct DownloadsIndex {
   raw : codec::Json
-  by_drive : collections::OrderedMap[String, codec::Json]
-  by_file : collections::OrderedMap[String, codec::Json]
-  keeping_by_file : collections::OrderedMap[String, codec::Json]
+  by_drive : collections::OrderedMap[String, core_bus::TypedDownload]
+  by_file : collections::OrderedMap[String, core_bus::TypedDownload]
+  keeping_by_file : collections::OrderedMap[String, core_bus::TypedKeeping]
 }
 
 ///|
@@ -54,13 +55,23 @@ fn dl_intent_drive(station : String, root : String, path : String, zip : Bool) -
   (if zip { "zip\n" } else { "drive\n" }) + dl_key3(station, root, path)
 }
 
-fn dl_intent_of_row(d : Option[codec::Json]) -> String {
-  let station = settings::text(d, "station")
-  if settings::field(d, "root") is Some(_) {
-    dl_intent_drive(station, settings::text(d, "root"), settings::text(d, "path"), settings::flag(d, "zip"))
-  } else {
-    dl_intent_chat(station, settings::text(d, "key"), settings::text(d, "name"))
+fn dl_intent_of_row(d : core_bus::TypedDownload) -> String {
+  match d.root {
+    Some(root) if root != "" => dl_intent_drive(d.station, root, d.path.unwrap_or(""), d.zip)
+    _ => dl_intent_chat(d.station, d.key.unwrap_or(""), d.name)
   }
+}
+
+fn downloads_any(listed : ImmArray[core_bus::TypedDownload], of : (core_bus::TypedDownload) -> Bool) -> Bool {
+  for d in listed {
+    if of(d) { return true }
+  }
+  false
+}
+
+/// The core's downloads as they are now.
+fn downloads_listed(src : Source) -> ImmArray[core_bus::TypedDownload] {
+  downloads_view_of(src.topic("downloads", collections::ordered_map_new()).get().value).0
 }
 
 fn dl_intent(purpose : String) -> DownloadIntent {
@@ -69,9 +80,9 @@ fn dl_intent(purpose : String) -> DownloadIntent {
 
 fn dl_start(src : Source, p : collections::OrderedMap[String, codec::Json], key : String, purpose : String, mime : String, answer : (Result[codec::Json, codec::Json]) -> Unit) -> Unit {
   let prev = downloads.intents.get(key)
-  let listed = signals::untracked(fn() { settings::items(src.topic("downloads", collections::ordered_map_new()).get().value, "downloads") })
+  let listed = signals::untracked(fn() { downloads_listed(src) })
   let can_merge = (prev is Some(old) && old.pending > 0) ||
-  collections::arr_iter(listed).any(fn(row) { settings::text(Some(row), "state") != "failed" && dl_intent_of_row(Some(row)) == key }) ||
+  downloads_any(listed, fn(row) { row.state != "failed" && dl_intent_of_row(row) == key }) ||
   collections::arr_iter(downloads.saving.keys()).any(fn(id) { downloads.saving.get(id) is Some(active) && active.intent_key == key })
   let it = match prev {
     Some(existing) if can_merge => existing
@@ -111,7 +122,7 @@ fn dl_start(src : Source, p : collections::OrderedMap[String, codec::Json], key 
 }
 
 struct Saving {
-  stamp : (String, Double)
+  stamp : (String, Int64)
   intent_key : String
   intent : Option[DownloadIntent]
   intent_seq : Int
@@ -279,29 +290,21 @@ fn downloads_index_for(v : Option[codec::Json]) -> Option[DownloadsIndex] {
       return Some(entry)
     }
   }
-  let by_drive : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-  let by_file : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-  for d in settings::items(v, "downloads") {
-    let opt = Some(d)
-    let station = settings::text(opt, "station")
-    if settings::field(opt, "root") is Some(_) {
-      let dk = dl_key3(station, settings::text(opt, "root"), settings::text(opt, "path"))
-      if !collections::ordered_map_contains_mapkey(by_drive, dk) {
-        by_drive.set(dk, d)
-      }
+  let by_drive : collections::OrderedMap[String, core_bus::TypedDownload] = collections::ordered_map_new()
+  let by_file : collections::OrderedMap[String, core_bus::TypedDownload] = collections::ordered_map_new()
+  let keeping_by_file : collections::OrderedMap[String, core_bus::TypedKeeping] = collections::ordered_map_new()
+  let (listed, keeping) = downloads_view_of(v)
+  // (the first of a key stands: the newest)
+  for i in 0..<listed.length() {
+    let d = listed[listed.length() - 1 - i]
+    if d.root is Some(root) && root != "" {
+      by_drive.set(dl_key3(d.station, root, d.path.unwrap_or("")), d)
     }
-    let fk = dl_key3(station, settings::text(opt, "key"), settings::text(opt, "name"))
-    if !collections::ordered_map_contains_mapkey(by_file, fk) {
-      by_file.set(fk, d)
-    }
+    by_file.set(dl_key3(d.station, d.key.unwrap_or(""), d.name), d)
   }
-  let keeping_by_file : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-  for k in settings::items(v, "keeping") {
-    let opt = Some(k)
-    let fk = dl_key3(settings::text(opt, "station"), settings::text(opt, "key"), settings::text(opt, "name"))
-    if !collections::ordered_map_contains_mapkey(keeping_by_file, fk) {
-      keeping_by_file.set(fk, k)
-    }
+  for i in 0..<keeping.length() {
+    let k = keeping[keeping.length() - 1 - i]
+    keeping_by_file.set(dl_key3(k.station, k.key.unwrap_or(""), k.name), k)
   }
   let built = DownloadsIndex::{ raw: raw, by_drive: by_drive, by_file: by_file, keeping_by_file: keeping_by_file }
   if downloads.index_cache.length() == 0 {
@@ -319,7 +322,7 @@ fn downloads_index_for(v : Option[codec::Json]) -> Option[DownloadsIndex] {
 
 ///|
 /// The core's download of a file or folder of a station's drive while it is listed; None when there is none.
-pub fn download_of_drive(src : Source, station : String, root : String, path : String) -> Option[codec::Json] {
+pub fn download_of_drive(src : Source, station : String, root : String, path : String) -> Option[core_bus::TypedDownload] {
   let snap = src.topic("downloads", collections::ordered_map_new()).get()
   match downloads_index_for(snap.value) {
     Some(idx) => collections::ordered_map_get_mapkey(idx.by_drive, dl_key3(station, root, path))
@@ -336,8 +339,9 @@ pub fn download_retry(src : Source, id : String) -> Unit {
 ///|
 /// The core's download `id` called off: stopped, what was fetched of it let go.
 pub fn download_cancel(src : Source, id : String) -> Unit {
-  for row in settings::items(src.topic("downloads", collections::ordered_map_new()).get().value, "downloads") {
-    if settings::text(Some(row), "id") == id { downloads.intents.remove(dl_intent_of_row(Some(row))) }
+  let listed = downloads_listed(src)
+  for row in listed {
+    if row.id == id { downloads.intents.remove(dl_intent_of_row(row)) }
   }
   if downloads.saving.get(id) is Some(active) {
     downloads.intents.remove(active.intent_key)
@@ -350,11 +354,8 @@ pub fn download_cancel(src : Source, id : String) -> Unit {
       None => {
         c.cancelled.push(id)
         // A cancel can race the reply of download.saved or download.start.
-        for row in settings::items(src.topic("downloads", collections::ordered_map_new()).get().value, "downloads") {
-          let d = Some(row)
-          if settings::text(d, "id") == id && video_download_key(d) == c.key {
-            video_copy_clear()
-          }
+        for row in listed {
+          if row.id == id && video_download_key(row) == c.key { video_copy_clear() }
         }
       }
     }
@@ -365,7 +366,7 @@ pub fn download_cancel(src : Source, id : String) -> Unit {
 ///|
 /// The core's download of that file while it is listed: its `progress` (0 to 1), `state`, `active` (not failed) and
 /// `statusText`; None when there is none.
-pub fn download_of(src : Source, station : String, key : String, name : String) -> Option[codec::Json] {
+pub fn download_of(src : Source, station : String, key : String, name : String) -> Option[core_bus::TypedDownload] {
   let snap = src.topic("downloads", collections::ordered_map_new()).get()
   match downloads_index_for(snap.value) {
     Some(idx) => collections::ordered_map_get_mapkey(idx.by_file, dl_key3(station, key, name))
@@ -377,7 +378,7 @@ pub fn download_of(src : Source, station : String, key : String, name : String) 
 /// What was opened of that file and let go, being brought after everything else (the core's `downloads`' `keeping`:
 /// client/core-ts fill.ts): its `progress`, `state` (going, yielding, waiting, queued), `statusText` and `id`; None
 /// while it is not.
-pub fn keeping_of(src : Source, station : String, key : String, name : String) -> Option[codec::Json] {
+pub fn keeping_of(src : Source, station : String, key : String, name : String) -> Option[core_bus::TypedKeeping] {
   let snap = src.topic("downloads", collections::ordered_map_new()).get()
   match downloads_index_for(snap.value) {
     Some(idx) => collections::ordered_map_get_mapkey(idx.keeping_by_file, dl_key3(station, key, name))
@@ -410,10 +411,26 @@ pub fn keeping_stop(src : Source, id : String) -> Unit {
 ///|
 /// What comes to this device from workspace `ws`'s stations (the `downloads` topic): its downloads (a chat's file, a
 /// drive's, a folder zipped), newest first, and what was opened and let go being brought, the one coming first.
-pub fn coming_of(src : Source, ws : String) -> (Array[codec::Json], Array[codec::Json]) {
-  let v = src.topic("downloads", collections::ordered_map_new()).get().value
-  let mine = fn(d : codec::Json) { settings::text(Some(d), "station").starts_with(ws + "/") }
-  (collections::arr_filter(settings::items(v, "downloads"), mine), collections::arr_filter(settings::items(v, "keeping"), mine))
+pub fn coming_of(src : Source, ws : String) -> (Array[core_bus::TypedDownload], Array[core_bus::TypedKeeping]) {
+  let (listed, keeping) = downloads_view_of(src.topic("downloads", collections::ordered_map_new()).get().value)
+  let mine : Array[core_bus::TypedDownload] = []
+  let brought : Array[core_bus::TypedKeeping] = []
+  for d in listed {
+    if d.station.starts_with(ws + "/") { mine.push(d) }
+  }
+  for k in keeping {
+    if k.station.starts_with(ws + "/") { brought.push(k) }
+  }
+  (mine, brought)
+}
+
+///|
+/// How far a file on its way here has come (0 to 1): its download, else its being brought; None where it is neither.
+pub fn coming_part(src : Source, station : String, key : String, name : String) -> Option[Double] {
+  match download_of(src, station, key, name) {
+    Some(d) if d.active => Some(d.progress)
+    _ => collections::opt_map(keeping_of(src, station, key, name), fn(k) { k.progress })
+  }
 }
 
 ///|
@@ -423,22 +440,21 @@ pub fn downloads_frame(c : ui::Ctx, src : Source) -> Unit {
     downloads.unread = 0
     toast_later(sf::t("android-chat.file.saveFailed"))
   }
-  let listed = settings::items(src.topic("downloads", collections::ordered_map_new()).get().value, "downloads")
+  let listed = downloads_listed(src)
   // (taken once the frame's builds are over: every build works it out alike from the list)
   c.after_build("downloads-take", fn() { take_ready(src, listed) })
 }
 
 ///|
 /// Each download of `listed` all here taken (once) and saved.
-fn take_ready(src : Source, listed : Array[codec::Json]) -> Unit {
+fn take_ready(src : Source, listed : ImmArray[core_bus::TypedDownload]) -> Unit {
   video_copy_check(listed)
   let held : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  let ready : collections::OrderedMap[String, Double] = collections::ordered_map_new()
+  let ready : collections::OrderedMap[String, Int64] = collections::ordered_map_new()
   for d in listed {
-    held.set(dl_intent_of_row(Some(d)), true)
-    let state = settings::text(Some(d), "state")
-    if state == "ready" || state == "saving" {
-      ready.set(settings::text(Some(d), "id"), settings::number(Some(d), "startedAt"))
+    held.set(dl_intent_of_row(d), true)
+    if d.state == "ready" || d.state == "saving" {
+      ready.set(d.id, d.started_at)
     }
   }
   // The id can be reused. Invalidate the old callbacks before taking a
@@ -460,7 +476,7 @@ fn take_ready(src : Source, listed : Array[codec::Json]) -> Unit {
         // Another window may have cancelled it. Preserve a retry or a new start.
         if active.intent is Some(captured) && downloads.intents.get(active.intent_key) is Some(intent) &&
         physical_equal(intent, captured) && intent.seq == active.intent_seq && intent.pending == 0 &&
-        !collections::arr_iter(listed).any(fn(row) { settings::text(Some(row), "id") == id }) {
+        !downloads_any(listed, fn(row) { row.id == id }) {
           downloads.intents.remove(active.intent_key)
         }
         gone.push(id)
@@ -472,9 +488,8 @@ fn take_ready(src : Source, listed : Array[codec::Json]) -> Unit {
     downloads.saving.remove(id)
   }
   for d in listed {
-    let d = Some(d)
-    let id = settings::text(d, "id")
-    if settings::text(d, "state") != "ready" || collections::ordered_map_contains_mapkey(downloads.saving, id) {
+    let id = d.id
+    if d.state != "ready" || collections::ordered_map_contains_mapkey(downloads.saving, id) {
       continue
     }
     let intent_key = dl_intent_of_row(d)
@@ -486,31 +501,21 @@ fn take_ready(src : Source, listed : Array[codec::Json]) -> Unit {
     let active = Saving::{ stamp: download_stamp(d), intent_key: intent_key, intent: intent, intent_seq: intent_seq, live: true, partial_keep: None, partial_install: None, partial_share: None }
     downloads.saving.set(id, active)
     // The station's stored name can have an upload timestamp; the core's title is the sender's filename.
-    let title = settings::text(d, "title")
-    let (name, size) = (if title == "" { settings::text(d, "name") } else { title }, settings::number(d, "size"))
-    let is_zip = settings::flag(d, "zip")
-    let is_drive = settings::field(d, "root") is Some(_)
-    let station = settings::text(d, "station")
-    let key = settings::text(d, "key")
-    let root = settings::text(d, "root")
-    let path = settings::text(d, "path")
-    let stored = settings::text(d, "name")
+    let name = if d.title == "" { d.name } else { d.title }
     (src.call)("download.take", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id))])), fn(r) {
       guard active.live else { return }
       match r {
         Ok(a) if settings::flag(Some(a), "taken") => {
-          let saved_key = if is_zip {
-            ""
-          } else if is_drive {
-            saved_key_drive(station, root, path, settings::number(Some(a), "mtime"))
-          } else {
-            saved_key_chat(station, key, stored)
+          let saved_key = match d.root {
+            _ if d.zip => ""
+            Some(root) if root != "" => saved_key_drive(d.station, root, d.path.unwrap_or(""), settings::number(Some(a), "mtime"))
+            _ => saved_key_chat(d.station, d.key.unwrap_or(""), d.name)
           }
-          let purpose = settings::text(d, "purpose")
+          let purpose = d.purpose.unwrap_or("")
           let wanted = downloads.intents.get(active.intent_key).unwrap_or(dl_intent(purpose))
           // A save resumed on startup can acquire a transient action before take.
           if purpose == "" || purpose == "save" { wanted.save = true }
-          save_download(src, id, name, size, saved_key, active, wanted)
+          save_download(src, id, name, d.size.to_double(), saved_key, active, wanted)
         }
         Ok(_) => video_copy_saved(active.stamp, "")
         Err(_) => {

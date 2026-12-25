@@ -52,8 +52,9 @@ fn StationEvents::apply_sse_thread(
         if replaced.length() - first == entries.length() { return sql::SqlResult::Ok(1) }
       }
       let mut updated_via_after = false
-      if self.viewer_email.length() > 0 {
-        match thread_after(before_view, entries, self.viewer_email) {
+      let me = self.answered_as()
+      if me.length() > 0 {
+        match thread_after(before_view, entries, me) {
           Some(next_view) => {
             if protocol::json_equal(before_view, next_view) {
               updated_via_after = true
@@ -411,20 +412,22 @@ fn StationEvents::apply_sse_job(
 ) -> sql::SqlResult[Int] {
   let jid = match j_id_text(payload, "id") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
   let sess = match j_opt_str(payload, "session") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
-  // (in place in its session's detail first, as `onJob` puts it, held over or not: as a list carries it, `job_listed`)
-  let listed = job_listed(payload)
-  match store::session_detail_job_in_burst(b, self.station, sess, listed) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(true) => (self.on_job_detail)(sess)
-    sql::SqlResult::Ok(false) => ()
-  }
   let st = j_str(payload, "state")
   let open = st == "running" || (st == "paused" && j_str(payload, "kind") == "schedule") || (st == "exited" && !j_is_null_or_absent(payload, "port"))
-  let existing = match store::row_typed(b.db, "SELECT ord, json, chat, open FROM job WHERE station = ? AND id = ?", [sql::SqlParam::Text(self.station), sql::SqlParam::Text(jid)], fn(r : sql::SqlRow) -> (Double, String, Option[String], Int) {
-    (r.col_double(0), r.col_text(1), r.col_opt_text(2), r.col_int(3))
+  let existing = match store::row_typed(b.db, "SELECT ord, json, chat, open, session FROM job WHERE station = ? AND id = ?", [sql::SqlParam::Text(self.station), sql::SqlParam::Text(jid)], fn(r : sql::SqlRow) -> store::JobRowHeld {
+    store::JobRowHeld::{ ord: r.col_double(0), json: r.col_text(1), chat: r.col_opt_text(2), open: r.col_int(3) == 1, session: r.col_opt_text(4) }
   }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(found) => found
+  }
+  let raw = base_codec::json_stringify(payload)
+  // (in place in its session's detail first, as `onJob` puts it, held over or not: as a list carries it, `job_listed`;
+  // where that is just what the job's open row holds after, the detail reads it there)
+  let listed = job_listed(payload)
+  match store::session_detail_job_in_burst(b, self.station, sess, listed, open_row=open && base_codec::json_stringify(listed) == raw) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(true) => (self.on_job_detail)(sess)
+    sql::SqlResult::Ok(false) => ()
   }
   // One over that was never held here is written only while its card is shown (`putJob`'s `keepClosed`, `jobShown`):
   // of hundreds of stations' short jobs in the background, none of which any page shows, each was a row and a write.
@@ -432,27 +435,17 @@ fn StationEvents::apply_sse_job(
   if !open && existing.is_none() && !shown(self.station, jid) {
     return sql::SqlResult::Ok(0)
   }
-  let now_open = if open { 1 } else { 0 }
-  let ord = match existing { Some(r) => r.0; None => 0.0 }
-  let chat = match existing { Some(r) => r.2; None => None }
-  let raw = base_codec::json_stringify(payload)
+  let ord = match existing { Some(r) => r.ord; None => 0.0 }
+  let chat = match existing { Some(r) => r.chat; None => None }
   let unchanged = match existing {
-    Some(r) => r.1 == raw && r.3 == now_open
+    Some(r) => r.json == raw && r.open == open && r.session == Some(sess)
     None => false
   }
   if !unchanged {
     if !open {
       self.closed_jobs.wrote(1)
     }
-    match b.run_typed(sql_job_upsert(), params=[
-      sql::SqlParam::Text(self.station),
-      sql::SqlParam::Text(jid),
-      sql::SqlParam::Text(sess),
-      sql::SqlParam::Int(now_open),
-      sql::SqlParam::Double(ord),
-      match chat { Some(c) => sql::SqlParam::Text(c); None => sql::SqlParam::Null },
-      sql::SqlParam::Text(raw),
-    ]) {
+    match store::job_put_in_burst(b, self.station, jid, Some(sess), open, ord, chat, raw, existing) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
@@ -730,10 +723,7 @@ fn StationEvents::apply_one_sse_event_untimed(
       }
       _ => ()
     }
-    match b.run_typed("DELETE FROM job WHERE station = ? AND id = ?", params=[
-      sql::SqlParam::Text(self.station),
-      sql::SqlParam::Text(jid),
-    ]) {
+    match store::job_out_in_burst(b, self.station, jid) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => {
         staged_job_ops.push(StagedJobOp::Remove(jid))
@@ -770,16 +760,16 @@ fn overview_changed(station : String) -> CoreEvent {
 }
 
 fn StationEvents::overview_sync_scope(self : StationEvents) -> String {
-  "v1\u{0}" + self.viewer_email + "\u{0}" + present::supported_runtimes_header() + "\u{0}1"
+  "v1\u{0}" + se_ascii_lower(self.answered_as()) + "\u{0}" + present::supported_runtimes_header() + "\u{0}1"
 }
 
 fn StationEvents::marks_sync_scope(self : StationEvents, viewer_email : String) -> String {
   // A v1 cache can have the current ETag but no pinFolders. Fetch all marks once.
-  "v2\u{0}" + viewer_email
+  "v2\u{0}" + se_ascii_lower(viewer_email)
 }
 
 fn StationEvents::shared_sync_scope(self : StationEvents, viewer_email : String, selves : Array[String]) -> String {
-  "v2\u{0}" + viewer_email + "\u{0}" + selves.join(",") + "\u{0}" + self.shared_lang + "\u{0}" + present::supported_runtimes_header()
+  "v2\u{0}" + se_ascii_lower(viewer_email) + "\u{0}" + selves.join(",") + "\u{0}" + self.shared_lang + "\u{0}" + present::supported_runtimes_header()
 }
 
 fn StationEvents::write_overview_as(
@@ -1249,7 +1239,7 @@ fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, at
         self.overview_refused = None
         // (by the tag kept, the row says all of it; by the one held, the row and what is held over it do)
         if asked_tag is Some((_, false)) { self.overview_unchanged() }
-        self.rd.held.heard_whole(self.db.id, self.station)
+        self.rd.held.heard_whole(self.db.id, self.station, self.answered_as())
         self.overview_answered(read.seq)
         self.read_overview_unread()
       }
@@ -1352,7 +1342,7 @@ fn StationEvents::finish_overview_read(self : StationEvents, fs : Array[(String,
   }) {
     sql::SqlResult::Ok(n) => {
       self.woke.overview_commit_gen += 1
-      self.rd.held.heard_whole(self.db.id, self.station)
+      self.rd.held.heard_whole(self.db.id, self.station, self.answered_as())
       match applied {
         Some(seq) if clean && seq > self.overview_read_done => self.overview_read_done = seq
         _ => ()

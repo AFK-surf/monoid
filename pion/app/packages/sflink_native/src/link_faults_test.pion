@@ -1,0 +1,241 @@
+// monoid.link's faults as this device keeps and tells them: once, of the account and under the person's word on reports
+// they came in, in fixed words and numbers alone.
+
+import "codec"
+import "collections"
+import "fs"
+import "link_runtime"
+import "link_ui"
+import "sfbase"
+import "sffixture"
+import "signals"
+
+fn lft_must(ok : Bool, msg : String) -> Unit {
+  if !ok { panic("monoid.link faults test failed: " + msg) }
+}
+
+/// A start of the app: nothing in memory, the file as it is.
+fn lft_started(w : World, dir : String, account : String) -> Unit {
+  sl_faults.with_lock(fn(k : FaultKeeper) -> Unit {
+    k.on = None
+    k.account = ""
+    k.since = 0L
+    k.told_at = 0L
+    k.out = []
+  })
+  faults_allowed(w, dir, true)
+  faults_account(w, dir, account)
+}
+
+fn lft_dir(w : World, name : String) -> String { "/tmp/sflink-faults-" + name + "-" + clock_now_ms(w).to_string() }
+
+fn lft_file(w : World, dir : String) -> String {
+  match fs::read_file(w, faults_path(dir)) { Ok(b) => b.to_string(), Err(_) => "" }
+}
+
+fn lft_down(w : World, dir : String, at : Int64, phase : link_runtime::LinkFaultAt, why : link_runtime::LinkFaultWhy, code : Int, up_ms : Int64, before : Int) -> Unit {
+  let f = link_runtime::LinkFault::{ at_ms: at, up_ms, phase, why, code }
+  link_fault_heard(w, dir, link_runtime::LinkConnEvent::Down(f, before), fn() { panic("a fault tells nothing") })
+}
+
+/// What is told as the connection is let in at `at`.
+fn lft_up(w : World, dir : String, at : Int64, before : Int) -> Array[String] {
+  let mut told = 0
+  link_fault_heard(w, dir, link_runtime::LinkConnEvent::Up(at, before), fn() { told += 1 })
+  let lines = faults_taken()
+  lft_must((told == 1) == (lines.length() > 0), "told as there is something: \{told}, " + lines.join(" | "))
+  lines
+}
+
+fn lft_reset(w : World, dir : String, at : Int64) -> Unit {
+  lft_down(w, dir, at, link_runtime::LinkFaultAt::Read, link_runtime::LinkFaultWhy::Reset, 54, 61000L, 0)
+}
+
+test "a connection that went before the app was closed is told as the next one is let in, once" (w : World) {
+  let dir = lft_dir(w, "closed")
+  let now = clock_now_ms(w)
+  lft_started(w, dir, "sub-lin")
+  lft_reset(w, dir, now)
+  lft_reset(w, dir, now + 5000L)
+  lft_down(w, dir, now + 6000L, link_runtime::LinkFaultAt::Connect, link_runtime::LinkFaultWhy::Dns, 8, 0L, 0)
+  lft_must(faults_taken().length() == 0 && lft_file(w, dir) != "", "kept, not told")
+  lft_started(w, dir, "sub-lin")
+  let lines = lft_up(w, dir, now + 9000L, 0)
+  lft_must(
+    lines.join("|") == "phase=read why=reset code=54 first=\{now} last=\{now + 5000L} up_ms=61000 times=2|phase=connect why=dns code=8 first=\{now + 6000L} last=\{now + 6000L} up_ms=0 times=1",
+    lines.join("|"),
+  )
+  lft_must(lft_file(w, dir) == "", "gone as it is told")
+  lft_must(lft_up(w, dir, now + 9500L, 0).length() == 0, "told once")
+  lft_started(w, dir, "sub-lin")
+  lft_must(lft_up(w, dir, now + 9900L, 0).length() == 0, "nor by the next start")
+  let _ = fs::remove_dir(w, dir)
+}
+
+test "another account, or nobody signed in, has nothing of the one before" (w : World) {
+  let dir = lft_dir(w, "accounts")
+  let now = clock_now_ms(w)
+  for next in ["sub-maya", ""] {
+    lft_started(w, dir, "sub-lin")
+    lft_reset(w, dir, now)
+    lft_must(lft_file(w, dir) != "", "kept")
+    faults_account(w, dir, next)
+    lft_must(lft_file(w, dir) == "", "gone at once as the account leaves for '" + next + "'")
+    // (one of the account before, heard late)
+    lft_reset(w, dir, now - 1000L)
+    faults_account(w, dir, "sub-maya")
+    lft_must(lft_up(w, dir, clock_now_ms(w), 0).length() == 0, "nothing told as '" + next + "'")
+  }
+  // (it changed while the plugin was closed, which tells it of no account)
+  lft_started(w, dir, "sub-lin")
+  lft_reset(w, dir, now)
+  lft_started(w, dir, "sub-maya")
+  lft_must(lft_up(w, dir, now + 1L, 0).length() == 0, "a file of another account's is not read")
+  // what was taken to be told goes too, where the account leaves before it is
+  lft_started(w, dir, "sub-lin")
+  lft_reset(w, dir, now)
+  lft_must(faults_to_tell(w, dir, false), "there is some to tell")
+  faults_account(w, dir, "sub-maya")
+  lft_must(faults_taken().length() == 0, "not under the next account")
+  let _ = fs::remove_dir(w, dir)
+}
+
+test "with reports off nothing is kept, what was goes at once, and nothing from then is told once they are on" (w : World) {
+  let dir = lft_dir(w, "reports")
+  let now = clock_now_ms(w)
+  lft_started(w, dir, "sub-lin")
+  lft_reset(w, dir, now)
+  lft_must(lft_file(w, dir) != "", "kept")
+  faults_allowed(w, dir, false)
+  lft_must(lft_file(w, dir) == "", "gone at once")
+  lft_reset(w, dir, now + 1L)
+  lft_must(lft_file(w, dir) == "" && lft_up(w, dir, now + 2L, 3).length() == 0 && lft_file(w, dir) == "", "nothing written while off")
+  faults_allowed(w, dir, true)
+  lft_reset(w, dir, now - 1L)
+  lft_must(lft_up(w, dir, clock_now_ms(w), 0).length() == 0, "nothing of while they were off")
+  lft_reset(w, dir, clock_now_ms(w) + 1L)
+  lft_must(lft_up(w, dir, clock_now_ms(w) + 2L, 0).length() == 1, "kept again")
+  // before the settings are read nothing is kept, and what was stays
+  lft_started(w, dir, "sub-lin")
+  lft_reset(w, dir, clock_now_ms(w))
+  let kept = lft_file(w, dir)
+  sl_faults.with_lock(fn(k : FaultKeeper) -> Unit { k.on = None })
+  lft_reset(w, dir, clock_now_ms(w))
+  lft_must(kept != "" && lft_file(w, dir) == kept, "as it was")
+  // off as the app starts: what an earlier run left goes
+  faults_allowed(w, dir, false)
+  lft_must(lft_file(w, dir) == "", "gone as the settings are read")
+  let _ = fs::remove_dir(w, dir)
+}
+
+test "alike ones are counted as one, and those past the most and of a full channel are told as missing" (w : World) {
+  let dir = lft_dir(w, "most")
+  let now = clock_now_ms(w)
+  lft_started(w, dir, "sub-lin")
+  for turn in 0..<3 {
+    for code in 0..<35 {
+      lft_down(w, dir, now + turn.to_int64(), link_runtime::LinkFaultAt::Read, link_runtime::LinkFaultWhy::WsClose, 4000 + code, 10L, if turn == 0 && code == 0 { 2 } else { 0 })
+    }
+  }
+  // the plugin's own sink, its channel full
+  let events : Channel[link_runtime::LinkConnEvent] = Channel::new(1)
+  let sink = link_runtime::ConnLogSink::new(Some(events))
+  for _ in 0..<5 { sink.emit_down(link_runtime::LinkFault::{ at_ms: now, up_ms: 0L, phase: link_runtime::LinkFaultAt::Read, why: link_runtime::LinkFaultWhy::WsClose, code: 4000 }) }
+  match events.recv() { Some(e) => link_fault_heard(w, dir, e, fn() { () }), None => panic("one was taken") }
+  sink.emit_up(now + 10L)
+  let mut lines : Array[String] = []
+  match events.recv() { Some(e) => link_fault_heard(w, dir, e, fn() { lines = faults_taken() }), None => panic("let in") }
+  lft_must(lines.length() == FAULTS_MOST, "\{lines.length()} rows")
+  // (three past the most, three times, two the first came with word of, and four the channel had no room for)
+  lft_must(lines[0] == "phase=read why=ws_close code=4000 first=\{now} last=\{now + 2L} up_ms=10 times=4 dropped=15", lines[0])
+  lft_must(lines[1].ends_with("code=4001 first=\{now} last=\{now + 2L} up_ms=10 times=3"), lines[1])
+  let _ = fs::remove_dir(w, dir)
+}
+
+test "an identity that did not come is kept as a fault of the connection is, by a fixed word and never the core's own" (w : World) {
+  let dir = lft_dir(w, "login")
+  let dir_c = dir + "\u{0}"
+  pion_sflink_set_data_dir(str_data_ptr(dir_c))
+  let kept = dir + "/monoid-link"
+  lft_started(w, kept, "")
+  let answer : signals::Ref[Result[codec::Json, codec::Json]] = signals::ref_new(Ok(codec::Json::Null))
+  let said : Array[String] = []
+  sl_ui_src.v = Some(sfbase::Source::{ ..sffixture::fixture("home"), call: fn(name, params, done) {
+    if name == "client.error" { said.push(params.stringify()) } else { done(answer.v) }
+  } })
+  sl_state.with_lock(fn(st : SflinkState) -> Unit {
+    st.world = Some(w)
+    st.coord = st.coord.enable()
+  })
+  sflink_account_changed("sub-lin", "Lin", "Lin")
+  let host = make_embedded_host(None)
+  let ask = fn(again : Bool) {
+    (host.request_monoid_identity_token)("nonce-secret", fn(_) { () })
+    handle_auth_post(identity_ask_body(ida_waiting().1, "nonce-secret", again), None)
+  }
+  let refused = fn(code : String) {
+    answer.v = Err(codec::Json::Object(collections::ordered_map_from_array([
+      ("code", codec::Json::String(code)), ("message", codec::Json::String("lin@example.com at https://cloud.example.com refused")),
+    ])))
+  }
+  // asked once more by itself: no fault yet
+  refused("auth_stale")
+  ask(false)
+  lft_must(lft_file(w, kept) == "", "the first is asked again: " + lft_file(w, kept))
+  ask(true)
+  for code in ["http_503", "http_503", "some_code_of_lin"] { refused(code); ask(false) }
+  let text = lft_file(w, kept)
+  for never in ["nonce", "example.com", "some_code", "refused"] { lft_must(!text.contains(never), "'" + never + "' is kept: " + text) }
+  // one that comes says the network is there: told, though monoid.link was not reached
+  answer.v = Ok(codec::Json::Object(collections::ordered_map_from_array([("identity_token", codec::Json::String("id-secret"))])))
+  ask(false)
+  lft_must(said.length() == 3 && lft_file(w, kept) == "", "each told, and gone: " + said.join(" | "))
+  for part in [("why=stale code=0", 0), ("why=http_status code=503", 1), ("why=unknown code=0", 2)] {
+    lft_must(said[part.1].contains("\"source\":\"monoid_link\"") && said[part.1].contains("phase=login_token " + part.0) && said[part.1].contains(" up_ms=0 "), said[part.1])
+  }
+  lft_must(said[1].contains("times=2"), said[1])
+  for line in said { lft_must(!line.contains("secret") && !line.contains("sub-lin"), line) }
+  // but not each time, where it goes on
+  refused("host")
+  ask(false)
+  answer.v = Ok(codec::Json::Object(collections::ordered_map_from_array([("identity_token", codec::Json::String("id-secret"))])))
+  ask(false)
+  lft_must(said.length() == 3 && lft_file(w, kept) != "", "kept for a while")
+  lft_must(lft_up(w, kept, clock_now_ms(w), 0).length() == 1, "or till monoid.link is reached")
+  // the account left, or the plugin closed, while its answer is awaited: no fault
+  let late : signals::Ref[Option[(Result[codec::Json, codec::Json]) -> Unit]] = signals::ref_new(None)
+  sl_ui_src.v = Some(sfbase::Source::{ ..sffixture::fixture("home"), call: fn(_name, _params, done) { late.v = Some(done) } })
+  for leave in [fn() { sflink_account_changed("sub-maya", "Maya", "Maya") }, shutdown] {
+    ask(false)
+    leave()
+    match late.v { Some(done) => done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("host"))])))), None => panic("asked") }
+    lft_must(lft_file(w, kept) == "", "nothing kept: " + lft_file(w, kept))
+  }
+  sflink_account_changed("", "", "")
+  sl_ui_src.v = None
+  pion_sflink_set_data_dir(str_data_ptr("\u{0}"))
+  let _ = fs::remove_dir(w, dir)
+}
+
+test "a sign in to monoid.link that cannot reach it comes through the runtime's own log" (w : World) {
+  let dir = lft_dir(w, "runtime")
+  let _ = link_runtime::ensure_private_dir(w, dir)
+  lft_started(w, dir, "sub-lin")
+  let events : Channel[link_runtime::LinkConnEvent] = Channel::new(64)
+  let host = link_ui::LinkPluginHost::{
+    ..make_embedded_host(None),
+    monoid_account_sub: fn() { "sub-lin" },
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    let (worker, handle) = link_runtime::start_link_plugin_runtime(
+      w, s, host, dir, "http://127.0.0.1:9", "", default_server_url="http://127.0.0.1:9", keys=link_runtime::KeyStore::InFiles, conn_log=Some(events),
+    )
+    let _ = worker.send(link_ui::Cmd::ExchangeMonoidIdentity("id-secret", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"))
+    match events.recv() { Some(e) => link_fault_heard(w, dir, e, fn() { panic("not let in") }), None => panic("nothing came") }
+    handle.shutdown()
+  })
+  let text = lft_file(w, dir)
+  lft_must(text.contains("\"phase\":\"login_exchange\",\"why\":\"refused\"") && !text.contains("127.0.0.1") && !text.contains("id-secret"), text)
+  events.close()
+  let _ = fs::remove_dir(w, dir)
+}

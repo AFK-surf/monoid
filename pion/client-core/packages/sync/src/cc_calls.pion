@@ -49,11 +49,15 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
       let previous = self.router.active_sub_topic(id)
       if topic.name == "archive" { self.archive_topics_moved(topic, opening=true) }
       let saved = self.profiles_yield_now
-      if previous.is_some() || !(topic.name == "profilesOverview" || (topic.name == "profiles" && topic.param("rows").is_none())) { self.profiles_yield_now = None }
+      let lists = topic.name == "profilesOverview" || (topic.name == "profiles" && topic.param("rows").is_none())
+      if previous.is_some() || !lists { self.profiles_yield_now = None }
       self.profiles_yielded = false
+      self.profiles_resume.asking = if lists { Some((id, topic.name, topic_scope(self, topic))) } else { None }
       let ev = self.router.handle(asked)
       self.profiles_yield_now = saved
+      self.profiles_resume.asking = None
       if self.profiles_yielded { let _ = self.router.handle(protocol::CoreRequest::Unsubscribe(id, true, false)); return None }
+      self.profiles_let_go(id)
       // (answered what was kept of the page let go of last: made again after, a background step of its own, never
       // on this message: `router_retained.pion`)
       match self.router.take_answered_retained() {
@@ -139,6 +143,10 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     Some(ev) => return Some(ev)
     None => ()
   }
+  match self.skip_modules_gate(id, call_name, params) {
+    Some(ev) => return Some(ev)
+    None => ()
+  }
   self.move_start_noted(id, call_name, params)
   // (under way on `doing` from here until it is answered, as its policy says: cc_call_doing.pion)
   self.begin_call_doing(id, call_name, params)
@@ -191,6 +199,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "rig.add" => return self.call_rig(id, call_name, params)
     "rig.revoke" => return self.call_rig(id, call_name, params)
     "rig.setOpen" => return self.call_rig(id, call_name, params)
+    "rig.setOffline" => return self.call_rig(id, call_name, params)
     "rig.setMode" => return self.call_rig(id, call_name, params)
     "rig.vouch" => return self.call_rig(id, call_name, params)
     "rig.setAutoUpdate" => return self.call_rig(id, call_name, params)

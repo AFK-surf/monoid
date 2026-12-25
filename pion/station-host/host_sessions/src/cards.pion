@@ -42,24 +42,24 @@ fn resolve_post_thread_id(db : sql_db::Db, session : String, to : String) -> Opt
   }
 }
 
-fn held_post_notice(db : sql_db::Db, run : Running, tid : Int64, address : String, id : String) -> PostGuard {
-  let times : Array[String] = []
-  for mark in run.unread_threads[tid] {
-    if !mark.letter {
-      match vibe_entry_ts(db, mark.thread, mark.n) {
-        Str(ts) => times.push(ts)
-        _ => ()
-      }
-    }
-  }
-  let when = if times.length() == 0 { "" } else { " (ts " + times.join(", ") + ")" }
-  let reason = "Not posted: unread messages arrived in " + address + when + ", and no state was recorded."
-  let next = if id == "" {
-    " Read them before posting. The draft limit was reached."
+// (what waits for the next turn, this one given nothing more, is told as that: conversations.ts `chatPost`)
+fn held_post_notice(owner : TurnOwner, session : String, unseen : Unseen, address : String, id : String) -> PostGuard {
+  let again = "call chat_post with "
+  let changed = changed_under_turn(owner, session).is_some()
+  let given_more = !changed && match owner.active.get(session) { Some(run) => run.steerable; None => true }
+  let words = if unseen.pending.length() > 0 && !given_more {
+    "Not posted: no state was recorded. Held as " + id + ". This turn cannot receive the pending messages in " + address + " (ts " + unseen.pending.join(", ") + ")" + (if changed { " during handover." } else { "." }) +
+    (if unseen.unread.length() == 0 { "" } else { " Read the messages already delivered (ts " + unseen.unread.join(", ") + ") in this turn." }) +
+    " Do not wait or retry here. Save your work safely and end this turn normally without claiming unfinished work is done." +
+    " In the next turn, reassess only after receiving and reading the new messages." +
+    " If the post still fits as written, " + again + "only to, send=\"" + id + "\" and any state for that turn. If the ID is gone or the post no longer fits, write a new post."
   } else {
-    " Held as " + id + ". After reading them, if the post still stands, call chat_post with to, send=\"" + id + "\" and any state for this turn, without rewriting the post. Otherwise post what fits now."
+    let times = unseen.all()
+    let when = if times.length() == 0 { "" } else { " (ts " + times.join(", ") + ")" }
+    "Not posted: unread messages arrived in " + address + when + ", and no state was recorded." +
+    " Held as " + id + ". After reading them, if the post still stands, " + again + "to, send=\"" + id + "\" and any state for this turn, without rewriting the post. Otherwise post what fits now."
   }
-  PostGuard::Immediate(text_result(reason + next, false))
+  PostGuard::Immediate(text_result(words, false))
 }
 
 fn hold_or_resolve_post(db : sql_db::Db, owner : TurnOwner, session : String, args : base_codec::Json, pre_staged : Option[PreStagedPost] = None) -> PostGuard {
@@ -70,25 +70,14 @@ fn hold_or_resolve_post(db : sql_db::Db, owner : TurnOwner, session : String, ar
   match owner.active.get(session) {
     Some(run) => {
       let target_tid = resolve_post_thread_id(db, session, field(args, "to").trim())
-      let should_hold = match target_tid {
-        Some(tid) => run.has_unread_in(tid)
-        None => false
-      }
-      if should_hold {
+      let unseen = match target_tid { Some(tid) => unseen_in(db, owner, session, tid, ANY_ENTRY); None => Unseen::none() }
+      if unseen.any() {
         // (a held post sent again before the message is read is held again under its own id: conversations.ts
         // `held.id ?? hold`; state fields are stripped on hold so releasing without `kind` never declares a state)
         let eff_send = match pre_staged { Some(ps) if ps.send_id != "" => ps.send_id; _ => send }
-        if eff_send != "" {
-          if !run.held.contains(eff_send) { return PostGuard::Immediate(text_result("unknown held post", true)) }
-          return held_post_notice(db, run, target_tid.unwrap_or(0L), field(args, "to").trim(), eff_send)
-        }
-        if run.held.length() >= 8 {
-          return held_post_notice(db, run, target_tid.unwrap_or(0L), field(args, "to").trim(), "")
-        }
-        run.next_held = run.next_held + 1
-        let id = "held-" + run.next_held.to_string()
-        run.held.set(id, strip_post_state_fields(args))
-        return held_post_notice(db, run, target_tid.unwrap_or(0L), field(args, "to").trim(), id)
+        if eff_send != "" && !run.held.contains(eff_send) { return PostGuard::Immediate(text_result("unknown held post", true)) }
+        let id = if eff_send != "" { eff_send } else { run.hold_post(args) }
+        return held_post_notice(owner, session, unseen, field(args, "to").trim(), id)
       }
       if let Some(ps) = pre_staged {
         if ps.send_id != "" {
@@ -144,7 +133,7 @@ fn clear_held_post_for_turn(owner : TurnOwner, session : String, turn_id : Strin
   if held_id == "" { return }
   match owner.active.get(session) {
     Some(run) if turn_id == "" || run.turn == turn_id => { let _ = run.held.remove(held_id) }
-    _ => ()
+    _ => drop_kept_held(owner, session, held_id)
   }
 }
 
@@ -239,6 +228,7 @@ fn dispatch_chat_post(
         on_rows=owner_rows_sink(owner),
         held_id=held_id.unwrap_or(""),
         active_turn_id=active_turn_id,
+        run_as=posts_as(owner, session),
       ) {
         Some(Some(res)) => {
           if !(prop(res, "isError") is Bool(true)) { clear_held_post(owner, session, held_id) }
@@ -458,6 +448,7 @@ fn close_card_in_tx_db_matched(db : sql_db::Db, tid_i64 : Int64, n_i64 : Int64, 
       None => return Err(reject("card does not offer that choice"))
     }
     if within is None && sched_card_ask(card) is Some(_) { return Err(reject("a scheduling policy is confirmed in the app alone")) }
+    if within is None && label_share_card_ask(card) is Some(_) { return Err(reject("a labels and shares change is confirmed in the app alone")) }
     if t.first("SELECT 1 FROM closed_cards WHERE thread=?1 AND n=?2", [id, n])?.is_some() { return Ok(("", matched_label, matched_id)) }
     if card_ended_after_in_tx(t, id, n)? { return Err(reject("the card has changed")) }
     let now = sql_db::int64_to_json(now_ms)
@@ -560,10 +551,18 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
     Some(c) => match sched_card_press(db, owner, words, c, press, label, option_id, now_ms) { PressRefused(rep) => return rep; PressTaken(p) => p }
     None => None
   }
+  // (a labels and shares change's: judged by who presses, made by its stations once the card closed: label_share_card.pion)
+  let label_card = label_share_card_at(db, tid_i64, n_i64)
+  let label_row = match label_card {
+    Some((ask, ts, c)) => match label_share_press(db, owner, words, ask, tid_i64, ts, c, press, label, option_id, now_ms) { Err(rep) => return rep; Ok(p) => p }
+    None => None
+  }
   let sched_kept : Array[SchedPolicy] = []
-  let within : Option[(sql_db::Db, Option[String]) -> Result[Unit, sql_db::SqlError]] = match (sched_card, sched_row) {
-    (Some(_), Some(p)) => Some(fn(t : sql_db::Db, matched : Option[String]) -> Result[Unit, sql_db::SqlError] { sched_card_decide(t, p, matched, viewer, now_ms, sched_kept) })
-    (Some(_), None) => Some(fn(_ : sql_db::Db, _ : Option[String]) -> Result[Unit, sql_db::SqlError] { Ok(()) })
+  let within : Option[(sql_db::Db, Option[String]) -> Result[Unit, sql_db::SqlError]] = match (sched_card, sched_row, label_card, label_row) {
+    (Some(_), Some(p), _, _) => Some(fn(t : sql_db::Db, matched : Option[String]) -> Result[Unit, sql_db::SqlError] { sched_card_decide(t, p, matched, viewer, now_ms, sched_kept) })
+    (Some(_), None, _, _) => Some(fn(_ : sql_db::Db, _ : Option[String]) -> Result[Unit, sql_db::SqlError] { Ok(()) })
+    (_, _, Some(_), Some((p, _))) => Some(fn(t : sql_db::Db, matched : Option[String]) -> Result[Unit, sql_db::SqlError] { label_share_decide(t, p, matched == Some("confirm"), viewer, now_ms) })
+    (_, _, Some(_), None) => Some(fn(_ : sql_db::Db, _ : Option[String]) -> Result[Unit, sql_db::SqlError] { Ok(()) })
     _ => None
   }
   let r = close_card_in_tx_db_matched(db, tid_i64, n_i64, label, viewer, now_ms, option_id, hooks=hooks, chosen_words=fn(label : String) -> String { words.tr("station.card.chosen", [("option", label)]) }, told=read, within=within)
@@ -585,9 +584,15 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
           if move_card_chosen(
             o.data, lang, c, viewer, kept_label, tid_i64, ts, matched_id,
             fn(sess : String, text : String) -> Unit { let _ = tell_agent(db, o, sess, text) },
-            fn(ws_id : String, to_id : String, to_name : String, sess : String, by : String, wait_busy : Bool) -> Result[Unit, String] {
+            fn(ws_id : String, to_id : String, to_name : String, sess : String, by : String, wait_busy : Bool, skip_modules : Array[String]) -> Result[Unit, String] {
               match o.moves {
-                Some(m) => m.confirm_whole_later(ws_id, to_id, to_name, sess, by, wait_busy=wait_busy)
+                Some(m) => m.confirm_whole_later(ws_id, to_id, to_name, sess, by, wait_busy=wait_busy, skip_modules=skip_modules)
+                None => Err("mover not available")
+              }
+            },
+            on_confirm_item=fn(ws_id : String, to_name : String, sess : String, by : String, back : Bool, body : String) -> Result[Unit, String] {
+              match o.moves {
+                Some(m) => m.confirm_item_later(ws_id, to_name, sess, by, back, body)
                 None => Err("mover not available")
               }
             },
@@ -598,6 +603,7 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
         _ => ()
       }
       match sched_row { Some(p) if card_ts != "" => sched_card_done(db, owner, read, press, p, matched_id, viewer, sched_kept); _ => () }
+      match label_row { Some((p, _)) if card_ts != "" => label_share_done(w, db, owner, p, matched_id == Some("confirm"), viewer); _ => () }
       if card_ts != "" {
         // (in a connect plugin's thread its plugin is told the choice: plugin_connect_peer.pion)
         match owner { Some(o) => plugin_card_answered(db, home_workspace(w, o.data).unwrap_or(""), tid_i64, n_i64, kept_label); None => () }
@@ -621,9 +627,9 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
         }
       }
       said_coded(words, 409, "station.admin.waitChanged")
-    } else if sched_card.is_some() {
+    } else if sched_card.is_some() || label_card.is_some() {
       // (nothing was closed nor kept: the card can be pressed again)
-      io_eprintln(w, "scheduling: a proposal not saved: " + err.message)
+      io_eprintln(w, (if label_card.is_some() { "label share" } else { "scheduling" }) + ": a proposal not saved: " + err.message)
       said_coded(words, 500, "station.refused.scheduling.notSaved")
     } else {
       said(409, err.message)

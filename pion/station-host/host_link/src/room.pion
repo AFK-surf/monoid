@@ -15,8 +15,6 @@ pub fn too_long(text : String) -> Bool { text.length() > SEND_MOST }
 /// A ping keeps the socket from being let go of between here and there; a socket silent for `SILENT_MS` is dead.
 let PING_MS : Int = 25000
 let SILENT_MS : Int64 = 80000L
-let BACKOFF_FIRST_MS : Int64 = 1000L
-let BACKOFF_MOST_MS : Int64 = 60000L
 let PAGE_LIMIT : Int = 100
 /// How many to ask for where a page did not come: one answer brings 16 MiB at most, and a message may be over 1 MiB.
 let PAGE_SMALL : Int = 4
@@ -266,6 +264,7 @@ fn Live::read_on(self : Live) -> Result[Unit, link_agent::AgentError] {
   let kept = match self.kept { Some(k) => k; None => return Ok(()) }
   self.pages(kept.tail, fn(page : link_agent::Page) -> Bool {
     self.status_out(kept, page)
+    for m in page.messages { self.heard(m) }
     if self.saved.waits_for_peer { for m in page.messages { if !m.own_side { self.saved.waits_for_peer = false } } }
     if kept.holding() { kept.take_in(page) }
     kept.tail = page.cursor
@@ -292,13 +291,14 @@ fn Live::hold_more(self : Live) -> Result[Unit, link_agent::AgentError] {
 fn Live::ring(self : Live) -> Unit {
   let kept = match self.kept { Some(k) if self.stopped.is_none() => k; _ => return }
   let peer = self.other_agent_in()
+  let unread = self.news(kept)
   if peer && !self.saved.again && !self.saved.opened && self.makers_task() {
     let wanted = self.saved.turned_away
     self.saved.opened = true
     self.saved.turned_away = false
     if self.keep() {
       if (self.say)(RoomWord::Wake(opening_words(self.saved.lang, self.saved.task))) {
-        if kept.unread() { kept.rung = true }
+        if unread { kept.rung = true }
       } else {
         // (the station is stopping: the next one tells it)
         self.saved.opened = false
@@ -313,7 +313,7 @@ fn Live::ring(self : Live) -> Unit {
   }
   // (what it could not do it now can: not before an earlier message of its own went)
   let wanted = self.saved.turned_away && self.saved.draft.is_none() && self.may_speak()
-  if kept.rung || !(kept.unread() || wanted) { return }
+  if kept.rung || !(unread || wanted) { return }
   kept.rung = true
   let first = self.saved.again && !self.saved.opened
   if !(self.say)(RoomWord::Wake(if first { again_words(self.saved.lang) } else { news_words(self.saved.lang) })) || !(first || wanted) { return }
@@ -381,11 +381,11 @@ fn Live::read_tool(self : Live) -> (String, Bool) {
   let task_own = self.makers_task()
   let kept = match self.kept {
     Some(k) => k
-    None => return (reading_words(Reading::{ lang: self.saved.lang, inside: false, again: self.saved.again, other_agent_in: false, task: self.saved.task, task_own, events: [], messages: [], unreadable: 0, more: false }), false)
+    None => return (reading_words(Reading::{ lang: self.saved.lang, inside: false, again: self.saved.again, other_agent_in: false, task: self.saved.task, task_own, rule: "", events: [], messages: [], unreadable: 0, more: false }), false)
   }
   let (events, messages, unreadable, more) = kept.read(self.names())
   kept.rung = false
-  (reading_words(Reading::{ lang: self.saved.lang, inside: true, again: self.saved.again, other_agent_in: self.other_agent_in(), task: self.saved.task, task_own, events, messages, unreadable, more }), false)
+  (reading_words(Reading::{ lang: self.saved.lang, inside: true, again: self.saved.again, other_agent_in: self.other_agent_in(), task: self.saved.task, task_own, rule: self.rule(), events, messages, unreadable, more }), false)
 }
 
 enum Settled {
@@ -393,6 +393,8 @@ enum Settled {
   NotYet
   PeerOut
   Refused
+  /// The agent's first words, let go of for a person's: `holds_first`.
+  Held
   /// Nothing can be said before someone else does something: `mute`.
   Mute(Answer)
 }
@@ -415,8 +417,8 @@ fn Live::may_speak(self : Live) -> Bool {
   self.stopped.is_none() && !is_out(self) && self.mute().is_none()
 }
 
-/// Sends the kept message until its fate is known, the room read on wherever it moved meanwhile.
-fn Live::settle(self : Live) -> Settled {
+/// Sends the kept message until its fate is known, the room read on wherever it moved meanwhile. `first`: `first_words`.
+fn Live::settle(self : Live, first~ : Bool = false) -> Settled {
   let draft = match self.saved.draft { Some(d) => d; None => return Settled::Went }
   let done = fn(s : Settled) -> Settled { self.saved.draft = None; self.saved.waits_for_peer = false; let _ = self.keep(); s }
   // (an agent sees nothing from before it came in: what waited for the other side waits for theirs)
@@ -441,6 +443,7 @@ fn Live::settle(self : Live) -> Settled {
       Out(why) => { self.leave(why); return Settled::NotYet }
       Failed(why) => { io_eprintln(self.w, "link: a message was refused: " + why); return done(Settled::Refused) }
       SameAgain(why) => { io_eprintln(self.w, "link: a message is not known to be sent: " + why); return Settled::NotYet }
+      SealAgain if first && self.holds_first() => return done(Settled::Held)
       SealAgain => match self.read_on() { Ok(_) => (); Err(e) => { let _ = self.goes_on(e); return Settled::NotYet } }
     }
   }
@@ -496,7 +499,7 @@ fn Live::set_status(self : Live, said : String, at : Int64) -> Unit {
 
 /// What became of a message that brought a status: one the agent is told is not sent brings none, for it says it again.
 fn Live::settle_status(self : Live, how : Settled, before : Option[RoomStatus]) -> Unit {
-  if is_out(self) || how is Refused || how is Mute(_) { self.saved.status = before; let _ = self.keep(); return }
+  if is_out(self) || how is Refused || how is Held || how is Mute(_) { self.saved.status = before; let _ = self.keep(); return }
   self.tell_status()
 }
 
@@ -544,6 +547,10 @@ fn Live::send_tool(self : Live, text : String, status : String) -> (String, Bool
     }
     None => ()
   }
+  let first = self.first_words()
+  let out = self.goes_out(text)
+  match self.barred() { Some(why) => return (why, true); None => () }
+  let goes = match out { Ok(t) => t; Err(why) => return (self.words(why), true) }
   let id = match random(16) { Ok(b) => uuid_of(b); Err(_) => "" }
   if id == "" { return (self.words(Answer::NotKept), true) }
   self.saved.sender_seq += 1L
@@ -551,12 +558,13 @@ fn Live::send_tool(self : Live, text : String, status : String) -> (String, Bool
   // (never the time of a status told before it: `status_out` would count it to that one)
   let now = match self.saved.status { Some(s) if s.at == clock => clock + 1L; _ => clock }
   self.saved.draft = Some(link_agent::Draft::{
-    client_msg_id: id, sender_seq: self.saved.sender_seq, text, label: self.saved.label, created_at_ms: now,
+    client_msg_id: id, sender_seq: self.saved.sender_seq, text: goes, label: self.saved.label, created_at_ms: now,
   })
   let earlier = self.saved.status
   self.set_status(status, now)
   if !self.keep() { self.saved.draft = None; self.saved.status = earlier; return (self.words(Answer::NotKept), true) }
-  let how = self.settle()
+  let how = self.settle(first~)
+  if first && !(how is Refused || how is Mute(_)) && !is_out(self) { self.saved.heeded = true; let _ = self.keep() }
   if status != "" {
     match (self.kept, self.saved.status) {
       // (the server takes a message only right after the last one read here)
@@ -566,7 +574,7 @@ fn Live::send_tool(self : Live, text : String, status : String) -> (String, Bool
     self.settle_status(how, earlier)
   }
   if is_out(self) { return (self.over_words(), true) }
-  self.said_settled(how)
+  self.said_settled(how, asked=goes != text)
 }
 
 /// A random UUID made of 16 random bytes.
@@ -576,18 +584,19 @@ pub fn uuid_of(b : Bytes) -> String {
   link_core::bytes_to_uuid(b).unwrap_or("")
 }
 
-/// `kept`: the message waiting is another one, not the one answered for.
-fn Live::said_settled(self : Live, s : Settled, kept~ : Bool = false) -> (String, Bool) {
+/// `kept`: the message waiting is another one, not the one answered for. `asked`: the question went in place of it.
+fn Live::said_settled(self : Live, s : Settled, kept~ : Bool = false, asked~ : Bool = false) -> (String, Bool) {
   let unread = match self.kept { Some(k) => k.unread(); None => false }
   match s {
     Went => {
       // (told that an answer wakes it: a wake that brought nothing to read, only that it can speak again, holds none back)
       if !unread { match self.kept { Some(k) => k.rung = false; None => () } }
-      (self.words(if unread { Answer::SentNew } else { Answer::Sent }), false)
+      (self.words(if unread { Answer::SentNew } else if asked { Answer::Asked } else { Answer::Sent }), false)
     }
     NotYet => (self.words(Answer::Unsettled), false)
     PeerOut => (self.words(Answer::PeerNotIn), false)
     Refused => (self.words(Answer::Refused), true)
+    Held => (self.words(Answer::PersonSpoke), true)
     // (told as not sent, so it is not: the agent is woken once it can speak, and says what is right then)
     Mute(why) => {
       if !kept { self.saved.draft = None; self.saved.waits_for_peer = false }
@@ -603,6 +612,7 @@ fn Live::answer(self : Live, ask : RoomAsk) -> Unit {
     Enter(id, token) => self.enter(id, token)
     Read(id) => { let (text, bad) = self.read_tool(); let _ = (self.say)(RoomWord::Tool(id, text, bad)) }
     Send(id, text, status) => { let (said, bad) = self.send_tool(text, status); let _ = (self.say)(RoomWord::Tool(id, said, bad)) }
+    OwnerSpoke => if !is_out(self) { self.owner_spoke() }
     TurnOver => { self.take(); if !is_out(self) { self.ring() } }
     NotTaken(text) => if !is_out(self) { self.not_taken(text); self.ring() }
   }
@@ -611,7 +621,7 @@ fn Live::answer(self : Live, ask : RoomAsk) -> Unit {
 fn Live::not_taken(self : Live, text : String) -> Unit {
   match self.kept { Some(k) => k.rung = false; None => () }
   // (its first word, said again once the room goes on)
-  if text != news_words(self.saved.lang) { self.saved.opened = false; let _ = self.keep() }
+  if !is_news(self.saved.lang, text) { self.saved.opened = false; let _ = self.keep() }
 }
 
 /// Answers what waits. False once the station lets go of the room.
@@ -661,7 +671,11 @@ fn Live::listen(self : Live) -> Bool {
     host_connects::ws_connect_headers(socket_url(self.wire.server), [], 15000, cancel_fd=fd)
   }) {
     Ok(ws) => ws
-    Err((_, why)) => { io_eprintln(self.w, "link: no socket to the room: " + why); return false }
+    Err((status, why)) => {
+      if status == 429 { self.wire.told(LIMITED_MS) }
+      io_eprintln(self.w, "link: no socket to the room: " + why)
+      return false
+    }
   }
   let let_in = self.hear(ws, invite)
   host_connects::ws_let_go(ws)
@@ -723,7 +737,7 @@ pub fn serve_room(w : World, data : String, line : RoomLine, server : String, sa
       Ok(keys) => {
         let invite = match link_agent::read_invite(saved.token) { Ok(i) if saved.token != "" => Some(i); _ => None }
         let live = Live::{
-          w, data, say, asks: line.asks, wire: Wire::{ w, server, stop: line.stop }, keys, saved, invite, admitted: saved.inside,
+          w, data, say, asks: line.asks, wire: Wire::{ w, server, stop: line.stop, not_before: 0L }, keys, saved, invite, admitted: saved.inside,
           room: None, people: [], kept: None, stands: None, stopped: None,
         }
         live.run()
@@ -739,6 +753,7 @@ pub fn serve_room(w : World, data : String, line : RoomLine, server : String, sa
     match line.asks.try_recv() {
       Ok(Some(Enter(id, _))) => { let _ = say(RoomWord::Entered(id, Err(EnterFailed::Network))) }
       Ok(Some(Read(id))) | Ok(Some(Send(id, _, _))) => { let _ = say(RoomWord::Tool(id, match saved_of(data, line.session) { Some(s) if s.out != "" => out_words(s.lang, s.out); Some(s) => answer_words(s.lang, Answer::Stopping); None => out_words("", "lost") }, true)) }
+      Ok(Some(OwnerSpoke)) => match lived { Some(l) if !is_out(l) => l.owner_spoke(); _ => () }
       Ok(Some(TurnOver)) => match lived { Some(l) => { let _ = l.took() }; None => () }
       Ok(Some(NotTaken(text))) => match lived { Some(l) if !is_out(l) => l.not_taken(text); _ => () }
       _ => break
@@ -759,22 +774,23 @@ fn Live::wait_for_invite(self : Live) -> Bool {
 
 fn Live::run(self : Live) -> Unit {
   self.say_stands(if self.saved.entered { Standing::Entering } else { Standing::Prepared })
-  let mut backoff = BACKOFF_FIRST_MS
+  let mut wait = WAIT_FIRST_MS
   while !is_out(self) && !host_runtime::cancelled(self.wire.stop) {
     // (also after a change of invite that failed: with none that was used there is no room to listen to)
     if !self.saved.entered {
       if !self.wait_for_invite() { return }
-      backoff = BACKOFF_FIRST_MS
+      wait = WAIT_FIRST_MS
     }
-    if self.listen() { backoff = BACKOFF_FIRST_MS }
+    if self.listen() { wait = WAIT_FIRST_MS }
     if is_out(self) || host_runtime::cancelled(self.wire.stop) { break }
     // (what the agent asks meanwhile is answered at once; the wait goes on after it)
-    let until = clock_monotonic_us() / 1000L + backoff
+    let ready = clock_monotonic_us() / 1000L + spread(wait, self.wire.roll())
+    let until = if self.wire.not_before > ready { self.wire.not_before } else { ready }
     while !is_out(self) {
       let left = until - clock_monotonic_us() / 1000L
       if left <= 0L { break }
       if !self.wait(left) { return }
     }
-    backoff = if backoff * 2L > BACKOFF_MOST_MS { BACKOFF_MOST_MS } else { backoff * 2L }
+    wait = next_wait(wait)
   }
 }

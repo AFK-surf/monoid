@@ -1,0 +1,141 @@
+// Regression tests for core-normalized load scoring and fair round-robin tie-breaking
+// in `connect_peer_routing.pion` (no 12.5% CPU cliff, no small-machine free_mem_ratio monopoly).
+import "base_codec"
+
+fn crb_must(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("connect_routing_balance_test: " + msg)
+  }
+}
+
+fn crb_desc(turns : Int, cpu_share : Double, cpus : Int, avail_gib : Double, total_gib : Double, load1 : Double = 0.2) -> base_codec::Json {
+  let gib = 1073741824.0
+  base_codec::json_obj([
+    ("mode", base_codec::json_str("full")),
+    ("sessions", base_codec::json_bool(true)),
+    ("acceptAutoChats", base_codec::json_bool(true)),
+    ("load", base_codec::json_obj([
+      ("cpus", base_codec::json_int(cpus)),
+      ("running", base_codec::json_obj([("turns", base_codec::json_int(turns))])),
+      ("cpuBusy", base_codec::json_obj([("share", base_codec::json_num(cpu_share))])),
+      ("loadAvg", base_codec::json_arr([base_codec::json_num(load1), base_codec::json_num(load1), base_codec::json_num(load1)])),
+      ("memory", base_codec::json_obj([("totalBytes", base_codec::json_num(total_gib * gib)), ("availableBytes", base_codec::json_num(avail_gib * gib))])),
+    ])),
+  ])
+}
+
+fn crb_cand(id : String, idx : Int, turns : Int, cpu_share : Double, cpus : Int, avail_gib : Double, total_gib : Double) -> StationCandidate {
+  match parse_station_load_candidate(id, idx, crb_desc(turns, cpu_share, cpus, avail_gib, total_gib), true) {
+    Some(c) => c
+    None => panic("expected candidate " + id)
+  }
+}
+
+test "connect routing balance: 4c 7.5% CPU vs 18c 15.2% CPU ties without cliff and rotates evenly" {
+  let small = crb_cand("edge-small", 0, 0, 0.075, 4, 6.2, 8.5)
+  let big = crb_cand("edge-big", 1, 0, 0.152, 18, 49.0, 64.0)
+  crb_must(station_less_busy(candidate_busy(small), candidate_busy(big)) == 0, "no 12.5% CPU cliff between 4c 7.5% and 18c 15.2%")
+
+  let counts : Map[String, Int] = Map::new()
+  let mut cursor = 0
+  for _i in 0..<10 {
+    let ranked = rank_station_candidates([small, big], 2, cursor)
+    let chosen = ranked[0]
+    counts.set(chosen.station, counts.get(chosen.station).unwrap_or(0) + 1)
+    cursor = (chosen.idx + 1) % 2
+  }
+  crb_must(counts.get("edge-small").unwrap_or(0) == 5 && counts.get("edge-big").unwrap_or(0) == 5, "balanced 5/5 rotation")
+}
+
+test "connect routing balance: higher free_mem_ratio on small machine cannot monopolize ties" {
+  let small = crb_cand("edge-small", 0, 0, 0.075, 4, 6.2, 8.5) // 73% free
+  let big = crb_cand("edge-big", 1, 0, 0.152, 18, 32.0, 64.0) // 50% free, 5x more absolute RAM
+  let r0 = rank_station_candidates([small, big], 2, 0)
+  let r1 = rank_station_candidates([small, big], 2, 1)
+  crb_must(r0[0].station == "edge-small" && r1[0].station == "edge-big", "RR_CURSOR governs ties instead of free_mem_ratio")
+
+  // Three-tier memory pressure matching sched_core share_rank:
+  // healthy (>= 15%) and unknown (< 0) tie at tier 0; warn (5%..15%) beats critical (< 5%).
+  let crit = crb_cand("edge-crit", 0, 0, 0.05, 8, 0.48, 16.0) // 3% free (tier 2)
+  let warn = crb_cand("edge-warn", 1, 0, 0.05, 8, 1.6, 16.0) // 10% free (tier 1)
+  let healthy = crb_cand("edge-ok", 2, 0, 0.10, 8, 8.0, 16.0) // 50% free (tier 0)
+  let unknown = StationCandidate::{ ..healthy, station: "edge-unk", idx: 3, mem_ratio: -1.0, mem_tier: 0 } // unknown (tier 0)
+  let rl = rank_station_candidates([crit, warn, healthy], 3, 0)
+  crb_must(rl[0].station == "edge-ok" && rl[1].station == "edge-warn" && rl[2].station == "edge-crit", "3-tier pressure: ok > warn > critical")
+  let ru0 = rank_station_candidates([healthy, unknown], 2, 0)
+  let ru1 = rank_station_candidates([healthy, unknown], 2, 1)
+  crb_must(ru0[0].station == "edge-ok" && ru1[0].station == "edge-unk", "unknown memory ties healthy via RR_CURSOR")
+}
+
+test "connect routing balance: reported pressure word overrides raw free memory ratio" {
+  let gib = 1073741824.0
+  let mk = fn(id : String, idx : Int, avail_gib : Double, total_gib : Double, pressure : String) -> StationCandidate {
+    let d = base_codec::json_obj([
+      ("mode", base_codec::json_str("full")),
+      ("sessions", base_codec::json_bool(true)),
+      ("acceptAutoChats", base_codec::json_bool(true)),
+      ("pressure", base_codec::json_str(pressure)),
+      ("load", base_codec::json_obj([
+        ("cpus", base_codec::json_int(8)),
+        ("running", base_codec::json_obj([("turns", base_codec::json_int(0))])),
+        ("cpuBusy", base_codec::json_obj([("share", base_codec::json_num(0.1))])),
+        ("memory", base_codec::json_obj([("totalBytes", base_codec::json_num(total_gib * gib)), ("availableBytes", base_codec::json_num(avail_gib * gib))])),
+      ])),
+    ])
+    match parse_station_load_candidate(id, idx, d, true) {
+      Some(c) => c
+      None => panic("expected candidate " + id)
+    }
+  }
+  // Low raw ratio (3%) reporting "normal" beats high raw ratio (60%) reporting "critical".
+  let reclaimable = mk("edge-normal", 0, 0.48, 16.0, "normal")
+  let pressured = mk("edge-crit", 1, 9.6, 16.0, "critical")
+  let ranked = rank_station_candidates([pressured, reclaimable], 2, 0)
+  crb_must(ranked[0].station == "edge-normal" && ranked[1].station == "edge-crit", "pressure word overrides raw byte ratio")
+}
+
+test "connect routing balance: core-normalized turns prefer 18c over 4c at equal turn count" {
+  let small = crb_cand("edge-small", 0, 1, 0.075, 4, 6.2, 8.5)
+  let big = crb_cand("edge-big", 1, 1, 0.152, 18, 49.0, 64.0)
+  let ranked = rank_station_candidates([small, big], 2, 0)
+  crb_must(ranked[0].station == "edge-big", "1 turn on 18c ranks ahead of 1 turn on 4c")
+
+  // 18c 4t (4 * 4/18 = 0.889) beats 4c 1t (1.0); 18c 5t (1.111) loses to 4c 1t (1.0).
+  let big4 = crb_cand("edge-big4", 1, 4, 0.1, 18, 49.0, 64.0)
+  let big5 = crb_cand("edge-big5", 1, 5, 0.1, 18, 49.0, 64.0)
+  let small_eq = crb_cand("edge-small", 0, 1, 0.1, 4, 6.2, 8.5)
+  crb_must(rank_station_candidates([small_eq, big4], 2, 0)[0].station == "edge-big4", "18c 4t beats 4c 1t")
+  crb_must(rank_station_candidates([small_eq, big5], 2, 0)[0].station == "edge-small", "4c 1t beats 18c 5t")
+}
+
+test "connect routing balance: 18c inflight=1 spreads burst to idle 18c immediately" {
+  let busy_base = crb_cand("edge-18a", 0, 0, 0.05, 18, 49.0, 64.0)
+  let busy = StationCandidate::{ ..busy_base, inflight: 1 }
+  let idle = crb_cand("edge-18b", 1, 0, 0.05, 18, 49.0, 64.0)
+  crb_must(station_less_busy(candidate_busy(idle), candidate_busy(busy)) < 0, "18c 0t strictly less busy than 18c inflight=1")
+  let ranked = rank_station_candidates([busy, idle], 2, 0)
+  crb_must(ranked[0].station == "edge-18b", "concurrent arrival spreads to idle 18c")
+}
+
+test "connect routing balance: 10 idle stations rotate evenly across 10 sends" {
+  let cands : Array[StationCandidate] = []
+  for i in 0..<5 {
+    cands.push(crb_cand("old-" + i.to_string(), i, 0, 0.075, 4, 6.2, 8.5))
+  }
+  for i in 0..<5 {
+    cands.push(crb_cand("new-" + i.to_string(), 5 + i, 0, 0.152, 18, 49.0, 64.0))
+  }
+  let counts : Map[String, Int] = Map::new()
+  let mut cursor = 0
+  for _i in 0..<10 {
+    let ranked = rank_station_candidates(cands, 10, cursor)
+    let chosen = ranked[0]
+    counts.set(chosen.station, counts.get(chosen.station).unwrap_or(0) + 1)
+    cursor = (chosen.idx + 1) % 10
+  }
+  crb_must(counts.length() == 10, "all 10 stations picked")
+  for i in 0..<5 {
+    crb_must(counts.get("old-" + i.to_string()).unwrap_or(0) == 1, "old-" + i.to_string() + " picked once")
+    crb_must(counts.get("new-" + i.to_string()).unwrap_or(0) == 1, "new-" + i.to_string() + " picked once")
+  }
+}

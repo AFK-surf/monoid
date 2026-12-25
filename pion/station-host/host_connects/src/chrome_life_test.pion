@@ -1,0 +1,242 @@
+import "base_codec"
+import "host_runtime"
+import "station_common"
+import "station_sys"
+
+// The life of the station's own Chrome (chrome_life.pion), against a DevTools of the test's own.
+// Node: station/test/browser.test.ts, "unused for an hour it is closed" and the two after it, and the titles' one.
+
+struct LifeCdp {
+  asked : Mutex[String]
+  targets : Mutex[String]
+  dead : AtomicInt
+  gone : Channel[Bool]
+}
+
+fn life_cdp() -> LifeCdp {
+  LifeCdp::{asked:Mutex::new(""),targets:Mutex::new("[]"),dead:AtomicInt::new(0),gone:Channel::new(4)}
+}
+
+fn LifeCdp::said(self : LifeCdp, method : String) -> Int {
+  let all = self.asked.lock()
+  self.asked.unlock()
+  all.split(method+"\n").length()-1
+}
+
+fn LifeCdp::list(self : LifeCdp, targets : String) -> Unit {
+  let _ = self.targets.lock()
+  self.targets.set(targets)
+  self.targets.unlock()
+}
+
+// Every connection but the watch's asks one thing after another; the watch's lives until `gone` hears.
+fn life_cdp_serve(w : World, s : Scope, listener : Int, cdp : LifeCdp) -> Unit {
+  while hc_watch_wait_readable(listener,30000) == 1 {
+    let peer = tcp_accept(w,listener)
+    if peer < 0 { return }
+    let mut open = cve_ws_handshake(w,peer)
+    let mut watch = false
+    while open && !watch {
+      let doc = match base_codec::json_parse(cve_ws_read_text(w,peer)) { Ok(doc) => doc; Err(_) => break }
+      let method = tab_string(doc,"method")
+      let before = cdp.asked.lock()
+      cdp.asked.set(before+method+"\n")
+      cdp.asked.unlock()
+      if cdp.dead.load() == 1 { break }
+      let targets = cdp.targets.lock()
+      cdp.targets.unlock()
+      let result = match method {
+        "Browser.getVersion" => "{\"product\":\"Chrome/1\",\"userAgent\":\"UA\"}"
+        "Target.getTargets" => "{\"targetInfos\":"+targets+"}"
+        _ => "{}"
+      }
+      watch = method == "Target.setDiscoverTargets"
+      // (a tab there already, told before the answer, as Chrome does)
+      if watch { cve_ws_send_text(w,peer,"{\"method\":\"Target.targetCreated\",\"params\":{\"targetInfo\":{\"targetId\":\""+TEST_CHROME_TID+"\",\"type\":\"page\",\"title\":\"T\",\"url\":\"https://example.com/\"}}}") }
+      cve_ws_send_text(w,peer,"{\"id\":"+station_common::json_int_field(doc,"id").unwrap_or(0).to_string()+",\"result\":"+result+"}")
+      if method == "Test.quit" { tcp_close(w,peer); return }
+    }
+    if watch {
+      spawn(s,fn() -> Unit { let _ = cdp.gone.recv(); tcp_close(w,peer) })
+    } else {
+      tcp_close(w,peer)
+    }
+  }
+}
+
+fn with_life_cdp(w : World, cdp : LifeCdp, use : (Scope,Int) -> Unit) -> Unit {
+  let listener = tcp_listen(w,"127.0.0.1",0)
+  debug_assert(listener >= 0,"listening")
+  let port = tcp_local_port(w,listener)
+  scope(w,fn(s : Scope) -> Unit {
+    spawn(s,fn() -> Unit { life_cdp_serve(w,s,listener,cdp) })
+    use(s,port)
+    cdp.dead.store(0)
+    let _ = chrome_cdp_call_on(w,"ws://127.0.0.1:"+port.to_string()+"/devtools/browser/1",host_runtime::CancelToken::new(),"Test.quit",base_codec::json_obj([]))
+  })
+  tcp_close(w,listener)
+}
+
+fn life_manager(data : String, views : ScreenViews) -> BrowserManager {
+  debug_assert(station_sys::mkdir_p(data+"/browser"),"the browser's directory")
+  let users = UserBrowserScreens::{order: Mutex::new([]), tabs:Mutex::new(Map::new()),available:true}
+  BrowserManager::new(data,"",None,users=Some(users),views=views)
+}
+
+fn life_running(mgr : BrowserManager, port : Int, now : Int64) -> Unit {
+  let ws = "ws://127.0.0.1:"+port.to_string()+"/devtools/browser/1"
+  debug_assert(keep_chrome_state(mgr.data_dir,[("running",base_codec::json_obj([input_int("pid",0),input_word("ws",ws)])),("lastUse",base_codec::json_int64(now))]),"state.json")
+  mgr.chrome.process = Some(cve_fake_process(ws,host_runtime::CancelToken::new()))
+  mgr.chrome.life.last_use = now
+  mgr.chrome.life.since = now
+  mgr.chrome.last_use_kept = now
+}
+
+fn life_last_use(data : String) -> Int64 {
+  station_common::json_int64_field(base_codec::json_obj(chrome_state(data)),"lastUse").unwrap_or(0L)
+}
+
+let LIFE_HOUR : Int64 = 3600000L
+
+test "the station's Chrome unused for an hour is asked to close, and one used meanwhile stays" (w : World) {
+  station_sys::set_world(w)
+  let cdp = life_cdp()
+  let mgr = life_manager(make_temp_dir("chrome-life-idle"),ScreenViews::new())
+  with_life_cdp(w,cdp,fn(s : Scope, port : Int) -> Unit {
+    let t = 1000000L
+    life_running(mgr,port,t)
+    mgr.chrome.users.put(UserBrowserTab::{id:TEST_USER_ID,url:"https://example.com/",title:"U",target:TEST_CHROME_TID,popup:false})
+    debug_assert(mgr.sweep_chrome_life(w,s,t+LIFE_HOUR-1000L) == 1000,"looked at again when the hour is up")
+    let used = t+LIFE_HOUR-1000L
+    mgr.chrome.life.last_use = used
+    debug_assert(mgr.sweep_chrome_life(w,s,t+LIFE_HOUR) == 3599000,"used a second before the hour")
+    debug_assert(mgr.chrome.process.is_some() && cdp.said("Browser.close") == 0,"it stays")
+    debug_assert(mgr.sweep_chrome_life(w,s,used+LIFE_HOUR) == -1,"nothing more to wait for")
+    debug_assert(mgr.chrome.process.is_none(),"closed")
+    debug_assert(cdp.said("Browser.close") == 1,"asked to close, so it saves its profile")
+    debug_assert(life_last_use(mgr.data_dir) == used,"its last use written down")
+    debug_assert(match mgr.chrome.users.get(TEST_USER_ID) { Some(tab) => tab.target == ""; None => false },"the person's tab sleeps, kept")
+    debug_assert(mgr.chrome.life.again_at == 0L && mgr.sweep_chrome_life(w,s,used+2L*LIFE_HOUR) == -1,"closed on purpose: not started again")
+  })
+}
+
+test "a person viewing a tab of the station's Chrome keeps it open" (w : World) {
+  station_sys::set_world(w)
+  let cdp = life_cdp()
+  let views = ScreenViews::new()
+  let mgr = life_manager(make_temp_dir("chrome-life-viewed"),views)
+  with_life_cdp(w,cdp,fn(s : Scope, port : Int) -> Unit {
+    let t = 1000000L
+    life_running(mgr,port,t)
+    let reader = ScreenReader::{name:"Lin",device:"d1",client:"c",app:"a",self_id:""}
+    let view = views.join("browser:"+TEST_CHROME_TID,reader,false,false,0L)
+    debug_assert(mgr.sweep_chrome_life(w,s,t+3L*LIFE_HOUR) == 3600000 && mgr.chrome.process.is_some(),"someone is looking")
+    views.leave(view.id)
+    // (a Farview tab's view is not one of Chrome's)
+    let _ = views.join("browser:fv_0123456789abcdef01234567",reader,false,false,0L)
+    debug_assert(mgr.sweep_chrome_life(w,s,t+4L*LIFE_HOUR) == -1 && mgr.chrome.process.is_none(),"an hour after the last look")
+  })
+}
+
+test "a title a page sets after it loaded is read twice more, a second and five after the tab changed" (w : World) {
+  station_sys::set_world(w)
+  let cdp = life_cdp()
+  let views = ScreenViews::new()
+  let mgr = life_manager(make_temp_dir("chrome-life-titles"),views)
+  with_life_cdp(w,cdp,fn(s : Scope, port : Int) -> Unit {
+    let t = hc_wall_ms()
+    life_running(mgr,port,t)
+    let ws = match mgr.chrome.process { Some(p) => p.ws; None => "" }
+    mgr.chrome.users.put(UserBrowserTab::{id:TEST_USER_ID,url:"https://example.com/",title:"",target:TEST_CHROME_TID2,popup:false})
+    for id in [TEST_CHROME_TID,TEST_CHROME_TID2] {
+      mgr.chrome_target_notice(w,ws,ChromeTargetNotice::ChromeTargetCreated(ChromePageTarget::{id,opener:"",context:"",url:"https://example.com/",title:""}))
+    }
+    let title = fn() -> String { mgr.chrome.target_meta.with_lock(fn(rows) { match rows.get(TEST_CHROME_TID) { Some((said,_)) => said; None => "none" } }) }
+    let listed = fn(said : String) -> Unit {
+      cdp.list("[{\"targetId\":\""+TEST_CHROME_TID+"\",\"type\":\"page\",\"title\":\""+said+"\",\"url\":\"https://example.com/\"},{\"targetId\":\""+TEST_CHROME_TID2+"\",\"type\":\"page\",\"title\":\""+said+"\",\"url\":\"https://example.com/\"}]")
+    }
+    listed("Loaded")
+    let first = mgr.chrome.life.titles[0]
+    let version = views.version()
+    debug_assert(mgr.sweep_chrome_life(w,s,first-1L) == 1 && title() == "" && cdp.said("Target.getTargets") == 0,"not before its second")
+    let _ = mgr.sweep_chrome_life(w,s,first)
+    debug_assert(title() == "Loaded" && views.version() != version,"read, and the screens' watchers told")
+    debug_assert(match mgr.chrome.users.get(TEST_USER_ID) { Some(tab) => tab.title == "Loaded"; None => false },"a person's tab too")
+    listed("Later")
+    let last = views.version()
+    let _ = mgr.sweep_chrome_life(w,s,first+4000L)
+    debug_assert(title() == "Later" && views.version() != last,"and once more")
+    let told = views.version()
+    let _ = mgr.sweep_chrome_life(w,s,first+60000L)
+    debug_assert(cdp.said("Target.getTargets") == 2 && views.version() == told,"then no more until a tab changes")
+  })
+}
+
+test "Chrome dying in use is started again, at once after a long run, after a growing pause when it keeps dying" (w : World) {
+  station_sys::set_world(w)
+  let cdp = life_cdp()
+  let data = make_temp_dir("chrome-life-dies")
+  let mgr = life_manager(data,ScreenViews::new())
+  let box = cve_mbox(8)
+  with_life_cdp(w,cdp,fn(s : Scope, port : Int) -> Unit {
+    let program = data+"/chrome.sh"
+    debug_assert(fs_write(w,program,"#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in --user-data-dir=*) p=\"${a#--user-data-dir=}\";; esac; done\nprintf '%s\\n%s\\n' "+port.to_string()+" \"/devtools/browser/$$\" > \"$p/at\"\nmv \"$p/at\" \"$p/DevToolsActivePort\"\nexec sleep 600\n").is_ok(),"the program")
+    debug_assert(station_sys::chmod(program,493),"runs")
+    debug_assert(fs_write(w,data+"/config.json",base_codec::json_stringify(base_codec::json_obj([("browser",base_codec::json_obj([input_word("binary",program)]))]))).is_ok(),"config.json")
+    let first = match mgr.chrome.ensure(w,s) { Ok(p) => p; Err(e) => panic(e) }
+    let life = mgr.chrome.life
+    life.last_use = life.last_use-1000L
+    let used = life.last_use
+    mgr.watch_chrome_targets(w,s,box)
+    debug_assert(hc_watch_wait_readable(box.fd,30000) == 1,"the tab there already is told")
+    match box.receive() { Some(cmd) => dispatch_browser_cmd(w,s,mgr,cmd); None => panic("the tab") }
+    debug_assert(mgr.chrome.known_targets.contains(TEST_CHROME_TID) && life.last_use == used,"which is no use of the browser")
+    cdp.dead.store(1)
+    let _ = cdp.gone.send(true)
+    debug_assert(hc_watch_wait_readable(box.fd,30000) == 1,"its end is heard, with nobody asking")
+    match box.receive() {
+      Some(ChromeGone(address)) => {
+        debug_assert(address == first.ws,"this one's")
+        dispatch_browser_cmd(w,s,mgr,ChromeGone(address))
+      }
+      _ => panic("ChromeGone")
+    }
+    debug_assert(mgr.chrome.process.is_none() && life.pause == 1000L && life.again_at > 0L,"it ran no while: a second's pause")
+    cdp.dead.store(0)
+    debug_assert(mgr.sweep_chrome_life(w,s,life.again_at-1L) == 1 && mgr.chrome.process.is_none(),"not before")
+    let _ = mgr.sweep_chrome_life(w,s,life.again_at)
+    let second = match mgr.chrome.process { Some(p) => p; None => panic("not started again") }
+    debug_assert(second.ws != first.ws && life.last_use == used,"another one, which is no use of it")
+    // (an end told of one gone before is no end of this one)
+    dispatch_browser_cmd(w,s,mgr,ChromeGone(first.ws))
+    // (nor is a connection cut while it still answers)
+    dispatch_browser_cmd(w,s,mgr,ChromeGone(second.ws))
+    debug_assert(mgr.chrome.process.is_some(),"it runs on")
+    cdp.dead.store(1)
+    dispatch_browser_cmd(w,s,mgr,ChromeGone(second.ws))
+    debug_assert(life.pause == 2000L && mgr.chrome.process.is_none(),"twice as long")
+    cdp.dead.store(0)
+    let _ = mgr.sweep_chrome_life(w,s,life.again_at)
+    let third = match mgr.chrome.process { Some(p) => p; None => panic("not started again") }
+    life.since = hc_wall_ms()-60000L
+    cdp.dead.store(1)
+    dispatch_browser_cmd(w,s,mgr,ChromeGone(third.ws))
+    cdp.dead.store(0)
+    debug_assert(life.pause == 0L && mgr.sweep_chrome_life(w,s,hc_wall_ms()) > 0,"ran a minute: at once")
+    let fourth = match mgr.chrome.process { Some(p) => p; None => panic("not started again") }
+    life.last_use = hc_wall_ms()-LIFE_HOUR
+    cdp.dead.store(1)
+    dispatch_browser_cmd(w,s,mgr,ChromeGone(fourth.ws))
+    debug_assert(mgr.chrome.process.is_none() && life.again_at == 0L,"unused for an hour: not started again")
+    mgr.chrome.stop()
+  })
+}
+
+test "a pause before Chrome is started again doubles to a minute" {
+  let mut pause = 0L
+  let said : Array[Int64] = []
+  for _ in 0..<8 { pause = chrome_pause_after(pause,59999L); said.push(pause) }
+  debug_assert(said == [1000L,2000L,4000L,8000L,16000L,32000L,60000L,60000L],"doubling, a minute at most")
+  debug_assert(chrome_pause_after(60000L,60000L) == 0L,"a minute's run begins again")
+  debug_assert(sooner_wait(-1,-1) == -1 && sooner_wait(-1,5) == 5 && sooner_wait(5,-1) == 5 && sooner_wait(7,5) == 5,"the sooner wait")
+}

@@ -38,6 +38,23 @@ function asked(res, dir) {
   }
 }
 
+// Preserve cloud-tracked revocation freshness metadata (`revSeq`, `revCheckedAt`) when a live E2E test rewrites
+// `rig/grants.json` to simulate a hot-reload, so `RigGrants::take_text` does not wipe freshness back to 0.
+async function replaceRigGrants(rigDir, doc) {
+  const path = join(rigDir, "rig/grants.json");
+  const next = { ...doc };
+  try {
+    const prev = JSON.parse(await readFile(path, "utf8"));
+    if (typeof prev?.revSeq === "number" && next.revSeq === undefined) next.revSeq = prev.revSeq;
+    if (typeof prev?.revCheckedAt === "number" && next.revCheckedAt === undefined) next.revCheckedAt = prev.revCheckedAt;
+  } catch (err) {
+    if (err?.code !== "ENOENT") throw err;
+  }
+  const tmp = join(rigDir, "rig/grants.json.tmp");
+  await writeFile(tmp, JSON.stringify(next));
+  await rename(tmp, path);
+}
+
 // The host can reuse an idle HTTP connection just as Node closes it. WebSocket upgrades use a separate event.
 function createControlPlane(handle) {
   return createHttpServer((req, res) => {
@@ -194,6 +211,18 @@ async function freeUdpAddr() {
   return `127.0.0.1:${await freeUdpPort()}`;
 }
 
+function handleMockCloudWsMessage(ws, m) {
+  const raw = String(m);
+  if (raw === "ping") { ws.send("pong"); return; }
+  try {
+    const msg = JSON.parse(raw);
+    if (msg && msg.type === "rig_revoke.sync") {
+      const after = typeof msg.after === "number" && Number.isSafeInteger(msg.after) && msg.after >= 0 ? msg.after : 0;
+      ws.send(JSON.stringify({ type: "rig_revoke.batch", after, head_seq: after, more: false, entries: [] }));
+    }
+  } catch {}
+}
+
 describe("rig_tunnel", { concurrency: 3 }, () => {
 // Once every case ended, the file ends: what a failed case left open (a station, a socket, an endpoint) is named and the
 // process exits rather than waiting on it until the job's deadline cuts it.
@@ -236,7 +265,7 @@ test("R14: client core cardShown+decider (as written above), GET /rigs+log+setti
   wss.on("connection", (ws, req) => {
     const auth = String(req.headers.authorization || "");
     ws.send(JSON.stringify({ type: "state", ...(auth.includes(rigId) ? rigState : wholeState), workspaces: [] }));
-    ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+    ws.on("message", (m) => handleMockCloudWsMessage(ws, m));
   });
   httpServer.listen(0, "127.0.0.1");
   await once(httpServer, "listening");
@@ -646,7 +675,7 @@ test("stillfail/http/1 multi-stream rig tunnel, cloud.json persistence, probe no
   wss.on("connection", (ws) => {
     liveWs = ws;
     ws.send(JSON.stringify(makeWsStateFrame()));
-    ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+    ws.on("message", (m) => handleMockCloudWsMessage(ws, m));
   });
   httpServer.listen(0, "127.0.0.1");
   await once(httpServer, "listening");
@@ -776,14 +805,12 @@ test("stillfail/http/1 multi-stream rig tunnel, cloud.json persistence, probe no
       v: 1, sub: "user-lin", ws: "ws-home", rig: rigId, at: nowSecs - 100, removed: false,
       device: { id: devHome, name: "Home Box Renamed", kind: "tcp", target: `127.0.0.1:${homePort}` },
     });
-    const grantsTmp = join(rigDir, "rig/grants.json.tmp");
-    await writeFile(grantsTmp, JSON.stringify({
+    await replaceRigGrants(rigDir, {
       chains: { [owner.genesis]: owner.chain },
       devices: { "ws-home": { [devHome]: dHomeRenamed }, "ws-joined": { [devJoined]: dJoined } },
       scopedGrants: { "ws-home": { "req-home-1": { signed: gHome, usedAt: usedAtMs } } },
       scopedRevoked: { "ws-joined": { "req-joined-1": nowSecs + 7200 } },
-    }));
-    await rename(grantsTmp, join(rigDir, "rig/grants.json"));
+    });
 
     await until(async () => {
       const doc = await (await fetch(`http://127.0.0.1:${mcpPort}/rigs?workspace=ws-home`)).json();
@@ -1023,8 +1050,7 @@ while True:
     timeout: { kind: "idle", seconds: 3600 }, at: nowSecs - 300, exp: nowSecs + 7200,
   });
   const writeRigGrants = async (extraScoped = {}) => {
-    const tmp = join(rigDir, "rig/grants.json.tmp");
-    await writeFile(tmp, JSON.stringify({
+    await replaceRigGrants(rigDir, {
       chains: { [owner.genesis]: owner.chain },
       devices: {
         "ws-rig-only": {
@@ -1046,8 +1072,7 @@ while True:
           ...extraScoped,
         },
       },
-    }));
-    await rename(tmp, join(rigDir, "rig/grants.json"));
+    });
   };
   await writeRigGrants();
 
@@ -1075,7 +1100,7 @@ while True:
   const wss = new WebSocketServer({ server: httpServer });
   wss.on("connection", (ws) => {
     ws.send(JSON.stringify({ type: "state", ...state, workspaces: [] }));
-    ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+    ws.on("message", (m) => handleMockCloudWsMessage(ws, m));
   });
   httpServer.listen(0, "127.0.0.1");
   await once(httpServer, "listening");
@@ -1394,46 +1419,62 @@ while True:
       assert.equal(shortGot.toString("utf8"), "BEFORE-EXPIRY");
 
       // R8: Start SIGTERM-ignoring task concurrently with shortStream and k-exp-1 expiry.
-      const prepSig = await peerRpc({ method: "task.prepare", session: "s-adb", key: "k-sig-1", spec: { name: "sig", command: "trap '' TERM; sleep 30", small: true } });
-      assert.equal(prepSig.error, undefined, `task.prepare sig failed: ${JSON.stringify(prepSig)}`);
-      const startSig = await peerRpc({ method: "task.start", session: "s-adb", key: "k-sig-1" });
-      assert.equal(startSig.error, undefined, `task.start sig failed: ${JSON.stringify(startSig)}`);
+      // Wait for its one-shot TCP signal after `trap '' TERM` is installed before calling `task.stop`,
+      // so the test exercises SIGTERM->SIGKILL escalation deterministically instead of sleeping 150 ms.
+      const sigReadySrv = createNetServer();
+      await new Promise((resolve) => sigReadySrv.listen(0, "127.0.0.1", resolve));
+      const sigReadyPort = sigReadySrv.address().port;
+      const sigAbort = new AbortController();
+      const sigReady = once(sigReadySrv, "connection", { signal: AbortSignal.any([sigAbort.signal, AbortSignal.timeout(10000)]) })
+        .then(([sock]) => { sock.destroy(); });
+      sigReady.catch(() => {});
+      try {
+        // Use `;` (not `&&`) because Node may reset SIGTERM during startup/teardown; `sh` keeps `trap '' TERM` and enters `sleep 30`.
+        const sigSignalCmd = `${JSON.stringify(process.execPath)} -e "process.on('SIGTERM',()=>{});require('node:net').connect(${sigReadyPort},'127.0.0.1',function(){this.end()})"`;
+        const prepSig = await peerRpc({ method: "task.prepare", session: "s-adb", key: "k-sig-1", spec: { name: "sig", command: `trap '' TERM; ${sigSignalCmd}; sleep 30`, small: true } });
+        assert.equal(prepSig.error, undefined, `task.prepare sig failed: ${JSON.stringify(prepSig)}`);
+        const startSig = await peerRpc({ method: "task.start", session: "s-adb", key: "k-sig-1" });
+        assert.equal(startSig.error, undefined, `task.start sig failed: ${JSON.stringify(startSig)}`);
 
-      await Promise.all([
-        (async () => {
-          let shortCut = false;
-          let shortErr = null;
-          try {
-            const afterExp = await Promise.race([shortStream.read(), delay(5000, undefined, { ref: false }).then(() => "TIMEOUT")]);
-            if (afterExp === null) shortCut = true;
-            else if (afterExp === "TIMEOUT") shortErr = new Error("short-TTL stream was not cut after grant expiry");
-          } catch {
-            shortCut = true;
-          }
-          assert.equal(shortErr, null, shortErr ? String(shortErr) : "");
-          assert.equal(shortCut, true, "short-TTL active stream must be cut automatically when fixed grant expires");
-        })(),
-        (async () => {
-          await delay(150);
-          const stopSig = await peerRpc({ method: "task.stop", session: "s-adb", key: "k-sig-1" });
-          assert.equal(stopSig.error, undefined, `task.stop sig failed: ${JSON.stringify(stopSig)}`);
-          await until(async () => {
-            const g = await peerRpc({ method: "task.get", session: "s-adb", key: "k-sig-1" });
-            assert.equal(g.error, undefined);
-            assert.equal(g.result?.job?.state, "stopped", `SIGTERM-ignoring task must reach stopped: ${JSON.stringify(g)}`);
-          }, 10000);
-        })(),
-        (async () => {
-          await until(async () => {
-            const g = await peerRpc({ method: "task.get", session: "s-short-task", key: "k-exp-1" });
-            assert.equal(g.error, undefined);
-            assert.equal(g.result?.job?.state, "stopped", `expired grant must stop in-flight task: ${JSON.stringify(g)}`);
-          }, 12000);
-          const keptFile = await peerRpcOn(rpcConn, { method: "file.get", session: "s-short-task", key: "k-exp-1", path: "kept.txt", whole: true });
-          assert.equal(keptFile.head.error, undefined, `output file must remain readable after grant expiry: ${JSON.stringify(keptFile.head)}`);
-          assert.equal(keptFile.body.toString("utf8"), "KEPT-OUTPUT");
-        })(),
-      ]);
+        await Promise.all([
+          (async () => {
+            let shortCut = false;
+            let shortErr = null;
+            try {
+              const afterExp = await Promise.race([shortStream.read(), delay(5000, undefined, { ref: false }).then(() => "TIMEOUT")]);
+              if (afterExp === null) shortCut = true;
+              else if (afterExp === "TIMEOUT") shortErr = new Error("short-TTL stream was not cut after grant expiry");
+            } catch {
+              shortCut = true;
+            }
+            assert.equal(shortErr, null, shortErr ? String(shortErr) : "");
+            assert.equal(shortCut, true, "short-TTL active stream must be cut automatically when fixed grant expires");
+          })(),
+          (async () => {
+            await sigReady;
+            const stopSig = await peerRpc({ method: "task.stop", session: "s-adb", key: "k-sig-1" });
+            assert.equal(stopSig.error, undefined, `task.stop sig failed: ${JSON.stringify(stopSig)}`);
+            await until(async () => {
+              const g = await peerRpc({ method: "task.get", session: "s-adb", key: "k-sig-1" });
+              assert.equal(g.error, undefined);
+              assert.equal(g.result?.job?.state, "stopped", `SIGTERM-ignoring task must reach stopped: ${JSON.stringify(g)}`);
+            }, 10000);
+          })(),
+          (async () => {
+            await until(async () => {
+              const g = await peerRpc({ method: "task.get", session: "s-short-task", key: "k-exp-1" });
+              assert.equal(g.error, undefined);
+              assert.equal(g.result?.job?.state, "stopped", `expired grant must stop in-flight task: ${JSON.stringify(g)}`);
+            }, 12000);
+            const keptFile = await peerRpcOn(rpcConn, { method: "file.get", session: "s-short-task", key: "k-exp-1", path: "kept.txt", whole: true });
+            assert.equal(keptFile.head.error, undefined, `output file must remain readable after grant expiry: ${JSON.stringify(keptFile.head)}`);
+            assert.equal(keptFile.body.toString("utf8"), "KEPT-OUTPUT");
+          })(),
+        ]);
+      } finally {
+        sigAbort.abort();
+        sigReadySrv.close();
+      }
 
       // Longer-grant stream `devStream` MUST still be alive after `shortStream` expired!
       await devStream.write(Buffer.from("STILL-ALIVE"));
@@ -1606,7 +1647,7 @@ test("R5 P1: legacy bare rig_grant_usage migrates only uniquely owned workspace 
         { workspace: "ws-joined", peers: peersList, rig: rigSelf },
       ],
     }));
-    ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+    ws.on("message", (m) => handleMockCloudWsMessage(ws, m));
   });
   httpServer.listen(0, "127.0.0.1");
   await once(httpServer, "listening");
@@ -1815,7 +1856,7 @@ test("R7 P0: mixed-role whole station (full ws-full + rig ws-rig) enforces owner
         { workspace: "ws-rig", peers: peersList, rig: rigSelf },
       ],
     }));
-    ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+    ws.on("message", (m) => handleMockCloudWsMessage(ws, m));
   });
   httpServer.listen(0, "127.0.0.1");
   await once(httpServer, "listening");
@@ -1942,7 +1983,7 @@ test("R9: rig.* RPCs without pre-written grants.json, 20 MiB spooled file.put, o
   const wss = new WebSocketServer({ server: httpServer });
   wss.on("connection", (ws) => {
     ws.send(JSON.stringify({ type: "state", ...state, workspaces: [] }));
-    ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+    ws.on("message", (m) => handleMockCloudWsMessage(ws, m));
   });
   httpServer.listen(0, "127.0.0.1");
   await once(httpServer, "listening");
@@ -2073,14 +2114,13 @@ test("R9: rig.* RPCs without pre-written grants.json, 20 MiB spooled file.put, o
       // 4. P1-3: The 7s task must outlast the 4s left on the idle grant.
       // Reload the grant on the live rig so startup and reconnect cannot use up those 4s.
       await mkdir(join(rigDir, "rig"), { recursive: true });
-      const grantsTmp = join(rigDir, "rig/grants.json.tmp");
       const now2 = Math.ceil(Date.now() / 1000);
       const gIdleBusy = owner.signRig("grant", {
         v: 1, sub: "user-lin", ws: "ws-r9", rig: rigId, station: peerId, session: "s-idle-busy", chat: "CHAT/s-idle-busy",
         request: "req-r9-idle-busy", title: "Idle Busy", by: "lin@example.com",
         timeout: { kind: "idle", seconds: 60 }, at: now2 - 56, exp: now2 + 7200,
       });
-      await writeFile(grantsTmp, JSON.stringify({
+      await replaceRigGrants(rigDir, {
         chains: { [owner.genesis]: owner.chain },
         devices: { "ws-r9": {} },
         scopedGrants: {
@@ -2088,8 +2128,7 @@ test("R9: rig.* RPCs without pre-written grants.json, 20 MiB spooled file.put, o
             "req-r9-idle-busy": { signed: gIdleBusy, usedAt: (now2 - 56) * 1000 },
           },
         },
-      }));
-      await rename(grantsTmp, join(rigDir, "rig/grants.json"));
+      });
       await until(async () => {
         const d = await ask({ method: "rig.describe" });
         assert.equal(d.error, undefined);
@@ -2219,7 +2258,7 @@ test("R10: Pion whole <-> Pion rig interop, 20 MiB whole:true chunked download, 
     const auth = String(req.headers.authorization || "");
     const st = auth.includes(rigId) ? rigState : wholeState;
     ws.send(JSON.stringify({ type: "state", ...st, workspaces: [] }));
-    ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+    ws.on("message", (m) => handleMockCloudWsMessage(ws, m));
   });
   httpServer.listen(0, "127.0.0.1");
   await once(httpServer, "listening");
@@ -2554,7 +2593,7 @@ test("R11: Pion whole MCP -> Pion rig E2E (station_list, station_task by name & 
     // Always include enrolled `rigJoinedWorkspaces` in `workspaces` (apply_state only prunes already-joined workspaces absent from `workspaces`,
     // so `whole` is unaffected while `rig` never has `ws-r11-joined` wiped on `reload_cloud` reconnect).
     ws.send(JSON.stringify({ type: "state", ...st, workspaces: rigJoinedWorkspaces }));
-    ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+    ws.on("message", (m) => handleMockCloudWsMessage(ws, m));
   });
   httpServer.listen(0, "127.0.0.1");
   await once(httpServer, "listening");
@@ -2797,7 +2836,7 @@ test("R11: Pion whole MCP -> Pion rig E2E (station_list, station_task by name & 
       // 9. P1 #4: After `lock-pending.json` is pinned, `ws-r11` is in bootstrap mode: non-bootstrap RPCs are rejected
       //    and untrusted outer `rig.added` is refused (`require_person_trust=true` + `set_verify_add`)!
       const nonBootstrap = await askRig({ method: "task.list", session: "s-chunk" });
-      assert.match(String(nonBootstrap.error || ""), /peer not admitted/i, `non-bootstrap RPC must be refused while lock pending: ${JSON.stringify(nonBootstrap)}`);
+      assert.match(String(nonBootstrap.error || ""), /this machine has not been given the workspace's lock yet/i, `non-bootstrap RPC must be refused with NOT_GIVEN while lock pending: ${JSON.stringify(nonBootstrap)}`);
       const strangerAdd = stranger.signRig("add", { v: 1, sub: "user-stranger", ws: "ws-r11", rig: rigId, at: nowSecs + 5 });
       const badAddRes = await askRig({ method: "rig.added", signed: strangerAdd, chain: stranger.chain });
       assert.ok(badAddRes.error, `untrusted stranger rig.added must be refused: ${JSON.stringify(badAddRes)}`);
@@ -2865,7 +2904,7 @@ test("R12: 20 MiB MCP station_file download + default open:false station_use app
     wss.on("connection", (ws, req) => {
       const auth = String(req.headers.authorization || "");
       ws.send(JSON.stringify({ type: "state", ...(auth.includes(rigId) ? rigState : wholeState), workspaces: [] }));
-      ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+      ws.on("message", (m) => handleMockCloudWsMessage(ws, m));
     });
     httpServer.listen(0, "127.0.0.1");
     await once(httpServer, "listening");
@@ -3048,7 +3087,7 @@ test("R12: 20 MiB MCP station_file download + default open:false station_use app
     wss.on("connection", (ws, req) => {
       const auth = String(req.headers.authorization || "");
       ws.send(JSON.stringify({ type: "state", ...(auth.includes(rigId) ? rigState : wholeState), workspaces: [] }));
-      ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+      ws.on("message", (m) => handleMockCloudWsMessage(ws, m));
     });
     httpServer.listen(0, "127.0.0.1");
     await once(httpServer, "listening");
@@ -3216,7 +3255,7 @@ test("R13: real member-door stillfail/admin/1 GET /rigs + decide (120s<3600s) + 
   wss.on("connection", (ws, req) => {
     const auth = String(req.headers.authorization || "");
     ws.send(JSON.stringify({ type: "state", ...(auth.includes(rigId) ? rigState : wholeState), workspaces: [] }));
-    ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+    ws.on("message", (m) => handleMockCloudWsMessage(ws, m));
   });
   httpServer.listen(0, "127.0.0.1");
   await once(httpServer, "listening");
@@ -3453,7 +3492,7 @@ test("R15: security-mode member-door POST /rigs/:id/add vouch + rigsWaiting 422 
   wss.on("connection", (ws, req) => {
     const auth = String(req.headers.authorization || "");
     ws.send(JSON.stringify({ type: "state", ...(auth.includes(rigId) ? rigState : wholeState), workspaces: [] }));
-    ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+    ws.on("message", (m) => handleMockCloudWsMessage(ws, m));
   });
   httpServer.listen(0, "127.0.0.1");
   await once(httpServer, "listening");
@@ -3625,7 +3664,7 @@ test("R16: dual-whole rig.proof auto-vouch, dual-sig rig_adds pin preservation, 
     const auth = String(req.headers.authorization || "");
     const st = auth.includes(rigId) ? rigState : whole1State;
     ws.send(JSON.stringify({ type: "state", ...st, workspaces: [] }));
-    ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+    ws.on("message", (m) => handleMockCloudWsMessage(ws, m));
   });
   httpServer.listen(0, "127.0.0.1");
   await once(httpServer, "listening");

@@ -367,7 +367,7 @@ fn apply_cap_choice(
                 for c in updated.keys() { row.set(c, updated[c]) }
                 match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
                 let _ = owner.failover.cap_queue.remove(key)
-                post_account_switch_notice(w, db, owner.data, key, profile_label_in_cfg(cfg, info.profile_id), profile_label_in_cfg(cfg, next), now)
+                post_account_switch_notice(w, db, owner.data, key, profile_label_in_cfg(cfg, info.profile_id), profile_label_in_cfg(cfg, next), now, asked=true)
                 return Some(next)
               }
               AccountSwitchCommit::NotEligible => {

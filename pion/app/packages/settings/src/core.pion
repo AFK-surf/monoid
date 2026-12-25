@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "sf"
 import "signals"
 import "ui"
@@ -114,6 +115,7 @@ pub enum Route {
   Tags
   Fonts
   Workspace
+  Members
   Security
   SecurityOpen
   Vault
@@ -326,44 +328,46 @@ pub fn join(parts : Array[String], sep : String) -> String {
 ///|
 /// Whether one of `calls` about what `on` names is under way (the core's `doing` topic: its params as words).
 pub fn is_doing(core : Core, calls : Array[String], on : Array[(String, String)]) -> Bool {
-  for d in doing_items(core) {
-    if text(Some(d), "stage") != "failed" && doing_matches(d, calls, on) {
-      return true
-    }
-  }
-  false
+  doing_among(doing_items(core), fn(d) { doing_matches(d, calls, on) }) is Some(_)
 }
 
 ///|
 /// Why one of `calls` about what `on` names failed a moment ago (the core keeps it a few seconds), if it did.
 pub fn failed_of(core : Core, calls : Array[String], on : Array[(String, String)]) -> Option[String] {
+  failed_among(doing_items(core), fn(d) { doing_matches(d, calls, on) })
+}
+
+///|
+fn doing_items(core : Core) -> ImmArray[core_bus::TypedDoing] {
+  (doing_read.v)((core.topic)("doing", collections::ordered_map_new()).get().value)
+}
+
+///|
+/// Whether `d` is one of `calls` about what `on` names.
+pub fn doing_matches(d : core_bus::TypedDoing, calls : Array[String], on : Array[(String, String)]) -> Bool {
+  calls.contains(d.call) && d.params.says(on)
+}
+
+///|
+/// The last of `items` still under way (not failed) that `of` takes.
+pub fn doing_among(items : ImmArray[core_bus::TypedDoing], of : (core_bus::TypedDoing) -> Bool) -> Option[core_bus::TypedDoing] {
+  let mut found : Option[core_bus::TypedDoing] = Option::None
+  for d in items {
+    if d.stage != "failed" && of(d) { found = Some(d) }
+  }
+  found
+}
+
+///|
+/// Why the last of `items` that failed and `of` takes did.
+pub fn failed_among(items : ImmArray[core_bus::TypedDoing], of : (core_bus::TypedDoing) -> Bool) -> Option[String] {
   let mut why : Option[String] = Option::None
-  for d in doing_items(core) {
-    if text(Some(d), "stage") == "failed" && doing_matches(d, calls, on) {
-      why = Some(match text(Some(d), "error") {
-        "" => tr("android-misc.failed")
-        e => e
-      },)
+  for d in items {
+    if d.stage == "failed" && of(d) {
+      why = Some(match d.error.unwrap_or("") { "" => tr("android-misc.failed"); e => e })
     }
   }
   why
-}
-
-///|
-fn doing_items(core : Core) -> Array[codec::Json] {
-  items((core.topic)("doing", collections::ordered_map_new()).get().value, "doing")
-}
-
-///|
-fn doing_matches(d : codec::Json, calls : Array[String], on : Array[(String, String)]) -> Bool {
-  guard calls.contains(text(Some(d), "call")) else { return false }
-  let params = field(Some(d), "params")
-  for kv in on {
-    if text(params, kv.0) != kv.1 {
-      return false
-    }
-  }
-  true
 }
 
 ///|
@@ -668,7 +672,7 @@ pub fn reset() -> Unit {
 /// Whether every frame makes `r`'s page once as nodes of the window's tree (narrow_made, pane_made, tape_made), as a page
 /// of the stack and as a place: its old view gone.
 pub fn made_once(r : Route) -> Bool {
-  (match r { .About | .Changelog | .Memories | .McpServers | .Jobs | .Presets | .Memory(_) | .MemoryDoc(_, _, _) | .Archive | .Archiving | .StationArchiving(_) | .Backup | .StationBackup(_) | .StationMove(_) | .Progress | .Usage | .UsagePrices(_) | .Shortcuts | .General | Route::Network | .Notifications | .Permissions | .Appearance | .Experimental | .Classic | .Tags | .LocalStation | .Skydive | .Security | .SecurityOpen | .Workspace | .Vault | .VaultItems | .VaultItem(_, _) | .VaultGrants | .AdbShare(_) | .Plugins | .Plugin(_) | .WorkspacePluginView(_, _) | .KeptFiles | .KeptChat(_, _) | .Connects(_) | .Connect(_, _) | .Profile(_, _) | .NewProfile(_) | .Station(_) | .Me | .Fonts | .BarSettings | .Home | .Stations | .StationsOverview | .Hub | .Scheduling | .Profiles(_) | .ProfilesOverview | .ProfilesManage(_) | .ProfileAccount(_) => true, _ => false })
+  (match r { .About | .Changelog | .Members | .Memories | .McpServers | .Jobs | .Presets | .Memory(_) | .MemoryDoc(_, _, _) | .Archive | .Archiving | .StationArchiving(_) | .Backup | .StationBackup(_) | .StationMove(_) | .Progress | .Usage | .UsagePrices(_) | .Shortcuts | .General | Route::Network | .Notifications | .Permissions | .Appearance | .Experimental | .Classic | .Tags | .LocalStation | .Skydive | .Security | .SecurityOpen | .Workspace | .Vault | .VaultItems | .VaultItem(_, _) | .VaultGrants | .AdbShare(_) | .Plugins | .Plugin(_) | .WorkspacePluginView(_, _) | .KeptFiles | .KeptChat(_, _) | .Connects(_) | .Connect(_, _) | .Profile(_, _) | .NewProfile(_) | .Station(_) | .Me | .Fonts | .BarSettings | .Home | .Stations | .StationsOverview | .Hub | .Scheduling | .Profiles(_) | .ProfilesOverview | .ProfilesManage(_) | .ProfileAccount(_) => true, _ => false })
 }
 
 ///|
@@ -685,6 +689,7 @@ pub fn route_of(name : String) -> Option[Route] {
     "tags" => Some(.Tags)
     "fonts" => Some(.Fonts)
     "workspace" => Some(.Workspace)
+    "members" => Some(.Members)
     "security" => Some(.Security)
     "security-open" => Some(.SecurityOpen)
     "vault" => Some(.Vault)

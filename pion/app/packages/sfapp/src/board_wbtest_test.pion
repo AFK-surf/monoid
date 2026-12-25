@@ -588,9 +588,7 @@ fn board_side_over(t : ui::Tester) -> Unit {
 
 ///|
 test "中屏 760: on the tape the rail's 看板 brings the board's panel over, 对话 the list beside the chat open as 看板 was pressed, the rail where it is" {
-  // (the rail on the tape stands off its sidebar's corner, a fault known on every screen with the rail there and
-  // nothing moving: corners_known_wbtest's corners_tape_rail; the board's own held by board_faults)
-  let (t, src) = board_at("board", 760.0, 800.0, corners_held=false)
+  let (t, src) = board_at("board", 760.0, 800.0)
   if !(sfdesk::wide.tape_at.get() is Page) { panic("assertion failed at board_wbtest.mbt:535: expected true") }
   for w in ["显示", "新待办"] {
     if !(board_words_at(t, w) is Some(_)) { panic("assertion failed at board_wbtest.mbt:537: \{w} on the board") }

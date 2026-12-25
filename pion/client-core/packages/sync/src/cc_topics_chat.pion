@@ -1,6 +1,7 @@
 // Chat view topics.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "protocol"
 import "session_state"
@@ -1031,7 +1032,7 @@ fn ClientCore::evaluate_archive_topic(self : ClientCore, id : Int64, topic : pro
   for station in briefs {
     if views::station_on(station) { online += 1 }
   }
-  let errors : Array[base_codec::Json] = []
+  let errors : Array[core_bus::TypedArchiveError] = []
   for station in briefs {
     match self.archives.get(station.address) {
       Some(slot) => {
@@ -1042,7 +1043,7 @@ fn ClientCore::evaluate_archive_topic(self : ClientCore, id : Int64, topic : pro
             } else {
               message
             }
-            errors.push(base_codec::json_obj([("station", base_codec::json_str(station.address)), ("text", base_codec::json_str(text))]))
+            errors.push(core_bus::TypedArchiveError::{ station: station.address, text })
           }
           None => ()
         }
@@ -1082,9 +1083,9 @@ fn ClientCore::evaluate_archive_topic(self : ClientCore, id : Int64, topic : pro
       _ => false
     },
   ) {
-    sql::SqlResult::Ok(j) => {
-      self.view_refresh.reports.archive.shown(lim, j_int(j, "total"))
-      return Some(protocol::CoreEvent::Value(id, j, None))
+    sql::SqlResult::Ok(v) => {
+      self.view_refresh.reports.archive.shown(lim, v.total)
+      return Some(protocol::CoreEvent::View(id, core_bus::TypedView::Archive(v)))
     }
     sql::SqlResult::Err(e) => {
       self.archive_shown.made_of.remove(protocol::topic_key(topic))

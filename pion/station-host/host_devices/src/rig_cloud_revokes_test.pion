@@ -98,7 +98,7 @@ test "rig_cloud_revokes persists across restart, replays on open, retries transi
   debug_assert(sent2.length() == 1 && sent2[0].contains("\"request\":\"rq-retry\""), "resent after ACK timeout backoff")
 
   // Disconnect and reopen past expiry -> pruned without sending.
-  rig_cloud_revoke_on_close(state2)
+  rig_cloud_revoke_on_close(rigs, rig_mod, state2, t0 + 33000L)
   sent2.clear()
   let after_exp = t0 + (RIG_CLOUD_REVOKE_EXPIRY_SECS + 10L) * 1000L
   rig_cloud_revoke_on_open_with(store2, rigs, rig_mod, state2, after_exp, send2)
@@ -146,6 +146,15 @@ test "rig cloud mailbox syncs on open, revokes active grant on live push, resync
   let send = fn(f : String) -> Bool { sent.push(f); true }
   rig_cloud_revoke_on_open_with(store, rigs, rig_mod, state, t0, send)
   debug_assert(sent.length() == 1 && sent[0].contains("\"type\":\"rig_revoke.sync\"") && sent[0].contains("\"after\":0"), "sent initial sync: " + sent[0])
+  // Complete initial cold-start full sync handshake (P2-1 keeps full sync active until batch arrives).
+  let init_batch = base_codec::json_stringify(base_codec::json_obj([
+    ("type", base_codec::json_str("rig_revoke.batch")),
+    ("after", base_codec::json_int(0)),
+    ("head_seq", base_codec::json_int(0)),
+    ("more", base_codec::json_bool(false)),
+    ("entries", base_codec::json_arr([])),
+  ]))
+  rig_cloud_revoke_on_batch_with(cfg, store, rigs, rig_tunnels, rig_mod, state, event_subs, init_batch, t0 + 5L, at, send)
 
   // 1. Live push seq=1 revokes rq-1 and advances rev_seq to 1.
   sent.clear()
@@ -359,7 +368,7 @@ test "rig multi-workspace late registration forces after:0 and paginates after:6
   debug_assert(sent.length() == 1 && sent[0].contains("\"after\":102"), "Overflow triggered rig_revoke.sync")
 
   // 9. ws-3 registered while offline -> reconnect forces after:0.
-  rig_cloud_revoke_on_close(state)
+  rig_cloud_revoke_on_close(rigs, rig_mod, state, t0 + 25750L)
   rigs.set(rig_map_key("ws-3", rig_id), RigState::new(rig_id, "ws-3", "user-lin", genesis, rig_proto::StationMode::Tasks, false))
   rig_cloud_revoke_resync_with(rigs, rig_mod, state, t0 + 25800L, send)
   sent.clear()
@@ -432,7 +441,7 @@ test "rig_cloud_revokes SQLITE_BUSY on queue, on_open, and tick preserves retrie
   debug_assert(rcr_row_count(store.db) == 2, "fallback row promoted into SQLite once unlocked")
 
   // 5. Offline mem_fallback expiry pruning runs even when cloud_ws_open == false.
-  rig_cloud_revoke_on_close(state)
+  rig_cloud_revoke_on_close(rigs, rig_mod, state, t0 + 21000L)
   let exp_k = rig_cloud_revoke_key("ws-mixed", rig_id, "rq-expired-fb")
   state.mem_fallback.set(exp_k, RigCloudRevokeFallback::{
     ws: "ws-mixed",
@@ -580,7 +589,7 @@ test "rig full sync after:0 is not hijacked by gap push or IoFailed during send=
 
   // Reconnect without new workspaces uses incremental after:105.
   sent.clear()
-  rig_cloud_revoke_on_close(state)
+  rig_cloud_revoke_on_close(rigs, rig_mod, state, t0 + 5650L)
   rig_cloud_revoke_on_open_with(store, rigs, rig_mod, state, t0 + 5700L, send)
   debug_assert(sent.length() == 1 && sent[0].contains("\"after\":105"), "subsequent reconnect incremental at after:105")
 

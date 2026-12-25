@@ -1,4 +1,4 @@
-// Exercise both query shapes on the account's real indexes, including the competing chat_listed.
+// Exercise both query shapes on the account's real indexes, including the competing chat_listed_id.
 import "base_codec"
 import "sql"
 import "store"
@@ -28,7 +28,7 @@ fn cmr_plan(db : sql::Sql, q : String, arg : String) -> Unit {
 
 fn cmr_index(db : sql::Sql) -> Unit {
   let made = store::ensure_chat_indexes_later(db, fn(_name : String) -> Bool { true })
-  mt_must(made is sql::SqlResult::Ok(_) && db.verified_tables.contains("chat_marks") && mt_has_index(db, "chat_listed"), "full chat indexes")
+  mt_must(made is sql::SqlResult::Ok(_) && db.verified_tables.contains("chat_marks") && mt_has_index(db, "chat_listed_id"), "full chat indexes")
 }
 
 fn cmr_count(db : sql::Sql) -> Int {

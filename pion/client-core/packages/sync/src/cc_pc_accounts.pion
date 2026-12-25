@@ -109,6 +109,8 @@ pub struct PcState {
   made : Map[String, Int]
   /// Each workspace's list whole as last made of what is kept (`cc_topics_profiles_window.pion`).
   whole : Map[String, PwWhole]
+  /// The same part made, of a list that gave way (`profiles_resume.pion`): never read as the list.
+  partial : Map[String, PwPartial]
   /// The workspaces whose view, written whole, did not read back as written (a database that does not keep what this
   /// core writes of them): never made again in this run, so no making and the pages it tells drive each other round.
   unkept : Map[String, Bool]
@@ -177,6 +179,7 @@ pub fn PcState::new() -> PcState {
     gen: 0L,
     made: Map::new(),
     whole: Map::new(),
+    partial: Map::new(),
     unkept: Map::new(),
     parsed: Map::new(),
     parsed_reading: 0L,
@@ -240,6 +243,7 @@ fn PcState::forget_parsed(self : PcState, ws : String) -> Unit {
   }
   self.parsed.remove(ws)
   self.whole.remove(ws)
+  self.partial.remove(ws)
   match self.ws_cached_stations.get(ws) {
     Some(stations) => {
       for k in stations.keys() {
@@ -261,7 +265,7 @@ fn PcState::forget_parsed_all(self : PcState) -> Unit {
   }
   self.regroup_left.clear()
   self.parsed.clear()
-  self.whole.clear()
+  self.forget_lists()
   self.station_slices.clear()
   self.station_gens.clear()
   self.profile_sums.clear()
@@ -272,14 +276,14 @@ fn ClientCore::pc_check_profile_generation(self : ClientCore) -> Unit {
   let generation = self.db.table_generation("pc_profile")
   if self.pc.profile_generation != generation {
     self.pc.profile_sums.clear()
-    self.pc.whole.clear()
+    self.pc.forget_lists()
     // (what is parsed is kept, but asked again before it is taken: a write not of a making may have moved it)
     self.pc.parsed_reading = self.pc.parsed_reading + 1L
     self.pc.profile_generation = generation
   }
   let accounts = self.db.table_generation("pc_account")
   if self.pc.account_generation != accounts {
-    self.pc.whole.clear()
+    self.pc.forget_lists()
     self.pc.account_generation = accounts
   }
 }
@@ -425,7 +429,7 @@ fn ClientCore::pc_roster(self : ClientCore, ws : String) -> Option[PcRoster] {
   let by_id : Map[String, Int] = Map::new()
   let sig = StringBuilder::new()
   // Version domain header: bumps once when kept-account grouping or row-seed inputs change so old pc_view seeds rebuild.
-  sig.write_string("pc-v4\u{1}")
+  sig.write_string("pc-v5\u{1}")
   for s in infos {
     if !self.can_read_station(s.address) {
       continue
@@ -477,27 +481,6 @@ fn pc_parse(text : String) -> base_codec::Json {
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(_) => base_codec::Json::Null
   }
-}
-
-/// What an account's page reads of a station's overview but its profiles and connects (`StationView.overview`'s
-/// flags), and whether it was up as it was read; of no language or clock.
-fn pc_head_of_overview(ov : base_codec::Json, online : Bool) -> base_codec::Json {
-  let fs : Array[(String, base_codec::Json)] = [("online", base_codec::json_bool(online))]
-  for k in ["sharing", "shareAllowAuto", "profileWithheld", "profileMode", "claudeTokenSignIn", "canManageAcp", "profileDisabledModels", "profileModelDelta"] {
-    match present::cj_get(ov, k) {
-      Some(v) => fs.push((k, v))
-      None => ()
-    }
-  }
-  match present::cj_get(present::cj_at(ov, "autoChats"), "enabled") {
-    Some(v) => fs.push(("autoChats", base_codec::json_obj([("enabled", v)])))
-    None => ()
-  }
-  match present::cj_get(present::cj_at(ov, "mesh"), "reached") {
-    Some(v) => fs.push(("mesh", base_codec::json_obj([("reached", v)])))
-    None => ()
-  }
-  base_codec::json_obj(fs)
 }
 
 /// What the stations' reading again moved, and so what is placed again (`pc_regroup`): the profiles written (`rows`),

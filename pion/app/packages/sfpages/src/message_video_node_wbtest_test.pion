@@ -93,7 +93,7 @@ test "a message's video whose size was not sent: its still covering the unknown 
 
 ///|
 test "a message's video right clicked or held: 加载 where nothing brings it, 停止加载 while the core brings it" {
-  let cases : Array[Array[codec::Json]] = [[], [codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("k1")), ("station", codec::Json::String("st")), ("key", codec::Json::String("ag")), ("name", codec::Json::String("clip.mp4")), ("progress", codec::Json::Number(Double::from_bits(0x3FD3333333333333UL.reinterpret_as_int64()), Option::None))]))]]
+  let cases : Array[Array[codec::Json]] = [[], [codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("k1")), ("station", codec::Json::String("st")), ("key", codec::Json::String("ag")), ("name", codec::Json::String("clip.mp4")), ("title", codec::Json::String("clip.mp4")), ("size", codec::Json::Number(10.0, Option::None)), ("loaded", codec::Json::Number(3.0, Option::None)), ("state", codec::Json::String("going")), ("statusText", codec::Json::String("")), ("progress", codec::Json::Number(Double::from_bits(0x3FD3333333333333UL.reinterpret_as_int64()), Option::None))]))]]
   for keeping in cases {
     for platform in [0, 2] {
       sf::presenters_reset()

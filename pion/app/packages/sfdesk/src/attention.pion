@@ -102,19 +102,16 @@ pub fn attention_panels_shown() -> Int {
 
 ///|
 /// 待处理's page `v` (a phone's bottom bar's place, Home's 等我处理) open as it shows (View::when_active): what it shows
-/// of the stations' trouble (and, `long_jobs`, what is left up long) looked at, and counted among the panels open, as it
-/// is made and each time it is taken back; let go of as it rests (on the bottom bar's shelf, under a chat) or goes. A
+/// of the stations' trouble looked at, and counted among the panels open, as it is made and each time it is taken back
+/// (what is left up long is long_jobs_shown's); let go of as it rests (on the bottom bar's shelf, under a chat) or goes. A
 /// page at rest is no panel open: the bell reads the marks' counts alone again, never their items, as with every panel
 /// shut (what the page shows meanwhile is attention_marks_items_reader's).
-fn attention_page_shown(v : view::View, src : sfbase::Source, w : sfbase::Workspace, long_jobs : Bool) -> Unit {
+fn attention_page_shown(v : view::View, src : sfbase::Source, w : sfbase::Workspace) -> Unit {
   v.when_active(fn() {
     attention.trouble_seen = Some(trouble_kept(src, w, "seen"))
     let now = station_trouble_words(src, w)
     if now != "" {
       trouble_keep(src, w, "seen", codec::Json::String(now))
-    }
-    if long_jobs && sfbase::long_jobs_lit(src, w) {
-      sfbase::long_jobs_seen(src, w)
     }
     trouble_forget(src, w)
     attention_panel_opened()
@@ -977,8 +974,8 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
       _ => "done"
     }
   }
-  let row_time = fn() { match history { Some(n) => n().at, None => settings::number(v(), "at") } }
-  let timed = fn() { match history { Some(n) => n().at != 0.0, None => attention_timed(v()) } }
+  let row_time = fn() { match history { Some(n) => n().at.to_double(), None => settings::number(v(), "at") } }
+  let timed = fn() { match history { Some(n) => n().at != 0L, None => attention_timed(v()) } }
   let row_line = fn() { match history { Some(n) => n().body, None => attention_line(v(), now()) } }
   let title = fn() {
     let text = match history { Some(n) => n().title, None => settings::text(v(), "title") }
@@ -1529,18 +1526,14 @@ pub fn attention_page_node(v : view::View, src : sfbase::Source, w : sfbase::Wor
 
 ///|
 fn attention_page_node_v3(v : view::View, src : sfbase::Source, w : sfbase::Workspace, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit) -> Unit {
-  attention_page_shown(v, src, w, false)
+  attention_page_shown(v, src, w)
   // (长时间运行 shows only under 全部 of this workspace or every one: seen, no more lighting the bell, only as it shows)
   attention_let_go_stale_ws(v, src, w)
   let jobs_shown = fn() {
     let ws = attention_effective_ws(src, w)
     wide.attention_tab.get() == "all" && (ws == "" || ws == w.id)
   }
-  v.reacts(fn() { jobs_shown() && sfbase::long_jobs_lit(src, w) }, fn(lit) {
-    if lit {
-      signals::untracked(fn() { sfbase::long_jobs_seen(src, w) })
-    }
-  })
+  sfbase::long_jobs_shown(v, src, w, jobs_shown)
   attention_let_go_settled(v, src)
   let minute = sf::countdown_now_node(v, src.now, fn() { 1.0e18 })
   let read_marks = attention_marks_items_reader(v, src, w)

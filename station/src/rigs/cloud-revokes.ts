@@ -23,6 +23,8 @@ export type CloudRevokeDeps = {
   db: DatabaseSync;
   after: (ms: number, f: () => void) => () => void;
   now: () => number;
+  /** Called whenever a `rig_revoke.put.ack` returns a positive mailbox sequence `seq` for `(ws, rig)`. */
+  onSeq?: (ws: string, rig: string, seq: number) => void;
 };
 
 type RetryState = {
@@ -41,6 +43,7 @@ export class RigCloudRevokes {
   readonly #db: DatabaseSync;
   readonly #after: (ms: number, f: () => void) => () => void;
   readonly #now: () => number;
+  readonly #onSeq?: (ws: string, rig: string, seq: number) => void;
   #send: ((frame: unknown) => boolean) | null = null;
   readonly #inflight = new Map<string, () => void>();
   readonly #retries = new Map<string, RetryState>();
@@ -50,6 +53,7 @@ export class RigCloudRevokes {
     this.#db = deps.db;
     this.#after = deps.after;
     this.#now = deps.now;
+    this.#onSeq = deps.onSeq;
     this.#db.exec(RIG_CLOUD_REVOKES_SCHEMA);
   }
 
@@ -100,7 +104,9 @@ export class RigCloudRevokes {
     if (frame.ok === true || frame.retryable === false) {
       this.#db.prepare("DELETE FROM rig_cloud_revokes WHERE ws = ? AND rig = ? AND request = ?").run(ws, rig, request);
       this.#clearRetry(k);
-      if (frame.ok !== true) {
+      if (frame.ok === true && typeof frame.seq === "number" && Number.isSafeInteger(frame.seq) && frame.seq > 0) {
+        this.#onSeq?.(ws, rig, frame.seq);
+      } else if (frame.ok !== true) {
         log.warn("rigs", "cloud revocation mailbox refused revoke permanently", {
           rig: rig.slice(0, 12),
           request,

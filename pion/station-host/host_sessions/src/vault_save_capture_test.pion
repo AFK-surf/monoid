@@ -122,7 +122,7 @@ test "parity(#16270): local command, self-station command, local path (relative 
   match got_cap {
     Some(c) => {
       debug_assert(c.secret == "KEY-BODY", "local ssh_key stdout captured with trailing eol stripped: " + c.secret)
-      debug_assert(c.command == "printf 'KEY-BODY\\n'", "command preserved")
+      debug_assert(c.command == "printf '[已隐藏]\\n'", "the secret written in its command hidden: " + c.command) // non-ui: the mark a hidden secret leaves
       debug_assert(c.run_on.is_none(), "local capture has no run_on")
     }
     None => panic("expected CapturedSave for local command")

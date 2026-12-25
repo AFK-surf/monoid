@@ -181,9 +181,34 @@ pub fn ClientCore::note_request_path(self : ClientCore, headers : Array[(String,
   }
 }
 
+/// A station's request under way asked again on another way: why the first time (`hub_slow`, `link`, or the Hub's code as
+/// it let go of it), said on its span as it ends.
+fn ClientReports::note_asked_again(r : ClientReports, headers : Array[(String, String)], why : String) -> Unit {
+  match header_said(headers, "traceparent") {
+    Some(parent) if r.enabled && parent.length() == 55 && r.span_paths.contains(parent.slice(36, 52)) => {
+      let id = parent.slice(36, 52)
+      let (n, at, first) = r.span_asks.get(id).unwrap_or((1, r.trace_now(), why))
+      r.span_asks.set(id, (n + 1, at, first))
+    }
+    _ => ()
+  }
+}
+
+pub fn ClientCore::note_request_again(self : ClientCore, headers : Array[(String, String)], why : String) -> Unit {
+  self.client_reports.note_asked_again(headers, why)
+}
+
 fn note_station_span_path(reports : ClientReports, span : ClientSpan, way : Option[() -> Option[String]]) -> Unit {
   if span.ended {
     return
+  }
+  match reports.span_asks.get(span.span_id) {
+    Some((asks, at, why)) => {
+      span.put("stillfail.asks", base_codec::json_int(asks))
+      span.put("stillfail.again_ms", base_codec::json_int(if at < span.start_ms { 0 } else { (at - span.start_ms).to_int() }))
+      span.put("stillfail.again_why", base_codec::json_str(why))
+    }
+    None => ()
   }
   match reports.span_paths.get(span.span_id) {
     Some(Some(actual)) => {

@@ -1,8 +1,7 @@
 // The harness of cross-engine-handover.test.ts and cross-engine-move.test.ts: stations as the real launcher runs them
 // (native/launcher, `stillfail-station run`), each a release laid out as station-bundle.sh lays one, with
-// `station/main.js` (Node running the bundle or src/main.ts) or `station/stillfail-station-pion` (this host, pion/station-host)
-// which a station set to `"engine": "pion"` runs where the release has it; a control plane of the test's, a member on
-// the mesh, a fake Claude Code. Restored from station/test/mb-cross-engine-handover.test.ts (`git show
+// `station/stillfail-station-pion` this host (pion/station-host) or the Node station in its place (running the bundle or
+// src/main.ts); a control plane of the test's, a member on the mesh, a fake Claude Code. Restored from station/test/mb-cross-engine-handover.test.ts (`git show
 // 4d9743bc7^:<path>`), the MoonBit station's side now the Pion host's. Each file is its own process; its cleanup is
 // this module's `after`.
 import assert from "node:assert/strict";
@@ -20,6 +19,7 @@ import type { WebSocket } from "ws";
 import { DatabaseSync } from "node:sqlite";
 import { pionBinary } from "../../../../station/src/read/mb-reader.ts";
 import { mbStationBinary } from "../../../../station/test/mb-harness.ts";
+import { installEngine, nodeEngine } from "../../../../station/test/node-engine.ts";
 import { loadMesh, type Connection, type Stream as MeshStream } from "../../../../station/src/mesh/native.ts";
 import { Reader } from "../../../../station/src/mesh/wire.ts";
 import { GrantKey } from "../../../../station/test/fake-control-plane.ts";
@@ -419,24 +419,18 @@ export class Twins {
     this.plane?.close();
   }
 
-  /// A release laid out as station-bundle.sh lays one: the runner and, for Node, main.js; for the Pion
-  /// station ("pion"; "both": Node beside it, for the launcher to choose), `stillfail-station-pion` (this host), which a station set to `"engine": "pion"` runs where it is.
-  static layOut(app: string, kind: "node" | "pion" | "both") {
+  /// A release laid out as station-bundle.sh lays one: the runner and `station/stillfail-station-pion`, the one station
+  /// the launcher starts: this host or, for "node", the Node station in its place (station/test/node-engine.ts), its
+  /// main.js beside it.
+  static layOut(app: string, kind: "node" | "pion") {
     mkdirSync(join(app, "station"), { recursive: true });
-    if (kind !== "node") {
-      // (put in place as an update puts a program, renamed over the one running: written into, it is busy)
-      const next = join(app, "station", "stillfail-station-pion.next");
-      rmSync(next, { force: true });
-      linkOrStage(stationBinary!, next, "pion");
-      renameSync(next, join(app, "station", "stillfail-station-pion"));
-    } else rmSync(join(app, "station", "stillfail-station-pion"), { force: true });
     if (!existsSync(join(app, "station", "stillfail-runner"))) {
       linkOrStage(runner, join(app, "station", "stillfail-runner"), "runner");
     }
     writeFileSync(join(app, "BUILD"), "9700\n");
     // (Node's reader given to Node alone, as main.js runs: the launcher takes STILLFAIL_PION_READER for a mesh front's
     // program, and these stations bind their mesh each of their own)
-    if (kind !== "pion") {
+    if (kind === "node") {
       // Each launch starts a fresh Node process. Only the compile cache is shared within this test file.
       nodeCache ??= fresh("node-cache");
       writeFileSync(join(app, "station", "main.js"), `import { enableCompileCache } from "node:module";
@@ -444,7 +438,25 @@ process.env.STILLFAIL_PION_READER = ${JSON.stringify(binary)};
 enableCompileCache(${JSON.stringify(nodeCache)});
 await import(${JSON.stringify(pathToFileURL(nodeMain).href)});
 `);
-    } else rmSync(join(app, "station", "main.js"), { force: true });
+      installEngine(app, nodeEngine);
+    } else {
+      // (put in place as an update puts a program, renamed over the one running: written into, it is busy)
+      const next = join(app, "station", "stillfail-station-pion.next");
+      rmSync(next, { force: true });
+      linkOrStage(stationBinary!, next, "pion");
+      renameSync(next, join(app, "station", "stillfail-station-pion"));
+      rmSync(join(app, "station", "main.js"), { force: true });
+    }
+  }
+
+  /// The release before, as the launcher keeps it once it ran well (`<data>/run/pion-last-good`): the Node station.
+  /// Its version.
+  static keepNode(data: string): string {
+    const kept = join(data, "run", "pion-last-good");
+    Twins.layOut(kept, "node");
+    writeFileSync(join(kept, "BUILD"), "9600\n");
+    writeFileSync(join(kept, "meta.json"), JSON.stringify({ version: "0.1.9600", stamp: "node-9600" }));
+    return "0.1.9600";
   }
 
   /// `o.peer`: a peer of the others' (a move's), its mesh bound on `127.0.0.1:0` and announced via `wirePeers()`, and

@@ -53,6 +53,7 @@ test "runtime W4 P0-3: cross-workspace station and xshare hold bypass Hub with z
   hr_hub_up(h, url, "grant-xws")
   let frames_base = xws_hub_open_count(h)
   xws_must(!ep_same.trust.is_cross_workspace(IT_WS1), "same-workspace station is NOT cross-workspace")
+  xws_must(physical_equal(ep_same.said, ctrl.said), "what the station says of itself over the Hub is held for its P2P link too")
 
   // Sanity: a normal same-workspace GET /chats really goes over Hub (+1 binary ws.send frame).
   let _ = h.rt.fork_quiet_named("w4-rt-same-http", fn(k) -> Unit {

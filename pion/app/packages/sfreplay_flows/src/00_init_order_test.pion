@@ -145,16 +145,21 @@ let init_topic_bytes_known_test : Unit = {
     // 31,106 B with chats grouped by arc (+1,539 B), folders (+30 B) and stations' host metrics (+825 B).
     // Including envelopes takes 33 KB; again and unheld both remain zero.
     ("settings-run-settings", 33, 0, 0), ("settings-sheet-sinking", 41, 0, 0), ("settings-station-mark", 41, 2, 0), ("settings-station-settings", 41, 3, 0), ("settings-vault-item", 39, 0, 0),
-    // Recorded again on the Pion core, now that adding people sends the stations seen. 13 whole values came again,
-    // 6,296 B in all: workspace and workspaces, whole each time the mark is set or taken off (8, 5,508 B),
-    // doing for the adding and the setting (4, 365 B), and workspaceWays as the page opens (1, 423 B).
-    ("settings-workspace-people", 32, 13, 0),
+    // Recorded again with 成员 a page of its own. 26 whole values came again, 8,015 B in all: workspace and
+    // workspaces, whole each time the mark is set or taken off (8, 5,508 B), doing for the adding and the setting
+    // (4, 365 B), and main's core's saying again what it had said of a topic still held (as in settings-device-pages):
+    // lockPrompts empty (9, 414 B), vaults (3, 882 B) and workspaceWays (2, 846 B) as the pages open.
+    ("settings-workspace-people", 35, 26, 0),
     // Re-recorded on the Pion core. Larger prefs and grouped chats account for 4,839 extra bytes.
     // chatJobs and driveBrowse repeat four and three whole values. Downloads sends one 113-byte line, then deltas.
     ("share", 36, 10, 0), ("share-files", 29, 2, 0), ("share-new-chat", 25, 1, 0), ("sheet-drag", 23, 2, 0), ("sheets-sinking", 25, 3, 0), ("station-file-sent", 38, 3, 0), ("station-files", 26, 1, 0), ("station-rename", 50, 1, 0), ("video-frames", 24, 0, 0), ("viewer", 28, 3, 0), ("wide-answer-reply", 26, 0, 0), ("wide-new-chat", 22, 3, 0), ("wide-newline", 26, 0, 0), // (wide-places recorded again 2026-11-17, 文件 made once as nodes: its home folder's listing and browsing now come
     // before the run goes on to the chats (drive 0.4 KB, driveBrowse 0.3 KB, what 主目录 shows; the old run let go of
     // them unanswered), and stationUpdates, which the shell asks since the last recording (0.15 KB): 31 KB)
-    ("wide-places", 31, 6, 0), ("wide-resize", 40, 1, 0), ("wide-row-menu", 19, 0, 0), ("wide-send", 26, 0, 0), ("wide-switcher", 31, 2, 0), ("workspace-members", 36, 0, 0)])
+    ("wide-places", 31, 6, 0), ("wide-resize", 40, 1, 0), ("wide-row-menu", 19, 0, 0), ("wide-send", 26, 0, 0), ("wide-switcher", 31, 2, 0),
+    // Recorded again with 成员 a page of its own. 5 whole values came again, 855 B in all, each main's core's saying
+    // again what it had said of a topic still held (as in settings-device-pages): lockPrompts empty (3 times), vaults
+    // and workspaceWays as the pages open.
+    ("workspace-members", 27, 5, 0)])
 }
 
 // origin: topic_bytes_known_test.mbt:106:1:44:63
@@ -256,7 +261,7 @@ let topic_whole_known : collections::OrderedMap[String, Int] = {
 }
 
 // origin: trace_switches_test.mbt:64:1:41:60
-let switches_known : collections::OrderedMap[String, Int] = collections::ordered_map_from_array([("STILLFAIL_PLACES_BAR", 36), ("STILLFAIL_DEVICES", 36), ("STILLFAIL_STATION_ROWS", 36), ("STILLFAIL_HAVE_SAME", 36), ("STILLFAIL_OUTLINE", 36), ("STILLFAIL_CONNECT_ROWS", 36), ("STILLFAIL_KEEP_CHAT", 36), ("STILLFAIL_CHAT_ROW", 37), ("STILLFAIL_CHATS_WINDOW", 37), ("STILLFAIL_MARKS_ONE", 37), ("STILLFAIL_PROFILE_ROWS", 38), ("STILLFAIL_HOME_SAME", 38), ("STILLFAIL_SWITCH_AHEAD", 38), ("STILLFAIL_STATION_UPDATES", 38), ("STILLFAIL_STATION_MOVE", 38), ("STILLFAIL_STATION_WORKSPACES", 66), ("STILLFAIL_TERMINALS", 38), ("STILLFAIL_AGENT_RATES", 40), ("STILLFAIL_USAGE_WORKLOAD", 68), ("STILLFAIL_PASSWORDS_PLUGIN", 68), ("STILLFAIL_SWR_VIEWS", 38), ("STILLFAIL_OPEN_WHOLE", 38), ("STILLFAIL_PAGE_PICTURES", 38), ("STILLFAIL_START_PAGE", 38), ("STILLFAIL_TOPIC_POLICY", 67), ("STILLFAIL_HUB", 68), ("STILLFAIL_LOCK_LIVE", 68), ("STILLFAIL_PLACES_SEED", 68), ("STILLFAIL_COVERED_PARK", 68), ("STILLFAIL_HOME_DELTA", 68)])
+let switches_known : collections::OrderedMap[String, Int] = collections::ordered_map_from_array([("STILLFAIL_PLACES_BAR", 35), ("STILLFAIL_DEVICES", 35), ("STILLFAIL_STATION_ROWS", 35), ("STILLFAIL_HAVE_SAME", 35), ("STILLFAIL_OUTLINE", 35), ("STILLFAIL_CONNECT_ROWS", 35), ("STILLFAIL_KEEP_CHAT", 35), ("STILLFAIL_CHAT_ROW", 36), ("STILLFAIL_CHATS_WINDOW", 36), ("STILLFAIL_MARKS_ONE", 36), ("STILLFAIL_PROFILE_ROWS", 37), ("STILLFAIL_HOME_SAME", 37), ("STILLFAIL_SWITCH_AHEAD", 37), ("STILLFAIL_STATION_UPDATES", 37), ("STILLFAIL_STATION_MOVE", 37), ("STILLFAIL_STATION_WORKSPACES", 65), ("STILLFAIL_TERMINALS", 37), ("STILLFAIL_AGENT_RATES", 39), ("STILLFAIL_USAGE_WORKLOAD", 67), ("STILLFAIL_PASSWORDS_PLUGIN", 67), ("STILLFAIL_SWR_VIEWS", 37), ("STILLFAIL_OPEN_WHOLE", 37), ("STILLFAIL_PAGE_PICTURES", 37), ("STILLFAIL_START_PAGE", 37), ("STILLFAIL_TOPIC_POLICY", 66), ("STILLFAIL_HUB", 67), ("STILLFAIL_LOCK_LIVE", 67), ("STILLFAIL_PLACES_SEED", 67), ("STILLFAIL_COVERED_PARK", 67), ("STILLFAIL_HOME_DELTA", 67)])
 
 // origin: wide_places_test.mbt:35:1:40:40
 let wide_places_drop : Array[String] = ["{\"id\":17,\"unsubscribe\":true,\"keep\":true}", "{\"id\":30,\"subscribe\":{\"topic\":\"stationUpdates\"", "{\"id\":30,\"unsubscribe\":true,\"keep\":true}", "{\"id\":49,\"subscribe\":{\"topic\":\"stationUpdates\""]

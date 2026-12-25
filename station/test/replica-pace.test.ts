@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { test } from "node:test";
 import { S3Client } from "../src/replica/s3.ts";
-import { ADJUST_MS, BASE_MS, BURST_MS, DOWN, FLOOR, Pace, SLICE, TARGET_MS, UP, bytesPerSecond } from "../src/replica/pace.ts";
+import { ADJUST_MS, BASE_MS, BURST_MS, DOWN, FLOOR, Pace, SLICE, TARGET_MS, UP, bytesPerSecond, WARM_MS } from "../src/replica/pace.ts";
 import { DEFAULT_UPLOAD_MBPS, applyBackupUpdate, checkBackupConfig, readBackupConfig } from "../src/replica/backup-config.ts";
 import { estimatedPeerHeadBytes, PEER_LEVEL_COALESCE_BYTES } from "../src/replica/copies.ts";
 import type { Head } from "../src/replica/format.ts";
@@ -88,13 +88,14 @@ test("pace: under its ceiling it gives way by the delay the line queues, and com
   let rate = 0;
   for (let i = 0; i < 100; i++) rate = pace.rate(ceiling, (at += ADJUST_MS));
   assert.equal(rate, ceiling, "no delay: up to the ceiling, never past it");
-  // One connection's round trip grows past its base by more than the target (its uplink queued): down each time.
-  rtts = [{ key: "keeper", ms: 40 + TARGET_MS + 200 }, { key: "other", ms: 120 }];
+  // Both connections' round trips grow past their bases by more than the target (this machine's uplink queued): down
+  // each time.
+  rtts = [{ key: "keeper", ms: 40 + TARGET_MS + 200 }, { key: "other", ms: 120 + TARGET_MS + 200 }];
   assert.equal(pace.rate(ceiling, (at += ADJUST_MS)), ceiling * DOWN);
   for (let i = 0; i < 100; i++) rate = pace.rate(ceiling, (at += ADJUST_MS));
   assert.equal(rate, FLOOR, "it keeps going, at its floor");
   // Half the target over: it climbs at half the step.
-  rtts = [{ key: "keeper", ms: 40 + TARGET_MS / 2 }, { key: "other", ms: 120 }];
+  rtts = [{ key: "keeper", ms: 40 + TARGET_MS / 2 }, { key: "other", ms: 120 + TARGET_MS / 2 }];
   assert.equal(pace.rate(ceiling, (at += ADJUST_MS)), FLOOR + (ceiling * UP) / 2);
   // A smaller ceiling holds it at once.
   assert.equal(pace.rate(10_000, at), 10_000);
@@ -114,6 +115,52 @@ test("pace: a connection's base is its least round trip of the last BASE_MS, and
   assert.equal(pace.delay(at), null);
   const alone = new Pace({ now: () => 0, sleep: async () => {}, rate: () => 500 });
   assert.equal(alone.rate(500, 0), 500, "no other station connected: the ceiling, as before");
+});
+
+test("pace: it goes by the least of the connections' delays, so those queuing on their own paths hold nothing back", () => {
+  const ceiling = 1_000_000;
+  const raised = TARGET_MS + 200;
+  /// A pace brought to its ceiling over `n` connections at their bases, then given `up` of them raised by `raised`.
+  const after = (n: number, up: number) => {
+    let at = 0;
+    let rtts = Array.from({ length: n }, (_, i) => ({ key: `c${i}`, ms: 40 + i }));
+    const pace = new Pace({ now: () => at, sleep: async () => {}, rate: () => ceiling, rtts: () => rtts });
+    let rate = 0;
+    for (let i = 0; i < 100; i++) rate = pace.rate(ceiling, (at += ADJUST_MS));
+    assert.equal(rate, ceiling);
+    rtts = rtts.map((r, i) => (i < up ? { key: r.key, ms: r.ms + raised } : r));
+    return { delay: pace.delay(at), rate: pace.rate(ceiling, (at += ADJUST_MS)) };
+  };
+  // One of two, and eight of nine, queuing on their own paths: no delay said, the ceiling kept.
+  assert.deepEqual(after(2, 1), { delay: 0, rate: ceiling });
+  assert.deepEqual(after(9, 8), { delay: 0, rate: ceiling });
+  // Two of two and nine of nine (this machine's uplink): down by DOWN at once.
+  assert.deepEqual(after(2, 2), { delay: raised, rate: ceiling * DOWN });
+  assert.deepEqual(after(9, 9), { delay: raised, rate: ceiling * DOWN });
+  // None told: the ceiling.
+  const none = new Pace({ now: () => 0, sleep: async () => {}, rate: () => ceiling, rtts: () => [] });
+  assert.equal(none.delay(0), null);
+  assert.equal(none.rate(ceiling, 0), ceiling);
+});
+
+test("pace: a connection new on a full line does not hide its queue, one heard again after a long silence neither", () => {
+  let rtts: { key: string; ms: number }[] = [];
+  const paced = () => {
+    const pace = new Pace({ now: () => 0, sleep: async () => {}, rate: () => 1, rtts: () => rtts });
+    return (at: number, now: Record<string, number>) => {
+      rtts = Object.entries(now).map(([key, ms]) => ({ key, ms }));
+      return pace.delay(at);
+    };
+  };
+  const delay = paced();
+  assert.equal(delay(0, { a: 80, b: 150 }), 0);
+  assert.equal(delay(WARM_MS, { a: 480, b: 230, new: 240 }), 80, "a new one");
+  assert.equal(delay(2 * WARM_MS, { a: 480, b: 230, new: 241 }), 1, "kept a while");
+  assert.equal(delay(3 * WARM_MS, { newer: 90 }), 0, "the only one");
+  const again = paced();
+  again(0, { a: 20, b: 20 });
+  again(BASE_MS / 2, { b: 20 });
+  assert.equal(again(BASE_MS, { a: 200, b: 200 }), 180, "back after a silence");
 });
 
 test("backup.uploadMbps: default, checked, kept", () => {

@@ -223,9 +223,9 @@ fn cursor_exchange_on(
       BridgeRead::BridgeGone => {
         let _ = bridge_emit_events(input, session.cut_short(), redact)
         if !p.opened {
-          return Err(bridge_open_failed(spec, input, stderr_tail.format(label + " disconnected before opening session", redact)))
+          return Err(bridge_open_failed(spec, input, stderr_tail.format(label + LOST_OPENING, redact)))
         }
-        return Err(stderr_tail.format(label + " disconnected before the turn ended", redact))
+        return Err(stderr_tail.format(label + LOST_AT_WORK, redact))
       }
       BridgeRead::BridgeNothing => ()
     }

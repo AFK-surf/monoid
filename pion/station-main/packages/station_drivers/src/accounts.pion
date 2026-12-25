@@ -3,6 +3,7 @@ import "station_common"
 // cooldowns, and profile selection / failover with local + cross-station
 // `maxConcurrentSessions` slot coordination.
 
+import "account_rules"
 import "base_codec"
 import "crypto"
 
@@ -35,6 +36,10 @@ pub struct QuotaCredits {
   pub has_credits : Bool
   pub unlimited : Bool
   pub balance : Option[String]
+  /// Numeric JSON balance when `credits.balance` was encoded as a number, so
+  /// extreme values (e.g. `1e-9`, `1e305`) are evaluated by value in
+  /// `account_rules::credits_usable` rather than after `to_string()`.
+  pub balance_num : Option[Double]
   /// Past its included allowance the provider bills further use to a budget the account turned on (Copilot's
   /// additional budget), so a used-up window does not stop it (`overage`).
   pub overage : Bool
@@ -155,13 +160,9 @@ fn fresh_windows(quota : Option[ProfileQuota], now_ms : Int64) -> Array[QuotaWin
       }
       for i in 0..<q.windows.length() {
         let w = q.windows[i]
-        let used = match w.resets_at {
-          Some(r) => if r <= now_ms { 0 } else { w.used_percent }
-          None => w.used_percent
-        }
         out.push(QuotaWindow::{
           label: w.label,
-          used_percent: used,
+          used_percent: account_rules::window_effective_used_pct(w.used_percent, w.resets_at, now_ms),
           resets_at: w.resets_at,
           minutes: w.minutes,
           model_scope: w.model_scope,
@@ -173,18 +174,20 @@ fn fresh_windows(quota : Option[ProfileQuota], now_ms : Int64) -> Array[QuotaWin
   out
 }
 
+fn quota_window_pairs(q : ProfileQuota) -> Array[(Int, Option[Int64])] {
+  let out : Array[(Int, Option[Int64])] = []
+  for i in 0..<q.windows.length() {
+    let w = q.windows[i]
+    out.push((w.used_percent, w.resets_at))
+  }
+  out
+}
+
 pub fn quota_used_max(quota : Option[ProfileQuota], now_ms : Int64) -> Int {
-  let ws = fresh_windows(quota, now_ms)
-  if ws.length() == 0 {
-    return 50
+  match quota {
+    Some(q) => account_rules::quota_windows_used_max(q.state, quota_window_pairs(q), now_ms)
+    None => account_rules::quota_windows_used_max("", [], now_ms)
   }
-  let mut m = ws[0].used_percent
-  for i in 1..<ws.length() {
-    if ws[i].used_percent > m {
-      m = ws[i].used_percent
-    }
-  }
-  m
 }
 
 /// Whether a session moved off its account has room on one whose allowance reads `quota`, `load` other sessions running
@@ -290,64 +293,17 @@ pub fn quota_unavailable(h : ProfileHealth) -> Bool {
 }
 
 pub fn quota_within_windows(quota : Option[ProfileQuota], now_ms : Int64) -> Bool {
-  quota_used_max(quota, now_ms) < 100
-}
-
-fn parse_positive_credit_balance(raw : String) -> Bool {
-  if station_common::str_contains(raw, "/") {
-    return false
+  match quota {
+    Some(q) => account_rules::quota_windows_within_limit(q.state, quota_window_pairs(q), now_ms)
+    None => account_rules::quota_windows_within_limit("", [], now_ms)
   }
-  let mut s = station_common::trim_ascii(raw)
-  if station_common::str_has_prefix(s, "$") {
-    s = station_common::trim_ascii(str_slice_bytes(s, 1, s.to_bytes().length()))
-  }
-  if s == "" {
-    return false
-  }
-  let bs = s.to_bytes()
-  let mut seen_dot = false
-  let mut seen_digit = false
-  let mut seen_nonzero = false
-  for i in 0..<bs.length() {
-    let c = bs[i].to_int() & 0xFF
-    if c == 46 {
-      if seen_dot {
-        return false
-      }
-      seen_dot = true
-    } else if c >= 48 && c <= 57 {
-      seen_digit = true
-      if c > 48 {
-        seen_nonzero = true
-      }
-    } else {
-      return false
-    }
-  }
-  seen_digit && seen_nonzero
 }
 
 pub fn quota_overage_credits(quota : Option[ProfileQuota]) -> Bool {
   match quota {
-    Some(q) => {
-      if q.state != "ok" {
-        return false
-      }
-      match q.credits {
-        Some(c) => {
-          if !c.has_credits {
-            return false
-          }
-          if c.unlimited || c.overage {
-            return true
-          }
-          match c.balance {
-            Some(bal) => parse_positive_credit_balance(bal)
-            None => false
-          }
-        }
-        None => false
-      }
+    Some(q) => match q.credits {
+      Some(c) => account_rules::credits_usable(q.state, c.has_credits, c.unlimited, c.overage, c.balance, c.balance_num)
+      None => false
     }
     None => false
   }
@@ -375,15 +331,15 @@ pub fn parse_profile_quota_json(obj : base_codec::Json) -> Option[ProfileQuota] 
         Some(b) => b
         None => false
       }
-      let bal = match station_common::json_str_field(c, "balance") {
-        Some(s) => Some(s)
+      let (bal, bal_num) = match station_common::json_str_field(c, "balance") {
+        Some(s) => (Some(s), None)
         None => match json_get_num(c, "balance") {
-          Some(n) => Some(n.to_string())
-          None => None
+          Some(n) => (Some(n.to_string()), Some(n))
+          None => (None, None)
         }
       }
       let overage = station_common::json_bool_field(c, "overage") == Some(true)
-      Some(QuotaCredits::{ has_credits: has, unlimited: unlim, balance: bal, overage: overage })
+      Some(QuotaCredits::{ has_credits: has, unlimited: unlim, balance: bal, balance_num: bal_num, overage: overage })
     }
     None => None
   }
@@ -647,6 +603,12 @@ fn quota_has_headroom(quota : Option[ProfileQuota], now_ms : Int64) -> Bool {
   quota_used_max(quota, now_ms) < NEAR_EXHAUSTED_PERCENT
 }
 
+/// Whether a session on a key billed per use goes back to this subscription (`pool.ts` `canReturnToPaid`): never to one
+/// about to run out again, which would pull it off its warm process for a turn or two.
+pub fn can_return_to_paid(quota : Option[ProfileQuota], now_ms : Int64) -> Bool {
+  quota_has_headroom(quota, now_ms) || quota_overage_credits(quota)
+}
+
 /// Base cooldown when a subscription without a quota API hits a rate limit (`accounts.ts` `SPENT_FOR_MS`).
 pub let UNSUPPORTED_QUOTA_SPENT_BASE_MS : Int64 = 3600000L
 /// Base cooldown when a subscription without a quota API reports a monthly allowance/limit exhaustion.
@@ -827,10 +789,7 @@ pub fn overage_window_since_ms(quota : Option[ProfileQuota], now_ms : Int64) -> 
   let mut max_since = -1L
   for i in 0..<q.windows.length() {
     let w = q.windows[i]
-    let refilled = match w.resets_at {
-      Some(r) => r <= now_ms
-      None => false
-    }
+    let refilled = account_rules::window_reset_ms(w.resets_at, now_ms)
     if w.used_percent >= 100 && !refilled {
       let key_part = match w.resets_at {
         Some(r) => r.to_string()

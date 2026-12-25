@@ -301,8 +301,9 @@ pub fn job_command_node(v : view::View, command : () -> String, tips? : sf::TipL
 
 ///|
 /// A job's last output in `v` while it `said` one: a hairline over it, then 最后输出 and how long ago apart, its last
-/// line in mono under them, a chevron at its end; pressed, `press` (its output shown).
-pub fn job_last_bar_node(v : view::View, said : () -> String, last : () -> String, press : () -> Unit) -> Unit {
+/// line in mono under them, a chevron at its end; pressed, `press` (its output shown). At a panel's foot, `across`: its
+/// ground from side to side and down to the foot, the panel's corners cutting it, what it says where it was.
+pub fn job_last_bar_node(v : view::View, said : () -> String, last : () -> String, press : () -> Unit, across~ : Bool = false) -> Unit {
   // (the core's words say when after its word for it: put apart by room here)
   let part = fn(k : Int) {
     let s = said()
@@ -312,10 +313,10 @@ pub fn job_last_bar_node(v : view::View, said : () -> String, last : () -> Strin
     }
   }
   v.show(fn() { said() != "" }, fn(s) {
-    sf::style_node(s, fn() { job_last_foot() }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+    sf::style_node(s, fn() { if across { job_last_foot_across() } else { job_last_foot() } }, loc="src/sfpages/job_timeline_node.pion@stillfail")
     s.box(fn(l) { sf::style_node(l, fn() { sf::rule_line }, loc="src/sfpages/job_timeline_node.pion@stillfail") }, loc="src/sfpages/job_timeline_node.pion@stillfail") |> ignore
     sf::action_box_node(s, said, fn(_) { press() }, fn(b) {
-      sf::style_node(b, fn() { job_last_press() }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+      sf::style_node(b, fn() { if across { job_last_press_across() } else { job_last_press() } }, loc="src/sfpages/job_timeline_node.pion@stillfail")
       sf::hover_ground_node(b)
       b.box(fn(c) {
         sf::style_node(c, fn() { job_last_text() }, in_row=true, loc="src/sfpages/job_timeline_node.pion@stillfail")

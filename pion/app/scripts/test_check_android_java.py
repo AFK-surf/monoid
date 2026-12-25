@@ -594,8 +594,10 @@ class CheckAndroidJavaTest(unittest.TestCase):
                     httpd.shutdown()
 
 
-class MasterPairJvmTest(unittest.TestCase):
-    def test_master_pair_jvm_suite(self) -> None:
+class PlainJvmTest(unittest.TestCase):
+    """The app's plain Java, run off a phone: each class with its own test's `main`."""
+
+    def run_jvm(self, name: str) -> None:
         javac = shutil.which("javac")
         java = shutil.which("java")
         if (not javac or not java) and os.environ.get("JAVA_HOME"):
@@ -604,11 +606,11 @@ class MasterPairJvmTest(unittest.TestCase):
             java = java or (str(jh / "java") if (jh / "java").is_file() else None)
         if not javac or not java:
             if os.environ.get("CI"):
-                self.fail("javac/java required in CI for MasterPairTest")
+                self.fail(f"javac/java required in CI for {name}Test")
             self.skipTest("javac/java not available")
         app_root = SCRIPT_DIR.parent
-        src = app_root / "android/app/src/main/java/dev/mbui/MasterPair.java"
-        test_src = app_root / "android/test/MasterPairTest.java"
+        src = app_root / f"android/app/src/main/java/dev/mbui/{name}.java"
+        test_src = app_root / f"android/test/{name}Test.java"
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "classes"
             out.mkdir()
@@ -619,12 +621,18 @@ class MasterPairJvmTest(unittest.TestCase):
             )
             self.assertEqual(comp.returncode, 0, comp.stdout + comp.stderr)
             run = subprocess.run(
-                [java, "-cp", str(out), "dev.mbui.MasterPairTest"],
+                [java, "-cp", str(out), f"dev.mbui.{name}Test"],
                 capture_output=True,
                 text=True,
             )
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-            self.assertIn("MasterPairTest: ok", run.stdout)
+            self.assertIn(f"{name}Test: ok", run.stdout)
+
+    def test_master_pair_jvm_suite(self) -> None:
+        self.run_jvm("MasterPair")
+
+    def test_handover_peers_jvm_suite(self) -> None:
+        self.run_jvm("HandoverPeers")
 
 
 if __name__ == "__main__":

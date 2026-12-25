@@ -34,6 +34,8 @@ struct StreamHandoff {
   mut first : Bool
   // how the stream before ended, as the next one opened again says it (`link.ts` `previous`): why, how long it lasted
   mut previous : Option[(String, Int64)]
+  // why the stream is opened this time, a code always said (`opening_why`): its trace's, and the return's it is part of
+  mut why : String
   // the last event the one taken over from told: what the new one tells again up to it is not told twice
   mut skip_through : Option[String]
   // what the stream opening or open asks for (`events_path` without its `since`): a change back to it is none
@@ -73,6 +75,16 @@ struct StreamHandoff {
   mut confirm_refresh_req_id : Int64
   mut confirm_refresh_active : Option[(Int64, Int64, Int)]
   mut confirm_refresh_rerun : Option[(Int64, Int)]
+  /// The epoch of the workspace's member credential now (`MembershipAuthority::cred_epoch_of`).
+  mut cred_epoch : () -> Int64
+  // the epoch the stream open (or opening) was asked at: what the Hub carries is served as that credential till it ends
+  mut asked_epoch : Int64
+  /// The email a credential of an epoch names, where it is not the viewer's of now (`MembershipAuthority::email_at`).
+  mut email_at : (Int64) -> Option[String]
+  // the epoch of the credential the stream open is served as (-1: none opened yet, `StationEvents::answered_as`)
+  mut opened_epoch : Int64
+  // the one the new stream asked last would be served as (`StationEvents::tried_as_now`)
+  mut tried_epoch : Int64
   // invoked when the same live stream recovers from `Reconnecting` back to `Connected`
   mut on_link_recovered : () -> Unit
 }
@@ -85,6 +97,7 @@ fn StreamHandoff::new() -> StreamHandoff {
     tries: 0,
     first: false,
     previous: None,
+    why: "started",
     skip_through: None,
     wants_said: "",
     first_done: false,
@@ -106,6 +119,11 @@ fn StreamHandoff::new() -> StreamHandoff {
     confirm_refresh_req_id: 0L,
     confirm_refresh_active: None,
     confirm_refresh_rerun: None,
+    cred_epoch: fn() -> Int64 { 1L },
+    asked_epoch: 1L,
+    email_at: fn(_ : Int64) -> Option[String] { None },
+    opened_epoch: -1L,
+    tried_epoch: -1L,
     on_link_recovered: fn() -> Unit {},
   }
 }
@@ -214,6 +232,8 @@ fn StationEvents::wants_now(self : StationEvents) -> String {
 struct StreamProbe {
   path : String
   since : Option[String]
+  // the epoch of the credential it was asked with (`StreamHandoff.asked_epoch`)
+  asked_epoch : Int64
   mut fiber : Option[effect::Fiber[Unit]]
   mut deadline : Option[effect::Fiber[Unit]]
   mut opened : Bool
@@ -344,6 +364,7 @@ fn StationEvents::probe_open(self : StationEvents, rt : effect::Runtime) -> Unit
     None => ()
   }
   self.stop_probe_retry()
+  self.handoff.tried_epoch = self.served_epoch(self.hub_live, (self.handoff.cred_epoch)())
   let path = self.subscription_path(self.last_event_id)
   let headers : Array[(String, String)] = [("accept", "text/event-stream"), ("stillfail-shared-slim", "1")]
   // (a stream of its own: `station.connect`, from as it is asked for to as it opens, its `GET /events` under it)
@@ -351,13 +372,14 @@ fn StationEvents::probe_open(self : StationEvents, rt : effect::Runtime) -> Unit
     Some(r) if r.enabled => {
       r.fresh.on_try(self.station)
       let t = r.begin_station_trace(self.station, false)
+      t.put("stillfail.reason", base_codec::json_str("handover"))
       headers.push(t.header())
       Some((r, t))
     }
     _ => None
   }
   let p = StreamProbe::{
-    path, since: self.last_event_id, fiber: None, deadline: None, opened: false, cancelled: false, head: None,
+    path, since: self.last_event_id, asked_epoch: (self.handoff.cred_epoch)(), fiber: None, deadline: None, opened: false, cancelled: false, head: None,
     hub: false, chunks: [], ended: None, sink: None, epoch: self.stream_epoch, trace, link_uid: 0,
   }
   self.handoff.probe = Some(p)
@@ -661,6 +683,21 @@ fn StreamProbe::attach(self : StreamProbe, sink : ProbeSink) -> Unit {
       (sink.on_done)(ex)
     }
     None => self.sink = Some(sink)
+  }
+}
+
+/// Why a stream is opened: another taken over from (`adopted`), what it is wanted for changed while it was not alive
+/// (`first`: `reconcile_wants`), how the one before ended, or `started` where none was. Never empty.
+fn opening_why(adopted : Bool, first : Bool, previous : Option[(String, Int64)]) -> String {
+  if adopted {
+    "handover"
+  } else if first {
+    "wants"
+  } else {
+    match previous {
+      Some((why, _)) => why
+      None => "started"
+    }
   }
 }
 

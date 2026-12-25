@@ -208,6 +208,9 @@ pub fn Mesh::set_background(self : Mesh, background : Bool) -> Unit {
     return
   }
   self.background = background
+  if background {
+    self.unheed_all()
+  }
   for key in self.leases.keys() {
     match self.leases.get(key) {
       Some(l) => if l.timer.is_some() {

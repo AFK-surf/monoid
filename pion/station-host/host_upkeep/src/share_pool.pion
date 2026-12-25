@@ -1219,19 +1219,18 @@ fn Sharing::pool_lease(self : Sharing, id : String) -> Option[base_codec::Json] 
 }
 
 let POOL_TOKEN_LOGIN : String = "a Claude token from claude setup-token is good for a year and is not lent to an account pool"
-let POOL_SELECTOR : String = "a profile lent by a selector is not lent to an account pool"
 let POOL_TOO_LONG : String = "a sign-in lasting longer than its provider's own is not lent to an account pool"
 
 // Why profile `p` is not lent to a pool's targets (index.ts `poolRefusal`): a subscription of this station's own whose
-// login may be shared, alone; never one lent by a selector (whose every way out the selector judges), never a Claude
-// token from `claude setup-token` (a year long: a lease taken back could not end it).
+// login may be shared, alone; never a Claude token from `claude setup-token` (a year long: a lease taken back could not
+// end it). One lent by a selector is lent to a target only as the selector judges it (share_pool_zone.pion
+// `pool_selects`), never here.
 fn pool_refusal(data : String, p : Option[base_codec::Json]) -> Option[String] {
   match p {
     None => Some("no such profile on this station")
     Some(p) => {
       if borrowed_profile(p) { return Some("this profile is another station's") }
       if !subscription(p) { return Some("only a subscription is lent to an account pool") }
-      if has_selector(p) { return Some(POOL_SELECTOR) }
       if jstr(p, "runtime") == "claude" && pool_token_login(data, p) { return Some(POOL_TOKEN_LOGIN) }
       share_refusal(p)
     }
@@ -1468,9 +1467,19 @@ fn Sharing::put_pool_config(self : Sharing, w : Option[World], given : base_code
     let id = jstr(old, "share_id")
     let mut now : Option[base_codec::Json] = None
     for l in leases { if jstr(l, "share_id") == id { now = Some(l) } }
-    let lent = match now { Some(l) => if role == "pool" { pool_concrete(next, l) } else { [] }; None => [] }
+    let lent = match now { Some(l) => if role == "pool" { self.pool_selected_of(next, l) } else { [] }; None => [] }
     let kept : Map[String, Bool] = Map::new()
     for x in lent { kept.set(pool_target_key(x.0, x.1), true) }
+    // (a selector-profile target not heard from since a restart waits for its word, as `pool_settle_lent` holds it)
+    match now {
+      Some(l) if role == "pool" => {
+        for x in pool_concrete(next, l) {
+          let k = pool_target_key(x.0, x.1)
+          if !kept.contains(k) && self.pool_awaits(l, x.0, x.1) { kept.set(k, true) }
+        }
+      }
+      _ => ()
+    }
     // (each it lent to, told of it or holding a slot of it, named or of a whole workspace: a word that ended before it
     // was let go too, index.ts `putPoolConfigNow`)
     let had : Array[(String, String)] = []
@@ -1489,7 +1498,8 @@ fn Sharing::put_pool_config(self : Sharing, w : Option[World], given : base_code
     if now.is_none() { remove_key(pool_section(next, "told"), id) }
   }
   // (a target put back on its lease is owed nothing)
-  for l in leases { for t in pool_concrete(next, l) { pool_unowe(next, jstr(l, "share_id"), pool_target_key(t.0, t.1)) } }
+  // (one its profile's selector does not lend to keeps what it is owed)
+  for l in leases { for t in self.pool_selected_of(next, l) { pool_unowe(next, jstr(l, "share_id"), pool_target_key(t.0, t.1)) } }
   let local : Array[base_codec::Json] = []
   if role == "consumer" {
     for h in pool_array(given, "trusted_hosts") {
@@ -1747,7 +1757,7 @@ fn Sharing::pool_state(self : Sharing, w : Option[World], reserve~ : Bool = fals
       match (lease, refusal) {
         (Some(l), None) => {
           // (the stations it lends to: those named, and those of a whole workspace heard, never "*")
-          for t in pool_concrete(self.pool, l) {
+          for t in self.pool_concrete_selected(l) {
             let key = pool_target_key(t.0, t.1)
             let told = match base_codec::json_obj_get(obj_fields(jget(jget(self.pool, "told"), share)), key) { Some(v) => v; None => base_codec::json_null() }
             let f : Array[(String, base_codec::Json)] = [("workspace", base_codec::json_str(t.0)), ("station", base_codec::json_str(t.1)), ("told_version", told)]
@@ -1902,6 +1912,9 @@ fn Sharing::serve_pool(self : Sharing, w : Option[World], req : host_mesh::PeerR
   // (the cloud's word that it is one of that workspace's stations, heard: share_pool_zone.pion)
   let proven = self.rosters.home != "" && req.workspace == self.rosters.home && self.pool_zone_heard(w, req.peer, as_ws, request)
   if self.pool_role() != "pool" || self.rosters.home == "" || req.workspace != self.rosters.home { req.answer(Err(NOT_FOR_IT)); return true }
+  // (what it says of its scheduling, for a profile lent by a selector: heard before anything is judged, and only of a
+  // target a lease names or one the cloud says is of that workspace, never kept for any station that asks)
+  if proven || self.pool_named_in(as_ws, req.peer) { self.pool_heard_scheduling(w, req.peer, as_ws, request) }
   // (a station no lease names itself is lent on the word it shows with this very ask alone, and only where a lease
   // lends to it by that word: index.ts `askedAsPool`)
   let lent = if id != "" { self.pool_allows(id, as_ws, req.peer) } else { self.pool_lent_ids(as_ws, req.peer).length() > 0 }
@@ -1972,7 +1985,7 @@ fn Sharing::tell_pool(self : Sharing, w : Option[World], own : Map[String, base_
     let hosted = match self.state.hosted.get(id) { Some(h) => h; None => continue }
     let version = version_of(hosted)
     let name = jstr(base_codec::json_obj(hosted), "name")
-    for t in pool_concrete(self.pool, l) {
+    for t in self.pool_concrete_selected(l) {
       let (ws, st) = t
       let key = pool_target_key(ws, st)
       match base_codec::json_obj_get(obj_fields(jget(jget(self.pool, "told"), id)), key) { Some(v) if base_codec::json_eq(v, version) => continue; _ => () }

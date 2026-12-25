@@ -1,0 +1,116 @@
+///| Station-to-station `rig.revoke.carry` settlement helpers for `RigRequests`:
+///| snapshots live request fields prior to SQLite persistence so write failures roll back
+///| cleanly without emitting premature notifications, and emits settlement notifications
+///| only after persistence succeeds.
+
+import "form"
+
+///| In-memory snapshot of a live `RigRequest` captured before `revoke_from_carry` mutates it.
+pub struct RigRevokeCarryRollback {
+  status : RequestStatus
+  why : Option[String]
+  signed : Option[Signed[GrantBody]]
+  signed_json : Option[form::Json]
+  chain : Option[Array[form::Json]]
+}
+
+///| Remove an in-memory record (used to roll back an unpersisted tombstone on SQLite write failure).
+pub fn RigRequests::remove_record(self : RigRequests, id : String) -> Unit {
+  let _ = self.records.remove(id)
+}
+
+///| Restore a live request's pre-revoke fields after a SQLite persistence failure during `revoke_from_carry`.
+pub fn RigRequests::restore_revoke_carry(self : RigRequests, id : String, snap : RigRevokeCarryRollback) -> Unit {
+  match self.get(id) {
+    Some(r) => {
+      r.status = snap.status
+      r.why = snap.why
+      r.signed = snap.signed
+      r.signed_json = snap.signed_json
+      r.chain = snap.chain
+    }
+    None => ()
+  }
+}
+
+///| Emit chat notifications for a request settled by `revoke_from_carry` once persistence has succeeded.
+pub fn RigRequests::notify_settled(self : RigRequests, id : String) -> Unit {
+  match self.get(id) {
+    Some(r) => {
+      if r.target_station is None {
+        (self.deps.notify)(r.session, said(r))
+      }
+      match r.card_session {
+        Some(cs) if cs != r.session => (self.deps.notify)(cs, said_for_parent(r))
+        _ => ()
+      }
+    }
+    None => ()
+  }
+}
+
+///| Apply a verified `rig.revoke.carry` from another full station in `ws`:
+///| ends any matching live local request without triggering `release_remote` or premature `notify`,
+///| returning a rollback snapshot so callers can restore in-memory state if persistence fails;
+///| or records a revoked tombstone when no local record exists yet so a delayed
+///| `rig.delegate.grant` adoption for the same request id is permanently refused.
+///| Returns `(ended_existing, new_tombstone_opt, rollback_opt)`.
+pub fn RigRequests::revoke_from_carry(
+  self : RigRequests,
+  ws : String,
+  rig : String,
+  id : String,
+) -> (Bool, Option[RigRequest], Option[RigRevokeCarryRollback]) {
+  if ws == "" || rig == "" || id == "" { return (false, None, None) }
+  match self.get(id) {
+    Some(existing) => {
+      let live = match existing.status {
+        RequestStatus::Pending | RequestStatus::Granted => true
+        _ => false
+      }
+      if existing.ws == ws && existing.rig == rig && live {
+        let snap = RigRevokeCarryRollback::{
+          status: existing.status,
+          why: existing.why,
+          signed: existing.signed,
+          signed_json: existing.signed_json,
+          chain: existing.chain,
+        }
+        let _ = self.end_req(existing, rig_ended("revoked"), false, false, None)
+        return (true, None, Some(snap))
+      }
+      (false, None, None)
+    }
+    None => {
+      let r = RigRequest::{
+        id: id,
+        ws: ws,
+        session: "",
+        chat: "",
+        rig: rig,
+        rig_name: rig,
+        owner: "",
+        owner_email: "",
+        reason: "",
+        timeout: timeout_default(),
+        at: self.secs(),
+        status: RequestStatus::Ended,
+        why: Some(rig_ended("revoked")),
+        title: "",
+        by: "",
+        signed: None,
+        signed_json: None,
+        chain: None,
+        delivered: false,
+        until: None,
+        told_away: false,
+        device: None,
+        device_name: None,
+        card_session: None,
+        target_station: None,
+      }
+      self.records.set(id, r)
+      (false, Some(r), None)
+    }
+  }
+}

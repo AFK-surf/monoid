@@ -6,6 +6,7 @@
 // day turning, the workspace's `chats_mine_only` turned. Every chat's and the viewer's own alone. Most pages hold fewer
 // chats than there are.
 
+import "core_bus"
 import "base_codec"
 import "effect"
 import "prop"
@@ -253,7 +254,7 @@ fn aso_new(seed : Int, mine_only : Bool) -> AsoWorld {
 fn AsoWorld::made(self : AsoWorld, topic : protocol::Topic, kept : Bool) -> String {
   self.with_kept(kept, fn() -> String {
     match self.core.evaluate_archive_topic(-77L, topic) {
-      Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+      Some(protocol::CoreEvent::View(_, v)) => core_bus::view_text(v).1
       _ => "none"
     }
   })
@@ -288,7 +289,7 @@ fn AsoWorld::differs(self : AsoWorld, step : Int) -> Option[prop::PropFailure] {
     let other = fn(what : String, was : String) -> prop::PropFailure {
       prop::failure(what, protocol::topic_key(sub.1) + "\n  told  " + was + "\n  fresh " + now, step_index=step)
     }
-    let told = match self.core.router.active_sub_value(sub.0) { Some(v) => base_codec::json_stringify(v); None => "none" }
+    let told = match self.core.router.active_sub_view(sub.0) { Some(v) => core_bus::view_text(v).1; None => "none" }
     if told != now { return Some(other("told", told)) }
     let kept = self.made(sub.1, true)
     if kept != now { return Some(other("kept", kept)) }

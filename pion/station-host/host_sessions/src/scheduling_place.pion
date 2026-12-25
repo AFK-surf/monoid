@@ -41,8 +41,10 @@ fn sched_place_kept(p : SchedPolicy, mode : String, more : Array[(String,base_co
   sched_reply(200,fields)
 }
 
-// `{request: {kind?, runtime?, model?, stickyStation?, …}}` as pion/sched's chat placement for `v`: `kind` "chat"
-// (or none) is `chat_placement`, the only kind a member places here; `stickyStation` is its `prefer.stickyStation`.
+// `{request: {kind?, runtime?, model?, stickyStation?, avoidStation?, stationOrder?, …}}` as pion/sched's chat
+// placement for `v`: `kind` "chat" (or none) is `chat_placement`, the only kind a member places here; `stickyStation`,
+// `avoidStation`, and `stationOrder` (deduped, capped) are forwarded into `prefer`.
+let SCHED_PLACE_STATION_ORDER_MOST : Int = 256
 fn sched_place_request(body : base_codec::Json, v : host_mesh::Viewer) -> Result[base_codec::Json,String] {
   let asked = match prop(body,"request") { Obj(_) => prop(body,"request"); Null => base_codec::json_obj([]); _ => return Err("expected {request}") }
   match prop(asked,"kind") {
@@ -61,9 +63,35 @@ fn sched_place_request(body : base_codec::Json, v : host_mesh::Viewer) -> Result
       _ => ()
     }
   }
-  match prop(asked,"stickyStation") {
-    Str(s) if s != "" => out.push(("prefer",base_codec::json_obj([("stickyStation",base_codec::json_str(s))])))
+  let prefer : Array[(String,base_codec::Json)] = []
+  for pf in ["stickyStation","avoidStation"] {
+    match prop(asked,pf) {
+      Str(s) if s != "" => prefer.push((pf,base_codec::json_str(s)))
+      _ => ()
+    }
+  }
+  match prop(asked,"stationOrder") {
+    Arr(items) => {
+      let seen : Map[String,Bool] = Map::new()
+      let order : Array[base_codec::Json] = []
+      for item in items {
+        if order.length() >= SCHED_PLACE_STATION_ORDER_MOST { break }
+        match item {
+          Str(s) if s != "" && !seen.contains(s) => {
+            seen.set(s,true)
+            order.push(base_codec::json_str(s))
+          }
+          _ => ()
+        }
+      }
+      if order.length() > 0 {
+        prefer.push(("stationOrder",base_codec::json_arr(order)))
+      }
+    }
     _ => ()
+  }
+  if prefer.length() > 0 {
+    out.push(("prefer",base_codec::json_obj(prefer)))
   }
   Ok(base_codec::json_obj(out))
 }

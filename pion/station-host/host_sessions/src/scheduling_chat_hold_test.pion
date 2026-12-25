@@ -164,7 +164,7 @@ test "chat holds: let go of past their time, and only a chat placed now in force
 test "chat holds: on the account it was placed with alone, only while it has a cap, its circuit closed and its quota left, up to the cap" {
   let buckets = "[" + ch_bucket(7) + "," + ch_bucket(7, more=",\"egressGroup\":\"egress-west\"") + "," + ch_bucket(0, more=",\"circuit\":\"open\"") + "," + ch_bucket(0, more=",\"quotaExhausted\":true") + "," + ch_bucket(0).replace("\"usableCount\":1", "\"usableCount\":0") + "]"
   let input = sched_j("{\"stations\":[" + ch_row("station-main", "{\"maxSessions\":8,\"activeSessions\":0,\"accountSummary\":" + buckets + "}").replace("\"scheduling\"", "\"inflightNewSessions\":2,\"scheduling\"") + "],\"accounts\":[" + ch_account("main-claude", "station-main", 6) + "," + ch_account("spent-claude", "station-main", 0).replace("\"health\":{", "\"health\":{\"quotaExhausted\":true,") + "],\"fullAccountStations\":[\"station-office\"]}")
-  let holds = ChatHolds::{ holds: [], next_seq: 0L }
+  let holds = ChatHolds::{ holds: [], next_seq: 0L, recent: [] }
   for _ in 0..<3 { holds.hold("", "station-main", "summary:station-main:0", input, CH_NOW) }
   for _ in 0..<3 { holds.hold("", "station-main", "main-claude", input, CH_NOW) }
   for account in ["summary:station-main:2", "summary:station-main:3", "summary:station-main:4", "spent-claude", "legacy:station-main"] { holds.hold("", "station-main", account, input, CH_NOW) }
@@ -179,7 +179,53 @@ test "chat holds: on the account it was placed with alone, only while it has a c
   sched_must(base_codec::json_stringify(prop(prop(accounts[0], "health"), "globalActiveSessions")) == "8" && base_codec::json_stringify(prop(prop(accounts[1], "health"), "globalActiveSessions")) == "0", "its own account up to its cap, the spent one untouched")
   sched_must(base_codec::json_stringify(prop(row, "inflightNewSessions")) == "13", "the station's sessions: 2 in flight and the 11 held")
   // (none past `CHAT_HOLDS_MOST`, the oldest let go of)
-  let many = ChatHolds::{ holds: [], next_seq: 0L }
+  let many = ChatHolds::{ holds: [], next_seq: 0L, recent: [] }
   for i in 0..<(CHAT_HOLDS_MOST + 8) { many.hold("k" + i.to_string(), "station-main", "", input, CH_NOW) }
   sched_must(many.holds.length() == CHAT_HOLDS_MOST && many.holds[0].key == "k8", "the last 256")
+}
+
+test "chat holds: stations without maxSessions report uncounted inflight turns without double counting" {
+  let make = fn(turns : Int, active : Int) -> base_codec::Json {
+    sched_j("{\"stations\":[{\"id\":\"node-a\",\"load\":{\"cpus\":8,\"loadAvg\":[0,0,0],\"running\":{\"turns\":" + turns.to_string() + "}},\"scheduling\":{\"accountSummary\":[" + ch_bucket(active) + "]}}],\"accounts\":[],\"fullAccountStations\":[]}")
+  }
+  let holds = ChatHolds::{ holds: [], next_seq: 0L, recent: [] }
+  holds.hold("k1", "node-a", "summary:node-a:0", make(0, 0), CH_NOW)
+  holds.hold("k2", "node-a", "summary:node-a:0", make(0, 0), CH_NOW)
+  // Same snapshot: both holds show as inflight: 2
+  let same = values(prop(holds.held_input("other", make(0, 0), CH_NOW), "stations"))[0]
+  sched_must(base_codec::json_stringify(prop(same, "inflight")) == "2", "unchanged snapshot reports inflight=2: " + base_codec::json_stringify(same))
+  // Same key ignores its own hold: inflight: 1
+  let self_retry = values(prop(holds.held_input("k1", make(0, 0), CH_NOW), "stations"))[0]
+  sched_must(base_codec::json_stringify(prop(self_retry, "inflight")) == "1", "same-key retry excludes own hold: " + base_codec::json_stringify(self_retry))
+  // Account count caught up by 1 (turns still 0): inflight: 1 (bounded by account_uncounted)
+  let acct_one = values(prop(holds.held_input("other", make(0, 1), CH_NOW), "stations"))[0]
+  sched_must(base_codec::json_stringify(prop(acct_one, "inflight")) == "1", "account +1 leaves inflight=1: " + base_codec::json_stringify(acct_one))
+  // Turns caught up by 2 (account still 0): inflight omitted (no double counting)
+  let turns_two = values(prop(holds.held_input("other", make(2, 0), CH_NOW), "stations"))[0]
+  sched_must(prop(turns_two, "inflight") is Null, "turns +2 clears inflight: " + base_codec::json_stringify(turns_two))
+  // Account caught up by 2 (turns still 0): inflight omitted (no double counting)
+  let acct_two = values(prop(holds.held_input("other", make(0, 2), CH_NOW), "stations"))[0]
+  sched_must(prop(acct_two, "inflight") is Null, "account +2 clears inflight: " + base_codec::json_stringify(acct_two))
+}
+
+test "chat holds: note_recent keeps bounded 64-entry deduplicated LRU and hold updates it" {
+  let holds = ChatHolds::{ holds: [], next_seq: 0L, recent: [] }
+  holds.note_recent("")
+  sched_must(holds.recent.length() == 0, "empty station ignored")
+  for i in 0..<(CHAT_RECENT_MOST + 6) {
+    holds.note_recent("st-" + i.to_string())
+  }
+  sched_must(holds.recent.length() == CHAT_RECENT_MOST, "capped at 64: " + holds.recent.length().to_string())
+  sched_must(holds.recent[0] == "st-6", "oldest retained is st-6, got " + holds.recent[0])
+  sched_must(holds.recent[CHAT_RECENT_MOST - 1] == "st-69", "newest is st-69, got " + holds.recent[CHAT_RECENT_MOST - 1])
+  // Re-noting an existing entry moves it to the tail without evicting st-6.
+  holds.note_recent("st-10")
+  sched_must(holds.recent.length() == CHAT_RECENT_MOST, "dedup preserves length")
+  sched_must(holds.recent[0] == "st-6", "oldest retained unaffected by dedup")
+  sched_must(holds.recent[CHAT_RECENT_MOST - 1] == "st-10", "re-noted station moved to tail")
+  let input = sched_j("{\"stations\":[{\"id\":\"st-99\",\"load\":{\"cpus\":8,\"loadAvg\":[0,0,0],\"running\":{\"turns\":0}},\"scheduling\":{\"accountSummary\":[]}}],\"accounts\":[],\"fullAccountStations\":[]}")
+  holds.hold("k-recent", "st-99", "", input, CH_NOW)
+  sched_must(holds.recent.length() == CHAT_RECENT_MOST, "hold keeps cap at 64")
+  sched_must(holds.recent[0] == "st-7", "hold evicts oldest st-6, now st-7")
+  sched_must(holds.recent[CHAT_RECENT_MOST - 1] == "st-99", "hold records placed station at tail")
 }

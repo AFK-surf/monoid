@@ -48,10 +48,12 @@ struct SchedSync {
   // Tasks this station placed that their stations' word does not count yet, and what a policy in shadow would have
   // done (scheduling_observe.pion).
   mut holds : Array[TaskHold]
+  // Remote stations (and optional fallback runtime/model) chosen for in-flight chat_create keys before `opened_chats` records them.
+  chat_places : Map[String,(String,String,String)]
   shadow : SchedShadow
 }
 
-fn SchedSync::new() -> SchedSync { SchedSync::{shown:Map::new(),flying:Map::new(),retry:Map::new(),roster_retry:Map::new(),unsupported:Map::new(),holds:[],shadow:SchedShadow::new()} }
+fn SchedSync::new() -> SchedSync { SchedSync::{shown:Map::new(),flying:Map::new(),retry:Map::new(),roster_retry:Map::new(),unsupported:Map::new(),holds:[],chat_places:Map::new(),shadow:SchedShadow::new()} }
 
 // Whether a refusal says the station does not serve `sched.policy` at all (host_mesh peer_rpc_serve.pion and
 // hub_peer.pion's "unsupported peer request"; Node's, scope-sync.ts `OLD_PEER`): not a failure to try again.

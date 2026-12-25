@@ -23,6 +23,7 @@ import { createServer, type Server } from "node:http";
 import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { stationProgram } from "../test/node-engine.ts";
 // The core, as the desktop app runs it (still.fail's Pion core in a process of its own, e2e/pion-core-driver.ts):
 // imported by its path at run time (see lock-e2e.ts).
 const CORE = "../../e2e/pion-core-driver.ts";
@@ -167,7 +168,7 @@ const env = (dump: string) => ({
   // (the host's reader is STILLFAIL_MB_READER: the launcher takes STILLFAIL_PION_READER for a mesh front's program)
   ...(HOST !== ""
     ? { STILLFAIL_PION_READER: "", STILLFAIL_MB_READER: process.env.STILLFAIL_MB_READER?.trim() || native("pion-reader") }
-    : { STILLFAIL_PION_READER: process.env.STILLFAIL_PION_READER?.trim() || native("pion-reader") }),
+    : { STILLFAIL_STATION_PION: stationProgram, STILLFAIL_PION_READER: process.env.STILLFAIL_PION_READER?.trim() || native("pion-reader") }),
   STILLFAIL_ANTHROPIC_API: `http://127.0.0.1:${ANTHROPIC_PORT}`,
   FAKE_DUMP: dump,
   // (what the fake tells a probe of a token login's allowance: 5 hours 3%, the week 12%)

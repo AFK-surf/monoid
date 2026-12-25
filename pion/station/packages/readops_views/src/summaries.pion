@@ -262,6 +262,7 @@ fn participants_of(
   }
   let firsts : Map[String, Map[String, Double]] = Map::new()
   let order : Array[String] = []
+  let accounts = match readops_core::accounts_of(db) { Ok(a) => a; Err(e) => return Err(readops_core::ReadError::Sql(e)) }
   let rows = match db.all(SESSION_THREADS_OF_SQL, [readops_core::key_set_json(keys)]) {
     Ok(rs) => rs
     Err(e) => return Err(readops_core::ReadError::Sql(e))
@@ -319,8 +320,8 @@ fn participants_of(
     for j in 0..<people_rows.length() {
       let a = people_rows[j]
       let author = readops_core::js_text(readops_core::field(a, "author"))
-      let reference = if is_chat { author } else { "slack:" + conn_str + ":" + author }
       let at = readops_core::num(readops_core::field(a, "at"))
+      let reference = if is_chat { accounts.name(author, at) } else { "slack:" + conn_str + ":" + author }
       match refs.get(reference) {
         Some(first) => if at < first { refs.set(reference, at) }
         None => refs.set(reference, at)
@@ -592,7 +593,7 @@ fn summary_with_row(
     None => base_codec::json_null()
   }
   readops_chats::obj_set(v, "lastTurn", last_turn)
-  let creator = match known.creator(readops_core::field(row, "created_by")) {
+  let creator = match known.creator_at(readops_core::field(row, "created_by"), readops_core::field(row, "created_at"), session=base_codec::json_str(key)) {
     Ok(c) => c
     Err(e) => return Err(e)
   }
@@ -652,7 +653,7 @@ pub fn session_summary(
     Ok(v) => v
     Err(e) => return Err(e)
   }
-  summary_with(db, readops_core::Known::of(client, data, sep, ask), key, l)
+  summary_with(db, readops_core::Known::of(db, client, data, sep, ask), key, l)
 }
 
 /// session-list-index.ts `sessionListReady`.
@@ -697,7 +698,7 @@ pub fn session_list(
   ask : base_codec::Json,
 ) -> Result[base_codec::Json, readops_core::ReadError] {
   let args = readops_core::json_val_or_null(ask, "args")
-  let known = readops_core::Known::of(client, data, sep, ask)
+  let known = readops_core::Known::of(db, client, data, sep, ask)
   let connect = match readops_core::json_val(args, "connect") {
     Some(base_codec::Json::Str(c)) => Some(c)
     _ => None

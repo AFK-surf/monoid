@@ -455,7 +455,7 @@ fn Sharing::notify_copilot_invalidate(self : Sharing, share_id : String) -> Unit
   }
   match self.pool_lease(share_id) {
     Some(l) if self.rosters.home != "" => {
-      for t in pool_concrete(self.pool, l) {
+      for t in self.pool_concrete_selected(l) {
         let req = base_codec::json_obj([
           ("method", base_codec::json_str("share.copilotInvalidate")),
           ("id", base_codec::json_str(share_id)),

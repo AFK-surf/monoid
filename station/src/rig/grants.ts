@@ -73,6 +73,8 @@ type Kept = {
   deviceFloors: Record<string, Record<string, Record<string, number>>>;
   /// Monotonic cursor of the highest cloud revocation mailbox `seq` synced by this rig (`rig_revoke.sync`).
   revSeq: number;
+  /// Unix ms timestamp of the last authoritative cloud revocation freshness confirmation (`rig_revoke.batch`/push).
+  revCheckedAt: number;
 };
 
 function emptyKept(): Kept {
@@ -93,6 +95,7 @@ function emptyKept(): Kept {
     deviceSettingsFloors: {},
     deviceFloors: {},
     revSeq: 0,
+    revCheckedAt: 0,
   };
 }
 
@@ -167,6 +170,8 @@ export class RigGrants {
   #rev = 0;
   /// Highest `revSeq` confirmed written to disk (used to roll back in-memory `revSeq` if an async save fails).
   #persistedRevSeq = 0;
+  /// Highest `revCheckedAt` written to disk (used to throttle periodic heartbeat writes to <= once per 60s).
+  #persistedRevCheckedAt = 0;
   /// Monotonic generation for `advanceRevSeq` attempts so concurrent failed writes only roll back the latest attempt.
   #revSeqGen = 0;
   /// Memoized active personal-lock keys by `(person, owner)` validated against `(chain.length, tipHash)`.
@@ -191,11 +196,13 @@ export class RigGrants {
   #take(text: string | null): void {
     this.#kept = emptyKept();
     this.#persistedRevSeq = 0;
+    this.#persistedRevCheckedAt = 0;
     this.#keysCache.clear();
     if (text === null) return;
     try {
       this.#kept = parseKept(JSON.parse(text));
       this.#persistedRevSeq = this.#kept.revSeq;
+      this.#persistedRevCheckedAt = this.#kept.revCheckedAt;
     } catch (error) {
       log.warn("rig", "the rig's grants could not be read; none holds until they are signed again", { error: (error as Error).message });
     }
@@ -216,9 +223,40 @@ export class RigGrants {
     return this.#kept.revSeq;
   }
 
+  /// Unix ms timestamp of the last confirmed cloud revocation freshness check (0 if never checked).
+  revCheckedAt(): number {
+    return this.#kept.revCheckedAt;
+  }
+
+  /// Record the latest authoritative cloud freshness check timestamp (persisted at most once per 60s,
+  /// or immediately when `forcePersist` is true or wall clock jumped backward beyond 60s drift tolerance).
+  noteRevCheckedAt(atMs: number, forcePersist = false): void {
+    if (this.#held || !Number.isSafeInteger(atMs) || atMs <= 0) return;
+    const jumpedBack = atMs < this.#kept.revCheckedAt - 60_000;
+    if (!jumpedBack && atMs <= this.#kept.revCheckedAt) return;
+    this.#kept.revCheckedAt = atMs;
+    if (forcePersist || jumpedBack || atMs - this.#persistedRevCheckedAt >= 60_000 || this.#persistedRevCheckedAt > atMs) {
+      void this.#save();
+    }
+  }
+
   /// Flush the current in-memory state to `grants.json` and report whether disk persistence succeeded.
   saveNow(): Promise<boolean> {
     return this.#save();
+  }
+
+  /// Flush the current in-memory state to `grants.json` and optionally advance `revSeq` atomically in a single write.
+  /// Resolves `true` only once written to disk; rolls back `revSeq` to the last durably persisted value on write failure.
+  async saveAndAdvanceRevSeq(seq?: number): Promise<boolean> {
+    if (this.#held) return false;
+    const advance = seq !== undefined && Number.isSafeInteger(seq) && seq > this.#kept.revSeq;
+    const gen = advance ? ++this.#revSeqGen : 0;
+    if (advance) this.#kept.revSeq = seq;
+    const ok = await this.#save();
+    if (!ok && advance && this.#revSeqGen === gen) {
+      this.#kept.revSeq = this.#persistedRevSeq;
+    }
+    return ok;
   }
 
   /// Monotonically advance and persist `revSeq` (no-op when `seq <= current` or while `held`).
@@ -228,13 +266,7 @@ export class RigGrants {
     if (seq <= this.#kept.revSeq) {
       return this.#kept.revSeq <= this.#persistedRevSeq ? true : this.#save();
     }
-    const gen = ++this.#revSeqGen;
-    this.#kept.revSeq = seq;
-    const ok = await this.#save();
-    if (!ok && this.#revSeqGen === gen) {
-      this.#kept.revSeq = this.#persistedRevSeq;
-    }
-    return ok;
+    return this.saveAndAdvanceRevSeq(seq);
   }
 
   /// The record read again, as the process before this one left it once it is gone (a grant taken back, 免批准 turned
@@ -276,9 +308,11 @@ export class RigGrants {
     this.#kept.revoked = flatRevoked;
     this.#rev += 1;
     const savedRevSeq = this.#kept.revSeq;
+    const savedCheckedAt = this.#kept.revCheckedAt;
     return this.#file.write(JSON.stringify(this.#kept)).then(
       () => {
         if (savedRevSeq > this.#persistedRevSeq) this.#persistedRevSeq = savedRevSeq;
+        this.#persistedRevCheckedAt = savedCheckedAt;
         return true;
       },
       (error) => {
@@ -301,7 +335,7 @@ export class RigGrants {
   /// The person's own lock as brought (`chain`, the longest a station has): taken when it is the lock pinned for
   /// `workspace` and goes on from the one kept, or reconciles via `personChain` + `preservesRevocations` (e.g. a
   /// valid recovery-signed `chain.retire` fork).
-  takeChain(workspace: string, chain: unknown): void {
+  takeChain(workspace: string, chain: unknown, persist = true): void {
     if (!Array.isArray(chain) || chain.length === 0) return;
     const self = this.#selfFor(workspace);
     const kept = this.#kept.chains[self.person] ?? [];
@@ -330,7 +364,7 @@ export class RigGrants {
       }
       this.#kept.chains[self.person] = [...brought];
       this.#keysCache.clear();
-      this.#purgeStalePersonState(workspace, self.person);
+      this.#purgeStalePersonState(workspace, self.person, persist);
       return;
     }
     try {
@@ -352,12 +386,12 @@ export class RigGrants {
     }
     this.#kept.chains[self.person] = [...chosen];
     this.#keysCache.clear();
-    this.#purgeStalePersonState(workspace, self.person);
+    this.#purgeStalePersonState(workspace, self.person, persist);
   }
 
   /// Purge grants, open settings, and devices signed by keys no longer active on `person` (including after
   /// `chain.retire`), stopping running tasks and cutting device connections across all workspaces sharing `person`.
-  #purgeStalePersonState(workspace: string, person: string): void {
+  #purgeStalePersonState(workspace: string, person: string, persist = true): void {
     const targets = new Set<string>([workspace]);
     for (const w of this.#d.workspaces()) {
       if (w.person === person) targets.add(w.workspace);
@@ -412,7 +446,7 @@ export class RigGrants {
       }
       if (wsChanged) purged.push({ ws: tw, removedDevs });
     }
-    this.#save();
+    if (persist) this.#save();
     if (purged.length > 0) {
       for (const { ws: tw, removedDevs } of purged) {
         if (!this.open(tw)) {
@@ -485,13 +519,13 @@ export class RigGrants {
   }
 
   /// A grant taken back by the person (signed), brought by any station of `workspace`.
-  revoke(workspace: string, signed: unknown, chain?: unknown): void {
-    this.takeChain(workspace, chain);
+  revoke(workspace: string, signed: unknown, chain?: unknown, persist = true): void {
+    this.takeChain(workspace, chain, persist);
     const s = this.#checked<RevokeBody>(workspace, "revoke", signed);
     const live = this.#kept.scopedGrants[workspace]?.[s.body.request];
     (this.#kept.scopedRevoked[workspace] ??= {})[s.body.request] = live?.signed.body.exp ?? this.#secs() + TIMEOUT_MAX;
-    if (live && live.signed.body.ws === workspace) this.#end(live, "revoked");
-    else this.#save();
+    if (live && live.signed.body.ws === workspace) this.#end(live, "revoked", persist);
+    else if (persist) this.#save();
   }
 
   /// A grant given back by its own station (the chat archived, or its agent done with the rig).
@@ -601,6 +635,18 @@ export class RigGrants {
   /// The devices attached in `workspace`.
   devices(workspace: string): Device[] {
     return Object.values(this.#kept.devices[workspace] ?? {}).map((d) => d.body.device);
+  }
+
+  /// Whether offline LAN mode (`SettingsBody.offline === true`) is turned on in `workspace`.
+  offline(workspace: string): boolean {
+    const self = this.#d.selfFor(workspace);
+    const s = this.#kept.settings[workspace];
+    return self !== null && s !== undefined && s.body.offline === true && this.#keys(self).has(s.sig.key);
+  }
+
+  /// Whether device `id` in `workspace` is open (免批准) on its own.
+  deviceOpen(workspace: string, id: string): boolean {
+    return this.#deviceOpen(workspace, id);
   }
 
   #deviceOpen(workspace: string, id: string): boolean {
@@ -825,14 +871,14 @@ export class RigGrants {
   }
 
   /// Why a chat (`session` of `station` in `workspace`) may not use this rig now, or null.
-  refusal(workspace: string, station: string, session: string): string | null {
+  refusal(workspace: string, station: string, session: string, use = true): string | null {
     const self = this.#d.selfFor(workspace);
     if (self === null) return "this rig is of another workspace";
     if (this.open(workspace)) return null;
     this.#look();
     const live = this.#grantOf(workspace, station, session);
     if (live === null) return "this chat has no grant of this station, which only runs tasks: ask for one with station_use (its owner approves it in still.fail)";
-    this.#used(live);
+    if (use) this.#used(live);
     return null;
   }
 
@@ -847,7 +893,7 @@ export class RigGrants {
   }
 
   /// Why a station in `workspace` may not reach a service on this rig now, or null.
-  stationRefusal(workspace: string, station: string): string | null {
+  stationRefusal(workspace: string, station: string, use = true): string | null {
     const self = this.#d.selfFor(workspace);
     if (self === null) return "this rig is of another workspace";
     if (this.open(workspace)) return null;
@@ -857,13 +903,13 @@ export class RigGrants {
       (g) => g.signed.body.ws === workspace && g.signed.body.station === station && g.signed.body.device === undefined && keys.has(g.signed.sig.key),
     );
     if (lives.length === 0) return "no chat of that station has a grant of this one";
-    for (const live of lives) this.#used(live);
+    if (use) for (const live of lives) this.#used(live);
     return null;
   }
 
   /// What a station in `workspace` is told of this rig (`describe`).
   view(workspace: string): {
-    owner: string; person: string; open: boolean; settings: number;
+    owner: string; person: string; open: boolean; offline: boolean; settings: number;
     grants: { request: string; station: string; session: string; chat: string; title: string; by: string; timeout: GrantBody["timeout"]; exp: number; until: number; device?: string }[];
     devices: (Device & { open: boolean; settings: number })[];
   } | null {
@@ -877,6 +923,7 @@ export class RigGrants {
       owner: self.owner,
       person: self.person,
       open: this.open(workspace),
+      offline: this.offline(workspace),
       settings: this.#kept.settings[workspace] && keys.has(this.#kept.settings[workspace]!.sig.key) ? this.#kept.settings[workspace]!.body.seq : 0,
       grants: Object.values(this.#kept.scopedGrants[workspace] ?? {})
         .filter((g) => g.signed.body.ws === workspace && keys.has(g.signed.sig.key))
@@ -895,7 +942,7 @@ export class RigGrants {
     return b.timeout.kind === "idle" ? Math.min(b.exp, Math.floor(g.usedAt / 1000) + b.timeout.seconds) : b.exp;
   }
 
-  #end(live: Live, why: Ended["why"]): void {
+  #end(live: Live, why: Ended["why"], persist = true): void {
     const b = live.signed.body;
     const ws = b.ws;
     const wsBucket = this.#kept.scopedGrants[ws];
@@ -908,7 +955,7 @@ export class RigGrants {
       const prev = bucket[b.request] ?? 0;
       if (b.exp > prev) bucket[b.request] = b.exp;
     }
-    this.#save();
+    if (persist) this.#save();
     if (b.device !== undefined) {
       if (this.#grantOf(ws, b.station, b.session) === null && !this.open(ws) && !this.#deviceOpen(ws, b.device)) this.#d.cut?.(ws, b.device, b.station, b.session);
     } else if (this.#grantOf(ws, b.station, b.session) === null && !this.open(ws)) {
@@ -1161,6 +1208,7 @@ function parseKept(raw: any): Kept {
   const deviceSettingsFloors = parseThreeLevelFloors(raw?.deviceSettingsFloors);
   const deviceFloors = parseThreeLevelFloors(raw?.deviceFloors);
   const revSeq = typeof raw?.revSeq === "number" && Number.isSafeInteger(raw.revSeq) && raw.revSeq >= 0 ? raw.revSeq : 0;
+  const revCheckedAt = typeof raw?.revCheckedAt === "number" && Number.isSafeInteger(raw.revCheckedAt) && raw.revCheckedAt >= 0 ? raw.revCheckedAt : 0;
 
   return {
     chains,
@@ -1179,6 +1227,7 @@ function parseKept(raw: any): Kept {
     deviceSettingsFloors,
     deviceFloors,
     revSeq,
+    revCheckedAt,
   };
 }
 

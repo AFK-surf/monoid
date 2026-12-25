@@ -52,6 +52,61 @@ test "parity(replica-pace): S3Backup samples the connections' round trips and dr
   debug_assert(r_clear == ceiling, "with no peer RTT samples, rate returns to ceiling")
 }
 
+test "parity(replica-pace): connections direct to the local network are left out, so they never hide a queue at the uplink" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/rp-pace-lan-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  let plane = host_mesh::PlaneInbox::new()
+  let s3 = S3Backup::{
+    drained: Channel::new(1),
+    pending: Mutex::new([]),
+    running: Mutex::new([host_runtime::CancelToken::new()]),
+    status: Mutex::new(Map::new()),
+    plane: Some(plane),
+    wake: Channel::new(1),
+    woken: AtomicInt::new(0),
+    closed: AtomicInt::new(0),
+    history: CopyHistory::load(dir),
+    retry_gate: RetryGate::load(dir, 0L),
+  }
+  let lan = ["192.168.1.2:1234", "192.168.1.3:1234", "[fe80::1]:5", "10.0.0.2:443", "127.0.0.1:9"]
+  for i in 0..<lan.length() {
+    plane.peer_rtts.on_conn_open(i.to_int64() + 1L, "lan-" + i.to_string())
+    plane.peer_rtts.said(i.to_int64() + 1L, "lan-" + i.to_string(), lan[i], 2.0)
+  }
+  debug_assert(s3.sample_rtts().length() == 0, "only the local network: no round trip sampled")
+  let pace = station_replica::Pace::new()
+  let ceiling = station_replica::bytes_per_second(8.0)
+  debug_assert(pace.rate(ceiling, 1000.0, s3.sample_rtts()) == ceiling, "only the local network: the ceiling")
+  debug_assert(pace.last_delay_stats() == (-1.0, -1.0, 0), "only the local network: none told")
+  // One relayed and one public connection, at their bases.
+  plane.peer_rtts.on_conn_open(10L, "relayed")
+  plane.peer_rtts.said(10L, "relayed", "https://relay.example/", 40.0)
+  plane.peer_rtts.on_conn_open(11L, "public")
+  plane.peer_rtts.said(11L, "public", "203.0.113.1:5000", 50.0)
+  plane.peer_rtts.on_conn_open(12L, "shared")
+  plane.peer_rtts.said(12L, "shared", "100.64.1.2:7000", 60.0)
+  let wan = s3.sample_rtts()
+  debug_assert(wan.length() == 3, "the relayed, public and shared-space connections are sampled")
+  let mut at = 1000.0
+  let mut rate = 0.0
+  for _ in 0..<100 {
+    at = at + station_replica::pace_adjust_ms
+    rate = pace.rate(ceiling, at, s3.sample_rtts())
+  }
+  debug_assert(rate == ceiling, "at their bases: the ceiling")
+  // The uplink queues: every connection through it rises, the five on the local network do not, and the pace gives way.
+  let up = station_replica::pace_target_ms + 200.0
+  plane.peer_rtts.said(10L, "relayed", "https://relay.example/", 40.0 + up)
+  plane.peer_rtts.said(11L, "public", "203.0.113.1:5000", 50.0 + up)
+  plane.peer_rtts.said(12L, "shared", "100.64.1.2:7000", 60.0 + up)
+  at = at + station_replica::pace_adjust_ms
+  debug_assert(pace.rate(ceiling, at, s3.sample_rtts()) == ceiling * station_replica::pace_down, "the local network does not hide the uplink's queue")
+  debug_assert(pace.last_delay_stats() == (up, up, 3), "gone by the three through the uplink")
+  debug_assert(!host_mesh::is_lan_rtt_path("") && !host_mesh::is_lan_rtt_path("https://relay.example/") &&
+    !host_mesh::is_lan_rtt_path("203.0.113.1:5000") && !host_mesh::is_lan_rtt_path("100.64.1.2:7000") &&
+    host_mesh::is_lan_rtt_path("[fe80::1]:5") && host_mesh::is_lan_rtt_path("10.0.0.2:443"), "which paths are the local network")
+}
+
 test "parity(replica-pace): S3Backup::sync top-level wires self.sample_rtts() into s3_pace during real upload" (w : World) {
   station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/rp-sync-pace-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()

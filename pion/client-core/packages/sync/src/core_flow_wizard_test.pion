@@ -8,7 +8,7 @@ test "core-flows: Group wizard validates the join form and submits the selected 
   let station = ChStation::new()
   let core = ch_core(rt, station)
   let form = "group-f"
-  let opened = ch_ok(core, 1, "connect.flow.open", fm_form_params(form, "{}"))
+  let opened = fm_flow_ok(core, 1, "connect.flow.open", form, "{}")
   ch_must(!ch_text(opened, ["platforms"]).contains("\"group\""), "an older station does not offer Group")
   let overview = ch_ov1()
   ch_overview(core, "st1", overview.slice(0, overview.length() - 1) + ",\"group\":true,\"feishuRegistrations\":[]}")
@@ -18,15 +18,15 @@ test "core-flows: Group wizard validates the join form and submits the selected 
   let _ = ch_ok(core, 4, "pick.set", flow_pick_params("connect-new:" + form, ",\"model\":\"gpt-6-astra\",\"runtime\":\"codex\""))
   let _ = ch_ok(core, 5, "pick.save", flow_pick_params("connect-new:" + form))
   let _ = ch_ok(core, 6, "connect.flow.go", fm_form_params(form, "{\"to\":\"groupForm\"}"))
-  let invalid = ch_ok(core, 7, "connect.flow.edit", fm_form_params(form, #|{"group":{"server":"invalid","relays":"ftp://relay.example.com","code":"abc"}}
-  ))
+  let invalid = fm_flow_ok(core, 7, "connect.flow.edit", form, #|{"group":{"server":"invalid","relays":"ftp://relay.example.com","code":"abc"}}
+  )
   ch_must(ch_text(invalid, ["group", "ready"]) == "false", "invalid join fields block submission")
   let _ = ch_call(core, 8, "connect.flow.create", fm_form_params(form, "{}"))
   let _ = rt.run_ready()
   ch_must(ch_s(ch_later(core, 8), "error") != "absent", "the core refuses an invalid Group draft")
   ch_must(station.count("POST", "/group/connects") == 0, "invalid draft sends nothing")
   let fields = #|{"group":{"server":"ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB","relays":"https://relay1.example.com\nhttps://relay2.example.com","code":"abcd-efgh-jkmn-pqrs","botName":" Example "}}
-  let valid = ch_ok(core, 9, "connect.flow.edit", fm_form_params(form, fields))
+  let valid = fm_flow_ok(core, 9, "connect.flow.edit", form, fields)
   ch_must(ch_text(valid, ["group", "ready"]) == "true", "complete Group form is ready")
   let _ = ch_call(core, 10, "connect.flow.create", fm_form_params(form, "{}"))
   let _ = rt.run_ready()
@@ -126,7 +126,7 @@ test "core-flows: a Slack wizard verifies tokens before binding and submits its 
   let core = ch_core(rt, station)
   let form = "slack-manual"
   let params = fm_form_params(form, "{}")
-  let opened = ch_ok(core, 1, "connect.flow.open", params)
+  let opened = fm_flow_ok(core, 1, "connect.flow.open", form, "{}")
   ch_must(ch_s(opened, "gettingToken") == "true" && ch_s(opened, "total") == "4", "desktop offers the inline token form first")
   let _ = ch_refused(core, 2, "connect.flow.go", fm_form_params(form, "{\"to\":\"bind\"}"))
   let _ = ch_ok(core, 3, "connect.flow.go", fm_form_params(form, "{\"to\":\"manual\"}"))
@@ -164,12 +164,12 @@ test "core-flows: mobile wizard forms isolate their models and ignore a closed f
   let core = ch_core(rt, station, backing=Some(db))
   let mobile = "{\"mobile\":true}"
   let one = fm_form_params("one", "{}")
-  let opened = ch_ok(core, 1, "connect.flow.open", fm_form_params("one", mobile))
+  let opened = fm_flow_ok(core, 1, "connect.flow.open", "one", mobile)
   let _ = ch_ok(core, 2, "connect.flow.open", fm_form_params("two", mobile))
   ch_must(ch_s(opened, "gettingToken") == "false", "mobile opens a separate token page")
   let _ = ch_refused(core, 3, "connect.flow.edit", fm_form_params("one", "{\"requireMention\":\"false\"}"))
   let _ = ch_ok(core, 4, "connect.flow.go", fm_form_params("one", "{\"to\":\"token\"}"))
-  let invalid = ch_ok(core, 5, "connect.flow.edit", fm_form_params("one", "{\"config\":\"xoxe.xoxp-wrong\"}"))
+  let invalid = fm_flow_ok(core, 5, "connect.flow.edit", "one", "{\"config\":\"xoxe.xoxp-wrong\"}")
   ch_must(cj_string(invalid, "configError").is_some(), "an access token cannot be used as a config refresh token")
   let _ = ch_call(core, 6, "connect.flow.config", one)
   let _ = rt.run_ready()
@@ -190,8 +190,8 @@ test "core-flows: mobile wizard forms isolate their models and ignore a closed f
   ch_must(ch_s(resumed, "step") == "install" && ch_s(resumed, "back") == "close", "the closed generation's reply does not change the resumed form")
   let _ = ch_ok(core, 14, "pick.set", flow_pick_params("connect-new:one", ",\"model\":\"gpt-6-astra\",\"runtime\":\"codex\""))
   let _ = ch_ok(core, 15, "pick.save", flow_pick_params("connect-new:one"))
-  ch_must(ch_text(fm_form_topic(core, 16, "connectFlow", "one"), ["pick", "value", "model"]) == "gpt-6-astra" &&
-    ch_text(fm_form_topic(core, 17, "connectFlow", "two"), ["pick", "value", "model"]) != "gpt-6-astra", "each open form keeps its own picker")
+  ch_must(ch_text(ch_pick(core, 16, ch_st("st1"), "connect-new:one"), ["value", "model"]) == "gpt-6-astra" &&
+    ch_text(ch_pick(core, 17, ch_st("st1"), "connect-new:two"), ["value", "model"]) != "gpt-6-astra", "each open form keeps its own picker")
   core.stop()
   let reopened = ch_core(rt, ChStation::new(), backing=Some(db))
   for form in ["one", "two"] {
@@ -299,7 +299,7 @@ test "core-flows: the Feishu wizard verifies an existing app and leaves a closed
   let _ = ch_call(core, 12, "connect.flow.create", params)
   let _ = rt.run_ready()
   ch_must(ch_s(ch_later(core, 12), "error") != "absent" && station.count("POST", "/feishu/connects") == 0, "refused credentials cannot create a bot")
-  let edited = ch_ok(core, 13, "connect.flow.edit", fm_form_params(form, "{\"feishu\":{\"appSecret\":\"example-right\"}}"))
+  let edited = fm_flow_ok(core, 13, "connect.flow.edit", form, "{\"feishu\":{\"appSecret\":\"example-right\"}}")
   ch_must(present::cj_arr(present::cj_at(edited, "feishu"), "errors").length() == 0, "editing clears the old errors")
   let _ = ch_call(core, 14, "connect.flow.verify", params)
   let _ = rt.run_ready()

@@ -41,7 +41,7 @@ fn files_src(list? : Array[codec::Json], keeping? : Array[codec::Json], calls? :
 ///|
 /// The core's download of the file named `name`: `state`, active or not, how far, what it says.
 fn files_download(name : String, state : String, active : Bool, progress : Double, words : String) -> codec::Json {
-  codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("d-" + name)), ("station", codec::Json::String("st")), ("key", codec::Json::String("ag")), ("name", codec::Json::String(name)), ("state", codec::Json::String(state)), ("active", (if active { codec::Json::True } else { codec::Json::False })), ("progress", codec::Json::Number(progress, Option::None)), ("statusText", codec::Json::String(words))]))
+  codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("d-" + name)), ("station", codec::Json::String("st")), ("key", codec::Json::String("ag")), ("name", codec::Json::String(name)), ("title", codec::Json::String(name)), ("size", codec::Json::Number(0.0, Option::None)), ("loaded", codec::Json::Number(0.0, Option::None)), ("startedAt", codec::Json::Number(0.0, Option::None)), ("state", codec::Json::String(state)), ("active", (if active { codec::Json::True } else { codec::Json::False })), ("progress", codec::Json::Number(progress, Option::None)), ("statusText", codec::Json::String(words))]))
 }
 
 ///|

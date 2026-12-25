@@ -2,9 +2,9 @@ import "sql_db"
 
 // A shared subscription lent lately is renewed here ahead of the next lend (stale-while-revalidate): as its login comes
 // PRE_RENEW_LEAD_MS short of what a lend renews first (*_LEND_MS), its one renewal (`renew_once`, `renew_agy_once`) is
-// asked behind, so the lend after it is answered at once instead of waiting LEND_BOUND_MS, or up to LEND_MOST_MS for
-// one below *_MIN_MS, against the 30 s a borrower's Hub or mesh ask waits. Only what was lent within
-// PRE_RENEW_ACTIVE_MS is kept so: an idle station wakes for none. The share actor's own wait (`Lending::delay`) holds
+// asked behind, so the lend after it has the new one at once instead of waiting up to LEND_MOST_MS for one too close to
+// its end, against the 30 s a borrower's Hub or mesh ask waits. Only what was lent within PRE_RENEW_ACTIVE_MS is kept
+// so, across a restart too (share_lent_kept.pion): an idle station wakes for none. The share actor's own wait (`Lending::delay`) holds
 // when it next looks (timer: a deadline, the login's own end, or a retry's backoff), never a thread or poll of its own.
 
 // A shared login not lent for this long is no longer kept renewed ahead.
@@ -19,6 +19,22 @@ fn pre_renew_retry_delay_ms(unit~ : Double = upkeep_rand_unit()) -> Int64 {
   let extra = (clamped * PRE_RENEW_RETRY_JITTER_MS.to_double()).to_int64()
   PRE_RENEW_RETRY_MS + extra
 }
+// How many are asked ahead at once: a station started again may find all of them due, and each `agy` is a process. A lend
+// that must wait asks its own whatever runs. One under way for PRE_RENEW_STUCK_MS holds back no other.
+let PRE_RENEW_MOST : Int = 2
+let PRE_RENEW_STUCK_MS : Int64 = 60000L
+
+// Until when one due waits for those under way (-1: it need not).
+fn Lending::pre_renew_full(self : Lending, now : Int64) -> Int64 {
+  let mut busy = 0
+  let mut until = -1L
+  for id in self.renewing.keys() {
+    let ends = self.renewing[id] + PRE_RENEW_STUCK_MS
+    if ends > now { busy += 1; if until < 0L || ends < until { until = ends } }
+  }
+  if busy >= PRE_RENEW_MOST { until } else { -1L }
+}
+
 // How much before a lend would renew it first a renewal is asked ahead (an Antigravity CLI sign-in at 51 minutes left,
 // 9 before AGY_MIN_MS).
 let PRE_RENEW_LEAD_MS : Int64 = 60000L
@@ -46,6 +62,10 @@ fn Lending::pre_renew_ready(self : Lending, id : String, threshold : Int64, expi
   let target = expires - threshold
   let retry = self.pre_renew_retry.get(id).unwrap_or(0L)
   let ready = target <= now && retry <= now
+  if ready && !self.renewing.contains(id) {
+    let until = self.pre_renew_full(now)
+    if until >= 0L { self.pre_renew_held = true; self.pre_renew_at(until); return false }
+  }
   let due = if target > now { target } else if ready { now + pre_renew_retry_delay_ms() } else { retry }
   if ready { self.pre_renew_retry.set(id,due) }
   self.pre_renew_at(due)
@@ -60,7 +80,7 @@ fn Sharing::note_lent_active(self : Sharing, id : String, runtime : String, expi
   if threshold <= 0L { return }
   self.lending.lent_active.set(id,now)
   // (one due already is looked at as this lend is done: asked behind unless the lend asked it, or a backoff holds it;
-  // a lend between *_LEND_MS and the lead asks none itself)
+  // one lent with no wait asks none itself)
   let target = expires - threshold
   self.lending.pre_renew_at(if target > now { target } else { now })
 }
@@ -121,6 +141,7 @@ fn Sharing::pre_renew_login_updated(self : Sharing, w : Option[World], id : Stri
 // PRE_RENEW_ACTIVE_MS, gone, turned off, terminal signed-out/blocked or no longer shared is no longer kept.
 fn Sharing::pre_renew_keep(self : Sharing, w : Option[World], now : Int64) -> Unit {
   self.lending.pre_renew_due = -1L
+  self.lending.pre_renew_held = false
   for id in self.lending.lent_active.keys() {
     if now - self.lending.lent_active[id] > PRE_RENEW_ACTIVE_MS {
       let _ = self.lending.lent_active.remove(id)

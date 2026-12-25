@@ -15,6 +15,7 @@ import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { stationProgram } from "../test/node-engine.ts";
 // The core, as the desktop app runs it (still.fail's Pion core in a process of its own, e2e/pion-core-driver.ts):
 // imported by its path at run time (see lock-e2e.ts).
 const CORE = "../../e2e/pion-core-driver.ts";
@@ -85,7 +86,7 @@ async function api(who: Account, method: string, path: string, body?: unknown): 
 
 // ── the station: a Cursor profile signed in (its auth.json), the SDK in the station's prefix (agents/cursor.ts) ──
 
-const env = () => ({ ...process.env, STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_NATIVE: native("mesh"), STILLFAIL_RUNNER: native("runner") });
+const env = () => ({ ...process.env, STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_STATION_PION: stationProgram, STILLFAIL_MESH_NATIVE: native("mesh"), STILLFAIL_RUNNER: native("runner") });
 type Station = { name: string; data: string; id: string };
 function makeStation(name: string, enroll: string[]): Station {
   const dir = join(WORK, name);

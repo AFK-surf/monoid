@@ -165,7 +165,7 @@ fn is_freeze_exempt_rig_rpc(method : String, entries : Array[(String, form::Json
     match form::json_obj_get(entries, "signed") {
       Some(sv) => {
         match parse_signed_settings(sv) {
-          Some(s) => return !s.body.open
+          Some(s) => return !s.body.open && s.body.offline != Some(true)
           None => return false
         }
       }
@@ -228,10 +228,14 @@ pub fn view_to_json(v : RigView, meta : Option[RigOwnerMeta], has_proof : Bool) 
     ("owner", form::Json::Str(v.owner)),
     ("person", form::Json::Str(v.person)),
     ("open", form::Json::Bool(v.open)),
+    ("offline", form::Json::Bool(v.offline)),
     ("settings", form::Json::Num(v.settings.to_double())),
     ("grants", form::Json::Arr(grants_arr)),
     ("devices", form::Json::Arr(devs_arr)),
   ]
+  if v.rev_seq > 0L {
+    fields.push(("revSeq", form::Json::Num(v.rev_seq.to_double())))
+  }
   if v.software_seq > 0L {
     fields.push(("softwareSeq", form::Json::Num(v.software_seq.to_double())))
   }
@@ -273,6 +277,7 @@ pub fn Rig::described(self : Rig, workspace : String) -> form::Json {
     ("chats", form::Json::Bool(false)),
     ("boot", form::Json::Str(self.deps.boot)),
     ("rev", form::Json::Num(self.grants.rev().to_double())),
+    ("revSeq", form::Json::Num(self.grants.rev_seq().to_double())),
     ("rig", rig_json),
   ])
 }
@@ -323,6 +328,7 @@ pub fn Rig::heard(
           ("until", form::Json::Num(until.to_double())),
           ("boot", form::Json::Str(self.deps.boot)),
           ("rev", form::Json::Num(self.grants.rev().to_double())),
+          ("revSeq", form::Json::Num(self.grants.rev_seq().to_double())),
         ]))
       }
       Err(e) => return Err(e)

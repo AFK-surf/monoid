@@ -298,12 +298,17 @@ fn ClientCore::personal_seed_for_k(self : ClientCore, fence : PersonalFence, rea
 }
 
 /// Like `personal_seed_for_k`, also reading `extra` sealed keys in the same biometric prompt (`seedForWith`).
+/// `allow_begin` false: with no lock of theirs, or one gone meanwhile, refused, none begun. `strict`: the person is
+/// really asked, now, or the seed is not given (`HandoverHost.unseal_strict`): what else lets an act through where the
+/// device cannot ask does not here.
 fn ClientCore::personal_seed_for_with_k(
   self : ClientCore,
   fence : PersonalFence,
   reason : String,
   extra : Array[String],
   k : (Result[(Int, Array[Option[Bytes]]), protocol::CoreError]) -> Unit,
+  allow_begin : Bool = true,
+  strict : Bool = false,
 ) -> Unit {
   let fence = if fence.forgets is None { self.personal_begin_fence(fence) } else { fence }
   let host = match self.lock_writes.personal_host {
@@ -318,7 +323,10 @@ fn ClientCore::personal_seed_for_with_k(
       k(Err(self.personal_outside_err()))
       return
     }
-    self.personal_unseal_with_k(host, reason, extra, fn(u : Result[(Int, Array[Option[Bytes]]), String]) -> Unit {
+    let ask = fn(uk : (Result[(Int, Array[Option[Bytes]]), String]) -> Unit) -> Unit {
+      if strict { self.handover_unseal_k(reason, extra, uk) } else { self.personal_unseal_with_k(host, reason, extra, uk) }
+    }
+    ask(fn(u : Result[(Int, Array[Option[Bytes]]), String]) -> Unit {
       match u {
         Err(e) => k(Err(self.personal_key_refused(e)))
         Ok((h, xs)) => if self.personal_fence_broken(fence).is_some() {
@@ -336,7 +344,7 @@ fn ClientCore::personal_seed_for_with_k(
   let begin_wrap = fn(decided : Int) -> Unit {
     self.personal_begin_with_extra_k(fence, reason, decided, extra, k)
   }
-  if self.personal_standing() == "none" && self.personal_begins_for() {
+  if allow_begin && self.personal_standing() == "none" && self.personal_begins_for() {
     self.personal_refresh_k(fence, None, fn(r : Result[Option[LockRead], protocol::CoreError]) -> Unit {
       match self.personal_fence_broken(fence) {
         Some(e) => {

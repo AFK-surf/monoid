@@ -173,3 +173,346 @@ test "host load and descriptions follow the mesh between machine samples" {
   if !p.detach_transport(2L) { panic("detach") }
   check("null")
 }
+
+test "relay_load picks fastest connected home for probeRelay and throttles relay_watch_tick HTTP pings" {
+  let r_slow = "https://relay-slow.example/"
+  let r_mid = "https://relay-mid.example/"
+  let r_fast = "https://relay-fast.example/"
+  let cloud_json = "{\"station\":\"st-r\",\"workspace\":\"w1\",\"origin\":\"https://cloud.example\",\"relay_urls\":[\"" + r_slow + "\",\"" + r_mid + "\",\"" + r_fast + "\"],\"peers\":[],\"revocations\":[],\"joined\":[]}"
+  let p = wr_plane(cloud_json)
+  p.net.endpoint = 11L
+  p.net.relay_sample.endpoint = 11L
+  p.inbox.listening.store(1)
+
+  let feed_status = fn(pl : Plane, id : Int64, now : Int64, slow_up : Bool, mid_up : Bool, fast_up : Bool) -> Unit {
+    let body = "[{\"url\":\"" + r_slow + "\",\"connected\":" + slow_up.to_string() + ",\"conflict\":false},{\"url\":\"" + r_mid + "\",\"connected\":" + mid_up.to_string() + ",\"conflict\":false},{\"url\":\"" + r_fast + "\",\"connected\":" + fast_up.to_string() + ",\"conflict\":false}]"
+    pl.net.relay_sample.status = id
+    if !pl.relay_sample_done(host_shim::ShellDone::{ id: id, json: body, bytes: None, error: "" }, now) {
+      panic("must handle status " + id.to_string())
+    }
+  }
+  let settle_all_pings = fn(pl : Plane, start_ms : Int64, slow_ms : Int64, mid_ms : Int64, fast_ms : Int64) -> Int64 {
+    let items : Array[(Int64, Int64, String)] = []
+    for id in pl.net.relay_sample.ping_inflight.keys() {
+      let (u, _) = pl.net.relay_sample.ping_inflight.get(id).unwrap_or(("", 0L))
+      let rtt = if u.starts_with(r_fast) { fast_ms } else if u.starts_with(r_mid) { mid_ms } else { slow_ms }
+      items.push((rtt, id, u))
+    }
+    let mut i = 1
+    while i < items.length() {
+      let cur = items[i]
+      let mut j = i - 1
+      while j >= 0 && items[j].0 > cur.0 {
+        items[j + 1] = items[j]
+        j = j - 1
+      }
+      items[j + 1] = cur
+      i = i + 1
+    }
+    let mut last_done = start_ms
+    for item in items {
+      let (rtt, id, u) = item
+      last_done = start_ms + rtt
+      if !pl.relay_sample_done(host_shim::ShellDone::{ id: id, error: "", json: "{\"status\":204}", bytes: None }, last_done) {
+        panic("must handle ping " + u)
+      }
+    }
+    last_done
+  }
+
+  // 1. Pre-rank status with all 3 connected selects index 0 (r_slow) and probes it.
+  feed_status(p, 101L, 1000L, true, true, true)
+  if p.net.relay_sample.home != r_slow { panic("pre-rank home must fall back to first connected row") }
+  if p.net.relay_sample.probe == 0L || p.net.relay_sample.probe_url != r_slow { panic("pre-rank probe must target r_slow") }
+  let stale_slow_probe = p.net.relay_sample.probe
+
+  // 2. Initial relay_watch_tick issues 3 HTTP pings; slow=3400ms, mid=60ms, fast=25ms -> home switches to r_fast.
+  p.relay_watch_tick(1000L, WR_SECS)
+  if p.net.relay_sample.ping_inflight.length() != 3 { panic("unranked watch tick must issue 3 HTTP pings") }
+  let t_ranked = settle_all_pings(p, 1000L, 3400L, 60L, 25L)
+  if p.net.relay_sample.home != r_fast { panic("ranked watch tick must switch relay.home to r_fast, got " + p.net.relay_sample.home) }
+  if p.net.relay_sample.ping_relay != "https://relay-fast.example" || p.net.relay_sample.round_trip != 25L {
+    panic("expected r_fast 25ms ping, got " + p.net.relay_sample.ping_relay + " " + p.net.relay_sample.round_trip.to_string())
+  }
+  let load_after_rank = base_codec::json_stringify(p.inbox.host_relay_load())
+  if !load_after_rank.contains("\"home\":\"" + r_fast + "\"") {
+    panic("host_relay_load must publish updated fast home, got " + load_after_rank)
+  }
+
+  // 3. Stale probe completion for r_slow must NOT overwrite ping_relay/round_trip now that home is r_fast.
+  p.net.relay_sample.probe = stale_slow_probe
+  p.net.relay_sample.probe_url = r_slow
+  p.net.relay_sample.probe_at = 1000L
+  if !p.relay_sample_done(host_shim::ShellDone::{ id: stale_slow_probe, json: "{\"ok\":true}", bytes: None, error: "" }, 4400L) {
+    panic("must handle stale slow probe")
+  }
+  if p.net.relay_sample.ping_relay != "https://relay-fast.example" || p.net.relay_sample.round_trip != 25L {
+    panic("stale slow probe must not overwrite fast home RTT")
+  }
+
+  // 4. Subsequent relayStatus keeps r_fast as home and probes r_fast (not index 0 r_slow).
+  feed_status(p, 102L, 60000L, true, true, true)
+  if p.net.relay_sample.home != r_fast { panic("relayStatus must keep preferred r_fast as home") }
+  if p.net.relay_sample.probe == 0L || p.net.relay_sample.probe_url != r_fast {
+    panic("relayStatus must probe r_fast, got " + p.net.relay_sample.probe_url)
+  }
+  let fast_probe = p.net.relay_sample.probe
+  if !p.relay_sample_done(host_shim::ShellDone::{ id: fast_probe, json: "{\"ok\":true}", bytes: None, error: "" }, 60020L) {
+    panic("must handle fast probe")
+  }
+  if p.net.relay_sample.ping_relay != r_fast || p.net.relay_sample.round_trip != 20L {
+    panic("fast probe must update ping_relay and round_trip to 20ms")
+  }
+
+  // 5. Healthy connected relays within RELAY_PING_MS: relay_watch_tick emits 0 HTTP fetches.
+  p.relay_watch_tick(t_ranked + 30000L, WR_SECS)
+  if p.net.relay_sample.ping_inflight.length() != 0 {
+    panic("healthy connected relays within RELAY_PING_MS must issue 0 fetch pings")
+  }
+  p.relay_watch_tick(t_ranked + station_mesh::RELAY_PING_MS - 30000L, WR_SECS)
+  if p.net.relay_sample.ping_inflight.length() != 0 {
+    panic("healthy connected relays before RELAY_PING_MS must issue 0 fetch pings")
+  }
+
+  // 6. At RELAY_PING_MS: relay_watch_tick issues HTTP fetches again and refreshes ping RTT.
+  let t_refresh = t_ranked + station_mesh::RELAY_PING_MS
+  p.relay_watch_tick(t_refresh, WR_SECS)
+  if p.net.relay_sample.ping_inflight.length() != 3 {
+    panic("watch tick at RELAY_PING_MS must re-issue 3 fetch pings")
+  }
+  let t_refreshed = settle_all_pings(p, t_refresh, 3400L, 60L, 30L)
+  if p.net.relay_sample.ping_relay != "https://relay-fast.example" || p.net.relay_sample.round_trip != 30L {
+    panic("refresh tick must update ping RTT to 30ms")
+  }
+
+  // 7. Preferred r_fast disconnects while r_mid & r_slow stay connected:
+  //    switches home to r_mid (next fastest, NOT index 0 r_slow), re-issues HTTP pings on watch tick,
+  //    and probes r_mid on next status.
+  let t_dis = t_refreshed + station_mesh::RELAY_PING_MS
+  feed_status(p, 103L, t_dis, true, true, false)
+  if p.net.relay_sample.home != r_mid {
+    panic("disconnecting r_fast must switch home to r_mid, got " + p.net.relay_sample.home)
+  }
+  if p.net.relay_sample.probe_url != r_mid {
+    panic("disconnecting r_fast must probe r_mid, got " + p.net.relay_sample.probe_url)
+  }
+  p.net.relay_sample.probe = 0L
+  p.relay_watch_tick(t_dis, WR_SECS)
+  if p.net.relay_sample.ping_inflight.length() != 3 {
+    panic("watch tick after preferred disconnect must re-issue 3 fetch pings")
+  }
+  let _ = settle_all_pings(p, t_dis, 3400L, 55L, 25L)
+  if p.net.relay_sample.home != r_mid {
+    panic("re-rank after preferred disconnect must keep connected r_mid as home")
+  }
+  if p.net.relay_sample.ping_relay != "https://relay-mid.example" || p.net.relay_sample.round_trip != 55L {
+    panic("re-rank must pick connected r_mid 55ms over disconnected r_fast, got " + p.net.relay_sample.ping_relay + " " + p.net.relay_sample.round_trip.to_string())
+  }
+}
+
+test "relay_watch_check ignores outcome.pinged when it does not match current home" {
+  let r_a = "https://relay-a.example/"
+  let r_b = "https://relay-b.example/"
+  let cloud_json = "{\"station\":\"st-a\",\"workspace\":\"w1\",\"origin\":\"https://cloud.example\",\"relay_urls\":[\"" + r_a + "\",\"" + r_b + "\"],\"peers\":[],\"revocations\":[],\"joined\":[]}"
+  let p = wr_plane(cloud_json)
+  p.net.endpoint = 12L
+  p.net.relay_sample.endpoint = 12L
+  p.inbox.listening.store(1)
+  p.net.relay_sample.home = r_a
+  p.net.relay_sample.ping_relay = "https://relay-a.example"
+  p.net.relay_sample.round_trip = 40L
+  p.net.relay_sample.last_status = [
+    station_mesh::RelayStatusRow::{ url: r_a, connected: true, conflict: false },
+  ]
+  p.publish_relay_load()
+
+  let rank_b_faster = fn(_urls : Array[String]) -> Array[station_mesh::RelayRankSample] {
+    [
+      station_mesh::RelayRankSample::{ relay: r_a, rtt_ms: Some(50L) },
+      station_mesh::RelayRankSample::{ relay: r_b, rtt_ms: Some(10L) },
+    ]
+  }
+  let seq_none = fn(_u : String) -> (Bool, Option[Int64]) { (false, None) }
+  p.relay_watch_check(1000L, WR_SECS, rank_b_faster, seq_none)
+
+  if p.net.relay_sample.home != r_a {
+    panic("home must stay r_a while r_b is not connected in last_status, got " + p.net.relay_sample.home)
+  }
+  if p.net.relay_sample.ping_relay != "https://relay-a.example" || p.net.relay_sample.round_trip != 40L {
+    panic("non-home outcome.pinged must not overwrite current home ping, got " + p.net.relay_sample.ping_relay + " " + p.net.relay_sample.round_trip.to_string())
+  }
+  let published = base_codec::json_stringify(p.inbox.host_relay_load())
+  if published != "{\"home\":\"https://relay-a.example/\",\"ping\":{\"relay\":\"https://relay-a.example\",\"ms\":40}}" {
+    panic("host_relay_load must stay aligned with r_a, got " + published)
+  }
+}
+
+test "relay home switch clears stale ping on relay_watch_check and relayStatus" {
+  let r_a = "https://relay-a.example/"
+  let r_b = "https://relay-b.example/"
+  let r_c = "https://relay-c.example/"
+  let cloud_json = "{\"station\":\"st-b\",\"workspace\":\"w1\",\"origin\":\"https://cloud.example\",\"relay_urls\":[\"" + r_a + "\",\"" + r_b + "\",\"" + r_c + "\"],\"peers\":[],\"revocations\":[],\"joined\":[]}"
+  let p = wr_plane(cloud_json)
+  p.net.endpoint = 13L
+  p.net.relay_sample.endpoint = 13L
+  p.inbox.listening.store(1)
+
+  // Case 1: relay_watch_check switches home from r_a to r_b (connected) while pinged hits unconnected r_c -> ping must clear to null.
+  p.net.relay_sample.home = r_a
+  p.net.relay_sample.ping_relay = "https://relay-a.example"
+  p.net.relay_sample.round_trip = 40L
+  p.net.relay_sample.last_status = [
+    station_mesh::RelayStatusRow::{ url: r_a, connected: true, conflict: false },
+    station_mesh::RelayStatusRow::{ url: r_b, connected: true, conflict: false },
+  ]
+  p.publish_relay_load()
+  let rank_c_then_b = fn(_urls : Array[String]) -> Array[station_mesh::RelayRankSample] {
+    [
+      station_mesh::RelayRankSample::{ relay: r_a, rtt_ms: Some(90L) },
+      station_mesh::RelayRankSample::{ relay: r_b, rtt_ms: Some(30L) },
+      station_mesh::RelayRankSample::{ relay: r_c, rtt_ms: Some(10L) },
+    ]
+  }
+  let seq_none = fn(_u : String) -> (Bool, Option[Int64]) { (false, None) }
+  p.relay_watch_check(1000L, WR_SECS, rank_c_then_b, seq_none)
+  if p.net.relay_sample.home != r_b {
+    panic("relay_watch_check must switch home to connected r_b, got " + p.net.relay_sample.home)
+  }
+  if p.net.relay_sample.ping_relay != "" || p.net.relay_sample.round_trip != 0L {
+    panic("stale ping must be cleared on relay_watch_check home switch, got " + p.net.relay_sample.ping_relay + " " + p.net.relay_sample.round_trip.to_string())
+  }
+  let load_watch = base_codec::json_stringify(p.inbox.host_relay_load())
+  if load_watch != "{\"home\":\"https://relay-b.example/\",\"ping\":null}" {
+    panic("host_relay_load after relay_watch_check home switch must have ping:null, got " + load_watch)
+  }
+
+  // Case 2: relay_watch_check switches home from r_a to r_b with skip_ping (outcome.pinged == None) -> ping must clear to null.
+  p.net.relay_sample.home = r_a
+  p.net.relay_sample.ping_relay = "https://relay-a.example"
+  p.net.relay_sample.round_trip = 45L
+  p.publish_relay_load()
+  p.net.relay_sample.last_status = [
+    station_mesh::RelayStatusRow::{ url: r_a, connected: true, conflict: false },
+    station_mesh::RelayStatusRow::{ url: r_b, connected: true, conflict: false },
+  ]
+  p.relay_watch_check(31000L, WR_SECS, rank_c_then_b, seq_none)
+  if p.net.relay_sample.home != r_b || p.net.relay_sample.ping_relay != "" || p.net.relay_sample.round_trip != 0L {
+    panic("skip_ping home switch must clear stale ping, got home=" + p.net.relay_sample.home + " ping=" + p.net.relay_sample.ping_relay + " rtt=" + p.net.relay_sample.round_trip.to_string())
+  }
+
+  // Case 3: relay_sample_done (relayStatus) switches home from r_a to r_b -> stale ping must clear to null.
+  let p2 = wr_plane(cloud_json)
+  p2.net.endpoint = 14L
+  p2.net.relay_sample.endpoint = 14L
+  p2.inbox.listening.store(1)
+  p2.net.relay_sample.home = r_a
+  p2.net.relay_sample.ping_relay = "https://relay-a.example"
+  p2.net.relay_sample.round_trip = 40L
+  p2.publish_relay_load()
+  p2.net.relay_sample.status = 201L
+  if !p2.relay_sample_done(
+    host_shim::ShellDone::{
+      id: 201L,
+      json: "[{\"url\":\"" + r_a + "\",\"connected\":false,\"conflict\":false},{\"url\":\"" + r_b + "\",\"connected\":true,\"conflict\":false}]",
+      bytes: None,
+      error: "",
+    },
+    2000L,
+  ) { panic("must handle status 201") }
+  if p2.net.relay_sample.home != r_b {
+    panic("relayStatus must switch home to r_b, got " + p2.net.relay_sample.home)
+  }
+  if p2.net.relay_sample.ping_relay != "" || p2.net.relay_sample.round_trip != 0L {
+    panic("stale ping must be cleared on relayStatus home switch, got " + p2.net.relay_sample.ping_relay + " " + p2.net.relay_sample.round_trip.to_string())
+  }
+  let load_status = base_codec::json_stringify(p2.inbox.host_relay_load())
+  if load_status != "{\"home\":\"https://relay-b.example/\",\"ping\":null}" {
+    panic("host_relay_load after relayStatus home switch must have ping:null, got " + load_status)
+  }
+
+  // Case 4: trailing-slash-only difference keeps matching ping intact on relayStatus.
+  p2.net.relay_sample.ping_relay = "https://relay-b.example"
+  p2.net.relay_sample.round_trip = 22L
+  p2.net.relay_sample.status = 202L
+  if !p2.relay_sample_done(
+    host_shim::ShellDone::{
+      id: 202L,
+      json: "[{\"url\":\"" + r_b + "\",\"connected\":true,\"conflict\":false}]",
+      bytes: None,
+      error: "",
+    },
+    3000L,
+  ) { panic("must handle status 202") }
+  if p2.net.relay_sample.ping_relay != "https://relay-b.example" || p2.net.relay_sample.round_trip != 22L {
+    panic("trailing-slash equivalent ping must be preserved on relayStatus")
+  }
+}
+
+test "relay_load normalizes trailing slash when updating next_probe and deduplicating probeRelay" {
+  let fs = FaultFs::new()
+  let store = station_cloud::CloudStore::open("/relay-same-url", fs.as_fs())
+  let p = lo_plane(store, 74, "station-relay-same-url", true)
+  let bare = "https://relay-fast.example"
+  let slashed = "https://relay-fast.example/"
+
+  // 1. Seed initial state with trailing-slash home and bare probed_home/probe_url.
+  p.net.relay_sample.home = slashed
+  p.net.relay_sample.probed_home = bare
+  p.net.relay_sample.probe = 301L
+  p.net.relay_sample.probe_url = bare
+  p.net.relay_sample.probe_at = 1000L
+  p.net.relay_sample.next_probe = 1000L + RELAY_LOAD_PROBE_RETRY_MS
+  let ok_at = 1050L
+  if !p.relay_sample_done(
+    host_shim::ShellDone::{ id: 301L, json: "{\"ok\":true}", bytes: None, error: "" },
+    ok_at,
+  ) { panic("must handle ok probe 301") }
+  if p.net.relay_sample.next_probe != ok_at + RELAY_LOAD_PROBE_MS {
+    panic("ok probe with trailing-slash difference must promote next_probe to RELAY_LOAD_PROBE_MS, got " + p.net.relay_sample.next_probe.to_string())
+  }
+
+  // 2. Subsequent relayStatus 60s later with slashed home vs bare probed_home must not re-probe.
+  p.net.relay_sample.status = 302L
+  if !p.relay_sample_done(
+    host_shim::ShellDone::{
+      id: 302L,
+      json: "[{\"url\":\"" + slashed + "\",\"connected\":true,\"conflict\":false}]",
+      bytes: None,
+      error: "",
+    },
+    ok_at + 60000L,
+  ) { panic("must handle status 302") }
+  if p.net.relay_sample.probe != 0L {
+    panic("relayStatus must not re-probe when probed_home and home differ only by trailing slash")
+  }
+
+  // 3. Failed probe with bare probed_url vs slashed home must advance next_probe to fail_at + RELAY_LOAD_PROBE_RETRY_MS.
+  let fail_start = ok_at + RELAY_LOAD_PROBE_MS
+  let fail_at = fail_start + 500L
+  p.net.relay_sample.probe = 303L
+  p.net.relay_sample.probe_url = bare
+  p.net.relay_sample.probe_at = fail_start
+  p.net.relay_sample.next_probe = fail_start + 1000L
+  if !p.relay_sample_done(
+    host_shim::ShellDone::{ id: 303L, json: "{\"ok\":false}", bytes: None, error: "" },
+    fail_at,
+  ) { panic("must handle failed probe 303") }
+  if p.net.relay_sample.next_probe != fail_at + RELAY_LOAD_PROBE_RETRY_MS {
+    panic("failed probe with trailing-slash difference must advance next_probe to fail_at + RELAY_LOAD_PROBE_RETRY_MS, got " + p.net.relay_sample.next_probe.to_string())
+  }
+
+  // 4. Subsequent relayStatus 60s after failed probe must stay within retry backoff.
+  p.net.relay_sample.status = 304L
+  if !p.relay_sample_done(
+    host_shim::ShellDone::{
+      id: 304L,
+      json: "[{\"url\":\"" + slashed + "\",\"connected\":true,\"conflict\":false}]",
+      bytes: None,
+      error: "",
+    },
+    fail_at + 60000L,
+  ) { panic("must handle status 304") }
+  if p.net.relay_sample.probe != 0L {
+    panic("relayStatus must stay throttled after failed probe differing only by trailing slash")
+  }
+}

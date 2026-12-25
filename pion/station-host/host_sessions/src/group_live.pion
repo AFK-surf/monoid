@@ -157,7 +157,7 @@ fn persist_group_outbound_in_tx(t : sql_db::Db, tid : Int64, session : String, i
         proposal: None,
         at: now,
       }
-      let (inserted_n, _) = station_store::insert_message_in_tx(t, msg)?
+      let (inserted_n, _) = station_store::insert_agent_message_in_tx(t, msg)?
       Ok(inserted_n)
     }
   }

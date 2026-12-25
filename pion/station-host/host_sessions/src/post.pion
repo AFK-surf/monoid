@@ -94,6 +94,8 @@ pub struct StateWriteRetryJob {
   busy_wait_ms : Int
   deadline_ms : Int64
   unposted_text : Bool
+  // (run_changed.pion `posts_as`)
+  run_as : Option[String]
 }
 
 // (what it writes is stamped by the clock the actor writes the turns by, `hooks`'; its own deadline runs on the wall)
@@ -152,6 +154,7 @@ fn StateWriteRetryJob::run_with_clock(self : StateWriteRetryJob, now_fn : () -> 
       out_seq=Some(seq_out),
       out_posted=Some(posted),
       unposted_text=self.unposted_text,
+      run_as=self.run_as,
     )
     wdb.close()
     match res {
@@ -166,7 +169,7 @@ fn StateWriteRetryJob::run_with_clock(self : StateWriteRetryJob, now_fn : () -> 
           let decl_seq = if seq_out.length() > 0 { seq_out[0] } else { 0L }
           let prog_seq = if seq_out.length() > 1 { seq_out[1] } else { 0L }
           // Deliver the HTTP 200 strictly through the actor after `apply_state_write_post_commit`
-          // arms/cancels `MID_TURN_WAITS` and updates `progress_post`, falling back to direct send
+          // arms/cancels `owner.retries.mid_waits` and updates `progress_post`, falling back to direct send
           // only if the actor mailbox has already stopped.
           let is_posted = self.post && field(args, "withdraw") == ""
           let held_id = if is_posted { self.held_id } else { "" }
@@ -315,6 +318,7 @@ fn post_state_async(
         busy_wait_ms: 5000,
         deadline_ms: 30000L,
         unposted_text: unposted_text,
+        run_as: posts_as(owner, key),
       }
       if waits.submit(Job::StateWriteRetry(job, owner.hooks)) {
         return None
@@ -350,7 +354,9 @@ fn post_state_core(
   pre_staged : Option[PreStagedPost] = None,
   out_posted : Option[Array[base_codec::Json]] = None,
   unposted_text : Bool = false,
+  run_as~ : Option[String] = None,
 ) -> Result[base_codec::Json, String] {
+  let posted_as = match owner_opt { Some(o) => posts_as(o,key); None => run_as }
   let sender = base_codec::json_str(key)
   let to = field(args,"to")
   let text = field(args,"text")
@@ -406,6 +412,7 @@ fn post_state_core(
         let mut thread = base_codec::json_null()
         let mut number = base_codec::json_null()
         let mut stamp = base_codec::json_null()
+        let mut offered = ""
         let mut post_tid = base_codec::json_null()
         let mut post_num = 0L
         let mut post_identity = ""
@@ -436,7 +443,7 @@ fn post_state_core(
           }
           // (a card goes with the words that ask it: conversations.ts)
           match post_text_refusal(args) { Some(e) => return Err(reject(e)); None => () }
-          let identity = base_codec::json_stringify(base_codec::json_obj([("model",sql_db::row_val(th,"model")),("effort",sql_db::row_val(th,"effort")),("runtime",sql_db::row_val(th,"runtime"))]))
+          let identity = posted_as.unwrap_or(run_identity(sql_db::row_val(th,"model"),sql_db::row_val(th,"effort"),sql_db::row_val(th,"runtime")))
           let card = match prop(args,"card") {
             Null => None
             value => match validate_and_serialize_card(value) {
@@ -603,7 +610,7 @@ fn post_state_core(
           }
           let msg = station_store::NewMessage::{thread:post_num,ts:None,author_kind:"agent",author:key,agent_identity:Some(post_identity),text:Some(post_text),attachments:final_attachments,quotes:None,declared:optional(state),client:None,card:post_card,options:None,proposal:None,at:now_ms}
           let mentioned_viewers : Array[String] = []
-          let (n,_) = station_store::insert_message_in_tx(t,msg,mentioned_out=Some(mentioned_viewers))?
+          let (n,_) = station_store::insert_agent_message_in_tx(t,msg,mentioned_out=Some(mentioned_viewers))?
           posted.push(agent_post_change(msg, n))
           for mv in mentioned_viewers {
             posted.push(mentioned_change_json(mv, post_num, n))
@@ -611,6 +618,7 @@ fn post_state_core(
           thread = post_tid
           number = sql_db::int64_to_json(n)
           stamp = base_codec::json_str(station_store::format_message_ts(msg.at,n))
+          offered = card_post_said(post_card, station_store::format_message_ts(msg.at,n))
         }
         if kind != "" {
           let turn_row = match turn { Some(r) => r; None => return Err(reject("no active turn")) }
@@ -659,7 +667,7 @@ fn post_state_core(
           // (a title it gave told with what was posted, once committed: never from inside this transaction)
           let titled = post_titled(t, None, post_num, args)
           if titled.starts_with(TITLED_PREFIX) { posted.push(comma_thread_row(sql_db::int64_to_json(post_num))) }
-          Ok("Posted to "+to+ (if kind == "" { "." } else { ", and recorded state "+kind+"." }) + titled)
+          Ok("Posted to "+to+ (if kind == "" { "." } else { ", and recorded state "+kind+"." }) + titled + offered)
         } else { Ok("Recorded state "+kind+".") }
       })
     }
@@ -730,6 +738,7 @@ fn post_state_core(
         match owner_opt {
           Some(owner) => {
             match owner.told { Some(tell) => tell(posted); None => () }
+            if hearers_of(db, posted).length() > 0 { owner.inbox_changed = true }
             forward_mentioned_to_copies(owner.copies, posted)
             cloud_notify_agent_posted(None, db, owner_data, owner, posted, now_ms)
           }

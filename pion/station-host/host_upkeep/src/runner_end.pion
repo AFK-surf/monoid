@@ -12,6 +12,7 @@ import "station_sys"
 extern "C" fn hu_runner_count(dir : Ptr, id : Ptr) -> Int
 extern "C" fn hu_runner_is(pid : Int, dir : Ptr, id : Ptr) -> Int
 extern "C" fn hu_runner_held(pid : Int) -> Int
+extern "C" fn hu_group_over(pgid : Int, wait_ms : Int) -> Int
 extern "C" fn hu_proc_start(pid : Int) -> UInt64
 extern "C" fn hu_runner_end(dir : Ptr, id : Ptr, launcher : Int, since : UInt64, wait_ms : Int) -> Int
 
@@ -164,6 +165,10 @@ pub fn is_runner_process(dir : String, id : String, pid : Int) -> Option[Bool] {
 
 /// Whether a station is connected to the runner `pid`. None: not known (Windows never says).
 pub fn runner_connected(pid : Int) -> Option[Bool] { match hu_runner_held(pid) { 1 => Some(true); 0 => Some(false); _ => None } }
+
+/// Whether nothing runs any more in the agent's process group `pgid`, waited for up to `wait_ms`. One that is over and not
+/// reaped yet does not run. (Windows has no such group: true.)
+pub fn runner_group_over(pgid : Int, wait_ms : Int) -> Bool { hu_group_over(pgid, wait_ms) == 1 }
 
 /// Whether the runner `id` of `dir` that ran as `pid` is over: no process has that pid, or another one does.
 pub fn runner_pid_over(dir : String, id : String, pid : Int) -> Bool {

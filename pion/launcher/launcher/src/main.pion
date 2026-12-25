@@ -38,6 +38,7 @@ pub fn main(w : World) -> Int {
   let a = Args::{ words : args }
   let data = take(a, "--data")
   let app = take(a, "--app")
+  // (a service or a launcher from before may still give the Node to run)
   let _ = take(a, "--node")
   let port = take(a, "--port")
   let handoff = take(a, "--handoff")
@@ -87,7 +88,7 @@ pub fn main(w : World) -> Int {
         return 1
       }
     }
-    let v = command(e)
+    let v = [e.program]
     for s in args { v.push(s) }
     let list = argv(v)
     let result = passthrough(list)
@@ -124,19 +125,16 @@ fn discover(w : World, path : String) -> String {
     i = i - 1
     if path.code_unit_at(i) == 47 {
       let root = if i == 0 { "/" } else { path.slice(0, i) }
-      if stamp(root + "/station/main.js") != "" || stamp(root + "/station/" + pion_file) != "" { return root }
+      if stamp(root + "/station/" + pion_file) != "" { return root }
     }
   }
   ""
 }
 
-fn command(e : Engine) -> Array[String] {
-  if e.script == "" { [e.program] } else { [e.program, e.script] }
-}
 fn is_command(cmd : String) -> Bool {
   match cmd {
     "enroll" | "status" | "id" | "channel" | "update" | "lock" | "heap" | "cpu-profile" => true
     _ => false
   }
 }
-let usage : String = "usage:\n  stillfail-station run --app DIR [--port N] [--data DIR] [--with-parent]\n  stillfail-station enroll <cloud-origin> <token> [--data DIR]\n  stillfail-station status [--data DIR]\n  stillfail-station engine [--data DIR]\n  stillfail-station id [--data DIR]\n  stillfail-station lock status|reset [--data DIR]\n  stillfail-station channel [stable|beta] [--app DIR] [--data DIR]\n  stillfail-station update [--beta|--stable] [--app DIR] [--data DIR]\n  stillfail-station heap [--data DIR]\n  stillfail-station cpu-profile [seconds] [--data DIR]\n  stillfail-station handoff-version\n\n--data: default ~/.stillfail ($STILLFAIL_DATA).\nrun: --app is the release; --port the loopback port's (default 4760, a free one when it is taken); --with-parent: end when the parent does, once no turn runs.\n$STILLFAIL_NODE: the Node to run instead of <app>/node/bin/node, for a release with station/main.js."
+let usage : String = "usage:\n  stillfail-station run --app DIR [--port N] [--data DIR] [--with-parent]\n  stillfail-station enroll <cloud-origin> <token> [--data DIR]\n  stillfail-station status [--data DIR]\n  stillfail-station engine [--data DIR]\n  stillfail-station id [--data DIR]\n  stillfail-station lock status|reset [--data DIR]\n  stillfail-station channel [stable|beta] [--app DIR] [--data DIR]\n  stillfail-station update [--beta|--stable] [--app DIR] [--data DIR]\n  stillfail-station heap [--data DIR]\n  stillfail-station cpu-profile [seconds] [--data DIR]\n  stillfail-station handoff-version\n\n--data: default ~/.stillfail ($STILLFAIL_DATA).\nrun: --app is the release; --port the loopback port's (default 4760, a free one when it is taken); --with-parent: end when the parent does, once no turn runs."

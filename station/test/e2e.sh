@@ -27,6 +27,8 @@ else
   export PATH="$here/test/fake:$PATH" STILLFAIL_NO_DISCOVERY=1
   export STILLFAIL_MESH_NATIVE=${STILLFAIL_MESH_NATIVE:-$(native mesh)}
   export STILLFAIL_RUNNER=${STILLFAIL_RUNNER:-$(native runner)}
+  # The one station the launcher starts: this checkout's Node station in the Pion one's place.
+  export STILLFAIL_STATION_PION=${STILLFAIL_STATION_PION:-$here/test/fake/node-engine.sh}
 fi
 launch=${E2E_APP:+$app/mesh/target/release/stillfail-station}
 launch=${launch:-${STILLFAIL_LAUNCHER:-$(native launcher)}}

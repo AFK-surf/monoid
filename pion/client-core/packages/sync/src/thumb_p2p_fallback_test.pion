@@ -1,0 +1,306 @@
+// Thumbnail P2P fallback through `MeshStationTransport::streams().read_k` (`station_streams.pion`, `station_bulk.pion`,
+// `cc_station_file_whole.pion`): non-bulk GET hedging, `hub_fallback_said` preservation, `NO_HEDGE_HEADER` respect,
+// SSE exemption from slow-speed sampling, `/preview/` exemption from hedging and slow-speed sampling, and single
+// timeout retry for `thumb=1` (`bulk=false`).
+
+import "effect"
+import "mesh"
+
+fn tpf_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("thumb_p2p_fallback_test: " + msg)
+  }
+}
+
+fn tpf_fixture(relays : Array[String], fallback_codes : Array[String]) -> (LfNet, MeshStationTransport, mesh::Mesh, mesh::Link) {
+  let net = lf_net(relays=relays)
+  let trace = mesh::Trace::{
+    peer_key: "peer",
+    start_fn: fn(name : String, _parent : Option[String]) -> mesh::Span {
+      if name != "mesh.connect" {
+        return mesh::Span::none()
+      }
+      mesh::Span::{
+        traceparent_at_send: fn() -> Option[String] { None },
+        set_fn: fn(_k : String, _v : mesh::SpanValue) -> Unit {},
+        own_fn: fn(k : String, v : mesh::SpanValue) -> Unit {
+          if k == "hub_fallback_code" {
+            match v {
+              mesh::SpanValue::Str(s) => fallback_codes.push(s)
+              _ => ()
+            }
+          }
+        },
+        fail_fn: fn() -> Unit {},
+        end_fn: fn() -> Unit {},
+      }
+    },
+  }
+  let get_mesh_k : ((effect::Exit[mesh::Mesh]) -> Unit) -> Unit = fn(k : (effect::Exit[mesh::Mesh]) -> Unit) -> Unit {
+    let mem : Map[String, Bytes] = Map::new()
+    let store = mesh::Store::{
+      get_k: fn(key : String, gk : (effect::Exit[Option[Bytes]]) -> Unit) -> Unit { gk(effect::Exit::Succeeded(mem.get(key))) },
+      set_k: fn(key : String, value : Bytes, sk : (effect::Exit[Unit]) -> Unit) -> Unit {
+        mem.set(key, value)
+        sk(effect::Exit::Succeeded(()))
+      },
+    }
+    mesh::Mesh::make_k(net.sh, store, mesh::Options::new("stillfail/1", relays), k, trace=trace)
+  }
+  let cfg = MeshStationConfig::new(LF_WS, LF_B, relays, fn(_id : String, _fresh : Bool, _claim : EndpointClaim, k : (effect::Exit[String]) -> Unit) -> Unit {
+    k(effect::Exit::Succeeded("member"))
+  }, link_scope=LF_WS, off=Some(["direct"]), relay_only=true, get_mesh_k=Some(get_mesh_k))
+  let (ctrl, _) = shell_mesh_transport(net.sh, cfg)
+  let link = match lf_connect(net, ctrl) {
+    Some(effect::Exit::Succeeded(l)) => l
+    _ => panic("thumb_p2p_fallback_test: did not connect")
+  }
+  let m = match ctrl.mesh_inst { Some(current) => current; None => panic("thumb_p2p_fallback_test: mesh missing") }
+  (net, ctrl, m, link)
+}
+
+fn tpf_close(net : LfNet, ctrl : MeshStationTransport) -> Unit {
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.close_k(k) })
+  net.settle()
+}
+
+fn tpf_asked(net : LfNet, path : String) -> Array[LfReq] {
+  let out : Array[LfReq] = []
+  for r in net.reqs {
+    if r.path == path {
+      out.push(r)
+    }
+  }
+  out
+}
+
+fn tpf_conn(net : LfNet, r : LfReq) -> Int {
+  net.conn_of.get(r.sid).unwrap_or(-1)
+}
+
+test "thumb p2p fallback: non-bulk GET (thumb=1) hedges onto standby and preserves hub_fallback_said" {
+  let a = "https://fast.example.test/"
+  let b = "https://standby.example.test/"
+  let codes : Array[String] = []
+  let (net, ctrl, m, link) = tpf_fixture([a, b], codes)
+  // Drop current link so the next `streams().read_k` must dial with `hub_fallback_said`.
+  m.drop_link(LF_B, link_scope=LF_WS)
+  net.settle()
+  m.note_speed(LF_B, a, 1048576, 500)
+  m.note_speed(LF_B, b, 1048576, 800)
+  let heads : Array[Int] = []
+  let pieces : Array[String] = []
+  let ends : Array[effect::Exit[Unit]] = []
+  let streams = ctrl.streams()
+  let path = "/sessions/chat%3Ac-1/files?name=shot.png&thumb=1"
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (streams.read_k)(
+      "GET",
+      path,
+      [(HUB_FALLBACK_HEADER, "hub_down")],
+      Bytes::new(0),
+      fn(status : Int, _hs : Array[(String, String)]) -> Unit { heads.push(status) },
+      fn(p : Bytes) -> Unit { pieces.push(bytes_to_str(p)) },
+      fn(ex : effect::Exit[Unit]) -> Unit {
+        ends.push(ex)
+        k(effect::Exit::Succeeded(()))
+      },
+    )
+  })
+  net.settle(ms=m.hedge_after(link) + 300)
+  tpf_must(codes.contains("hub_down"), "hub_fallback_code must be preserved on connect span: " + codes.join(","))
+  let asks = tpf_asked(net, "/admin/api" + path)
+  tpf_must(asks.length() == 2 && tpf_conn(net, asks[0]) != tpf_conn(net, asks[1]), "non-bulk thumb GET must hedge onto standby: got " + asks.length().to_string())
+  net.answer(asks[1], 200, "thumb-bytes")
+  net.settle()
+  tpf_must(heads == [200] && pieces.join("") == "thumb-bytes" && ends.length() == 1 && ends[0] is effect::Exit::Succeeded(_), "standby answer delivered")
+  tpf_must(net.ended.contains(asks[0].sid), "slow primary stream reset")
+  tpf_close(net, ctrl)
+}
+
+test "thumb p2p fallback: non-bulk GET with NO_HEDGE_HEADER does not hedge" {
+  let a = "https://fast.example.test/"
+  let b = "https://standby.example.test/"
+  let codes : Array[String] = []
+  let (net, ctrl, m, link) = tpf_fixture([a, b], codes)
+  m.note_speed(LF_B, a, 1048576, 500)
+  m.note_speed(LF_B, b, 1048576, 800)
+  let streams = ctrl.streams()
+  let path = "/sessions/chat%3Ac-1/files?name=shot.png&thumb=1"
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (streams.read_k)(
+      "GET",
+      path,
+      [(NO_HEDGE_HEADER, "1")],
+      Bytes::new(0),
+      fn(_s : Int, _hs : Array[(String, String)]) -> Unit {},
+      fn(_p : Bytes) -> Unit {},
+      fn(_ex : effect::Exit[Unit]) -> Unit { k(effect::Exit::Succeeded(())) },
+    )
+  })
+  net.settle(ms=m.hedge_after(link) + 600)
+  let asks = tpf_asked(net, "/admin/api" + path)
+  tpf_must(asks.length() == 1 && !asks[0].head.contains(NO_HEDGE_HEADER), "NO_HEDGE_HEADER prevents hedging and is stripped")
+  tpf_close(net, ctrl)
+}
+
+test "thumb p2p fallback: thumb=1 (bulk=false) timeout retries once and succeeds" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let cut = [0]
+  let reads = [0]
+  let streams = StationStreams::{
+    note_answering: None,
+    bulk_lanes: fn() -> Int { 1 },
+    read_k: fn(m, path, headers, body, head, piece, k) -> Unit {
+      reads[0] += 1
+      let wait = if reads[0] == 1 { 60000 } else { 1 }
+      let inner = rq_streams(1, [wait], cut)
+      (inner.read_k)(m, path, headers, body, head, piece, k)
+    },
+    duplex_k: None,
+    screen_k: None,
+  }
+  let core = dl_core(rt, st, KeptSim::new(rt))
+  core.attach_station_transport(DL_ST, st.transport(), workspace=OPS_WS, streams=Some(streams))
+  let _ = sf_ask(core, 2201, sf_params(",\"thumb\":true"))
+  for _ in 0..<30 { rq_step(rt, 1000) }
+  let (reply, bytes) = sf_last(sf_said(core, 2201))
+  tpf_must(reads[0] == 2 && sf_has(bytes, "x".to_bytes()), "thumb timeout must retry once: reads=" + reads[0].to_string() + " reply=" + reply)
+}
+
+test "thumb p2p fallback: text/event-stream GET over streams().read_k never records slow speed" {
+  let a = "https://fast.example.test/"
+  let b = "https://standby.example.test/"
+  let codes : Array[String] = []
+  let (net, ctrl, m, _link) = tpf_fixture([a, b], codes)
+  let streams = ctrl.streams()
+  let path = "/sessions/chat%3Ac-1/events"
+  let seen : Array[String] = []
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (streams.read_k)(
+      "GET",
+      path,
+      [("accept", "text/event-stream")],
+      Bytes::new(0),
+      fn(_s : Int, _hs : Array[(String, String)]) -> Unit {},
+      fn(p : Bytes) -> Unit { seen.push(bytes_to_str(p)) },
+      fn(_ex : effect::Exit[Unit]) -> Unit { k(effect::Exit::Succeeded(())) },
+    )
+  })
+  net.settle()
+  let req = tpf_asked(net, "/admin/api" + path)[0]
+  let big_sse = Bytes::new(18000)
+  net.give(req.sid, "{\"status\":200,\"headers\":{\"content-type\":\"text/event-stream; charset=utf-8\"}}\ndata: first\n\n".to_bytes())
+  net.settle(ms=4000)
+  net.give(req.sid, big_sse)
+  net.give(req.sid, "data: second\n\n".to_bytes())
+  net.settle(ms=4000)
+  net.end(req.sid)
+  net.settle()
+  tpf_must(m.speed(LF_B, a).is_none() && m.speed(LF_B, b).is_none(), "text/event-stream must never record slow speed")
+  tpf_must(seen.join("").contains("second"), "event stream delivered whole")
+  tpf_close(net, ctrl)
+}
+
+test "thumb p2p fallback: preview GET never hedges and never records slow speed" {
+  let a = "https://fast.example.test/"
+  let b = "https://standby.example.test/"
+  let codes : Array[String] = []
+  let (net, ctrl, m, link) = tpf_fixture([a, b], codes)
+  m.note_speed(LF_B, a, 1048576, 500)
+  m.note_speed(LF_B, b, 1048576, 800)
+  let streams = ctrl.streams()
+  let path = "/preview/3000/stream"
+  let seen : Array[String] = []
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (streams.read_k)(
+      "GET",
+      path,
+      [("accept", "*/*")],
+      Bytes::new(0),
+      fn(_s : Int, _hs : Array[(String, String)]) -> Unit {},
+      fn(p : Bytes) -> Unit { seen.push(bytes_to_str(p)) },
+      fn(_ex : effect::Exit[Unit]) -> Unit { k(effect::Exit::Succeeded(())) },
+    )
+  })
+  net.settle(ms=m.hedge_after(link) + 300)
+  let asks = tpf_asked(net, "/admin/api" + path)
+  tpf_must(asks.length() == 1, "preview GET must not hedge onto standby: got " + asks.length().to_string())
+  let req = asks[0]
+  let big_chunk = Bytes::new(18000)
+  net.give(req.sid, "{\"status\":200,\"headers\":{\"content-type\":\"application/x-ndjson\"}}\n{\"n\":1}\n".to_bytes())
+  net.settle(ms=4000)
+  net.give(req.sid, big_chunk)
+  net.give(req.sid, "{\"n\":2}\n".to_bytes())
+  net.settle(ms=4000)
+  net.end(req.sid)
+  net.settle()
+  let speed_a = m.speed(LF_B, a)
+  let speed_b = m.speed(LF_B, b)
+  tpf_must(match speed_a { Some(bps) => bps >= mesh::bulk_slow_bps; None => true }, "preview GET must not downgrade primary relay")
+  tpf_must(match speed_b { Some(bps) => bps >= mesh::bulk_slow_bps; None => true }, "preview GET must not downgrade standby relay")
+  tpf_must(seen.join("").contains("{\"n\":2}"), "preview stream delivered whole")
+  tpf_close(net, ctrl)
+}
+
+test "thumb p2p fallback: non-bulk GET stays on current link while BULK_HEADER GET uses bulk_link_at" {
+  let a = "https://fast.example.test/"
+  let b = "https://standby.example.test/"
+  let codes : Array[String] = []
+  let (net, ctrl, m, link) = tpf_fixture([a, b], codes)
+  let tr = ctrl.transport()
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (tr.request_k)("GET", "/overview", [], Bytes::new(0), fn(_ex : effect::Exit[HttpReply]) -> Unit {
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  net.settle()
+  let probe = tpf_asked(net, "/admin/api/overview")[0]
+  let primary_conn = tpf_conn(net, probe)
+  net.answer(probe, 200, "{}")
+  net.settle()
+  let primary_key = match link.speed_key() { Some(k) => k; None => a }
+  let alt_key = if primary_key == a { b } else { a }
+  // Both relays stay >= bulk_slow_bps so `current` remains on the low-latency primary,
+  // while `bulk_link_at(current, None)` prefers the higher-throughput alternate relay.
+  m.note_speed(LF_B, primary_key, 1048576, 1000)
+  m.note_speed(LF_B, alt_key, 5242880, 1000)
+  tpf_must(m.bulk_link_at(link, None).uid != link.uid, "fixture must make bulk_link_at pick the alternate relay")
+  let streams = ctrl.streams()
+  let plain_path = "/sessions/chat%3Ac-1/messages"
+  let bulk_path = "/sessions/chat%3Ac-1/files?name=big.bin"
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (streams.read_k)(
+      "GET",
+      plain_path,
+      [],
+      Bytes::new(0),
+      fn(_s : Int, _hs : Array[(String, String)]) -> Unit {},
+      fn(_p : Bytes) -> Unit {},
+      fn(_ex : effect::Exit[Unit]) -> Unit { k(effect::Exit::Succeeded(())) },
+    )
+  })
+  net.settle()
+  let plain_asks = tpf_asked(net, "/admin/api" + plain_path)
+  tpf_must(plain_asks.length() == 1 && tpf_conn(net, plain_asks[0]) == primary_conn, "non-bulk GET must stay on current link, not bulk_link_at")
+  net.answer(plain_asks[0], 200, "{}")
+  net.settle()
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (streams.read_k)(
+      "GET",
+      bulk_path,
+      [(BULK_HEADER, "1")],
+      Bytes::new(0),
+      fn(_s : Int, _hs : Array[(String, String)]) -> Unit {},
+      fn(_p : Bytes) -> Unit {},
+      fn(_ex : effect::Exit[Unit]) -> Unit { k(effect::Exit::Succeeded(())) },
+    )
+  })
+  net.settle()
+  let bulk_asks = tpf_asked(net, "/admin/api" + bulk_path)
+  tpf_must(bulk_asks.length() == 1 && tpf_conn(net, bulk_asks[0]) != primary_conn, "BULK_HEADER GET must use bulk_link_at high-throughput relay")
+  net.answer(bulk_asks[0], 200, "bulk-bytes")
+  net.settle()
+  tpf_close(net, ctrl)
+}

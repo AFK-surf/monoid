@@ -1422,8 +1422,12 @@ test("Sharing calls profileAdded on first reconcile and first borrow, and profil
   assert.deepEqual(addedB, [copyB]);
   assert.deepEqual(changedB, [copyB]);
 
-  // 3. First lendTo (borrow on C) fires profileAdded on C once, not profileChanged.
-  await a.sharing.lendTo("vx", C);
+  // 3. lendTo refuses a station not yet allowed, never widening allow; once C is allowed, first lendTo (borrow on C) fires profileAdded on C once, not profileChanged.
+  await assert.rejects(() => a.sharing.lendTo("vx", C), /not shared with that station|未共享给目标/);
+  assert.deepEqual(a.config.raw().profiles[0].share.allow, [B]);
+  await a.sharing.shareProfile("vx", true, [B, C]);
+  const lent = await a.sharing.lendTo("vx", C);
+  assert.deepEqual([lent.made, lent.widened], [false, false]);
   await settle(a, c);
   assert.equal(c.config.raw().profiles.length, 1);
   const copyC = c.config.raw().profiles[0].id;

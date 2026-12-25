@@ -20,6 +20,7 @@ enum RemotePostAsk {
   AskedUpload
   AskedBegin
   AskedPost
+  AskedRoute
 }
 
 struct RemotePost {
@@ -49,6 +50,10 @@ struct RemotePost {
   files : ImmArray[(String, String)]
   staged : ImmArray[String]
   asked : RemotePostAsk
+  // Its station is one from before `beginPost`: its `begin` takes words alone and leaves the thread begun unrouted.
+  before : Bool
+  // The conversation begun there, once it is, while its thread is routed here.
+  begun : Option[RemotePostOut]
 }
 
 /// The first step, or None where `local` is no connect of another station. Refuses before sending any RPC if workspace mismatches.
@@ -83,10 +88,14 @@ fn remote_connect_post_open(stop : host_runtime::CancelToken, plane : Option[hos
     card: base_codec::json_stringify(card),
     text, title, edit_ts: edit_ts.unwrap_or(""), session, idempotency_key,
     root_dir: "", files: ImmArray::new(), staged: ImmArray::new(), asked: AskedPost,
+    before: held_by == "" && station != station_mesh::HUB_PEER && !(prop(d, "beginPost") is Bool(true)), begun: None,
   }
   if post.edit_ts != "" {
     if station == station_mesh::HUB_PEER { return Some(RemotePosted(post.hub_edit(remote_hub_wire_id(data, local)))) }
     return Some(post.ask(AskedEdit, "edit", [post.thread_json(), base_codec::json_str(post.edit_ts), base_codec::json_str(text)], None))
+  }
+  if post.before && thread_ts == "" && (files.length() > 0 || card is Obj(_)) {
+    return Some(RemotePosted(Err("the station that runs this connect needs an update before chat_post can attach files or a card to a new conversation's first message")))
   }
   let post = if files.length() == 0 { post } else {
     match remote_post_files(data, session, files) {
@@ -179,10 +188,25 @@ fn RemotePost::go_on(self : RemotePost) -> RemotePostStep {
   self.ask(AskedPost, "post", [self.thread_json(), base_codec::json_str(self.text), base_codec::json_arr(staged), tool_json(self.card)], None)
 }
 
+/// The thread begun at a station from before routed here by `connect.route` (remote.ts `begin`).
+fn RemotePost::route_here(self : RemotePost, out : RemotePostOut) -> RemotePostStep {
+  let (channel, thread_ts) = match out.begun { Some(b) if b.joined => (b.channel, b.thread_ts); _ => return RemotePosted(Ok(out)) }
+  let request = base_codec::json_obj([
+    ("method", base_codec::json_str("connect.route")),
+    ("workspace", base_codec::json_str(self.ws)),
+    ("connect", tool_json(self.connect)),
+    ("channel", base_codec::json_str(channel)),
+    ("threadTs", base_codec::json_str(thread_ts)),
+    ("station", base_codec::json_str(field(remote_connects_here(self.data), "station"))),
+  ])
+  RemotePostAsked(RemotePost::{ ..self, asked: AskedRoute, begun: Some(out) }, base_codec::json_stringify(request), None)
+}
+
 /// What follows the station's answer `got` to what was asked of it last.
 fn RemotePost::next(self : RemotePost, got : Result[host_mesh::PeerAnswer, String]) -> RemotePostStep {
   let answer = match got {
     Ok(a) => a
+    Err(e) if self.asked is AskedRoute => return RemotePosted(Err("posted, but what is said in reply does not come here: "+e))
     Err(e) if !self.held && is_missing_connect_peer_err(e) => return RemotePosted(self.hub_instead(e))
     Err(e) => return RemotePosted(Err(e))
   }
@@ -195,7 +219,11 @@ fn RemotePost::next(self : RemotePost, got : Result[host_mesh::PeerAnswer, Strin
       staged.push(path)
       RemotePost::{ ..self, staged: staged.to_imm() }.go_on()
     }
-    AskedBegin => RemotePosted(decode_remote_begin_result(self.channel, prop(answer.json(), "result")))
+    AskedBegin => match decode_remote_begin_result(self.channel, prop(answer.json(), "result")) {
+      Ok(out) if self.before => self.route_here(out)
+      done => RemotePosted(done)
+    }
+    AskedRoute => RemotePosted(match self.begun { Some(out) => Ok(out); None => Err("remote connect begin returned no thread") })
     // (a plugin's connect gives its posts no id)
     AskedPost if self.held => RemotePosted(match prop(answer.json(), "result") { Str(ts) => Ok(remote_post_out_plain(ts)); _ => Err("the station holding the connect did not say it was sent") })
     AskedPost => RemotePosted(match decode_remote_post_ts(answer.json()) {

@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_connects"
 import "host_mesh"
+import "host_runtime"
 import "host_shim"
 import "host_vault"
 import "station_common"
@@ -207,21 +208,24 @@ fn save_secret_non_browser(
     match peer_opt {
       Some((peer_id, peer_name)) => {
         let captured = capture_elsewhere_on(away, stopped, ws, session, peer_id, peer_name, effective_cmd, v.kind, remote_ask, from_path=src_from_path)?
+        // (one with the secret written in it: hidden there, for the request, its card and the audit say it)
+        let shown = host_vault::command_said(effective_cmd, v.kind, captured)
         let fields = copy_json_fields(args)?
         base_codec::json_obj_set(fields, "value", base_codec::json_str(captured))
-        base_codec::json_obj_set(fields, "command", base_codec::json_str(effective_cmd))
+        base_codec::json_obj_set(fields, "command", base_codec::json_str(shown))
         if v.filename != "" { base_codec::json_obj_set(fields, "filename", base_codec::json_str(v.filename)) }
         base_codec::json_obj_set(fields, "runOn", base_codec::json_obj([("id", base_codec::json_str(peer_id)), ("name", base_codec::json_str(peer_name))]))
-        let cap = host_vault::CapturedSave::{ secret: captured, command: effective_cmd, filename: v.filename, run_on: Some((peer_id, peer_name)) }
+        let cap = host_vault::CapturedSave::{ secret: captured, command: shown, filename: v.filename, run_on: Some((peer_id, peer_name)) }
         return do_save(base_codec::json_obj(fields), Some(cap))
       }
       None => {
         let captured = local_capture(effective_cmd, v.kind, src_from_path)?
+        let shown = host_vault::command_said(effective_cmd, v.kind, captured)
         let fields = copy_json_fields(args)?
         base_codec::json_obj_set(fields, "value", base_codec::json_str(captured))
-        base_codec::json_obj_set(fields, "command", base_codec::json_str(effective_cmd))
+        base_codec::json_obj_set(fields, "command", base_codec::json_str(shown))
         if v.filename != "" { base_codec::json_obj_set(fields, "filename", base_codec::json_str(v.filename)) }
-        let cap = host_vault::CapturedSave::{ secret: captured, command: effective_cmd, filename: v.filename, run_on: None }
+        let cap = host_vault::CapturedSave::{ secret: captured, command: shown, filename: v.filename, run_on: None }
         return do_save(base_codec::json_obj(fields), Some(cap))
       }
     }
@@ -258,9 +262,11 @@ fn VaultRuns::save_secret(self : VaultRuns, w : World, session : String, caller 
         }
         let req_stop = host_runtime::CancelToken::new()
         let stop_id = self.begin_run_stop(session, req_stop)
+        let hold = host_runtime::UpdateHold::acquire()
         let got = host_vault::capture_command(w, cmd, local_cwd, station_environment(), VAULT_CAPTURE_MS, req_stop, active=fn() {
           self.stopped.load() == 0 && !host_runtime::cancelled(self.door.stop)
         })
+        hold.release()
         self.end_run_stop(session, stop_id)
         format_local_capture(got, k, from_path)
       },

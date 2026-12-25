@@ -590,6 +590,21 @@ fn station_net_ask(address : String) -> (String, collections::OrderedMap[String,
 }
 
 ///|
+/// The same as it is said now: none before a connection of its own is open.
+fn station_net_in(core : settings::Core, address : String) -> () -> Option[core_bus::TypedStationNet] {
+  let (name, params) = station_net_ask(address)
+  let t = (core.topic)(name, params)
+  fn() { sfbase::station_net_of(t.get().value) }
+}
+
+///|
+fn station_net_from(src : sfbase::Source, address : String) -> () -> Option[core_bus::TypedStationNet] {
+  let (name, params) = station_net_ask(address)
+  let t = src.topic(name, params)
+  fn() { sfbase::station_net_of(t.get().value) }
+}
+
+///|
 /// Local connection diagnostics of station `address` (the core's `stationDiag`): subscribed only while offline or silent.
 fn station_diag_ask(address : String) -> (String, collections::OrderedMap[String, codec::Json]) {
   ("stationDiag", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) }))
@@ -922,66 +937,70 @@ fn st_mark_node(l : view::View, icon : () -> String) -> Unit {
 /// (this device -> relay/cloud -> station), last error, backoff status, key metadata, per-route dial attempts (or
 /// local relay status fallback), and a local log shortcut when this machine's station stopped.
 fn station_diag_node(b : view::View, core : settings::Core, address : String, station_name : () -> String, stopped : () -> Option[codec::Json]) -> Unit {
-  let diag = fn() { station_part_read(core, address, station_diag_ask(address)).value }
+  let diag = fn() { sfbase::station_diag_of(station_part_read(core, address, station_diag_ask(address)).value) }
+  let said = fn(of : (core_bus::TypedStationDiag) -> Option[String]) { collections::opt_bind(diag(), of).unwrap_or("") }
+  let hops = fn() { match diag() { Some(d) => d.hops.items.length(); Option::None => 0 } }
+  let ways = fn() { match diag() { Some(d) => d.ways.items; Option::None => ImmArray::new() } }
+  let detail = fn() { said(fn(d) { d.detail }) }
+  let retry = fn() { said(fn(d) { d.retry_text }) }
   let is_local_stopped = fn() { sfbase::is_this_machine(address) && stopped() is Some(_) }
-  b.show(fn() { diag() is Some(codec::Json::Object(_)) || is_local_stopped() }, fn(p) {
-    st_section_node(p, fn() { sf::t("web-pages.stations.diag.title") }, ends=(fn() { settings::text(diag(), "copyText") != "" }, fn(e) {
+  b.show(fn() { diag() is Some(_) || is_local_stopped() }, fn(p) {
+    st_section_node(p, fn() { sf::t("web-pages.stations.diag.title") }, ends=(fn() { said(fn(d) { Some(d.copy_text) }) != "" }, fn(e) {
       sf::action_node(e, fn() { sf::t("web-pages.stations.diag.copy") }, fn() {
-        let copied = settings::text(signals::untracked(diag), "copyText")
+        let copied = signals::untracked(fn() { said(fn(d) { Some(d.copy_text) }) })
         if copied != "" {
           sfbase::copy_then(copied, fn() { sfbase::toast_later(sf::t("web-pages.stations.diag.copied")) })
         }
       }, icon="copy", loc="src/sfpages/station_node.pion@stillfail")
     }), fn(sec) {
       sf::group_node(sec, fn(g) {
-        g.show(fn() { diag() is Some(codec::Json::Object(_)) }, fn(s) {
+        g.show(fn() { diag() is Some(_) }, fn(s) {
           sf::block_node(s, fn(k) {
             let meta_rows = fn() {
               let out : Array[(String, String)] = []
-              let cloud = settings::text(diag(), "cloudStatus")
+              let cloud = said(fn(d) { Some(d.cloud_status) })
               if cloud != "" {
                 out.push((sf::t("web-pages.stations.diag.cloud"), cloud))
               }
-              let last_net = settings::text(diag(), "lastNetText")
+              let last_net = said(fn(d) { d.last_net_text })
               if last_net != "" {
                 out.push((sf::t("web-pages.stations.diag.lastNet"), last_net))
               }
-              let addrs = settings::strings(diag(), "addresses")
-              if addrs.length() > 0 {
-                out.push((sf::t("web-pages.stations.diag.addresses"), settings::join(addrs, ", ")))
+              if diag() is Some(d) && !d.addresses.items.is_empty() {
+                out.push((sf::t("web-pages.stations.diag.addresses"), d.addresses.items.to_array().join(", ")))
               }
               out
             }
-            k.show(fn() { settings::items(diag(), "hops").length() >= 2 }, fn(ch) {
+            k.show(fn() { hops() >= 2 }, fn(ch) {
               diag_chain_node(ch, diag, station_name)
             }, loc="src/sfpages/station_node.pion@stillfail")
             k.show(fn() {
-              settings::items(diag(), "hops").length() >= 2 &&
-              (settings::text(diag(), "detail") != "" ||
-                settings::text(diag(), "retryText") != "" ||
+              hops() >= 2 &&
+              (detail() != "" ||
+                retry() != "" ||
                 meta_rows().length() > 0 ||
-                settings::items(diag(), "ways").length() > 0)
+                ways().length() > 0)
             }, fn(sep) {
               sf::style_node(sep, fn() { st_diag_chain_sep() }, loc="src/sfpages/station_node.pion@stillfail")
             }, loc="src/sfpages/station_node.pion@stillfail")
-            k.show(fn() { settings::text(diag(), "detail") != "" || settings::text(diag(), "retryText") != "" }, fn(h) {
+            k.show(fn() { detail() != "" || retry() != "" }, fn(h) {
               sf::style_node(h, fn() { st_diag_head() }, loc="src/sfpages/station_node.pion@stillfail")
-              h.show(fn() { settings::text(diag(), "detail") != "" }, fn(w) {
-                sf::words_node(w, fn() { settings::text(diag(), "detail") }, fn() { st_diag_summary }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
+              h.show(fn() { detail() != "" }, fn(w) {
+                sf::words_node(w, detail, fn() { st_diag_summary }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
               }, loc="src/sfpages/station_node.pion@stillfail")
-              h.show(fn() { settings::text(diag(), "retryText") != "" }, fn(w) {
-                sf::words_node(w, fn() { settings::text(diag(), "retryText") }, fn() { st_problem }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
+              h.show(fn() { retry() != "" }, fn(w) {
+                sf::words_node(w, retry, fn() { st_problem }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
               }, loc="src/sfpages/station_node.pion@stillfail")
             }, loc="src/sfpages/station_node.pion@stillfail")
             k.show(fn() { meta_rows().length() > 0 }, fn(m) { diag_meta_node(m, meta_rows) }, loc="src/sfpages/station_node.pion@stillfail")
-            k.show(fn() { settings::items(diag(), "ways").length() > 0 }, fn(w) {
+            k.show(fn() { ways().length() > 0 }, fn(w) {
               diag_ways_node(w, fn() {
-                if settings::text(diag(), "waysKind") == "relays" {
+                if said(fn(d) { d.ways_kind }) == "relays" {
                   sf::t("web-pages.stations.diag.localRelays")
                 } else {
                   sf::t("web-pages.stations.diag.ways")
                 }
-              }, fn() { settings::items(diag(), "ways") })
+              }, ways)
             }, loc="src/sfpages/station_node.pion@stillfail")
           }, loc="src/sfpages/station_node.pion@stillfail")
         }, loc="src/sfpages/station_node.pion@stillfail")
@@ -1004,7 +1023,7 @@ fn station_resources_node(b : view::View, core : settings::Core, src : sfbase::S
       sf::block_node(g, fn(k) {
         k.box(fn(r) {
           sf::style_node(r, fn() { st_resources_in() }, loc="src/sfpages/station_node.pion@stillfail")
-          let net = fn() { station_part_read(core, address, station_net_ask(address)).value }
+          let net = fn() { sfbase::station_net_of(station_part_read(core, address, station_net_ask(address)).value) }
           let uses = fn() { collections::arr_get(settings::items(station_part_read(core, address, resources_ask(here(), address)).value, "stations"), 0) }
           // what the machine is, over its figures (the core's `madeOf`: its chip and cores, architecture, system and
           // hostname, none of which its dials say)
@@ -1014,7 +1033,7 @@ fn station_resources_node(b : view::View, core : settings::Core, src : sfbase::S
             sf::words_node(x, fn() { made_of.get() }, fn() { st_made_of }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
           }, loc="src/sfpages/station_node.pion@stillfail")
           station_dials_node(r, src, host)
-          r.show(fn() { online() && net() is Some(codec::Json::Object(_)) }, fn(x) {
+          r.show(fn() { online() && net() is Some(_) }, fn(x) {
             settings::station_net_line_node(x, net, look=settings::NetLook::Page, egress=fn() { egress_text.get() }, loc="src/sfpages/station_node.pion@stillfail")
           }, loc="src/sfpages/station_node.pion@stillfail")
           // (what still.fail itself uses of the machine, opening its 进程: read while shown)
@@ -1840,7 +1859,7 @@ fn station_env_form(core : settings::Core, address : String) -> String {
 fn station_env_editor_node(k : view::View, core : settings::Core, address : String, field_ : ui::Field, in_row? : Bool) -> Unit {
   let in_row = in_row.unwrap_or(false)
   let form = station_env_form(core, address)
-  let d = fn() { station_part_read(core, address, station_env_form_ask(address, form)).value }
+  let d = fn() { sfbase::agent_env_of(station_part_read(core, address, station_env_form_ask(address, form)).value) }
   let draft = match collections::ordered_map_get_mapkey(env_drafts, address) {
     Some(draft) => draft
     Option::None => {
@@ -1852,7 +1871,7 @@ fn station_env_editor_node(k : view::View, core : settings::Core, address : Stri
   // (the core's words as it says them, while it is not saving)
   let said = fn() {
     match d() {
-      v if (match v { Some(codec::Json::Object(_)) => (!settings::flag(v, "pending")), _ => false }) => Some(settings::text(v, "text"))
+      Some(v) if !v.pending => Some(v.text)
       _ => Option::None
     }
   }
@@ -1889,7 +1908,7 @@ fn station_env_editor_node(k : view::View, core : settings::Core, address : Stri
   // an older acknowledgement never clears or resends a newer value.
   k.reacts(fn() { (draft.pending.get(), d()) }, fn(now) {
     match now {
-      (Some(words), v) if (match v { Some(.Object(_)) => (!settings::flag(v, "pending") && settings::text(v, "text") != words && draft.sent != Some(words)), _ => false }) => {
+      (Some(words), Some(v)) if !v.pending && v.text != words && draft.sent != Some(words) => {
         draft.sent = Some(words)
         station_env_edit(core, address, form, words)
       }
@@ -1903,7 +1922,7 @@ fn station_env_editor_node(k : view::View, core : settings::Core, address : Stri
     let known = signals::untracked(source)
     if known != Some(typed) {
       draft.pending.set(Some(typed))
-      if known is Option::None || settings::flag(signals::untracked(d), "pending") {
+      if known is Option::None || (signals::untracked(d) is Some(v) && v.pending) {
         draft.sent = Option::None
       } else {
         draft.sent = Some(typed)
@@ -1912,7 +1931,6 @@ fn station_env_editor_node(k : view::View, core : settings::Core, address : Stri
     }
   }
   let saving = fn() { settings::is_doing(core, ["agentEnv.form.save"], [("station", address), ("form", form)]) }
-  let read = fn() { d() is Some(codec::Json::Object(_)) && settings::text(d(), "text") == field_.text() }
   k.box(fn(e) {
     sf::style_node(e, fn() { st_editor() }, loc="src/sfpages/station_node.pion@stillfail")
     // (first in its card, a block in its corners: `corner_inset` in, a row's corner, its words on the card's line:
@@ -1924,14 +1942,10 @@ fn station_env_editor_node(k : view::View, core : settings::Core, address : Stri
     |> ignore
     // what is wrong, a line each
     let problems = fn() {
-      if !read() {
-        return []
-      }
       let out : Array[(Int, String, Bool)] = []
-      for i, l in settings::items(d(), "lines") {
-        let lv = Some(l)
-        if settings::text(lv, "problem") != "" {
-          out.push((i + 1, settings::text(lv, "problem"), settings::flag(lv, "error")))
+      if d() is Some(v) && v.text == field_.text() {
+        for i, l in v.lines.items {
+          match l.problem { Some(p) => out.push((i + 1, p, l.error)); Option::None => () }
         }
       }
       out
@@ -1948,7 +1962,7 @@ fn station_env_editor_node(k : view::View, core : settings::Core, address : Stri
     // (its buttons at its foot's end, reaching its foot corners: card_foot's at_end)
     e.box(fn(a) {
       sf::style_node(a, fn() { if in_row { st_env_foot() } else { st_env_foot().then(sf::foot_across(sf::button_height())) } }, loc="src/sfpages/station_node.pion@stillfail")
-      a.show(fn() { settings::flag(d(), "dirty") }, fn(c) {
+      a.show(fn() { d() is Some(v) && v.dirty }, fn(c) {
         sf::button_node(c, fn() { sf::t("common.cancel") }, fn() {
           signals::start_batch()
           draft.pending.set(Option::None)
@@ -1959,10 +1973,7 @@ fn station_env_editor_node(k : view::View, core : settings::Core, address : Stri
         }, tone=.Ghost, loc="src/sfpages/station_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/station_node.pion@stillfail")
-      let can = fn() {
-        let v = d()
-        v is Some(.Object(_)) && settings::flag(v, "dirty") && !settings::flag(v, "pending") && !saving() && read() && sfbase::count(v, "errors") == 0
-      }
+      let can = fn() { d() is Some(v) && v.dirty && !v.pending && !saving() && v.text == field_.text() && v.errors == 0 }
       sf::button_node(a, fn() { sf::t("common.save") }, fn() {
         settings::act(core, sf::t("web-pages.stations.agentEnvSave"), "agentEnv.form.save", settings::obj([("station", settings::str(address)), ("form", settings::str(form))]), done=sf::t("web-pages.profiles.saved"))
       }, tone=.Primary, busy=saving, disabled=fn() { !can() }, loc="src/sfpages/station_node.pion@stillfail")
@@ -2759,13 +2770,11 @@ fn diag_meta_node(k : view::View, rows : () -> Array[(String, String)]) -> Unit 
 ///|
 /// Three-node Wi-Fi-style connection chain (`this device -> relay/cloud -> station`) showing at a glance which segment
 /// succeeded and which failed, with aligned node labels and a one-line verdict below.
-fn diag_chain_node(k : view::View, diag : () -> Option[codec::Json], station_name : () -> String) -> Unit {
+fn diag_chain_node(k : view::View, diag : () -> Option[core_bus::TypedStationDiag], station_name : () -> String) -> Unit {
   let hop_status = fn(index : Int) -> String {
-    let hs = settings::items(diag(), "hops")
-    if index < hs.length() {
-      settings::text(Some(hs[index]), "status")
-    } else {
-      "unknown"
+    match diag() {
+      Some(d) if index < d.hops.items.length() => d.hops.items[index].status
+      _ => "unknown"
     }
   }
   let hop_bar_color = fn(st : String) -> Int64 {
@@ -2894,7 +2903,7 @@ fn diag_chain_node(k : view::View, diag : () -> Option[codec::Json], station_nam
       labels.box(fn(c) {
         sf::style_node(c, fn() { st_diag_chain_col_center() }, in_row=true, loc="src/sfpages/station_node.pion@stillfail")
         c.min_width(.Is(Some(0.0)), loc="src/sfpages/station_node.pion@stillfail") |> ignore
-        sf::words_node(c, fn() { settings::text(diag(), "relayNodeText") }, fn() { st_diag_node_center }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
+        sf::words_node(c, fn() { collections::opt_bind(diag(), fn(d) { d.relay_node_text }).unwrap_or("") }, fn() { st_diag_node_center }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/station_node.pion@stillfail")
       |> ignore
       labels.box(fn(c) {
@@ -2905,8 +2914,9 @@ fn diag_chain_node(k : view::View, diag : () -> Option[codec::Json], station_nam
       |> ignore
     }, loc="src/sfpages/station_node.pion@stillfail")
     |> ignore
-    card.show(fn() { settings::text(diag(), "hopsSummary") != "" }, fn(n) {
-      sf::words_node(n, fn() { settings::text(diag(), "hopsSummary") }, fn() {
+    let summary = fn() { collections::opt_bind(diag(), fn(d) { d.hops_summary }).unwrap_or("") }
+    card.show(fn() { summary() != "" }, fn(n) {
+      sf::words_node(n, summary, fn() {
         let h0 = hop_status(0)
         let h1 = hop_status(1)
         if h0 == "error" || h1 == "error" {
@@ -2926,20 +2936,20 @@ fn diag_chain_node(k : view::View, diag : () -> Option[codec::Json], station_nam
 ///|
 /// Compact per-route dial attempt rows (or local relay status fallback): section heading, first-line aligned status
 /// dot, aligned route name column, and wrapping result.
-fn diag_ways_node(k : view::View, heading : () -> String, ways : () -> Array[codec::Json]) -> Unit {
-  let numbered = fn() { collections::arr_mapi(ways(), fn(i, w) { (i, w) }) }
+fn diag_ways_node(k : view::View, heading : () -> String, ways : () -> ImmArray[core_bus::TypedDiagWay]) -> Unit {
+  let numbered = fn() { collections::arr_mapi(ways().to_array(), fn(i, w) { (i, w) }) }
   k.box(fn(list) {
     sf::style_node(list, fn() { st_diag_ways() }, loc="src/sfpages/station_node.pion@stillfail")
     list.show(fn() { heading() != "" }, fn(h) {
       sf::words_node(h, heading, fn() { hd_label }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/station_node.pion@stillfail")
     list.each(numbered, fn(x) { x.0 }, fn(row, x) {
-      let wv = fn() { Some(x.get().1) }
+      let wv = fn() { x.get().1 }
       sf::style_node(row, fn() { st_diag_way_row() }, loc="src/sfpages/station_node.pion@stillfail")
       row.box(fn(dot) {
         sf::style_node(dot, fn() { st_diag_way_dot() }, in_row=true, loc="src/sfpages/station_node.pion@stillfail")
         sf::state_dot_node(dot, fn() {
-          match settings::text(wv(), "status") {
+          match wv().status {
             "ok" => "online"
             "timeout" => "busy"
             "refused" | "error" => "error"
@@ -2950,13 +2960,13 @@ fn diag_ways_node(k : view::View, heading : () -> String, ways : () -> Array[cod
       |> ignore
       row.box(fn(name) {
         name.min_width(.Is(Some(st_diag_label_w)), loc="src/sfpages/station_node.pion@stillfail") |> ignore
-        sf::words_node(name, fn() { settings::text(wv(), "name") }, fn() { st_diag_way_name }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
+        sf::words_node(name, fn() { wv().name }, fn() { st_diag_way_name }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/station_node.pion@stillfail")
       |> ignore
       row.box(fn(res) {
         sf::style_node(res, fn() { st_diag_meta_val_box() }, in_row=true, loc="src/sfpages/station_node.pion@stillfail")
         res.min_width(.Is(Some(0.0)), loc="src/sfpages/station_node.pion@stillfail") |> ignore
-        sf::words_node(res, fn() { settings::text(wv(), "resultText") }, fn() { st_diag_meta_val }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
+        sf::words_node(res, fn() { wv().result_text }, fn() { st_diag_meta_val }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/station_node.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/station_node.pion@stillfail")

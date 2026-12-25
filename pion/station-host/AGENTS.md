@@ -70,7 +70,7 @@ A file's Node source is its head comment's to say.
 - A refusal a core words by its code keeps the site's own `error` words and puts its `station.refused.*` code after
   them (`station_ops` `refusal_body`, `with_error_code`), so an older core shows the words.
 - Peers are admitted by the authenticated mesh station ID. Full stations trust each other for `share.*`, `move.*`,
-  `connect.*`, `sched.policy` and `plugin.*`; not task-only stations or rigs. Rig tunnels are
+  `connect.*`, `sched.*` and `plugin.*`; not task-only stations or rigs. Rig tunnels are
   authorized by peer station ID, partitioned by `(workspace, station)`, cut at once on revoke, detach or leave.
 - A workspace's scheduling policy is kept as `pion/sched` normalizes it and settles between stations by epoch, then hash
   (`sched_core::policy_wire_is_newer`), never by a clock or who spoke last; one whose hash is not its normalized JSON's
@@ -82,11 +82,10 @@ A file's Node source is its head comment's to say.
 - A policy in force (`mode` "enforce") only narrows and orders what the station would do without it: a connect's new
   chat among the stations the connect may start on, a session's account among `select_profile`'s candidates, and a new
   chat's (POST /sessions) among those its `chat_placement` tiers here take. It never widens them; what it refuses
-  is never done another way (no local fallback, no first account of the runtime). None in force, off or shadowed:
-  nothing changes. Each judgment is `sched_core::decide_json`'s over `sched_core::project_world_json`'s world, a live
-  one with plugins' signals as soft taints: no pool, share scope, taint or egress group is read here. A `station_task`
-  naming no station is placed so too. A policy store that cannot be read is never read as no policy: what was last
-  read stands, and with nothing read the judgment is refused.
+  is never done another way (no local fallback, no first account of the runtime). Without one, unpinned
+  `chat_create`/`station_task` use the default policy; else nothing changes. Each judgment is `sched_core::decide_json`'s
+  over `sched_core::project_world_json`'s world (live: plugins' soft taints); none reads pools, scopes, taints or
+  egress here. An unreadable policy store keeps what last stood, else refuses.
 - A connect's new chat runs on the account `select_profile` gives on the station it begins on (whichever its message
   came through), among the accounts its connect binds alone (kept in the session's `profiles`), with the model and
   effort it binds (a group connect's too). The station's own cap of sessions is held where a new chat is admitted
@@ -116,11 +115,10 @@ A file's Node source is its head comment's to say.
   saying none of it (lent by a station from before) is no account for a policy (`is_unsaid_borrowed`): left out of the
   summary, the world and the pick alike. One that may not run here (not to be borrowed, another egress group) is in no
   summary here.
-- A shared profile with a `share.selector` is lent by it alone, as `sched_core::matches_share_selector_json` judges
-  it over the labels and egress group each station said this run (none said: none, as the core reads a target), on
-  every way a login leaves (a copy, a move, a change of host): no valid selector lends to none, in the world too, and
-  a station not heard from is not lent to. Such an account changes host by `share.takeSelector` alone, which a
-  station reading no selector refuses.
+- A `share.selector` lends alone via `sched_core::matches_share_selector_json` over peers' labels/egress this run, on
+  every way out (copy, move, host change) and in the world (invalid/unheard: none; handover via `share.takeSelector`
+  alone). For pre-`shareSelector` peers taking auto-chats (`describe`/`share.autoChats`) the host adds
+  `WHITELIST_LABEL: "true"` only if absent (never over explicit values or for `shareSelector: true` peers).
 - The policies' table is made as the sessions actor starts (`sched_policy_ensure`; a Node-made store has none).
 - A move or connect claim is kept on disk before it is acted on, settled before asked again, never taken because a
   station went quiet. A connect moving is neither edited nor deleted (409).

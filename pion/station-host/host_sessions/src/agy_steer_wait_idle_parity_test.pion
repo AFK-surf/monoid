@@ -149,9 +149,9 @@ test "parity(agy-warm-bg): holding_background prevents idle eviction and live wa
   let told : Channel[String] = Channel::new(1)
   let stamp = "warm-agy-bg-1"
   let (in_t1, _, _) = rdl_make_input(home, key, "t-1", "", "", "", "", false, stop)
-  let in1 = RunnerInput::{ ..in_t1, data: dir, data_slot: data_slot_of(dir), sessions: owner2.box, events: owner2.events }
+  let in1 = RunnerInput::{ ..in_t1, data: dir, mid_turn_waits: Some(owner2.retries.mid_waits), sessions: owner2.box, events: owner2.events }
   let (in_t2, _, _) = rdl_make_input(home, key, "t-2", "", "", "", "", false, stop)
-  let in2 = RunnerInput::{ ..in_t2, data: dir, data_slot: data_slot_of(dir), sessions: owner2.box, events: owner2.events }
+  let in2 = RunnerInput::{ ..in_t2, data: dir, mid_turn_waits: Some(owner2.retries.mid_waits), sessions: owner2.box, events: owner2.events }
   let first = WarmTurn::{ mar: None, input: in1, prompt: rdl_prompt_json("turn1"), warm_only: false }
   let socket = ready.socket
   let pid = ready.runner

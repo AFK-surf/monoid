@@ -749,7 +749,7 @@ fn w198_drv_install(d : W198Drv) -> Unit {
       w198_drv_keep(d, q, st, pr)
       Ok(out)
     },
-    query_each: fn(_id : Int, q : String, ps : Array[sql::SqlParam], on_row : (sql::SqlRow) -> Bool) -> Result[Unit, shell::ShellError] {
+    query_each: fn(_id : Int, q : String, ps : Array[sql::SqlParam], on_row : (sql::SqlRow) -> Bool, _b : Option[sql::Budget]) -> Result[Unit, shell::ShellError] {
       d.calls += 1L
       let t0 = clock_monotonic_us()
       let (st, pr) = match w198_drv_take(d, q) { Ok(v) => v; Err(e) => return Err(e) }

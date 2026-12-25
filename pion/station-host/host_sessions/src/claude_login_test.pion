@@ -511,8 +511,8 @@ test "claude login: an auto-resume waiting for its login holds its account's pla
 }
 
 // A place held for what waits on a login, stopped: let go of with what was kept, nothing started or ended (an
-// auto-resume's turn was ended as cut off already); at a handover: an auto-resume's turn left to be resumed by hand
-// (its retry notice bound to it), anything else kept let go of; nothing handed over as a turn under way.
+// auto-resume's turn was ended as cut off already); at a handover: an auto-resume's turn left to the next
+// process, its chat told nothing, anything else kept let go of.
 test "claude login: a place held for a login, stopped or handed over, is let go of as its entry would" (w : World) {
   station_sys::set_world(w)
   let (store, db, owner, dir) = cl_two_accounts("hold-stop")
@@ -534,11 +534,12 @@ test "claude login: a place held for a login, stopped or handed over, is let go 
   debug_assert(settled.length() == 0, "nothing ended: " + settled.join(","))
   debug_assert(owner.borrow.parked.length() == 1 && parked_key(owner.borrow.parked[0].1) == "sB", "only what it kept let go of")
   // handed over
+  debug_assert(db.run("UPDATE turns SET outcome='aborted',detail='other: cut off by restart' WHERE id='tA'", []).is_ok(), "cut off")
   auto_resume_turn_with(None, db, owner, "sA", "tA", 1L, ok, never, CL_NOW)
   settle_login_holds_for_handover(db, owner, CL_NOW, fn(_m : host_runtime::Mailbox[String]) -> Unit { () })
   debug_assert(owner.active.length() == 0 && owner.failover.login_holds.length() == 0 && owner.borrow.parked.length() == 0, "every place let go of, nothing kept")
-  let t = match db.first("SELECT about_thread,about_n FROM turns WHERE id='tA'", []) { Ok(Some(r)) => r; _ => panic("turn") }
-  debug_assert(int_column(t, "about_thread") == 1L && int_column(t, "about_n") > 0L, "sA's turn left to be resumed by hand")
+  let t = match db.first("SELECT about_n FROM turns WHERE id='tA'", []) { Ok(Some(r)) => r; _ => panic("turn") }
+  debug_assert(turn_left_under_way(db, "sA", None) == Some("tA") && int_column(t, "about_n") <= 0L, "sA's turn left to the next process")
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }

@@ -468,7 +468,11 @@ fn share_view(p : base_codec::Json, state : base_codec::Json, seen : host_upkeep
           _ => match prop(s,k) { Str(_) => out.push((k,prop(s,k))); _ => () }
         }
       }
-    } else if prop(had,"allowAuto") is Bool(true) { out.push(("allowAuto",base_codec::json_bool(true))) }
+    } else {
+      if prop(had,"allowAuto") is Bool(true) { out.push(("allowAuto",base_codec::json_bool(true))) }
+      // (who its host lends it to by, where a selector: said as the host said it)
+      match prop(had,"selector") { Null => (); sel => out.push(("selector",sel)) }
+    }
     out.push(("reachable",base_codec::json_bool(host_reachable(field(s,"host")))))
     if off { out.push(("hostOff",base_codec::json_bool(true))) } else { out.push(("pausable",base_codec::json_bool(true))) }
     return base_codec::json_obj(out)
@@ -480,6 +484,8 @@ fn share_view(p : base_codec::Json, state : base_codec::Json, seen : host_upkeep
   }
   let out : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(id)),("role",base_codec::json_str("host")),("host",base_codec::json_str(seen.station)),("allow",shown(prop(s,"allow")))]
   if prop(s,"allowAuto") is Bool(true) { out.push(("allowAuto",base_codec::json_bool(true))) }
+  // (a share lent by a selector says it: its `allow` is null then, which alone would read as every station)
+  match prop(s,"selector") { Null => (); sel => out.push(("selector",sel)) }
   out.push(("reachable",base_codec::json_null()))
   out.push(("users",base_codec::json_arr(users)))
   base_codec::json_obj(out)

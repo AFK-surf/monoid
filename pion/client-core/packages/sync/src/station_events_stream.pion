@@ -678,6 +678,8 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
   // `station_events_handoff.pion`)
   let adopt = self.take_probe(my_epoch)
   if adopt.is_none() { self.handoff.skip_through = None }
+  self.handoff.why = opening_why(adopt.is_some(), follow_first, previous)
+  self.back_reopening(rt.now(), self.handoff.why)
   let adopted_trace = match adopt {
     Some(p) => {
       let t = p.trace
@@ -698,6 +700,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         }
         None => ()
       }
+      t.put("stillfail.reason", base_codec::json_str(self.handoff.why))
       headers.push(t.header())
       Some((r, t))
     }
@@ -710,6 +713,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     None => self.subscription_path(self.last_event_id)
   }
   self.handoff.wants_said = wants_of_path(path)
+  self.handoff.asked_epoch = match adopt { Some(p) => p.asked_epoch; None => (self.handoff.cred_epoch)() }
   self.handoff.first_done = false
   let stream_account_epoch = self.current_account_epoch()
   let stream_link_uid_box : Array[Int] = [self.current_serving_link_uid()]
@@ -939,6 +943,9 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         self.usage_days_supported = Some(usage_days[0])
         let was_online = self.link.state == "online"
         let handed_over = self.handing_over
+        self.stream_opened_as(hub_watched[0])
+        // (what the station said before it said to another email: read whole again, where this one goes on from there too)
+        let another = (handed_over || stream_resumed[0]) && self.kept_for_another()
         if self.handing_over {
           // (taken over from a stream open and heard: the records are current, its link stays as it was)
           self.handing_over = false
@@ -947,10 +954,15 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           if self.link.state != "online" {
             self.restore_connected()
           }
+          if another {
+            snapshotted[0] = true
+            let on_conn = self.on_connected
+            on_conn()
+          }
         } else {
           self.handoff.opening_missed_pending = sent_since && !stream_resumed[0]
-          snapshotted[0] = !stream_resumed[0]
-          self.last_stream_resumed = stream_resumed[0]
+          self.last_stream_resumed = stream_resumed[0] && !another
+          snapshotted[0] = !self.last_stream_resumed
           if !was_online {
             match self.woke.reports { Some(r) => r.fresh.opening.set(self.station, true); None => () }
           }
@@ -1282,6 +1294,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         self.woke.hub_sleeping = !opened_box[0] && station_sleeping(ended_err[0])
         if self.woke.sql_failed_in_stream {
           self.woke.sql_failed_in_stream = false
+          self.handoff.previous = Some(("sql_failed", if opened_at[0] >= 0L { rt.now() - opened_at[0] } else { 0L }))
           self.clear_handover()
           self.link.ended(opened_box[0], false, false, ended_err[0], cloud_offline=self.woke.cloud_offline)
           self.note_back_state()

@@ -161,10 +161,10 @@ test "move-tool-stop: this station's own move is let go of while its turn goes o
     let c = mts_case(w, s, dir, "move", "", 60000L, false)
     // (the turn is taken by nobody: its end never comes)
     let turn = c.h.turns.recv_timeout(10000L)
-    if !(turn is Ok(Some(Go(_, _, _, _, _, _, _, _, _, _, _, _, _)))) { panic("no turn") }
+    if !(turn is Ok(Some(Go(_, _, _, _, _, _, _, _, _, _, _, _, _, _)))) { panic("no turn") }
     host_runtime::cancel(c.h.leaving)
     said = mts_told(c)
-    match turn { Ok(Some(Go(_, _, _, _, _, _, _, _, Some(end), _, _, _, _))) => { let _ = end.send("{}") }; _ => () }
+    match turn { Ok(Some(Go(_, _, _, _, _, _, _, _, Some(end), _, _, _, _, _))) => { let _ = end.send("{}") }; _ => () }
     mts_end(c)
   })
   if !said.contains(MTS_UNSURE) || said.starts_with("failed") { panic("told " + said) }
@@ -177,7 +177,7 @@ test "move-tool-stop: an answer that comes is given as it is" (w : World) {
   scope(w, fn(s : Scope) -> Unit {
     let c = mts_case(w, s, dir, "move", "", 60000L, false)
     match c.h.turns.recv_timeout(10000L) {
-      Ok(Some(Go(_, _, _, _, _, _, _, _, Some(end), _, _, _, _))) => { let _ = end.send("{\"done\":[{\"module\":\"chats\",\"id\":\"s1\"}],\"failed\":null}") }
+      Ok(Some(Go(_, _, _, _, _, _, _, _, Some(end), _, _, _, _, _))) => { let _ = end.send("{\"done\":[{\"module\":\"chats\",\"id\":\"s1\"}],\"failed\":null}") }
       _ => panic("no turn")
     }
     said = mts_told(c)

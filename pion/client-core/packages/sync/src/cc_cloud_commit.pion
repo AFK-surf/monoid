@@ -491,6 +491,13 @@ pub fn ClientCore::commit_cloud_me(
   let cred_refresh_seen : Map[String, Bool] = Map::new()
   let ws_refresh_ws : Array[String] = []
   let ws_refresh_seen : Map[String, Bool] = Map::new()
+  // (the account's email changed, on another device or while this one was away: before any credential's epoch moves
+  // below, which is what names the new one, `station_events_viewer.pion`)
+  let whole_me = patch_workspace.is_none() && !tombstone
+  if whole_me && me.email.length() > 0 && self.viewer_marks.me.length() > 0 && !same_email(me.email, self.viewer_marks.me) &&
+  (me.sub.length() == 0 || self.viewer_sub.length() == 0 || me.sub == self.viewer_sub) {
+    self.set_viewer(me.email, sub=me.sub, role="")
+  }
   for i in 0..<rejoined.length() {
     let wid = rejoined[i]
     self.membership.clear_pending_auth_confirm(wid)
@@ -548,6 +555,24 @@ pub fn ClientCore::commit_cloud_me(
       }
     } else if is_valid_workspace_role(wref.role) {
       self.membership.set_role(wref.id, wref.role)
+    }
+  }
+
+  // (each workspace's credential names the email before: replaced as for a role changed, but with no gate and no
+  // `authGen` moved, as what the person may do is the same and what they are sending goes on)
+  if whole_me && self.membership.email_moved {
+    self.membership.email_moved = false
+    let theirs : Array[String] = []
+    let theirs_seen : Map[String, Bool] = Map::new()
+    for wref in me.workspaces { push_unique_str(theirs, theirs_seen, wref.id) }
+    // (and each joined since this `/v1/me` was asked, which it does not list)
+    for dropped in to_drop { theirs_seen.set(dropped.0, true) }
+    for ws in existing_ws { push_unique_str(theirs, theirs_seen, ws) }
+    for ws in theirs {
+      self.etag_cache.forget_workspace(ws)
+      if cred_refresh_seen.contains(ws) { continue }
+      let _ = self.membership.bump_cred_epoch(ws)
+      push_unique_str(cred_refresh_ws, cred_refresh_seen, ws)
     }
   }
 

@@ -125,7 +125,7 @@ test "parity(cloud-archive): CancelToken aborts upkeep immediately, on_evicted n
   // Use REAL production `locate_sources_with_hints` (no stub) to locate Codex rollout transcript.
   let stop = host_runtime::CancelToken::new()
   let evicted_threads : Array[Int64] = []
-  let cloud = CloudArchive::new(CloudArchiveConfig::{
+  let cloud = ca_archive(CloudArchiveConfig::{
     joined: fn() { None }, disk: fn() { None }, changed: fn() { }, home_again_most: 16,
     data: rig.root,
     origin: CA_ORIGIN,

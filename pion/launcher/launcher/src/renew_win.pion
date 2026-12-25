@@ -82,7 +82,7 @@ fn decode_transfer(v : json::JsonValue, size : Int, t : Int64, interval : Int64)
   if mi == "" || ai == "" || json::as_str(get(n,"version")).is_none() { return None }
   let e = Engine::{
     kind : if str(n,"engine") == "Pion" { "pion" } else { "node" },
-    program : "", script : "", key : "", version : str(n,"version")
+    program : "", key : "", version : str(n,"version")
   }
   let station = child(id, -1, e, 0L, never)
   station.pending = match decode_bytes(get(n,"pending")) {

@@ -138,6 +138,9 @@ fn Plane::take_message(self : Plane, w : World, store : station_cloud::CloudStor
     TakeRigAdd(ws, rig_id, rig_owner, signed_json, pin_json, reply) => {
       p.handle_take_rig_add(store, ws, rig_id, rig_owner, signed_json, pin_json, clock_now_ms(w) / 1000L, reply)
     }
+    VerifyRigRevoke(ws, rig_id, signed_json, chain_json, heard_person, req_chain_genesis, reply) => {
+      p.handle_verify_rig_revoke(store, ws, rig_id, signed_json, chain_json, heard_person, req_chain_genesis, clock_now_ms(w) / 1000L, reply)
+    }
     RigAddRecovery(op) => p.handle_rig_add_recovery(store, op, clock_now_ms(w) / 1000L)
     NetworkChanged => p.apply_congestion()
     Fanout(ws,request,ms,reply) => p.hub_fanout(ws,decoded(request),ms,reply,now,secs)

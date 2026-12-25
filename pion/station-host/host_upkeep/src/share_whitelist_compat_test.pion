@@ -1,0 +1,334 @@
+// Backward compatibility for pre-`shareSelector` stations (share_serve.pion `auto_describe_answered` &
+// `heard_auto`, share_selector.pion `scheduling_with_whitelist`): a host whose profile was migrated to
+// `whitelist_selector()` synthesizes `WHITELIST_LABEL: "true"` only for old peers (`!shareSelector`) that take
+// automatic chats (`acceptAutoChats: true`, `mode != "tasks"`, `sessions != false`) and do not already carry
+// `WHITELIST_LABEL` (never overriding explicit `"false"`), never for `shareSelector: true` peers, and revokes the
+// synthesized label as soon as the peer turns off auto-chats, becomes task-only, or upgrades.
+
+import "base_codec"
+import "host_mesh"
+import "station_sys"
+
+fn wc_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("whitelist compat: " + msg)
+  }
+}
+
+let WC_PROFILES : String =
+"[" +
+"{\"id\":\"acct-wl\",\"name\":\"WL\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"deepseek\",\"key\":\"sk-wl\"},\"home\":\"homes/acct-wl\",\"env\":{},\"share\":{\"id\":\"sh-wl0000000001\",\"allow\":null,\"selector\":{\"matchLabels\":{\"工作区白名单\":\"true\"}}}}," +
+"{\"id\":\"acct-prod\",\"name\":\"Prod\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"deepseek\",\"key\":\"sk-prod\"},\"home\":\"homes/acct-prod\",\"env\":{},\"share\":{\"id\":\"sh-prod00000001\",\"allow\":null,\"selector\":{\"matchLabels\":{\"env\":\"prod\"}}}}" +
+"]"
+
+// Simulated pre-`shareSelector` peer (Node or pre-`#16387` Pion) on the wire: answers `describe` with its configured
+// fields and tracks which shares the host told it about vs revoked (`gone: true`). Never runs the new `tell_auto()`.
+struct WcOldPeer {
+  id : String
+  mut accepts : Bool
+  mut mode : String
+  mut sessions : Bool
+  mut selects : Bool
+  mut scheduling : base_codec::Json
+  borrowed : Map[String, Bool]
+}
+
+fn WcOldPeer::new(id : String) -> WcOldPeer {
+  WcOldPeer::{
+    id: id,
+    accepts: true,
+    mode: "",
+    sessions: true,
+    selects: false,
+    scheduling: base_codec::json_null(),
+    borrowed: Map::new(),
+  }
+}
+
+fn WcOldPeer::describe_answer(self : WcOldPeer) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = [
+    ("protocol", base_codec::json_int(1)),
+    ("acceptAutoChats", base_codec::json_bool(self.accepts)),
+    ("sessions", base_codec::json_bool(self.sessions)),
+    ("scheduling", self.scheduling),
+  ]
+  if self.mode != "" {
+    fs.push(("mode", base_codec::json_str(self.mode)))
+  }
+  if self.selects {
+    fs.push(("shareSelector", base_codec::json_bool(true)))
+  }
+  base_codec::json_obj(fs)
+}
+
+fn WcOldPeer::handle(self : WcOldPeer, req : base_codec::Json) -> base_codec::Json {
+  let method = jstr(req, "method")
+  if method == "describe" {
+    return self.describe_answer()
+  }
+  if method == "share.changed" {
+    let sid = jstr(req, "id")
+    if jtrue(req, "gone") {
+      let _ = self.borrowed.remove(sid)
+    } else {
+      self.borrowed.set(sid, true)
+    }
+    return base_codec::json_obj([("heard", base_codec::json_bool(true))])
+  }
+  base_codec::json_obj([("ok", base_codec::json_bool(true))])
+}
+
+// Pump host `a` (and optional real new peer `new_peer`) while routing `old_peer` directly to `WcOldPeer`.
+fn wc_pump(mesh : ShareMesh, a : ShareNode, old_peer : WcOldPeer, new_peer : Option[ShareNode]) -> Unit {
+  let mut progress = true
+  let mut steps = 0
+  while progress && steps < 400 {
+    progress = false
+    steps += 1
+    let nodes : Array[ShareNode] = [a]
+    match new_peer {
+      Some(n) => nodes.push(n)
+      None => ()
+    }
+    for node in nodes {
+      while true {
+        match node.sharing.plane.input.try_recv() {
+          Ok(Some(msg)) => {
+            progress = true
+            match msg {
+              host_mesh::PlaneMessage::Rosters(reply) =>
+              reply.tell(Ok(host_mesh::PeerAnswer::of(mesh.rosters_json_for(node.id), None)))
+              host_mesh::PlaneMessage::Answered(tok, res, _) =>
+              match mesh.pending_replies.get(tok) {
+                Some(r) => {
+                  let _ = mesh.pending_replies.remove(tok)
+                  match res {
+                    Ok(_) => r.tell(res)
+                    Err(e) => r.tell_refused(e)
+                  }
+                }
+                None => ()
+              }
+              host_mesh::PlaneMessage::Ask(ws, to, req_str, _, _, reply) => {
+                let req_j = match base_codec::json_parse(req_str) {
+                  Ok(j) => j
+                  Err(_) => base_codec::json_null()
+                }
+                if to == old_peer.id {
+                  reply.tell(Ok(host_mesh::PeerAnswer::of(old_peer.handle(req_j), None)))
+                } else {
+                  match mesh.nodes.get(to) {
+                    Some(target) => {
+                      let method = jstr(req_j, "method")
+                      if method == "describe" {
+                        let dfields : Array[(String, base_codec::Json)] = [
+                          ("protocol", base_codec::json_int(1)),
+                          ("acceptAutoChats", base_codec::json_bool(target.accepts)),
+                          ("sessions", base_codec::json_bool(target.sessions)),
+                        ]
+                        if target.mode != "" {
+                          dfields.push(("mode", base_codec::json_str(target.mode)))
+                        }
+                        if target.selects {
+                          dfields.push(("shareSelector", base_codec::json_bool(true)))
+                        }
+                        match read_json_disk(target.data + "/config.json") {
+                          Some(cfg) => dfields.push(("scheduling", scheduling_said(cfg)))
+                          None => ()
+                        }
+                        reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj(dfields), None)))
+                      } else {
+                        mesh.next_tok += 1L
+                        let tok = mesh.next_tok
+                        mesh.pending_replies.set(tok, reply)
+                        let eff_ws = ws.unwrap_or("w")
+                        let base_req = host_mesh::PeerRequest::local(eff_ws, node.id, req_str, target.sharing.plane)
+                        target.sharing.serve(None, host_mesh::PeerRequest::{ ..base_req, token: tok })
+                      }
+                    }
+                    None => reply.tell_unreached("peer unavailable")
+                  }
+                }
+              }
+              _ => ()
+            }
+          }
+          _ => break
+        }
+      }
+      while true {
+        match node.sharing.answers.try_recv() {
+          Ok(Some(ans)) => {
+            progress = true
+            node.sharing.handle_heard(None, ans)
+          }
+          _ => break
+        }
+      }
+    }
+  }
+}
+
+fn wc_settle(mesh : ShareMesh, a : ShareNode, old_peer : WcOldPeer, new_peer : Option[ShareNode]) -> Unit {
+  for _ in 0..<4 {
+    a.sharing.pass(None)
+    match new_peer {
+      Some(n) => n.sharing.pass(None)
+      None => ()
+    }
+    wc_pump(mesh, a, old_peer, new_peer)
+  }
+}
+
+fn wc_allowed(a : ShareNode, profile_id : String, peer_id : String) -> Bool {
+  station_common::str_array_contains(json_strings(a.sharing.allow_now(sa_prof(a.data, profile_id))), peer_id)
+}
+
+fn wc_can_get(a : ShareNode, peer_id : String, share_id : String) -> Bool {
+  let req = "{\"method\":\"share.get\",\"id\":\"" + share_id + "\"}"
+  a.sharing.serve(None, host_mesh::PeerRequest::local("w", peer_id, req, a.sharing.plane))
+  match a.sharing.plane.input.try_recv() {
+    Ok(Some(host_mesh::PlaneMessage::Answered(_, Ok(_), _))) => true
+    _ => false
+  }
+}
+
+test "pre-shareSelector whitelist peer borrows whitelist-selector profile only, loses it on off/tasks/sessions=false/upgrade, and shareSelector peers never synthesize" (w : World) {
+  station_sys::set_world(w)
+  let a_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let old_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let new_id = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  let mesh = ShareMesh::new()
+  mesh.rosters.set("w", [a_id, old_id, new_id])
+
+  let a = mesh.add_station(a_id, "w", WC_PROFILES, false, "wc1")
+  let old_peer = WcOldPeer::new(old_id)
+  // New peer: shareSelector=true, acceptAutoChats=true, NO labels in config.json.
+  let new_peer = mesh.add_station(new_id, "w", "[]", false, "wc1")
+  new_peer.accepts = true
+  new_peer.selects = true
+
+  let wl_sid = "sh-wl0000000001"
+  let prod_sid = "sh-prod00000001"
+
+  wc_settle(mesh, a, old_peer, Some(new_peer))
+
+  // 1. Old peer gets whitelist-selector profile, NOT env=prod profile.
+  wc_must(wc_allowed(a, "acct-wl", old_id) && old_peer.borrowed.contains(wl_sid), "old whitelist peer receives whitelist-selector share")
+  wc_must(!wc_allowed(a, "acct-prod", old_id) && !old_peer.borrowed.contains(prod_sid), "old whitelist peer must not receive env=prod share")
+  wc_must(wc_can_get(a, old_id, wl_sid), "old whitelist peer share.get succeeds for whitelist-selector")
+  wc_must(!wc_can_get(a, old_id, prod_sid), "old whitelist peer share.get refused for env=prod")
+  // 2. New peer (shareSelector: true, acceptAutoChats: true, no labels) must NOT receive either.
+  wc_must(!wc_allowed(a, "acct-wl", new_id) && !sa_has_copy(new_peer, wl_sid), "new shareSelector peer without label must not synthesize whitelist")
+  wc_must(!wc_allowed(a, "acct-prod", new_id) && !wc_can_get(a, new_id, wl_sid), "new shareSelector peer share.get refused without label")
+
+  // Helper: pre-selector (Node) peer sends `share.autoChats` with no `scheduling` key, triggering fresh `describe`.
+  let old_node_push = fn(accept : Bool, tasks_only : Bool) -> Unit {
+    let body = "{\"method\":\"share.autoChats\",\"acceptAutoChats\":" + (if accept { "true" } else { "false" }) + ",\"tasksOnly\":" + (if tasks_only { "true" } else { "false" }) + "}"
+    a.sharing.serve(None, host_mesh::PeerRequest::local("w", old_id, body, a.sharing.plane))
+    wc_settle(mesh, a, old_peer, Some(new_peer))
+  }
+
+  // 3. Old peer switches acceptAutoChats to false -> synthesized label revoked immediately, copy removed.
+  old_peer.accepts = false
+  old_node_push(false, false)
+  wc_must(!wc_allowed(a, "acct-wl", old_id) && !old_peer.borrowed.contains(wl_sid) && !wc_can_get(a, old_id, wl_sid), "old peer with acceptAutoChats=false immediately loses share")
+  wc_must(!on_whitelist(a.sharing.sel.said.get(old_id).unwrap_or(base_codec::json_null())), "synthesized label cleared on acceptAutoChats=false")
+
+  // Re-enable acceptAutoChats -> regains share.
+  old_peer.accepts = true
+  old_node_push(true, false)
+  wc_must(wc_allowed(a, "acct-wl", old_id) && old_peer.borrowed.contains(wl_sid), "old peer regains share when acceptAutoChats=true again")
+
+  // 4. Old peer switches mode to "tasks" -> immediately loses share.
+  old_peer.mode = "tasks"
+  old_node_push(true, true)
+  wc_must(!wc_allowed(a, "acct-wl", old_id) && !old_peer.borrowed.contains(wl_sid), "old peer in mode=tasks immediately loses share")
+  wc_must(!on_whitelist(a.sharing.sel.said.get(old_id).unwrap_or(base_codec::json_null())), "synthesized label cleared on mode=tasks")
+
+  // Restore full mode -> regains share.
+  old_peer.mode = ""
+  old_node_push(true, false)
+  wc_must(wc_allowed(a, "acct-wl", old_id) && old_peer.borrowed.contains(wl_sid), "old peer regains share when back to full mode")
+
+  // 5. Old peer reports sessions=false -> immediately loses share.
+  old_peer.sessions = false
+  old_node_push(true, false)
+  wc_must(!wc_allowed(a, "acct-wl", old_id) && !old_peer.borrowed.contains(wl_sid), "old peer with sessions=false immediately loses share")
+  old_peer.sessions = true
+  old_node_push(true, false)
+  wc_must(wc_allowed(a, "acct-wl", old_id) && old_peer.borrowed.contains(wl_sid), "old peer regains share when sessions=true again")
+
+  // 6. Old peer upgrades and answers `describe` with shareSelector=true and no whitelist label (even with acceptAutoChats=true) -> immediately revoked.
+  old_peer.selects = true
+  old_node_push(true, false)
+  wc_must(!wc_allowed(a, "acct-wl", old_id) && !old_peer.borrowed.contains(wl_sid) && !wc_can_get(a, old_id, wl_sid), "upgraded peer reporting shareSelector=true without label loses share")
+  wc_must(!on_whitelist(a.sharing.sel.said.get(old_id).unwrap_or(base_codec::json_null())), "synthesized label revoked after upgrade to shareSelector=true")
+
+  mesh.cleanup()
+}
+
+test "pre-shareSelector Pion share.autoChats pushes synthesize whitelist, preserve labels/egressGroup, respect explicit false, and revoke on new station drop" (w : World) {
+  station_sys::set_world(w)
+  let a_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let old_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let new_id = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  let mesh = ShareMesh::new()
+  mesh.rosters.set("w", [a_id, old_id, new_id])
+
+  let a = mesh.add_station(a_id, "w", WC_PROFILES, false, "wc2")
+  let old_peer = WcOldPeer::new(old_id)
+  // Real new station starting with WHITELIST_LABEL: "true" on disk.
+  let new_peer = mesh.add_station(new_id, "w", "[]", true, "wc2")
+  new_peer.selects = true
+
+  let wl_sid = "sh-wl0000000001"
+  let prod_sid = "sh-prod00000001"
+
+  wc_settle(mesh, a, old_peer, Some(new_peer))
+  wc_must(wc_allowed(a, "acct-wl", old_id) && old_peer.borrowed.contains(wl_sid), "old peer initially eligible via describe")
+  wc_must(wc_allowed(a, "acct-wl", new_id) && sa_has_copy(new_peer, wl_sid), "new peer with whitelist label initially has copy")
+
+  // 1. Old Pion station pushes `share.autoChats` with acceptAutoChats=true & scheduling: null -> keeps whitelist share, cannot borrow env=prod.
+  let push_null = "{\"method\":\"share.autoChats\",\"acceptAutoChats\":true,\"tasksOnly\":false,\"scheduling\":null}"
+  a.sharing.serve(None, host_mesh::PeerRequest::local("w", old_id, push_null, a.sharing.plane))
+  wc_settle(mesh, a, old_peer, Some(new_peer))
+  wc_must(wc_allowed(a, "acct-wl", old_id) && old_peer.borrowed.contains(wl_sid) && wc_can_get(a, old_id, wl_sid), "old Pion push with scheduling: null keeps whitelist share")
+  wc_must(!wc_allowed(a, "acct-prod", old_id) && !wc_can_get(a, old_id, prod_sid), "old Pion push with scheduling: null cannot borrow env=prod")
+
+  // 2. Old Pion station pushes `share.autoChats` with acceptAutoChats=true & custom labels/egressGroup -> keeps whitelist share AND preserves labels/egressGroup.
+  let push_custom = "{\"method\":\"share.autoChats\",\"acceptAutoChats\":true,\"tasksOnly\":false,\"scheduling\":{\"labels\":{\"env\":\"prod\"},\"egressGroup\":\"g1\"}}"
+  a.sharing.serve(None, host_mesh::PeerRequest::local("w", old_id, push_custom, a.sharing.plane))
+  wc_settle(mesh, a, old_peer, Some(new_peer))
+  wc_must(wc_allowed(a, "acct-wl", old_id) && old_peer.borrowed.contains(wl_sid), "old Pion push with custom scheduling keeps whitelist share")
+  wc_must(wc_allowed(a, "acct-prod", old_id) && old_peer.borrowed.contains(prod_sid), "old Pion push with env=prod also borrows env=prod")
+  let said = a.sharing.sel.said.get(old_id).unwrap_or(base_codec::json_null())
+  wc_must(
+    jstr(said, "egressGroup") == "g1" && jstr(jget(said, "labels"), "env") == "prod" && on_whitelist(said),
+    "preserves labels and egressGroup alongside WHITELIST_LABEL: " + base_codec::json_stringify(said),
+  )
+
+  // 3. Explicit {"工作区白名单": "false"} with acceptAutoChats=true is NEVER overridden (both share.autoChats push AND describe paths).
+  let push_explicit_false = "{\"method\":\"share.autoChats\",\"acceptAutoChats\":true,\"tasksOnly\":false,\"scheduling\":{\"labels\":{\"工作区白名单\":\"false\",\"env\":\"prod\"},\"egressGroup\":\"g1\"}}"
+  a.sharing.serve(None, host_mesh::PeerRequest::local("w", old_id, push_explicit_false, a.sharing.plane))
+  wc_settle(mesh, a, old_peer, Some(new_peer))
+  wc_must(!wc_allowed(a, "acct-wl", old_id) && !old_peer.borrowed.contains(wl_sid) && !wc_can_get(a, old_id, wl_sid), "explicit false via share.autoChats is not overridden")
+  wc_must(jstr(jget(a.sharing.sel.said.get(old_id).unwrap_or(base_codec::json_null()), "labels"), WHITELIST_LABEL) == "false", "explicit false preserved in sel.said")
+  wc_must(wc_allowed(a, "acct-prod", old_id), "other labels (env=prod) still work when explicit false")
+
+  // Same check via `describe` path: old peer has explicit {"工作区白名单": "false"} in scheduling + acceptAutoChats=true.
+  old_peer.scheduling = sel_j("{\"labels\":{\"工作区白名单\":\"false\",\"env\":\"prod\"},\"egressGroup\":\"g1\"}")
+  let trigger_describe = "{\"method\":\"share.autoChats\",\"acceptAutoChats\":true,\"tasksOnly\":false}"
+  a.sharing.serve(None, host_mesh::PeerRequest::local("w", old_id, trigger_describe, a.sharing.plane))
+  wc_settle(mesh, a, old_peer, Some(new_peer))
+  wc_must(!wc_allowed(a, "acct-wl", old_id) && !old_peer.borrowed.contains(wl_sid) && !wc_can_get(a, old_id, wl_sid), "explicit false via describe is not overridden")
+  wc_must(jstr(jget(a.sharing.sel.said.get(old_id).unwrap_or(base_codec::json_null()), "labels"), WHITELIST_LABEL) == "false", "explicit false preserved after describe")
+
+  // 4. Real new station removes WHITELIST_LABEL and runs its own `pass()` (tell_auto pushes acceptAutoChats=false + scheduling without label) -> immediately revoked.
+  sel_says(new_peer, "{\"labels\":{\"env\":\"prod\"}}")
+  wc_settle(mesh, a, old_peer, Some(new_peer))
+  wc_must(!wc_allowed(a, "acct-wl", new_id) && !sa_has_copy(new_peer, wl_sid) && !wc_can_get(a, new_id, wl_sid), "real new station dropping whitelist label loses share immediately")
+  wc_must(wc_allowed(a, "acct-prod", new_id) && sa_has_copy(new_peer, prod_sid), "real new station still gets env=prod")
+
+  mesh.cleanup()
+}

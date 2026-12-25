@@ -176,7 +176,9 @@
 //    `else` makes: `R22_TYPED_VIEWS`) and `core_bus`'s `is_view_topic` does not name (made as a struct) is in `R22_UNTYPED_TOPICS`, which only falls: a topic added goes typed, never as
 //    JSON the app parses on its frame thread. An entry made typed, or one `topic_spec_fields` no longer names, fails
 //    until it goes, so a topic made typed cannot fall back to JSON unseen. The list holds `R22_UNTYPED_MOST` topics,
-//    exactly, so a new topic cannot go as JSON by being listed.
+//    exactly, so a new topic cannot go as JSON by being listed. A topic's struct is made by the view, not read back out
+//    of JSON the view built: the `typed_*_from_base` functions `packages/core_bus/src` still has are `R22_BRIDGE_MOST`,
+//    exactly, which only falls too.
 //
 // 23. No production source under `packages/` (`*_test.pion` and the test driver `core_gate` aside) but
 //    `packages/store/src/keyed_cache.pion` (the primitive itself) calls `.table_generation(` (read of its code alone:
@@ -319,6 +321,7 @@ const R20_REPLACE_MOST = {
   "packages/store/src/entry_media.pion#meta": 1,
   "packages/store/src/entry_span.pion#entry_span_fill": 1,
   "packages/store/src/entry_thing.pion#meta": 1,
+  "packages/store/src/job_open_text.pion#job": 1,
   "packages/store/src/jobs_kept.pion#job": 2,
   "packages/store/src/kept_rows.pion#*": 1,
   "packages/store/src/md.pion#md_kept": 1,
@@ -342,7 +345,6 @@ const R20_REPLACE_MOST = {
   "packages/sync/src/local_outbox_first.pion#first": 1,
   "packages/sync/src/local_outbox_writes.pion#changing": 1,
   "packages/sync/src/overview_fit.pion#station_fit": 2,
-  "packages/sync/src/station_events.pion#job": 1,
   "packages/sync/src/station_events.pion#thread": 1,
   "packages/sync/src/station_thread_list.pion#thread": 1,
   "packages/views/src/kept_chat_rows.pion#chat_row": 1,
@@ -357,25 +359,29 @@ const R21_WIDE_WITHOUT_ROWID = new Set([
 ]);
 // Rule 22: the topics that go on the core bus as untyped JSON, no `core_bus::TypedView` of theirs, which only fall.
 const R22_UNTYPED_TOPICS = new Set([
-  "accounts", "adbCard", "adbShare", "agentCard", "agentEnvForm", "agentRates", "archivedRows",
+  "accounts", "adbCard", "adbShare", "agentCard", "agentRates",
   "boardDrafts", "chatFeedback", "chatGpus", "chatJobs", "chatOutline", "chatPeek", "chatRow",
-  "chatRows", "chatSubchats", "chatWatch", "composer",
-  "connectFlow", "connection", "devices", "doing", "downloads", "draft", "driveBrowse", "drivePlace",
-  "driveTransfers", "filePeek", "filesTabs", "folder", "folders", "fonts", "host", "hub",
-  "hubNet", "imageNear", "job", "jobs", "joinable", "letters", "link", "linkPreview", "live", "lock", "lockDraft",
+  "chatSubchats", "chatWatch", "composer",
+  "connection", "devices", "draft", "driveBrowse", "drivePlace",
+  "driveTransfers", "filePeek", "filesTabs", "folder", "folders", "fonts", "host",
+  "imageNear", "job", "jobs", "joinable", "letters", "link", "linkPreview", "live", "lock", "lockDraft",
   "lockLive", "lockPrompts", "loginSessions", "longJobs", "machineLogin", "machineLoginScreen", "machineLogins",
   "memberships", "memory", "messagePeek", "net", "newChat", "notify",
   "overview", "passwords", "pick", "plugin", "plugins", "prefs", "previewLoad", "profile",
-  "profileDetail", "profileFlow", "profileModels", "profilePace", "profilePlaces", "profiles",
+  "profileDetail", "profileModels", "profilePlaces", "profiles",
   "project", "projects", "releases", "resources", "rigs", "screenCard", "screens", "session", "sessions",
-  "settings", "shareIn", "slackApp", "slackTokens", "stationDiag", "stationNet",
-  "stationRates", "stationResources", "stationSearch", "stationUsage",
-  "stationWorkload", "stations", "status", "sttSession", "tags", "terminalCard", "terminals", "thread", "threads",
+  "settings", "shareIn", "slackApp",
+  "stationRates", "stationResources", "stationSearch",
+  "stations", "status", "sttSession", "tags", "terminalCard", "terminals", "thread",
   "vaultGrants", "vaults", "way", "workspace", "workspaceMarks", "workspaceWays",
   "workspaces",
 ]);
 // How many those are, held exactly: a topic added there fails, and one made typed lowers it.
-const R22_UNTYPED_MOST = 107;
+const R22_UNTYPED_MOST = 91;
+// How many functions of `core_bus` still read a view's struct back out of JSON (`typed_*_from_base`), held exactly.
+const R22_BRIDGE_MOST = 16;
+const BRIDGE_DIR = "packages/core_bus/src/";
+const R22_BRIDGE = /\bfn\s+(typed_\w*_from_base)\b/g;
 const BUS_OUT_SRC = "packages/core_runtime/src/bus_out.pion";
 const VIEW_PIPE_SRC = "packages/core_bus/src/view_pipe.pion";
 // Rule 23: how many times each production file calls `.table_generation(` by hand, which only falls.
@@ -438,7 +444,7 @@ const R23_TABLE_GEN_MOST = {
   "packages/sync/src/cc_pc_accounts.pion": 3,
   "packages/sync/src/cc_pc_settle.pion": 3,
   "packages/sync/src/cc_peek_readers.pion": 1,
-  "packages/sync/src/cc_profile_pace.pion": 13,
+  "packages/sync/src/cc_profile_pace.pion": 2,
   "packages/sync/src/cc_read_asked.pion": 3,
   "packages/sync/src/cc_said_mine.pion": 2,
   "packages/sync/src/cc_station_contact.pion": 1,
@@ -3041,6 +3047,20 @@ function checkUntypedMost(untyped = R22_UNTYPED_TOPICS, most = R22_UNTYPED_MOST)
   return [];
 }
 
+/// Rule 22: the functions of `core_bus` (its files of `files`, read by `read`; comments and strings aside) that read a
+/// view's struct back out of JSON.
+function typedBridges(files, read) {
+  return files.filter((rel) => rel.startsWith(BRIDGE_DIR)).flatMap((rel) => [...codeOnly(read(rel)).matchAll(R22_BRIDGE)].map((m) => m[1]));
+}
+
+/// Rule 22: `core_bus` has `most` of those, no more (a view built as JSON to be read back) and no fewer (`most` falls).
+function checkBridgeMost(files, read, most = R22_BRIDGE_MOST) {
+  const n = typedBridges(files, read).length;
+  if (n > most) return [`rule 22: ${BRIDGE_DIR} has ${n} typed_*_from_base functions, more than the ${most} of R22_BRIDGE_MOST, which only falls: the view makes its struct itself, not JSON to be read back into one`];
+  if (n < most) return [`rule 22: ${BRIDGE_DIR} has ${n} typed_*_from_base functions, fewer than the ${most} of R22_BRIDGE_MOST: lower it to ${n}`];
+  return [];
+}
+
 /// Rule 22: the topics `protocolText` knows and how many of them `R22_UNTYPED_TOPICS` leaves typed, for the summary.
 function busTopicCounts(protocolText, untyped = R22_UNTYPED_TOPICS) {
   const known = fnNames(protocolText, "topic_spec_fields") ?? new Set();
@@ -3995,6 +4015,14 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(checkUntypedMost(allowed, 18).length === 0, "rule 22: a list of as many topics as said passes");
     assert(checkUntypedMost(new Set([...allowed, "fresh"]), 18)[0]?.includes("only falls"), "rule 22: a topic added to the list fails");
     assert(checkUntypedMost(new Set(known.slice(5)), 18)[0]?.includes("lower it to 17"), "rule 22: a list shorter than said fails until the count falls");
+    const bridgeFile = `${BRIDGE_DIR}typed_a.pion`;
+    const bridges = (text, most, rel = bridgeFile) => checkBridgeMost([rel], () => text, most);
+    const twoBridges = "pub fn typed_a_from_base(j : Json) -> A {\n  a(j)\n}\n\nfn typed_b_c_from_base(\n  j : Json,\n) -> B {\n  b(j)\n}\n";
+    assert(bridges(twoBridges, 2).length === 0, "rule 22: as many bridges as said pass, public or not");
+    assert(bridges(twoBridges, 1)[0]?.includes("only falls"), "rule 22: a bridge added fails");
+    assert(bridges(twoBridges, 3)[0]?.includes("lower it to 2"), "rule 22: fewer bridges than said fail until the count falls");
+    assert(bridges('// fn typed_a_from_base(j)\nfn from_base(j : Json) -> J {\n  typed_a_from_base(j, "fn typed_b_from_base(")\n}\n', 0).length === 0, "rule 22: a comment, a string, a call and from_base are no bridge");
+    assert(bridges(twoBridges, 0, "packages/views/src/a.pion").length === 0, "rule 22: only core_bus's bridges are counted");
     const added = checkUntypedBusTopics(proto([...known, "fresh"]), bus(["t0", "t1"], ["t2", "t3"]), allowed);
     assert(added.length === 1 && added[0].includes("`fresh`") && added[0].includes("TypedView"), "rule 22: a topic added untyped fails");
     assert(checkUntypedBusTopics(proto([...known, "fresh"]), bus(["t0", "t1", "fresh"], ["t2", "t3"]), allowed).length === 0, "rule 22: a topic added typed passes");
@@ -4136,8 +4164,8 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     const typedNow = [...(fnNames(bus, "router_typed_topic") ?? []), ...(fnNames(bus, "typed_sub") ?? [])].filter((t) => !R22_UNTYPED_TOPICS.has(t));
     assert(typedNow.length >= 2, "rule 22: the bus's typed topics read");
     const said = fnBodyRange(codeOnly(bus), "bus_router_sub_said");
-    const viewless = bus.slice(0, said[0]) + bus.slice(said[0], said[1]).replace(/topic\.name\s*==\s*"archive"|"archive"(?=\s*=>)/, (m) => m.replace("archive", "__gone__")) + bus.slice(said[1]);
-    assert(viewless !== bus && checkUntypedBusTopics(read(PROTOCOL_SRC), viewless).some((e) => e.includes("`archive`")), "rule 22: archive's view taken out of bus_router_sub_said fails");
+    const viewless = bus.slice(0, said[0]) + bus.slice(said[0], said[1]).replace(/topic\.name\s*==\s*"drive"|"drive"(?=\s*=>)/, (m) => m.replace("drive", "__gone__")) + bus.slice(said[1]);
+    assert(viewless !== bus && checkUntypedBusTopics(read(PROTOCOL_SRC), viewless).some((e) => e.includes("`drive`")), "rule 22: drive's view taken out of bus_router_sub_said fails");
     for (const t of typedNow) {
       const untyped = bus.replace(new RegExp(String.raw`((?:[A-Za-z_][A-Za-z0-9_]*\.)*name\s*==\s*)"${t}"|"${t}"(\s*==\s*(?:[A-Za-z_][A-Za-z0-9_]*\.)*name)`, "g"), (_m, a, b) => a !== undefined ? `${a}"__gone__"` : `"__gone__"${b}`);
       assert(untyped !== bus && checkUntypedBusTopics(read(PROTOCOL_SRC), untyped).some((e) => e.includes(`\`${t}\``)), `rule 22: ${t} taken out of the bus fails`);
@@ -4146,6 +4174,10 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(checkUntypedBusTopics(read(PROTOCOL_SRC), bus).join().includes("`usageWorkload`"), "rule 22: a topic made as a struct taken out of is_view_topic fails");
     assert(checkUntypedBusTopics(read(PROTOCOL_SRC), bus, undefined, "fn other() {}")[0].includes("`is_view_topic` not found"), "rule 22: no is_view_topic fails");
     assert(stale.length === 2 && stale.some((e) => e.includes(`\`${typedNow[0]}\``) && e.includes("sends typed")) && stale.some((e) => e.includes("`__gone__`") && e.includes("no longer names")), "rule 22: a typed or gone topic listed fails");
+    assert(checkBridgeMost(files, read).length === 0, "rule 22: core_bus's bridges as they stand pass");
+    const bridgeHome = files.find((rel) => rel.startsWith(BRIDGE_DIR));
+    const bridged = (rel) => rel === bridgeHome ? read(rel) + "\npub fn typed_probe_from_base(j : base_codec::Json) -> Int {\n  0\n}\n" : read(rel);
+    assert(checkBridgeMost(files, bridged)[0]?.includes("only falls"), "rule 22: one more bridge in core_bus fails");
     assert(checkTableGeneration(files, read).length === 0, "rule 23: the sources as they stand pass");
     const genMore = (rel) => rel === ops ? read(rel) + '\nfn __probe_gen__(db : Sql) -> Int { db.table_generation("meta") }\n' : read(rel);
     const genProbed = checkTableGeneration(files, genMore);
@@ -4235,6 +4267,7 @@ if (process.argv.includes("--self-test")) {
     ...checkWideWithoutRowid(files, read),
     ...checkUntypedBusTopics(read(PROTOCOL_SRC), read(BUS_OUT_SRC), undefined, read(VIEW_PIPE_SRC)),
     ...checkUntypedMost(),
+    ...checkBridgeMost(files, read),
     ...checkTableGeneration(files, read),
     ...checkUnguardedUpserts(files, read),
     ...checkEngine(read(R25_MANIFEST), read(R25_DRIVER), need("client/Cargo.lock", 25)),
@@ -4245,5 +4278,5 @@ if (process.argv.includes("--self-test")) {
   }
   const listed = Object.keys(OVER).length;
   const bus = busTopicCounts(read(PROTOCOL_SRC));
-  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone and its policy of every write decided, no counted row kept by an ignored insert, a person's lock verified through the core's cache and no lock's signatures checked with the workspace crypto made without it, ${SESSION_TOPICS.length} topics addressed to a session, no route no station serves in ${routed.length} .pion, .c and .h files, a chat's title said by ${TITLES_SRC} alone and a row's named read by ${NAMED_READERS.length} sources, every shipped control showing a write of its own on its way, every event the stream's memory takes let through to it, no INSERT OR REPLACE past R20_REPLACE_MOST (${Object.keys(R20_REPLACE_MOST).length} file tables), no wide WITHOUT ROWID table past R21_WIDE_WITHOUT_ROWID (${R21_WIDE_WITHOUT_ROWID.size}), no untyped bus topic past R22_UNTYPED_TOPICS (${bus.typed} typed, ${bus.untyped} untyped of ${bus.known}), no hand-written .table_generation( past R23_TABLE_GEN_MOST (${Object.keys(R23_TABLE_GEN_MOST).length} files, ${Object.values(R23_TABLE_GEN_MOST).reduce((a, b) => a + b, 0)} calls), no unguarded ON CONFLICT DO UPDATE past R24_UNGUARDED_UPSERT_MOST (${Object.keys(R24_UNGUARDED_UPSERT_MOST).length} file tables, ${Object.values(R24_UNGUARDED_UPSERT_MOST).reduce((a, b) => a + b, 0)} writes), the apps' SQLite the one R25_ENGINE says (${R25_ENGINE.sqlite})`);
+  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone and its policy of every write decided, no counted row kept by an ignored insert, a person's lock verified through the core's cache and no lock's signatures checked with the workspace crypto made without it, ${SESSION_TOPICS.length} topics addressed to a session, no route no station serves in ${routed.length} .pion, .c and .h files, a chat's title said by ${TITLES_SRC} alone and a row's named read by ${NAMED_READERS.length} sources, every shipped control showing a write of its own on its way, every event the stream's memory takes let through to it, no INSERT OR REPLACE past R20_REPLACE_MOST (${Object.keys(R20_REPLACE_MOST).length} file tables), no wide WITHOUT ROWID table past R21_WIDE_WITHOUT_ROWID (${R21_WIDE_WITHOUT_ROWID.size}), no untyped bus topic past R22_UNTYPED_TOPICS (${bus.typed} typed, ${bus.untyped} untyped of ${bus.known}), ${R22_BRIDGE_MOST} typed_*_from_base bridges in core_bus, no hand-written .table_generation( past R23_TABLE_GEN_MOST (${Object.keys(R23_TABLE_GEN_MOST).length} files, ${Object.values(R23_TABLE_GEN_MOST).reduce((a, b) => a + b, 0)} calls), no unguarded ON CONFLICT DO UPDATE past R24_UNGUARDED_UPSERT_MOST (${Object.keys(R24_UNGUARDED_UPSERT_MOST).length} file tables, ${Object.values(R24_UNGUARDED_UPSERT_MOST).reduce((a, b) => a + b, 0)} writes), the apps' SQLite the one R25_ENGINE says (${R25_ENGINE.sqlite})`);
 }

@@ -18,7 +18,7 @@ async function fixture(globals: Record<string, unknown> = {}) {
     pion_ptr_alloc(n: bigint) { const p = ptr; ptr += n; return p },
     pion_ptr_free() {}, pion_rc_inc() {}, pion_rc_dec() {},
   };
-  const imports = api as typeof api & { mb_core_queued_word(): bigint; mb_core_taken_wait_ms(): bigint };
+  const imports = api as typeof api & { mb_core_queued_word(): bigint; mb_core_open_waiting(): bigint; mb_core_taken_wait_ms(): bigint };
   const hooks = { send: async () => {}, wake: async () => {} };
   const exports = {
     memory,
@@ -50,7 +50,7 @@ async function fixture(globals: Record<string, unknown> = {}) {
   const waiting = () => new DataView(memory.buffer).getBigInt64(word, true);
   await core.start("", "", false);
   log.length = 0;
-  return { core, log, waits, waiting, hooks, traps, advance: (ms: number) => now += ms, taken: imports.mb_core_taken_wait_ms };
+  return { core, log, waits, waiting, hooks, traps, advance: (ms: number) => now += ms, taken: imports.mb_core_taken_wait_ms, opening: imports.mb_core_open_waiting };
 }
 
 const sub = (id: number, topic = "chat", from?: number) => JSON.stringify({ id, subscribe: { topic }, from });
@@ -77,6 +77,27 @@ test("a suspended wake admits a second wake after eight sends and coalesces call
   assert.equal(await next, 7n);
   assert.deepEqual(log, ["wake", ...messages.slice(0, 8), "wake", "8", "9"]);
   assert.equal(waiting(), 0n);
+});
+
+test("only chats being opened are counted as such, until each is taken", async () => {
+  const { core, hooks, waiting, opening } = await fixture();
+  const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  hooks.wake = () => { entered.resolve(); return resume.promise };
+  const wake = core.onWake();
+  await entered.promise;
+  const typed = JSON.stringify({ id: 9, call: "composer.put", params: {} });
+  const sends = [core.send(stations), core.send(typed), core.send(win(3))];
+  assert.equal(opening(), 0n);
+  sends.push(core.send(sub(4)), core.send(sub(5), new Uint8Array([1])), core.send(sub(6)));
+  assert.equal(opening(), 2n);
+  assert.equal(waiting(), 6n);
+  const counts: bigint[] = [];
+  hooks.send = async () => { counts.push(opening()) };
+  resume.resolve();
+  await Promise.all([wake, ...sends]);
+  assert.equal(counts[0], 2n);
+  assert.equal(counts.at(-1), 0n);
+  assert.equal(opening(), 0n);
 });
 
 test("send completions share a wake and each reordered send reports its own queue time", async () => {

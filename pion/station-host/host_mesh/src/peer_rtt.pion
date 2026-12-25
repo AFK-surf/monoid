@@ -2,6 +2,7 @@ import "base_codec"
 import "host_shim"
 import "mesh_door"
 import "station_common"
+import "station_mesh"
 
 /// An open connection to a peer: the path chosen for it and its round trip there, once said.
 struct ConnRtt {
@@ -116,7 +117,7 @@ fn Plane::ask_rtt(self : Plane, conn_id : Int64, peer : String, now : Int64) -> 
   let book = self.inbox.peer_rtts
   if self.front.is_none() {
     let (json, error) = conn_paths_now(conn_id)
-    if error == "" { book.paths_said(conn_id, peer, json) }
+    book.paths_said(conn_id, peer, if error == "" { json } else { "" })
     return
   }
   let args = base_codec::json_obj([("id", base_codec::json_int64(conn_id))])
@@ -132,14 +133,21 @@ fn Plane::peer_rtt_completed(self : Plane, d : host_shim::ShellDone) -> Bool {
     entry
   })
   let (conn_id, peer, _) = match entry { Some(v) => v; None => return false }
-  if d.error == "" { self.inbox.peer_rtts.paths_said(conn_id, peer, d.json) }
+  self.inbox.peer_rtts.paths_said(conn_id, peer, if d.error == "" { d.json } else { "" })
   true
+}
+
+/// What was last said of an open connection is not so any more: one that says nothing holds nobody back, nor hides them.
+fn PeerRttBook::unsaid(self : PeerRttBook, conn_id : Int64) -> Unit {
+  self.active.with_lock(fn(a) {
+    match a.get(conn_id) { Some(c) => a.set(conn_id, ConnRtt::{ peer: c.peer, said: None }); None => () }
+  })
 }
 
 fn PeerRttBook::paths_said(self : PeerRttBook, conn_id : Int64, peer : String, json : String) -> Unit {
   match selected_path_rtt(decoded(json)) {
     Some((path, ms)) => self.said(conn_id, peer, path, ms)
-    None => ()
+    None => self.unsaid(conn_id)
   }
 }
 
@@ -159,12 +167,14 @@ fn Plane::rtt_tick(self : Plane, now : Int64) -> Unit {
   book.wanted.store(0)
   // (one slow to say holds back itself alone)
   let asked : Map[Int64, Bool] = Map::new()
+  let silent : Array[Int64] = []
   book.probes.with_lock(fn(p) {
     for serial in p.keys() {
       let (conn_id, _, since) = p[serial]
-      if now - since >= RTT_ANSWER_MS { let _ = p.remove(serial) } else { asked.set(conn_id, true) }
+      if now - since >= RTT_ANSWER_MS { let _ = p.remove(serial); silent.push(conn_id) } else { asked.set(conn_id, true) }
     }
   })
+  for id in silent { book.unsaid(id) }
   let open : Array[(Int64, String)] = []
   book.active.with_lock(fn(a) {
     for id in a.keys() { if !asked.contains(id) { open.push((id, a[id].peer)) } }
@@ -176,6 +186,11 @@ fn Plane::rtt_tick(self : Plane, now : Int64) -> Unit {
 pub fn PlaneInbox::sample_peer_rtts(self : PlaneInbox) -> Array[(String, Double)] {
   self.peer_rtts.snapshot()
 }
+
+/// Whether a round trip's path (`live_peer_rtts`' key after the peer) goes direct to an address of the local network:
+/// such a connection never crosses this machine's uplink to the internet, so it shows nothing of what queues there
+/// ("", a relay's URL, a public or shared (100.64.0.0/10) address: not).
+pub fn is_lan_rtt_path(path : String) -> Bool { path != "" && !path.contains("://") && station_mesh::is_lan_address(path) }
 
 /// Every open connection's round trip now, keyed by its peer and the path it was measured on (another path's least is no
 /// base for it), and asked again for the next read (`Plane::rtt_tick`).

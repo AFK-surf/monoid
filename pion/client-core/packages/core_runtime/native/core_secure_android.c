@@ -648,16 +648,21 @@ void pion_core_secure_past(int64_t id, const char *key, int64_t key_len) {
   free(dir);
 }
 
-void pion_core_secure_ask(int64_t id, const char *reason, int64_t reason_len) {
+static void sa_ask(int64_t id, const char *op, const char *reason, int64_t reason_len) {
   uint64_t gen = 0;
-  char *dir = sa_ready_call(&gen, id, "secure.ask", NULL, 0, 0);
+  char *dir = sa_ready_call(&gen, id, op, NULL, 0, 0);
   if (!dir) return;
   size_t jn = 0;
   char *json = sa_args(NULL, 0, NULL, 0, -1, reason ? reason : "", reason && reason_len > 0 ? (size_t)reason_len : 0, &jn);
-  sa_hand(gen, dir, id, "secure.ask", json, jn, NULL, 0, 0);
+  sa_hand(gen, dir, id, op, json, jn, NULL, 0, 0);
   free(json);
   free(dir);
 }
+
+void pion_core_secure_ask(int64_t id, const char *reason, int64_t reason_len) { sa_ask(id, "secure.ask", reason, reason_len); }
+// (CoreHost lets nothing through unasked, a `user` read neither: with no screen lock it refuses)
+void pion_core_secure_ask_strict(int64_t id, const char *reason, int64_t reason_len) { sa_ask(id, "secure.ask", reason, reason_len); }
+void pion_core_secure_strict_can(int64_t id) { sa_ask(id, "secure.canAsk", "", 0); }
 
 // What closes with the core: every call on its way forgotten and the CoreHost let go, then core_secure.h's own close
 // (the generation moved on: what is queued dropped, later answers too, and no call of the generation before makes a

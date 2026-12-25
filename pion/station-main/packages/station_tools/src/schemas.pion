@@ -97,6 +97,14 @@ fn s_enum_arr(vals : Array[String], desc : String) -> base_codec::Json {
   base_codec::json_obj(fields)
 }
 
+fn s_obj_arr(desc : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("type", base_codec::json_str("array")),
+    ("items", s_any_obj("", true)),
+    ("description", base_codec::json_str(desc)),
+  ])
+}
+
 fn s_obj(
   props : Array[(String, base_codec::Json)],
   required : Array[String],
@@ -363,7 +371,7 @@ fn append_chat_tools(out : Array[ToolDecl]) -> Unit {
           ("key", s_str("Your name for it: the same key again gives the same chat.")),
           ("text", s_str("The first message, standing on its own: what its agent is to do and what it needs for it (it does not see your chat). Markdown.")),
           ("title", s_str("The chat's name, in their language (up to 120 characters); left out, its agent names it.")),
-          ("station", s_str("Another station of the workspace to open it on (name or id). Left out: this station.")),
+          ("station", s_str("Station name/id, \"auto\" (omit: auto-place), or \"here\".")),
           ("runtime", s_str_enum(runtime_kinds(), "Runtime (dsh: DeepSeek Harness, grok, cursor, devin, hermes, agy: Antigravity CLI, pi, copilot, kiro, fx, vibe: Mistral Vibe, mar: Monoid Agent Runtime). Model alone uses opener's runtime.")),
           ("profile", s_str("Profile ID or unique name.")),
           ("model", s_str("Full model ID (e.g. gpt-6.2-astra). Omitted: the person's clearly most-used model, of runtime if given.")),
@@ -976,6 +984,7 @@ fn append_remaining_tools(out : Array[ToolDecl]) -> Unit {
           ("history", s_str_enum(["with", "without"], "")),
           ("files", s_str_enum(["with", "without"], "")),
           ("all", s_bool("")),
+          ("skipModules", s_str_arr("")),
           ("station", s_str("")),
           ("wait", s_bool("")),
           ("after", s_str("")),
@@ -988,13 +997,15 @@ fn append_remaining_tools(out : Array[ToolDecl]) -> Unit {
   out.push(
     make_tool_decl(
       "scheduling_policy",
-      "The workspace's scheduling policy: which station new chats, tasks and turns' accounts go to. read says it with the stations; propose or revert posts a card an owner or admin confirms, never you. Before propose, skill_read stillfail-scheduling.",
+      "Workspace scheduling policy, labels, and shares. read lists them; propose/revert/wider *_set post an owner/admin card. Before propose/*_set, skill_read stillfail-scheduling.",
       s_obj(
         [
-          ("action", s_str_enum(["read", "propose", "revert", "cancel"], "revert proposes the policy this station kept before this one; cancel withdraws your card.")),
-          ("policy", s_any_obj("propose: the whole policy, not only what changes. mode shadow only when asked for a trial.", true)),
-          ("hash", s_str("propose: the hash read said (\"\" for none).")),
-          ("note", s_str("One sentence for people: what it is for. Shown as yours.")),
+          ("action", s_str_enum(["read", "propose", "revert", "cancel", "profile_labels_read", "station_set", "profile_labels_set", "share_set"], "revert: prior policy; cancel: withdraw card.")),
+          ("items", s_obj_arr("*_set: see skill.")),
+          ("station", s_str("profile_labels_read: one station.")),
+          ("policy", s_any_obj("propose: full policy. mode shadow only if asked.", true)),
+          ("hash", s_str("propose: read hash (or \"\").")),
+          ("note", s_str("One-sentence reason for card.")),
         ],
         ["action"],
       ),

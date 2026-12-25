@@ -85,6 +85,10 @@ struct State {
   mut heal_delay : Int64
   mut heal_retry_at : Int64
   mut heal_retry_delay : Int64
+  // When a trial last held, `never` with a new release: what fails again soon after goes on from the wait it had.
+  mut healed_at : Int64
+  // Which release that was (`release_name`).
+  mut healed_identity : String
   mut heal_installing : Bool
   mut heal_install_deadline : Int64
   mut heal_poll : Int64
@@ -110,6 +114,8 @@ struct State {
   mut relink_delay : Int64
   mut switch : Bool
   mut renew : Bool
+  // Ending for the release's own launcher to start (`give_back`).
+  mut giving : Bool
   mut stalls : Array[Int64]
   mut stall_identity : String
   mut stall_trips : Int
@@ -130,7 +136,7 @@ fn publish(w : World, s : State) -> Unit {
   if can_publish(s) {
     let a = s.current
     a.taken = true
-    if a.heal_trial { clear_heal(s) } else { reset_heal(s) }
+    if a.heal_trial { clear_heal(s) } else { serve_again(s, a.engine, now()) }
     if a.trial && !a.heal_trial { resumed(w, s, a) }
     s.mesh_since = never
     s.mesh_ready = never
@@ -139,7 +145,7 @@ fn publish(w : World, s : State) -> Unit {
     s.drained = never
     forget(s.c.run + "drained")
     let origin = if s.renewed_from > 1 { ",\"renewedFrom\":" + s.renewed_from.to_string() } else { "" }
-    let line = "{\"pid\":" + pid().to_string() + ",\"startedAt\":" + clock_now_ms(w).to_string() + ",\"version\":" + quote(a.version) + ",\"engine\":" + quote(a.engine.kind) + ",\"engineBy\":" + quote(chosen_by(w, s.c)) + ",\"handoff\":1,\"drain\":1,\"channel\":1,\"renew\":1" + origin + "}\n"
+    let line = "{\"pid\":" + pid().to_string() + ",\"startedAt\":" + clock_now_ms(w).to_string() + ",\"version\":" + quote(a.version) + ",\"engine\":" + quote(a.engine.kind) + ",\"handoff\":1,\"drain\":1,\"channel\":1,\"renew\":1" + origin + "}\n"
     if !put(s.c.run + "station.json", line) { io_eprintln(w, "could not publish station.json") } else {
       info(engine_label(a.engine.kind) + " " + a.id.to_string() + " has taken over")
     }

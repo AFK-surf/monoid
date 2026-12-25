@@ -623,6 +623,12 @@ pub fn ClientCore::on_station_admitted_cred_epoch(
       }
       None => ()
     }
+    // (its stream opened before the link was renewed with another email: what it told, and what was read on it, was said
+    // to the one before, so another takes it over, which reads the station again)
+    match self.station_events(station) {
+      Some(ev) if ev.credential_moved() => ev.wants_moved(self.rt)
+      _ => ()
+    }
   }
   let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
   match self.membership.required_cred_epoch_of(ws) {
@@ -969,6 +975,9 @@ pub fn ClientCore::unregister_station_transport(self : ClientCore, station : Str
 
 /// Start live SSE `/events` consumption on the default station and all attached extra stations (never polls).
 pub fn ClientCore::start(self : ClientCore) -> Unit {
+  if self.handover_sync_blocked {
+    return
+  }
   self.live = true
   self.run_epoch += 1L
   // (rows a read asked in a run that ended before its station took it showed read: put back as the station took it)
@@ -1043,6 +1052,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.reconnect_bg_clear()
   self.archive_slots_clear()
   self.pace_write_due.clear()
+  self.pace_ov_due.clear()
   self.pace_legacy_swept.clear()
   self.profiles_overview.clear()
   self.clear_profile_rows_memos()

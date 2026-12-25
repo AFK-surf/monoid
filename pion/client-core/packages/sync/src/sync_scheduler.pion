@@ -25,8 +25,10 @@ pub struct SyncScheduler {
   mut jobs_inflight_epoch : Int64
   mut jobs_inflight_cred_epoch : Int64
   mut jobs_inflight_reset_gen : Int64
-  jobs_waiters : Array[(Option[Int], (effect::Exit[Int]) -> Unit)]
-  jobs_next_waiters : Array[(Option[Int], (effect::Exit[Int]) -> Unit)]
+  mut jobs_waiters : Array[JobsWaiter]
+  mut jobs_next_waiters : Array[JobsWaiter]
+  /// The task the jobs read runs on, none of its callers' (`start_jobs_read`).
+  mut jobs_reading : Option[effect::Fiber[Unit]]
   mut focused_thread : Option[Int]
   /// The viewer's marks asked as shown (`marks_shown`): its workspace in view.
   mut marks_raised : Bool
@@ -76,6 +78,7 @@ pub fn SyncScheduler::new(
     jobs_inflight_reset_gen: 0L,
     jobs_waiters: [],
     jobs_next_waiters: [],
+    jobs_reading: None,
     focused_thread: None,
     marks_raised: false,
     idle_preempted_count: 0,
@@ -279,30 +282,6 @@ pub fn SyncScheduler::idle_preemptions(self : SyncScheduler) -> Int {
 
 pub fn SyncScheduler::completed_tasks(self : SyncScheduler) -> Array[String] {
   self.completed_order
-}
-
-let JOBS_OVERFLOW_MAX_RETRIES : Int = 2
-
-/// Retire all pending single-flight jobs waiters across both the active and next-round queues,
-/// resetting single-flight state FIRST and settling every waiter callback EXACTLY ONCE so no
-/// caller fiber or `inflight_confirm_refresh` entry ever leaks on `bump_epoch`/`set_transport`.
-fn SyncScheduler::retire_jobs_waiters(self : SyncScheduler, reason : String) -> Unit {
-  let retired : Array[(Option[Int], (effect::Exit[Int]) -> Unit)] = []
-  for i in 0..<self.jobs_waiters.length() {
-    retired.push(self.jobs_waiters[i])
-  }
-  for i in 0..<self.jobs_next_waiters.length() {
-    retired.push(self.jobs_next_waiters[i])
-  }
-  self.jobs_waiters.clear()
-  self.jobs_next_waiters.clear()
-  self.jobs_fetch_inflight = false
-  self.jobs_refetch_needed = false
-  self.jobs_overflow_retries = 0
-  let ex : effect::Exit[Int] = effect::Exit::Failed(effect::EffectError::Custom(reason))
-  for i in 0..<retired.length() {
-    (retired[i].1)(ex)
-  }
 }
 
 /// Bump the transport epoch so any in-flight reads from a prior transport are discarded
@@ -693,7 +672,7 @@ pub fn SyncScheduler::fetch_marks_k(
           reply_marks_tag_box[0] = None
           replay_gen_box[0] = None
           start_marks_dirty_box[0] = self.events.woke.marks_dirty_gen
-          let want_email = self.events.viewer_email
+          let want_email = self.events.answered_as()
           let want_scope = self.events.marks_sync_scope(want_email)
           let held_tag = if is_whole && want_email.length() > 0 && self.events.shared_baseline_identity_valid() && self.events.has_marks_baseline_in_db(want_email) {
             match self.events.read_sync_tag("marks") {
@@ -1017,7 +996,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
           shared_tag_box[0] = None
           heard_box[0] = SharedReadHeard::none()
           start_shared_dirty_box[0] = self.events.woke.shared_dirty_gen
-          let viewer_now = self.events.viewer_email
+          let viewer_now = self.events.answered_as()
           let selves_now = self.events.read_shared_meta_selves(viewer_now)
           // (whether it stands is the answer's to say as it is written, by the head it says: `shared_read_cover`)
           let capture_shared_tag = fn(reply : HttpReply) -> Option[(String, String)] {

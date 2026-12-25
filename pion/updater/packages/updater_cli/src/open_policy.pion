@@ -1,0 +1,161 @@
+// What `apply-mac` does when macOS does not get an app to run, apart from an app that crashes. The system may refuse a
+// bundle for a moment right after it was swapped in (seen: Gatekeeper killed the new build 12 ms into its life for want
+// of a signature it could not read yet, and let the same bundle run seconds later). So it is asked again a few times,
+// and a build still not opened is given back without being called bad: nothing of it ever ran. It is offered again later,
+// each time after a longer hold, so an update that cannot open here does not download, swap and give back for ever.
+
+import "base_codec"
+import "updater_sys"
+
+/// How long to wait before each further ask, in ms. The refusal seen was over by the next open, 17 s later; a wait short
+/// at first keeps the usual case unnoticed, and the whole (6.6 s) stays under what a person waits for an app to open.
+let OPEN_WAITS_MS : Array[Int64] = [100L, 300L, 700L, 1500L, 2000L, 2000L]
+
+/// How long a build that did not open is not fetched again by itself, by how many times running it did not open.
+let OPEN_HOLDS_S : Array[Int64] = [1800L, 7200L, 28800L, 86400L]
+
+/// `<state-dir>/open-failures.json`: the last update macOS refused to open at least once. The app reads it (the hold, and
+/// what to report); an updater that does not know it leaves it alone.
+struct OpenRecord {
+  pub build : Int64
+  /// The build it was to replace.
+  pub from : Int64
+  /// Whether it opened in the end.
+  pub opened : Bool
+  /// How many updates to this build in a row ended with it not opened.
+  pub count : Int
+  /// How often the system was asked this time.
+  pub tries : Int
+  /// Why it was refused, by the last refusal.
+  pub reason : String
+  /// When this was, and until when the build is not fetched by itself (0: no hold), in Unix seconds.
+  pub at : Int64
+  pub retry_at : Int64
+}
+
+fn open_hold_s(count : Int) -> Int64 {
+  if count <= 0 {
+    0L
+  } else if count > OPEN_HOLDS_S.length() {
+    OPEN_HOLDS_S[OPEN_HOLDS_S.length() - 1]
+  } else {
+    OPEN_HOLDS_S[count - 1]
+  }
+}
+
+/// The record of an update to `build` that was refused, after `before`. Another build's failures say nothing of this one.
+fn open_recorded(
+  before : Option[OpenRecord],
+  build : Int64,
+  from : Int64,
+  opened : Bool,
+  tries : Int,
+  reason : String,
+  now : Int64,
+) -> OpenRecord {
+  let count = if opened {
+    0
+  } else {
+    match before {
+      Some(b) if b.build == build => b.count + 1
+      _ => 1
+    }
+  }
+  OpenRecord::{
+    build: build,
+    from: from,
+    opened: opened,
+    count: count,
+    tries: tries,
+    reason: reason,
+    at: now,
+    retry_at: if opened { 0L } else { now + open_hold_s(count) },
+  }
+}
+
+fn open_record_text(r : OpenRecord) -> String {
+  base_codec::json_stringify(
+    base_codec::json_obj([
+      ("build", base_codec::json_int64(r.build)),
+      ("from", base_codec::json_int64(r.from)),
+      ("opened", base_codec::json_bool(r.opened)),
+      ("count", base_codec::json_int(r.count)),
+      ("tries", base_codec::json_int(r.tries)),
+      ("reason", base_codec::json_str(sanitize_json_text(r.reason))),
+      ("at", base_codec::json_int64(r.at)),
+      ("retryAt", base_codec::json_int64(r.retry_at)),
+    ]),
+  )
+}
+
+/// The record in `text`, none where it is no record (a torn or foreign file is as good as none).
+fn open_record_of(text : String) -> Option[OpenRecord] {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => {
+      let build = j_i64(j, "build", 0L)
+      if build <= 0L {
+        return None
+      }
+      Some(
+        OpenRecord::{
+          build: build,
+          from: j_i64(j, "from", 0L),
+          opened: base_codec::json_get(j, "opened") is Some(base_codec::Json::Bool(true)),
+          count: j_i64(j, "count", 0L).to_int(),
+          tries: j_i64(j, "tries", 0L).to_int(),
+          reason: j_str(j, "reason"),
+          at: j_i64(j, "at", 0L),
+          retry_at: j_i64(j, "retryAt", 0L),
+        },
+      )
+    }
+    base_codec::JsonParseResult::Err(_) => None
+  }
+}
+
+/// How asking for an app until it opens went.
+enum OpenEnd {
+  /// It runs as this process, 0 where the system has not said yet (it may still come up).
+  Opened(Int64)
+  /// It ran and ended by itself before it was up: how. Never asked for again here: a crash is the trial's to count.
+  Crashed(String)
+  /// The system refused it every time: the last reason.
+  Refused(String)
+}
+
+/// What came of `open_asking`: its end, how often it asked, the last refusal ("" for none), and when it last asked.
+struct OpenAsked {
+  pub end : OpenEnd
+  pub tries : Int
+  pub refusal : String
+  pub asked_at : Int64
+}
+
+/// Asks (`ask`) until the app opens or crashes, or the waits are used up (`wait`, each of `OPEN_WAITS_MS` in turn).
+fn open_asking(
+  ask : () -> updater_sys::MacOpen,
+  wait : (Int64) -> Unit,
+  now_ms : () -> Int64,
+) -> OpenAsked {
+  let mut tries = 0
+  let mut refusal = ""
+  while true {
+    let asked_at = now_ms()
+    let said = ask()
+    tries = tries + 1
+    let end = match said {
+      updater_sys::MacOpen::Running(pid) => Some(OpenEnd::Opened(pid))
+      updater_sys::MacOpen::Pending => Some(OpenEnd::Opened(0L))
+      updater_sys::MacOpen::Ended(how) => Some(OpenEnd::Crashed(how))
+      updater_sys::MacOpen::Refused(why) => {
+        refusal = why
+        if tries > OPEN_WAITS_MS.length() { Some(OpenEnd::Refused(why)) } else { None }
+      }
+    }
+    match end {
+      Some(e) => return OpenAsked::{ end: e, tries: tries, refusal: refusal, asked_at: asked_at }
+      None => wait(OPEN_WAITS_MS[tries - 1])
+    }
+  }
+  panic("unreachable")
+}

@@ -17,6 +17,11 @@ The account's SQLite: what is read of it, what is kept beside a record, and what
   (below), never on a cold start; a read naming it by `INDEXED BY` runs without it till then. `chat_agent` and
   `chat_tag` made again whole wait the same way, marked in `meta` (`CHAT_REMAKE`) in the transaction that changed their
   triggers, so an app stopped first does it at its next open.
+- An index of `chat` holds only columns its reads ask, since each commit that moves one writes it (`state`,
+  `last_active` and `unread` move every turn). One no read names any more goes in `CHAT_INDEXES_RETIRED`: an older app
+  makes it again after a downgrade. One made of fewer columns is replaced by a task, its reads on the wider one till
+  then (`chat_index_wider`, never `indexes_later`); one the list is counted of till `chat_counts` is whole, after
+  `chat.counts` (`index.counted`).
 - Indexed columns are made on write (`chat_tag.pion` `chat_columns`; `state`, `watched`, `waiting`). `chat_unmade` is a
   partial index `WHERE made IS NULL`, never rebuilt on a `CHAT_MADE` bump; unmade rows are filled a page a step
   (`chat.derive`, at most one page before the first views).
@@ -142,6 +147,17 @@ The account's SQLite: what is read of it, what is kept beside a record, and what
   open finds what is left whichever core opens it: never a done mark of the register's alone. A step never writes into
   another's burst; only a step bounded by its size whose writes are those a page makes the same way (`md.upgrade`)
   writes into the burst, one item at a time.
+
+## An open job's text is kept once
+
+- An open job's text stands in its `job` row, written in place; its `session_job` slot leaves it there with one space
+  after its JSON (`job_open_text.pion`). A job with runs is some 5 KB said again at each step: kept twice, each wrote 13
+  pages. Read a slot's text only through `sj_text`, never `session_job.json` alone, and key what is held of it by the
+  `job` table's generation too.
+- Whatever closes, deletes or moves an open `job` row goes through that file (`job_put_in_burst`, `job_row_end`,
+  `job_out_in_burst`): the slot takes its text back in the same transaction, or the session shows an old one for good.
+  A slot is written while its row holds the text only as its own columns move (`session_job_meta` is made of it).
+- An app from before writes slots whole, so a slot without the space is the newer word and no row is read over it.
 
 ## Jobs over are kept few
 

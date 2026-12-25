@@ -56,6 +56,7 @@ fn mlb_open(platform : Int, pushed : Bool, ready : Bool) -> (ui::Tester, MadePlu
     system_wake: fn() { },
     active_runtimes: fn() { 0 },
     link_waits: fn() { () },
+    reports_allowed: fn(_) { () },
   })
   let src = sffixture::fixture("home")
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=platform, loc="src/sfapp/monoid_link_back_test.pion:57:11@stillfail")

@@ -10,18 +10,22 @@ import "effect"
 import "mesh"
 
 /// Whether a request may be asked more than once (`mesh-wire.ts` `mayRepeat`): a `GET`, one that only reads
-/// (`stillfail-reads`), or a write with its key of its own to a station that said it keeps a write to once.
-fn MeshStationTransport::repeats(self : MeshStationTransport, method_name : String, headers : Array[(String, String)]) -> Bool {
+/// (`stillfail-reads`), or a write with its key of its own to a station that said it keeps a write to once, here or (a
+/// person's message, by its build) over the Hub.
+fn MeshStationTransport::repeats(self : MeshStationTransport, method_name : String, path : String, headers : Array[(String, String)]) -> Bool {
   se_ascii_lower(method_name) == "get" ||
   header_said(headers, "stillfail-reads").is_some() ||
-  (self.idempotent && header_said(headers, "idempotency-key").is_some())
+  (self.idempotent && header_said(headers, "idempotency-key").is_some()) || send_kept(self.said.build, method_name, path, headers)
 }
 
 /// `k`, the station noted as one that keeps a write to once as a reply of it says so (`mesh-wire.ts` `IDEMPOTENT`).
 fn MeshStationTransport::idempotent_noted(self : MeshStationTransport, k : (effect::Exit[HttpReply]) -> Unit) -> (effect::Exit[HttpReply]) -> Unit {
   fn(ex : effect::Exit[HttpReply]) -> Unit {
     match ex {
-      effect::Exit::Succeeded(r) => if header_said(r.headers, "stillfail-idempotent").is_some() { self.idempotent = true }
+      effect::Exit::Succeeded(r) => {
+        if header_said(r.headers, "stillfail-idempotent").is_some() { self.idempotent = true }
+        self.said.hear(r.headers)
+      }
       _ => ()
     }
     k(ex)
@@ -49,6 +53,7 @@ fn MeshStationTransport::adb_payload(self : MeshStationTransport, method_name : 
 /// is asked again on the link `pick` gives, at most `STATION_LOST_TRIES` times, again only while each it was asked on
 /// is closed; anything else (a refusal, a station too old, any status) is told as it came. The head taken is told with
 /// the link it came on and whether that was a standby way (`by_standby`), the link held for the station staying `link`.
+/// One asked again is raced as the first was only where `again`; else asked on the next link alone.
 fn MeshStationTransport::head_race_k(
   self : MeshStationTransport,
   link : mesh::Link,
@@ -57,6 +62,7 @@ fn MeshStationTransport::head_race_k(
   hedge : Bool,
   tries : Int,
   k : (effect::Exit[(mesh::Link, mesh::Reply, Bool)]) -> Unit,
+  again : Bool = false,
 ) -> Unit {
   let wait_alt = fn(
     m : mesh::Mesh,
@@ -97,7 +103,7 @@ fn MeshStationTransport::head_race_k(
       wk,
     )
   }
-  self.head_race_with_k(link, ask, pick, hedge, tries, wait_alt, k)
+  self.head_race_with_k(link, ask, pick, hedge, tries, wait_alt, k, again=again)
 }
 
 fn MeshStationTransport::head_race_with_k(
@@ -109,6 +115,7 @@ fn MeshStationTransport::head_race_with_k(
   tries : Int,
   wait_alt : (mesh::Mesh, effect::Deferred[effect::EffectError], (effect::Exit[Option[mesh::Link]]) -> Unit) -> Unit,
   k : (effect::Exit[(mesh::Link, mesh::Reply, Bool)]) -> Unit,
+  again : Bool = false,
 ) -> Unit {
   let on = fn(l : mesh::Link, out : effect::Exit[mesh::Reply]) -> effect::Exit[(mesh::Link, mesh::Reply, Bool)] {
     match out {
@@ -141,13 +148,13 @@ fn MeshStationTransport::head_race_with_k(
     }
     pick(fn(pex : effect::Exit[mesh::Link]) -> Unit {
       match pex {
-        effect::Exit::Succeeded(next) => self.head_race_k(next, ask, pick, hedge, tried + 1, k)
+        effect::Exit::Succeeded(next) => self.head_race_k(next, ask, pick, hedge, tried + 1, k, again=again)
         effect::Exit::Failed(e2) => k(effect::Exit::Failed(e2))
         effect::Exit::Interrupted => k(effect::Exit::Interrupted)
       }
     })
   }
-  if tries > 0 {
+  if tries > 0 && (!again || tries >= STATION_LOST_TRIES) {
     // (asked again on the next link: as it is, `mesh-wire.ts`)
     ask(link, fn(out : effect::Exit[mesh::Reply]) -> Unit {
       match out {
@@ -230,6 +237,8 @@ fn MeshStationTransport::head_race_with_k(
           race.by_standby = true
           go(standby)
         }
+        // (`again`, and its own link gone: asked again as it fails, a race of its own with a standby in it too)
+        effect::Exit::Succeeded(None) if again && link.ended().is_some() => ended(None)
         effect::Exit::Succeeded(None) =>
         pick(fn(pex : effect::Exit[mesh::Link]) -> Unit {
           match pex {
@@ -359,11 +368,17 @@ fn MeshStationTransport::request_hedged_k(
   let payload = self.adb_payload(method_name, path, body)
   let times_body = payload.length() >= mesh::speed_min_bytes
   let asked_at = [self.sh.rt.now()]
+  let asked = [false]
   let ask = fn(l : mesh::Link, done : (effect::Exit[mesh::Reply]) -> Unit) -> Unit {
     if !may() {
       done(effect::Exit::Interrupted)
       return
     }
+    match self.trace_reports {
+      Some(r) if asked[0] => r.note_asked_again(headers, "link")
+      _ => ()
+    }
+    asked[0] = true
     link_request_head_k(l, method_name, path, sent, payload, trace, may, told, done)
   }
   let pick = fn(pk : (effect::Exit[mesh::Link]) -> Unit) -> Unit {
@@ -386,7 +401,7 @@ fn MeshStationTransport::request_hedged_k(
       effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
     }
-  })
+  }, again=send_kept(self.said.build, method_name, path, headers))
 }
 
 /// The station's `/events` stream opened on its link: its head raced (`head_race_k`), then read on the link it came

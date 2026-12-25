@@ -113,12 +113,16 @@ test "what is written while reporting is off is never told, of any account slot 
   set(true)
   let (on, on_fg) = hro_turn(h, dev)
   hro_none(on, "on again")
+  // (the window begun as the first turn with reporting on is: the time it was off is not of it)
+  held_must(on.contains("\"stillfail.window_ms\":0,"), "time while off counted: " + on)
   held_must(on.contains("\"stillfail.rounds\":1,"), "turns while off counted: " + on)
   held_must(!on.contains("hro_while_off"), "statements run while off told: " + on)
   held_must(on_fg.contains("\"stillfail.call_n\":1,"), "calls while off counted: " + on_fg)
   // And it counts again from here.
   write(5)
-  hro_all(hro_turn(h, dev).0, "after")
+  let after = hro_turn(h, dev).0
+  hro_all(after, "after")
+  held_must(after.contains("\"stillfail.window_ms\":60000,"), "the window after: " + after)
   sqlite.dispose()
 }
 

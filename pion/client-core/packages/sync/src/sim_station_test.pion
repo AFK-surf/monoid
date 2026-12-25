@@ -2166,14 +2166,14 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       }
       None => ()
     }
-  } else if stmt_id == queries.q_select_ord_json_chat_open_from_job_where {
+  } else if stmt_id == queries.q_select_ord_json_chat_open_from_job_where || stmt_id == queries.q_select_ord_json_chat_open_session_from_job {
     let k = p_str(p, 0) + ":" + p_str(p, 1)
     match self.jobs.get(k) {
       Some(j) => {
         let ov = match self.job_open.get(k) { Some(v) => v; None => 1 }
         let ord_v = match self.job_ord.get(k) { Some(v) => v; None => 0.0 }
         let chat_j = match self.job_chat.get(k) { Some(Some(s)) => base_codec::json_str(s); _ => base_codec::json_null() }
-        rows.push(base_codec::json_arr([base_codec::json_num(ord_v), base_codec::json_str(j), chat_j, base_codec::json_int(ov)]))
+        rows.push(base_codec::json_arr([base_codec::json_num(ord_v), base_codec::json_str(j), chat_j, base_codec::json_int(ov), base_codec::json_null()]))
       }
       None => ()
     }
@@ -2226,7 +2226,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
           let ov = match self.job_open.get(jk) { Some(v) => v; None => 1 }
           let ord_v = match self.job_ord.get(jk) { Some(v) => v; None => 0.0 }
           let chat_j = match self.job_chat.get(jk) { Some(Some(s)) => base_codec::json_str(s); _ => base_codec::json_null() }
-          rows.push(base_codec::json_arr([base_codec::json_str(jid), base_codec::json_num(ord_v), base_codec::json_str(j), chat_j, base_codec::json_int(ov)]))
+          rows.push(base_codec::json_arr([base_codec::json_str(jid), base_codec::json_num(ord_v), base_codec::json_str(j), chat_j, base_codec::json_int(ov), base_codec::json_null()]))
         }
         None => ()
       }
@@ -3088,6 +3088,9 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
         None => ()
       }
     }
+  } else if stmt_id == queries.q_profile_pace_ovs_for {
+    // (none packed: read of the bodies)
+    ()
   } else if stmt_id == queries.q_profile_pace_parts_for || stmt_id == queries.q_profile_paces_for {
     match base_codec::json_parse(p_str(p, 0)) {
       base_codec::JsonParseResult::Ok(base_codec::Json::Arr(keys)) => {
@@ -6285,7 +6288,7 @@ test "E2E 13: Batch 2 & Batch 3 wiring in ClientCore (auth.begin, accounts, pres
       put = told[i].0
     }
   }
-  sim_station_must(put.length() > 0 && put.length() <= 4096 && put.contains("\"delta\"") && put.contains("report.pdf"), "downloads keyed delta <= 4KB: " + put)
+  sim_station_must(put.length() > 0 && put.length() <= 4096 && put.contains("report.pdf"), "downloads told <= 4KB: " + put)
   match core.handle_wire("{\"id\":6,\"call\":\"download.cancel\",\"params\":{\"id\":\"chat\\n" + core.station + "\\nchat:c-live-1\\nreport.pdf\"}}") {
     Some((txt, _)) => sim_station_must(txt.contains("\"ok\":{}"), "download.cancel: " + txt)
     None => sim_station_must(false, "expected download.cancel")
@@ -8069,6 +8072,7 @@ struct SimAnswerQueries {
   q_select_detail_from_session_where_station_and_key : Int
   q_select_json_extract_detail_jobs_from_session_where : Int
   q_select_ord_json_chat_open_from_job_where : Int
+  q_select_ord_json_chat_open_session_from_job : Int
   q_select_id_ord_json_chat_session_from_job : Int
   q_select_id_session_chat_json_from_job_where : Int
   q_select_id_ord_json_chat_open_from_job : Int
@@ -8163,6 +8167,7 @@ struct SimAnswerQueries {
   q_select_1_from_sqlite_master_where_type_table_2 : Int
   q_profile_pace_parts : Int
   q_profile_pace_parts_for : Int
+  q_profile_pace_ovs_for : Int
   q_profile_paces_for : Int
   q_select_1_from_sqlite_master_where_type_table_3 : Int
   q_select_etag_rev_from_hour_max_hour_max : Int
@@ -8366,7 +8371,7 @@ fn sim_answer_queries() -> SimAnswerQueries {
       q_delete_from_thread_member_where_station_and_thread: add("DELETE FROM thread_member WHERE station = ? AND thread = ?"),
       q_delete_from_thread_member_where_station_and_session: add("DELETE FROM thread_member WHERE station = ? AND session = ? AND thread = ?"),
       q_insert_or_ignore_into_thread_member_station_session: add("INSERT OR IGNORE INTO thread_member (station, session, thread) VALUES (?, ?, ?)"),
-      q_sql_job_upsert: add(sql_job_upsert()),
+      q_sql_job_upsert: add(store::sql_job_upsert()),
       q_update_job_set_open_0_where_station_and: add("UPDATE job SET open = 0 WHERE station = ? AND id = ?"),
       q_sql_job_close_anew: add(store::sql_job_close_anew()),
       q_insert_or_replace_into_job_station_id_session: add("INSERT OR REPLACE INTO job (station, id, session, open, ord, chat, json) VALUES (?, ?, ?, 0, ?, ?, ?)"),
@@ -8389,9 +8394,10 @@ fn sim_answer_queries() -> SimAnswerQueries {
       q_select_detail_from_session_where_station_and_key: add("SELECT detail FROM session WHERE station = ? AND key = ?"),
       q_select_json_extract_detail_jobs_from_session_where: add("SELECT json_extract(detail, '$.jobs') FROM session WHERE station = ? AND key = ? AND json_valid(detail)"),
       q_select_ord_json_chat_open_from_job_where: add("SELECT ord, json, chat, open FROM job WHERE station = ? AND id = ?"),
+      q_select_ord_json_chat_open_session_from_job: add("SELECT ord, json, chat, open, session FROM job WHERE station = ? AND id = ?"),
       q_select_id_ord_json_chat_session_from_job: add("SELECT id, ord, json, chat, session FROM job WHERE station = ? AND open = 1"),
       q_select_id_session_chat_json_from_job_where: add("SELECT id, session, chat, json FROM job WHERE station = ? AND open = 1 ORDER BY ord ASC, rowid ASC"),
-      q_select_id_ord_json_chat_open_from_job: add("SELECT id, ord, json, chat, open FROM job WHERE station = ? AND id IN (SELECT value FROM json_each(?))"),
+      q_select_id_ord_json_chat_open_from_job: add("SELECT id, ord, json, chat, open, session FROM job WHERE station = ? AND id IN (SELECT value FROM json_each(?))"),
       q_select_listed_json_last_read_unread_from_thread: add("SELECT listed, json, last, read, unread FROM thread WHERE station = ? AND id = ?"),
       q_sql_thread_set_read_keep_unread: add(store::sql_thread_set_read_keep_unread()),
       q_update_thread_set_json_where_station_and_id: add("UPDATE thread SET json = ? WHERE station = ? AND id = ?"),
@@ -8483,6 +8489,7 @@ fn sim_answer_queries() -> SimAnswerQueries {
       q_select_1_from_sqlite_master_where_type_table_2: add("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'profile_pace_part'"),
       q_profile_pace_parts: add(store::PROFILE_PACE_PARTS),
       q_profile_pace_parts_for: add(store::PROFILE_PACE_PARTS_FOR),
+      q_profile_pace_ovs_for: add(store::PROFILE_PACE_OVS_FOR),
       q_profile_paces_for: add(store::PROFILE_PACES_FOR),
       q_select_1_from_sqlite_master_where_type_table_3: add("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'profile_pace'"),
       q_select_etag_rev_from_hour_max_hour_max: add("SELECT etag, rev, from_hour, max_hour, max_quarter, body, updated_at FROM profile_pace WHERE address = ?"),

@@ -362,7 +362,7 @@ static DWORD WINAPI win_pipe_reader_thread(LPVOID arg) {
 
 static char *run_command(const char *packed, int len, int argc,
                          const char *stdin_path, int cancel,
-                         int timeout, int *size, int *probe_exit) {
+                         int timeout, int *size, int *probe_exit, int probe_err) {
     if (size) *size = 0;
     if (argc < 1 || len < argc || (cancel < 0 && !probe_exit) || !packed || !size) return NULL;
     char **argv = (char **)calloc((size_t)argc + 1, sizeof(*argv));
@@ -469,7 +469,7 @@ static char *run_command(const char *packed, int len, int argc,
     si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     si.StartupInfo.hStdInput = std_in;
     si.StartupInfo.hStdOutput = out_write;
-    si.StartupInfo.hStdError = (launch.merge_err || probe_exit) ? out_write : nul_err;
+    si.StartupInfo.hStdError = (launch.merge_err || probe_err) ? out_write : nul_err;
     si.lpAttributeList = attr_ok ? attr_list : NULL;
 
     PROCESS_INFORMATION pi;
@@ -615,6 +615,7 @@ int upkeep_reap(int pid, int cancel) {
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -623,6 +624,7 @@ int upkeep_reap(int pid, int cancel) {
 #include <stdlib.h>
 #include <string.h>
 #ifdef __APPLE__
+#include <mach-o/dyld.h>
 #include <sys/event.h>
 #else
 #include <sys/syscall.h>
@@ -713,7 +715,7 @@ int upkeep_reap(int pid, int cancel) {
 // argv entries are NUL-terminated inside a length-delimited buffer.
 static char *run_command(const char *packed, int len, int argc,
                          const char *stdin_path, int cancel,
-                         int timeout, int *size, int *probe_exit) {
+                         int timeout, int *size, int *probe_exit, int probe_err) {
     if (size) *size = 0;
     if (argc < 1 || len < argc || (cancel < 0 && !probe_exit) || !packed || !size) return NULL;
     char **argv = calloc((size_t)argc + 1, sizeof(*argv));
@@ -757,7 +759,7 @@ static char *run_command(const char *packed, int len, int argc,
         ? posix_spawn_file_actions_adddup2(&fa, in_fd, STDIN_FILENO)
         : posix_spawn_file_actions_addopen(&fa, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
     if (posix_spawn_file_actions_adddup2(&fa, pipes[1], 1) ||
-        (probe_exit ? posix_spawn_file_actions_adddup2(&fa, pipes[1], STDERR_FILENO)
+        (probe_err ? posix_spawn_file_actions_adddup2(&fa, pipes[1], STDERR_FILENO)
                     : posix_spawn_file_actions_addopen(&fa, STDERR_FILENO, "/dev/null", O_WRONLY, 0)) ||
         stdin_action ||
         posix_spawnattr_setflags(&attr, spawn_flags)
@@ -836,8 +838,7 @@ done:
 }
 
 
-/* (Windows' alone: machine_logins.pion reads the C runtime's environment and the file system here, process_watch_win.pion
-   the directory of the executable) */
+/* Windows-only: machine_logins.pion reads the C runtime's environment and the file system directly on POSIX. */
 char *upkeep_env(const char *name, int *length) {
     (void)name;
     (void)length;
@@ -850,9 +851,108 @@ int upkeep_program_on(const char *path, const char *name) {
     return 0;
 }
 
+/* Directory containing the running executable (used on all platforms by job_cli.pion and on Windows by process_watch_win.pion). */
 char *upkeep_exe_dir(int *length) {
-    (void)length;
-    return NULL;
+    if (length) *length = 0;
+#ifdef __APPLE__
+    uint32_t sz = 4096;
+    char *raw = (char *)malloc((size_t)sz);
+    if (!raw) return NULL;
+    if (_NSGetExecutablePath(raw, &sz) != 0) {
+        if (sz == 0) {
+            free(raw);
+            return NULL;
+        }
+        char *grown = (char *)realloc(raw, (size_t)sz);
+        if (!grown) {
+            free(raw);
+            return NULL;
+        }
+        raw = grown;
+        if (_NSGetExecutablePath(raw, &sz) != 0) {
+            free(raw);
+            return NULL;
+        }
+    }
+    char *resolved = realpath(raw, NULL);
+    const char *exe = resolved ? resolved : raw;
+    const char *slash = strrchr(exe, '/');
+    if (!slash) {
+        free(resolved);
+        free(raw);
+        return NULL;
+    }
+    size_t dlen = (size_t)(slash - exe);
+    if (dlen == 0) dlen = 1;
+    if (dlen > (size_t)INT_MAX) {
+        free(resolved);
+        free(raw);
+        return NULL;
+    }
+    char *out = (char *)malloc(dlen + 1);
+    if (!out) {
+        free(resolved);
+        free(raw);
+        return NULL;
+    }
+    memcpy(out, exe, dlen);
+    out[dlen] = '\0';
+    free(resolved);
+    free(raw);
+    if (length) *length = (int)dlen;
+    return out;
+#else
+#ifdef PATH_MAX
+    size_t cap = (size_t)PATH_MAX;
+#else
+    size_t cap = 4096;
+#endif
+    char *buf = NULL;
+    ssize_t n = -1;
+    for (;;) {
+        char *grown = (char *)realloc(buf, cap);
+        if (!grown) {
+            free(buf);
+            return NULL;
+        }
+        buf = grown;
+        n = readlink("/proc/self/exe", buf, cap - 1);
+        if (n <= 0) {
+            free(buf);
+            return NULL;
+        }
+        if ((size_t)n < cap - 1) {
+            buf[n] = '\0';
+            break;
+        }
+        if (cap > (size_t)(1 << 20)) {
+            free(buf);
+            return NULL;
+        }
+        cap *= 2;
+    }
+    const char *slash = strrchr(buf, '/');
+    if (!slash) {
+        free(buf);
+        return NULL;
+    }
+    size_t dlen = (size_t)(slash - buf);
+    if (dlen == 0) dlen = 1;
+    if (dlen > (size_t)INT_MAX) {
+        free(buf);
+        return NULL;
+    }
+    char *out = (char *)malloc(dlen + 1);
+    if (!out) {
+        free(buf);
+        return NULL;
+    }
+    memcpy(out, buf, dlen);
+    out[dlen] = '\0';
+    free(buf);
+    if (length) *length = (int)dlen;
+    return out;
+#endif
 }
 
 /* Non-blocking, non-reaping check via waitid(WNOWAIT): returns 1 if pid exited/terminated
@@ -880,7 +980,7 @@ int upkeep_child_exited_nowait(int pid) {
 char *upkeep_command_stdin(const char *packed, int len, int argc,
                            const char *stdin_path, int cancel,
                            int timeout, int *size) {
-    return run_command(packed, len, argc, stdin_path, cancel, timeout, size, NULL);
+    return run_command(packed, len, argc, stdin_path, cancel, timeout, size, NULL, 0);
 }
 
 char *upkeep_command(const char *packed, int len, int argc, int cancel,
@@ -888,10 +988,16 @@ char *upkeep_command(const char *packed, int len, int argc, int cancel,
     return upkeep_command_stdin(packed, len, argc, NULL, cancel, timeout, size);
 }
 
+/* As `upkeep_command`, but what it wrote is kept on a normal nonzero exit too. */
+char *upkeep_command_said(const char *packed, int len, int argc, int cancel,
+                          int timeout, int *size, int *exit_code) {
+    return run_command(packed, len, argc, NULL, cancel, timeout, size, exit_code, 0);
+}
+
 /* The deletion worker has no World or cancel subscription. Give its local Git
    query the same deadline and retain the diagnostic on a normal nonzero exit. */
 char *upkeep_git_query(const char *packed, int len, int argc, int timeout,
                        int *size, int *exit_code) {
     *exit_code = -1;
-    return run_command(packed, len, argc, NULL, -1, timeout, size, exit_code);
+    return run_command(packed, len, argc, NULL, -1, timeout, size, exit_code, 1);
 }

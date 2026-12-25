@@ -432,6 +432,8 @@ jobs:
             mv "$1/prefetch-other.status.tmp" "$1/prefetch-other.status"
           ' _ "$RUNNER_TEMP" > /dev/null 2>&1 < /dev/null &
           echo "$!" > "$RUNNER_TEMP/prefetch-other.pid"
+      - name: Check that the plan ignores no file the station reads
+        run: python3 -B pion/station-main/scripts/test_ci_plan_pion_station_main.py -k test_ignored_shared_client_and_github_files_anti_drift
       - uses: ./.github/actions/setup
         with: { node: 'false', pnpm-cache-scope: station }
       - name: Start station pnpm install in background
@@ -2520,8 +2522,9 @@ jobs:
             mode: blackbox
             blackbox_shard: "2/3"
     name: station-host-e2e (${{ matrix.shard }})
-    # Keep the cloud lockfile for setup. Black-box shards need the manifest’s Pion tests and the shared host binary.
-    # faults-0 installs the sample plugins. The black-box gate reads the Pion tests named in blackbox-suites.json.
+    # Keep the cloud lockfile for setup. Black-box shards need blackbox-suites.json, the blackbox-http-*.test.ts suites
+    # and the shared host binary; the runner reads only each suite's file and test names, not its pion_refs.
+    # faults-0 installs the sample plugins.
     env:
       HOST_FAULTS_MOVES_PATHS: |
         /.gitignore
@@ -4349,6 +4352,7 @@ jobs:
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
           sparse-checkout: &pion-station-main-pion-main-unit-paths |
+            /.node-version
             /.github/workflows/*.yml
             /.github/actions/
             /scripts/
@@ -4557,20 +4561,42 @@ jobs:
           emit_plan "$plan_out"
           echo "Plan mode: ${GITHUB_EVENT_NAME} ($base..HEAD): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
 
+      # (the sources only for what reads them here: the unit tests, the C shims, and the anti-drift grep of a plan without
+      # station-host, which runs it on its own checkout otherwise. native.ts reads the tracked input hashes from the Git index.)
+      - name: Restore Git object-pack seed
+        id: pack-seed
+        if: steps.plan.outputs.main_unit == 'true' || steps.plan.outputs.c_shims == 'true' || (steps.plan.outputs.host_unit != 'true' && (steps.plan.outputs.test_harness == 'true' || steps.plan.outputs.host_upkeep == 'true' || steps.plan.outputs.host_engines == 'true' || steps.plan.outputs.host_token == 'true' || steps.plan.outputs.host_e2e == 'true' || steps.plan.outputs.host_portable_x64 == 'true' || steps.plan.outputs.host_portable_arm64 == 'true' || steps.plan.outputs.host_rows_parity == 'true' || steps.plan.outputs.host_linux_bin_cache == 'true'))
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with: *pack-seed-with
       - name: Expand working tree when station jobs are planned
-        if: steps.plan.outputs.main_unit == 'true' || steps.plan.outputs.c_shims == 'true' || steps.plan.outputs.test_harness == 'true' || steps.plan.outputs.host_unit == 'true' || steps.plan.outputs.host_upkeep == 'true' || steps.plan.outputs.host_engines == 'true' || steps.plan.outputs.host_token == 'true' || steps.plan.outputs.host_e2e == 'true' || steps.plan.outputs.host_portable_x64 == 'true' || steps.plan.outputs.host_portable_arm64 == 'true' || steps.plan.outputs.host_rows_parity == 'true' || steps.plan.outputs.host_linux_bin_cache == 'true'
+        if: steps.plan.outputs.main_unit == 'true' || steps.plan.outputs.c_shims == 'true' || (steps.plan.outputs.host_unit != 'true' && (steps.plan.outputs.test_harness == 'true' || steps.plan.outputs.host_upkeep == 'true' || steps.plan.outputs.host_engines == 'true' || steps.plan.outputs.host_token == 'true' || steps.plan.outputs.host_e2e == 'true' || steps.plan.outputs.host_portable_x64 == 'true' || steps.plan.outputs.host_portable_arm64 == 'true' || steps.plan.outputs.host_rows_parity == 'true' || steps.plan.outputs.host_linux_bin_cache == 'true'))
         run: |
           set -euo pipefail
-          # Only the anti-drift grep needs source files on a host-only plan.
-          # native.ts reads the tracked input hashes from the Git index.
+          # The seed's packs hold most of these files' blobs, so the expansion fetches only what changed since they were
+          # built (all of them without a seed). A pack counts once its .idx is there: that goes last.
+          shopt -s nullglob
+          for idx in .git-pack-seed/*.idx; do
+            name="$(basename "$idx" .idx)"
+            [ -f ".git-pack-seed/$name.pack" ] && [ ! -e ".git/objects/pack/$name.idx" ] || continue
+            : > ".git/objects/pack/$name.promisor"
+            mv -f ".git-pack-seed/$name.pack" ".git/objects/pack/$name.pack"
+            mv -f "$idx" ".git/objects/pack/$name.idx"
+          done
+          shopt -u nullglob
+          chmod -R u+w .git-pack-seed 2>/dev/null || true
+          rm -rf .git-pack-seed
           if [[ "${{ steps.plan.outputs.main_unit }}" == false && "${{ steps.plan.outputs.c_shims }}" == false ]]; then
-            bash scripts/git-sparse-expand.sh add /station/src/ /pion/station-main/ /pion/station-host/ /pion/station-test-harness/ /.node-version
+            bash scripts/git-sparse-expand.sh add /station/src/ /pion/station-main/ /pion/station-host/ /pion/station-test-harness/
           else
             bash scripts/git-sparse-expand.sh add \
               /station/src/ /station/test/notice-bodies.json /pion/station/ /pion/station-main/ /pion/station-host/ /pion/station-test-harness/ \
-              /pion/base/ /pion/rules/ /pion/tools/codecgen/ /pion/sched/packages/sched_core/ /client/i18n/ /shared/ /package.json /.node-version
+              /pion/base/ /pion/rules/ /pion/tools/codecgen/ /pion/sched/packages/sched_core/ /client/i18n/ /shared/ /package.json
           fi
-          python3 -B pion/station-main/scripts/test_ci_plan_pion_station_main.py -k test_ignored_shared_client_and_github_files_anti_drift
+          if [ "${{ steps.plan.outputs.host_unit }}" != true ]; then
+            python3 -B pion/station-main/scripts/test_ci_plan_pion_station_main.py -k test_ignored_shared_client_and_github_files_anti_drift
+          fi
 
       - if: steps.plan.outputs.main_unit == 'true' || steps.plan.outputs.test_harness == 'true' || steps.plan.outputs.host_unit == 'true' || steps.plan.outputs.host_upkeep == 'true' || steps.plan.outputs.host_portable_x64 == 'true' || steps.plan.outputs.host_portable_arm64 == 'true' || steps.plan.outputs.host_e2e == 'true' || steps.plan.outputs.host_token == 'true' || steps.plan.outputs.host_engines == 'true' || steps.plan.outputs.host_rows_parity == 'true' || steps.plan.outputs.host_linux_bin_cache == 'true'
         uses: ./.github/actions/node

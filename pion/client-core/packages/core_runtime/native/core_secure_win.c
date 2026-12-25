@@ -335,34 +335,42 @@ static HWND own_window(void) {
 // NULL once the person said yes (or no Hello is set up: DPAPI alone), else why not. With none of this process's
 // windows in front (the person went to another while it waited) nothing can be asked over, but where Windows says
 // Hello is surely not set up there is nothing to ask: DPAPI alone keeps the key, so it is not refused as not_in_front.
-// Anything less sure (set up, busy, Windows not asked) stays not_in_front.
-static const char *person_ask(const char *reason) {
+// Anything less sure (set up, busy, Windows not asked) stays not_in_front. `strict`: neither is let through, the person
+// really asked or it is refused.
+static const char *person_ask(const char *reason, int strict) {
   HWND w = CORE_SECURE_FRONT_WINDOW();
-  if (!w) return CORE_SECURE_HELLO_ABSENT() ? NULL : "not_in_front";
+  if (!w) return !strict && CORE_SECURE_HELLO_ABSENT() ? NULL : "not_in_front";
   const char *no = win_hello_ask(w, reason);
+  if (strict) return no;
   return no && strcmp(no, "no_device_lock") == 0 ? NULL : no;
 }
-static const char *person_cannot(void) {
+static const char *person_cannot(int strict) {
   const char *no = win_hello_check();
+  if (strict) return no;
   return no && strcmp(no, "no_device_lock") == 0 ? NULL : no;
 }
 #else
-static const char *person_ask(const char *reason) {
+static const char *person_ask(const char *reason, int strict) {
   (void)reason;
+  (void)strict;
   return "not_in_front";
 }
-static const char *person_cannot(void) { return "not_in_front"; }
+static const char *person_cannot(int strict) {
+  (void)strict;
+  return "not_in_front";
+}
 #endif
 
 // ── the person's thread: what asks the person, one prompt at a time, the core's thread going on ──
 
-enum { PERSON_ASK, PERSON_GET, PERSON_SET, PERSON_GET_MANY };
+enum { PERSON_ASK, PERSON_GET, PERSON_SET, PERSON_GET_MANY, PERSON_CAN };
 
 typedef struct person_job {
   struct person_job *next;
   place at;             // the call's generation and directories
   int64_t id;
   int op;
+  int strict;           // the person really asked, or refused (CS_USER_STRICT)
   char *key, *reason;   // malloc'd
   char *keys;           // a getMany's NUL-ended keys, malloc'd
   int64_t keys_len;
@@ -375,7 +383,7 @@ static pthread_cond_t p_more = PTHREAD_COND_INITIALIZER;
 static person_job *p_head, *p_tail;
 static int p_started;
 
-static void get_many(const place *at, int64_t id, const char *keys_p, int64_t keys_len, int user, int ask, const char *reason) {
+static void get_many(const place *at, int64_t id, const char *keys_p, int64_t keys_len, int user, int ask, int strict, const char *reason) {
   const char **keys = NULL;
   int64_t n = cs_split_keys(keys_p, keys_len, &keys);
   if (n < 0) {
@@ -394,7 +402,7 @@ static void get_many(const place *at, int64_t id, const char *keys_p, int64_t ke
     if (g < 0) failed = 1;
     else if (g > 0) got[i] = 1, any = 1, total += lens[i];
   }
-  const char *no = !failed && any && user && ask ? person_ask(reason) : NULL;
+  const char *no = !failed && any && user && ask ? person_ask(reason, strict) : NULL;
   if (failed) {
     cs_answer(at->gen, id, NULL, why, NULL, 0, 0);
   } else if (no) {
@@ -425,24 +433,27 @@ static void person_do(person_job *j) {
   // (a close or another open meanwhile: nobody asked, nothing written, the answer would be dropped)
   if (!live(at->gen)) return;
   if (j->op == PERSON_ASK) {
-    const char *no = person_ask(j->reason);
+    const char *no = person_ask(j->reason, j->strict);
+    cs_answer(at->gen, j->id, no ? NULL : "{}", no, NULL, 0, 0);
+  } else if (j->op == PERSON_CAN) {
+    const char *no = person_cannot(1);
     cs_answer(at->gen, j->id, no ? NULL : "{}", no, NULL, 0, 0);
   } else if (j->op == PERSON_GET) {
     uint8_t *out = NULL;
     size_t len = 0;
     // none asks nobody
     int got = secure_read(at, j->key, 1, &out, &len, why, sizeof why);
-    const char *no = got > 0 ? person_ask(j->reason) : NULL;
+    const char *no = got > 0 ? person_ask(j->reason, j->strict) : NULL;
     if (got < 0) cs_answer(at->gen, j->id, NULL, why, NULL, 0, 0);
     else if (got == 0) cs_answer(at->gen, j->id, "{\"none\":true}", NULL, NULL, 0, 0);
     else if (no) cs_answer(at->gen, j->id, NULL, no, NULL, 0, 0);
     else cs_answer(at->gen, j->id, "{}", NULL, out, len, 1);
     if (out) SecureZeroMemory(out, len), free(out);
   } else if (j->op == PERSON_GET_MANY) {
-    get_many(at, j->id, j->keys, j->keys_len, 1, 1, j->reason);
+    get_many(at, j->id, j->keys, j->keys_len, 1, 1, j->strict, j->reason);
   } else {
     static const uint8_t none = 0;
-    const char *no = person_cannot();
+    const char *no = person_cannot(0);
     if (no) cs_answer(at->gen, j->id, NULL, no, NULL, 0, 0);
     else if (!live(at->gen)) return;
     else if (secure_set(at->gen, at->sdir, j->key, 1, j->bytes ? j->bytes : &none, j->bytes ? j->blen : 0, why, sizeof why))
@@ -535,6 +546,7 @@ void pion_core_secure_get(int64_t id, const char *key_p, int64_t key_len, int32_
   char *key = cs_str(key_p, key_len);
   if (user) {
     person_job *j = job(&at, id, PERSON_GET);
+    j->strict = user == CS_USER_STRICT;
     j->key = key;
     j->reason = cs_str(reason, reason_len);
     person_queue(j);
@@ -566,6 +578,7 @@ void pion_core_secure_get_many(int64_t id, const char *keys, int64_t keys_len, i
   if (!start(&at, id, "secure.getMany", NULL, 0, 0)) return;
   if (user) {
     person_job *j = job(&at, id, PERSON_GET_MANY);
+    j->strict = user == CS_USER_STRICT;
     j->keys = (char *)malloc(keys_len > 0 ? (size_t)keys_len : 1);
     if (!j->keys) abort();
     if (keys_len > 0) memcpy(j->keys, keys, (size_t)keys_len);
@@ -574,7 +587,7 @@ void pion_core_secure_get_many(int64_t id, const char *keys, int64_t keys_len, i
     person_queue(j);
     return;
   }
-  get_many(&at, id, keys, keys_len, 0, 0, NULL);
+  get_many(&at, id, keys, keys_len, 0, 0, 0, NULL);
   place_free(&at);
 }
 
@@ -625,14 +638,19 @@ void pion_core_secure_past(int64_t id, const char *key_p, int64_t key_len) {
   place_free(&at);
 }
 
-void pion_core_secure_ask(int64_t id, const char *reason, int64_t reason_len) {
+static void ask_queue(int64_t id, int op, int strict, const char *reason, int64_t reason_len) {
   place at;
   memset(&at, 0, sizeof at);
   at.gen = cs_now_gen();
-  person_job *j = job(&at, id, PERSON_ASK);
+  person_job *j = job(&at, id, op);
+  j->strict = strict;
   j->reason = cs_str(reason, reason_len);
   person_queue(j);
 }
+
+void pion_core_secure_ask(int64_t id, const char *reason, int64_t reason_len) { ask_queue(id, PERSON_ASK, 0, reason, reason_len); }
+void pion_core_secure_ask_strict(int64_t id, const char *reason, int64_t reason_len) { ask_queue(id, PERSON_ASK, 1, reason, reason_len); }
+void pion_core_secure_strict_can(int64_t id) { ask_queue(id, PERSON_CAN, 1, "", 0); }
 
 // kept.read, listen.* and picked.* (core_app_calls.h): win_core.c's, a saved file read on the core's thread.
 #include "core_app_calls.h"

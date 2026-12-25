@@ -192,7 +192,15 @@ test "a station's row says whether its share follows the whitelist, and whether 
   let host = fn(more : String) { row_test_profile("a", ",\"enabled\":true,\"serves\":true,\"share\":{\"id\":\"sh\",\"role\":\"host\",\"host\":\"st1\"" + more + "}") }
   let auto_ = row_test_station_rows(true, [host(",\"allowAuto\":true,\"allow\":[\"st3\"]")], "{}", overview=",\"shareAllowAuto\":true")[0]
   if !auto_.share_auto || !auto_.allow_auto || auto_.share_stations is Some(_) { panic("one following the whitelist") }
-  if pm_policy_label(auto_) != sf::t("web-pages.profiles.sharing.policy.whitelist") { panic(pm_policy_label(auto_)) }
+  if pm_policy_label(auto_) != sf::t("web-pages.profiles.sharing.policy.labels") { panic(pm_policy_label(auto_)) }
+  // (one by its stations' labels: said as by labels, never counted as stations picked, its selector kept whole)
+  let by_labels = row_test_station_rows(true, [host(",\"selector\":{\"matchLabels\":{\"gpu\":\"a100\"},\"matchExpressions\":[{\"key\":\"env\",\"operator\":\"In\",\"values\":[\"prod\"]}]},\"allow\":null")], "{}", overview=",\"shareSelector\":true")[0]
+  if by_labels.share_auto || !by_labels.sel_ok || by_labels.share_stations is Some(_) { panic("one by its stations' labels") }
+  match by_labels.share_selector {
+    Some(sel) => if share_selector_words(sel) != "gpu=a100" + sf::t("web-main.list.separator") + "env in prod" { panic(share_selector_words(sel)) }
+    Option::None => panic("its selector kept")
+  }
+  if pm_policy_label(by_labels) != sf::t("web-pages.profiles.sharing.policy.labels") { panic(pm_policy_label(by_labels)) }
   let picked = row_test_station_rows(true, [host(",\"allowAuto\":false,\"allow\":[\"st3\"]")], "{}", overview="")[0]
   if picked.share_auto || picked.allow_auto || picked.share_stations != Some(2) { panic("one shared to stations picked by hand") }
 }
@@ -214,4 +222,19 @@ fn row_test_manual(p : codec::Json, state : Option[codec::Json]) -> Bool {
     [core_bus::TypedProfileStateEntry::{ id: settings::text(Some(p), "id"), state: typed_state_from(st).unwrap_or(no_profile_row.state) }].take_imm()
   })
   profile_row_of_station("ws1/st1", typed_profile_from(p), states, None, "ws1", fn(_) { false }).manual
+}
+
+///|
+test "an allowance that cannot be read shows what was last read, grey and with its age, and tells nothing of now" {
+  sf::set_words(sfbase::fill)
+  let of = fn(quota : String) { profile_row_of(pool_test_json("{\"key\":\"k\",\"usable\":true,\"profile\":{\"id\":\"k\",\"quota\":" + quota + "}}")) }
+  let old = of("{\"state\":\"unavailable\",\"windows\":[],\"detail\":\"no\",\"last\":{\"ago\":\"12 分钟前\",\"windows\":[{\"mark\":\"5H\",\"left\":0,\"level\":\"red\",\"refillShort\":\"3h\"},{\"mark\":\"W\",\"left\":40,\"level\":\"ok\"}]}}").quota
+  if !sfbase::has_quota(old) || sfbase::quota_is_now(old) { panic("shown, but not of now") }
+  if sfbase::quota_chips_said(old) != "5h 0% W 40% · 12 分钟前" { panic("said: " + sfbase::quota_chips_said(old)) }
+  for w in sfbase::quota_windows(old) { if sfbase::quota_level(Some(w)) != "old" || sfbase::quota_is_refill(Some(w)) { panic("grey, no countdown") } }
+  let now = of("{\"state\":\"ok\",\"windows\":[{\"mark\":\"W\",\"left\":40,\"level\":\"ok\"}],\"last\":{\"ago\":\"1\",\"windows\":[{\"mark\":\"W\",\"left\":1,\"level\":\"red\"}]}}").quota
+  if sfbase::quota_age(now) != "" || sfbase::quota_chips_said(now) != "W 40%" { panic("known now: " + sfbase::quota_chips_said(now)) }
+  // (a core or a station that says no `last`: as it was)
+  let none = of("{\"state\":\"unavailable\",\"windows\":[],\"detail\":\"no\"}").quota
+  if sfbase::has_quota(none) || sfbase::quota_age(none) != "" { panic("nothing to show") }
 }

@@ -90,7 +90,7 @@ test "false records stop their own room alone, and it goes on with what it misse
     let (room, token, served) = both_in()
     let (other, other_token, other_served) = both_in()
     let there = "chat:bbbbbbbbbbbb"
-    debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "").keep(data) && made(clock_now_ms(w), MAYA_LINK, false, false, "", session=there).keep(data), "kept")
+    debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "Fields").keep(data) && made(clock_now_ms(w), MAYA_LINK, false, false, "Fields", session=there).keep(data), "kept")
     let (reason, why) = if spoiled.ends_with("kind") { ("newer", StopWhy::Newer) } else { ("untrusted", StopWhy::Untrusted) }
     let spoil = fn() -> Unit {
       let log = roster_of(room)
@@ -154,7 +154,7 @@ test "a station updated for a record it did not know reads on from where it stoo
     served.shows(room, MAYA_LINK)
     let before = if alone { "waiting" } else { "connected" }
     if !alone { room.admit(room.lin, LIN_LINK); served.shows(room, MAYA_LINK) }
-    debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "").keep(data), "kept")
+    debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "Fields").keep(data), "kept")
     with_server(w, served, fn(server : String) -> Unit {
       let _ = a_life(w, data, server, fn(st : Station) -> Unit {
         debug_assert(st.line.ask(RoomAsk::Enter(1L, token)), "asked")
@@ -200,7 +200,7 @@ test "a station updated for a record it did not know reads on from where it stoo
 test "an agent told that its room stands still is woken as it goes on, with nothing new in it too" (w : World) {
   let data = a_dir(w)
   let (_, token, served) = both_in()
-  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "").keep(data), "kept")
+  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "Fields").keep(data), "kept")
   let right = held(served.answers)
   with_server(w, served, fn(server : String) -> Unit {
     let _ = a_life(w, data, server, fn(st : Station) -> Unit {
@@ -227,7 +227,7 @@ test "an agent told that its room stands still is woken as it goes on, with noth
 test "an agent woken as its room goes on, who speaks without reading, is woken for the answer" (w : World) {
   let data = a_dir(w)
   let (room, token, served) = both_in()
-  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "").keep(data), "kept")
+  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "Fields").keep(data), "kept")
   let right = held(served.answers)
   with_server(w, served, fn(server : String) -> Unit {
     let _ = a_life(w, data, server, fn(st : Station) -> Unit {
@@ -285,7 +285,7 @@ test "a first word let go of as the room stopped is said again as it goes on" (w
 test "an answer that is not all there stops nothing: it is asked for again" (w : World) {
   let data = a_dir(w)
   let (room, token, served) = both_in()
-  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "").keep(data), "kept")
+  debug_assert(made(clock_now_ms(w), MAYA_LINK, false, false, "Fields").keep(data), "kept")
   let right = held(served.answers)
   let log = roster_of(room)
   let lin = key_record(room.lin)

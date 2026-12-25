@@ -2,6 +2,8 @@
 // only notes the topics where its host asks it to (`set_unseen_later`), and the host makes each in its turn
 // (`core_runtime`'s `drain.pion` `FrameRefreshes`), so the message that shows the app never makes them all at once.
 
+import "core_bus"
+
 /// Note what a hidden page left behind as the page is shown again, each made later by `refresh_unseen_of`, never all
 /// at once in `set_in_view`.
 pub fn Slice1Router::set_unseen_later(self : Slice1Router, later : Bool) -> Unit {
@@ -45,4 +47,9 @@ pub fn Slice1Router::active_sub_value(self : Slice1Router, id : Int64) -> Option
     Some(s) => s.last_value
     None => None
   }
+}
+
+/// `active_sub_value` of a topic whose value is a view (`router_views.pion`).
+pub fn Slice1Router::active_sub_view(self : Slice1Router, id : Int64) -> Option[core_bus::TypedView] {
+  match self.subs.get(id) { Some(s) => s.last_view; None => None }
 }

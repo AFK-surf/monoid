@@ -115,9 +115,14 @@ export interface Module {
   usableHere?(item: Item): boolean;
   /// What needs it can go there though it is not there: e.g. an account the other station borrows. Absent: it cannot.
   usableThere?(item: Item, plan?: PlanContext): boolean;
-  /// Whether the item, needed there, can be made usable there without moving it (a login lent: shared with the other,
-  /// this station staying its host). Absent: it cannot.
+  /// Whether the item, needed there, can be made usable there without moving it (a login lent: already shared with the
+  /// other, this station staying its host). Absent: it cannot.
   canLend?(item: Item, plan?: PlanContext): boolean;
+  /// When non-null, `withNeeds: true` (outside an owner/admin-confirmed `all: true` move) must refuse rather than
+  /// automatically moving this item; returns the localized reason.
+  noAutoTake?(item: Item, plan?: PlanContext): string | null;
+  /// When non-null, this item must stay here during a whole-station move that skips `skip`.
+  skipReason?(item: Item, skip: ReadonlySet<string>, plan?: PlanContext): Promise<string | null> | string | null;
   /// The item made usable at `to` for `forWhom` (the items of the turn that need it there), not moved; answered once it
   /// is (refused in words where it cannot be): `usableThere` says so from then.
   lend?(item: Item, to: string, forWhom: Need[]): Promise<void>;

@@ -2092,6 +2092,8 @@ fn profile_quota_node(b : view::View, core : settings::Core, address : String, i
   let quota = fn() { quota_now.get() }
   let windows_now = signals::computed(fn(_) { sfbase::quota_windows(sfbase::profile_quota_of(quota())) }, same=fn(a, b) { a == b }, loc="src/sfpages/accounts.pion@stillfail")
   let windows = fn() { windows_now.get() }
+  let age_now = signals::computed(fn(_) { sfbase::quota_age(sfbase::profile_quota_of(quota())) }, same=fn(a, b) { a == b }, loc="src/sfpages/accounts.pion@stillfail")
+  let age = fn() { age_now.get() }
   let credits_now = signals::computed(fn(_) { settings::text(quota(), "creditsText") }, same=fn(a, b) { a == b }, loc="src/sfpages/accounts.pion@stillfail")
   let credits = fn() { credits_now.get() }
   let credits_note_now = signals::computed(fn(_) { if windows().length() == 0 { settings::opt_text(quota(), "detail").unwrap_or("") } else { "" } }, same=fn(a, b) { a == b }, loc="src/sfpages/accounts.pion@stillfail")
@@ -2132,6 +2134,17 @@ fn profile_quota_node(b : view::View, core : settings::Core, address : String, i
     sf::group_node(sec, fn(g) {
       // (a show round it, not a pick of nothing: a structure's box that made nothing still takes a list's gap, the
       // card's first row 2 lower than its padding where no allowance is shown)
+      // What was last read of one that cannot be read now: its dials grey, how long ago under them.
+      g.show(at_once=true, fn() { age() != "" }, fn(x) {
+        sf::block_node(x, fn(bl) {
+          sf::dials_node(bl, fn() { quota_dials_of(windows()) }, lines=2, loc="src/sfpages/accounts.pion@stillfail")
+          bl.box(fn(r) {
+            sf::style_node(r, fn() { pq_read_room() }, loc="src/sfpages/accounts.pion@stillfail")
+            sf::words_node(r, age, fn() { pq_read_words }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
+          }, loc="src/sfpages/accounts.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/accounts.pion@stillfail")
+      }, loc="src/sfpages/accounts.pion@stillfail")
       g.show(at_once=true, fn() { what() >= 0 }, fn(s) {
         s.pick(at_once=true, what, fn(x, w) {
           if w == 0 {
@@ -2383,9 +2396,16 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
   let pooled = fn() { profile_share_is_pooled(share()) }
   let shared = fn() { share() is Some(codec::Json::Object(_)) }
   let sharing = fn() { settings::is_doing(core, ["profile.share"], on) }
-  // (its station lets who may use it follow the workspace's whitelist: Overview `shareAllowAuto`; and it does)
-  let auto_ok = fn() { settings::flag(o(), "shareAllowAuto") }
-  let follows = fn() { settings::flag(share(), "allowAuto") }
+  // (its station lends by its stations' labels: Overview `shareSelector`; the selector it is shared by, or the
+  // whitelist's label's where it followed the whitelist from a station before selectors)
+  let sel_ok = fn() { settings::flag(o(), "shareSelector") }
+  let selector = fn() -> Option[codec::Json] {
+    match settings::field(share(), "selector") {
+      Some(codec::Json::Object(m)) => Some(codec::Json::Object(m))
+      _ => if settings::flag(share(), "allowAuto") { Some(share_whitelist_selector()) } else { Option::None }
+    }
+  }
+  let follows = fn() { selector() is Some(_) }
   let moving = fn() { settings::is_doing(core, ["profile.move"], on) }
   let busy_put = fn() { settings::is_doing(core, ["profile.put"], on) }
   let sid = fn() { settings::text(s(), "id") }
@@ -2536,18 +2556,17 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
   g.show(at_once=true, fn() { has_sharing() && !user() && !console_only() && !shareable() }, fn(x) {
     sf::link_row_node(x, fn() { sf::t("web-pages.profiles.share.switch") }, fn() { }, value=fn() { sf::t("web-pages.profiles.share.unsupported") }, note=fn() { if runs_here() { sf::t("web-pages.profiles.share.localNote") } else { sf::t("web-pages.profiles.share.unsupportedNote") } }, goes=false, loc="src/sfpages/accounts.pion@stillfail")
   }, loc="src/sfpages/accounts.pion@stillfail")
-  // Sharing is a choice of whom (未分享, 全部 station, 跟随工作区白名单, 指定 station), never a switch that opens a
+  // Sharing is a choice of whom (未分享, 全部 station, 按标签分享, 指定 station), never a switch that opens a
   // choice: one row says it and opens the pick, a first share's with its confirmation, one shared already's with
   // 停止分享 beside 完成.
   g.show(at_once=true, fn() { has_sharing() && !user() && !console_only() && shareable() }, fn(x) {
     sf::link_row_node(x, fn() { sf::t("web-pages.profiles.share.switch") }, fn() {
       if signals::untracked(shared) {
-        pick_stations(core, address, id, signals::untracked(stations), signals::untracked(sid), signals::untracked(allowed), follow=signals::untracked(follows), auto_ok=signals::untracked(auto_ok), stop=true, still_here=shared)
+        pick_stations(core, address, id, signals::untracked(stations), signals::untracked(sid), signals::untracked(allowed), selector?=signals::untracked(selector), sel_ok=signals::untracked(sel_ok), stop=true, still_here=shared)
       } else {
         let sub = signals::untracked(subscription)
         let claude = sub && settings::text(signals::untracked(p), "runtime") == "claude"
-        let can_auto = signals::untracked(auto_ok)
-        pick_stations(core, address, id, signals::untracked(stations), signals::untracked(sid), Option::None, initial=true, subscription=sub, claude=claude, follow=can_auto, auto_ok=can_auto)
+        pick_stations(core, address, id, signals::untracked(stations), signals::untracked(sid), Option::None, initial=true, subscription=sub, claude=claude, sel_ok=signals::untracked(sel_ok))
       }
     }, note=fn() {
       let host_unprotected = settings::flag(s(), "unprotected") || settings::field(s(), "safeModeBlock") is Some(codec::Json::Object(_))
@@ -2561,9 +2580,9 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
         if xid == sid() || target_unprotected == host_unprotected {
           return false
         }
-        if follows() {
-          share_on_whitelist(x)
-        } else {
+        match selector() {
+          Some(sel) => share_sel_matches(sel, x)
+          Option::None =>
           match allowed() {
             Option::None => true
             Some(a) => a.contains(xid)
@@ -2583,8 +2602,9 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
       if !shared() {
         return sf::t("web-pages.profiles.sharing.policy.unshared")
       }
-      if follows() {
-        return sf::t("web-pages.profiles.share.followAuto")
+      match selector() {
+        Some(sel) => return sf::t("web-pages.profiles.share.bySelectorValue", args=[("labels", share_selector_words(sel))])
+        Option::None => ()
       }
       match allowed() {
         Option::None => sf::t("web-pages.profiles.share.everyStation")

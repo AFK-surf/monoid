@@ -8,7 +8,13 @@ import "sqlite_ffi"
 
 pub fn has_search_match() -> Bool { sqlite_ffi::has_search_match() }
 
-let NEXT_CONN_SEQ : AtomicInt = AtomicInt::new(1)
+/// The last connection id given. 64 bits: one of 32 comes round in a process that opens connections for months, and what
+/// is kept by an old one's id would be taken for the new one's.
+let CONN_SEQ : Mutex[Array[Int64]] = Mutex::new([0L])
+
+fn next_conn_seq() -> Int64 {
+  CONN_SEQ.with_lock(fn(at : Array[Int64]) -> Int64 { at[0] = at[0] + 1L; at[0] })
+}
 
 pub let KEPT_MOST : Int = 256
 
@@ -278,6 +284,8 @@ pub struct Db {
   /// The word this connection was stopped on (`stop_on`): once said, no new statement starts here (only what closes a
   /// transaction), and SQLite gives up the one running at its next look.
   mut stop_word : Option[Ptr]
+  // (its handle may serve another job once closed: reuse.pion)
+  mut brief : Bool
   /// What every table's write generation counts beside its own (table_gen.pion): a write whose table is not known, a
   /// rollback, a backup or a close.
   mut any_table_gen : Int64
@@ -329,8 +337,11 @@ pub struct Db {
   mut pending_rig_adds_write : Bool
   mut committing_rig_adds : Bool
   mut pending_identities_write : Bool
+  mut pending_account_emails_write : Bool
   mut committing_identities : Bool
+  mut committing_account_emails : Bool
   mut read_snap_identities_gen : Option[Int]
+  mut read_snap_account_emails_gen : Option[Int]
   mut pending_session_paths_write : Bool
   mut committing_session_paths : Bool
   mut pending_sessions_conv_write : Bool
@@ -394,7 +405,7 @@ pub struct Db {
   /// Process-level file commit stamp tracking (file_stamp.pion).
   opened_file_key : Option[String]
   /// Process-unique connection id that never exposes `raw.handle` or sets `conn_has_untrusted_temp`.
-  conn_seq : Int
+  conn_seq : Int64
   mut conn_has_temp : Bool
   mut conn_has_untrusted_temp : Bool
   mut query_only : Bool
@@ -819,11 +830,21 @@ fn Db::errmsg(self : Db) -> String {
   decode_utf8_lossy_bytes(self.raw.errmsg_bytes())
 }
 
-fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlError] {
+// `kept`: an open connection to use and the key of the file it is on. It serves only where that is the file at `path`
+// both before and after: replaced since it was taken, it is closed and the one there now opened.
+fn open_db(path : String, extra_flags : Int, wait_ms : Int, kept~ : Option[(sqlite_ffi::Db, String)] = None) -> Result[Db, SqlError] {
   let key_before = file_stamp_key_for_path(path)
+  match kept {
+    Some((raw, key)) => if key_before != Some(key) {
+      let _ = raw.close()
+      return open_db(path, extra_flags, wait_ms)
+    }
+    None => ()
+  }
   let base_flags = sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_URI | sqlite_ffi::OPEN_NO_MUTEX
   let flags = extra_flags | base_flags
-  let initial_raw = match sqlite_ffi::Db::open(path, flags, busy_timeout_ms=wait_ms) {
+  let opened = match kept { Some((d, _)) => Ok(d); None => sqlite_ffi::Db::open(path, flags, busy_timeout_ms=wait_ms) }
+  let initial_raw = match opened {
     Ok(d) => d
     Err(e) => {
       let msg = decode_utf8_lossy_bytes(sqlite_ffi::errstr_bytes(e.code))
@@ -832,6 +853,10 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
   }
   let (raw, opened_key) = if extra_flags == 0 {
     let key_after = file_stamp_key_for_path(path)
+    if kept is Some(_) && key_after != key_before {
+      let _ = initial_raw.close()
+      return open_db(path, extra_flags, wait_ms)
+    }
     let k = if key_before == key_after { key_after } else { None }
     (initial_raw, k)
   } else if !file_stamp_eligible_path(path) {
@@ -894,6 +919,7 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     sticky: false,
     kept_most: KEPT_MOST,
     stop_word: None,
+    brief: false,
     any_table_gen: 0L,
     pending_outflow_chats_write: false,
     pending_mesh_announcements_write: false,
@@ -932,8 +958,11 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     pending_rig_adds_write: false,
     committing_rig_adds: false,
     pending_identities_write: false,
+    pending_account_emails_write: false,
     committing_identities: false,
+    committing_account_emails: false,
     read_snap_identities_gen: None,
+    read_snap_account_emails_gen: None,
     pending_session_paths_write: false,
     committing_session_paths: false,
     pending_sessions_conv_write: false,
@@ -975,7 +1004,7 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     usage_range_session: None,
     table_gens: Map::new(),
     opened_file_key: opened_key,
-    conn_seq: NEXT_CONN_SEQ.fetch_add(1),
+    conn_seq: next_conn_seq(),
     conn_has_temp: false,
     conn_has_untrusted_temp: false,
     query_only: false,
@@ -1030,6 +1059,7 @@ pub fn Db::attach(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
 /// Open or create a SQLite database (with OPEN_CREATE; supports `:memory:`).
 /// What other connections knew of a file once at `path` is let go (a file made again there may take its inode).
 pub fn Db::create(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
+  drop_brief(path=path)
   let db = open_db(path, sqlite_ffi::OPEN_CREATE, wait_ms)?
   shared_schema_forget_path(path)
   file_stamp_forget_path(path)
@@ -1047,6 +1077,7 @@ pub fn Db::attach_isolated(path : String, wait_ms : Int = 250) -> Result[Db, Sql
 
 /// Create or reopen a separate file, invalidating only its own schema and file stamp.
 pub fn Db::create_isolated(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
+  drop_brief(path=path)
   let db = open_db(path, sqlite_ffi::OPEN_CREATE, wait_ms)?
   db.isolated_shared_writes = true
   shared_schema_forget_path(path)
@@ -1066,8 +1097,10 @@ pub fn file_stat_of(path : String) -> Option[(String, Int64, Int64)] {
   sqlite_ffi::file_stat(path)
 }
 
-/// Unlinks a file if present; returns `true` when deleted or already absent.
+/// Unlinks a file if present; returns `true` when deleted or already absent. A connection kept on it for later jobs is
+/// closed first: Windows removes no file one is open on.
 pub fn unlink_file(path : String) -> Bool {
+  drop_brief(path=path)
   sqlite_ffi::unlink_file(path)
 }
 
@@ -1115,6 +1148,7 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     sticky: false,
     kept_most: KEPT_MOST,
     stop_word: None,
+    brief: false,
     any_table_gen: 0L,
     pending_outflow_chats_write: false,
     pending_mesh_announcements_write: false,
@@ -1153,8 +1187,11 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     pending_rig_adds_write: false,
     committing_rig_adds: false,
     pending_identities_write: false,
+    pending_account_emails_write: false,
     committing_identities: false,
+    committing_account_emails: false,
     read_snap_identities_gen: None,
+    read_snap_account_emails_gen: None,
     pending_session_paths_write: false,
     committing_session_paths: false,
     pending_sessions_conv_write: false,
@@ -1196,7 +1233,7 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     usage_range_session: None,
     table_gens: Map::new(),
     opened_file_key: None,
-    conn_seq: NEXT_CONN_SEQ.fetch_add(1),
+    conn_seq: next_conn_seq(),
     conn_has_temp: false,
     conn_has_untrusted_temp: false,
     query_only: false,
@@ -1263,7 +1300,7 @@ pub fn Db::handle_id(self : Db) -> Int64 {
 }
 
 /// Process-unique identifier for this `Db` instance without exposing `raw.handle` or disabling schema caching.
-pub fn Db::conn_token(self : Db) -> Int {
+pub fn Db::conn_token(self : Db) -> Int64 {
   self.conn_seq
 }
 
@@ -1281,6 +1318,7 @@ pub fn Db::close(self : Db) -> Unit {
   if self.closed {
     return
   }
+  let brief = self.brief_now()
   self.closed = true
   self.query_only = false
   self.tx_notes_pending.clear()
@@ -1291,7 +1329,7 @@ pub fn Db::close(self : Db) -> Unit {
   self.kept.drop_all()
   self.schema.forget()
   self.forget_cols()
-  let _ = self.raw.close()
+  if !brief || !keep_brief(self.raw, self.opened_file_key) { let _ = self.raw.close() }
   // A short-lived reader has no writes to publish. Invalidate only outstanding writes on close.
   self.publish_shared_writes()
   self.end_opened_view_commit()
@@ -1307,7 +1345,9 @@ pub fn Db::close(self : Db) -> Unit {
   self.read_snap_thread_project_gen = None
   self.end_rig_adds_commit()
   self.end_identities_commit()
+  self.end_account_emails_commit()
   self.read_snap_identities_gen = None
+  self.read_snap_account_emails_gen = None
   self.end_session_paths_commit()
   self.end_sessions_conv_commit()
   self.end_profile_status_commit()
@@ -1380,6 +1420,21 @@ pub fn Db::identities_cache_gen(self : Db) -> Option[Int] {
   }
   match self.read_snap_identities_gen {
     Some(g) => if !identities_committing() && identities_write_gen() == g { Some(g) } else { None }
+    None => None
+  }
+}
+
+/// The `account_emails` generation (`account_emails_write_gen`) a cache may be read or kept under on this
+/// connection now, matching `answers_cache_gen` for both autocommit and `sql_db` read snapshots.
+pub fn Db::account_emails_cache_gen(self : Db) -> Option[Int] {
+  if self.closed || self.sticky || self.stop_said() || self.path == "" || self.path == ":memory:" || self.path.starts_with("file:") || self.schema.dirty {
+    return None
+  }
+  if self.raw.autocommit() {
+    return account_emails_cache_gen()
+  }
+  match self.read_snap_account_emails_gen {
+    Some(g) => if !account_emails_committing() && account_emails_write_gen() == g { Some(g) } else { None }
     None => None
   }
 }
@@ -1522,6 +1577,7 @@ pub fn Db::rest(self : Db) -> Unit {
   }
   self.kept.drop_all()
   let _ = self.raw.rest()
+  rest_brief()
 }
 
 /// What `has_column` kept let go (a backup replacing the schema whole, or the connection closing).
@@ -1667,7 +1723,9 @@ pub fn Db::backup_from_template(self : Db, src : BackupTemplate) -> Result[Unit,
 }
 
 fn Db::backup_from_raw(self : Db, src : sqlite_ffi::Db) -> Result[Unit, SqlError] {
+  if self.path != "" { drop_brief(path=self.path) }
   self.conn_has_untrusted_temp = true
+  self.brief = false
   if self.iter_depth > 0 {
     return Err(sql_error(21, "backup while a cursor is stepping on this connection"))
   }
@@ -1753,6 +1811,11 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
         None => true
       }
       if identities { self.begin_identities_commit() }
+      let account_emails = match sql_write_target_table(sql) {
+        Some(tbl) => tbl == "account_emails"
+        None => true
+      }
+      if account_emails { self.begin_account_emails_commit() }
       let session_paths = match sql_write_target_table(sql) {
         Some(tbl) => session_paths_write_touches(tbl, sql)
         None => true
@@ -1814,6 +1877,7 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
     if self.pending_thread_project_write { self.begin_thread_project_commit() }
     if self.pending_rig_adds_write { self.begin_rig_adds_commit() }
     if self.pending_identities_write { self.begin_identities_commit() }
+    if self.pending_account_emails_write { self.begin_account_emails_commit() }
     if self.pending_session_paths_write { self.begin_session_paths_commit() }
     if self.pending_sessions_conv_write { self.begin_sessions_conv_commit() }
     if self.pending_profile_status_write { self.begin_profile_status_commit() }
@@ -1894,6 +1958,8 @@ fn Db::conn_pragmas(self : Db, sql : String) -> Result[Unit, SqlError] {
   if self.sticky || self.stop_said() {
     return Err(preempted_error())
   }
+  // (settings another job must not find)
+  self.brief = false
   // (told the query observer as `Db::exec` tells it: a test's account of what ran)
   match self.observer {
     Some(cb) => cb(sql, [], 0, 0)
@@ -1930,14 +1996,17 @@ pub fn Db::set_cache_size_kib(self : Db, kib : Int) -> Result[Unit, SqlError] {
   self.conn_pragmas("PRAGMA cache_size = -" + kib.to_string())
 }
 
-/// During station handover, skip close checkpoints across all connections in this process.
+/// During station handover, skip close checkpoints across all connections in this process, none kept for later jobs from
+/// then on. `false` puts back the checkpoints alone: keeping begins again as the station starts (`set_brief_refused`).
 pub fn set_no_ckpt_on_close_all(enable : Bool) -> Unit {
   sqlite_ffi::set_no_ckpt_on_close_all(enable)
+  if enable { set_brief_refused(true) }
 }
 
 /// Skip the last connection's synchronous WAL checkpoint. The next opener can read the committed frames.
 pub fn Db::set_no_ckpt_on_close(self : Db, enable : Bool) -> Bool {
   if self.closed { return false }
+  self.brief = false
   self.raw.set_no_ckpt_on_close(enable)
 }
 
@@ -2082,7 +2151,7 @@ fn Db::prepared(self : Db, sql : String, params : Array[base_codec::Json]) -> Re
   if self.sticky || self.stop_said() {
     return Err(preempted_error())
   }
-  if !self.conn_has_untrusted_temp && pragma_taints_untrusted_temp(sql) { self.conn_has_untrusted_temp = true }
+  if (self.brief || !self.conn_has_untrusted_temp) && pragma_taints_untrusted_temp(sql) { self.conn_has_untrusted_temp = true; self.brief = false }
   // Some PRAGMAs take effect during prepare, even if binding then fails.
   if self.query_only && sql_starts(sql, "pragma") { let _ = self.before_pragma(sql) }
   let kept = match self.kept.take(sql) {
@@ -2209,7 +2278,7 @@ fn Db::prepared_args(self : Db, sql : String, params : Array[SqlArg]) -> Result[
   if self.sticky || self.stop_said() {
     return Err(preempted_error())
   }
-  if !self.conn_has_untrusted_temp && pragma_taints_untrusted_temp(sql) { self.conn_has_untrusted_temp = true }
+  if (self.brief || !self.conn_has_untrusted_temp) && pragma_taints_untrusted_temp(sql) { self.conn_has_untrusted_temp = true; self.brief = false }
   if self.query_only && sql_starts(sql, "pragma") { let _ = self.before_pragma(sql) }
   let kept = match self.kept.take(sql) {
     Some(k) => k
@@ -3332,6 +3401,7 @@ pub fn Db::read_snapshot_err[T, E](
   let snap_gen = if was_auto { capture_opened_view_gens() } else { None }
   let answers_gen = if was_auto { capture_answers_gen() } else { None }
   let identities_gen = if was_auto { identities_cache_gen() } else { None }
+  let account_emails_gen = if was_auto { account_emails_cache_gen() } else { None }
   let thread_project_gen = if was_auto { capture_thread_project_gens() } else { None }
   let outflow_gen = if was_auto { capture_outflow_gen() } else { None }
   let usage_gen = if was_auto { capture_usage_15m_gens() } else { None }
@@ -3346,6 +3416,7 @@ pub fn Db::read_snapshot_err[T, E](
   self.read_snap_opened_gen = snap_gen
   self.read_snap_answers_gen = answers_gen
   self.read_snap_identities_gen = identities_gen
+  self.read_snap_account_emails_gen = account_emails_gen
   self.read_snap_thread_project_gen = thread_project_gen
   self.read_snap_outflow_gen = outflow_gen
   self.read_snap_usage_gen = usage_gen
@@ -3357,6 +3428,7 @@ pub fn Db::read_snapshot_err[T, E](
   self.read_snap_opened_gen = None
   self.read_snap_answers_gen = None
   self.read_snap_identities_gen = None
+  self.read_snap_account_emails_gen = None
   self.read_snap_thread_project_gen = None
   self.read_snap_outflow_gen = None
   self.read_snap_usage_gen = None
@@ -3625,6 +3697,7 @@ pub fn Db::read_snapshot_within[T](self : Db, b : Budget, f : () -> T) -> Within
   let snap_gen = capture_opened_view_gens()
   let answers_gen = capture_answers_gen()
   let identities_gen = identities_cache_gen()
+  let account_emails_gen = account_emails_cache_gen()
   let thread_project_gen = capture_thread_project_gens()
   let outflow_gen = capture_outflow_gen()
   let usage_gen = capture_usage_15m_gens()
@@ -3638,6 +3711,7 @@ pub fn Db::read_snapshot_within[T](self : Db, b : Budget, f : () -> T) -> Within
   self.read_snap_opened_gen = snap_gen
   self.read_snap_answers_gen = answers_gen
   self.read_snap_identities_gen = identities_gen
+  self.read_snap_account_emails_gen = account_emails_gen
   self.read_snap_thread_project_gen = thread_project_gen
   self.read_snap_outflow_gen = outflow_gen
   self.read_snap_usage_gen = usage_gen
@@ -3647,6 +3721,7 @@ pub fn Db::read_snapshot_within[T](self : Db, b : Budget, f : () -> T) -> Within
   self.read_snap_opened_gen = None
   self.read_snap_answers_gen = None
   self.read_snap_identities_gen = None
+  self.read_snap_account_emails_gen = None
   self.read_snap_thread_project_gen = None
   self.read_snap_outflow_gen = None
   self.read_snap_usage_gen = None
@@ -3846,7 +3921,7 @@ fn is_drop_temp_table_sql(sql : String) -> Bool {
 // Once arbitrary DDL or an attachment was possible, never trust this handle
 // again, even across rollback. SQLite calls ATTACH and some PRAGMAs readonly.
 fn Db::note_snapshot_sql(self : Db, sql : String, readonly : Bool) -> Bool {
-  if self.conn_has_untrusted_temp { return false }
+  if self.conn_has_untrusted_temp && !self.brief { return false }
   if readonly && (sql_starts(sql, "select") || sql_starts(sql, "with")) && !sql.contains(";") { return false }
   if is_tx_control_sql(sql) || sql == "ROLLBACK" { return false }
   if !self.query_only && ((sql_starts(sql, "create") && is_pure_temp_table_as_select_sql(sql)) ||
@@ -3859,6 +3934,7 @@ fn Db::note_snapshot_sql(self : Db, sql : String, readonly : Bool) -> Bool {
     if !lower.contains("temp") && !lower.contains("attach") { return false }
   }
   self.conn_has_untrusted_temp = true
+  self.brief = false
   false
 }
 

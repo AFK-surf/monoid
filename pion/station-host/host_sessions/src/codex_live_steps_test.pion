@@ -29,7 +29,7 @@ fn cls_make_input(
   let inbox = match inbox_res { Ok(m) => m; Err(e) => panic(e) }
   RunnerInput::{
     compact: false,
-    data: "", data_slot: data_slot_of(""),
+    data: "", mid_turn_waits: None,
     profile_home: "",
     mcp_url: "",
     credential: credential,

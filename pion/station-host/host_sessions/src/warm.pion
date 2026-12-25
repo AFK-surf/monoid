@@ -222,6 +222,7 @@ fn run_agy_spawn_retries(
   probe_no_catalog : () -> Option[String],
   sep~ : String = "",
   retry_ms~ : Array[Int] = AGY_CATALOG_RETRY_MS.to_array(),
+  leaving~ : RenewalStop = STATION_RENEWALS,
 ) -> (Result[Unit,String], Bool, WarmTurn) {
   let max_attempts = if spec.runtime is Agy { retry_ms.length() + 1 } else { 1 }
   let mut attempt = 0
@@ -246,7 +247,7 @@ fn run_agy_spawn_retries(
           final_res = (Err(warm_unstarted_stop_reason(is_leaving())), ex, retry_turn)
           break
         }
-        if bridge_session_lost(e) && bridge_resumed(base,retry_turn.input) != "" {
+        if bridge_goes_afresh(e, leaving) && bridge_resumed(base,retry_turn.input) != "" {
           active_turn = retry_turn
           on_retry(attempt,bridge_open_said(e),0,attempt_spec,ex)
           base = bridge_spec_afresh(base,retry_turn.input.resume,next_id())
@@ -289,7 +290,7 @@ fn warm_unstarted_stop_reason(leaving : Bool) -> String {
 }
 
 fn warm_queued_drain_reason(leaving : Bool) -> String {
-  if leaving { "station stopped" } else { "runner closed" }
+  if leaving { "station stopped" } else { RUNNER_CLOSED }
 }
 
 fn warm_attach_cancel_error(raw : String, leaving : Bool) -> String {
@@ -310,9 +311,12 @@ fn warm_session_run(
   close_link : () -> Bool,
   retry_open~ : Bool = false,
   stamp~ : String = "",
+  leaving~ : RenewalStop = STATION_RENEWALS,
+  broken~ : () -> Bool = fn() -> Bool { false },
 ) -> (WarmSessionResult, Bool, Bool) {
   let mut unstarted : Option[WarmTurn] = Some(first)
   let mut first_turn = true
+  let mut closed : Option[Bool] = None
   while !host_runtime::cancelled(stop) {
     let t = match unstarted {
       Some(req) => {
@@ -337,7 +341,7 @@ fn warm_session_run(
         return (WarmSessionResult::RetryOpen(e, t), false, exited)
       }
       // (its conversation will not open: once more in a new one, bridge_session.pion; never once its prompt was written)
-      Err(e) if first_turn && bridge_session_lost(e) && !(agent.leavable)() && !host_runtime::cancelled(stop) && !host_runtime::cancelled(leave) => {
+      Err(e) if first_turn && bridge_goes_afresh(e, leaving) && !(agent.leavable)() && !host_runtime::cancelled(stop) && !host_runtime::cancelled(leave) => {
         let _ = (agent.close)(false)
         let exited = close_link()
         return (WarmSessionResult::RetryOpen(e, t), false, exited)
@@ -365,6 +369,18 @@ fn warm_session_run(
           None => ()
         }
       }
+    }
+    // (its connection broken, nothing more is said to this runner, however whole the reply. It is closed first, as a
+    // Claude Code's is that goes with its turn or whose slot was told to close, so that the end says whether the process is
+    // over: what it was not said to have read is given again by that, written_held.pion. One not seen to be has its slot go
+    // with the turn's end.)
+    if (broken() || ((error.is_some() || host_runtime::cancelled(stop)) && agent.idle.is_some())) && !host_runtime::cancelled(leave) {
+      host_runtime::cancel(stop)
+      let _ = (agent.close)(false)
+      let exited = close_link()
+      closed = Some(exited)
+      let _ = t.input.report(if exited { Request::Ended(t.input.key,t.input.turn,error,kind) } else { Request::LostEnded(t.input.key,t.input.turn,stamp,error,kind) })
+      break
     }
     let posted = t.input.report(Request::Ended(t.input.key,t.input.turn,error,kind))
     if !posted || error.is_some() { break }
@@ -397,6 +413,7 @@ fn warm_session_run(
       None => break
     }
   }
+  match closed { Some(exited) => return (WarmSessionResult::Done(Ok(())), false, exited); None => () }
   let left = host_runtime::cancelled(leave) && (agent.leavable)() && !had_unstarted_turn
   let said = (agent.close)(left)
   if left { let _ = told.send(said) }
@@ -513,6 +530,7 @@ fn warm_session(w : World, stamp : String, link : RunnerSocket, stop : host_runt
     fn() -> Bool { link.close(w) },
     retry_open=retry_open,
     stamp=stamp,
+    broken=fn() -> Bool { link.broke.is_some() },
   )
   wait.close(w)
   if bg_exit_fd >= 0 { tcp_close(w,bg_exit_fd) }

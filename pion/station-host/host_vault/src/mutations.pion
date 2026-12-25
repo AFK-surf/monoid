@@ -9,9 +9,8 @@ import "station_sys"
 import "station_vault"
 import "vault"
 
-// secret_save / secret_describe / secret_delete request creation for both
-// plain library and security-mode encrypted vaults (aligned with
-// station/src/vault/secrets.ts and client/core-ts/src/views/vault.ts).
+// secret_save / secret_describe / secret_delete request creation for both plain library and security-mode encrypted
+// vaults (aligned with station/src/vault/secrets.ts and client/core-ts/src/views/vault.ts).
 
 pub struct MutationCard {
   pub request_id : String
@@ -67,7 +66,7 @@ fn valid_mode_for_kind(kind : String, mode : String) -> Bool {
   match kind {
     "token" => mode == "env" || mode == "proxy"
     "login" => mode == "env" || mode == "proxy" || mode == "browser"
-    "ssh_key" => mode == "ssh"
+    "ssh_key" => mode == "ssh" || mode == "env"
     "file" => mode == "file"
     "browser" => mode == "browser"
     _ => false
@@ -261,8 +260,8 @@ fn resolve_encrypted_vault_id(
 }
 
 // Seals staged plaintext fields to all eligible & lock-verified device box certs of the owner
-// (secrets.ts `#certsOf` + `#sealTo` + `saveContext`). In security mode (`genesis` set) it fails closed with none;
-// outside it, none yet is none: the app turns their vault on and it is sealed as a certificate comes (`boxed_in_db`).
+// (secrets.ts `#certsOf` + `#sealTo` + `saveContext`): to none where their vault is not turned on yet. Such a save
+// waits in memory alone, its card offering to turn it on, and is sealed as a certificate comes (`boxed_in_db`).
 fn seal_save_for_devices(
   tx : sql_db::Db,
   ws : String,
@@ -273,16 +272,15 @@ fn seal_save_for_devices(
   allowed_devices : Array[String],
   allowed_pairs : Option[Map[String, Bool]] = None,
 ) -> Result[Array[base_codec::Json], GrantError] {
-  let strict = lock_state.genesis != ""
-  if allowed_devices.length() == 0 {
-    if !strict { return Ok([]) }
-    return Err(Refused(409, "no app device is registered for this owner in the workspace lock"))
-  }
-  let rows = match tx.all("SELECT device, body FROM vault_box_signers WHERE ws=? ORDER BY device, signer", [text(ws)]) {
-    Ok(rs) => rs
-    Err(_) => {
-      if !strict { return Ok([]) }
-      return Err(Refused(409, "no device encryption key is set up for this workspace in security mode"))
+  if allowed_devices.length() == 0 || !tx.has_schema("table", "vault_box_signers").unwrap_or(false) { return Ok([]) }
+  // (their devices' alone, in order: never a look over every other person's)
+  let devs = allowed_devices.copy()
+  devs.sort()
+  let rows : Array[Map[String, base_codec::Json]] = []
+  for d in devs {
+    match tx.all("SELECT device, body FROM vault_box_signers WHERE ws=? AND device=? ORDER BY signer", [text(ws), text(d)]) {
+      Ok(rs) => { for r in rs { rows.push(r) } }
+      Err(_) => return Err(Storage)
     }
   }
   let aad = "stillfail-vault-save/1\x00" + ws + "\x00" + req_id
@@ -291,7 +289,6 @@ fn seal_save_for_devices(
   let seen_pairs : Array[String] = []
   for r in rows {
     let dev = row_text(r, "device")
-    if !allowed_devices.contains(dev) { continue }
     let body = match base_codec::json_parse(row_text(r, "body")) { Ok(j) => j; Err(_) => continue }
     if field(body, "ws") != ws || field(body, "device") != dev { continue }
     let form_body = station_rules_bridge::base_to_form(body)
@@ -324,9 +321,6 @@ fn seal_save_for_devices(
       ("box", text(box_key)),
       ("secret", text(ct)),
     ]))
-  }
-  if sealed.length() == 0 && strict {
-    return Err(Refused(409, "no lock-verified device encryption key is registered for this owner in security mode; set up a device box key or call secret_save without a value so they can type it in"))
   }
   Ok(sealed)
 }
@@ -384,13 +378,13 @@ pub fn request_save_in_db(
     "x25519:" + crypto::bytes_to_hex(pub_b)
   }
   let mut kept_sub = ""
-  let run_save_tx = fn() -> Result[String, GrantError] {
-    db.tx_err(fn(tx : sql_db::Db) -> Result[String, GrantError] {
+  let run_save_tx = fn() -> Result[(String, String), GrantError] {
+    db.tx_err(fn(tx : sql_db::Db) -> Result[(String, String), GrantError] {
       let session = authenticate(tx, caller, home)?
       let starter = listing_owner(tx, session, field(args,"person"))?
-      if expected_owner != "" && starter != expected_owner { return Err(Refused(409,"the chat's owner changed")) }
+      if expected_owner != "" && starter != expected_owner { return Err(Refused(409,"This chat's owner or workspace changed; nothing was kept.")) }
       if starter == "" {
-        return Err(Refused(403, "No one started this chat who could keep a credential."))
+        return Err(Refused(403, NO_ONE_TO_KEEP_FOR))
       }
       if is_platform_starter(starter) {
         return Err(Refused(403, PLATFORM_STARTER_UNKNOWN))
@@ -498,12 +492,12 @@ pub fn request_save_in_db(
       match note_request_email(tx, caller.workspace, account, starter) { Ok(_) => (); Err(_) => return Err(Storage) }
       let sql = "INSERT INTO vault_requests(ws,id,session,status,body) VALUES(?1,?2,?3,'pending',?4)"
       match write_request(tx, sql, [text(caller.workspace), text(req_id), text(session), text(base_codec::json_stringify(base_codec::json_obj(body_pairs)))]) {
-        Ok(1) => Ok(starter)
+        Ok(1) => Ok((starter, vault_id))
         _ => Err(Storage)
       }
     }, storage)
   }
-  let owner = match held {
+  let (owner, vault_id) = match held {
     Some(mu) => {
       // Hold `held` across freeze check, DB INSERT, `Pending` box registration, and `unsaved_put`
       // so every pre-snapshot save is guaranteed inside `carried_json()` and every post-snapshot
@@ -517,7 +511,7 @@ pub fn request_save_in_db(
           Err(Refused(503, "station handover in progress"))
         } else {
           match run_save_tx() {
-            Ok(starter) => {
+            Ok((starter, vault)) => {
               match req_box_priv {
                 Some(priv) => entries.set(held_key(caller.workspace, req_id), Held::Pending(priv.to_string(), now + 86400L))
                 None => ()
@@ -525,7 +519,7 @@ pub fn request_save_in_db(
               if !is_typed {
                 unsaved_put(unsaved, caller.workspace, req_id, base_codec::json_stringify(staged_fields), owner=starter, sub=kept_sub)
               }
-              Ok(starter)
+              Ok((starter, vault))
             }
             Err(e) => Err(e)
           }
@@ -537,11 +531,11 @@ pub fn request_save_in_db(
         Some(f) if f.load() != 0 => return Err(Refused(503, "station handover in progress"))
         _ => ()
       }
-      let starter = run_save_tx()?
+      let (starter, vault) = run_save_tx()?
       if !is_typed {
         unsaved_put(unsaved, caller.workspace, req_id, base_codec::json_stringify(staged_fields), owner=starter, sub=kept_sub)
       }
-      starter
+      (starter, vault)
     }
   }
   let primary_mode = if modes.length() > 0 { modes[0] } else { "env" }
@@ -591,8 +585,13 @@ pub fn request_save_in_db(
     card_json: base_codec::json_stringify(card),
     reply_text: if oauth != "" {
       "Asked " + owner + " to sign in to Slack for 「" + name + "」 (request " + req_id + "): its card has them sign in on Slack's own page in the still.fail app, and their own token goes into their vault as they do, never to you."
+    } else if is_typed {
+      // non-ui: told to the agent
+      "Asked " + owner + " to type 「" + name + "」 in (request " + req_id + "): its card has a field for it, and what they type goes into their vault as they approve it in the still.fail app (turning their vault on first where it is not), never to you." // brand: told to the agent
     } else {
-      "Asked " + owner + " to save 「" + name + "」 (request " + req_id + "); the card is in your chat for approval in the still.fail app."
+      // non-ui: told to the agent
+      "Asked to keep 「" + name + "」 (request " + req_id + "); the card is in your chat for " + owner + ", who approves it in the still.fail app." // brand: told to the agent
+      + (if vault_id != "" { "" } else { " Their vault is not turned on yet: the card lets them turn it on in the still.fail app, and then keep it." }) // brand: told to the agent
     },
   })
 }
@@ -795,7 +794,7 @@ pub fn VaultDoor::prepare_save(
     let session = authenticate(db, caller, home)?
     let starter = listing_owner(db, session, person)?
     if starter == "" {
-      return Err(Refused(403, "No one started this chat who could keep a credential."))
+      return Err(Refused(403, NO_ONE_TO_KEEP_FOR))
     }
     if is_platform_starter(starter) {
       return Err(Refused(403, PLATFORM_STARTER_UNKNOWN))
@@ -832,7 +831,7 @@ pub fn VaultDoor::owner_for_save(self : VaultDoor, caller : Caller, home : Strin
   match listed {
     Ok(owner) if owner != "" && !is_platform_starter(owner) => Ok(owner)
     Ok(owner) if is_platform_starter(owner) => Err(PLATFORM_STARTER_UNKNOWN)
-    Ok(_) => Err("No one started this chat who could keep a sign-in.")
+    Ok(_) => Err(NO_ONE_TO_KEEP_FOR)
     Err(why) => Err(grant_error(why))
   }
 }

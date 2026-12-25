@@ -124,7 +124,7 @@ async function scenario(n) {
         STILLFAIL_RELEASE_KEYS: raw.toString("base64"), NO_PROXY: "127.0.0.1", no_proxy: "127.0.0.1", TEST_ORIGIN: origin,
         STILLFAIL_LAUNCHER_TIMES: n === 5
           ? "backoff=10,backoff_max=20,stable=200,heal_backoff=50,heal_backoff_max=160,heal_retry=500,heal_retry_max=2000"
-          : "backoff=10,backoff_max=20,stable=30,heal_backoff=50,heal_backoff_max=160" },
+          : "backoff=10,backoff_max=20,stable=30,heal_backoff=50,heal_backoff_max=160,heal_retry=600000" },
     });
     assert(child.pid > 1);
     child.stderr.on("data", b => { log += b; });

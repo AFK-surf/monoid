@@ -15,13 +15,9 @@ import "view"
 // the main chat and says so. An outdated root station or a preview that fails leaves the sub-chats alone, said so.
 
 ///|
-/// The confirm before `it` (an archived row: `station`, `session`, `title`, `hasOpened`) is deleted: `title` and `words`
+/// The confirm before `item` (an archived row: its `station`, `session`, `title`, `has_opened`) is deleted: `title` and `words`
 /// the dialog's, `call` how the page asks the core, `run` what deletes it given the call's params (`station`, `key`,
 /// and with its sub-chats `cascade`, `targets`, and `keptByPreview` when preview saw blockers).
-pub fn archive_delete_confirm(it : codec::Json, title : String, words : String, call : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit, run : (codec::Json) -> Unit) -> Unit {
-  archive_delete_confirm_item(archive_item_of_json(it), title, words, call, run)
-}
-
 pub fn archive_delete_confirm_item(item : core_bus::TypedArchiveItem, title : String, words : String, call : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit, run : (codec::Json) -> Unit) -> Unit {
   let station = item.station
   let key = item.session

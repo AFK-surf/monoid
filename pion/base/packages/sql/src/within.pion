@@ -121,6 +121,42 @@ pub fn Sql::all_within(self : Sql, b : Budget, sql : String, params : Array[base
   }
 }
 
+struct GivenWay {
+  mut preempted : Bool
+}
+
+/// `read`, each read it asks of this handle outside any transaction given up where the app's messages come to wait
+/// (`give_way`), and whether one was. A read given up answers its caller an error as any failed one does, so a caller
+/// may take it as nothing found: where one was, nothing `read` answered or kept may be used. A read inside a
+/// transaction (a pending commit's too) and every write run as ever.
+pub fn Sql::giving_way[T](self : Sql, read : () -> T) -> (T, Bool) {
+  let outer = self.given_way
+  let way = GivenWay::{ preempted: false }
+  self.given_way = Some(way)
+  let got = read()
+  self.given_way = outer
+  if way.preempted && outer is Some(o) { o.preempted = true }
+  (got, way.preempted)
+}
+
+/// The budget a read asked now runs under: none but within `giving_way`, and none inside a transaction.
+fn Sql::read_budget(self : Sql) -> Option[Budget] {
+  if self.given_way.is_none() || self.soon_open || self.tx_open || self.savepoint_depth > 0 { return None }
+  Some(budget(give_way=true))
+}
+
+/// Whether `e` says the shell runs no budget here (a transaction this handle was not told of): the read runs without.
+fn read_refused(e : shell::ShellError) -> Bool {
+  e.message.starts_with(shell::ASK_REFUSED)
+}
+
+/// Whether a read that ran under `b` was given up (`e`): noted for `giving_way`, and no failure of the database.
+fn Sql::read_gave_way(self : Sql, b : Option[Budget], e : shell::ShellError) -> Bool {
+  if b.is_none() || !e.message.starts_with(shell::ASK_PREEMPTED) { return false }
+  match self.given_way { Some(way) => way.preempted = true; None => () }
+  true
+}
+
 /// One write under budget `b`, outside any transaction (its pending commit settled first).
 pub fn Sql::run_within(self : Sql, b : Budget, sql : String, params : Array[base_codec::Json] = []) -> Within[Int] {
   if self.read_only {

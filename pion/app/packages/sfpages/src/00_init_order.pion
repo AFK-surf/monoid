@@ -2588,7 +2588,6 @@ fn column_edge_room() -> ui::Style {
 }
 
 // origin: experimental.mbt:5:1:37:35
-let AGY_FILE_INPUT_KEY : String = "agyFileInput"
 
 // origin: feedback_replies.mbt:41:1:48:67
 let feedback_fields : collections::OrderedMap[String, ui::Field] = collections::ordered_map_new()
@@ -4672,6 +4671,18 @@ fn job_last_press() -> ui::Style {
   // chevron on its words' first line, its last line of output under both)
   style_kept("job_last_press", fn() {
     ui::style(row=true, w=.Full, align=.AFirstLine, gap=.S2, py=.S2, px=.S2, mt=.S1, radius=.Exact(paint::concentric(sf::card_corner, ui::Space::px(.S1_5)))).then(sf::outset_start(8.0)).then(sf::outset_end(8.0))
+  })
+}
+
+/// Across a panel's foot: nothing under it, its ground from the hairline to the foot and out past the panel's padding (16)
+/// to its sides, what it says where it is in a sheet (12 under the hairline, 14 over the foot).
+fn job_last_foot_across() -> ui::Style {
+  css_kept("w=Full")
+}
+
+fn job_last_press_across() -> ui::Style {
+  style_kept("job_last_press_across", fn() {
+    ui::style(row=true, w=.Full, align=.AFirstLine, gap=.S2, pt=.S3, pb=.S3_5, px=.S4).then(sf::outset_start(16.0)).then(sf::outset_end(16.0))
   })
 }
 
@@ -7096,6 +7107,10 @@ let pl_logo : Double = 18.0
 
 // origin: profiles_list.mbt:1622:1:28:28
 let pl_dot_side : Double = 6.0
+
+// (what stands at the end of an account's first line, by key: its chips' age, its state's dot)
+let pl_end_age : Int = 0
+let pl_end_dot : Int = 1
 
 // origin: profiles_list.mbt:1626:1:26:26
 let pl_drop_plan : Int = 1
@@ -9933,6 +9948,9 @@ let settings_words_profiles : String = "模型 账号 额度 配额 订阅 Claud
 let settings_words_memory : String = "技能 提示词 规则 知识库 memory skill MEMORY.md AGENTS.md prompt"
 
 // origin: settings_list.mbt:842:1:40:40
+// non-ui: settings search keywords
+let settings_words_members : String = "成员 邀请 角色 添加成员 移除 团队 同事 member people invite role teammate"
+
 let settings_words_progress : String = "进度 汇报 提醒 间隔 强度 等待 运行中 progress report remind interval working"
 
 // origin: settings_list.mbt:845:1:41:41
@@ -9977,7 +9995,7 @@ let settings_words_network : String = "网络 同步 工作区 省电 耗电 流
 let settings_words_files : String = "缓存 存储 空间 清理 磁盘 下载 文件 cache storage disk space clean clear download"
 
 // origin: settings_list.mbt:878:1:44:44
-let settings_words_experimental : String = "实验 预览 测试开关 Beta Labs experimental preview feature flag Antigravity agy 文件传参 Pion 核心 core"
+let settings_words_experimental : String = "实验 预览 测试开关 Beta Labs experimental preview feature flag Pion 核心 core" // non-ui: search words
 
 // origin: settings_list.mbt:881:1:37:37
 let settings_words_about : String = "版本 更新 升级 日志 隐私 条款 诊断 about version update upgrade changelog privacy terms log"
@@ -17732,7 +17750,14 @@ let sp_col_mem_w : Double = 68.0
 let sp_col_disk_w : Double = 62.0
 
 // origin: station_picker_node.mbt:29:1:29:29
-let sp_col_net_w : Double = 116.0
+// (the longest a region is named and a round trip of four figures: "法兰克福中继 9999 ms", "Cloudflare relay 9999 ms")
+let sp_col_net_w : Double = 156.0
+
+// (what it gives way down to where the table is narrow, the name of the way cut, never the round trip, before a station's
+// own name has less than sp_col_name_keeps)
+let sp_col_net_least : Double = 116.0
+
+let sp_col_name_keeps : Double = 150.0
 
 // origin: station_picker_node.mbt:32:1:29:29
 let sp_mark_size : Double = 16.0

@@ -1,0 +1,80 @@
+import "base_codec"
+import "lock"
+import "sql_db"
+import "station_rules_bridge"
+import "station_vault"
+
+// A certificate kept whose person's waiting saves could not be sealed to it, the store being busy (secrets.ts
+// `#queueRebox`): its device sends it no more, finding it here, so the station tries again by itself, or the secret
+// could never be approved from that device. One a (workspace, device, signer), the certificate read anew each time and
+// held to the lock as it is then.
+
+struct ReboxLater {
+  data : String
+  station : String
+  ws : String
+  device : String
+  signer : String
+}
+
+let REBOX_LATER_FIRST_MS : Int64 = 250L
+let REBOX_LATER_MOST_MS : Int64 = 30000L
+
+fn VaultActor::rebox_later(self : VaultActor, data : String, station : String, cert : base_codec::Json) -> Unit {
+  let ws = field(cert, "ws")
+  let device = field(cert, "device")
+  let signer = match base_codec::json_get(cert, "sig") { Some(s) => field(s, "key"); None => "" }
+  self.handover.reboxes.with_lock(fn(later) {
+    later.set(ws + "\x00" + device + "\x00" + signer, ReboxLater::{ data, station, ws, device, signer })
+  })
+  let _ = self.handover.rebox_wake.try_send(true)
+}
+
+// Each certificate waiting tried once: whether none is left.
+fn VaultActor::rebox_now(self : VaultActor, db : sql_db::Db, lock_for : (ReboxLater) -> Option[lock::LockState]) -> Bool {
+  let due : Array[(String, ReboxLater)] = []
+  self.handover.reboxes.with_lock(fn(later) {
+    for key in later.keys() { due.push((key, later[key])) }
+    later.clear()
+  })
+  let left : Array[(String, ReboxLater)] = []
+  for d in due {
+    let (_, x) = d
+    let l = match lock_for(x) { Some(l) => l; None => { left.push(d); continue } }
+    let row = match db.first("SELECT body FROM vault_box_signers WHERE ws=? AND device=? AND signer=?", [text(x.ws), text(x.device), text(x.signer)]) {
+      Ok(Some(r)) => r
+      Ok(None) => continue
+      Err(_) => { left.push(d); continue }
+    }
+    let cert = match base_codec::json_parse(row_text(row, "body")) { Ok(c) => station_rules_bridge::base_to_form(c); Err(_) => continue }
+    if station_vault::cert_ok_for_lock(l, cert) && !self.boxed_in_db(db, l, cert) { left.push(d) }
+  }
+  self.handover.reboxes.with_lock(fn(later) {
+    for d in left { if !later.contains(d.0) { later.set(d.0, d.1) } }
+    later.length() == 0
+  })
+}
+
+// Waits for the certificates to try again, until the station stops.
+fn VaultActor::retry_reboxes(self : VaultActor, w : World) -> Unit {
+  while self.handover.rebox_wake.recv().is_some() {
+    let mut delay = REBOX_LATER_FIRST_MS
+    while true {
+      let done = match sql_db::Db::attach(self.path, wait_ms=2000) {
+        Ok(db) => {
+          let done = self.rebox_now(db, fn(x : ReboxLater) -> Option[lock::LockState] { vault_lock(w, x.data, x.station, x.ws, db=Some(db)) })
+          db.close()
+          done
+        }
+        Err(_) => false
+      }
+      if done { break }
+      // timer: a store that was busy, or a lock not to be read, tried again after a pause that doubles
+      match self.handover.rebox_wake.recv_timeout(delay) {
+        Ok(None) => return
+        _ => ()
+      }
+      delay = if delay * 2L > REBOX_LATER_MOST_MS { REBOX_LATER_MOST_MS } else { delay * 2L }
+    }
+  }
+}

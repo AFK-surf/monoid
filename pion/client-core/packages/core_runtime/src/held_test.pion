@@ -292,7 +292,7 @@ fn held_driver(us : Array[Int64], misses : Array[Int64]) -> sql::SqlDriver {
     exec: fn(_i : Int, _s : String) -> Result[Unit, shell::ShellError] { Err(no()) },
     run: fn(_i : Int, _s : String, _p : Array[sql::SqlParam], _b : Option[sql::Budget]) -> Result[Int, shell::ShellError] { Err(no()) },
     all: fn(_i : Int, _s : String, _p : Array[sql::SqlParam], _b : Option[sql::Budget]) -> Result[Array[Array[base_codec::Json]], shell::ShellError] { Err(no()) },
-    query_each: fn(_i : Int, _s : String, _p : Array[sql::SqlParam], _r : (sql::SqlRow) -> Bool) -> Result[Unit, shell::ShellError] { Err(no()) },
+    query_each: fn(_i : Int, _s : String, _p : Array[sql::SqlParam], _r : (sql::SqlRow) -> Bool, _b : Option[sql::Budget]) -> Result[Unit, shell::ShellError] { Err(no()) },
     in_transaction: fn(_i : Int) -> Result[Bool, shell::ShellError] { Ok(false) },
     begin: fn(_i : Int, _b : sql::Budget) -> Result[Unit, shell::ShellError] { Err(no()) },
     end: fn(_i : Int, _c : Bool) -> Result[base_codec::Json, shell::ShellError] { Err(no()) },
@@ -639,6 +639,51 @@ test "core.held counts every shown turn of its window and the longest of them" {
   let told = match held_count(h, sh, 100L, "wake") { Some(a) => a; None => panic("held: not told") }
   let out = base_codec::json_stringify(base_codec::json_obj(told))
   held_must(out.contains("\"stillfail.shown_rounds\":2") && out.contains("\"stillfail.shown_worst_ms\":180") && out.contains("\"stillfail.shown\":true"), out)
+}
+
+test "core.held says how long its window was, from the last one told, and none where the clock was set back" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.client_reports.enabled = true
+  sess.core.client_reports.on = Some(true)
+  sess.held.held_anew(0L)
+  sess.held.window_from = None
+  sess.held.sent_at = None
+  let _ = sess.core.take_client_spans()
+  let turn = fn(took : Int) -> String {
+    pion_rt_test_set_mono_us(1000000L)
+    held_begin(sess)
+    h.rt.advance(took)
+    pion_rt_test_set_mono_us(1000000L + took.to_int64() * 1000L)
+    held_turn(sess, None, 1000000L, wake=true)
+    pion_rt_test_set_mono_us(0L)
+    let mut told = ""
+    for sp in sess.core.take_client_spans() {
+      let text = base_codec::json_stringify(sp)
+      if text.contains("\"core.held\"") { told = text }
+    }
+    told
+  }
+  // The first is counted from the first turn, a short one that tells nothing.
+  held_must(turn(5) == "", "a short turn told")
+  h.rt.advance(1000)
+  let first = turn(150)
+  held_must(first.contains("\"stillfail.window_ms\":1155,"), "first: " + first)
+  // Held again within the minute, then not for a while: the window runs until the one told.
+  h.rt.advance(20000)
+  held_must(turn(150) == "", "told twice in a minute")
+  h.rt.advance(300000)
+  held_must(turn(5) == "", "a short turn told")
+  let long = turn(200)
+  held_must(long.contains("\"stillfail.window_ms\":320355,") && long.contains("\"stillfail.rounds\":2,"), "long: " + long)
+  h.rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  let next = turn(150)
+  held_must(next.contains("\"stillfail.window_ms\":60150,"), "next: " + next)
+  // Begun, by the clock, after it ends.
+  h.rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  sess.held.window_from = Some(h.rt.now() + 5000L)
+  let back = turn(150)
+  held_must(back.contains("\"core.held\"") && !back.contains("stillfail.window_ms"), "set back: " + back)
 }
 
 /// Compare the complete wire object with the window attributes and the untrimmed report.

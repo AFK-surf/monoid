@@ -1,0 +1,525 @@
+// Phase 2 short-lock CAS merge, commit, receipt recording, and cleanup for `CloudArchive::seal_batch_taking`.
+import "sql_db"
+import "station_replica"
+import "station_store"
+
+fn seal_exists_sink(sink : station_replica::ReplicaSink, client : station_replica::S3Client, path : String) -> Result[Bool, String] {
+  match sink.kind {
+    station_replica::ReplicaSinkKind::CloudBroker => match catalog_s3((sink.head_object)(path))? {
+      Some(n) => Ok(n > 0L)
+      None => Ok(false)
+    }
+    station_replica::ReplicaSinkKind::ByoS3 => cas_exists(client, path)
+  }
+}
+
+fn seal_check_known_once(stager : SealStagedPass, id : String) -> Result[Bool, String] {
+  let value = match stager.read_cat_get(id)? { Some(v) => v; None => return Ok(false) }
+  if id.starts_with("b:") || (value.starts_with("b:s:") && value.length() == 68) {
+    let bkey = if id.starts_with("b:") { id } else { value }
+    let locator = match stager.read_cat_get(bkey)? {
+      Some(v) => v
+      None => {
+        if catalog_mod_seq(stager.t, stager.ws, stager.origin) != stager.snapshot_mod_seq {
+          return Err(SEAL_RETRY_SENTINEL)
+        }
+        return Err(catalog_bad)
+      }
+    }
+    match stager.cat_snapshot.open_pack(locator) {
+      Ok(pack) => {
+        let mut found = false
+        for e in pack.dir.entries {
+          if catalog_logical(e.hash, e.stored) == bkey { found = true; break }
+        }
+        if !found { return Err(catalog_bad) }
+      }
+      Err(e) if e == s3_error_text(station_replica::S3ErrorKind::NotFound) => {
+        if catalog_mod_seq(stager.t, stager.ws, stager.origin) != stager.snapshot_mod_seq {
+          return Err(SEAL_RETRY_SENTINEL)
+        }
+        stager.broken_priors.set(id, SealBrokenPrior::{
+          id: id, expected_val: value, is_small_cas: !id.starts_with("b:"), is_pack_item: id.starts_with("b:"),
+        })
+        return Ok(false)
+      }
+      Err(e) => return Err(e)
+    }
+  } else {
+    if !stager.cat_snapshot.valid_object(value) { return Err(catalog_bad) }
+    if !seal_exists_sink(stager.sink, stager.client, value)? {
+      if catalog_mod_seq(stager.t, stager.ws, stager.origin) != stager.snapshot_mod_seq {
+        return Err(SEAL_RETRY_SENTINEL)
+      }
+      stager.broken_priors.set(id, SealBrokenPrior::{
+        id: id, expected_val: value, is_small_cas: false, is_pack_item: false,
+      })
+      return Ok(false)
+    }
+  }
+  stager.record_reused(id, value)
+  Ok(true)
+}
+
+fn seal_refresh_snapshot(stager : SealStagedPass, arch : CloudArchive) -> Result[Unit, String] {
+  let try_only = match stager.wait_ms { Some(ms) => ms <= 0L; None => false }
+  let until = match stager.wait_ms { Some(ms) => Some(clock_monotonic_us() + ms * 1000L); None => None }
+  let waited = fn() { match until { Some(at) => clock_monotonic_us() >= at; None => false } }
+  let res = with_catalog_write_lock(stager.t, stager.ws, stager.origin, fn() { arch.is_stopping() || waited() }, fn() {
+    let fresh = arch.catalog(stager.db, stager.t, stager.ws, stager.origin)?
+    Ok((fresh, catalog_mod_seq(stager.t, stager.ws, stager.origin)))
+  }, try_only=try_only, on_wait=arch.cfg.yield_asks, op="seal_batch_taking")
+  match res {
+    Ok((fresh, seq)) => {
+      stager.cat_snapshot = fresh
+      stager.snapshot_mod_seq = seq
+      stager.last_cat[0] = Some(fresh)
+      Ok(())
+    }
+    Err(e) if e == catalog_wait_cancelled && !arch.is_stopping() => Err(catalog_busy)
+    Err(e) => Err(e)
+  }
+}
+
+fn seal_verify_reused(cat : Catalog, reused : Array[SealReusedEntry]) -> Result[Bool, String] {
+  for entry in reused {
+    let found_val = match cat.get(entry.id)? {
+      Some(v) => v
+      None => return Ok(false)
+    }
+    if entry.id.starts_with("c:") && found_val.starts_with("b:s:") && found_val.length() == 68 {
+      match cat.get(found_val)? {
+        Some(loc) if loc != "" => ()
+        _ => return Ok(false)
+      }
+    } else if entry.id.starts_with("b:") {
+      if found_val == "" { return Ok(false) }
+    } else if !cat.valid_object(found_val) {
+      return Ok(false)
+    }
+  }
+  Ok(true)
+}
+
+fn seal_adopt_cas(
+  cat : Catalog,
+  c : SealStagedCas,
+  contended : Bool,
+  swept : Bool,
+  now_ms : Int64,
+  broken_priors : Map[String, SealBrokenPrior],
+  carry : SealCarry,
+  adopted_paths : Map[String, Bool],
+) -> Result[Bool, String] {
+  if cat.previous.contains(c.path) {
+    carry.drop_cas(c.stored)
+    return Ok(false)
+  }
+  if contended || swept || now_ms - c.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < c.uploaded_at_ms {
+    if !live_sweep_check_object(cat, c.path, c.uploaded_at_ms, swept, now_ms)? {
+      carry.drop_cas(c.stored)
+      return Ok(false)
+    }
+  }
+  let id = "c:" + c.stored
+  match cat.get(id)? {
+    Some(prior) if prior == "b:s:" + c.stored => {
+      let known_broken = match broken_priors.get(id) {
+        Some(bp) => !contended && bp.expected_val == prior && bp.is_small_cas
+        None => false
+      }
+      if !known_broken {
+        match cat.verify_small([prior]) {
+          Ok(_) => return Ok(true)
+          Err(e) if e == s3_error_text(station_replica::S3ErrorKind::NotFound) => ()
+          Err(e) => return Err(e)
+        }
+      }
+      cat.forget_small(c.stored)?
+    }
+    Some(prior) => {
+      if !cat.valid_object(prior) { return Err(catalog_bad) }
+      let known_broken = match broken_priors.get(id) {
+        Some(bp) => !contended && bp.expected_val == prior && !bp.is_small_cas && !bp.is_pack_item
+        None => false
+      }
+      if !known_broken && seal_exists_sink(cat.sink, cat.client, prior)? { return Ok(true) }
+      cat.retire(prior)?
+      cat.set(id, None)?
+    }
+    None => ()
+  }
+  cat.allocated.set(c.path, true)
+  cat.uploaded(c.path, c.proof)?
+  cat.set(id, Some(c.path))?
+  adopted_paths.set(c.path, true)
+  Ok(true)
+}
+
+fn seal_adopt_bundle(
+  cat : Catalog,
+  b : SealStagedBundle,
+  contended : Bool,
+  swept : Bool,
+  now_ms : Int64,
+  broken_priors : Map[String, SealBrokenPrior],
+  adopted_paths : Map[String, Bool],
+) -> Result[Bool, String] {
+  if cat.previous.contains(b.path) {
+    return Ok(false)
+  }
+  if contended || swept || now_ms - b.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < b.uploaded_at_ms {
+    if !live_sweep_check_object(cat, b.path, b.uploaded_at_ms, swept, now_ms)? {
+      return Ok(false)
+    }
+  }
+  let adopt : Array[SealStagedBundleEntry] = []
+  for e in b.entries {
+    if e.stored {
+      let id = "c:" + e.hash
+      match cat.get(id)? {
+        Some(prior) if prior == "b:s:" + e.hash => {
+          let known_broken = match broken_priors.get(id) {
+            Some(bp) => !contended && bp.expected_val == prior && bp.is_small_cas
+            None => false
+          }
+          if !known_broken {
+            match cat.verify_small([prior]) {
+              Ok(_) => continue
+              Err(err) if err == s3_error_text(station_replica::S3ErrorKind::NotFound) => ()
+              Err(err) => return Err(err)
+            }
+          }
+          cat.forget_small(e.hash)?
+          adopt.push(e)
+        }
+        Some(prior) => {
+          if !cat.valid_object(prior) { return Err(catalog_bad) }
+          let known_broken = match broken_priors.get(id) {
+            Some(bp) => !contended && bp.expected_val == prior && !bp.is_small_cas && !bp.is_pack_item
+            None => false
+          }
+          if !known_broken && seal_exists_sink(cat.sink, cat.client, prior)? { continue }
+          cat.retire(prior)?
+          cat.set(id, None)?
+          adopt.push(e)
+        }
+        None => adopt.push(e)
+      }
+    } else {
+      let id = "b:r:" + e.hash
+      match cat.get(id)? {
+        Some(prior) => {
+          let known_broken = match broken_priors.get(id) {
+            Some(bp) => !contended && bp.expected_val == prior && bp.is_pack_item
+            None => false
+          }
+          if !known_broken {
+            match cat.verify_small([id]) {
+              Ok(_) => continue
+              Err(err) if err == s3_error_text(station_replica::S3ErrorKind::NotFound) => ()
+              Err(err) => return Err(err)
+            }
+          }
+          cat.forget_pack_item(id)?
+          adopt.push(e)
+        }
+        None => adopt.push(e)
+      }
+    }
+  }
+  if adopt.length() > 0 {
+    cat.allocated.set(b.path, true)
+    cat.uploaded(b.path, b.proof)?
+    for e in adopt {
+      let logical = catalog_logical(e.hash, e.stored)
+      cat.set(logical, Some(b.locator))?
+      if e.stored { cat.set("c:" + e.hash, Some(logical))? }
+    }
+    adopted_paths.set(b.path, true)
+  }
+  Ok(true)
+}
+
+fn seal_adopt_chat(
+  cat : Catalog,
+  ch : SealStagedChat,
+  contended : Bool,
+  swept : Bool,
+  now_ms : Int64,
+  carry : SealCarry,
+  adopted_paths : Map[String, Bool],
+) -> Result[Bool, String] {
+  if cat.previous.contains(ch.path) {
+    carry.drop_chat(ch.anchor)
+    return Ok(false)
+  }
+  if contended || swept || now_ms - ch.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < ch.uploaded_at_ms {
+    if !live_sweep_check_object(cat, ch.path, ch.uploaded_at_ms, swept, now_ms)? {
+      carry.drop_chat(ch.anchor)
+      return Ok(false)
+    }
+  }
+  cat.allocated.set(ch.path, true)
+  cat.uploaded(ch.path, ch.proof)?
+  cat.set(ch.q_id, Some(ch.path))?
+  adopted_paths.set(ch.path, true)
+  Ok(true)
+}
+
+enum SealCommitOutcome {
+  SealCommitted(Array[station_store::CloudReceipt], Int, Array[String])
+  SealRetry
+}
+
+fn seal_commit_pass(
+  arch : CloudArchive,
+  db : sql_db::Db,
+  t : station_replica::NormalizedS3Target,
+  ws : String,
+  plan : SealPlan,
+  stager : SealStagedPass,
+  carry : SealCarry,
+) -> Result[SealCommitOutcome, String] {
+  if arch.is_stopping() { return Err("Archive cancelled") }
+  let contended = catalog_mod_seq(t, ws, arch.cfg.origin) != plan.mod_seq
+  let swept = catalog_sweep_seq(t, ws, arch.cfg.origin) != plan.sweep_seq
+  let cat = if contended { arch.catalog(db, t, ws, arch.cfg.origin)? } else { plan.cat }
+  if contended && !seal_verify_reused(cat, stager.reused)? {
+    return Ok(SealCommitOutcome::SealRetry)
+  }
+  let now_ms = cat.client.catalog_time()
+  let adopted_paths : Map[String, Bool] = Map::new()
+  for c in stager.cas_order {
+    if !seal_adopt_cas(cat, c, contended, swept, now_ms, stager.broken_priors, carry, adopted_paths)? {
+      return Ok(SealCommitOutcome::SealRetry)
+    }
+  }
+  for b in stager.bundles {
+    if !seal_adopt_bundle(cat, b, contended, swept, now_ms, stager.broken_priors, adopted_paths)? {
+      return Ok(SealCommitOutcome::SealRetry)
+    }
+  }
+  for ch in stager.chats {
+    if !seal_adopt_chat(cat, ch, contended, swept, now_ms, carry, adopted_paths)? {
+      return Ok(SealCommitOutcome::SealRetry)
+    }
+  }
+  let unused : Array[String] = []
+  for p in carry.all_paths {
+    if !adopted_paths.contains(p) { unused.push(p) }
+  }
+  for item in stager.staged_archives {
+    cat.set(item.receipt.manifest_key, Some(item.manifest_json))?
+    cat.set("m:" + item.receipt.archive_id, Some(item.tags_joined))?
+  }
+  let check = fn() -> Result[Unit, String] {
+    for item in stager.staged_archives {
+      let c = item.conv
+      let now = catalog_sql(station_store::cloud_conversation(db, c.anchor))?
+      if arch.is_stopping() || cloud_is_deleting(c.anchor) || now.blocked.is_some() || now.evicted || !ca_same_state(c, now) {
+        return Err("Conversation changed during seal")
+      }
+    }
+    Ok(())
+  }
+  check()?
+  cat.unpublished = Some([])
+  let receipts : Array[station_store::CloudReceipt] = []
+  let binding = delete_target_scope(t)
+  // A receipt written over another of the same target queues the archive it replaced (`put_cloud_receipt_if`), and one
+  // the conversation changed under queues its own: either way the deletion workers are woken once the catalog is free.
+  let receipted = fn() -> Result[Unit, String] {
+    arch.deletes_queued = true
+    for item in stager.staged_archives {
+      let r = item.receipt
+      if !cloud_is_deleting(r.conversation_key) && catalog_sql(station_store::put_cloud_receipt_if(db, r, fn(cur) {
+        cur.blocked.is_none() && !cur.evicted && ca_same_state(item.conv, cur)
+      }, target_scope=binding))? {
+        receipts.push(r)
+      } else {
+        catalog_sql(station_store::cloud_delete_queue_enqueue_one(
+          db, t.id, ws, cat.origin, r.conversation_key, r.archive_id, r.manifest_key,
+          r.manifest_sha256, "", "[]", (arch.cfg.now)(), target_scope=binding,
+        ))?
+      }
+    }
+    Ok(())
+  }
+  let mut kept = false
+  let done = cat.commit([], (arch.cfg.now)(), before_publish=Some(check), publish=fn(step) {
+    arch.settled(fn() {
+      arch.during("publish", step)?
+      arch.during("receipts", receipted)?
+      kept = true
+      Ok(())
+    })
+  })
+  match done {
+    // (what this commit retired stays named in the catalog: its next writer deletes it)
+    Err(e) if kept => {
+      if !arch.is_stopping() { (arch.cfg.log_warn)("Archive kept, old pages not deleted: " + e) }
+      Ok(SealCommitOutcome::SealCommitted(receipts, stager.took, unused))
+    }
+    Err(e) => {
+      if let Some(pages) = cat.unpublished {
+        for p in pages { carry.track_path(p) }
+        cat.unpublished = None
+        Err(e)
+      } else {
+        Err(SEAL_COMMIT_UNCERTAIN + e)
+      }
+    }
+    Ok(_) => Ok(SealCommitOutcome::SealCommitted(receipts, stager.took, unused))
+  }
+}
+
+fn seal_broker_delete_locked(
+  arch : CloudArchive,
+  db : sql_db::Db,
+  t : station_replica::NormalizedS3Target,
+  ws : String,
+  unique : Array[String],
+) -> Unit {
+  let _ = with_catalog_write_lock(t, ws, arch.cfg.origin, fn() { arch.is_stopping() }, fn() -> Result[Unit, String] {
+    let fresh = arch.catalog(db, t, ws, arch.cfg.origin)?
+    if let Some(s) = fresh.state {
+      let _ = fresh.delete_retired(s, unique)
+    }
+    Ok(())
+  }, try_only=true, op="seal_batch_cleanup")
+}
+
+fn seal_delete_paths_best_effort(
+  arch : CloudArchive,
+  db : sql_db::Db,
+  t : station_replica::NormalizedS3Target,
+  ws : String,
+  last_cat : Option[Catalog],
+  paths : Array[String],
+) -> Unit {
+  let unique : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for p in paths {
+    if p != "" && !seen.contains(p) {
+      seen.set(p, true)
+      unique.push(p)
+    }
+  }
+  if unique.length() == 0 { return }
+  match last_cat {
+    Some(cat) if cat.sink.kind == station_replica::ReplicaSinkKind::CloudBroker => {
+      let mut cleaned = false
+      if let Some(s) = cat.state {
+        if cat.delete_retired(s, unique).is_ok() { cleaned = true }
+      }
+      if !cleaned { seal_broker_delete_locked(arch, db, t, ws, unique) }
+    }
+    Some(cat) => { let _ = ca_delete_objects_strict(cat.client, unique) }
+    None => if t.kind == "broker" {
+      seal_broker_delete_locked(arch, db, t, ws, unique)
+    } else {
+      let _ = ca_delete_objects_strict(arch.client_of(t), unique)
+    }
+  }
+}
+
+/// A seal waits its turn for the catalog: one that gave up while another wrote never came to run beside a live copy
+/// always under way. `wait_ms` bounds each short lock wait (`catalog_busy`), while all S3 object uploads run unlocked
+/// between Phase 1A and Phase 2.
+/// A batch's receipts and how many of `anchors` it went through (all, or up to the one that filled it: cloud-archive.ts
+/// `#batch` `took`).
+fn CloudArchive::seal_batch_taking(
+  self : CloudArchive,
+  db : sql_db::Db,
+  t : station_replica::NormalizedS3Target,
+  ws : String,
+  anchors : Array[String],
+  wait_ms : Option[Int64] = None,
+) -> Result[(Array[station_store::CloudReceipt], Int), String] {
+  let try_only = match wait_ms { Some(ms) => ms <= 0L; None => false }
+  let carry = SealCarry::new()
+  let last_cat : Array[Option[Catalog]] = [None]
+  let mut retries = 0
+  let mut out : Result[(Array[station_store::CloudReceipt], Int, Array[String]), String] = Err("Archive cancelled")
+  while true {
+    // Phase 1A: short lock to open catalog snapshot and record per-fence epochs.
+    let until_1a = match wait_ms { Some(ms) => Some(clock_monotonic_us() + ms * 1000L); None => None }
+    let waited_1a = fn() { match until_1a { Some(at) => clock_monotonic_us() >= at; None => false } }
+    let plan_res = with_catalog_write_lock(t, ws, self.cfg.origin, fn() { self.is_stopping() || waited_1a() }, fn() {
+      let cat = self.catalog(db, t, ws, self.cfg.origin)?
+      Ok(SealPlan::{
+        cat: cat,
+        mod_seq: catalog_mod_seq(t, ws, self.cfg.origin),
+        sweep_seq: catalog_sweep_seq(t, ws, self.cfg.origin),
+      })
+    }, try_only=try_only, on_wait=self.cfg.yield_asks, op="seal_batch_taking")
+    let plan = match plan_res {
+      Ok(p) => p
+      Err(e) => {
+        out = Err(if e == catalog_wait_cancelled && !self.is_stopping() { catalog_busy } else { e })
+        break
+      }
+    }
+    last_cat[0] = Some(plan.cat)
+    // Phase 1B: completely unlocked reads, sealing, bundling, and immutable S3 PUTs.
+    let stager = match seal_run_stage(self, plan, db, t, ws, anchors, carry, wait_ms, last_cat) {
+      Ok(s) => s
+      Err(e) if e == SEAL_RETRY_SENTINEL => {
+        retries += 1
+        if retries > SEAL_MAX_COMMIT_RETRIES { out = Err("S3 catalog changed repeatedly during seal"); break }
+        continue
+      }
+      Err(e) => { out = Err(e); break }
+    }
+    if stager.staged_archives.length() == 0 {
+      out = Ok(([], stager.took, []))
+      break
+    }
+    // Phase 2: short lock with an independent wait_ms budget to verify/merge and commit.
+    let until_2 = match wait_ms { Some(ms) => Some(clock_monotonic_us() + ms * 1000L); None => None }
+    let waited_2 = fn() { match until_2 { Some(at) => clock_monotonic_us() >= at; None => false } }
+    let commit_res = with_catalog_write_lock(t, ws, self.cfg.origin, fn() { self.is_stopping() || waited_2() }, fn() {
+      seal_commit_pass(self, db, t, ws, plan, stager, carry)
+    }, try_only=try_only, on_wait=self.cfg.yield_asks, op="seal_batch_taking")
+    match commit_res {
+      Ok(SealCommitOutcome::SealCommitted(receipts, took, unused)) => {
+        out = Ok((receipts, took, unused))
+        break
+      }
+      Ok(SealCommitOutcome::SealRetry) => {
+        retries += 1
+        if retries > SEAL_MAX_COMMIT_RETRIES { out = Err("S3 catalog changed repeatedly during seal"); break }
+        continue
+      }
+      Err(e) => {
+        out = Err(if e == catalog_wait_cancelled && !self.is_stopping() { catalog_busy } else { e })
+        break
+      }
+    }
+  }
+  match out {
+    Ok((receipts, took, unused)) => {
+      // Clean unused duplicate uploads before waking deletion workers so broker cleanup never contends with them.
+      seal_delete_paths_best_effort(self, db, t, ws, last_cat[0], unused)
+      if self.deletes_queued {
+        self.deletes_queued = false
+        (self.wake_deletes)()
+      }
+      Ok((receipts, took))
+    }
+    Err(e) => {
+      // (the catalog let go first: a deletion worker woken takes it next)
+      if self.deletes_queued {
+        self.deletes_queued = false
+        (self.wake_deletes)()
+      }
+      if e.starts_with(SEAL_COMMIT_UNCERTAIN) {
+        Err(e.slice(SEAL_COMMIT_UNCERTAIN.length(), e.length()))
+      } else {
+        seal_delete_paths_best_effort(self, db, t, ws, last_cat[0], carry.all_paths)
+        Err(e)
+      }
+    }
+  }
+}

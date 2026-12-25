@@ -218,6 +218,8 @@ struct HubTestRig {
   events : host_runtime::Mailbox[host_http::Publication]
   box : host_runtime::Mailbox[host_sessions::Request]
   stop : host_runtime::CancelToken
+  // The station's stop begun, before the actor is told (`stop`): main.pion's `shutdown_started`.
+  shutdown : host_runtime::CancelToken
   actor_done : Channel[Result[Unit, String]]
   launch_ch : Channel[host_sessions::ActorRunnerRequest]
   clock : host_sessions::ActorClock
@@ -289,6 +291,7 @@ fn HubTestRig::start_in_dir(
   }
   let ready : Channel[Bool] = Channel::new(1)
   let stop = host_runtime::CancelToken::new()
+  let shutdown = host_runtime::CancelToken::new()
   let actor_done : Channel[Result[Unit, String]] = Channel::new(1)
   let launch_ch : Channel[host_sessions::ActorRunnerRequest] = Channel::new(32)
   let clock = host_sessions::ActorClock::new(initial_wall_ms, initial_mono_ms)
@@ -328,6 +331,11 @@ fn HubTestRig::start_in_dir(
           ]), None)))
         }
         Some(host_mesh::PlaneMessage::Roster(_, reply)) => {
+          reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([
+            ("stations", base_codec::json_arr([])),
+          ]), None)))
+        }
+        Some(host_mesh::PlaneMessage::List(_, _, reply)) => {
           reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([
             ("stations", base_codec::json_arr([])),
           ]), None)))
@@ -398,7 +406,7 @@ fn HubTestRig::start_in_dir(
   let ho_flag : Option[AtomicInt] = if launcher_handed_over { Some(AtomicInt::new(1)) } else { None }
   let status_procs = host_sessions::StatusProcesses::new()
   spawn(s, fn() -> Unit {
-    let res = host_sessions::run(w, data, "", 1, admin, events, box, ready, stop, plane=Some(plane), devices=move devices_opt, connects=move connects, share=share, ops=ops, status_procs=Some(status_procs), hooks=Some(hooks), launcher_handed_over=ho_flag)
+    let res = host_sessions::run(w, data, "", 1, admin, events, box, ready, stop, plane=Some(plane), devices=move devices_opt, connects=move connects, share=share, ops=ops, status_procs=Some(status_procs), hooks=Some(hooks), launcher_handed_over=ho_flag, shutdown_started=Some(shutdown))
     let _ = actor_done.send(res)
   })
   let is_ready = match ready.recv_timeout(10000L) {
@@ -415,6 +423,7 @@ fn HubTestRig::start_in_dir(
     events: events,
     box: box,
     stop: stop,
+    shutdown: shutdown,
     actor_done: actor_done,
     launch_ch: launch_ch,
     clock: clock,
@@ -439,6 +448,7 @@ fn HubTestRig::stop_keep_dir(self : HubTestRig) -> Unit {
   if self.closed { return }
   self.closed = true
   self.read_indexes.stop()
+  host_runtime::cancel(self.shutdown)
   host_runtime::cancel(self.stop)
   host_sessions::wake()
   match self.actor_done.recv_timeout(10000L) {
@@ -825,6 +835,7 @@ fn HubTestRig::close(self : HubTestRig) -> Unit {
   if self.closed { return }
   self.closed = true
   self.read_indexes.stop()
+  host_runtime::cancel(self.shutdown)
   host_runtime::cancel(self.stop)
   host_sessions::wake()
   match self.actor_done.recv_timeout(10000L) {

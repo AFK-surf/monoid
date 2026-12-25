@@ -14,12 +14,15 @@ import "station_sys"
 // - per-(connect, channel, thread) serialization gate until route/pin settles
 // - gone-station cleanup & notice (`station.connect.stationGone`)
 // - away-station notice deduplication (`station.connect.stationAway`)
-// - concurrent 1.5 s `"describe"` load probing + ranking (`lessBusy`, memory ratio, inflight, RR cursor)
+// - concurrent 1.5 s `"describe"` load probing + ranking (core-normalized `lessBusy`, low-memory guard, inflight, RR cursor)
 // - post-write EOF / ambiguous-failure pinning (`may_have_taken_connect_error`)
 // - hard allowlist safety invariant (`decide_fresh_fallback`).
 
 let CPU_FULL_SHARE : Double = 0.9
 let LOAD_PER_CORE_FULL : Double = 1.5
+let DEFAULT_CORES : Double = 4.0
+let MEM_CRIT_RATIO : Double = 0.05
+let MEM_WARN_RATIO : Double = 0.15
 let CONNECT_DESCRIBE_METHOD : String = "describe"
 let CONNECT_DESCRIBE_TIMEOUT_MS : Int64 = 1500L
 
@@ -167,6 +170,7 @@ struct StationBusy {
   agents : Int
   cpu : Option[Double]
   load_per_core : Option[Double]
+  cores : Option[Double]
 }
 
 fn station_is_full(b : StationBusy) -> Bool {
@@ -175,20 +179,26 @@ fn station_is_full(b : StationBusy) -> Bool {
   cpu_full || load_full
 }
 
-fn station_weight(b : StationBusy) -> Int {
-  let agents = if b.agents < 0 { 0 } else { b.agents }
+fn station_weight(b : StationBusy) -> Double {
+  let agents = if b.agents < 0 { 0.0 } else { b.agents.to_double() }
   let cpu = match b.cpu {
     Some(c) => if c < 0.0 { 0.0 } else if c > 1.0 { 1.0 } else { c }
     None => 0.0
   }
-  agents + (cpu * 4.0 + 0.5).to_int()
+  let eff_cores = match b.cores {
+    Some(n) if n > 0.0 => n
+    _ => DEFAULT_CORES
+  }
+  agents * DEFAULT_CORES / eff_cores + (cpu * 4.0).floor()
 }
 
 fn station_less_busy(a : StationBusy, b : StationBusy) -> Int {
   let fa = station_is_full(a)
   let fb = station_is_full(b)
   if fa != fb { return if fa { 1 } else { -1 } }
-  station_weight(a) - station_weight(b)
+  let wa = station_weight(a)
+  let wb = station_weight(b)
+  if wa < wb { -1 } else if wa > wb { 1 } else { 0 }
 }
 
 struct StationCandidate {
@@ -197,15 +207,40 @@ struct StationCandidate {
   base_turns : Int
   inflight : Int
   mem_ratio : Double
+  // Three-tier memory pressure matching `sched_core`'s `mem_pressure_of`: reported pressure word first, then ratio.
+  mem_tier : Int
   cpu : Option[Double]
   load_per_core : Option[Double]
+  cores : Option[Double]
   // How its accounts fit the chat (`station_fit_rank`: 0 room now, 1 each at its cap, 2 each out for a while).
   fit_rank : Int
   // The sessions waiting there for an account's session (`describe.scheduling.queuedSessions`; none said: 0).
   queued : Int
 }
 
-/// Parses a `"describe"` payload into a load-balancing candidate (`workspace.ts:1133-1149`).
+fn pressure_word_tier(v : base_codec::Json) -> Option[Int] {
+  match v {
+    Str(s) => match station_common::ascii_lower(s) {
+      "normal" | "ok" => Some(0)
+      "high" | "warn" => Some(1)
+      "critical" => Some(2)
+      _ => None
+    }
+    _ => None
+  }
+}
+
+fn candidate_mem_tier(described : base_codec::Json, load : base_codec::Json, mem_ratio : Double) -> Int {
+  for w in [prop(described, "pressure"), prop(load, "pressure"), prop(load, "memoryPressure")] {
+    match pressure_word_tier(w) {
+      Some(t) => return t
+      None => ()
+    }
+  }
+  mem_pressure_tier(mem_ratio)
+}
+
+/// Parses a `"describe"` payload into a load-balancing candidate (`workspace.ts`).
 fn parse_station_load_candidate(
   station : String,
   idx : Int,
@@ -229,9 +264,13 @@ fn parse_station_load_candidate(
     Some(Num(s, _)) => Some(s)
     _ => None
   }
-  let load_per_core = match (base_codec::json_get(load, "loadAvg"), base_codec::json_get(load, "cpus")) {
-    (Some(Arr(la)), Some(Num(cores, _))) if la.length() > 0 && cores > 0.0 => match la[0] {
-      Num(one, _) => Some(one / cores)
+  let cores = match base_codec::json_get(load, "cpus") {
+    Some(Num(c, _)) if c > 0.0 => Some(c)
+    _ => None
+  }
+  let load_per_core = match (base_codec::json_get(load, "loadAvg"), cores) {
+    (Some(Arr(la)), Some(c)) if la.length() > 0 => match la[0] {
+      Num(one, _) => Some(one / c)
       _ => None
     }
     _ => None
@@ -242,8 +281,10 @@ fn parse_station_load_candidate(
     base_turns,
     inflight: 0,
     mem_ratio,
+    mem_tier: candidate_mem_tier(described, load, mem_ratio),
     cpu,
     load_per_core,
+    cores,
     fit_rank: 0,
     queued: match base_codec::json_get(prop(described, "scheduling"), "queuedSessions") {
       Some(Num(n, _)) if n > 0.0 => n.to_int()
@@ -253,7 +294,7 @@ fn parse_station_load_candidate(
 }
 
 fn candidate_busy(c : StationCandidate) -> StationBusy {
-  StationBusy::{ agents: c.base_turns + c.queued + c.inflight, cpu: c.cpu, load_per_core: c.load_per_core }
+  StationBusy::{ agents: c.base_turns + c.queued + c.inflight, cpu: c.cpu, load_per_core: c.load_per_core, cores: c.cores }
 }
 
 // Where a candidate stands before its load is read: an account with room on a machine with room, then on a full
@@ -263,14 +304,19 @@ fn candidate_tier(c : StationCandidate) -> Int {
   if c.fit_rank >= 2 { 3 } else if c.fit_rank == 1 { 2 } else if station_is_full(candidate_busy(c)) { 1 } else { 0 }
 }
 
+// Three-tier memory pressure matching `sched_core`'s `share_rank` / `least_mem_pressure`:
+// unknown (< 0) or healthy (>= 15%) -> 0, warn (5%..15%) -> 1, critical (< 5%) -> 2.
+fn mem_pressure_tier(ratio : Double) -> Int {
+  if ratio < 0.0 { 0 } else if ratio < MEM_CRIT_RATIO { 2 } else if ratio < MEM_WARN_RATIO { 1 } else { 0 }
+}
+
 fn candidate_cmp(a : StationCandidate, b : StationCandidate, pool_len : Int, cursor : Int) -> Int {
   let tier = candidate_tier(a) - candidate_tier(b)
   if tier != 0 { return tier }
   let by = station_less_busy(candidate_busy(a), candidate_busy(b))
   if by != 0 { return by }
-  if a.mem_ratio != b.mem_ratio {
-    return if b.mem_ratio > a.mem_ratio { 1 } else { -1 }
-  }
+  let mem_tier = a.mem_tier - b.mem_tier
+  if mem_tier != 0 { return mem_tier }
   if pool_len <= 0 { return a.idx - b.idx }
   let da = (a.idx - cursor + pool_len) % pool_len
   let db = (b.idx - cursor + pool_len) % pool_len

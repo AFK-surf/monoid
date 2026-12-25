@@ -13,12 +13,12 @@ fn sleep_child(version : String) -> Child {
   let id = spawn_station(args, 1, 2, "".as_cstr())
   ptr_free(args)
   debug_assert(id > 1, "spawn")
-  child(id, peer(), Engine::{ program : "", script : "", kind : "pion", version : version, key : "k" + version }, SLEEP_AT - 5000L, SLEEP_AT + 55000L)
+  child(id, peer(), Engine::{ program : "", kind : "pion", version : version, key : "k" + version }, SLEEP_AT - 5000L, SLEEP_AT + 55000L)
 }
 
 // The new station has just said it is ready at SLEEP_AT, and the old one was asked to hand over.
 fn sleep_handover(w : World, name : String) -> State {
-  let s = stall_state(w, "sleep-" + name, true)
+  let s = stall_state(w, "sleep-" + name)
   let old = sleep_child("0.1.1")
   old.taken = true
   old.saved = true

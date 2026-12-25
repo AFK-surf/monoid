@@ -50,14 +50,15 @@ fn local_sessions() -> codec::Json {
 
 /// DeepSeek's key form on a machine with no agent but the station's own (`profileFlow`): what is typed in it.
 fn local_key_flow(key : String) -> codec::Json {
-  let flag = fn(b : Bool) -> codec::Json { if b { codec::Json::True } else { codec::Json::False } }
-  settings::obj([
-    ("step", settings::str("connect")), ("station", settings::str("ws1/st1")), ("title", settings::str("连接 DeepSeek")), ("hint", settings::str("")), ("method", settings::str("key")),
-    ("tile", settings::obj([("id", settings::str("deepseek")), ("name", settings::str("DeepSeek")), ("kind", settings::str("api-provider")), ("runtime", settings::str("")), ("mark", settings::str("deepseek"))])),
-    ("groups", codec::Json::Array([])), ("choices", codec::Json::Array([])), ("showEndpoint", codec::Json::False), ("endpoint", settings::str("")), ("protocols", codec::Json::Array([])),
-    ("showKey", codec::Json::True), ("key", settings::str(key)), ("keyLabel", settings::str("API key")), ("canSubmit", flag(key != "")), ("pending", codec::Json::False), ("submitLabel", settings::str("验证并添加")),
-    ("usesLine", settings::str("添加后可用于：Monoid Agent Runtime · 自动决策")),
-  ])
+  settings::profile_flow_said({
+    ..settings::profile_flow_connect(settings::profile_flow_tile("deepseek", "DeepSeek", "", "deepseek"), "key"),
+    show_key: true,
+    key,
+    key_label: "API key",
+    can_submit: key != "",
+    submit_label: "验证并添加",
+    uses_line: "添加后可用于：Monoid Agent Runtime · 自动决策",
+  })
 }
 
 pub fn local_fixture(mode : String) -> sfbase::Source {

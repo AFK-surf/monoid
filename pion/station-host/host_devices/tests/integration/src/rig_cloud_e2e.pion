@@ -121,6 +121,7 @@ fn test_rig_cloud_json_persistence_isolation_probe_and_leave(w : World) -> Unit 
     let g_home = signed_grant_entry_json(seed, key_id, "ws-home", rig_id, station_id, "req-home-1", "sess-home", dev_home, now_secs, initial_used_ms)
     let g_joined = signed_grant_entry_json(seed, key_id, "ws-joined", rig_id, station_id, "req-joined-1", "sess-joined", dev_joined, now_secs, initial_used_ms)
     let grants_doc = base_codec::json_obj([
+      ("revCheckedAt", base_codec::json_int64(clock_now_ms(w))),
       ("chains", base_codec::json_obj([(genesis_hash, chain_val)])),
       ("devices", base_codec::json_obj([
         ("ws-home", base_codec::json_obj([(dev_home, d_home)])),
@@ -184,6 +185,7 @@ fn test_rig_cloud_json_persistence_isolation_probe_and_leave(w : World) -> Unit 
 
     // 5. Real-time `reload_rig_grants_ws` after adding `scopedReleased` in `rig/grants.json` IMMEDIATELY cuts `ws-home` tunnel & blocks replay!
     let grants_released = base_codec::json_obj([
+      ("revCheckedAt", base_codec::json_int64(clock_now_ms(w))),
       ("chains", base_codec::json_obj([(genesis_hash, chain_val)])),
       ("devices", base_codec::json_obj([("ws-home", base_codec::json_obj([(dev_home, d_home)]))])),
       ("scopedReleased", base_codec::json_obj([("ws-home", base_codec::json_obj([("req-home-1", base_codec::json_int64(now_secs + 7200L))]))])),
@@ -204,6 +206,7 @@ fn test_rig_cloud_json_persistence_isolation_probe_and_leave(w : World) -> Unit 
     let g_shared_home = signed_grant_entry_json(seed, key_id, "ws-home", rig_id, station_id, "req-shared", "sess-shared", dev_home, now_secs, initial_used_ms)
     let g_legacy_home = signed_grant_entry_json(seed, key_id, "ws-home", rig_id, station_id, "req-legacy", "sess-legacy", dev_home, now_secs, initial_used_ms)
     let grants_mixed = base_codec::json_obj([
+      ("revCheckedAt", base_codec::json_int64(clock_now_ms(w))),
       ("chains", base_codec::json_obj([(genesis_hash, chain_val)])),
       ("devices", base_codec::json_obj([("ws-home", base_codec::json_obj([(dev_home, d_home)]))])),
       ("scopedRevoked", base_codec::json_obj([("ws-other", base_codec::json_obj([("req-shared", base_codec::json_int64(now_secs + 7200L))]))])),

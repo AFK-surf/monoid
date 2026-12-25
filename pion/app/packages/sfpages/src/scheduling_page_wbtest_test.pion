@@ -305,7 +305,7 @@ test "the default's connect scene takes the connect's own rule, and compute task
     if settings::text(settings::field(sched.v.explained.untracked(), "trace"), "matchedRuleId") != "default:connect:k1" { panic("the connect's rule took it: " + at) }
     scrolled_to(t, w, "来自 星火助手？")
     if t.find("已选中") is Option::None { panic("placed: " + at + " drawn: " + sc_drawn_all(t)) }
-    let connect_expected = "多台可用时依次比较：未满载优先 → 负载更低 → 可用内存更高 → 轮流分配"
+    let connect_expected = "多台可用时依次比较：未满载优先 → 负载更低 → 内存充裕 → 轮流分配"
     scrolled_to(t, w, connect_expected)
     if t.find(connect_expected) is Option::None { panic("connect round-robin order: " + at + " drawn: " + sc_drawn_all(t)) }
     if sc_slash_alone(t) { panic("an account said where none was chosen: " + at) }
@@ -349,7 +349,7 @@ test "the default mode shows tie-break order under flowchart and omits technical
     // (connect uses strict lexicographic order with round-robin; task uses weighted sum)
     let p = sched_shown_policy(sched_of(sched.v.ws.untracked()))
     let connect_got = Some(settings::obj([("trace", settings::obj([("matchedRuleId", settings::str("default:connect:k1"))]))]))
-    if sched_order_words(p, connect_got, "chat_placement") != ("未满载优先 → 负载更低 → 可用内存更高 → 轮流分配", true) { panic("connect order: " + sched_order_words(p, connect_got, "chat_placement").0) }
+    if sched_order_words(p, connect_got, "chat_placement") != ("未满载优先 → 负载更低 → 内存充裕 → 轮流分配", true) { panic("connect order: " + sched_order_words(p, connect_got, "chat_placement").0) }
     let task_got = Some(settings::obj([("trace", settings::obj([("matchedRuleId", settings::str("default:task"))]))]))
     if sched_order_words(p, task_got, "compute_task") != ("缓存亲和，原 station 优先，未休眠优先，空闲 CPU 更多，负载更低", false) { panic("task order: " + sched_order_words(p, task_got, "compute_task").0) }
   }

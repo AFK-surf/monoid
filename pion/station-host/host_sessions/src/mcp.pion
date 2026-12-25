@@ -513,7 +513,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
             }
           }
         }
-        if !isolated && !external && is_link_tool(call_name) { return link_tool(owner, session, id, call_name, call_args, done) }
+        if !isolated && !external && is_link_tool(call_name) { return link_tool(db, owner, session, id, call_name, call_args, done) }
         let done = match takes { Some(said) => done.takes(said); None => done }
         if mcp_tool_hidden_for_session(isolated, call_name, external=external) { return Some(failure(id, -32602, "unknown tool " + call_name)) }
         if call_name == "org_control" && !mcp_org_control_allowed(isolated, plane.is_some(), owner.data) { return Some(failure(id, -32602, "unknown tool: org_control")) }
@@ -538,7 +538,8 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
           }
         }
         let coerced = station_tools::typed_args(aliased_tool_args(call_name, call_args), decl.input_schema)
-        if call_name=="session_send" || call_name=="chat_create" { owner.inbox_changed=true }
+        // (what these put in a chat of this station, a letter, an opening or a card, wakes the sessions given it)
+        if call_name=="session_send" || call_name=="chat_create" || call_name=="device_use" || call_name=="station_use" { owner.inbox_changed=true }
         let tool_span = match traces { Some(tr) => tr.start_root(); None => None }
         let done = match (tool_span, mcp_trace_done) {
           (Some(sp), Some(obs)) => done.with_observer(obs, call_name, runtime, sp.wall_ns, sp.started_ns)
@@ -660,15 +661,42 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
         if waits.submit(Tool(call)) { return None }
         text_result("the station is busy; ask again shortly",true)
       }
-      "chat_create" if field(coerced,"station").trim()!="" && !is_here_station(remoting.cloud_state(),field(coerced,"station")) => match validate_chat_create_args(coerced) {
-        Err(e) => text_result(e,true)
-        Ok(_) => {
-          let call = StationTool::{name:call_name,stop:req_stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,xshare:remoting.xshare,id:base_codec::json_stringify(id),args:base_codec::json_stringify(coerced),done:done,box:Some(owner.box)}
-          if waits.submit(Tool(call)) { return None }
-          text_result("the station is busy; ask again shortly",true)
+      "chat_create" => match sched_chat_station_mode(remoting.cloud_state(), coerced, fn(name) { find_preset_by_name_or_id(w, owner.data, name, ws=workspace) }) {
+        ChatRemote(target) => match validate_chat_create_args(coerced) {
+          Err(e) => text_result(e,true)
+          Ok(_) => {
+            let named = sched_chat_named(coerced, target)
+            let call = StationTool::{name:call_name,stop:req_stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,xshare:remoting.xshare,id:base_codec::json_stringify(id),args:base_codec::json_stringify(named),done:done,box:Some(owner.box)}
+            if waits.submit(Tool(call)) { return None }
+            text_result("the station is busy; ask again shortly",true)
+          }
+        }
+        ChatAuto => {
+          remoting.chat_auto(w,db,owner,waits,session,workspace,coerced,base_codec::json_stringify(id),done)
+          return None
+        }
+        ChatLocal => {
+          let user_key = field(coerced, "key").trim()
+          let existing_remote : Option[(String, String, String)] = match opened_record(db, remoting.cloud_state(), session, user_key) {
+            Err(e) => return Some(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: text_result(e.message, true) }.to_json()))
+            Ok(OpenedRemote(target)) => Some((target, "", ""))
+            Ok(OpenedLocal(_)) => None
+            Ok(OpenedNone) => remoting.chat_kept(session, user_key)
+          }
+          match existing_remote {
+            Some((target, kept_rt, kept_model)) => {
+              let forward_args = sched_chat_with_fallback_model(coerced, kept_rt, kept_model)
+              if remoting.submit_peer_chat_create(owner, waits, session, workspace, forward_args, target, base_codec::json_stringify(id), done) { return None }
+              text_result("the station is busy; ask again shortly", true)
+            }
+            None => match create_chat_local_reply(w,db,waits,owner,session,coerced,id,done) {
+              (Some(r),_) => return Some(r)
+              (None,_) => return None
+            }
+          }
         }
       }
-      "chat_create" | "chat_read" | "chat_history" | "chat_list" | "chat_archive" | "chat_leave" => {
+      "chat_read" | "chat_history" | "chat_list" | "chat_archive" | "chat_leave" => {
         if call_name == "chat_history" {
           let fetch_ids : Array[String] = []
           match base_codec::json_get(coerced, "fetch") {
@@ -707,27 +735,6 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
           }
         }
         let result = match call_name {
-          "chat_create" => match validate_chat_create_args(coerced) {
-            Err(e) => Err(reject(e))
-            Ok(_) => match parse_chat_create_files(coerced) {
-              Err(e) => Err(reject(e))
-              Ok(paths) if paths.length() > 0 => match start_create_chat_files(db, waits, owner.data, owner.box, session, coerced, paths, base_codec::json_stringify(id), done) {
-                None => return None
-                Some(Ok(s)) => Ok(s)
-                Some(Err(e)) => Err(reject(e))
-              }
-              Ok(_) => {
-                let made : Array[String] = []
-                let told : Array[base_codec::Json] = []
-                let r = create_chat(w,db,owner.data,session,coerced,made~,told~,owner=Some(owner))
-                if r is Ok(_) {
-                  told_rows(owner,told)
-                  for k in made { chat_made(owner,k,clock_now_ms(w)) }
-                }
-                r
-              }
-            }
-          }
           "chat_archive" => archive_chat_tool(w,db,jobs,owner,remoting.cloud_state(),session,field(coerced,"chat"))
           "chat_leave" => leave_chat(w,db,session,coerced,on_rows=owner_rows_sink(owner))
           // (and the chats other workspaces share with this one: xshare.pion)

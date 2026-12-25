@@ -41,6 +41,8 @@ struct RuntimeSub {
   // the same of a `chat`'s messages (`core_bus::typed_chat_from_base`), each by its seq and what it was sent as
   mut chat_memo : core_bus::ChatMemo
   mut last_typed_chat : Option[core_bus::TypedChatView]
+  // the `handover` that went last
+  mut last_typed_handover : Option[core_bus::TypedHandoverView]
 }
 
 struct DesiredMeshStation {
@@ -62,6 +64,8 @@ struct SignOutRoutes {
 
 struct RuntimeSession {
   device_writes : DeviceWrites
+  /// A person going on in monoid with the account they have in still.fail, either side of it (`handover_state.pion`).
+  handover : HandoverDevice
   dir : String
   owner_lock_handle : Int64
   sh : shell::Shell
@@ -491,6 +495,7 @@ fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
 
 fn bump_runtime_session_gen(sess : RuntimeSession) -> Int64 {
   sess.deferred_subs.clear()
+  sess.core.profiles_let_go_all()
   sess.session_gen += 1L
   // (what an earlier session's reads left to tell is let go of with it)
   sess.cloud_told_soon.clear()
@@ -653,6 +658,7 @@ fn new_runtime_session(
   core.router.set_unseen_later(true)
   let sess = RuntimeSession::{
     device_writes: match device_writes { Some(w) => w; None => DeviceWrites::new(sh) },
+    handover: HandoverDevice::new(),
     dir: dir,
     owner_lock_handle: owner_lock,
     sh: sh,

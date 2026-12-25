@@ -37073,7 +37073,7 @@
                   "weight": 80
                 },
                 {
-                  "name": "free_mem_ratio",
+                  "name": "least_mem_pressure",
                   "weight": 20
                 },
                 {
@@ -37118,7 +37118,7 @@
                   "weight": 80
                 },
                 {
-                  "name": "free_mem_ratio",
+                  "name": "least_mem_pressure",
                   "weight": 20
                 },
                 {
@@ -37473,13 +37473,13 @@
               "targetId": "edge-west-2",
               "accountId": null,
               "tier": "auto",
-              "score": 132.3077
+              "score": 137.7778
             },
             {
               "targetId": "edge-east-2",
               "accountId": null,
               "tier": "auto",
-              "score": 128.4211
+              "score": 131.4286
             },
             {
               "targetId": "edge-west-1",
@@ -37491,7 +37491,7 @@
               "targetId": "edge-east-1",
               "accountId": null,
               "tier": "auto",
-              "score": 32.3077
+              "score": 34.5455
             }
           ],
           "why": null
@@ -37512,10 +37512,10 @@
               "targetId": "edge-west-2",
               "accountId": null,
               "tier": "auto",
-              "totalScore": 132.3077,
+              "totalScore": 137.7778,
               "breakdown": {
                 "legacy_not_full": 100,
-                "legacy_busy_weight": 12.3077,
+                "legacy_busy_weight": 17.7778,
                 "avoid_recent_station": 20,
                 "station_order": 0
               }
@@ -37524,10 +37524,10 @@
               "targetId": "edge-east-2",
               "accountId": null,
               "tier": "auto",
-              "totalScore": 128.4211,
+              "totalScore": 131.4286,
               "breakdown": {
                 "legacy_not_full": 100,
-                "legacy_busy_weight": 8.4211,
+                "legacy_busy_weight": 11.4286,
                 "avoid_recent_station": 20,
                 "station_order": 0
               }
@@ -37548,10 +37548,10 @@
               "targetId": "edge-east-1",
               "accountId": null,
               "tier": "auto",
-              "totalScore": 32.3077,
+              "totalScore": 34.5455,
               "breakdown": {
                 "legacy_not_full": 0,
-                "legacy_busy_weight": 12.3077,
+                "legacy_busy_weight": 14.5455,
                 "avoid_recent_station": 20,
                 "station_order": 0
               }
@@ -37654,11 +37654,11 @@
         },
         {
           "path": "trace.scored.0.totalScore",
-          "eq": 120.016
+          "eq": 120.032
         },
         {
           "path": "trace.scored.1.totalScore",
-          "eq": 120.016
+          "eq": 120.032
         }
       ],
       "expect": {
@@ -37678,13 +37678,13 @@
               "targetId": "edge-east-2",
               "accountId": null,
               "tier": "auto",
-              "score": 120.016
+              "score": 120.032
             },
             {
               "targetId": "edge-east-1",
               "accountId": null,
               "tier": "auto",
-              "score": 120.016
+              "score": 120.032
             }
           ],
           "why": null
@@ -37705,10 +37705,10 @@
               "targetId": "edge-east-2",
               "accountId": null,
               "tier": "auto",
-              "totalScore": 120.016,
+              "totalScore": 120.032,
               "breakdown": {
                 "legacy_not_full": 100,
-                "legacy_busy_weight": 0.016,
+                "legacy_busy_weight": 0.032,
                 "avoid_recent_station": 20,
                 "station_order": 0
               }
@@ -37717,10 +37717,10 @@
               "targetId": "edge-east-1",
               "accountId": null,
               "tier": "auto",
-              "totalScore": 120.016,
+              "totalScore": 120.032,
               "breakdown": {
                 "legacy_not_full": 100,
-                "legacy_busy_weight": 0.016,
+                "legacy_busy_weight": 0.032,
                 "avoid_recent_station": 20,
                 "station_order": 0
               }
@@ -37873,19 +37873,19 @@
               "targetId": "edge-east-1",
               "accountId": null,
               "tier": "auto",
-              "score": 150
+              "score": 163.3333
             },
             {
               "targetId": "edge-west-1",
               "accountId": null,
               "tier": "auto",
-              "score": 152.8571
+              "score": 156.6667
             },
             {
               "targetId": "edge-east-2",
               "accountId": null,
               "tier": "auto",
-              "score": 129.5238
+              "score": 133.3334
             }
           ],
           "why": null
@@ -37906,10 +37906,10 @@
               "targetId": "edge-east-1",
               "accountId": null,
               "tier": "auto",
-              "totalScore": 150,
+              "totalScore": 163.3333,
               "breakdown": {
                 "legacy_not_full": 100,
-                "legacy_busy_weight": 26.6667,
+                "legacy_busy_weight": 40,
                 "avoid_recent_station": 20,
                 "station_order": 3.3333
               }
@@ -37918,10 +37918,10 @@
               "targetId": "edge-west-1",
               "accountId": null,
               "tier": "auto",
-              "totalScore": 152.8571,
+              "totalScore": 156.6667,
               "breakdown": {
                 "legacy_not_full": 100,
-                "legacy_busy_weight": 22.8571,
+                "legacy_busy_weight": 26.6667,
                 "avoid_recent_station": 20,
                 "station_order": 10
               }
@@ -37930,10 +37930,10 @@
               "targetId": "edge-east-2",
               "accountId": null,
               "tier": "auto",
-              "totalScore": 129.5238,
+              "totalScore": 133.3334,
               "breakdown": {
                 "legacy_not_full": 100,
-                "legacy_busy_weight": 22.8571,
+                "legacy_busy_weight": 26.6667,
                 "avoid_recent_station": 0,
                 "station_order": 6.6667
               }
@@ -38107,25 +38107,25 @@
               "targetId": "edge-west-2",
               "accountId": null,
               "tier": "explicit",
-              "score": 142.8571
+              "score": 146.6667
             },
             {
               "targetId": "edge-west-1",
               "accountId": null,
               "tier": "explicit",
-              "score": 135.3571
+              "score": 139.1667
             },
             {
               "targetId": "edge-east-2",
               "accountId": null,
               "tier": "explicit",
-              "score": 127.8571
+              "score": 131.6667
             },
             {
               "targetId": "edge-east-1",
               "accountId": null,
               "tier": "explicit",
-              "score": 130.3571
+              "score": 134.1667
             }
           ],
           "why": null
@@ -38146,10 +38146,10 @@
               "targetId": "edge-west-2",
               "accountId": null,
               "tier": "explicit",
-              "totalScore": 142.8571,
+              "totalScore": 146.6667,
               "breakdown": {
                 "legacy_not_full": 100,
-                "legacy_busy_weight": 22.8571,
+                "legacy_busy_weight": 26.6667,
                 "free_mem_ratio": 10,
                 "station_order": 10
               }
@@ -38158,10 +38158,10 @@
               "targetId": "edge-west-1",
               "accountId": null,
               "tier": "explicit",
-              "totalScore": 135.3571,
+              "totalScore": 139.1667,
               "breakdown": {
                 "legacy_not_full": 100,
-                "legacy_busy_weight": 22.8571,
+                "legacy_busy_weight": 26.6667,
                 "free_mem_ratio": 10,
                 "station_order": 2.5
               }
@@ -38170,10 +38170,10 @@
               "targetId": "edge-east-2",
               "accountId": null,
               "tier": "explicit",
-              "totalScore": 127.8571,
+              "totalScore": 131.6667,
               "breakdown": {
                 "legacy_not_full": 100,
-                "legacy_busy_weight": 22.8571,
+                "legacy_busy_weight": 26.6667,
                 "free_mem_ratio": 0,
                 "station_order": 5
               }
@@ -38182,10 +38182,10 @@
               "targetId": "edge-east-1",
               "accountId": null,
               "tier": "explicit",
-              "totalScore": 130.3571,
+              "totalScore": 134.1667,
               "breakdown": {
                 "legacy_not_full": 100,
-                "legacy_busy_weight": 22.8571,
+                "legacy_busy_weight": 26.6667,
                 "free_mem_ratio": 0,
                 "station_order": 7.5
               }

@@ -291,6 +291,23 @@ void pion_rt_test_set_queued(int64_t n, int64_t taken_wait_ms) {
     g_taken_wait_ms = taken_wait_ms;
 }
 
+// How many of them open a chat (`mb_core_open_waiting`), as the test says: counted among those queued.
+void pion_rt_test_set_open_waiting(int64_t n) {
+    __atomic_store_n(&g_open_waiting, n, __ATOMIC_RELEASE);
+}
+
+// A chat comes to be opened at the `look`th time it is asked whether one is (0: as `pion_rt_test_set_open_waiting`
+// left it): part way through what asks.
+static int64_t g_open_at_look = 0;
+void pion_rt_test_set_open_at_look(int64_t look) { g_open_at_look = look; }
+int64_t mb_core_open_waiting(void) {
+    if (g_open_at_look > 0 && --g_open_at_look == 0) {
+        pion_rt_test_set_queued(1, 0);
+        pion_rt_test_set_open_waiting(1);
+    }
+    return queue_open_waiting();
+}
+
 // What a replay measured, on stderr (`runtime_step_replay_test.pion`).
 void pion_rt_test_say(const char *text, int64_t len) {
     fwrite(text, 1, (size_t)len, stderr);
@@ -658,6 +675,14 @@ void pion_core_secure_past(int64_t id, const char *key, int64_t key_len) {
 void pion_core_secure_ask(int64_t id, const char *reason, int64_t reason_len) {
     (void)reason;
     (void)reason_len;
+    secure_answer(id, "{}");
+}
+
+void pion_core_secure_ask_strict(int64_t id, const char *reason, int64_t reason_len) {
+    pion_core_secure_ask(id, reason, reason_len);
+}
+
+void pion_core_secure_strict_can(int64_t id) {
     secure_answer(id, "{}");
 }
 

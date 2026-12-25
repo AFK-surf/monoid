@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "signals"
@@ -18,16 +19,8 @@ fn adc_n(v : Int) -> codec::Json {
   codec::Json::Number(v.to_double(), Option::None)
 }
 
-fn adc_row(has_opened : Bool) -> codec::Json {
-  let pairs : Array[(String, codec::Json)] = [
-    ("station", codec::Json::String("ws1/st1")),
-    ("session", codec::Json::String("s-a1")),
-    ("title", codec::Json::String("整理上个月的发票")),
-  ]
-  if has_opened {
-    pairs.push(("hasOpened", codec::Json::True))
-  }
-  adc_obj(pairs)
+fn adc_row(has_opened : Bool) -> core_bus::TypedArchiveItem {
+  core_bus::TypedArchiveItem::{ ..archive_empty_item(), station: "ws1/st1", session: "s-a1", title: "整理上个月的发票", has_opened }
 }
 
 fn adc_plan(deletable : Int, remote : Int, running : Int, unarchived : Int, protected : Int, independent : Int, unreachable : Int, truncated~ : Int = 0, root_outdated~ : Bool = false) -> codec::Json {
@@ -72,8 +65,8 @@ fn adc_setup(w~ : Double = 960.0, h~ : Double = 720.0, platform~ : Int = 0) -> (
   (t, calls, ran)
 }
 
-fn adc_open(row : codec::Json, calls : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)], ran : Array[codec::Json]) -> Unit {
-  archive_delete_confirm(row, sf::t("web-pages.archive.deleteConfirm"), sf::t("web-pages.archive.deleteText"), fn(name, params, done) { calls.push((name, params, done)) }, fn(params) { ran.push(params) })
+fn adc_open(row : core_bus::TypedArchiveItem, calls : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)], ran : Array[codec::Json]) -> Unit {
+  archive_delete_confirm_item(row, sf::t("web-pages.archive.deleteConfirm"), sf::t("web-pages.archive.deleteText"), fn(name, params, done) { calls.push((name, params, done)) }, fn(params) { ran.push(params) })
 }
 
 test "archive_delete_confirm: without hasOpened asks as ever with no preview call" {

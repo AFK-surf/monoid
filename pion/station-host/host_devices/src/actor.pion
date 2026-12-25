@@ -118,6 +118,9 @@ enum DeviceCommand {
   AdoptDelegatedRigGrant(String, String, Channel[Result[String, String]])
   DecideStationUse(String, String, Channel[Result[String, String]])
   RevokeStationUseRemote(String, String, String, Option[String], Option[String], Channel[Result[String, String]])
+  LookupRigRevokeCarryHints(String, String, String, Channel[Result[(String, String, String, String), String]])
+  QueueRigRevokeCarry(String, String, String, Channel[Result[Unit, String]])
+  ApplyRigRevokeCarry(String, String, String, String, Option[String], String, String, Channel[Result[String, String]])
   ResolveDeviceTunnel(String, String, String, Channel[Result[Option[DeviceEndpoint], RigTunnelError]])
   ProbeRigTunnel(String, String, String, String, String, Channel[Result[Unit, RigTunnelError]])
   OpenRigDeviceTunnel(String, String, String, String, String, host_runtime::CancelToken, Channel[Result[PreparedRigDevice, RigTunnelError]])
@@ -126,7 +129,7 @@ enum DeviceCommand {
   ReleaseRigTunnel(Int64)
   ActiveRigTunnelCount(Channel[Int])
   HandleRigPeerRpc(String, String, String, Bool, Channel[Result[String, String]])
-  CheckRigSessionAccess(String, String, String, String, Bool, Channel[Result[Unit, String]])
+  CheckRigSessionAccess(String, String, String, String, Bool, Int64, Bool, Channel[Result[Unit, String]])
   CheckRigStation(String, String, Channel[Result[Unit, String]])
   RecordRigCommand(String, String, String, String, String, String, Bool)
   SetRigHostBridge(Channel[RigHostOp])
@@ -135,7 +138,7 @@ enum DeviceCommand {
   RigHeard(String, String, String)
   RigOutboxEnqueue(String, String, String, String, Channel[Result[Bool, String]])
   RigOutboxEnqueueRecovery(String, String, String, Option[Channel[Result[Bool, String]]])
-  RigOutboxAsyncDone(String, String, ImmArray[Int64], ImmArray[RigGrantDeliveryOutcome], Bool)
+  RigOutboxAsyncDone(String, String, ImmArray[Int64], ImmArray[(Int64, String)], ImmArray[(Int64, String)], ImmArray[RigGrantDeliveryOutcome], Bool)
   RigDescribeDone(String, String, Result[String, String])
   RigWorkspaceSnapshot(String, String, Channel[Result[String, String]])
   RigAccess(String, String, String, Option[String], Channel[Result[String, String]])
@@ -589,6 +592,9 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::AdoptDelegatedRigGrant(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::DecideStationUse(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::RevokeStationUseRemote(_, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::LookupRigRevokeCarryHints(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::QueueRigRevokeCarry(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::ApplyRigRevokeCarry(_, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::ResolveDeviceTunnel(_, _, _, reply) => { let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason })) }
     DeviceCommand::ProbeRigTunnel(_, _, _, _, _, reply) => { let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason })) }
     DeviceCommand::OpenRigDeviceTunnel(_, _, _, _, _, _, reply) => { let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason })) }
@@ -597,7 +603,7 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::ReleaseRigTunnel(_) => ()
     DeviceCommand::ActiveRigTunnelCount(reply) => { let _ = reply.send(0) }
     DeviceCommand::HandleRigPeerRpc(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
-    DeviceCommand::CheckRigSessionAccess(_, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::CheckRigSessionAccess(_, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::CheckRigStation(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::RecordRigCommand(_, _, _, _, _, _, _) => ()
     DeviceCommand::SetRigHostBridge(_) => ()
@@ -606,7 +612,7 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::RigHeard(_, _, _) => ()
     DeviceCommand::RigOutboxEnqueue(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::RigOutboxEnqueueRecovery(_, _, _, reply) => { match reply { Some(ch) => { let _ = ch.send(Err(reason)) }; None => () } }
-    DeviceCommand::RigOutboxAsyncDone(_, _, _, _, _) => ()
+    DeviceCommand::RigOutboxAsyncDone(_, _, _, _, _, _, _) => ()
     DeviceCommand::RigDescribeDone(_, _, _) => ()
     DeviceCommand::RigWorkspaceSnapshot(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::RigAccess(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
@@ -672,6 +678,7 @@ fn run_devices_actor(
   let now_ms_fn = fn() -> Int64 { match clock { Some(c) => c.now(); None => clock_now_ms(w) } }
   let rig_mod = make_station_rig_module(w, cfg, rigs, event_subs, now_ms_fn=Some(now_ms_fn))
   let rig_reqs = build_host_rig_requests(store, now_ms_fn, [1L], words=Some(fn() -> host_upkeep::Words { host_upkeep::config_lang(w, parent_dir_of(cfg.db_path)) }), tell=event_subs)
+  rig_freshness_sync_cloud_origin(rig_reqs.cloud_revokes.freshness, parent_dir_of(cfg.db_path))
   let mut next_id : Int64 = 1L
 
   if store.card_outcome_heads_count().unwrap_or(0) > 0 { store.flush_card_outbox(event_subs, now_ms_fn()) }
@@ -695,9 +702,13 @@ fn run_devices_actor(
         Some(at) if at - wall < cap.to_int64() => (at - wall).to_int()
         _ => cap
       }
-      let wait_ms = match rig_cloud_revoke_next_wait_ms(rig_reqs.cloud_revokes, wall) {
+      let rev_wait = match rig_cloud_revoke_next_wait_ms(rig_reqs.cloud_revokes, wall) {
         Some(rem) if rem < grant_wait.to_int64() => rem.to_int()
         _ => grant_wait
+      }
+      let wait_ms = match rig_freshness_next_wait_ms(rigs, rig_mod, rig_reqs.cloud_revokes, wall) {
+        Some(rem) if rem < rev_wait.to_int64() => rem.to_int()
+        _ => rev_wait
       }
       let batch = match reactor.wait(w, wait_ms) { Ok(b) => b; Err(_) => break }
       let mut stop = false
@@ -726,6 +737,7 @@ fn run_devices_actor(
       if rig_tunnels.length() > 0 { let _ = sweep_expired_rig_tunnels(rigs, rig_tunnels, t_ms / 1000L) }
       handle_rig_carry_tick_with(store, rig_reqs, t_ms, spawn_rig_outbox_dispatch(s, mailbox))
       rig_cloud_revoke_tick_with(store, rigs, rig_mod, rig_reqs.cloud_revokes, t_ms, fn(f) { rig_cloud_send_frame(store, f) })
+      rig_freshness_tick_with(rigs, rig_tunnels, rig_mod, rig_reqs.cloud_revokes, event_subs, t_ms, fn(f) { rig_cloud_send_frame(store, f) })
       match rig_reqs.cloud_revokes.last_db_err {
         Some(err) => {
           io_eprintln(w, "WARN rigs: cloud revocation sqlite error: " + err)

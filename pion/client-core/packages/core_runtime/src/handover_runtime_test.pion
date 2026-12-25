@@ -1,0 +1,695 @@
+// A person going on in monoid with the account they have in still.fail, each side through a whole `RuntimeSession`
+// (`runtime_integration_test.pion`'s harness): what is kept and in what order, what a stop at each step leaves, whose
+// request is done, the approval asked with the newest credential, and nothing synced before the lock is written down.
+
+import "base_codec"
+import "effect"
+import "form"
+import "mesh"
+import "shell"
+import "sql"
+import "sync"
+import "vault_core"
+
+let HR_ORIGIN : String = "https://app.youdid.wtf"
+let HR_NOW : Int64 = 1796000000L
+
+fn hr_must(cond : Bool, msg : String) -> Unit { if !cond { panic("check failed: " + msg) } }
+
+/// The device's storage beside the harness: what `handover/*` holds, the order of its writes, and what fails.
+struct HrDisk {
+  kept : Map[String, String]
+  log : Array[String]
+  mut fail : Bool
+  mut hold : Bool
+  // (keys whose writes fail)
+  fail_keys : Array[String]
+}
+
+fn hr_disk() -> HrDisk { HrDisk::{ kept: Map::new(), log: [], fail: false, hold: false, fail_keys: [] } }
+
+/// Run on, the storage answered; what the cloud is asked is left to the test.
+fn hr_run(h : Harness, sess : RuntimeSession, d : HrDisk) -> Unit {
+  for _ in 0..<12 {
+    let _ = drain_and_emit(sess)
+    let _ = h.rt.run_ready()
+    for i in 0..<h.held.length() {
+      let c = h.held[i]
+      if c.taken || !c.op.starts_with("storage.") { continue }
+      let key = match base_codec::json_get(c.args, "key") { Some(base_codec::Json::Str(k)) => k; _ => "" }
+      let mine = key.starts_with("handover/")
+      if mine && d.hold { continue }
+      c.taken = true
+      if c.op == "storage.get" && key == DEVICE_BASE_KEY {
+        h.sh.answer(c.id, base_codec::json_obj([]), bytes=Some(seed_of_hex(RFC_SEED)))
+      } else if c.op == "storage.get" {
+        match d.kept.get(key) {
+          Some(t) => h.sh.answer(c.id, base_codec::json_obj([]), bytes=Some(t.to_bytes()))
+          None => h.sh.answer(c.id, base_codec::json_obj([("none", base_codec::json_bool(true))]))
+        }
+      } else if (mine && d.fail) || d.fail_keys.contains(key) {
+        d.log.push("failed")
+        h.sh.settle(c.id, 2, "disk full", Bytes::new(0))
+      } else {
+        match c.bytes {
+          Some(b) => {
+            d.kept.set(key, bytes_to_str(b))
+            if mine { d.log.push(hr_step(d, key)) }
+          }
+          None => d.kept.remove(key)
+        }
+        h.sh.answer(c.id, base_codec::json_obj([]))
+      }
+    }
+    let _ = h.rt.run_ready()
+  }
+}
+
+fn hr_step(d : HrDisk, key : String) -> String {
+  match base_codec::json_parse(d.kept.get(key).unwrap_or("{}")) {
+    base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "step") { Some(base_codec::Json::Str(s)) => s; _ => "?" }
+    _ => "?"
+  }
+}
+
+fn hr_topic(sess : RuntimeSession, side : String, field : String) -> String {
+  match base_codec::json_get(handover_topic(sess), side) {
+    Some(j) => match base_codec::json_get(j, field) { Some(base_codec::Json::Str(s)) => s; Some(v) => base_codec::json_stringify(v); None => "" }
+    None => ""
+  }
+}
+
+fn hr_call(h : Harness, sess : RuntimeSession, d : HrDisk, id : Int, name : String, params : Array[(String, base_codec::Json)]) -> Unit {
+  send(h, sess, base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int(id)), ("call", base_codec::json_str(name)), ("params", base_codec::json_obj(params))])))
+  hr_run(h, sess, d)
+}
+
+fn hr_text(name : String, t : String) -> Array[(String, base_codec::Json)] { [(name, base_codec::json_str(t))] }
+
+/// The one held request of `path` at the cloud.
+fn hr_asked(h : Harness, path : String) -> HeldCall {
+  match h.take_fetch(HR_ORIGIN + path) { Some(c) => c; None => panic("not asked: " + path) }
+}
+
+/// How often `url` was asked, answered or not.
+fn hr_count(h : Harness, url : String) -> Int {
+  let mut n = 0
+  for c in h.held { if c.op == "fetch" && call_url(c) == url { n += 1 } }
+  n
+}
+
+fn hr_unanswered(h : Harness, c : HeldCall) -> Unit {
+  h.sh.settle(c.id, 2, "offline", Bytes::new(0))
+  let _ = h.rt.run_ready()
+}
+
+/// Where `sync` keeps the lock to join (cc_personal_join_roots.pion).
+fn hr_join_key(sub : String) -> String { "personal-join-roots-" + base_codec::hex_encode(sub.to_bytes()) }
+
+/// A request of monoid's with keys of its own, of the intent `i`.
+fn hr_request(i : sync::HandoverIntent, n : Int = 1, exp : Int64 = HR_NOW + 600L) -> (sync::HandoverRequest, String) {
+  let seed = fn(b : Int) -> Bytes { seed_of_hex(OTHER_SEED.slice(0, 62) + (if n + b < 10 { "0" } else { "" }) + (n + b).to_string()) }
+  let r = sync::HandoverRequest::{
+    id: "0011223344556677889900112233445" + n.to_string(), login: "login-" + n.to_string(), challenge: "challenge-" + n.to_string(),
+    nonce: i.nonce, sub: i.sub, channel: i.channel, cloud_origin: i.cloud_origin,
+    base: base_codec::hex_encode(mesh::ed25519_sign(seed(20), Bytes::new(0)).0), key: sync::ed25519_key_id(seed(40)), sign_key: sync::ed25519_key_id(seed(60)),
+    label: "monoid", exp: exp,
+  }
+  let hash = match base_codec::hex_decode(r.digest()) { Some(b) => b; None => panic("digest") }
+  let sig = fn(b : Int, tag : String) -> String { base_codec::hex_encode(mesh::ed25519_sign(seed(b), vault_core::tagged("monoid-handover-v1:" + tag, hash)).1) }
+  let sigs = sync::HandoverSigs::{ base: sig(20, "base"), person: sig(40, "person"), sign: sig(60, "sign") }
+  hr_must(r.signed_by(sigs), "the test's own request signed")
+  (r, base_codec::json_stringify(r.to_json(sigs)))
+}
+
+/// still.fail signed in as u-a, this device on her own lock with monoid's (of `hr_request`, `on`) already on it, so a
+/// request approved needs no signing here (cc_handover_test.pion does that). `asked`: how often the person was.
+fn hr_giver(h : Harness, d : HrDisk, asked : Array[Int], on : Bool = true) -> RuntimeSession {
+  sync::set_cloud_channel_beta(true)
+  pion_rt_test_secure_store(1)
+  let sess = signed_in_session(h)
+  sess.origin = HR_ORIGIN
+  match sess.cloud { Some(cs) => cs.set_origin_and_token(HR_ORIGIN, "acc-a"); None => () }
+  let seed = seed_of_hex(OTHER_SEED)
+  let identity = DeviceIdentity::new(runtime_identity_keep(sess.sh))
+  identity.set_personal_keep(runtime_personal_keep(sess.sh))
+  sess.core.set_personal_host(runtime_personal_host(sess, identity))
+  identity.load_personal_k(fn(_r : Result[Option[String], String]) -> Unit {})
+  let _ = h.rt.run_ready()
+  d.kept.set(PERSONAL_KEY_ID, sync::ed25519_key_id(seed))
+  reply_storage(h, PERSONAL_KEY_ID, Some(sync::ed25519_key_id(seed).to_bytes()))
+  let _ = sess.core.set_device_identity(RFC_PUB, None)
+  sess.core.set_device_identity_loading(false)
+  hr_must(sess.core.load_person_lock_json(hr_chain(on), "u-a") && sess.core.personal_standing() == "member", "on her own lock")
+  sess.core.handover_host = Some(sync::HandoverHost::{
+    strict_can: fn(k : (Result[Unit, String]) -> Unit) -> Unit { k(Ok(())) },
+    unseal_strict: fn(_p : Option[(String, String)], _r : String, _x : Array[String], k : (Result[(Int, Array[Option[Bytes]]), String]) -> Unit) -> Unit {
+      asked[0] += 1
+      k(Ok((9000, [])))
+    },
+  })
+  hr_wire(h, sess, d)
+  sess
+}
+
+fn hr_wire(h : Harness, sess : RuntimeSession, d : HrDisk) -> Unit {
+  let reads = BootReads::{ pending: 0, prefs: None, notice: None, personal: None, notify_late: None, prefs_late: None, handover_late: None, device_docs: Map::new() }
+  reads.device_docs.set(HANDOVER_TAKE_KEY, match d.kept.get(HANDOVER_TAKE_KEY) {
+    Some(t) => match base_codec::json_parse(t) { base_codec::JsonParseResult::Ok(j) => sync::HostStorageRead::Found(j); _ => sync::HostStorageRead::ReadError("bad") }
+    None => sync::HostStorageRead::Absent
+  })
+  wire_handover(sess, reads)
+  hr_run(h, sess, d)
+}
+
+fn hr_chain(on : Bool) -> base_codec::Json {
+  let seed = seed_of_hex(OTHER_SEED)
+  let g = rp_person_genesis(seed)
+  if !on { return base_codec::json_arr([g]) }
+  let (r, _) = hr_request(sync::HandoverIntent::{ nonce: "00000000000000000000000000000000", sub: "u-a", email: "", channel: "beta", cloud_origin: HR_ORIGIN, exp: 0L })
+  let add = form::Json::Obj([
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:u-a")), ("seq", form::Json::Num(1.0)),
+    ("prev", form::Json::Str(lm_hash(sync::codec_to_form(g)))), ("at", form::Json::Num(1.0)), ("kind", form::Json::Str("device")),
+    ("body", form::Json::Obj([("key", form::Json::Str(r.key)), ("id", form::Json::Str(r.base)), ("label", form::Json::Str("monoid")), ("sign_key", form::Json::Str(r.sign_key))])),
+  ])
+  match sync::sign_lock_entry(seed, add) { Ok(e) => base_codec::json_arr([g, sync::form_to_codec(e)]); Err(e) => panic(e) }
+}
+
+/// The reads of the person's own lock a request begins with, answered.
+fn hr_lock_read(h : Harness, sess : RuntimeSession, d : HrDisk, on : Bool = true) -> Unit {
+  for _ in 0..<4 {
+    match h.take_fetch(HR_ORIGIN + "/v1/me/personal-lock") {
+      Some(c) => h.reply(c, 200, base_codec::json_stringify(base_codec::json_obj([("entries", hr_chain(on))])))
+      None => ()
+    }
+    hr_run(h, sess, d)
+  }
+}
+
+fn hr_offer(h : Harness, sess : RuntimeSession, d : HrDisk, id : Int = 10) -> sync::HandoverIntent {
+  pion_rt_test_emitted_clear()
+  hr_call(h, sess, d, id, "handover.offer", [])
+  hr_must(emitted("\"ready\":true") == 1, "ready: " + emitted_text())
+  match sync::handover_intent_read(hr_topic(sess, "give", "intent")) { Some(i) => i; None => panic("no intent told: " + base_codec::json_stringify(handover_topic(sess))) }
+}
+
+fn hr_done(sess : RuntimeSession) -> Unit {
+  sess.core.stop()
+  sync::set_cloud_channel_beta(false)
+  pion_rt_test_secure_store(0)
+}
+
+let HR_APPROVE : String = "/v1/auth/device/approve"
+let HR_REVOKE : String = "/v1/auth/device/approve/revoke"
+
+test "handover give: pressed, asked, approved once; asked again it says the same, and another is refused" {
+  let h = Harness::new()
+  let d = hr_disk()
+  let asked = [0]
+  let sess = hr_giver(h, d, asked)
+  let i = hr_offer(h, sess, d)
+  hr_must(i.sub == "u-a" && i.email == "alice@example.com" && i.channel == "beta" && i.cloud_origin == HR_ORIGIN && i.exp == HR_NOW + 86400L, "the intent")
+  let (r, text) = hr_request(i)
+  hr_call(h, sess, d, 11, "handover.receive", hr_text("request", text))
+  hr_lock_read(h, sess, d)
+  let c = hr_asked(h, HR_APPROVE)
+  hr_must(asked[0] == 1 && call_header(c, "authorization") == "Bearer ref-a", "asked once, with the session's own credential")
+  hr_must(d.log == ["intent", "bound", "approving"], "written before each step: " + d.log.join(","))
+  // (asked again while it is done, it waits for the same answer; another is not taken)
+  hr_call(h, sess, d, 12, "handover.receive", hr_text("request", text))
+  let (_, other) = hr_request(i, n=2)
+  hr_call(h, sess, d, 13, "handover.receive", hr_text("request", other))
+  hr_must(emitted("\"id\":13,\"error\":{\"code\":\"handover_later\"") == 1, "one at a time: " + emitted_text())
+  h.reply(c, 200, "{\"approved\":true,\"expires_at\":" + (HR_NOW + 300L).to_string() + "}")
+  hr_run(h, sess, d)
+  hr_must(emitted("\"id\":11,\"ok\"") == 1 && emitted("\"id\":12,\"ok\"") == 1 && emitted("\\\"end\\\":\\\"signed\\\"") >= 2, "both answered: " + emitted_text())
+  hr_must(d.log == ["intent", "bound", "approving", "approved", "signed", "done"], "each step: " + d.log.join(","))
+  hr_call(h, sess, d, 14, "handover.receive", hr_text("request", text))
+  hr_must(emitted("\"id\":14,\"ok\"") == 1 && asked[0] == 1 && hr_count(h, HR_ORIGIN + HR_APPROVE) == 1, "the answer kept, nobody asked, approved once")
+  hr_call(h, sess, d, 15, "handover.receive", hr_text("request", other))
+  hr_must(emitted("\"id\":15,\"error\":{\"code\":\"handover_none\"") == 1, "an intent takes one request")
+  hr_must(emitted("ref-a") == 0 && emitted("acc-a") == 0, "no credential told")
+  hr_call(h, sess, d, 16, "handover.confirmed", hr_text("id", r.id))
+  hr_must(hr_topic(sess, "give", "step") == "moved" && hr_topic(sess, "give", "intent") == "null" && hr_step(d, HANDOVER_GIVE_KEY) == "moved", "monoid is in: the person is told, nothing offered")
+  hr_call(h, sess, d, 17, "handover.receive", hr_text("request", other))
+  hr_must(emitted("\"id\":17,\"error\":{\"code\":\"handover_none\"") == 1, "its intent is used")
+  hr_call(h, sess, d, 18, "handover.confirmed", hr_text("id", r.id))
+  hr_must(hr_topic(sess, "give", "step") == "" && hr_step(d, HANDOVER_GIVE_KEY) == "", "let go of once they saw it")
+  hr_done(sess)
+}
+
+test "handover give: with no press, another account, cloud, channel or time, nobody is asked" {
+  let h = Harness::new()
+  let d = hr_disk()
+  let asked = [0]
+  let sess = hr_giver(h, d, asked)
+  let made = sync::HandoverIntent::{ nonce: "aa000000000000000000000000000000", sub: "u-a", email: "", channel: "beta", cloud_origin: HR_ORIGIN, exp: HR_NOW + 60L }
+  pion_rt_test_emitted_clear()
+  let (_, t0) = hr_request(made)
+  hr_call(h, sess, d, 20, "handover.receive", hr_text("request", t0))
+  hr_must(emitted("\"id\":20,\"error\":{\"code\":\"handover_none\"") == 1, "no press")
+  let i = hr_offer(h, sess, d)
+  let bad : Array[String] = [
+    hr_request(sync::HandoverIntent::{ ..i, nonce: made.nonce }).1,
+    hr_request(sync::HandoverIntent::{ ..i, sub: "u-b" }).1,
+    hr_request(sync::HandoverIntent::{ ..i, cloud_origin: "https://app.monoid.build" }).1,
+    hr_request(sync::HandoverIntent::{ ..i, channel: "stable" }).1,
+    hr_request(i).1.replace("\"label\":\"monoid\"", "\"label\":\"mine\""),
+    "{}",
+  ]
+  for n in 0..<bad.length() {
+    hr_call(h, sess, d, 21 + n, "handover.receive", hr_text("request", bad[n]))
+    hr_must(emitted("\"id\":" + (21 + n).to_string() + ",\"error\":{\"code\":\"handover_none\"") == 1, "refused: " + n.to_string())
+  }
+  hr_call(h, sess, d, 30, "handover.receive", hr_text("request", hr_request(i, exp=HR_NOW).1))
+  hr_must(emitted("\"id\":30,\"error\":{\"code\":\"handover_late\"") == 1, "too late")
+  hr_must(asked[0] == 0 && hr_step(d, HANDOVER_GIVE_KEY) == "intent" && hr_count(h, HR_ORIGIN + HR_APPROVE) == 0, "nobody asked, nothing bound")
+  hr_done(sess)
+}
+
+test "handover give: pressed again, what the one before had approved is given up and the new one stands" {
+  let h = Harness::new()
+  let d = hr_disk()
+  let asked = [0]
+  let sess = hr_giver(h, d, asked)
+  let i = hr_offer(h, sess, d)
+  let (r, text) = hr_request(i)
+  hr_call(h, sess, d, 11, "handover.receive", hr_text("request", text))
+  hr_lock_read(h, sess, d)
+  hr_unanswered(h, hr_asked(h, HR_APPROVE))
+  hr_run(h, sess, d)
+  hr_must(emitted("\"id\":11,\"error\":{\"code\":\"handover_later\"") == 1 && hr_step(d, HANDOVER_GIVE_KEY) == "approving", "not heard: still to be asked")
+  // (a write that fails changes neither)
+  d.fail = true
+  hr_call(h, sess, d, 12, "handover.offer", [])
+  hr_must(emitted("\"id\":12,\"ok\":{\"ready\":false,\"intent\":null}") == 1 && sess.handover.give.now.step == "approving", "neither changed: " + emitted_text())
+  d.fail = false
+  let before = hr_topic(sess, "give", "intent")
+  hr_call(h, sess, d, 13, "handover.offer", [])
+  hr_must(emitted("\"id\":13,\"ok\":{\"ready\":true,\"intent\":\"{") == 1 && sess.handover.give.now.olds.length() == 1 && sess.handover.give.now.olds[0].login == r.login, "the one before to be given up")
+  hr_must(before != "" && hr_topic(sess, "give", "step") == "intent", "the new one stands")
+  let c = hr_asked(h, HR_REVOKE)
+  hr_must(hr_count(h, HR_ORIGIN + HR_REVOKE) == 1, "asked once")
+  // (taken already: only the old one's entry goes)
+  h.reply(c, 409, "{\"error\":\"used\",\"code\":\"already_used\"}")
+  hr_run(h, sess, d)
+  hr_must(sess.handover.give.now.olds.length() == 0 && hr_topic(sess, "give", "step") == "intent" && hr_step(d, HANDOVER_GIVE_KEY) == "intent", "the new one untouched")
+  hr_done(sess)
+}
+
+test "handover give: a giving up not heard is asked again; one of another session, or too old, is not" {
+  let h = Harness::new()
+  let d = hr_disk()
+  let old = fn(login : String, session : String, at : Int64) -> HandoverOld { HandoverOld::{ login: login, challenge: "c", sub: "u-a", session: session, at: at } }
+  d.kept.set(HANDOVER_GIVE_KEY, base_codec::json_stringify(handover_give_json(HandoverGive::{ ..handover_give_none(), olds: [old("l1", "s-a", HR_NOW), old("l2", "s-old", HR_NOW), old("l3", "s-a", HR_NOW - 301L)] })))
+  let sess = hr_giver(h, d, [0])
+  let c = hr_asked(h, HR_REVOKE)
+  hr_must(hr_count(h, HR_ORIGIN + HR_REVOKE) == 1 && sess.handover.give.now.olds.length() == 1, "only the one that may stand is asked for")
+  hr_unanswered(h, c)
+  hr_run(h, sess, d)
+  hr_must(sess.handover.give.now.olds.length() == 1, "not heard: kept")
+  handover_give_up_old(sess)
+  hr_run(h, sess, d)
+  h.reply(hr_asked(h, HR_REVOKE), 410, "{\"error\":\"gone\",\"code\":\"login_expired\"}")
+  hr_run(h, sess, d)
+  hr_must(sess.handover.give.now.olds.length() == 0, "over")
+  hr_done(sess)
+}
+
+test "handover give: a credential spent meanwhile is asked anew once, the one that took its place first" {
+  let h = Harness::new()
+  let d = hr_disk()
+  let sess = hr_giver(h, d, [0])
+  let said : Array[String] = []
+  let ask = fn() -> Unit {
+    handover_approve_newest_k(sess, "u-a", "s-a", "l", "c", false, fn(s : sync::HandoverSaid) -> Unit {
+      said.push(match s { sync::HandoverSaid::Done(_) => "done"; sync::HandoverSaid::Unauthorized => "unauthorized"; sync::HandoverSaid::Unanswered(_) => "unanswered"; _ => "other" })
+    })
+    hr_run(h, sess, d)
+  }
+  let set = fn(refresh : String) -> Unit { sess.accounts[0] = AccountInfo::{ ..sess.accounts[0], refresh: refresh } }
+  let spent = "{\"error\":\"spent\",\"code\":\"invalid_session\"}"
+  let ok = "{\"approved\":true,\"expires_at\":1796000300}"
+  // rotated by another meanwhile: no refresh asked for
+  ask()
+  let c = hr_asked(h, HR_APPROVE)
+  set("ref-a2")
+  h.reply(c, 401, spent)
+  hr_run(h, sess, d)
+  let c2 = hr_asked(h, HR_APPROVE)
+  hr_must(call_header(c2, "authorization") == "Bearer ref-a2" && hr_count(h, HR_ORIGIN + "/v1/auth/refresh") == 0, "the one that took its place")
+  h.reply(c2, 401, spent)
+  hr_run(h, sess, d)
+  hr_must(said == ["unauthorized"] && hr_count(h, HR_ORIGIN + HR_APPROVE) == 2, "never a third time: " + said.join(","))
+  // signed in anew meanwhile: stopped
+  ask()
+  let c3 = hr_asked(h, HR_APPROVE)
+  sess.accounts[0] = AccountInfo::{ ..sess.accounts[0], session: "s-new" }
+  h.reply(c3, 401, spent)
+  hr_run(h, sess, d)
+  hr_must(said == ["unauthorized", "unauthorized"] && hr_count(h, HR_ORIGIN + HR_APPROVE) == 3, "another session")
+  sess.accounts[0] = AccountInfo::{ ..sess.accounts[0], session: "s-a" }
+  ask()
+  h.reply(hr_asked(h, HR_APPROVE), 200, ok)
+  hr_run(h, sess, d)
+  hr_must(said[2] == "done", "approved")
+  hr_done(sess)
+}
+
+test "handover: a document that does not read is never written over, and shuts the account's sync" {
+  let h = Harness::new()
+  let d = hr_disk()
+  d.kept.set(HANDOVER_GIVE_KEY, "{\"v\":1,\"step\":\"approving\",\"session\":\"s\",\"until\":0,\"revokes\":[]}")
+  let sess = hr_giver(h, d, [0])
+  pion_rt_test_emitted_clear()
+  hr_call(h, sess, d, 40, "handover.offer", [])
+  hr_must(emitted("\"ready\":false") == 1 && d.log.length() == 0, "not written over: " + emitted_text())
+  let reads = fn(got : Option[sync::HostStorageRead]) -> BootReads {
+    let r = BootReads::{ pending: 0, prefs: None, notice: None, personal: None, notify_late: None, prefs_late: None, handover_late: None, device_docs: Map::new() }
+    match got { Some(g) => r.device_docs.set(HANDOVER_TAKE_KEY, g); None => () }
+    r
+  }
+  let take = fn(step : String, sub : String, session : String) -> Option[sync::HostStorageRead] {
+    let i = sync::HandoverIntent::{ nonce: "aa000000000000000000000000000000", sub: "u-a", email: "", channel: "beta", cloud_origin: HR_ORIGIN, exp: HR_NOW + 60L }
+    let (r, t) = hr_request(i)
+    let sigs = match sync::handover_request_read(t) { Some((_, s)) => s; None => panic("request") }
+    let a = sync::HandoverAnswer::{ id: r.id, nonce: r.nonce, end: sync::HandoverEnd::Fallback, sub: "u-a", root: None, by: "", spaces: [] }
+    Some(sync::HostStorageRead::Found(handover_take_json(HandoverTake::{ intent: Some(i), request: Some((r, sigs)), step: step, answer: Some(a), sub: sub, session: session, refused: [] })))
+  }
+  let shut = fn(g : Option[sync::HostStorageRead]) -> Bool { handover_boot_shut(reads(g), "u-a", "s-a") }
+  hr_must(!shut(Some(sync::HostStorageRead::Absent)), "none kept")
+  hr_must(shut(None) && shut(Some(sync::HostStorageRead::ReadError("io"))) && shut(Some(sync::HostStorageRead::Found(base_codec::json_obj([])))), "not read, or not whole")
+  hr_must(shut(take("signed_in", "u-a", "s-a")), "its lock not written down")
+  hr_must(!shut(take("signed_in", "u-a", "s-b")) && !shut(take("signed_in", "u-b", "s-a")) && !shut(take("joined", "u-a", "s-a")) && !shut(take("answered", "", "")), "another's, or done")
+  hr_must(!handover_boot_shut(reads(None), "", "") && !handover_boot_shut(reads(None), LOCAL_SUB, "s-local"), "nobody signed in, or this device's own space")
+  hr_done(sess)
+}
+
+test "handover: changes of one document go one at a time, each made of what was last written" {
+  let h = Harness::new()
+  let d = hr_disk()
+  let sess = hr_giver(h, d, [0])
+  let give = sess.handover.give
+  let old = fn(n : String) -> HandoverOld { HandoverOld::{ login: n, challenge: "c", sub: "u-x", session: "s", at: HR_NOW } }
+  let told : Array[String] = []
+  let add = fn(n : String) -> Unit {
+    give.edit_k(sess, fn(x) { let olds = x.olds.copy(); olds.push(old(n)); Some(HandoverGive::{ ..x, olds: olds }) }, fn(ok : Bool) -> Unit { told.push(n + ":" + ok.to_string()) })
+  }
+  d.hold = true
+  add("a")
+  add("b")
+  give.edit_k(sess, fn(x) {
+    let olds : Array[HandoverOld] = []
+    for o in x.olds { if o.login != "a" { olds.push(o) } }
+    Some(HandoverGive::{ ..x, olds: olds })
+  }, fn(ok : Bool) -> Unit { told.push("drop:" + ok.to_string()) })
+  hr_run(h, sess, d)
+  hr_must(told.length() == 0 && give.now.olds.length() == 0, "nothing said before it is written")
+  d.hold = false
+  hr_run(h, sess, d)
+  hr_must(told == ["a:true", "b:true", "drop:true"] && give.now.olds.length() == 1 && give.now.olds[0].login == "b", "none lost: " + told.join(","))
+  match base_codec::json_parse(d.kept.get(HANDOVER_GIVE_KEY).unwrap_or("")) {
+    base_codec::JsonParseResult::Ok(j) => match handover_give_of(j) { Some(x) => hr_must(x.olds.length() == 1 && x.olds[0].login == "b", "the disk the same"); None => panic("not read back") }
+    _ => panic("not json")
+  }
+  hr_done(sess)
+}
+
+test "handover give: signed out, the approval nobody took is given up and nothing of that session is kept" {
+  let h = Harness::new()
+  let d = hr_disk()
+  let sess = hr_giver(h, d, [0])
+  let (_, text) = hr_request(hr_offer(h, sess, d))
+  hr_call(h, sess, d, 11, "handover.receive", hr_text("request", text))
+  hr_lock_read(h, sess, d)
+  hr_unanswered(h, hr_asked(h, HR_APPROVE))
+  hr_run(h, sess, d)
+  hr_call(h, sess, d, 12, "auth.signOut", hr_text("account", "u-a"))
+  let c = hr_asked(h, HR_REVOKE)
+  hr_must(call_header(c, "authorization") == "Bearer ref-a", "before the session ends")
+  h.reply(hr_asked(h, "/v1/auth/logout"), 200, "{}")
+  hr_run(h, sess, d)
+  hr_must(sess.accounts.length() == 0 && sess.handover.give.now.step == "" && hr_topic(sess, "give", "step") == "", "nothing of it kept")
+  hr_done(sess)
+}
+
+/// What a run before kept of u-a's request, approved, with an older one still to be given up.
+fn hr_kept_give(d : HrDisk, session : String) -> Unit {
+  let i = sync::HandoverIntent::{ nonce: "cc000000000000000000000000000000", sub: "u-a", email: "", channel: "beta", cloud_origin: HR_ORIGIN, exp: HR_NOW + 60L }
+  let (r, t) = hr_request(i)
+  let sigs = match sync::handover_request_read(t) { Some((_, s)) => s; None => panic("request") }
+  let old = HandoverOld::{ login: "login-old", challenge: "c", sub: "u-a", session: session, at: HR_NOW }
+  let give = HandoverGive::{ ..handover_give_none(), intent: Some(i), session: session, request: Some((r, sigs)), step: "approved", until: HR_NOW + 300L, olds: [old] }
+  d.kept.set(HANDOVER_GIVE_KEY, base_codec::json_stringify(handover_give_json(give)))
+}
+
+test "handover give: kept of a session no more here, another's or none, it is let go of once the accounts are read" {
+  for session in [Some("s-new"), None] {
+    let h = Harness::new()
+    let d = hr_disk()
+    let sess = hr_giver(h, d, [0])
+    hr_kept_give(d, "s-a")
+    let was = sess.accounts[0]
+    sess.accounts.clear()
+    match session { Some(s) => sess.accounts.push(AccountInfo::{ ..was, session: s }); None => () }
+    // (the accounts could not be read: nobody is known to be gone, and nothing is let go of)
+    sess.startup_sync_pending = true
+    sess.handover.give.now = handover_give_none()
+    hr_wire(h, sess, d)
+    hr_must(sess.handover.give.now.step == "approved" && sess.handover.give.now.olds.length() == 1 && d.log.length() == 0, "kept while they are not read")
+    sess.startup_sync_pending = false
+    handover_give_known(sess)
+    hr_run(h, sess, d)
+    let now = sess.handover.give.now
+    hr_must(now.step == "" && now.intent.is_none() && now.olds.length() == 0, "let go of: " + now.step)
+    hr_must(h.take_fetch(HR_ORIGIN + HR_REVOKE).is_none() && h.take_fetch(HR_ORIGIN + HR_APPROVE).is_none(), "a session that ended asks nothing")
+    hr_done(sess)
+  }
+}
+
+test "handover give: another request in the place of one too late, what that one approved is given up at once" {
+  let h = Harness::new()
+  let d = hr_disk()
+  let sess = hr_giver(h, d, [0])
+  let i = hr_offer(h, sess, d)
+  let (_, text) = hr_request(i)
+  hr_call(h, sess, d, 11, "handover.receive", hr_text("request", text))
+  hr_lock_read(h, sess, d)
+  hr_unanswered(h, hr_asked(h, HR_APPROVE))
+  hr_run(h, sess, d)
+  hr_must(sess.handover.give.now.step == "approving", "it may have been approved")
+  // (its time over)
+  sess.handover.give.now = HandoverGive::{ ..sess.handover.give.now, request: match sess.handover.give.now.request { Some((r, s)) => Some((sync::HandoverRequest::{ ..r, exp: HR_NOW - 1L }, s)); None => None } }
+  let (_, next) = hr_request(i, n=2)
+  hr_call(h, sess, d, 12, "handover.receive", hr_text("request", next))
+  let c = hr_asked(h, HR_REVOKE)
+  hr_must(call_header(c, "authorization") == "Bearer ref-a", "given up with the account's session")
+  h.reply(c, 200, "{\"revoked\":true}")
+  hr_run(h, sess, d)
+  hr_must(sess.handover.give.now.olds.length() == 0, "and let go of")
+  hr_done(sess)
+}
+
+// ── monoid's side ──
+
+fn hr_taker(h : Harness, d : HrDisk) -> RuntimeSession {
+  sync::set_cloud_channel_beta(true)
+  let db = match sql::Sql::open(h.sh, "signed-out") { sql::SqlResult::Ok(x) => x; sql::SqlResult::Err(e) => panic(e.to_string()) }
+  let core = sync::ClientCore::new("", "", h.rt, db, offline_transport(), fn() -> Unit {}, conn_seq=Some(1L))
+  set_accounts_file("[]")
+  let sess = new_runtime_session("/it", 1L, h.sh, db, core, [], Map::new(), None, HR_ORIGIN, 1L, false)
+  wire_core_session_hooks(sess)
+  start_device_identity(sess)
+  let _ = h.rt.run_ready()
+  reply_storage(h, DEVICE_BASE_KEY, Some(seed_of_hex(RFC_SEED)))
+  let _ = drain_and_emit(sess)
+  let _ = h.rt.run_ready()
+  reply_storage(h, SIGNER_KEY, Some(seed_of_hex(OTHER_SEED)))
+  hr_wire(h, sess, d)
+  sess
+}
+
+fn hr_intent(nonce : String = "bb000000000000000000000000000000") -> sync::HandoverIntent {
+  sync::HandoverIntent::{ nonce: nonce, sub: "u-b", email: "bob@example.com", channel: "beta", cloud_origin: HR_ORIGIN, exp: HR_NOW + 86400L }
+}
+
+fn hr_intent_text(i : sync::HandoverIntent) -> String { base_codec::json_stringify(i.to_json()) }
+
+/// Offered, gone on with, and the request made: as its host hands it to still.fail.
+fn hr_take_asked(h : Harness, sess : RuntimeSession, d : HrDisk) -> sync::HandoverRequest {
+  pion_rt_test_emitted_clear()
+  hr_call(h, sess, d, 50, "handover.receive", hr_text("intent", hr_intent_text(hr_intent())))
+  hr_must(emitted("\"id\":50,\"ok\":{\"ready\":true}") == 1 && hr_topic(sess, "take", "step") == "offered" && hr_topic(sess, "take", "email") == "bob@example.com", "offered: " + emitted_text())
+  hr_must(d.log.length() == 0, "nothing kept before they said yes")
+  hr_call(h, sess, d, 51, "handover.continue", [])
+  let c = hr_asked(h, "/v1/auth/device")
+  h.reply(c, 200, "{\"handover\":true}")
+  hr_run(h, sess, d)
+  hr_must(emitted("\"id\":51,\"ok\":{\"request\":") == 1 && d.log == ["asked"], "the request, kept first: " + emitted_text() + " " + d.log.join(","))
+  match sess.handover.take.now.request { Some((r, s)) => { hr_must(r.signed_by(s), "signed"); r }; None => panic("no request") }
+}
+
+fn hr_answer(r : sync::HandoverRequest, end : sync::HandoverEnd) -> String {
+  let named = end is sync::HandoverEnd::Signed || end is sync::HandoverEnd::SignedInOnly
+  base_codec::json_stringify(sync::HandoverAnswer::{ id: r.id, nonce: r.nonce, end: end, sub: r.sub, root: if named { Some(hr_hex("ab")) } else { None }, by: if named { hr_hex("cd") } else { "" }, spaces: [] }.to_json())
+}
+
+fn hr_hex(two : String) -> String { let mut s = two; for _ in 0..<5 { s = s + s }; s }
+
+fn hr_tokens(sub : String) -> String {
+  "{\"access_token\":\"acc-b1\",\"refresh_token\":\"ref-b1\",\"subject\":\"" + sub + "\",\"email\":\"bob@example.com\",\"name\":\"Bob\",\"expires_at\":1900000000}"
+}
+
+test "handover take: signed in only by still.fail's yes, its lock written down before anything syncs" {
+  pion_rt_test_secure_store(1)
+  let h = Harness::new()
+  let d = hr_disk()
+  let sess = hr_taker(h, d)
+  let r = hr_take_asked(h, sess, d)
+  // (asked again while it stands: the same request, nothing signed or begun)
+  hr_call(h, sess, d, 52, "handover.continue", [])
+  hr_must(emitted("\"id\":52,\"ok\":{\"request\":") == 1 && hr_count(h, HR_ORIGIN + "/v1/auth/device") == 1 && d.log.length() == 1, "the same one")
+  hr_must(sess.accounts.length() == 0 && hr_count(h, HR_ORIGIN + "/v1/auth/device/token") == 0, "nothing taken before the answer")
+  hr_call(h, sess, d, 53, "handover.receive", hr_text("answer", hr_answer(sync::HandoverRequest::{ ..r, id: "ff000000000000000000000000000000" }, sync::HandoverEnd::Signed)))
+  hr_must(emitted("\"id\":53,\"error\":{\"code\":\"handover_none\"") == 1, "an answer of another request")
+  hr_call(h, sess, d, 54, "handover.receive", hr_text("answer", hr_answer(r, sync::HandoverEnd::Signed)))
+  hr_unanswered(h, hr_asked(h, "/v1/auth/device/token"))
+  hr_run(h, sess, d)
+  hr_must(emitted("\"id\":54,\"error\":{\"code\":\"handover_later\"") == 1 && d.log == ["asked", "answered"], "no answer: to be tried again: " + emitted_text())
+  hr_call(h, sess, d, 55, "handover.continue", [])
+  let c = hr_asked(h, "/v1/auth/device/token")
+  let writes = pion_rt_test_accounts_writes()
+  d.hold = true
+  h.reply(c, 200, hr_tokens("u-b"))
+  hr_run(h, sess, d)
+  hr_must(pion_rt_test_accounts_writes() == writes && sess.accounts.length() == 0, "who it is written down before the account is")
+  d.hold = false
+  d.log.clear()
+  hr_run(h, sess, d)
+  hr_must(sess.accounts.length() == 1 && sess.accounts[0].sub == "u-b" && emitted("\"id\":55,\"ok\"") == 1, "signed in: " + emitted_text())
+  hr_must(d.log.length() >= 1 && d.log[0] == "signed_in", "in order: " + d.log.join(","))
+  hr_must(hr_topic(sess, "take", "step") == "joined" && !sess.core.handover_sync_blocked, "its lock written down: " + d.log.join(",") + " said " + sess.handover.said)
+  hr_must(d.kept.get(hr_join_key("u-b")).is_some(), "the lock to join kept")
+  hr_must(emitted("acc-b1") == 0 && emitted("ref-b1") == 0, "no credential told")
+  hr_call(h, sess, d, 56, "handover.confirmed", hr_text("id", r.id))
+  hr_must(hr_topic(sess, "take", "step") == "", "let go of")
+  hr_done(sess)
+}
+
+test "handover take: the lock not written down, nothing is linked or read, and trying again goes on" {
+  pion_rt_test_secure_store(1)
+  let h = Harness::new()
+  let d = hr_disk()
+  let sess = hr_taker(h, d)
+  let r = hr_take_asked(h, sess, d)
+  hr_call(h, sess, d, 54, "handover.receive", hr_text("answer", hr_answer(r, sync::HandoverEnd::Signed)))
+  let c = hr_asked(h, "/v1/auth/device/token")
+  d.fail_keys.push(hr_join_key("u-b"))
+  h.reply(c, 200, hr_tokens("u-b"))
+  hr_run(h, sess, d)
+  hr_must(sess.accounts.length() == 1 && sess.core.handover_sync_blocked && sess.handover.said == "join", "signed in and shut: " + sess.handover.said)
+  hr_must(!autodial_enabled(sess) && hr_count(h, HR_ORIGIN + "/v1/me/personal-lock") == 0, "nothing linked, no lock read")
+  sess.core.personal_read_soon(None)
+  start_foreground_sync(sess)
+  hr_run(h, sess, d)
+  hr_must(hr_count(h, HR_ORIGIN + "/v1/me/personal-lock") == 0 || !sess.core.handover_sync_blocked, "nothing read while shut")
+  d.fail_keys.clear()
+  hr_call(h, sess, d, 57, "handover.continue", [])
+  hr_must(!sess.core.handover_sync_blocked && hr_topic(sess, "take", "step") == "joined", "gone on: " + sess.handover.said)
+  hr_must(hr_count(h, HR_ORIGIN + "/v1/me/personal-lock") >= 1, "its lock read now")
+  hr_done(sess)
+}
+
+test "handover take: refused, given back, of another account or an older cloud, nobody is signed in" {
+  for way in ["refused", "fallback", "too_many_sessions", "other", "old"] {
+    pion_rt_test_secure_store(1)
+    let h = Harness::new()
+    let d = hr_disk()
+    let sess = hr_taker(h, d)
+    if way == "old" {
+      hr_call(h, sess, d, 50, "handover.receive", hr_text("intent", hr_intent_text(hr_intent())))
+      hr_call(h, sess, d, 51, "handover.continue", [])
+      h.reply(hr_asked(h, "/v1/auth/device"), 200, "{}")
+      hr_run(h, sess, d)
+      hr_must(emitted("\"id\":51,\"error\":{\"code\":\"handover_none\"") == 1 && sess.handover.said == "login" && d.log.length() == 0, "a cloud that keeps none")
+      hr_done(sess)
+      continue
+    }
+    let r = hr_take_asked(h, sess, d)
+    if way == "other" {
+      hr_call(h, sess, d, 54, "handover.receive", hr_text("answer", hr_answer(r, sync::HandoverEnd::Signed)))
+      h.reply(hr_asked(h, "/v1/auth/device/token"), 200, hr_tokens("u-c"))
+      hr_run(h, sess, d)
+    } else {
+      hr_call(h, sess, d, 54, "handover.receive", hr_text("answer", hr_answer(r, match way { "refused" => sync::HandoverEnd::Refused; "fallback" => sync::HandoverEnd::Fallback; _ => sync::HandoverEnd::TooManySessions })))
+      hr_must(emitted("\"id\":54,\"ok\":{\"end\":\"" + way + "\"}") == 1, way + ": said to the page: " + emitted_text())
+      hr_must(sess.handover.said == way && hr_count(h, HR_ORIGIN + "/v1/auth/device/token") == 0, way + ": nothing taken")
+    }
+    hr_must(sess.accounts.length() == 0 && hr_topic(sess, "take", "step") == "" && hr_step(d, HANDOVER_TAKE_KEY) == "", way + ": let go of")
+    pion_rt_test_emitted_clear()
+    hr_call(h, sess, d, 60, "handover.receive", hr_text("intent", hr_intent_text(hr_intent())))
+    hr_must(emitted("\"id\":60,\"ok\":{\"ready\":false}") == 1, way + ": never offered again")
+    hr_call(h, sess, d, 61, "handover.receive", hr_text("intent", hr_intent_text(hr_intent(nonce="cc000000000000000000000000000000"))))
+    hr_must(emitted("\"id\":61,\"ok\":{\"ready\":true}") == 1, way + ": a new press is")
+    hr_done(sess)
+  }
+}
+
+test "handover take: an intent of another channel or cloud, over, or with somebody signed in is as none" {
+  pion_rt_test_secure_store(1)
+  let h = Harness::new()
+  let d = hr_disk()
+  let sess = hr_taker(h, d)
+  let i = hr_intent()
+  let bad = [sync::HandoverIntent::{ ..i, channel: "stable" }, sync::HandoverIntent::{ ..i, cloud_origin: "https://app.still.fail" }, sync::HandoverIntent::{ ..i, cloud_origin: "https://self.example" }, sync::HandoverIntent::{ ..i, exp: HR_NOW }]
+  for x in bad {
+    pion_rt_test_emitted_clear()
+    hr_call(h, sess, d, 70, "handover.receive", hr_text("intent", hr_intent_text(x)))
+    hr_must(emitted("\"id\":70,\"ok\":{\"ready\":false}") == 1 && hr_topic(sess, "take", "step") == "", "not offered")
+  }
+  hr_done(sess)
+  pion_rt_test_secure_store(1)
+  let h2 = Harness::new()
+  let on = hr_giver(h2, hr_disk(), [0])
+  pion_rt_test_emitted_clear()
+  hr_call(h2, on, hr_disk(), 71, "handover.receive", hr_text("intent", hr_intent_text(i)))
+  hr_must(emitted("\"id\":71,\"ok\":{\"ready\":false}") == 1, "somebody is signed in")
+  hr_done(on)
+}
+
+test "handover take: a run cut short after the account was written goes on shut, and before it is taken again" {
+  pion_rt_test_secure_store(1)
+  let h = Harness::new()
+  let d = hr_disk()
+  let sess = hr_taker(h, d)
+  let r = hr_take_asked(h, sess, d)
+  let t = sess.handover.take.now
+  let a = match sync::handover_answer_read(hr_answer(r, sync::HandoverEnd::Signed)) { Some(x) => x; None => panic("answer") }
+  let kept = HandoverTake::{ ..t, step: "signed_in", answer: Some(a), sub: "u-a", session: "s-a" }
+  hr_done(sess)
+  // the account written, its lock not
+  pion_rt_test_secure_store(1)
+  let h2 = Harness::new()
+  let d2 = hr_disk()
+  d2.kept.set(HANDOVER_TAKE_KEY, base_codec::json_stringify(handover_take_json(kept)))
+  sync::set_cloud_channel_beta(true)
+  let s2 = signed_in_session(h2)
+  s2.core.handover_sync_blocked = true
+  hr_wire(h2, s2, d2)
+  hr_must(s2.core.handover_sync_blocked && !autodial_enabled(s2) && reconcile_station_autodial(s2) == 0, "shut")
+  start_foreground_sync(s2)
+  hr_run(h2, s2, d2)
+  hr_must(s2.core.handover_sync_blocked && hr_step(d2, HANDOVER_TAKE_KEY) == "signed_in", "no key of this device to join with yet: still shut")
+  hr_done(s2)
+  // that session gone by the next run: nothing of it is waited for
+  pion_rt_test_secure_store(1)
+  let h3 = Harness::new()
+  let d3 = hr_disk()
+  d3.kept.set(HANDOVER_TAKE_KEY, base_codec::json_stringify(handover_take_json(HandoverTake::{ ..kept, session: "s-gone" })))
+  sync::set_cloud_channel_beta(true)
+  let s3 = signed_in_session(h3)
+  s3.core.handover_sync_blocked = true
+  hr_wire(h3, s3, d3)
+  hr_must(!s3.core.handover_sync_blocked && hr_step(d3, HANDOVER_TAKE_KEY) == "", "open, and let go of")
+  hr_done(s3)
+}

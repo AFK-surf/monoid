@@ -218,5 +218,6 @@ fn insert_rig_entry_host(
   }
   numbered()
   let n = step_returning_int64(db, ins)?
+  give_card_to_others(db, thread_id, session, n)
   Ok((thread_id, n, card_ts))
 }

@@ -253,11 +253,14 @@ pub struct ClientCore {
   archive_slot_token : Map[String, Int64]
   mut archive_slot_seq : Int64
   pace_write_due : Array[(String, Int64)]
+  /// Stations whose kept pace the overview read whole, left to be packed for it (`cc_pace_overview.pion`).
+  pace_ov_due : Map[String, Bool]
   /// Workspaces whose legacy pace rows of stations in `profile_pace` are swept this run (`false` while due).
   pace_legacy_swept : Map[String, Bool]
   profiles_overview : present::ProfilesOverviewMemo
   mut profiles_yield_now : Option[() -> Bool]
   mut profiles_yielded : Bool
+  profiles_resume : ProfilesResume
   profile_rows_memo : Map[String, ProfileRowsKept]
   profiles_overview_rows_memo : Map[String, ProfileRowsKept]
   /// What the accounts' lists were last made of, station by station (`views::ProfilePartsMemo`).
@@ -306,6 +309,9 @@ pub struct ClientCore {
   mut live : Bool
   /// A silent push may read its own station before any live stream starts.
   pub mut push_only : Bool
+  /// A device handed over waits to note its person's lock: no station linked, read or synced, no lock begun, till then.
+  pub mut handover_sync_blocked : Bool
+  pub mut handover_host : Option[HandoverHost]
   pub router : protocol::Slice1Router
   pub mut rows_memo : views::RowsMemo
   pub mut viewer_marks : views::ViewerMarks
@@ -598,6 +604,7 @@ pub struct ClientCore {
   /// Where each moved chat asked is now, held by chat while `moved` stands as read (`cc_moved_cached.pion`).
   moved_cache : MovedStationsCache
   station_now_cache : store::DbKeyedCache[String]
+  share_scope_heads : store::DbKeyedCache[base_codec::Json]
   file_kept_cache : store::DbKeyedCache[Bool]
   linked_agents_cache : LinkedAgentsCache
   /// The opened lists' and links' targets read of `chat` that `chat_opened_named` did not keep, written after the view.
@@ -827,9 +834,10 @@ pub fn ClientCore::new(
     archive_slot_token: Map::new(),
     archive_slot_seq: 0L,
     pace_write_due: [],
+    pace_ov_due: Map::new(),
     pace_legacy_swept: Map::new(),
     profiles_overview: present::ProfilesOverviewMemo::new(),
-    profiles_yield_now: None, profiles_yielded: false,
+    profiles_yield_now: None, profiles_yielded: false, profiles_resume: ProfilesResume::new(),
     profile_rows_memo: Map::new(),
     profiles_overview_rows_memo: Map::new(),
     profile_parts: views::ProfilePartsMemo::new(),
@@ -855,6 +863,8 @@ pub fn ClientCore::new(
     marks_wanted: Map::new(),
     live: false,
     push_only: false,
+    handover_sync_blocked: false,
+    handover_host: None,
     router: router,
     rows_memo: views::RowsMemo::new(),
     viewer_marks: views::ViewerMarks::new(""),
@@ -1063,6 +1073,7 @@ pub fn ClientCore::new(
     drawn_named_seq: NamedSeq::new(),
     moved_cache: MovedStationsCache::new(),
     station_now_cache: store::DbKeyedCache::new(["station"], max_entries=512),
+    share_scope_heads: store::DbKeyedCache::new(["pc_station_head"], max_entries=512),
     file_kept_cache: store::DbKeyedCache::new(["file_kept"], max_entries=FILE_KEPT_HELD),
     linked_agents_cache: LinkedAgentsCache::new(),
     opened_pack: OpenedPackPending::{ pending: Map::new() },
@@ -1454,42 +1465,3 @@ fn ClientCore::chat_profile_parsed(self : ClientCore, station : String, id : Str
     }
   }
 }
-
-fn opt_json_equal(a : Option[base_codec::Json], b : Option[base_codec::Json]) -> Bool {
-  match (a, b) {
-    (Some(x), Some(y)) => protocol::json_equal(x, y)
-    (None, None) => true
-    _ => false
-  }
-}
-
-/// `attention_made_at` of a chat whose overview is its station's `part` with its agent's own profile (`own_profile`) put
-/// in (`overview`): compared by those, each read as kept (`overview_parts`, `chat_profiles`), so the same is the very
-/// same and no overview is walked; one kept of the overview whole (`chat_attention_again`) is kept as it is the same.
-fn ClientCore::attention_made_at_parts(
-  self : ClientCore,
-  station : String,
-  raw : base_codec::Json,
-  part : base_codec::Json,
-  own_profile : Option[base_codec::Json],
-  overview : base_codec::Json,
-  now : Int64,
-) -> Int64 {
-  let key = station + "\u{1}" + present::cj_text(raw, "key").unwrap_or("")
-  match self.attention_made.get(key) {
-    Some((AttentionOf::Parts(r0, p0, op0), at)) =>
-    if protocol::json_equal(r0, raw) && protocol::json_equal(p0, part) && opt_json_equal(op0, own_profile) { return at }
-    Some((AttentionOf::Pair(r0, o0), at)) =>
-    if protocol::json_equal(r0, raw) && protocol::json_equal(o0, overview) {
-      self.attention_made.set(key, (AttentionOf::Parts(raw, part, own_profile), at))
-      return at
-    }
-    Some(_) => ()
-    None => if self.attention_made.length() >= 256 { self.attention_made.clear() }
-  }
-  self.attention_made.set(key, (AttentionOf::Parts(raw, part, own_profile), now))
-  now
-}
-
-pub fn ClientCore::set_profiles_yield(self : ClientCore, f : Option[() -> Bool]) -> Unit { self.profiles_yield_now = f }
-pub fn ClientCore::take_profiles_yielded(self : ClientCore) -> Bool { let y = self.profiles_yielded; self.profiles_yielded = false; y }

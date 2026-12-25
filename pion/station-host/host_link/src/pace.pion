@@ -1,0 +1,38 @@
+/// How long a room waits before it opens its socket again: nothing said in it reaches the agent meanwhile.
+
+import "base_codec"
+import "station_common"
+
+/// The first wait, after a socket that was let in too.
+let WAIT_FIRST_MS : Int64 = 1000L
+/// The longest: what was said while the network was away is read this long after it is back, and a connection's time.
+let WAIT_MOST_MS : Int64 = 15000L
+/// Where the socket is refused for asking too often: what the server says of how long does not come with that refusal.
+let LIMITED_MS : Int64 = 60000L
+/// The longest a server is waited for on its word.
+let TOLD_MOST_MS : Int64 = 3600000L
+
+/// The wait after `wait`.
+fn next_wait(wait : Int64) -> Int64 { if wait * 2L > WAIT_MOST_MS { WAIT_MOST_MS } else { wait * 2L } }
+
+/// `wait` made up to a third shorter by `roll`, never longer: rooms cut off together do not all come back at once.
+fn spread(wait : Int64, roll : Int64) -> Int64 {
+  let some = wait / 3L + 1L
+  let r = roll % some
+  wait - (if r < 0L { r + some } else { r })
+}
+
+/// How long an answer's headers say to wait, in milliseconds; 0 where they do not say it in seconds.
+fn told_wait(head : String) -> Int64 {
+  for raw in head.split("\n") {
+    let line = raw.trim()
+    let colon = line.index_of(":")
+    if colon <= 0 || station_common::ascii_lower(line.slice(0, colon).trim()) != "retry-after" { continue }
+    return match base_codec::parse_int64_str(line.slice(colon + 1, line.length()).trim()) {
+      Some(s) if s > TOLD_MOST_MS / 1000L => TOLD_MOST_MS
+      Some(s) if s > 0L => s * 1000L
+      _ => 0L
+    }
+  }
+  0L
+}

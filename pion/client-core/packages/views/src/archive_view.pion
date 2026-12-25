@@ -3,6 +3,7 @@
 // and lazy formatting of only the `<= limit` displayed rows.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "sql"
 
@@ -395,49 +396,14 @@ fn collect_archive_filters_ssv(
   sql::SqlResult::Ok((named, unclassified, tagged, archive_filters_version_ssv(named, unclassified, tagged)))
 }
 
-/// `archive.ts` `archiveFilters`: what the archive's filter offers on the `archive` topic (`projects`, `unclassified`,
-/// `tags`, `moreFilters`, `filtersVersion`), at most `ARCHIVE_FILTERS_SHOWN` of each so the topic stays well under 32 KB.
-fn archive_filters_ssv(
-  db : sql::Sql,
-  read : Array[StationBrief],
-  cache : Option[ArchiveFiltersCache],
-  include_subchats : Bool = false,
-  tag_changes : Array[TagChange] = [],
-  restoring_of : (String) -> (Array[Int], Array[String]) = fn(_st) { ([], []) },
-  mine : Bool = false,
-) -> sql::SqlResult[Array[(String, base_codec::Json)]] {
-  let (named, unclassified, tagged, version) = match collect_archive_filters_ssv(db, read, cache, include_subchats~, tag_changes~, restoring_of~, mine~) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(v) => v
+/// The names of the first `ARCHIVE_FILTERS_SHOWN` of what the archive's filter offers (`archive.ts` `archiveFilters`), so
+/// the `archive` topic stays well under 32 KB; none with none.
+fn archive_filters_shown(all : Array[(String, Int)]) -> Option[core_bus::Rows[String]] {
+  let out : Array[String] = []
+  for f in all {
+    if out.length() < ARCHIVE_FILTERS_SHOWN { out.push(f.0) }
   }
-  let out : Array[(String, base_codec::Json)] = []
-  if named.length() == 0 && tagged.length() == 0 {
-    return sql::SqlResult::Ok(out)
-  }
-  let top_projects : Array[base_codec::Json] = []
-  for i in 0..<named.length() {
-    if top_projects.length() >= ARCHIVE_FILTERS_SHOWN { break }
-    top_projects.push(base_codec::json_str(named[i].0))
-  }
-  let top_tags : Array[base_codec::Json] = []
-  for i in 0..<tagged.length() {
-    if top_tags.length() >= ARCHIVE_FILTERS_SHOWN { break }
-    top_tags.push(base_codec::json_str(tagged[i].0))
-  }
-  if top_projects.length() > 0 {
-    out.push(("projects", base_codec::json_arr(top_projects)))
-    if unclassified > 0 {
-      out.push(("unclassified", base_codec::json_bool(true)))
-    }
-  }
-  if top_tags.length() > 0 {
-    out.push(("tags", base_codec::json_arr(top_tags)))
-  }
-  if named.length() > ARCHIVE_FILTERS_SHOWN || tagged.length() > ARCHIVE_FILTERS_SHOWN {
-    out.push(("moreFilters", base_codec::json_bool(true)))
-  }
-  out.push(("filtersVersion", base_codec::json_str(version)))
-  sql::SqlResult::Ok(out)
+  if out.length() == 0 { None } else { Some(core_bus::Rows::of(out)) }
 }
 
 /// `archive.ts` `archiveFiltersQuery`: on-demand bounded query (`archive.filters { scope, q?, limit?, offset?, version? }`)
@@ -707,7 +673,7 @@ pub fn project_archive(
   offset_at : (Int64) -> Int = fn(_) { 0 },
   lang : String = "zh",
   archive_reading : (String) -> Bool = fn(_st) { false },
-  errors : Array[base_codec::Json] = [],
+  errors : Array[core_bus::TypedArchiveError] = [],
   may_read : (String) -> Bool = fn(_st) { true },
   hits_of : (String) -> Option[Map[String, String]] = fn(_st) { Some(Map::new()) },
   search_failed : (String) -> Option[String] = fn(_st) { None },
@@ -721,7 +687,7 @@ pub fn project_archive(
   mine_only : Bool = false,
   window_topic : String = "",
   own : ArchiveKept = ArchiveKept::new(),
-) -> sql::SqlResult[base_codec::Json] {
+) -> sql::SqlResult[core_bus::TypedArchiveView] {
   let mine = mine_only
   let own = if mine { own_for(db, own) } else { own }
   let every_chats = filters_cache
@@ -826,7 +792,7 @@ pub fn project_archive(
   }
   // (the window kept is of the page as it was last made: this making puts another in its place, or leaves none)
   if held.is_none() && every_chats is Some(c) { c.forget_window(window_topic) }
-  let items : Array[base_codec::Json] = []
+  let items : Array[core_bus::TypedArchiveItem] = []
   let mut matched_total = 0
   if held.is_none() && read.length() > 0 {
     let searching = words.length() > 0
@@ -1047,57 +1013,46 @@ pub fn project_archive(
         _ => last_text
       }
       let at = row.at.unwrap_or(0L)
-      let af : Array[(String, base_codec::Json)] = [
-        ("station", base_codec::json_str(station)),
-        ("id", base_codec::json_str(id)),
-        ("session", base_codec::json_str(row.session.unwrap_or(""))),
-        ("thread", match row.thread {
-          Some(v) => base_codec::json_int64(v)
-          None => base_codec::Json::Null
-        }),
+      items.push(core_bus::TypedArchiveItem::{
+        station, id, session: row.session.unwrap_or(""), thread: thread_n,
         // (searched by its own title alone, above; shown with a new chat's words where no one named it)
-        ("title", base_codec::json_str(chat_title_or_new(row.title, lang))),
-        ("last", base_codec::json_str(last_shown)),
-        ("at", base_codec::json_int64(at)),
-        ("clock", base_codec::json_str(format_clock(at, offset_at(at)))),
-        ("how", base_codec::json_str(if row.by == Some("auto") { i18n::tr(lang, "core-views.archive.auto") } else { i18n::tr(lang, "core-views.archive.manual") })),
-        ("deletable", base_codec::json_bool(row.alone != 1)),
-      ]
-      // (its agents opened chats of their own: `archive.ts`'s `hasOpened`, said only where so)
-      if row.opened == 1 {
-        af.push(("hasOpened", base_codec::json_bool(true)))
-      }
-      af.push(("place", if named { base_codec::json_str(s.name) } else { base_codec::Json::Null }))
-      if named {
-        push_opt_str(af, "stationEmoji", s.emoji)
-        push_opt_str(af, "stationIcon", s.icon)
-      }
-      items.push(base_codec::json_obj(af))
+        title: chat_title_or_new(row.title, lang),
+        last: last_shown, at, clock: format_clock(at, offset_at(at)),
+        how: if row.by == Some("auto") { i18n::tr(lang, "core-views.archive.auto") } else { i18n::tr(lang, "core-views.archive.manual") },
+        deletable: row.alone != 1,
+        // (its agents opened chats of their own: `archive.ts`'s `hasOpened`)
+        has_opened: row.opened == 1,
+        place: if named { Some(s.name) } else { None },
+        station_emoji: if named { s.emoji } else { None },
+        station_icon: if named { s.icon } else { None },
+      })
     }
   }
   let total = if words.length() == 0 { available } else { matched_total }
   let shown_n = if held.is_some() { limit } else { items.length() }
-  let day_labels : Array[String] = []
-  let day_items : Array[Array[base_codec::Json]] = []
-  for i in 0..<items.length() {
-    let item = items[i]
-    let label = archive_day_label_ssv(j_opt_int64(item, "at").unwrap_or(0L), now_ms, offset, lang)
-    if day_labels.length() > 0 && day_labels[day_labels.length() - 1] == label {
-      day_items[day_items.length() - 1].push(item)
+  let made : Array[(String, Array[core_bus::TypedArchiveItem])] = []
+  for item in items {
+    let label = archive_day_label_ssv(item.at, now_ms, offset, lang)
+    if made.length() > 0 && made[made.length() - 1].0 == label {
+      made[made.length() - 1].1.push(item)
     } else {
-      day_labels.push(label)
-      day_items.push([item])
+      made.push((label, [item]))
     }
   }
-  let days_out : Array[base_codec::Json] = held.unwrap_or([])
-  for i in 0..<day_labels.length() {
-    days_out.push(base_codec::json_obj([("label", base_codec::json_str(day_labels[i])), ("items", base_codec::json_arr(day_items[i]))]))
+  let days = match held {
+    Some(ds) => ds
+    None => {
+      let out : Array[core_bus::TypedArchiveDay] = []
+      for d in made { out.push(core_bus::TypedArchiveDay::{ label: d.0, items: core_bus::Rows::of(d.1) }) }
+      core_bus::Rows::of(out)
+    }
   }
+  let days_n = days.items.length()
   match filters_cache {
     Some(c) if reusable && items.length() == limit => {
       let window_guard = store::DbGuard::new(["chat"], require_trusted=false)
       let _ = window_guard.settle(db)
-      c.window = Some(ArchiveWindow::{ topic: window_topic, key: window_key, window_guard, oldest: j_opt_int64(items[limit - 1], "at").unwrap_or(0L), days: days_out })
+      c.window = Some(ArchiveWindow::{ topic: window_topic, key: window_key, window_guard, oldest: items[limit - 1].at, days })
     }
     _ => ()
   }
@@ -1106,7 +1061,7 @@ pub fn project_archive(
     kept_names.push(b.name)
   }
   let mut hidden_n = 0
-  if !include_subchats && days_out.length() == 0 && errors.length() == 0 && !loading {
+  if !include_subchats && days_n == 0 && errors.length() == 0 && !loading {
     for b in read {
       let all_n = match if filtered {
         archive_filtered_available_of(db, b.address, project, tag, restoring_of, include_subchats=true, tag_changes~, mine~)
@@ -1129,50 +1084,37 @@ pub fn project_archive(
       }
     }
   }
-  let note = archive_note(lang, online.length(), kept_names, days_out.length(), loading, errors.length(), words.length() > 0, filtered=filtered, subchats_hidden=hidden_n)
+  let note = archive_note(lang, online.length(), kept_names, days_n, loading, errors.length(), words.length() > 0, filtered=filtered, subchats_hidden=hidden_n)
   let _ = ws_scope
   // (`looks.ts` `waitNote`)
   let wait_text = if waiting.length() == 0 {
-    base_codec::Json::Null
+    None
   } else if waiting.length() == 1 {
-    base_codec::json_str(i18n::tr(lang, "core-logic.looks.wait.from", [("name", waiting[0])]))
+    Some(i18n::tr(lang, "core-logic.looks.wait.from", [("name", waiting[0])]))
   } else {
-    base_codec::json_str(i18n::tr(lang, "core-logic.looks.wait.from_many", [("n", waiting.length().to_string())]))
+    Some(i18n::tr(lang, "core-logic.looks.wait.from_many", [("n", waiting.length().to_string())]))
   }
-  let failing_json : Array[base_codec::Json] = []
+  let failed : Array[core_bus::TypedUsageFailing] = []
   for f in failing {
-    failing_json.push(base_codec::json_obj([
-      ("station", base_codec::json_str(f.0)),
-      ("text", base_codec::json_str(i18n::tr(lang, "core-logic.looks.wait.failing", [("name", f.1)]))),
-      ("message", base_codec::json_str(f.2)),
-    ]))
+    failed.push(core_bus::TypedUsageFailing::{ station: f.0, text: i18n::tr(lang, "core-logic.looks.wait.failing", [("name", f.1)]), message: Some(f.2) })
   }
-  let wait_obj = base_codec::json_obj([
-    ("reading", base_codec::json_bool(waiting.length() > 0)),
-    ("text", wait_text),
-    ("failing", base_codec::json_arr(failing_json)),
-    ("empty", base_codec::json_bool(waiting.length() == 0 && failing.length() == 0 && total == 0)),
-  ])
-  let out : Array[(String, base_codec::Json)] = [
-    ("days", base_codec::json_arr(days_out)),
-    ("errors", base_codec::json_arr(errors)),
-    ("wait", wait_obj),
-    ("total", base_codec::json_int(total)),
-    ("more", base_codec::json_bool(shown_n < total)),
-  ]
-  match archive_filters_ssv(db, read, filters_cache, include_subchats~, tag_changes~, restoring_of~, mine~) {
+  let (projects, unclassified, tags, version) = match collect_archive_filters_ssv(db, read, filters_cache, include_subchats~, tag_changes~, restoring_of~, mine~) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(fs) => {
-      for f in fs {
-        out.push(f)
-      }
-    }
+    sql::SqlResult::Ok(v) => v
   }
-  if hidden_n > 0 {
-    out.push(("subchatsHidden", base_codec::json_int(hidden_n)))
-  }
-  push_opt_str(out, "note", note)
-  sql::SqlResult::Ok(base_codec::json_obj(out))
+  sql::SqlResult::Ok(core_bus::TypedArchiveView::{
+    days, errors: core_bus::Rows::of(errors),
+    wait: core_bus::TypedUsageWait::{
+      reading: waiting.length() > 0, text: wait_text, failing: core_bus::Rows::of(failed),
+      empty: waiting.length() == 0 && failing.length() == 0 && total == 0,
+    },
+    note, total, more: shown_n < total,
+    projects: archive_filters_shown(projects), unclassified: projects.length() > 0 && unclassified > 0,
+    tags: archive_filters_shown(tags),
+    more_filters: projects.length() > ARCHIVE_FILTERS_SHOWN || tags.length() > ARCHIVE_FILTERS_SHOWN,
+    filters_version: if projects.length() == 0 && tags.length() == 0 { None } else { Some(version) },
+    subchats_hidden: hidden_n,
+  })
 }
 
 /// What its station's search found of a chat (`hits.get(id) ?? hits.get(thread)`): none where it found nothing of it.

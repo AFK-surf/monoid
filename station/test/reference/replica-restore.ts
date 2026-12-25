@@ -443,7 +443,7 @@ export function takeBack(data: string, db: string, now = 0): Ready | null {
     return null;
   }
   const dir = copyDir(data);
-  const outcome: Outcome = { origin: ready.origin, name: ready.name, from: ready.from, at: now, rows: {}, files: 0, missing: 0, error: null, reason: null, pending: false, left: 0 };
+  const outcome: Outcome = { origin: ready.origin, name: ready.name, from: ready.from, workspace: ready.workspace ?? null, at: now, rows: {}, files: 0, missing: 0, error: null, reason: null, pending: false, left: 0 };
   try {
     const built = build(db, join(dir, ready.gen), join(dir, "files"), data, now, ready.merge === true, ready.connects ?? {}, ready.ws);
     addFormerly(data, ready.origin);

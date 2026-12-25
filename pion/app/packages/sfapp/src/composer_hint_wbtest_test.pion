@@ -1,12 +1,14 @@
 import "collections"
 import "dmath"
 import "sf"
+import "sffixture"
 import "sfpages"
 import "ui"
 
 // The composer's hint (its placeholder) shows only on a composer at rest without the cursor: gone as its field takes
 // the cursor, and never carried along as the composer changes shape (the user, 2026-10-30: 「focus 的时候不再显示
-// placeholder」「placeholder 不再根据 composer 变高移动位置」).
+// placeholder」「placeholder 不再根据 composer 变高移动位置」). A chat's alone: a new chat's has the cursor in it as it
+// is opened, and says what to write till something is written.
 
 ///|
 /// Where the composer's hint `hint` is drawn now, if any of it shows (its glyphs in its ink, at any strength).
@@ -159,4 +161,48 @@ test "大屏: what the composer's field says while empty changing fades by its p
   }
   // (the frame after the words it says are swapped, the fade in told there, at most: none of the fade's other frames)
   if !(built.length() <= 1) { panic("assertion failed at composer_hint_wbtest.mbt:155: built by the fade: " + built.join("; ")) }
+}
+
+///|
+/// A new chat's hint with the cursor in its field: there with nothing written and the cursor in, in every frame gone while
+/// anything is written or an input method composes, and back where it was once that is taken out.
+fn new_chat_hint_kept(t : ui::Tester, at_name : String) -> Unit {
+  let hint = "做任何事"
+  let rest = ui::move_most_ms + sf::hint_back_ms
+  let (focused, _, _, _) = t.ime()
+  if !focused { panic("\{at_name}: the cursor is not in the new chat's field") }
+  let at = match hint_shown_at(t, hint) {
+    Some(at) => at
+    Option::None => { panic("\{at_name}: the new chat's hint not shown with the cursor in its empty field") }
+  }
+  t.compose("ni")
+  if hint_watch(t, hint, rest).length() > 0 { panic("\{at_name}: the hint shown under what an input method composes") }
+  t.compose("")
+  assert_hint_still(hint_watch(t, hint, rest), at)
+  if hint_shown_at(t, hint) is Option::None { panic("\{at_name}: the hint not back once what was composed is let go") }
+  t.type_text("把")
+  if hint_watch(t, hint, rest).length() > 0 { panic("\{at_name}: the hint shown with a word written") }
+  t.press("Backspace")
+  assert_hint_still(hint_watch(t, hint, rest), at)
+  if hint_shown_at(t, hint) is Option::None { panic("\{at_name}: the hint not back once the field is empty again") }
+}
+
+///|
+test "a new chat's hint stays while the cursor is in its empty field: wide, narrow and on a phone" {
+  for size in [(1280.0, 800.0, 0), (960.0, 760.0, 0), (390.0, 844.0, 2)] {
+    let (w, h, platform) = size
+    new_run()
+    let src = sffixture::fixture("newchat")
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/composer_hint_wbtest.pion:1@stillfail")
+    open_mode("newchat")
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    let (focused, _, _, _) = t.ime()
+    if !focused {
+      // (opened with no cursor in it: pressed, where a desk's says the key that brings it there)
+      t.tap_text(if platform == 0 { "按空格输入" } else { "做任何事" })
+      t.run_for(sfpages::let_go_ms + ui::move_most_ms + sf::hint_back_ms)
+    }
+    new_chat_hint_kept(t, "\{dmath::format_double_shortest(w)} wide")
+  }
 }

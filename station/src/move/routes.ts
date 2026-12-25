@@ -144,6 +144,18 @@ export function moveRoutes(d: MoveRoutesDeps): Route[] {
     if (at.tasks) return error(409, tr(r.lang, "station.move.notWhole", { station: given }));
     const module = typeof b.module === "string" && b.module !== "" ? b.module : undefined;
     const item = typeof b.item === "string" && b.item !== "" ? b.item : undefined;
+    let skipModules: string[] | undefined;
+    if (b.skipModules !== undefined) {
+      if (!Array.isArray(b.skipModules)) return error(400, "skipModules must be an array of module ids");
+      const known = new Set(d.order());
+      const out: string[] = [];
+      for (const m of b.skipModules) {
+        if (typeof m !== "string" || !known.has(m)) return error(400, `unknown module in skipModules: ${String(m)}`);
+        if (!out.includes(m)) out.push(m);
+      }
+      if (out.length > 0 && (back || b.all !== true || module !== undefined)) return error(400, "skipModules only applies to whole-station moves (all: true)");
+      if (out.length > 0) skipModules = out;
+    }
     const sel: Selection = {
       module,
       // (a chat asked by any of its sessions (a chat's menu names its own): as the chats' plan lists it, by its first)
@@ -151,13 +163,14 @@ export function moveRoutes(d: MoveRoutesDeps): Route[] {
       all: b.all === true, withNeeds: !back && b.withNeeds === true,
       // (a move back brings an item stopped where what it needs stays there by itself)
       arriveStopped: !back && b.arriveStopped === true,
+      ...(skipModules !== undefined ? { skipModules } : {}),
     };
     if (sel.all !== true && (sel.module === undefined || (sel.item === undefined && !back))) return error(400, tr(r.lang, "station.move.pick"));
     const why = await d.refusal(ws, at.id, r.lang);
     if (why !== null) return error(409, why);
     // (asked meanwhile, while the other station was asked)
     if (d.scheduler.busy()) return error(409, tr(r.lang, "station.move.running"));
-    const follow = sel.all === true || sel.module === "chats" ? ["jobs"] : undefined;
+    const follow = sel.all === true || sel.module === "chats" ? (skipModules?.includes("jobs") ? undefined : ["jobs"]) : undefined;
     const run = back ? d.scheduler.back(ws, at.id, { ...sel, follow }, r.viewer.email) : d.scheduler.move(ws, at.id, { ...sel, follow }, r.viewer.email);
     // (what came of it is GET /move's `last`, and the `move` event says it changed)
     void run.catch(() => {});

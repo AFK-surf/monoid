@@ -112,6 +112,8 @@ fn check_rig_session_grant_auth(
   peer : String,
   session : String,
   touch : Bool,
+  peer_rev_seq~ : Int64 = 0L,
+  for_running~ : Bool = false,
 ) -> Result[Unit, String] {
   if session.length() == 0 {
     return Err("missing session")
@@ -120,7 +122,7 @@ fn check_rig_session_grant_auth(
     Some(d) => d
     None => return Err("rig devices service unavailable")
   }
-  dev.check_rig_session_access(ws, station_id, peer, session, touch)
+  dev.check_rig_session_access(ws, station_id, peer, session, touch, peer_rev_seq=peer_rev_seq, for_running=for_running)
 }
 
 /// Authoritative per-request rig-workspace gate shared by whole/mixed hosts and pure rigs.
@@ -155,7 +157,14 @@ pub fn check_rig_peer_gate(
   }
   if !host_mesh::is_rig_ungated_method(method) && !method.starts_with("rig.") {
     let session = station_common::json_str_field(request, "session").unwrap_or("")
-    check_rig_session_grant_auth(devices, station_id, ws, peer, session, true)?
+    let peer_rev_seq = match base_codec::json_get(request, "revSeq") {
+      Some(base_codec::Json::Num(f, _)) => {
+        let n = f.to_int64()
+        if n > 0L && n.to_double() == f { n } else { 0L }
+      }
+      _ => 0L
+    }
+    check_rig_session_grant_auth(devices, station_id, ws, peer, session, true, peer_rev_seq=peer_rev_seq)?
   }
   Ok(true)
 }
@@ -217,7 +226,7 @@ fn Remoting::reconcile_rig_revocations(self : Remoting, w : World) -> Unit {
       WorkspaceRole::Full(_) => true
       WorkspaceRole::Unknown(_) => false
       WorkspaceRole::Rig(station_id) =>
-      check_rig_session_grant_auth(self.devices, station_id, ws, peer, session, true) is Ok(_)
+      check_rig_session_grant_auth(self.devices, station_id, ws, peer, session, true, for_running=true) is Ok(_)
     }
   }, fn(id : String) -> Unit {
     let _ = hosts.jobs.stop(id, fn(_ : Result[base_codec::Json, String]) -> Unit { () })
@@ -657,12 +666,7 @@ pub fn run_rig_remoting(
     }
     remoting.start_rig(Some(spool_gate))
     let _ = ready.send(true)
-    if jobs.fence_pending {
-      spawn(s, fn() -> Unit {
-        let _ = fence_probe.resolve(w, stop)
-        if requests.send(Request::JobFenceReady) { wake() }
-      })
-    }
+    fence_probe.prewarm(w, s, requests, stop)
     spawn(s, fn() -> Unit {
       while true {
         match dev_ev.wait() {

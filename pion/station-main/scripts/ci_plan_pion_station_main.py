@@ -202,6 +202,7 @@ HOST_ENGINES_TESTS_EXACT = frozenset({
     "pion/station-host/tests/e2e/cross-engine-front-stall.test.ts",
     "pion/station-host/tests/e2e/cross-engine-writes-once.test.ts",
     "pion/station-host/tests/e2e/inbound-taken-engines.test.ts",
+    "pion/station-host/tests/e2e/launcher-no-node.test.ts",
     "pion/station-host/tests/e2e/whole-move-workspaces.test.ts",
     "pion/station-host/tests/e2e/waiting-timers-handover.test.ts",
     "pion/station-host/tests/e2e/warm-runners-handover.test.ts",
@@ -372,6 +373,18 @@ def _is_workflow_wide(path: str) -> bool:
     )
 
 
+# The static guards' own inputs: launcher-guards-and-harness checks them on every event by LAUNCHER_INPUT (`guards` on
+# `push: main`) and no other job reads them, so they open no group on `push: main`, as plan_paths() opens none on a
+# pull request or in the merge queue. A host or harness test that read them would run on `push: main` alone: the
+# guards stay in station/test/w10-0-station-pion-guards.test.ts.
+GUARD_ONLY_EXACT: tuple[str, ...] = (
+    "scripts/check.sh",
+    "scripts/mesh-base.ts",
+    "scripts/i18n-words.ts",
+    "pion/app/scripts/check-hygiene.sh",
+    "station/test/w10-0-station-pion-guards.test.ts",
+)
+
 # Extra inputs checked on `push: main` beyond branch diff rules (dependencies, lockfiles, actions, native helpers,
 # and guard scripts). Unmapped non-doc paths also fail open to all work keys on `push: main`.
 MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
@@ -393,8 +406,8 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
       "pion/plugin_sdk/examples/provider_stt_stream_demo/manifest.json",
       "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json"),
      ("host_unit", "host_upkeep", "host_e2e")),
-    (("scripts/check.sh", "scripts/mesh-base.ts", "scripts/i18n-words.ts"),
-     ("test_harness", "host_unit")),
+    (GUARD_ONLY_EXACT,
+     ()),
     (("scripts/gen-pion-i18n.mjs", "scripts/git-history.sh", "scripts/git-sparse-expand.sh"),
      ("main_unit",)),
     (("scripts/station-bundle.sh",),
@@ -402,14 +415,10 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("scripts/delta.ts", "scripts/delta-fast.c", "scripts/release-sign.ts",
       "scripts/release-included.ts", "scripts/changelog.ts"),
      ("host_e2e",)),
-    (("station/test/w10-0-station-pion-guards.test.ts",),
-     ("test_harness",)),
     (("scripts/ci-timeouts.py",),
      ("main_unit",)),
     (("cloud/test/dev.ts", "cloud/test/harness.ts", "cloud/test/bundles.ts"),
      ("host_portable_x64", "host_token")),
-    (("pion/app/scripts/check-hygiene.sh",),
-     ("host_unit", "test_harness")),
     (("pion/app/native/",),
      ("host_unit", "host_token")),
     (("pion/station-host/tests/ci-tap-suites.mjs", "pion/station-host/tests/ci-tap-suites.json"),

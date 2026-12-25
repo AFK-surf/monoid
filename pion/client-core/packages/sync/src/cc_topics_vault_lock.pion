@@ -188,9 +188,7 @@ fn ClientCore::evaluate_notices_topic(self : ClientCore, id : Int64, topic : pro
     // (of no workspace: every account's workspaces', each its owner's)
     None => self.notices_of_all()
   }
-  let j = views::notices_in_order(items, lang=self.lang)
-  return Some(protocol::CoreEvent::Value(id, j, None))
-  None
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::Notices(views::notices_in_order(items))))
 }
 
 /// The `notify` topic: every account's workspaces and notices shown where more than one runs here (`notify_of_all`).
@@ -241,7 +239,6 @@ fn ClientCore::own_notify_value(self : ClientCore) -> Result[base_codec::Json, S
 
 /// The `doing` topic.
 fn ClientCore::evaluate_doing_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  let j = views::project_doing(self.doing_of_all())
-  return Some(protocol::CoreEvent::Value(id, j, None))
-  None
+  let _ = topic
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::Doing(core_bus::TypedDoingView::{ doing: core_bus::Rows::of(self.doing_of_all()) })))
 }

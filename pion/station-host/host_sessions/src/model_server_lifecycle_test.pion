@@ -521,6 +521,19 @@ test "parity(model-servers): handover take_up/settled/spares, close detach, offe
   debug_assert(dead.ended && ms_view_state(ms5, "portato") == "failed", "unready adopted with 0 users ended at READY_MS")
   ms5.close()
 
+  // Taking the sessions up takes longer than its two minutes: who is on it is not known yet.
+  let (h5b, ms5b) = make_ms_harness(lrm_tmp_dir("ms-adopt-early"))
+  let early = FakeMsProc::new()
+  h5b.healthy = false
+  h5b.found.push((early, 41234, 1L))
+  ms5b.take_up()
+  ms_advance(h5b, ms5b, MODEL_SERVER_READY_MS * 2L)
+  debug_assert(!early.ended && ms5b.address("portato") == Some("http://127.0.0.1:41234"), "unready adopted kept before settled")
+  ms5b.settled()
+  ms_advance(h5b, ms5b, MODEL_SERVER_WARM_MS)
+  debug_assert(early.ended, "ended once settled with nobody on it")
+  ms5b.close()
+
   // External server: used as-is, never evicted/restarted, cold at 0 users, switches to station's own with moved;
   // plus non-startable (LM Studio) closed error + given/unplaced moved semantics across restart.
   let dir6 = lrm_tmp_dir("ms-external")

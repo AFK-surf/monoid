@@ -1,7 +1,7 @@
 /* The app's voice input on Android: speech_calls_utf8.h's calls handed to `dev.mbui.SpeechCapture` (its
  * `capabilities`, `start`, `stop`), and what it hears posted on the `speech` channel as it says it
- * (`SpeechCapture.said`: its JSON and, for `pcm`, its samples beside it). Android has no station of this machine's, so
- * these are the app's only native calls, handed to the host as it starts (`SF_SPEECH_CALLS_ALONE`). `SpeechCapture` is
+ * (`SpeechCapture.said`: its JSON and, for `pcm`, its samples beside it). Android has no station of this machine's: these
+ * and stillfail_handover_android.c's are the app's native calls whole, handed to the host as it starts. `SpeechCapture` is
  * found from the thread the app's calls come on (the app's, whose class loader has the app's classes), once, and kept.
  * Compiled only for Android (`packages/stillfail_host/pion.toml` `[link.android]`). */
 
@@ -12,7 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "speech_calls_utf8.h"
+#include "handover_calls_utf8.h"
 
 extern JavaVM *mb_android_vm(void);
 extern void mb_post(const char *channel, const char *json, size_t len, const uint8_t *bytes, size_t blen);
@@ -161,4 +161,14 @@ JNIEXPORT void JNICALL Java_dev_mbui_SpeechCapture_said(JNIEnv *env, jclass cls,
   (*env)->ReleaseByteArrayElements(env, json, j, JNI_ABORT);
 }
 
-SF_SPEECH_CALLS_ALONE
+static void sf_android_said(const char *name, size_t name_len, invar_utf8_sink_fn reply, void *reply_ctx) {
+  if (!sf_handover_said_utf8(name, name_len, reply, reply_ctx)) (void)sf_speech_said_utf8(name, name_len, reply, reply_ctx);
+}
+
+static void sf_android_tell(const char *name, size_t name_len, const char *arg, size_t arg_len) {
+  if (!sf_handover_tell_utf8(name, name_len, arg, arg_len)) (void)sf_speech_tell_utf8(name, name_len, arg, arg_len);
+}
+
+/* (by the host glue's attach too, which keeps this object in the library) */
+void stillfail_speech_calls_use(void) { invar_host_app_calls_utf8(sf_android_said, sf_android_tell); }
+__attribute__((constructor)) static void sf_android_calls_at_start(void) { stillfail_speech_calls_use(); }

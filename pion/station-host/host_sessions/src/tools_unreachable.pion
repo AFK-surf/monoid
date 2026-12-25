@@ -279,7 +279,7 @@ fn tools_unreachable_switch(
           owner.borrow.release_slot(key)
           let from_l = profile_label_in_cfg(cfg, left)
           let to_l = profile_label_in_cfg(cfg, next_p.id)
-          post_account_switch_notice(w_opt, db, owner.data, key, from_l, to_l, now_ms)
+          post_run_switch_notice(w_opt, db, owner.data, key, runtime, left, from_l, next_rt, next_p.id, to_l, now_ms)
           Some((from_l, to_l))
         }
         None => None
@@ -310,6 +310,7 @@ fn start_tools_resume_turn(
   kind~ : String = "resume",
   prompt~ : String = user_line(station_drivers::TOOLS_LOST),
 ) -> Bool {
+  if owner.leaving() { return false }
   let k = base_codec::json_str(key)
   let srow = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=?1)", [k]) {
     Ok(Some(r)) => r
@@ -402,7 +403,7 @@ fn handle_tools_unheard_turn_end(
     owner.failover.tools.reset_restarts(key)
     return ToolsNotUnheard
   }
-  if owner.rooms.held(key) || replied_since(db, key, sql_db::row_val(row, "thread"), sql_db::row_val(row, "started_at")) {
+  if begins_held(owner, key) || owner.leaving() || replied_since(db, key, sql_db::row_val(row, "thread"), sql_db::row_val(row, "started_at")) {
     owner.failover.tools.reset_restarts(key)
     return ToolsNotUnheard
   }

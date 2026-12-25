@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "gallery"
 import "hostapi"
@@ -3180,7 +3181,7 @@ fn Viewer::ask_whole(self : Viewer) -> Unit {
   }
 }
 
-pub fn Viewer::download(self : Viewer, src : Source) -> Option[codec::Json] {
+pub fn Viewer::download(self : Viewer, src : Source) -> Option[core_bus::TypedDownload] {
   if !self.core_downloadable() { return None }
   match self.drive {
     Some(d) => download_of_drive(src, d.station, d.root, d.path)
@@ -3190,16 +3191,16 @@ pub fn Viewer::download(self : Viewer, src : Source) -> Option[codec::Json] {
 
 ///|
 /// Whether the core has the download `dl` under way (going, waiting for its station, ready, being saved).
-pub fn downloading(dl : Option[codec::Json]) -> Bool {
-  settings::flag(dl, "active")
+pub fn downloading(dl : Option[core_bus::TypedDownload]) -> Bool {
+  dl is Some(d) && d.active
 }
 
 ///|
 /// The core's download of the file this viewer shows called off (✕ under how far it has come: a press on a node of the
 /// window's tree, viewer_tree.mbt), as it is pressed.
-pub fn Viewer::cancel_download(self : Viewer, src : Source, dl : Option[codec::Json]) -> Unit {
+pub fn Viewer::cancel_download(self : Viewer, src : Source, dl : Option[core_bus::TypedDownload]) -> Unit {
   ignore(self)
-  download_cancel(src, settings::text(dl, "id"))
+  if dl is Some(d) { download_cancel(src, d.id) }
 }
 
 // ── an image ───────────────────────────────────────────────────────────

@@ -1138,6 +1138,8 @@ jobs:
                 # the Pion core place on Windows, where the Hermes core win_core.c kept its, for every variant (pure logic)
                 cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/stillfail_host_win_dir_test.c -o "$rtmp/stillfail_host_win_dir_test"
                 "$rtmp/stillfail_host_win_dir_test"
+                cc -std=c11 -Wall -Wextra -Werror -Wno-unused-function -fsanitize=address,undefined -Ipion/app/native pion/app/packages/stillfail_host/native/handover_local_test.c -o "$rtmp/handover_local_test"
+                "$rtmp/handover_local_test"
                 # the voice input microphone pieces and messages, every platform (speech_pcm.h, pure C)
                 cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/speech_pcm_test.c -lm -o "$rtmp/speech_pcm_test"
                 "$rtmp/speech_pcm_test"
@@ -1816,7 +1818,7 @@ jobs:
                     PION_CAS_TRACE=1 "$PIONC" test --release --json pion/app \
                     -p core -p sfscreens -p sfapp_assets_native -p sfcore -p sfbase \
                     -p app_state -p settings -p sfgraphic -p sfnoel -p sffixture -p sfreplay \
-                    -p sfdesk -p sf_smoke -p sfnoel_threep
+                    -p sfdesk -p sf_smoke -p sfkept -p sfnoel_threep
                   echo "13_core_app: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_app.txt"
                 ) > "$RUNNER_TEMP/test_app.json" 2>&1 &
                 PID_APP=$!
@@ -6924,14 +6926,6 @@ jobs:
         id: sqlite-key
         run: echo "key=pion-ui-core-sqlite-linux-x64-v1-$(bash pion/client-core/test/ci-sqlite.sh key)" >> "$GITHUB_OUTPUT"
 
-      - name: Restore the apps' SQLite
-        uses: actions/cache/restore@v6
-        timeout-minutes: 1
-        continue-on-error: true
-        with:
-          path: ~/.cache/pion-core-sqlite
-          key: ${{ steps.sqlite-key.outputs.key }}
-
       # Pure source/Node/system-cc checks (zero dependency on pionc, linker, git-cache, cas-cache or reach-cache):
       # start them right after node so they overlap toolchain, linker and cache restores (~7.9s).
       - name: Start structure gate, generators' checks and secure natives in background
@@ -7036,15 +7030,43 @@ jobs:
             HEAD:pion/station/packages/sqlite_ffi)" || exit 1
           test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
+          # (the apps' SQLite, the pinned pionc and mold in one cache: each restore costs 1-2 s however small, and
+          # these three are 9 MB together. Keyed by all three, so it holds what their own caches would; main saves it
+          # below. A miss restores each from its own cache, whose keys other jobs share)
+          echo "prep_key=pion-ui-core-prep-linux-x64-v1-$(printf '%s\n%s\n%s\n' "$sha" "${{ steps.sqlite-key.outputs.key }}" mold-2.42.1 | sha256sum | cut -c1-64)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the apps' SQLite, pinned pionc and mold at once
+        id: prep-cache
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: |
+            ~/.cache/pion-core-sqlite
+            ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
+            ~/.cache/pion-linux-linker/mold-v2.42.1
+          key: ${{ steps.pin.outputs.prep_key }}
+
+      - name: Restore the apps' SQLite
+        if: steps.prep-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion-core-sqlite
+          key: ${{ steps.sqlite-key.outputs.key }}
 
       - name: Restore pinned Pion toolchain
         id: toolchain-cache
+        if: steps.prep-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
           key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
 
       - uses: ./.github/actions/linux-linker
+        with:
+          restored: ${{ steps.prep-cache.outputs.cache-hit == 'true' }}
 
       - name: Configure git auth & build pinned pionc (cache miss only)
         env:
@@ -7146,9 +7168,22 @@ jobs:
             pion-ui-cas-client-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-client-core-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
 
+      # (the tests take main's snapshot only where its commit is nearer than the queue's: one of queue-reach.commits
+      # but its last. The queue's of this very commit, or of a pull request's base, has none nearer, so main's goes
+      # unread. ci_core_reach.py puts the commits before the snapshot: a snapshot seen has its commits)
+      - name: Ask whether main's reach snapshot can be of use (PR / merge_group)
+        id: reach-need
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        run: |
+          q="$RUNNER_TEMP/queue-reach"
+          if [ -s "$q.json" ] && [ "$(grep -c . "$q.commits" 2>/dev/null)" = 1 ]; then
+            echo "The merge queue's snapshot is of $(cat "$q.commits"), the nearest there is: main's is not restored"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Restore client-core reach snapshot (PR / merge_group / main push)
         id: reach-cache
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        if: (github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && steps.reach-need.outputs.skip != 'true'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-reach/client-core-linux-x64
@@ -7557,6 +7592,31 @@ jobs:
         with:
           path: ~/.cache/pion/git
           key: pion-client-core-git-v2-${{ hashFiles('pion/client-core/**/pion.lock', 'pion/base/**/pion.lock', 'pion/rules/**/pion.lock') }}
+
+      # (only once all three are here: one saved without the apps' SQLite would run every later test on the runner's)
+      - name: Check the SQLite, pionc and mold bundle's save (main / workflow_dispatch)
+        id: prep-budget
+        if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.prep-cache.outcome == 'success' && steps.prep-cache.outputs.cache-hit != 'true'
+        run: |
+          left=$(( JOB_END - $(date +%s) ))
+          [ "$left" -ge 3 ] || { echo "Skipping the bundle's save (${left}s left, 3 s required)"; exit 0; }
+          for f in "$HOME/.cache/pion-core-sqlite/libsqlite3.so.0" "$HOME/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}/bin/pionc" \
+            "$HOME/.cache/pion-linux-linker/mold-v2.42.1/bin/mold"; do
+            [ -s "$f" ] || { echo "No $f: the bundle is not saved"; exit 0; }
+          done
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+
+      - name: Save the SQLite, pionc and mold bundle (main / workflow_dispatch)
+        if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.prep-budget.outputs.ok == 'true'
+        uses: actions/cache/save@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: |
+            ~/.cache/pion-core-sqlite
+            ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
+            ~/.cache/pion-linux-linker/mold-v2.42.1
+          key: ${{ steps.pin.outputs.prep_key }}
 
       - name: Warn if job exceeded 60s budget
         if: always()

@@ -31,6 +31,8 @@ struct ResumedStation {
   mut hold_delta : Bool
   mut delta_later : Option[() -> Unit]
   mut fail_once : String
+  // what is answered 503 for as long as this says it, by how its path begins ("": nothing)
+  mut fails : String
   // what `GET /lock?after=` answers
   mut lock_json : String
 }
@@ -40,7 +42,7 @@ fn ResumedStation::new() -> ResumedStation {
     seen: [], streams: [], ways_status: 200, fail_threads: false, shared_json: "[]",
     marks_json: "{\"reads\":{},\"pins\":{}}", hold_shared: false, shared_reply: None,
     hold_passwords: false, password_reply: None,
-    delta_rows: None, hold_delta: false, delta_later: None, fail_once: "", lock_json: "{}",
+    delta_rows: None, hold_delta: false, delta_later: None, fail_once: "", fails: "", lock_json: "{}",
   }
 }
 
@@ -54,7 +56,7 @@ fn ResumedStation::transport(self : ResumedStation) -> StationTransport {
       k : (effect::Exit[HttpReply]) -> Unit,
     ) -> Unit {
       self.seen.push(m + " " + p)
-      if m == "GET" && p == self.fail_once {
+      if m == "GET" && (p == self.fail_once || (self.fails.length() > 0 && p.starts_with(self.fails))) {
         self.fail_once = ""
         k(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{\"error\":\"busy\"}".to_bytes() }))
         return

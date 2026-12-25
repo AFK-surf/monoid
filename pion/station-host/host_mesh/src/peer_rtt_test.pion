@@ -236,6 +236,7 @@ test "an open connection's round trip is asked again while a backup reads it, at
   p.rtt_tick(1000L + RTT_ANSWER_MS)
   let later = find_probe_serial(p, 41L)
   debug_assert(later != 0L && later != again, "one never answered is given up")
+  debug_assert(p.inbox.live_peer_rtts().length() == 0, "and what it said before holds no more")
   debug_assert(answered(later, "\"ip\":\"192.0.2.1:7\"", "18"), "the round trip now")
   let now = p.inbox.live_peer_rtts()
   debug_assert(now.length() == 1 && now[0].0 == first[0].0 && now[0].1 == 18.0, "same path, the round trip now")
@@ -247,6 +248,15 @@ test "an open connection's round trip is asked again while a backup reads it, at
   debug_assert(answered(find_probe_serial(p, 41L), "\"relay\":\"https://relay.example/\"", "230"), "over a relay now")
   let relayed = p.inbox.live_peer_rtts()
   debug_assert(relayed.length() == 1 && relayed[0].0 != first[0].0 && relayed[0].1 == 230.0, "a path is its own key")
+  // It fails to answer, or says no path: what it said before holds no more.
+  book.track_probe(77L, 41L, PP_PEER, 20000L)
+  debug_assert(p.peer_rtt_completed(host_shim::ShellDone::{ id: 77L, error: "gone", json: "", bytes: None }), "an error")
+  debug_assert(p.inbox.live_peer_rtts().length() == 0, "an error: none")
+  book.track_probe(78L, 41L, PP_PEER, 20000L)
+  debug_assert(answered(78L, "\"ip\":\"192.0.2.1:7\"", "18") && p.inbox.live_peer_rtts().length() == 1, "said again")
+  book.track_probe(79L, 41L, PP_PEER, 20000L)
+  debug_assert(p.peer_rtt_completed(host_shim::ShellDone::{ id: 79L, error: "", json: "{\"paths\":[]}", bytes: None }), "no path")
+  debug_assert(p.inbox.live_peer_rtts().length() == 0, "no path: none")
   book.on_conn_close(41L)
   debug_assert(p.inbox.live_peer_rtts().length() == 0, "closed: forgotten")
 }

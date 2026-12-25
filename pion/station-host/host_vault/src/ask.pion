@@ -281,18 +281,22 @@ pub fn VaultDoor::cancel_request(
     self.actor.mark_card_outbox()
   }
   db.close()
-  if res.is_ok() {
-    let rid = request_id.trim()
-    unsaved_drop(Some(self.actor.unsaved), caller.workspace, rid)
-    self.actor.held.with_lock(fn(entries) {
-      let k = held_key(caller.workspace, rid)
-      match entries.get(k) {
-        Some(Pending(_, _)) => { let _ = entries.remove(k) }
-        _ => ()
-      }
-    })
-  }
+  if res.is_ok() { self.forget_unsaved(caller.workspace, request_id) }
   res
+}
+
+// The secret request `request_id` holds in memory until it is decided, and the key of its box, let go of: once it is
+// withdrawn, or where no card of it was ever posted, whatever the store said. A request whose card stands keeps them.
+pub fn VaultDoor::forget_unsaved(self : VaultDoor, workspace : String, request_id : String) -> Unit {
+  let rid = request_id.trim()
+  unsaved_drop(Some(self.actor.unsaved), workspace, rid)
+  self.actor.held.with_lock(fn(entries) {
+    let k = held_key(workspace, rid)
+    match entries.get(k) {
+      Some(Pending(_, _)) => { let _ = entries.remove(k) }
+      _ => ()
+    }
+  })
 }
 
 fn cancel_request_in_db(

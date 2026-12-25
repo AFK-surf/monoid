@@ -137,7 +137,7 @@ test "plugin hooks: every place this station makes a chat tells chat.created onc
   // (file, what makes the chat, the call telling it after)
   for site in [
     ("admin.pion", "new_chat(", "chat_made(owner,key,"),
-    ("mcp.pion", "create_chat(w,db,owner.data,session,coerced,made~,told~,owner=Some(owner))", "chat_made(owner,k,"),
+    ("scheduling_chat_create.pion", "create_chat(w, db, owner.data, session, args, made~, told~, owner=Some(owner))", "chat_made(owner, k,"),
     ("peer_chat_writes.pion", "made.push(child)", "r.hooks.made(k,now)"),
     ("member_handoff.pion", "new_chat(", "chat_made(owner, p.0,"),
     ("machine_sessions.pion", "BroughtHere(_, profile, _, model, last, staged) => match continued(", "chat_made(owner, key,"),
@@ -353,23 +353,23 @@ test "status processes: the maps they are made of are written only through procs
   debug_assert(found.length() == 0, "written past procs_writes.pion: " + found.join(", "))
 }
 
-// The registries the sessions share (mid-turn waits, network and borrow retries, redeliveries) are keyed by the prefix
-// resolved once for an owner (`TurnOwner::data_slot`, given its runners as `RunnerInput::data_slot`), never resolved
-// again where they are written or read: a key made two ways would miss.
-test "status processes: the sessions' registries are keyed by the prefix their owner resolved once" (w : World) {
+// Per-session retry and mid-turn wait registries live on `TurnOwner.retries` (never as process-global
+// `MID_TURN_WAITS` or prefix-keyed via `data_slot_of`/`canonical_db_path(...) + "\u{0}"`).
+test "status processes: no process-global mid-turn wait or data_slot registry key remains" (w : World) {
   let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
   let dir = root + "/pion/station-host/host_sessions/src/"
   let names = match guard_read_dir(w, dir) { Some(ns) => ns; None => panic("read " + dir) }
-  let makers = ["session_context.pion", "actor.pion", "actor_hooks.pion", "infer_run.pion"]
   let found : Array[String] = []
   for name in names {
-    if !name.ends_with(".pion") || name.ends_with("_test.pion") || makers.contains(name) { continue }
+    if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
     let text = match guard_read_text(w, dir + name) { Ok(s) => s; Err(_) => panic("read " + name) }
     let mut n = 0
     for line in text.split("\n") {
       n = n + 1
-      if line.contains("data_slot_of(") || (line.contains("canonical_db_path(") && line.contains("\\u{0}")) { found.push(name + ":" + n.to_string()) }
+      if line.contains("data_slot_of(") || line.contains("MID_TURN_WAITS") || (line.contains("canonical_db_path(") && line.contains("\\u{0}")) {
+        found.push(name + ":" + n.to_string())
+      }
     }
   }
-  debug_assert(found.length() == 0, "a registry key resolved past its owner: " + found.join(", "))
+  debug_assert(found.length() == 0, "global or data_slot registry key found: " + found.join(", "))
 }

@@ -195,6 +195,16 @@ pub fn set_waiting(word : Ptr) -> Unit {
   }
 }
 
+/// `f`, a host's own SQLite driver told to give way to what `word` counts in the place of the word set (`set_waiting`)
+/// while it runs: some work gives way to less than all that waits. As it is where no driver or no word was set.
+pub fn with_waiting[T](word : Ptr, f : () -> T) -> T {
+  if WAITING_WORD.length() == 0 || WAITING_HOOK.length() == 0 { return f() }
+  for told in WAITING_HOOK { told(word) }
+  let got = f()
+  for told in WAITING_HOOK { told(WAITING_WORD[0]) }
+  got
+}
+
 /// What a host's own SQLite driver is told of the waiting word (`set_waiting`), the word already set told at once;
 /// `None` lets go of it.
 pub fn register_waiting_hook(f : Option[(Ptr) -> Unit]) -> Unit {

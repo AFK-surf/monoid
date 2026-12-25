@@ -710,7 +710,8 @@ void pion_core_secure_get(int64_t id, const char *key_p, int64_t key_len, int32_
     }
     NSString *reason = ns(reason_p, reason_len);
     BOOL user = user_i != 0;
-    BOOL skip_prompt = (cs_get_legacy_allow() == 1);
+    // (a strict read is never given unasked, wherever it is read from)
+    BOOL skip_prompt = (cs_get_legacy_allow() == 1) && user_i != CS_USER_STRICT;
     run(gen, user && !skip_prompt, ^{
       @autoreleasepool {
         NSString *error = nil;
@@ -761,7 +762,8 @@ void pion_core_secure_get_many(int64_t id, const char *keys_p, int64_t keys_len,
     }
     NSString *reason = ns(reason_p, reason_len);
     BOOL user = user_i != 0;
-    BOOL skip_prompt = (cs_get_legacy_allow() == 1);
+    // (a strict read is never given unasked, wherever it is read from)
+    BOOL skip_prompt = (cs_get_legacy_allow() == 1) && user_i != CS_USER_STRICT;
     run(gen, user && !skip_prompt, ^{
       @autoreleasepool {
         NSString *error = nil;
@@ -891,6 +893,20 @@ void pion_core_secure_ask(int64_t id, const char *reason_p, int64_t reason_len) 
   run(gen, YES, ^{
     @autoreleasepool {
       NSString *no = person_ask(reason);
+      if (no) answer_error(gen, id, no);
+      else cs_answer(gen, id, "{}", NULL, NULL, 0, 0);
+    }
+  });
+}
+
+// (what asks here lets nothing through unasked: `person_ask` is as strict)
+void pion_core_secure_ask_strict(int64_t id, const char *reason, int64_t reason_len) { pion_core_secure_ask(id, reason, reason_len); }
+
+void pion_core_secure_strict_can(int64_t id) {
+  uint64_t gen = cs_now_gen();
+  run(gen, YES, ^{
+    @autoreleasepool {
+      NSString *no = person_cannot();
       if (no) answer_error(gen, id, no);
       else cs_answer(gen, id, "{}", NULL, NULL, 0, 0);
     }

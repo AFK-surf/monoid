@@ -15,6 +15,7 @@ link_ui = { workspace = true }
 settings = { path = "../settings" }
 sf = { workspace = true }
 sfbase = { path = "../sfbase" }
+sfpages = { path = "../sfpages" }
 signals = { workspace = true }
 ui = { workspace = true }
 view = { workspace = true }
@@ -27,6 +28,7 @@ sffixture = { path = "../sffixture" }
 
 [targets]
 "src/native.pion" = ["macos", "linux", "windows", "ios", "android"]
+"src/link_faults.pion" = ["macos", "linux", "windows", "ios", "android"]
 "src/stub.pion" = ["wasm"]
 
 [link.macos]

@@ -146,6 +146,7 @@ fn folder_status_words(s : String) -> String {
   sf::t(match s {
     "idle" => "web-main.folders.sort_idle"
     "waiting" => "web-main.status.waiting"
+    "watch" => "web-main.board.lane.watch"
     _ => "web-main.chatMark." + s
   })
 }
@@ -236,7 +237,12 @@ fn folder_status_list_node(parent : view::View, src : sfbase::Source, by_finger~
           .lines_up(.Is(Some(.Middle)), loc="src/sfpages/folder_sort_menu.pion@stillfail")
           .lies_along(.Is(.Middle), loc="src/sfpages/folder_sort_menu.pion@stillfail")
           |> ignore
-          if id == "idle" {
+          let quiet = fn() { sf::quiet_state_ink(sf::theme().p.muted) }
+          if id == "watch" {
+            lead_icon_node(mark, id, quiet, centred=true, side=16.0)
+          } else if id == "settled" {
+            lead_icon_static_node(mark, fn() { "archive" }, quiet, side=16.0, centred_now=fn() { true })
+          } else if id == "idle" {
             mark.box(fn(dot) {
               dot.width(.Is(Some(5.0)), loc="src/sfpages/folder_sort_menu.pion@stillfail").height(.Is(Some(5.0)), loc="src/sfpages/folder_sort_menu.pion@stillfail").radius(.Is(2.5), loc="src/sfpages/folder_sort_menu.pion@stillfail").ground(.By(fn() { sf::theme().p.subtle }), loc="src/sfpages/folder_sort_menu.pion@stillfail") |> ignore
             }, loc="src/sfpages/folder_sort_menu.pion@stillfail") |> ignore

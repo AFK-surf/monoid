@@ -26,7 +26,7 @@ export type Held = { byModule: ReadonlyMap<string, readonly Planned[]>; at: Read
 /// `history`: whether a chat goes with what its runtimes ran by (`with`) or alone (`without`), as the person chose;
 /// `askHistory`: one of more than a gigabyte of it is refused until they chose (move/chats.ts `HISTORY_ASK_BYTES`,
 /// station_move's). Neither said (the app's press): it goes with it, as ever.
-export type Selection = { module?: string; item?: string; all?: boolean; withNeeds?: boolean; follow?: string[]; arriveStopped?: boolean; history?: "with" | "without"; askHistory?: boolean };
+export type Selection = { module?: string; item?: string; all?: boolean; withNeeds?: boolean; follow?: string[]; arriveStopped?: boolean; history?: "with" | "without"; askHistory?: boolean; skipModules?: string[] };
 /// What came of a move or a move back: moved in order; refused (not tried: why); stopped as their need went; the
 /// failure it stopped at.
 /// `failures`: each item whose move failed, with its words: the turn goes on past it, only what needs it not started
@@ -646,6 +646,8 @@ export class Scheduler {
       if (this.#modules.get(x.module)!.usableHere?.(x) === true) return [];
       return index.needing(x).filter((y) => y.state !== "there" && !chosenNames.has(named(y)) && this.#stoppable(y));
     };
+    const skipMods = sel.all === true && sel.module === undefined && sel.skipModules !== undefined && sel.skipModules.length > 0 ? new Set(sel.skipModules) : null;
+    const activeFollow = sel.follow?.filter((m) => skipMods === null || !skipMods.has(m));
     const take = (p: Planned) => {
       const k = named(p);
       if (wanted.has(k) || taking.has(k)) return;
@@ -661,11 +663,27 @@ export class Scheduler {
         refusedWhy.set(k, needCannot(blocked.x, blocked.why) + (blocked.again ? "" : say("orArrive")));
         return;
       }
+      if (sel.withNeeds === true && sel.all !== true) {
+        for (const n of p.needs) {
+          const x = find(n);
+          if (x === undefined || x.state === "there" || this.#modules.get(x.module)!.usableThere?.(x, moveCtx) === true) continue;
+          if (this.#modules.get(x.module)!.canLend?.(x, moveCtx) === true) continue;
+          const noAuto = this.#modules.get(x.module)!.noAutoTake?.(x, moveCtx) ?? null;
+          if (noAuto !== null) {
+            refusedWhy.set(k, needCannot(x, noAuto));
+            return;
+          }
+        }
+      }
       if (sel.withNeeds === true || sel.all === true) {
         for (const n of p.needs) {
           const x = find(n);
           // (a need usable there already, an account the other borrows, is not taken along: in `all` it goes as its own)
           if (x === undefined || x.state === "there" || this.#modules.get(x.module)!.usableThere?.(x, moveCtx) === true) continue;
+          if (skipMods !== null && skipMods.has(x.module)) {
+            refusedWhy.set(k, tr(stationLang(), "station.move.why.moduleSkipped", { need: tr(stationLang(), `station.move.module.${x.module}`) }));
+            return;
+          }
           // (one that can be made usable there without moving it is lent for it: its host stays here, nothing of it can be
           // stranded on the other; it moves only asked for itself, after what needs it)
           if (this.#modules.get(x.module)!.canLend?.(x, moveCtx) === true) {
@@ -691,7 +709,13 @@ export class Scheduler {
     // (an item refused by what moves nothing is refused before any need of it moves: nothing is moved for it)
     const notReady = new Map<string, string>();
     for (const p of chosen) {
-      const why = await this.#modules.get(p.module)!.ready?.(p, to);
+      const mod = this.#modules.get(p.module)!;
+      const skipWhy = skipMods !== null ? ((await mod.skipReason?.(p, skipMods, moveCtx)) ?? null) : null;
+      if (typeof skipWhy === "string") {
+        notReady.set(named(p), skipWhy);
+        continue;
+      }
+      const why = await mod.ready?.(p, to);
       if (typeof why === "string") notReady.set(named(p), why);
     }
     for (const p of chosen) {
@@ -854,12 +878,12 @@ export class Scheduler {
       }
     }
     // (what follows what moved: the items of `follow` that need only what is there now)
-    if (sel.follow !== undefined && out.done.length > 0) {
+    if (activeFollow !== undefined && activeFollow.length > 0 && out.done.length > 0) {
       const after = await this.plan(ws, to);
       const there = new Set(after.items.filter((x) => x.state === "there").map(named));
       const done = new Set(out.done.map(named));
       const afterIndex = new Items(after.items);
-      for (const p of order(after.items.filter((x) => sel.follow!.includes(x.module) && x.state !== "there" && x.cannot === undefined && x.needs.length > 0 && x.needs.every((n) => there.has(named(n))) && x.needs.some((n) => done.has(named(n)))), (n) => afterIndex.find(n))) {
+      for (const p of order(after.items.filter((x) => activeFollow.includes(x.module) && x.state !== "there" && x.cannot === undefined && x.needs.length > 0 && x.needs.every((n) => there.has(named(n))) && x.needs.some((n) => done.has(named(n)))), (n) => afterIndex.find(n))) {
         try {
           await this.#modules.get(p.module)!.move(p, to, (progress) => this.#d.progress?.(p, progress));
           out.done.push({ module: p.module, id: p.id });
@@ -888,7 +912,7 @@ export class Scheduler {
     const backing = new Set(chosen.map(named));
     // (what follows what goes back: the items of `follow` there that need it, a chat's jobs, go back first, each arriving
     // stopped until it is here)
-    if (sel.follow !== undefined) for (const p of chosen) for (const x of index.needing(p)) if (sel.follow.includes(x.module) && x.state === "there") backing.add(named(x));
+    if (sel.follow !== undefined && sel.follow.length > 0) for (const p of chosen) for (const x of index.needing(p)) if (sel.follow.includes(x.module) && x.state === "there") backing.add(named(x));
     // (with what needs it, where the whole is asked back)
     if (sel.all === true || sel.withNeeds === true) {
       const queue = [...chosen];
@@ -1170,7 +1194,10 @@ const say = (key: string, args: Record<string, unknown> = {}) => tr(stationLang(
 const sayCode = (key: string, args: Record<string, NoticeArg> = {}) => code(`station.move.sched.${key}`, args);
 
 function select(all: Planned[], sel: Selection): Planned[] {
-  if (sel.all === true) return all.filter((x) => sel.module === undefined || x.module === sel.module);
+  if (sel.all === true) {
+    const skip = sel.module === undefined && sel.skipModules !== undefined && sel.skipModules.length > 0 ? new Set(sel.skipModules) : null;
+    return all.filter((x) => (sel.module === undefined || x.module === sel.module) && (skip === null || !skip.has(x.module)));
+  }
   if (sel.module === undefined) return [];
   return all.filter((x) => x.module === sel.module && (sel.item === undefined || x.id === sel.item));
 }

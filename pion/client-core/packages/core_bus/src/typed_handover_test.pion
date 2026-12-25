@@ -1,0 +1,27 @@
+import "base_codec"
+
+test "an account handed over keeps both sides, and tells a change of any field" {
+  let of = fn(text : String) -> TypedHandoverView {
+    match base_codec::json_parse(text) {
+      base_codec::JsonParseResult::Ok(j) => typed_handover_from_base(j)
+      _ => panic("invalid fixture: " + text)
+    }
+  }
+  let give = "\"give\":{\"step\":\"signed\",\"going\":true,\"id\":\"r1\",\"account\":\"u1\",\"email\":\"lin@example.com\",\"exp\":1796000000,\"end\":\"signed\",\"intent\":\"{}\"}"
+  let take = "\"take\":{\"step\":\"joined\",\"going\":false,\"id\":\"r2\",\"account\":\"u2\",\"email\":\"mei@example.com\",\"end\":null,\"standing\":\"member\"}"
+  let text = "{" + give + "," + take + ",\"shut\":true,\"said\":\"join\"}"
+  let v = of(text)
+  guard v.give is Some(g) && v.take is Some(t) else { panic("sides") }
+  if g.step != "signed" || !g.going || g.id != "r1" || g.account != "u1" || g.email != "lin@example.com" || g.exp != 1796000000L || g.end != Some("signed") || g.intent != Some("{}") { panic("give") }
+  if t.step != "joined" || t.going || t.id != "r2" || t.account != "u2" || t.email != "mei@example.com" || t.end is Some(_) || t.standing != "member" { panic("take") }
+  if !v.shut || v.said != "join" { panic("whole") }
+  if !typed_view_same(TypedView::Handover(v), TypedView::Handover(of(text))) { panic("same") }
+  // (each field of either side, and what is said beside them)
+  for change in [("\"signed\",\"going\"", "\"asked\",\"going\""), ("true,\"id\"", "false,\"id\""), ("r1", "r3"), ("u1", "u3"), ("lin@", "bo@"), ("1796000000", "1796000001"), ("\"end\":\"signed\"", "\"end\":null"), ("\"intent\":\"{}\"", "\"intent\":null"), ("joined", "signed_in"), ("false,\"id\"", "true,\"id\""), ("r2", "r3"), ("u2", "u3"), ("mei@", "bo@"), ("\"end\":null", "\"end\":\"fallback\""), ("member", "outside"), ("\"shut\":true", "\"shut\":false"), ("\"said\":\"join\"", "\"said\":\"\""), (give, "\"give\":null"), (take, "\"take\":null")] {
+    let other = text.replace(change.0, change.1)
+    if other == text { panic("nothing changed: " + change.0) }
+    if typed_view_same(TypedView::Handover(v), TypedView::Handover(of(other))) { panic("taken for the same: " + change.0) }
+  }
+  let none = of("{\"give\":null,\"take\":null,\"shut\":false,\"said\":\"\"}")
+  if none.give is Some(_) || none.take is Some(_) || none.shut || none.said != "" || none != of("{}") { panic("neither side") }
+}

@@ -209,7 +209,7 @@ fn bridge_redact_str(s : String, tokens : Array[String]) -> String {
 }
 
 fn bridge_emit_live(input : RunnerInput, event_json : String, redact_tokens : Array[String]) -> Unit {
-  let _ = slide_mid_turn_wait_at(input.data_slot, input.key)
+  let _ = slide_mid_turn_wait_input(input)
   let event = bridge_redact_str(event_json, redact_tokens)
   let key_json = base_codec::json_stringify(base_codec::json_str(input.key))
   let payload = "{\"session\":" + key_json + ",\"event\":" + event + "}"
@@ -432,6 +432,7 @@ fn run_bridge_runtime(
   prompt : String,
   stop : host_runtime::CancelToken,
   input : RunnerInput,
+  leaving~ : RenewalStop = STATION_RENEWALS,
 ) -> Result[Unit, (TurnFailKind, String)] {
   let fail_kind : Array[TurnFailKind] = [TurnFailKind::Other]
   let run = fn(spec : station_drivers::DriverLaunchSpec) -> Result[Unit, String] {
@@ -444,7 +445,7 @@ fn run_bridge_runtime(
     }
   }
   let res = match run(spec) {
-    Err(e) if bridge_session_lost(e) && !host_runtime::cancelled(stop) => run(bridge_spec_afresh(spec, input.resume, new_id(w)))
+    Err(e) if bridge_goes_afresh(e, leaving) && !host_runtime::cancelled(stop) => run(bridge_spec_afresh(spec, input.resume, new_id(w)))
     first => first
   }
   match res {

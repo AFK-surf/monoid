@@ -472,6 +472,11 @@ fn ClientCore::personal_begin_here_k(
   still : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
   let fence = if fence.forgets is None { self.personal_begin_fence(fence) } else { fence }
+  // (whatever way a lock is begun ends here: none is while the one this device was let in to is not noted yet)
+  if self.handover_sync_blocked {
+    k(Err(personal_err("personal_unknown", i18n::tr(self.lang, "core-misc.personal.unknown"))))
+    return
+  }
   let st = self.lock_writes.personal
   self.in_personal_turn(fn(done : () -> Unit) -> Unit {
     // (its turn come after the account or asking try was let go of: nothing begun for it)

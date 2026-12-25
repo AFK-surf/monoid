@@ -187,7 +187,7 @@ fn board_answer(data : String, ws : String, sub : String, method : String, path 
   let dir = board_person_dir(data,ws,sub) + "/" + board_key(draft)
   if !station_sys::mkdir_p(dir) { return board_error(500,"cannot keep the draft's file") }
   match take_upload(staged,name,real_dir(dir)) {
-    Err(e) => board_error(500,e)
+    Err(e) => board_error(500,e.message)
     Ok(_) => {
       if !station_sys::rename(dir + "/" + name,dir + "/" + board_key(file)) { return board_error(500,"cannot keep the draft's file") }
       board_json(200,base_codec::json_obj([("files",base_codec::json_arr(board_kept(data,ws,sub,drafts)))]))

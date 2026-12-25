@@ -3,6 +3,7 @@
 // TypeScript core says it (`{ ok }` or `{ err: <its words> }`), in the order it said it.
 
 import "base_codec"
+import "core_bus"
 import "crypto"
 import "protocol"
 
@@ -32,6 +33,11 @@ fn fp_strings(v : base_codec::Json) -> Array[String] {
   ch_strings(cj_arr_of(v))
 }
 
+/// A form as its page reads it (`core_bus::view_text`).
+fn fp_view(v : core_bus::TypedView) -> base_codec::Json {
+  fp_parse(core_bus::view_text(v).1)
+}
+
 /// A scenario's steps, each said as the TypeScript core says it.
 fn fp_run(spec_text : String) -> Array[String] {
   let s = fp_parse(spec_text)
@@ -42,39 +48,44 @@ fn fp_run(spec_text : String) -> Array[String] {
   let station = "ws/st"
   if kind == "env" {
     let (lines, errors) = fm_read_env(fm_str(s, "text"), lang)
-    out.push(base_codec::json_obj([("lines", base_codec::json_arr(lines)), ("errors", base_codec::json_int(errors))]))
+    let form = fp_view(core_bus::TypedView::AgentEnvForm(core_bus::TypedAgentEnvForm::{ text: "", dirty: false, pending: false, lines: core_bus::Rows::of(lines), errors }))
+    out.push(base_codec::json_obj([("lines", cj_at(form, "lines")), ("errors", cj_at(form, "errors"))]))
   } else if kind == "qr" {
     out.push(match qr_code(fm_str(s, "text")) { Some(q) => q; None => base_codec::Json::Null })
   } else if kind == "groups" {
-    let supported = match cj_get(s, "supported") {
-      Some(base_codec::Json::Arr(_)) => Some(fp_strings(cj_at(s, "supported")))
-      _ => None
+    let at = FmOffers::{
+      keyed: fp_strings(cj_at(s, "supported")),
+      runtimes: fp_strings(cj_at(s, "runtimes")),
+      ultra: [],
+      console: cj_true(s, "console"),
+      colab: ch_has(fp_strings(cj_at(s, "services")), "colab"),
+      acp: false,
     }
-    out.push(base_codec::json_arr(fm_groups(supported, fp_strings(cj_at(s, "runtimes")), cj_true(s, "console"), fp_strings(cj_at(s, "services")), lang)))
+    let shown = { ..core_bus::TypedProfileFlow::blank(), groups: fm_groups_shown(fm_groups(at, lang), lang) }
+    out.push(cj_at(fp_view(core_bus::TypedView::ProfileFlow(shown)), "groups"))
   } else if kind == "profile" {
     let role = fm_str(s, "role")
     let manages = role == "owner" || role == "admin"
-    let d = FormProfile::{ value: fm_profile_blank(), pending: false, rev: 1 }
+    let d = fm_profile_new()
     out.push(fp_ok(base_codec::Json::Null))
-    let view = fn() -> base_codec::Json { fp_ok(fm_profile_view(station, d.value, overview, manages, d.rev, lang)) }
+    let view = fn() -> base_codec::Json { fp_ok(fp_view(core_bus::TypedView::ProfileFlow(fm_profile_view(d, overview, manages, lang)))) }
     let steps = cj_arr(s, "steps")
     for i in 0..<steps.length() {
       out.push(match fm_profile_edit(d, overview, steps[i], lang) {
-        Ok(Some(x)) => fp_ok(x)
+        Ok(Some(rev)) => fp_ok(base_codec::json_obj([("rev", base_codec::json_int(rev))]))
         Ok(None) => fp_ok(base_codec::Json::Null)
         Err(e) => fp_err(e)
       })
       out.push(view())
     }
-    out.push(fp_res(fm_profile_begin(d, station, overview, lang)))
+    out.push(fp_res(fm_profile_begin(d, overview, lang)))
     out.push(view())
     fm_profile_finish(d, Some(protocol::CoreError::{ code: "x", message: "failed words" }))
     out.push(view())
   } else if kind == "flow" {
-    let d = FormFlow::{ generation: 1, pending: false, value: fm_flow_initial(cj_at(s, "input"), "still.fail") }
+    let d = fm_flow_new(1, cj_at(s, "input"), "still.fail")
     let pick = cj_at(s, "pick")
-    let qr = fn(url : String) -> Option[base_codec::Json] { qr_code(url) }
-    let view = fn() -> base_codec::Json { fm_flow_view(d.value, d.pending, overview, pick, qr, lang) }
+    let view = fn() -> core_bus::TypedConnectFlow { fm_flow_view(d, overview, pick, qr_code_of, lang) }
     out.push(fp_ok(base_codec::Json::Null))
     // (the generation a step's answer is taken for: the one its `begin` gave, none before)
     let gen : Array[Int] = [0]
@@ -82,10 +93,13 @@ fn fp_run(spec_text : String) -> Array[String] {
     for i in 0..<steps.length() {
       let st = steps[i]
       if cj_in(st, "view") {
-        out.push(fp_ok(view()))
+        out.push(fp_ok(fp_view(core_bus::TypedView::ConnectFlow(view()))))
       }
       match cj_string(st, "go") {
-        Some(to) => out.push(fp_res(fm_flow_go(d, view(), to, lang)))
+        Some(to) => out.push(match fm_flow_go(d, view(), to, lang) {
+          Ok(closes) => fp_ok(base_codec::json_obj(if closes { [("close", base_codec::json_bool(true))] } else { [] }))
+          Err(e) => fp_err(e)
+        })
         None => ()
       }
       match cj_get(st, "edit") {
@@ -95,7 +109,7 @@ fn fp_run(spec_text : String) -> Array[String] {
       match cj_get(st, "begin") {
         Some(b) => {
           let a = cj_arr_of(b)
-          out.push(match fm_flow_begin(d, view(), station, cj_text_of(a[0]).unwrap_or(""), a[1], (match a[2] { base_codec::Json::Bool(bb) => bb; _ => false }), lang) {
+          out.push(match fm_flow_begin(d, view(), fm_flow_scan(d, overview), pick, station, cj_text_of(a[0]).unwrap_or(""), a[1], (match a[2] { base_codec::Json::Bool(bb) => bb; _ => false }), lang) {
             Ok((n, p)) => {
               gen[0] = d.generation
               fp_ok(base_codec::json_arr([base_codec::json_str(n), p]))
@@ -120,7 +134,7 @@ fn fp_run(spec_text : String) -> Array[String] {
         }
         None => ()
       }
-      out.push(fp_ok(view()))
+      out.push(fp_ok(fp_view(core_bus::TypedView::ConnectFlow(view()))))
     }
   }
   let texts : Array[String] = []

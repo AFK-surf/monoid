@@ -313,3 +313,20 @@ test "end_no_bytes closes ReadOnlyFile by default (sync ask_file zero fd leak) a
   debug_assert(ro3.pread(0L, 1L).is_err(), "closed reply queue closes ReadOnlyFile even when keep_on_no_bytes=true")
   let _ = station_sys::unlink(tmp)
 }
+
+test "PlaneInbox::stop refuses queued ConnectorAsk and DuplexPaths without hanging" {
+  let inbox = PlaneInbox::new()
+  let cq = ReplyQueue::new(1)
+  debug_assert(inbox.connector_ask_to("w1", "connect.list", base_codec::json_obj([]), Reply::{ queue: cq, token: 42L, wake: 0L }), "enqueue ConnectorAsk")
+  let dq : Channel[String] = Channel::new(1)
+  debug_assert(inbox.input.send(PlaneMessage::DuplexPaths(9L, dq)), "enqueue DuplexPaths")
+  inbox.stop(80L)
+  match cq.try_recv() {
+    Ok(Some(r)) => debug_assert(r.token == 42L && match r.result { Err(e) => e == "station mesh stopped"; _ => false }, "ConnectorAsk refused with station mesh stopped")
+    _ => panic("ConnectorAsk must receive refusal on PlaneInbox::stop")
+  }
+  match dq.try_recv() {
+    Ok(Some(paths)) => debug_assert(paths == "[]", "DuplexPaths answered with empty array, got: " + paths)
+    _ => panic("DuplexPaths must receive [] on PlaneInbox::stop")
+  }
+}

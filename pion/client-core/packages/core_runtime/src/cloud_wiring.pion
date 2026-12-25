@@ -710,7 +710,7 @@ fn handle_cloud_sync_call(sess : RuntimeSession, id : Int64, params : base_codec
         created
       }
     }
-    if !sess.core.push_only && cs.token().length() > 0 && !cs.is_events_ws_running() {
+    if !sess.core.push_only && !sess.core.handover_sync_blocked && cs.token().length() > 0 && !cs.is_events_ws_running() {
       cs.start_events_ws(fn(ev : sync::CloudEvent) -> Unit { runtime_cloud_event(sess, me.sub, ev) }, on_reconnect=Some(fn() -> Unit { runtime_cloud_opened(sess) }))
     }
     let viewer_role = if me.workspaces.length() > 0 && me.workspaces[0].role.length() > 0 {
@@ -1014,7 +1014,7 @@ fn rebind_cloud_for_account(
       created
     }
   }
-  if !sess.core.push_only && cs.origin().length() > 0 {
+  if !sess.core.push_only && !sess.core.handover_sync_blocked && cs.origin().length() > 0 {
     cs.restart_events_ws(fn(ev : sync::CloudEvent) -> Unit { runtime_cloud_event(sess, sub, ev) }, on_reconnect=Some(fn() -> Unit { runtime_cloud_opened(sess) }))
   }
 }

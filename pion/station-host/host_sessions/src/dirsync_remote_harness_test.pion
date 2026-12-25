@@ -96,6 +96,9 @@ struct DsStation {
   disk_fn : Array[() -> Option[station_ops::DiskSpace]]
   last_op : Array[String]
   pending_shell : Map[Int64, String]
+  // The patches of synced directories' changes, kept here and not made while `hold_patch`.
+  mut hold_patch : Bool
+  patches : Array[SyncPatchJob]
 }
 
 struct DsHarness {
@@ -270,7 +273,7 @@ fn ds_open_station(
     }
     None => panic("hosts missing")
   }
-  DsStation::{ id, data, db, engine, plane, remoting, admin, requests, disk, disk_fn, last_op, pending_shell }
+  DsStation::{ id, data, db, engine, plane, remoting, admin, requests, disk, disk_fn, last_op, pending_shell, hold_patch: false, patches: [] }
 }
 
 fn DsStation::register_session(self : DsStation, key : String, workspace : String, now : Int64) -> Unit {
@@ -594,6 +597,13 @@ fn DsHarness::pump_waits(st : DsStation) -> Bool {
         did = true
         job.run(trees.stop_tok)
         st.remoting.drain_place_checks()
+      }
+      Ok(Some(Job::SyncPatch(job))) => {
+        let _ = trees.held.fetch_add(-1)
+        did = true
+        if st.hold_patch { st.patches.push(job) } else {
+          match host_shim::world() { Some(w) => job.run(w, trees.stop_tok); None => panic("no world for git") }
+        }
       }
       Ok(Some(_)) => panic("unexpected job in tree pool")
       _ => break

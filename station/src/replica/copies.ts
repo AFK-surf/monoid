@@ -28,7 +28,7 @@ import { Pace, bytesPerSecond } from "./pace.ts";
 import { type SentPurpose, RelayBudget, RelayQuota, SentMinutes, countedAsk, sentKind } from "./sent.ts";
 import { readBytes } from "../mesh/files.ts";
 import type { Traces } from "../mesh/traces.ts";
-import { NotEmpty, type LiveRestoreSource, type Outcome, type Ready, copyDir, outcomeFile, readyFile } from "./restore.ts";
+import { NotEmpty, type LiveRestoreSource, type Outcome, type Ready, copyDir, outcomeFile, readyFile, restoredWs } from "./restore.ts";
 import { type ReplicaPassDiag, type Runner, type WorkPassed, passDiagOf } from "./runner.ts";
 import { type BackupView, type NormalizedBackupConfig, type NormalizedS3Target, buildBackupView, readsWs, takesWs } from "./backup-config.ts";
 import { type S3ClientOptions, S3HttpError, S3Place } from "./s3.ts";
@@ -669,7 +669,8 @@ export class Copies {
     if (restored) {
       const { liveSource, ...outcome } = restored;
       if (outcome.error === null && outcome.missing === 0 && !outcome.pending) this.#liveRestoreSource = liveSource;
-      restored = outcome;
+      // (one kept by a station from before says whose it was by its Live copy alone)
+      restored = liveSource !== undefined && !outcome.workspace ? { ...outcome, workspace: liveSource.workspace } : outcome;
     }
     this.#restored = restored;
     this.#was = formerlyOf(d.data);
@@ -2814,8 +2815,9 @@ export class Copies {
     return found !== undefined && found.name !== "" ? found.name : peer.slice(0, 8);
   }
 
-  #s3TargetName(id: string): string {
-    const found = this.#backup().s3.find((t) => t.id === id);
+  /// (one that `ws` does not read is another workspace's: its id alone)
+  #s3TargetName(ws: string, id: string): string {
+    const found = this.#backup().s3.find((t) => t.id === id && readsWs(t, ws));
     if (found === undefined) return id;
     return found.name !== "" ? found.name : found.bucket;
   }
@@ -2864,12 +2866,18 @@ export class Copies {
     });
   }
 
-  #restoredRecord(ws: string): BackupRecord | null {
+  /// What the last restore here came to, for the workspace it was of alone.
+  #restoredIn(ws: string): Outcome | null {
     const o = this.#restored;
+    return o !== null && restoredWs(o, this.#backup().s3, this.#d.places().home) === ws ? o : null;
+  }
+
+  #restoredRecord(ws: string): BackupRecord | null {
+    const o = this.#restoredIn(ws);
     if (o === null) return null;
     const isS3 = o.from.startsWith("s3:");
     const target = isS3 ? o.from.slice(3) : o.from;
-    const targetName = isS3 ? this.#s3TargetName(target) : target !== "" ? this.#peerName(ws, target) : o.name;
+    const targetName = isS3 ? this.#s3TargetName(ws, target) : target !== "" ? this.#peerName(ws, target) : o.name;
     const reason: RestoreReason | null = o.reason === "full" ? "error" : (o.reason ?? null);
     return {
       id: `restore-${Math.trunc(o.at)}`,
@@ -2944,7 +2952,7 @@ export class Copies {
       // (the export not going: why, and since how many tries)
       stopped: this.#exportError === null ? null : { error: this.#exportError, tries: this.#exportTries, reason: /ENOSPC|disk is full|database or disk is full/i.test(this.#exportError) ? "full" : "error" },
       // (what came of the restore this station started again for: kept after the restart)
-      restored: this.#restored,
+      restored: this.#restoredIn(ws),
       empty: this.#passed?.empty ?? false,
       restoring: this.#restoring !== null && this.#restoring.workspace === ws ? this.#restoring : null,
       // (on a station with no chat of its own: the lost stations' copies it could take back, as last looked for)
@@ -3082,7 +3090,7 @@ export class Copies {
         kind: "restore",
         targetKind: "s3" in from ? "s3" : "station",
         target: "s3" in from ? from.s3 : from.station,
-        targetName: "s3" in from ? this.#s3TargetName(from.s3) : this.#peerName(ws, from.station),
+        targetName: "s3" in from ? this.#s3TargetName(ws, from.s3) : this.#peerName(ws, from.station),
         status: "error",
         chats: 0,
         messages: 0,

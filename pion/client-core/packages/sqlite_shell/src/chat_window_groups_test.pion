@@ -306,7 +306,7 @@ fn wg_indexed_expressions(db : sql::Sql) -> Bool {
   major > 3 || (major == 3 && minor >= 50)
 }
 
-test "grouped windows read no record of chat, but a tagged folder's for its creation time" {
+test "grouped windows read no record of chat, but a folder's found by their index" {
   let s = SqliteShell::new(effect::Runtime::new())
   s.seed_empty_account("plans")
   let db = wg_ok(store::open_account_db(s.sh, "plans")).db
@@ -343,7 +343,7 @@ test "grouped windows read no record of chat, but a tagged folder's for its crea
       wg_must(!d.starts_with("SEARCH c ") && !d.starts_with("SCAN c") && !d.starts_with("SEARCH r ") && !d.contains(" chat ") && !d.starts_with("SCAN k"), said)
       if d.starts_with("SEARCH k ") {
         searched += 1
-        wg_must(d.contains("COVERING INDEX") || (!exprs && (c.0.starts_with("folder") || c.0.ends_with("active"))), said)
+        wg_must(d.contains("COVERING INDEX") || c.0.starts_with("folder") || (!exprs && c.0.ends_with("active")), said)
       }
     }
     wg_must(searched == (if c.0.contains("active") { 2 } else { 1 }), said)

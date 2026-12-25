@@ -811,8 +811,10 @@ pub fn ClientCore::overview_profile_readings_changed(self : ClientCore, st : Str
   self.overview_cache.full.remove(st)
   self.overview_cache.agent.remove(st)
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
-  self.pc.whole.remove(ws)
-  if ws.length() > 0 { self.pc.whole.remove("") }
+  for held in [ws, ""] {
+    self.pc.whole.remove(held)
+    self.pc.partial.remove(held)
+  }
   self.chat_accounts_touched(st)
   let gpus = match self.chat_gpus_kept.stations.get(st) { Some(e) => e.machines.length() > 0; None => false }
   let scope_matches = fn(t : protocol::Topic) -> Bool {

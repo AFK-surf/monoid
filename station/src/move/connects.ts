@@ -95,6 +95,22 @@ export function connectsModule(d: ConnectsDeps): Module {
       }
       return items;
     },
+    async skipReason(item, skip, plan) {
+      const local = localOf(item.id, d.here());
+      const entry = d.own(plan?.ws ?? "").find((c) => c.id === local);
+      if (skip.has("accounts")) {
+        const bound = entry?.boundProfiles !== undefined ? entry.boundProfiles : (d.boundProfiles?.(local) ?? []);
+        if (bound.length > 0) return tr(stationLang(), "station.move.why.accountsSkipped");
+      }
+      if (skip.has("chats")) {
+        const kind = d.kindOf?.(local) ?? (entry ? { kind: entry.kind, mode: entry.mode } : null);
+        const routed = kind === null || ((kind.kind === "slack" || kind.kind === "feishu") && kind.mode !== "single-session");
+        if (!routed && ((await d.keysOf?.(local)) ?? []).length > 0) {
+          return tr(stationLang(), "station.move.why.moduleSkipped", { need: tr(stationLang(), "station.move.module.chats") });
+        }
+      }
+      return null;
+    },
     async move(item, to) {
       const local = localOf(item.id, d.here());
       // (a connect that is not routed: its chats here are still to come, and what it says meanwhile waits for them)

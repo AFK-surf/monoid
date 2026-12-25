@@ -4,6 +4,7 @@
 // keys, the paths in its rows moved from the lost station's data directory to this one's, its files put where the rows
 // say. Only into a station that has no chats of its own yet; the station then says it was that one (`formerly`).
 import { claudeProject } from "../read/transcript.ts";
+import type { NormalizedS3Target } from "./backup-config.ts";
 import { existsSync } from "node:fs";
 import { join, sep } from "node:path";
 
@@ -59,8 +60,17 @@ export function moved(path: string, from: string, to: string): string {
 
 /// What came of a restore, as the settings say it after the restart (copies.ts `overview`): `error` its words for the
 /// log, `reason` the settings' (the station got a chat of its own first, the disk full, or something else); `pending`:
-/// its chats are in and their files not all placed yet (`left` of them), the next start placing them.
-export type Outcome = { liveSource?: LiveRestoreSource; origin: string; name: string; from: string; at: number; rows: Record<string, number>; files: number; missing: number; error: string | null; reason: "notEmpty" | "full" | "error" | null; pending: boolean; left: number };
+/// its chats are in and their files not all placed yet (`left` of them), the next start placing them; `workspace`: the
+/// one it was asked in, which alone is told of it (none in one kept by a station from before: `restoredWs`).
+export type Outcome = { liveSource?: LiveRestoreSource; workspace?: string | null; origin: string; name: string; from: string; at: number; rows: Record<string, number>; files: number; missing: number; error: string | null; reason: "notEmpty" | "full" | "error" | null; pending: boolean; left: number };
+
+/// Whose restore `o` was: the workspace it says, else that of the target it came from where one workspace alone reads it,
+/// else the home one. Null: no one's known, so no one is told.
+export function restoredWs(o: Outcome, s3: readonly Pick<NormalizedS3Target, "id" | "ws" | "legacy">[], home: string | null): string | null {
+  if (o.workspace) return o.workspace;
+  const from = o.from.startsWith("s3:") ? s3.find((t) => t.id === o.from.slice(3)) : undefined;
+  return from !== undefined && !from.legacy && from.ws !== null ? from.ws : home;
+}
 
 /// A copy is taken back only into a station with no chat of its own.
 export class NotEmpty extends Error {

@@ -5,18 +5,23 @@
 // joins by an arm in each function here. Nothing here checks that its numbers are finite: `json::to_string` writes `NaN`
 // and the infinities as `null`, which a number is not read of, so a browser's page is shown none of a view holding one
 // (`view_read_or` says where), and `NaN` is never the same as itself, so a native one is sent again each time. What
-// makes a view keeps them out. Nothing in one is a login's or a secret: it is kept as it is (`KeptValues`).
+// makes a view keeps them out. One that is kept has nothing of a
+// login's or a secret (`KeptValues`); the forms carry what a person types, and are never kept (`topic_policy.pion`).
 
 import "json"
 
-/// Whether topic `name`'s value is such a struct (`connectCandidates` of the Hub, and the `null` of a `connect`
-/// that is none, are told as JSON).
+/// Whether topic `name`'s value is such a struct (`connectCandidates` of the Hub, and the `null` of a `connect`, a
+/// `stationNet` or a `hub` that is none, are told as JSON).
 pub fn is_view_topic(name : String) -> Bool {
   name == "usageWorkload" || name == "usage" || name == "usageRecap" || name == "stationMove" ||
   name == "connectCandidates" || name == "wsRecords" || name == "connects" || name == "connect" ||
   name == "profilesOverview" || name == "modelCache" ||
   name == "fleet" || name == "stationUpdates" ||
-  name == "presets" || name == "preset" || name == "otherPresets"
+  name == "presets" || name == "preset" || name == "otherPresets" ||
+  name == "stationNet" || name == "stationDiag" || name == "hub" ||
+  name == "doing" || name == "downloads" || name == "connectFlow" ||
+  name == "profileFlow" || name == "slackTokens" || name == "agentEnvForm" ||
+  name == "notices" || name == "archive"
 }
 
 /// Whether `a` and `b` show the same, or neither is one.
@@ -47,6 +52,17 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::Presets(v) => ("presets", json::to_string(v))
     TypedView::Preset(v) => ("preset", json::to_string(v))
     TypedView::OtherPresets(v) => ("otherPresets", json::to_string(v))
+    TypedView::StationNet(v) => ("stationNet", json::to_string(v))
+    TypedView::StationDiag(v) => ("stationDiag", json::to_string(v))
+    TypedView::Hub(v) => ("hub", json::to_string(v))
+    TypedView::Doing(v) => ("doing", json::to_string(v))
+    TypedView::Downloads(v) => ("downloads", json::to_string(v))
+    TypedView::ConnectFlow(v) => ("connectFlow", json::to_string(v))
+    TypedView::ProfileFlow(v) => ("profileFlow", json::to_string(v))
+    TypedView::SlackTokens(v) => ("slackTokens", json::to_string(v))
+    TypedView::AgentEnvForm(v) => ("agentEnvForm", json::to_string(v))
+    TypedView::Notices(v) => ("notices", json::to_string(v))
+    TypedView::Archive(v) => ("archive", json::to_string(v))
     _ => ("", "")
   }
 }
@@ -76,6 +92,17 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     "presets" => read_as(text, fn(v : TypedPresetsView) -> TypedView { TypedView::Presets(v) }, unread)
     "preset" => read_as(text, fn(v : TypedPresetOne) -> TypedView { TypedView::Preset(v) }, unread)
     "otherPresets" => read_as(text, fn(v : TypedOtherPresetsView) -> TypedView { TypedView::OtherPresets(v) }, unread)
+    "stationNet" => read_as(text, fn(v : TypedStationNet) -> TypedView { TypedView::StationNet(v) }, unread)
+    "stationDiag" => read_as(text, fn(v : TypedStationDiag) -> TypedView { TypedView::StationDiag(v) }, unread)
+    "hub" => read_as(text, fn(v : TypedHubView) -> TypedView { TypedView::Hub(v) }, unread)
+    "doing" => read_as(text, fn(v : TypedDoingView) -> TypedView { TypedView::Doing(v) }, unread)
+    "downloads" => read_as(text, fn(v : TypedDownloadsView) -> TypedView { TypedView::Downloads(v) }, unread)
+    "connectFlow" => read_as(text, fn(v : TypedConnectFlow) -> TypedView { TypedView::ConnectFlow(v) }, unread)
+    "profileFlow" => read_as(text, fn(v : TypedProfileFlow) -> TypedView { TypedView::ProfileFlow(v) }, unread)
+    "slackTokens" => read_as(text, fn(v : TypedTokenForm) -> TypedView { TypedView::SlackTokens(v) }, unread)
+    "agentEnvForm" => read_as(text, fn(v : TypedAgentEnvForm) -> TypedView { TypedView::AgentEnvForm(v) }, unread)
+    "notices" => read_as(text, fn(v : TypedNoticesView) -> TypedView { TypedView::Notices(v) }, unread)
+    "archive" => read_as(text, fn(v : TypedArchiveView) -> TypedView { TypedView::Archive(v) }, unread)
     _ => None
   }
 }

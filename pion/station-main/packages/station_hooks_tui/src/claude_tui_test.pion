@@ -759,3 +759,88 @@ test "parity(tools-reach): mcp_url_of extracts stillfail URL from --mcp-config a
   assert(mcp_url_of(["-p"]) is None, "missing --mcp-config")
   assert(mcp_url_of(["--mcp-config", "{not json"]) is None, "invalid JSON")
 }
+
+test "FB-273: Claude Code 2.1.358 pasted_content wrapper, inner tag escaping, and bridge digest parity" {
+  // 2.1.358 wrapper with leading/trailing newlines and matching closing id.
+  let wrapped_new = "\n\n<pasted_content id=\"92b1\">\nline1\nline2\n</pasted_content id=\"92b1\">\n"
+  assert(tui_unpasted(wrapped_new) == "line1\nline2", "2.1.358 wrapper stripped")
+
+  // Open tag with additional attributes (e.g. path="...").
+  let wrapped_attr = "\n<pasted_content id=\"92b1\" path=\"/tmp/paste.txt\">\nhello\n</pasted_content id=\"92b1\">\n\n"
+  assert(tui_unpasted(wrapped_attr) == "hello", "wrapper with extra open attrs stripped")
+
+  // Mismatched open/close ids must NOT be stripped.
+  let mismatched = "<pasted_content id=\"92b1\">\nhello\n</pasted_content id=\"dead\">"
+  assert(tui_unpasted(mismatched) == mismatched, "mismatched open/close id refused")
+
+  // Plain text with leading/trailing newlines must remain untouched.
+  let plain_nl = "\n\nplain text\n"
+  assert(tui_unpasted(plain_nl) == plain_nl, "plain text newlines preserved")
+
+  // Empty body between open/close newlines strips to ""; single newline does not match.
+  assert(tui_unpasted("<pasted_content id=\"1\">\n\n</pasted_content id=\"1\">") == "", "empty body stripped")
+  assert(
+    tui_unpasted("<pasted_content id=\"1\">\n</pasted_content id=\"1\">") == "<pasted_content id=\"1\">\n</pasted_content id=\"1\">",
+    "single newline not stripped",
+  )
+
+  // tui_normalize_pasted: case-insensitive, word boundary, idempotent, preserves double-backslash.
+  let norm_in = "<\\pasted_content id=\"dead\">\n<\\/pasted_content>\n<\\PASTED_CONTENT>\n<\\pasted_content_other>\n<\\\\pasted_content>\n<\\pasted_content"
+  let norm_want = "<pasted_content id=\"dead\">\n</pasted_content>\n<PASTED_CONTENT>\n<\\pasted_content_other>\n<\\\\pasted_content>\n<pasted_content"
+  assert(tui_normalize_pasted(norm_in) == norm_want, "tui_normalize_pasted exact match")
+  assert(tui_normalize_pasted(norm_want) == norm_want, "tui_normalize_pasted idempotent")
+
+  // End-to-end TuiBridgeMachine + eval_claude_tui_hook with 2.1.358 wrapper and inner tag escapes.
+  let body = "check <pasted_content id=\"dead\">\ninner\n</pasted_content>\n<PASTED_CONTENT>\n<pasted_content_other>"
+  let escaped_body = "check <\\pasted_content id=\"dead\">\ninner\n<\\/pasted_content>\n<\\PASTED_CONTENT>\n<pasted_content_other>"
+  let hook_prompt = "\n\n<pasted_content id=\"92b1\">\n<station_message>\n" + escaped_body + "\n</station_message>\n</pasted_content id=\"92b1\">\n"
+
+  let m = TuiBridgeMachine::new("k-273")
+  let _ = m.on_hook_line("{\"key\":\"k-273\",\"event\":\"SessionStart\"}")
+  let _ = m.on_hook_line("{\"key\":\"k-273\",\"event\":\"ToolsListed\"}")
+  let user_line = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("type", base_codec::json_str("user")),
+      (
+        "message",
+        base_codec::json_obj([
+          ("content", base_codec::json_arr([base_codec::json_obj([("text", base_codec::json_str(body))])])),
+        ]),
+      ),
+    ]),
+  )
+  let _ = m.on_stdin_line(user_line)
+  assert(m.submitted && opt_str_is_some(m.expected_prompt), "turn submitted with expected_prompt")
+
+  let hook_stdin = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("session_id", base_codec::json_str("rt-273")),
+      ("hook_event_name", base_codec::json_str("UserPromptSubmit")),
+      ("prompt", base_codec::json_str(hook_prompt)),
+    ]),
+  )
+  let hook_line = match eval_claude_tui_hook(hook_stdin, Some("rt-273"), Some("k-273")) {
+    Ok(Some(line)) => line
+    _ => {
+      assert(false, "expected UserPromptSubmit hook line")
+      ""
+    }
+  }
+  let (ack_ok, _) = m.on_hook_line(hook_line)
+  assert(ack_ok, "hook line accepted")
+  assert(!opt_str_is_some(m.expected_prompt), "expected_prompt cleared after 2.1.358 UserPromptSubmit")
+
+  let (stop_ok, stop_fx) = m.on_hook_line("{\"key\":\"k-273\",\"event\":\"Stop\"}")
+  assert(stop_ok && !m.closing && !m.submitted, "Stop completes turn cleanly without closing")
+  let mut saw_ok_result = false
+  for i in 0..<stop_fx.length() {
+    match stop_fx[i] {
+      TuiEffect::StdoutFrame(s) =>
+      if s == "{\"type\":\"result\",\"is_error\":false,\"result\":\"\"}\n" {
+        saw_ok_result = true
+      }
+      _ => ()
+    }
+  }
+  assert(saw_ok_result, "ok result frame emitted")
+}

@@ -570,17 +570,18 @@ pub fn first_station_steps_node(v : view::View, core : Core, here : Here) -> Uni
   v.box(fn(col) {
     sf::style_node(col, fn() { first_steps_column() }, loc="src/sfapp/settings/station_add.pion@stillfail")
     let choosing = fn() { flow.made.get() is Option::None && !pair_met(core, here) }
-    let reuse = fn(p : view::View, primary : Bool) {
+    // (across a phone's page, on the edges of the card under them)
+    let reuse = fn(p : view::View, primary : Bool, across : Bool) {
       sf::button_node(p, fn() { tr("web-pages.settings.stations.firstExisting") }, fn() {
         open_add_station(core, here, [], existing=true)
-      }, tone=if primary { .Primary } else { .Plain }, icon=if primary { "plus" } else { "" }, wrap=true, loc="src/sfapp/settings/station_add.pion@stillfail")
+      }, tone=if primary { .Primary } else { .Plain }, across=across, icon=if primary { "plus" } else { "" }, wrap=true, loc="src/sfapp/settings/station_add.pion@stillfail")
       |> ignore
     }
     if here_addable || relay == 1 {
       let command = fn(p : view::View, primary : Bool) {
         sf::button_node(p, fn() { tr(if here_addable { "android-settings.station.addOther" } else { "android-settings.station.byCommand" }) }, fn() {
           flow.others.set(!flow.others.untracked())
-        }, tone=if primary { .Primary } else { .Plain }, loc="src/sfapp/settings/station_add.pion@stillfail")
+        }, tone=if primary { .Primary } else { .Plain }, across=true, wrap=true, loc="src/sfapp/settings/station_add.pion@stillfail")
         |> ignore
       }
       col.show(choosing, fn(h) {
@@ -598,9 +599,10 @@ pub fn first_station_steps_node(v : view::View, core : Core, here : Here) -> Uni
             let alt_tone : sf::Tone = if quiet { .Ghost } else { .Plain }
             let alt_pad : Option[Double] = if quiet { Some(8.0) } else { Option::None }
             let alt_min : Option[Double] = if quiet { Some(0.0) } else { Option::None }
+            // (a line that may wrap, as the one beside it: the two stand as tall)
             sf::button_node(row, fn() { tr("android-settings.station.addOther") }, fn() {
               flow.others.set(!flow.others.untracked())
-            }, tone=alt_tone, pad_x?=alt_pad, min_width?=alt_min, loc="src/sfapp/settings/station_add.pion@stillfail")
+            }, tone=alt_tone, pad_x?=alt_pad, min_width?=alt_min, wrap=true, loc="src/sfapp/settings/station_add.pion@stillfail")
             |> ignore
             row.show(now.offered, fn(r) {
               sf::button_node(r, fn() { tr("web-pages.settings.stations.firstExisting") }, fn() {
@@ -612,7 +614,7 @@ pub fn first_station_steps_node(v : view::View, core : Core, here : Here) -> Uni
         } else {
           h.pick(now.offered, fn(actions, offered) {
             sf::style_node(actions, fn() { first_phone_actions() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-            if offered { reuse(actions, true) }
+            if offered { reuse(actions, true, true) }
             command(actions, !offered)
           }, loc="src/sfapp/settings/station_add.pion@stillfail")
         }
@@ -631,7 +633,7 @@ pub fn first_station_steps_node(v : view::View, core : Core, here : Here) -> Uni
       first_command_steps_node(col, core, here, flow)
       col.show(fn() { choosing() && now.offered() }, fn(r) {
         sf::style_node(r, fn() { centered_line() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-        reuse(r, false)
+        reuse(r, false, false)
       }, loc="src/sfapp/settings/station_add.pion@stillfail")
     }
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
@@ -1584,8 +1586,8 @@ pub fn workspace_needs_station(core : Core, here : Here, hub_enabled? : Bool) ->
     return false
   }
   if hub_enabled.unwrap_or(false) {
-    guard hub_of(core, here.workspace).value is Some(hub) else { return false }
-    if hub is codec::Json::Object(_) { return false }
+    let hub = hub_of(core, here.workspace).value
+    if hub is Option::None || (hub_view_read.v)(hub) is Some(_) { return false }
   }
   true
 }

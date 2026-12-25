@@ -2,6 +2,7 @@ import "collections"
 import "sf"
 import "sfbase"
 import "sfdesk"
+import "sffixture"
 import "sfpages"
 import "signals"
 import "ui"
@@ -167,6 +168,25 @@ test "station folders: no controls on empty station pages or pickers, chips and 
   fresh.key(ui::key_code_enter)
   npf_rest(fresh)
   if sf::presenting() { panic("selection") }
+}
+
+test "station folders: another folder chosen in the picker, what was told of how a station is reached stays said" {
+  new_run()
+  sf::presenters_reset()
+  let src = sffixture::round_trip_again(sffixture::fixture("newchat-stations-folders"), 400.0)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/station_folders_wbtest.pion@stillfail")
+  open_mode("newchat-stations-folders")
+  t.draw()
+  t.run_for(4000.0)
+  if t.bones_drawn() != 0 { panic("bones left once told") }
+  for chip in ["GPU 执行集群", "全部", "未归类", "我的调试", "全部"] {
+    let (x, y) = fat(t, chip)
+    t.tap(x, y)
+    for i in 0..<60 {
+      t.run_for(1000.0 / 60.0)
+      if t.bones_drawn() != 0 { panic("\{chip}: read anew, \{i} frames after the press") }
+    }
+  }
 }
 
 test "station folders: move within scope and edit name, note and mark together" {

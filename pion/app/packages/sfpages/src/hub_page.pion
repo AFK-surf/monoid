@@ -49,11 +49,11 @@ pub fn console_mark_node(parent : view::View, size : Double, console_only : () -
 ///|
 /// The Hub's state at the end of its title line, as a station's is (`station_side_state_node`): up, how many of the
 /// workspace's stations it reaches and the green dot; on its way back, the spinner and its words; else the grey ring.
-pub fn hub_state_node(parent : view::View, hub : () -> Option[codec::Json]) -> Unit {
+pub fn hub_state_node(parent : view::View, hub : () -> Option[core_bus::TypedHubView]) -> Unit {
   parent.pick(fn() {
-    if settings::flag(hub(), "online") {
+    if hub_up(hub()) {
       0
-    } else if settings::flag(hub(), "reconnecting") {
+    } else if hub_reconnecting(hub()) {
       1
     } else {
       2
@@ -84,16 +84,36 @@ pub fn hub_state_node(parent : view::View, hub : () -> Option[codec::Json]) -> U
   })
 }
 
-fn hub_routed(hub : Option[codec::Json]) -> Int {
-  settings::number(hub, "routedStations").to_int()
+fn hub_routed(hub : Option[core_bus::TypedHubView]) -> Int {
+  match hub { Some(h) => h.routed_stations; Option::None => 0 }
+}
+
+///|
+pub fn hub_up(hub : Option[core_bus::TypedHubView]) -> Bool {
+  hub is Some(h) && h.online
+}
+
+///|
+fn hub_reconnecting(hub : Option[core_bus::TypedHubView]) -> Bool {
+  hub is Some(h) && h.reconnecting
+}
+
+///|
+fn hub_host(hub : Option[core_bus::TypedHubView]) -> String {
+  match hub { Some(h) => h.host; Option::None => "" }
+}
+
+///|
+fn hub_net(hub : Option[core_bus::TypedHubView]) -> Option[core_bus::TypedStationNet] {
+  collections::opt_bind(hub, fn(h) { h.net })
 }
 
 ///|
 /// The Hub link's round trip and its signal icon, flush right, never cut (a figure of a few characters); its bones
 /// while up and not sampled yet, nothing while it is not up.
-pub fn hub_net_node(parent : view::View, hub : () -> Option[codec::Json]) -> Unit {
-  let rtt = fn() { settings::field(settings::field(hub(), "net"), "rtt") }
-  let level = fn() { settings::text(rtt(), "level") }
+pub fn hub_net_node(parent : view::View, hub : () -> Option[core_bus::TypedHubView]) -> Unit {
+  let rtt = fn() { collections::opt_bind(hub_net(hub()), fn(n) { n.rtt }) }
+  let level = fn() { settings::figure_level(rtt()) }
   let off = fn() { (match level() { "amber" | "red" => true, _ => false }) }
   let ink = fn() {
     match level() {
@@ -101,19 +121,19 @@ pub fn hub_net_node(parent : view::View, hub : () -> Option[codec::Json]) -> Uni
       _ => sf::theme().p.muted
     }
   }
-  parent.show(fn() { settings::flag(hub(), "online") }, at_once=true, fn(x) {
+  parent.show(fn() { hub_up(hub()) }, at_once=true, fn(x) {
     sf::style_node(x, fn() { sl_signal_end() })
     x.shrink(.Is(0.0)) |> ignore
     // (read out whole: Hub hub.monoid.build 699 ms)
     x.says(.By(fn() {
-      let path = settings::text(settings::field(hub(), "net"), "path")
-      let words = collections::arr_filter([path, settings::text(rtt(), "text")], fn(w) { w != "" }).join(" ")
+      let path = (match hub_net(hub()) { Some(n) => n.path; Option::None => "" })
+      let words = collections::arr_filter([path, settings::figure_text(rtt())], fn(w) { w != "" }).join(" ")
       if words == "" { Option::None } else { Some(view::said(.Image, label=words)) }
     }))
     |> ignore
-    x.pick(fn() { rtt() is Some(codec::Json::Object(_)) }, at_once=true, fn(w, known) {
+    x.pick(fn() { rtt() is Some(_) }, at_once=true, fn(w, known) {
       if known {
-        sf::words_node(w, fn() { settings::text(rtt(), "text") }, fn() { if off() { settings::level_figure_style(level(), sl_meta_fig) } else { sl_meta_muted } })
+        sf::words_node(w, fn() { settings::figure_text(rtt()) }, fn() { if off() { settings::level_figure_style(level(), sl_meta_fig) } else { sl_meta_muted } })
         .shrink(.Is(0.0))
         |> ignore
       } else {
@@ -126,10 +146,10 @@ pub fn hub_net_node(parent : view::View, hub : () -> Option[codec::Json]) -> Uni
 
 ///|
 /// The Hub's second line: where it is (cut where it must be), its round trip flush right (`hub_net_node`).
-pub fn hub_line_node(parent : view::View, hub : () -> Option[codec::Json], side? : Bool) -> Unit {
+pub fn hub_line_node(parent : view::View, hub : () -> Option[core_bus::TypedHubView], side? : Bool) -> Unit {
   let side = match side { Some(b) => b, None => false }
   parent.row(.Is(true)).width_share(.Is(1.0)).gap(.Is(ui::Space::S2.px())).lines_up(.Is(Some(.Middle))) |> ignore
-  let host = fn() { settings::text(hub(), "host") }
+  let host = fn() { hub_host(hub()) }
   if side {
     // (the sidebar's words, as a station's line there says them)
     sf::nav_meta_node(parent, host)
@@ -149,8 +169,8 @@ pub fn hub_line_node(parent : view::View, hub : () -> Option[codec::Json], side?
 ///|
 /// The Hub's row on the stations' list, a card of its own above the stations, two lines as theirs: its mark, its name
 /// and its state; where it is and its round trip. Pressed, its page.
-pub fn hub_row_node(b : view::View, hub : () -> Option[codec::Json], press : () -> Unit) -> Unit {
-  let online = fn() { settings::flag(hub(), "online") }
+pub fn hub_row_node(b : view::View, hub : () -> Option[core_bus::TypedHubView], press : () -> Unit) -> Unit {
+  let online = fn() { hub_up(hub()) }
   b.grow(.Is(1.0)) |> ignore
   sf::card_piece_node(b, fn() { sf::CardPiece::CardWhole }, wide_group=true, wide_group_ends_pad=true, fn(card) {
     card.box(fn(row) {
@@ -190,12 +210,7 @@ pub fn hub_row_node(b : view::View, hub : () -> Option[codec::Json], press : () 
 /// page. A workspace that has no Hub now (taken off, or safe mode keeping it off the Hub) says so and where to go.
 pub fn hub_page_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, open_station? : (String) -> Unit, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
   let read = fn() { settings::hub_of(core, here().workspace) }
-  let hub = fn() {
-    match read().value {
-      h if (match h { Some(codec::Json::Object(_)) => true, _ => false }) => h
-      _ => Option::None
-    }
-  }
+  let hub = fn() { sfbase::hub_view_of(read().value) }
   let open = match open_station {
     Some(f) => f
     None => fn(address : String) { (core.push)(.Station(address)) }
@@ -204,12 +219,7 @@ pub fn hub_page_node(v : view::View, core : settings::Core, here : () -> setting
     match settings::stations_of(core, here()).value {
       // (those the Hub reaches now alone, by their addresses: a station up on its own way is no Hub's)
       Some(codec::Json::Array(a)) => {
-        let routed = collections::arr_map(settings::items(hub(), "routedStationIds"), fn(x) {
-          match x {
-            codec::Json::String(s) => s
-            _ => ""
-          }
-        })
+        let routed = match hub() { Some(h) => h.routed_station_ids.items; Option::None => ImmArray::new() }
         collections::arr_filter(a, fn(st) { settings::flag(Some(st), "online") && routed.contains(settings::text(Some(st), "station")) })
       }
       _ => []
@@ -231,9 +241,9 @@ pub fn hub_page_node(v : view::View, core : settings::Core, here : () -> setting
     }
   }, same=connect_rows_same)
   sf::page_node(v, hub_title, fn() {
-    match read().value {
-      Option::None => ["waiting"]
-      Some(codec::Json::Object(_)) => {
+    match (read().value, hub()) {
+      (Option::None, _) => ["waiting"]
+      (_, Some(_)) => {
         let out = ["net"]
         if !stations.get().is_empty() {
           out.push("stations")
@@ -256,12 +266,12 @@ pub fn hub_page_node(v : view::View, core : settings::Core, here : () -> setting
       "net" =>
       sf::group_node(b, fn(g) {
         sf::block_node(g, fn(k) {
-          k.pick(fn() { settings::field(hub(), "net") is Some(codec::Json::Object(_)) }, at_once=true, fn(x, up) {
+          k.pick(fn() { hub_net(hub()) is Some(_) }, at_once=true, fn(x, up) {
             if up {
-              settings::station_net_line_node(x, fn() { settings::field(hub(), "net") }, look=settings::NetLook::Page)
+              settings::station_net_line_node(x, fn() { hub_net(hub()) }, look=settings::NetLook::Page)
             } else {
               sf::words_node(x, fn() {
-                if settings::flag(hub(), "reconnecting") { sf::t("common.reconnecting") } else { sf::t("web-pages.stations.hub.down") }
+                if hub_reconnecting(hub()) { sf::t("common.reconnecting") } else { sf::t("web-pages.stations.hub.down") }
               }, fn() { sl_meta_muted })
               |> ignore
             }
@@ -293,11 +303,11 @@ pub fn hub_page_node(v : view::View, core : settings::Core, here : () -> setting
 ///|
 /// The Hub page's head, as a station's page's (`station_head_node`): its mark, its name, where it is, and its state
 /// with its dot or spinner before its words: 在线 · 经 Hub 连接 3 台 station, 在线, 正在重新连接, 未连接.
-fn hub_head_node(h : view::View, hub : () -> Option[codec::Json]) -> Unit {
+fn hub_head_node(h : view::View, hub : () -> Option[core_bus::TypedHubView]) -> Unit {
   let kind = fn() {
-    if settings::flag(hub(), "online") {
+    if hub_up(hub()) {
       0
-    } else if settings::flag(hub(), "reconnecting") {
+    } else if hub_reconnecting(hub()) {
       1
     } else {
       2
@@ -310,8 +320,8 @@ fn hub_head_node(h : view::View, hub : () -> Option[codec::Json]) -> Unit {
       _ => sf::t("web-pages.stations.hub.down")
     }
   }
-  sf::own_head_node(h, fn(m, side) { hub_mark_node(m, side * 0.62, fn() { settings::flag(hub(), "online") }) }, hub_title, lines=fn() {
-    match settings::text(hub(), "host") {
+  sf::own_head_node(h, fn(m, side) { hub_mark_node(m, side * 0.62, fn() { hub_up(hub()) }) }, hub_title, lines=fn() {
+    match hub_host(hub()) {
       "" => []
       host => [host]
     }

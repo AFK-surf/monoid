@@ -45,7 +45,7 @@ pub fn StationEvents::apply_marks_to_db(
   ready_delta.is_some() && shared_delta_needs_slice(ready_delta_raw, ready_delta.unwrap_or([]).length(), self.woke.staged_delta_gone.length())
   // (the viewer's aliases as this station said them last, a run before included: which of its archived chats are theirs is
   // its word for those, and another station's aliases say nothing of it)
-  let aliases_were = if base_codec::json_get(payload, "selves") is Some(base_codec::Json::Arr(_)) { self.read_shared_meta_selves(self.viewer_email) } else { None }
+  let aliases_were = if base_codec::json_get(payload, "selves") is Some(base_codec::Json::Arr(_)) { self.read_shared_meta_selves(self.answered_as()) } else { None }
   let relist = [false]
   let incoming_selves : Array[String] = []
   for value in shared_items(payload, "selves") {
@@ -271,7 +271,7 @@ pub fn StationEvents::apply_marks_to_db(
       MarkTargets::{ sessions: scoped_sessions, threads: scoped_threads }
     }
     let viewer = SharedViewer::{
-      me: self.viewer_email, selves,
+      me: self.answered_as(), selves,
       hidden_known: hidden_known || (!is_whole && was_hidden_known),
       muted_known: muted_known || (!is_whole && was_muted_known),
     }

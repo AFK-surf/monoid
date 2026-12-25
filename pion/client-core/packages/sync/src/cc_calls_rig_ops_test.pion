@@ -178,6 +178,43 @@ test "4H-25 device.setOpen and rig.setOpen: numbered after what the rig said and
   rg_must(rg_err(rg_frame(core, 8)).0 == "rig_unknown", "no rig")
 }
 
+test "rig.setOffline preserves open and rig.setOpen preserves offline across shared SettingsBody" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let pseed = lw_seed(247)
+  let (core, _, g) = rg_core(rt, "ro-offline", pseed, st)
+  let now = rt.now() / 1000L
+  // Validation and ownership checks
+  rg_must(ro_now(core, 1, "rig.setOffline", "{\"workspace\":\"w\",\"rig\":\"r\",\"offline\":\"yes\"}") == ro_missing("offline"), "offline must be bool")
+  rg_must(ro_now(core, 2, "rig.setOffline", "{\"workspace\":\"" + LW_WS + "\",\"rig\":\"" + RG_THEIRS + "\",\"offline\":true}") == ("", ""), "answered later")
+  let _ = rt.run_ready()
+  rg_must(rg_err(rg_frame(core, 2)).0 == "rig_not_owner", "not owner")
+  // Station reports open=true, offline=false at seq=41; turning offline=true preserves open=true
+  let told1 = "{\"workspace\":\"" + LW_WS + "\",\"rigs\":[{\"id\":\"" + RG_RIG + "\",\"name\":\"Pi\",\"owner\":\"u-alice\",\"ownerEmail\":\"lin@example.com\",\"reached\":true,\"vouched\":true,\"open\":true,\"offline\":false,\"settings\":41,\"grants\":[],\"requests\":[],\"devices\":[]}]}"
+  core.rigs_devices_heard("rigs", LW_WS + "/" + LW_ST, rg_json(told1))
+  let _ = lw_call(core, 3, "rig.setOffline", "{\"workspace\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\",\"offline\":true}")
+  let _ = rt.run_ready()
+  let _ = rg_person_reads(st, [g])
+  let l3 = rg_answer(st, "POST /rigs/" + RG_RIG + "/settings", 200, "{\"ok\":true}")
+  let b3 = rg_at(rg_at(rg_body(l3, "/rigs/" + RG_RIG + "/settings"), "signed"), "body")
+  rg_must(rg_s(b3) == "{\"v\":1,\"sub\":\"u-alice\",\"ws\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\",\"seq\":42,\"open\":true,\"at\":" + now.to_string() + ",\"offline\":true}", "setOffline(true) preserves open=true: " + rg_s(b3))
+  rg_must(rg_str(rg_at(rg_at(rg_body(l3, "/rigs/" + RG_RIG + "/settings"), "signed"), "sig"), "sig") == rg_sig(pseed, "settings", b3), "signed over settings tag")
+  // Back-to-back rig.setOpen(false) BEFORE station pushes new rigs event still preserves offline=true via rig_settings_last
+  let _ = lw_call(core, 4, "rig.setOpen", "{\"workspace\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\",\"open\":false}")
+  let _ = rt.run_ready()
+  let _ = rg_person_reads(st, [g])
+  let l4 = rg_answer(st, "POST /rigs/" + RG_RIG + "/settings", 200, "{\"ok\":true}")
+  let b4 = rg_at(rg_at(rg_body(l4, "/rigs/" + RG_RIG + "/settings"), "signed"), "body")
+  rg_must(rg_s(b4) == "{\"v\":1,\"sub\":\"u-alice\",\"ws\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\",\"seq\":43,\"open\":false,\"at\":" + now.to_string() + ",\"offline\":true}", "back-to-back setOpen(false) preserves offline=true: " + rg_s(b4))
+  // Turning offline=false omits offline field (backward-compatible) and preserves open=false
+  let _ = lw_call(core, 5, "rig.setOffline", "{\"workspace\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\",\"offline\":false}")
+  let _ = rt.run_ready()
+  let _ = rg_person_reads(st, [g])
+  let l5 = rg_answer(st, "POST /rigs/" + RG_RIG + "/settings", 200, "{\"ok\":true}")
+  let b5 = rg_at(rg_at(rg_body(l5, "/rigs/" + RG_RIG + "/settings"), "signed"), "body")
+  rg_must(rg_s(b5) == "{\"v\":1,\"sub\":\"u-alice\",\"ws\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\",\"seq\":44,\"open\":false,\"at\":" + now.to_string() + "}", "setOffline(false) clears offline and keeps open=false: " + rg_s(b5))
+}
+
 test "4H-25 device.scan, device.installAirplay, device.pairCancel and device.rebindPair: what devices.ts sends the station" {
   let rt = effect::Runtime::new()
   let st = LwStation::new(rt)
@@ -1039,7 +1076,7 @@ test "FB-124 workspace.renameStation: a rig's name asked of the cloud alone by i
     rg_must(cloud.asked.length() == id, "asked of the cloud once: " + cloud.asked.join(" | "))
     rg_must(cloud.asked[id - 1] == "u-alice PATCH /v1/workspaces/" + LW_WS + "/stations/" + rig + " {\"name\":\"Studio Rig\"}", "what was given alone: " + cloud.asked[id - 1])
     rg_must(cloud.after[id - 1] && (cloud.may[id - 1])(), "the view it answers held at once")
-    let doing = rg_s(core.doing.value(fn(_ : Array[(String, String)]) -> Bool { false }))
+    let doing = doing_said(core.doing)
     rg_must(doing.contains("workspace.renameStation") && doing.contains("running"), "under way: " + doing)
     if rig == RG_RIG {
       cloud.answer(rt, id - 1, Ok(rg_json("{\"id\":\"" + LW_WS + "\"}")))

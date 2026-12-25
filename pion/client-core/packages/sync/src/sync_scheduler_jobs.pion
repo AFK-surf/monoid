@@ -177,12 +177,66 @@ pub fn SyncScheduler::prefetch_idle_k(
   )
 }
 
+let JOBS_OVERFLOW_MAX_RETRIES : Int = 2
+
+/// One caller of the jobs read: the thread it asked for, and its answer.
+struct JobsWaiter {
+  thread : Option[Int]
+  k : (effect::Exit[Int]) -> Unit
+}
+
+fn jobs_waiters_without(waiters : Array[JobsWaiter], gone : JobsWaiter) -> Array[JobsWaiter] {
+  let rest : Array[JobsWaiter] = []
+  for w in waiters { if !physical_equal(w, gone) { rest.push(w) } }
+  rest
+}
+
+/// Answer every caller of the jobs read under way and of the one after it, each once, and stop the read: a link gone
+/// may never answer it, and it would keep its place in the lane till then. The state is reset before any is answered.
+fn SyncScheduler::retire_jobs_waiters(self : SyncScheduler, reason : String) -> Unit {
+  let retired = self.jobs_waiters
+  for w in self.jobs_next_waiters { retired.push(w) }
+  self.jobs_waiters = []
+  self.jobs_next_waiters = []
+  self.jobs_fetch_inflight = false
+  self.jobs_refetch_needed = false
+  self.jobs_overflow_retries = 0
+  match self.jobs_reading {
+    Some(reading) => {
+      self.jobs_reading = None
+      reading.interrupt()
+    }
+    None => ()
+  }
+  for w in retired { (w.k)(effect::Exit::Failed(effect::EffectError::Custom(reason))) }
+}
+
+/// Park the caller's task until its answer ends it. Interrupted before that, it alone is answered and leaves the read.
+fn SyncScheduler::jobs_wait(self : SyncScheduler, waiter : JobsWaiter) -> Unit {
+  effect::never_k(fn(_ : effect::Exit[Int]) -> Unit {
+    let held = self.jobs_waiters.length() + self.jobs_next_waiters.length()
+    self.jobs_waiters = jobs_waiters_without(self.jobs_waiters, waiter)
+    self.jobs_next_waiters = jobs_waiters_without(self.jobs_next_waiters, waiter)
+    if self.jobs_waiters.length() + self.jobs_next_waiters.length() < held { (waiter.k)(effect::Exit::Interrupted) }
+  })
+}
+
+/// Run the jobs read on a task of its own. A caller may be answered before the read ends (`retire_jobs_waiters`), and a
+/// task that ended never gives its place in the lane back.
+fn SyncScheduler::start_jobs_read(self : SyncScheduler, priority : Int, allow_cred_retry : Bool) -> Unit {
+  let reading = effect::runtime().fork_quiet_named("jobs-read:" + self.station, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.run_single_flight_jobs_k(priority, allow_cred_retry, fn() -> Unit { done(effect::Exit::Succeeded(())) })
+  })
+  self.jobs_reading = Some(reading)
+}
+
 /// Single-flight per-station jobs fetch (`GET /jobs?chats=0`, aligned with `client/core-ts/src/station/sync.ts`
 /// `JOBS = "/jobs?chats=0"`). Coalesces concurrent `fetch_jobs_k` & `fetch_chat_jobs_k(th)` calls on the
 /// same station into ONE in-flight request (eliminating out-of-order snapshot overwrites), strictly enforces
 /// `(link.uid, admitted_cred_epoch >= required_cred_epoch)`, captures a generation-bound SSE cut token
 /// `(reset_gen, cut_seq)`, validates the jobs payload, and on commit confirms `jobs:<station>` plus every
 /// waiting `chatJobs:<station>/<th>` thread. NEVER piggybacks on `GET /chats` or `GET /threads/<id>/entries`.
+/// Called on a task of the caller's own, which `k` ends.
 pub fn SyncScheduler::fetch_jobs_k(
   self : SyncScheduler,
   priority : Int,
@@ -191,23 +245,26 @@ pub fn SyncScheduler::fetch_jobs_k(
   allow_cred_retry : Bool = true,
 ) -> Unit {
   let focused = priority == effect::priority_focused() && target_thread.is_none()
+  let waiter = JobsWaiter::{ thread: target_thread, k }
   if self.jobs_fetch_inflight && self.jobs_inflight_epoch == self.transport_epoch {
     if self.current_cred_epoch() != self.jobs_inflight_cred_epoch || self.events.jobs_reset_gen() != self.jobs_inflight_reset_gen {
       self.jobs_refetch_needed = true
-      self.jobs_next_waiters.push((target_thread, k))
+      self.jobs_next_waiters.push(waiter)
     } else {
-      self.jobs_waiters.push((target_thread, k))
+      self.jobs_waiters.push(waiter)
     }
     if focused { self.jobs_prioritize(true) }
+    self.jobs_wait(waiter)
     return
   }
   self.jobs_fetch_inflight = true
   self.jobs_inflight_epoch = self.transport_epoch
   self.jobs_inflight_cred_epoch = self.current_cred_epoch()
   self.jobs_inflight_reset_gen = self.events.jobs_reset_gen()
-  self.jobs_waiters.push((target_thread, k))
+  self.jobs_waiters.push(waiter)
   if focused { self.jobs_prioritize(true) }
-  self.run_single_flight_jobs_k(if focused { effect::priority_background() } else { priority }, allow_cred_retry)
+  self.start_jobs_read(if focused { effect::priority_background() } else { priority }, allow_cred_retry)
+  self.jobs_wait(waiter)
 }
 
 fn SyncScheduler::jobs_prioritize(self : SyncScheduler, focused : Bool) -> Unit {
@@ -215,10 +272,12 @@ fn SyncScheduler::jobs_prioritize(self : SyncScheduler, focused : Bool) -> Unit 
   self.lane.prioritize("job-card", prefix, boost=effect::priority_focused())
 }
 
+/// One round of the jobs read, and those asked for while it ran, on the task of `start_jobs_read`: `done` ends it.
 fn SyncScheduler::run_single_flight_jobs_k(
   self : SyncScheduler,
   priority : Int,
   allow_cred_retry : Bool,
+  done : () -> Unit,
 ) -> Unit {
   let key = self.task_key("jobs")
   let enqueue_epoch = self.transport_epoch
@@ -229,12 +288,10 @@ fn SyncScheduler::run_single_flight_jobs_k(
   self.jobs_inflight_reset_gen = initial_reset_gen
   let lane_key = key + "@" + enqueue_epoch.to_string() + ":" + initial_cred_epoch.to_string() + ":" + initial_reset_gen.to_string()
   let finish_round = fn(ex : effect::Exit[Int], confirmed_meta : Option[(Int64, Int, Int64, Int64)]) -> Unit {
-    let cur_waiters : Array[(Option[Int], (effect::Exit[Int]) -> Unit)] = []
+    let mut cur_waiters : Array[JobsWaiter] = []
     if self.transport_epoch == enqueue_epoch {
-      for i in 0..<self.jobs_waiters.length() {
-        cur_waiters.push(self.jobs_waiters[i])
-      }
-      self.jobs_waiters.clear()
+      cur_waiters = self.jobs_waiters
+      self.jobs_waiters = []
       self.jobs_fetch_inflight = false
       self.jobs_overflow_retries = 0
       match confirmed_meta {
@@ -242,7 +299,7 @@ fn SyncScheduler::run_single_flight_jobs_k(
           self.notify_resource_confirmed("jobs:" + self.station, cap_gen, suid, sadm, sacct)
           let seen_th : Map[Int, Bool] = Map::new()
           for i in 0..<cur_waiters.length() {
-            match cur_waiters[i].0 {
+            match cur_waiters[i].thread {
               Some(th) => if seen_th.get(th).is_none() {
                 seen_th.set(th, true)
                 self.notify_resource_confirmed(
@@ -261,17 +318,17 @@ fn SyncScheduler::run_single_flight_jobs_k(
       }
     }
     for i in 0..<cur_waiters.length() {
-      (cur_waiters[i].1)(ex)
+      (cur_waiters[i].k)(ex)
     }
     if self.transport_epoch == enqueue_epoch && !self.jobs_fetch_inflight && (self.jobs_refetch_needed || self.jobs_next_waiters.length() > 0) {
       self.jobs_refetch_needed = false
-      for i in 0..<self.jobs_next_waiters.length() {
-        self.jobs_waiters.push(self.jobs_next_waiters[i])
-      }
-      self.jobs_next_waiters.clear()
+      self.jobs_waiters = self.jobs_next_waiters
+      self.jobs_next_waiters = []
       self.jobs_fetch_inflight = true
-      self.run_single_flight_jobs_k(priority, allow_cred_retry)
+      self.run_single_flight_jobs_k(priority, allow_cred_retry, done)
+      return
     }
+    done()
   }
   let confirmed_meta_box : Array[Option[(Int64, Int, Int64, Int64)]] = [None]
   self.lane.run_k(
@@ -501,7 +558,7 @@ fn SyncScheduler::run_single_flight_jobs_k(
         effect::Exit::Failed(effect::EffectError::Custom("auth_stale")) => {
           if self.pending_refresh.get(key).is_some() && self.transport_epoch == enqueue_epoch {
             self.pending_refresh.remove(key)
-            self.run_single_flight_jobs_k(priority, allow_cred_retry)
+            self.run_single_flight_jobs_k(priority, allow_cred_retry, done)
             return
           }
           self.pending_refresh.remove(key)
@@ -515,21 +572,11 @@ fn SyncScheduler::run_single_flight_jobs_k(
             self.jobs_overflow_retries += 1
             // Carry all waiting callers into a fresh single-flight round (now that `end_jobs_snapshot`
             // cleared the overflowed SSE journal) up to `JOBS_OVERFLOW_MAX_RETRIES` times.
-            let carried : Array[(Option[Int], (effect::Exit[Int]) -> Unit)] = []
-            for i in 0..<self.jobs_waiters.length() {
-              carried.push(self.jobs_waiters[i])
-            }
-            for i in 0..<self.jobs_next_waiters.length() {
-              carried.push(self.jobs_next_waiters[i])
-            }
-            self.jobs_waiters.clear()
-            self.jobs_next_waiters.clear()
-            for i in 0..<carried.length() {
-              self.jobs_waiters.push(carried[i])
-            }
+            for w in self.jobs_next_waiters { self.jobs_waiters.push(w) }
+            self.jobs_next_waiters = []
             self.jobs_refetch_needed = false
             self.jobs_fetch_inflight = true
-            self.run_single_flight_jobs_k(priority, allow_cred_retry)
+            self.run_single_flight_jobs_k(priority, allow_cred_retry, done)
             return
           }
           finish_round(ex, None)

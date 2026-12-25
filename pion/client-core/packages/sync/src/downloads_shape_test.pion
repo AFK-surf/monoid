@@ -1,0 +1,57 @@
+// What people set going (`doing`) and what comes to this device (`downloads`) as sent are what `shared/shapes/common.ts`
+// and `shared/shapes/drive.ts` declare: empty, plain, whole and at their edges, and read back as they were.
+
+import "base_codec"
+import "core_bus"
+import "views"
+
+fn dst_is(shape : String, topic : String, view : core_bus::TypedView, what : String, full : Bool = false) -> Unit {
+  cst_is(shape, view, what, full=full)
+  let same = match (core_bus::view_read(topic, core_bus::view_text(view).1), view) {
+    (Some(core_bus::TypedView::Doing(a)), core_bus::TypedView::Doing(b)) => a == b
+    (Some(core_bus::TypedView::Downloads(a)), core_bus::TypedView::Downloads(b)) => a == b
+    _ => false
+  }
+  if !same { panic(what + " does not read back as it was") }
+}
+
+test "doing as sent is DoingView: nothing, running, failed, params of any letters" {
+  let tr = DoingTracker::new()
+  dst_is("DoingView", "doing", core_bus::TypedView::Doing(core_bus::TypedDoingView::{ doing: core_bus::Rows::of(tr.shown()) }), "nothing")
+  let items = [
+    core_bus::TypedDoing::{ call: "job.stop", params: core_bus::TypedWords::{ items: [].take_imm() }, since: 0L, stage: "running", error: None },
+    core_bus::TypedDoing::{
+      call: "chat.rename", params: core_bus::TypedWords::{ items: [("title", "a \"b\"\n\u{1}中文😀"), ("", "")].take_imm() },
+      since: 9007199254740991L, stage: "failed", error: Some("no \\ way"),
+    },
+  ]
+  dst_is("DoingView", "doing", core_bus::TypedView::Doing(core_bus::TypedDoingView::{ doing: core_bus::Rows::of(items) }), "both stages")
+}
+
+test "downloads as sent is DownloadsView: nothing, a chat's and a drive's in every state, those being kept" {
+  dst_is("DownloadsView", "downloads", core_bus::TypedView::Downloads(views::project_downloads([], [])), "nothing")
+  let file = core_bus::TypedKeptFile::{
+    name: "v.mp4", path: "/x/v.mp4", size: 9L, width: 640L, height: 360L, thumbhash: "h", duration: 7L, frames: 3, owner: "o", upload: "u", held: true,
+  }
+  let from = core_bus::TypedKeptFrom::{ thread: Some(2L), session: Some("s"), file: Some(file), root: Some("/r"), path: Some("p") }
+  let whole = core_bus::TypedDownload::{
+    id: "d", station: "ws/s", purpose: Some("share"), key: Some("k"), root: Some("/r"), path: Some("p"), zip: true, name: "n", title: "t",
+    size: 9L, loaded: 3L, progress: 1.0 / 3.0, state: "going", active: true, rate: Some(5L), status_text: "s", error: Some("e"), started_at: 1L, from: Some(from),
+  }
+  let kept = core_bus::TypedKeeping::{
+    id: "k", station: "ws/s", key: Some("k"), root: Some("/r"), path: Some("p"), name: "n", title: "t", size: 9L, loaded: 3L, progress: 0.5,
+    state: "yielding", rate: Some(5L), wanted: true, from: Some(from), status_text: "s",
+  }
+  let of = fn(ds : Array[core_bus::TypedDownload], ks : Array[core_bus::TypedKeeping]) -> core_bus::TypedView {
+    core_bus::TypedView::Downloads(core_bus::TypedDownloadsView::{ downloads: core_bus::Rows::of(ds), keeping: core_bus::Rows::of(ks) })
+  }
+  dst_is("DownloadsView", "downloads", of([whole], [kept]), "whole", full=true)
+  for state in ["going", "waiting", "ready", "saving", "failed"] {
+    dst_is("DownloadsView", "downloads", of([core_bus::TypedDownload::{
+      ..whole, purpose: None, key: None, root: None, path: None, zip: false, state, active: state != "failed", rate: None, error: None, from: None,
+    }], []), state)
+  }
+  for state in ["going", "yielding", "waiting", "queued"] {
+    dst_is("DownloadsView", "downloads", of([], [core_bus::TypedKeeping::{ ..kept, key: None, root: None, path: None, state, rate: None, wanted: false, from: None }]), "kept " + state)
+  }
+}
