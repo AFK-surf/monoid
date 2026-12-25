@@ -80,22 +80,37 @@ fn pack_num(sb : StringBuilder, was : Option[Double], now : Option[Double]) -> U
   pack_put(sb, bits & 4294967295L)
 }
 
+/// One packed, as it was found whole: its kinds of window, where each account's hours end (`PaceRaw::profiles` says
+/// where they begin), and its speeds, its quarters then its hours.
+struct PacePacked {
+  kinds : Array[OvWin]
+  ends : Map[String, Int]
+  q : Array[(String, OvTook)]
+  h : Array[(String, OvTook)]
+}
+
+/// Reads `s` up to `end`, never past it.
 struct PackCursor {
   s : String
   mut pos : Int
+  end : Int
   mut ok : Bool
+}
+
+fn pack_cursor(s : String, pos : Int, end : Int) -> PackCursor {
+  PackCursor::{ s, pos, end, ok: true }
 }
 
 fn PackCursor::get(self : PackCursor) -> Int64 {
   let s = self.s
-  let n = s.length()
   let mut i = self.pos
   let mut x = 0L
   let mut shift = 0
-  while i < n && shift < 65 {
+  while i < self.end && shift < 65 {
     let c = s.code_unit_at(i) - 48
     i += 1
-    if c < 0 || c > 63 { break }
+    // (no number is written below 0: one of 64 bits is none of them)
+    if c < 0 || c > 63 || (shift == 60 && (c & 31) > 7) { break }
     x = x | ((c & 31).to_int64() << shift)
     if c < 32 {
       self.pos = i
@@ -110,7 +125,7 @@ fn PackCursor::get(self : PackCursor) -> Int64 {
 /// How many of something follow: never more than what is left could hold.
 fn PackCursor::count(self : PackCursor) -> Int {
   let n = self.get()
-  if n < 0L || n > (self.s.length() - self.pos).to_int64() {
+  if n < 0L || n > (self.end - self.pos).to_int64() {
     self.ok = false
     return 0
   }
@@ -131,7 +146,10 @@ fn PackCursor::num(self : PackCursor, was : Option[Double]) -> Option[Double] {
   if tag == PACE_PACK_NONE { return None }
   if tag == PACE_PACK_BITS {
     let hi = self.get()
-    return Some(Double::from_bits((hi << 32) | self.get()))
+    let lo = self.get()
+    let x = Double::from_bits((hi << 32) | lo)
+    if hi > 4294967295L || lo > 4294967295L || !x.is_finite() { self.ok = false }
+    return Some(x)
   }
   let z = v / 10L
   let m = (if (z & 1L) == 1L { -((z + 1L) >> 1) } else { z >> 1 }).to_double()
@@ -252,10 +270,11 @@ pub fn pace_pack(raw : PaceRaw, st : String) -> Option[String] {
   Some(sb.to_string())
 }
 
-/// What `pace_pack` made, its accounts found and none read yet: `None` where it is not one this core reads.
+/// What `pace_pack` made, its accounts found and none read yet, its speeds read: `None` where it is not one this core
+/// reads, or does not end as it says.
 pub fn pace_packed_raw(text : String) -> Option[PaceRaw] {
   if !text.starts_with(PACE_PACK_HEAD) { return None }
-  let c = PackCursor::{ s: text, pos: PACE_PACK_HEAD.length(), ok: true }
+  let c = pack_cursor(text, PACE_PACK_HEAD.length(), text.length())
   let kinds : Array[OvWin] = []
   let most = c.count()
   while c.ok && kinds.length() < most {
@@ -266,6 +285,7 @@ pub fn pace_packed_raw(text : String) -> Option[PaceRaw] {
     kinds.push(OvWin::{ label, sco, used: 0.0, resets_at: None, minutes, mark: "", raw_kind, long: ov_long_of(raw_kind, minutes, "", label) })
   }
   let profiles : Map[String, Int] = Map::new()
+  let ends : Map[String, Int] = Map::new()
   let accounts = c.count()
   while c.ok && profiles.length() < accounts {
     let pid = c.text()
@@ -273,9 +293,13 @@ pub fn pace_packed_raw(text : String) -> Option[PaceRaw] {
     let hours = c.count()
     profiles.set(pid, c.pos)
     c.pos += hours
+    ends.set(pid, c.pos)
   }
-  if !c.ok { return None }
-  Some(PaceRaw::{ text, split: 0, token: base_codec::json_str(text), scopes: Map::new(), profiles, parsed: Map::new(), speed: c.pos, cache: text.length(), input: None, packed: Some(kinds) })
+  let speed = c.pos
+  let q = c.speeds()
+  let h = c.speeds()
+  if !c.ok || c.pos != text.length() { return None }
+  Some(PaceRaw::{ text, split: 0, token: base_codec::json_str(text), scopes: Map::new(), profiles, parsed: Map::new(), speed, cache: text.length(), input: None, packed: Some(PacePacked::{ kinds, ends, q, h }) })
 }
 
 /// Whether it is what `pace_pack` made, which says nothing of the caches.
@@ -283,9 +307,10 @@ pub fn PaceRaw::is_packed(self : PaceRaw) -> Bool {
   self.packed.is_some()
 }
 
-/// `PaceRaw::prepare` of one packed: account `pid`'s hours, at `start`.
-fn PaceRaw::unpack(self : PaceRaw, pid : String, start : Int, kinds : Array[OvWin]) -> Bool {
-  let c = PackCursor::{ s: self.text, pos: start, ok: true }
+/// `PaceRaw::prepare` of one packed: account `pid`'s hours, at `start`, which end where they were said to.
+fn PaceRaw::unpack(self : PaceRaw, pid : String, start : Int, packed : PacePacked) -> Bool {
+  let kinds = packed.kinds
+  let c = pack_cursor(self.text, start, packed.ends.get(pid).unwrap_or(start))
   let used : Array[Option[Double]] = Array::make(kinds.length(), None)
   let resets : Array[Option[Double]] = Array::make(kinds.length(), None)
   let snaps : Array[OvSnap] = []
@@ -331,7 +356,7 @@ fn PaceRaw::unpack(self : PaceRaw, pid : String, start : Int, kinds : Array[OvWi
       part.keys.push(hour)
     }
   }
-  if !c.ok { return false }
+  if !c.ok || c.pos != c.end { return false }
   self.parsed.set(pid, (snaps, spend))
   true
 }
@@ -354,12 +379,4 @@ fn PackCursor::speeds(self : PackCursor) -> Array[(String, OvTook)] {
     }
   }
   out
-}
-
-/// `PaceRaw::speeds` of one packed: its quarters, then its hours.
-fn PaceRaw::unpack_speeds(self : PaceRaw) -> Option[(Array[(String, OvTook)], Array[(String, OvTook)])] {
-  let c = PackCursor::{ s: self.text, pos: self.speed, ok: true }
-  let q = c.speeds()
-  let h = c.speeds()
-  if c.ok && c.pos == self.text.length() { Some((q, h)) } else { None }
 }

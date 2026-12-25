@@ -503,7 +503,7 @@ fn ClientCore::pace_preload(self : ClientCore, ws : String, stations : Array[Str
       Some(row) => match present::pace_raw(row.body) {
         Some(raw) => {
           self.hold_pace_row(st, row, raw, read_gen)
-          if overview { self.schedule_pace_ov(st, row) }
+          if overview { self.schedule_pace_ov(st, row.etag) }
         }
         None => match pace_read_document(self.db, st, row, head_gen=Some(read_gen)) {
           Some(kept) => self.profile_pace.set(st, pace_held_kept(kept, self.station_gen(st)))
@@ -1189,8 +1189,12 @@ fn pace_materialize(h : PaceHeld) -> Unit {
   h.compact = kept.compact
   h.text_slices = kept.text_slices
   h.ordered = kept.ordered
+  // (the row read now, by key, may be of another head than the one held packed: its bounds are its own)
   h.etag = kept.etag
   h.rev = kept.rev
+  h.from_hour = kept.from_hour
+  h.max_hour = kept.max_hour
+  h.max_quarter = kept.max_quarter
 }
 
 fn ClientCore::pace_preload_overview(self : ClientCore, ws : String, stations : Array[String]) -> Map[String, present::PaceRaw] {

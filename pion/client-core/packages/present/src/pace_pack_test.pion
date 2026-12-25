@@ -16,6 +16,10 @@ fn ppk_snap(s : OvSnap) -> String {
   sb.to_string()
 }
 
+fn ppk_cursor(s : String) -> PackCursor {
+  pack_cursor(s, 0, s.length())
+}
+
 fn ppk_round(xs : Array[Option[Double]]) -> Unit {
   let sb = StringBuilder::new()
   let mut was : Option[Double] = None
@@ -23,7 +27,7 @@ fn ppk_round(xs : Array[Option[Double]]) -> Unit {
     pack_num(sb, was, x)
     was = x
   }
-  let c = PackCursor::{ s: sb.to_string(), pos: 0, ok: true }
+  let c = ppk_cursor(sb.to_string())
   was = None
   for i, x in xs {
     let y = c.num(was)
@@ -106,4 +110,53 @@ test "pace pack: a body packed says each account's hours and speeds, and none of
       None => ()
     }
   }
+}
+
+test "pace pack: a number of 64 bits, or of bits none has, is refused, never read as another" {
+  // (bit 63 alone: below 0, its tag no tag)
+  for bad in ["PPPPPPPPPPPP8", "ooooooooooooO", "PPPPPPPPPPPPP0", "P", "", "!"] {
+    let c = ppk_cursor(bad)
+    let _ = c.get()
+    ppk_must(!c.ok, "got: " + bad)
+    let n = ppk_cursor(bad)
+    let _ = n.num(Some(1.0))
+    ppk_must(!n.ok, "number: " + bad)
+  }
+  let most = ppk_cursor("PPPPPPPPPPPP7")
+  ppk_must(most.get() == (7L << 60) && most.ok && most.pos == 13, "the most there is")
+  // (bits: a half past 32 bits, one that is no number)
+  for halves in [(4294967296L, 0L), (0L, 4294967296L), (2146435072L, 0L), (2146959360L, 0L)] {
+    let sb = StringBuilder::new()
+    pack_put(sb, PACE_PACK_BITS.to_int64())
+    pack_put(sb, halves.0)
+    pack_put(sb, halves.1)
+    let c = ppk_cursor(sb.to_string())
+    let _ = c.num(None)
+    ppk_must(!c.ok, "bits " + halves.0.to_string() + ", " + halves.1.to_string())
+  }
+}
+
+test "pace pack: an account's hours cut short are refused, never read on into the next account's" {
+  let text = match pace_raw(PPK_BODY) { Some(r) => pace_pack(r, "s").unwrap_or(""); None => "" }
+  let whole = match pace_packed_raw(text) { Some(r) => r; None => panic("pace pack: read") }
+  let from = whole.profiles.get("a").unwrap_or(0)
+  let end = match whole.packed { Some(p) => p.ends.get("a").unwrap_or(0); None => 0 }
+  ppk_must(from > 0 && end > from, "found")
+  let said = fn(n : Int) -> String {
+    let sb = StringBuilder::new()
+    pack_put(sb, n.to_int64())
+    sb.to_string()
+  }
+  let before = text.slice(0, from - said(end - from).length())
+  for n in 0..<(end - from) {
+    let raw = match pace_packed_raw(before + said(n) + text.slice(from, from + n) + text.slice(end, text.length())) {
+      Some(r) => r
+      None => panic("pace pack: the rest of it stands")
+    }
+    ppk_must(!raw.prepare("a", None) && raw.parsed.get("a").is_none(), "cut to " + n.to_string())
+    ppk_must(raw.prepare("b", None) && raw.parsed.get("b").is_some() && raw.speeds("s", None).is_some(), "the others beside " + n.to_string())
+  }
+  // (longer than its hours are: the next account's first character taken for its own)
+  let more = pace_packed_raw(before + said(end - from + 1) + text.slice(from, end) + "0" + text.slice(end, text.length()))
+  ppk_must(more is Some(r) && !r.prepare("a", None), "more than its hours")
 }

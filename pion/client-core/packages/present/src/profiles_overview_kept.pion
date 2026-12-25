@@ -660,8 +660,8 @@ pub struct PaceRaw {
   speed : Int
   cache : Int
   mut input : Option[OvSpeedInput]
-  /// The kinds of window of one packed (`pace_pack.pion`), `None` for a `compact=1` body.
-  packed : Option[Array[OvWin]]
+  /// What was found of one packed (`pace_pack.pion`), `None` for a `compact=1` body.
+  packed : Option[PacePacked]
 }
 
 pub fn pace_raw(text : String) -> Option[PaceRaw] {
@@ -733,8 +733,8 @@ fn PaceRaw::normalized(self : PaceRaw, name : String, label : String) -> String 
 fn PaceRaw::prepare(self : PaceRaw, pid : String, memo : Option[OvPaceMemo]) -> Bool {
   if self.parsed.contains(pid) { return true }
   let start = match self.profiles.get(pid) { Some(i) => i; None => return true }
-  if self.packed is Some(kinds) {
-    if !self.unpack(pid, start, kinds) { return false }
+  if self.packed is Some(packed) {
+    if !self.unpack(pid, start, packed) { return false }
     match memo { Some(m) => m.parsed += 2; None => () }
     return true
   }
