@@ -163,16 +163,13 @@ fn seal_adopt_bundle(
   swept : Bool,
   now_ms : Int64,
   broken_priors : Map[String, SealBrokenPrior],
-  carry : SealCarry,
   adopted_paths : Map[String, Bool],
 ) -> Result[Bool, String] {
   if cat.previous.contains(b.path) {
-    carry.drop_bundle(b)
     return Ok(false)
   }
   if contended || swept || now_ms - b.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < b.uploaded_at_ms {
     if !live_sweep_check_object(cat, b.path, b.uploaded_at_ms, swept, now_ms)? {
-      carry.drop_bundle(b)
       return Ok(false)
     }
   }
@@ -299,7 +296,7 @@ fn seal_commit_pass(
     }
   }
   for b in stager.bundles {
-    if !seal_adopt_bundle(cat, b, contended, swept, now_ms, stager.broken_priors, carry, adopted_paths)? {
+    if !seal_adopt_bundle(cat, b, contended, swept, now_ms, stager.broken_priors, adopted_paths)? {
       return Ok(SealCommitOutcome::SealRetry)
     }
   }
@@ -469,7 +466,6 @@ fn CloudArchive::seal_batch_taking(
     let stager = match seal_run_stage(self, plan, db, t, ws, anchors, carry, wait_ms, last_cat) {
       Ok(s) => s
       Err(e) if e == SEAL_RETRY_SENTINEL => {
-        carry.clear_bundles()
         retries += 1
         if retries > SEAL_MAX_COMMIT_RETRIES { out = Err("S3 catalog changed repeatedly during seal"); break }
         continue
@@ -492,7 +488,6 @@ fn CloudArchive::seal_batch_taking(
         break
       }
       Ok(SealCommitOutcome::SealRetry) => {
-        carry.clear_bundles()
         retries += 1
         if retries > SEAL_MAX_COMMIT_RETRIES { out = Err("S3 catalog changed repeatedly during seal"); break }
         continue
