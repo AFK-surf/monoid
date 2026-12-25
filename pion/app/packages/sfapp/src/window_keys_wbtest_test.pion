@@ -880,7 +880,7 @@ test "a Windows window in Light mode: window_keys_node uses adaptive glass and a
 
 ///|
 
-fn wk_mode_tester(mode : String, w~ : Double, h~ : Double, window_inset? : Bool, loc~ : String = "") -> ui::Tester {
+fn wk_mode_tester(mode : String, w~ : Double, h~ : Double, window_inset? : Bool, locale? : String, loc~ : String = "") -> ui::Tester {
   let window_inset = match window_inset { Some(x) => x, None => true }
 
   let src : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
@@ -894,7 +894,7 @@ fn wk_mode_tester(mode : String, w~ : Double, h~ : Double, window_inset? : Bool,
       }
     }
   }
-  ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=h, platform=3, window_corner=8.0, window_inset=window_inset, loc=loc)
+  ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=h, platform=3, window_corner=8.0, window_inset=window_inset, env=[("STILLFAIL_LOCALE", locale.unwrap_or(""))], loc=loc)
 }
 
 ///|
@@ -1006,6 +1006,14 @@ test "window_keys_faults: Large narrow pane (880x800) settings sub-page aligns b
   // Verify the pushed settings sub-page rendered in Narrow look with its back bar and zero window-keys faults
   if !(t.find("自动归档") is Some(_)) { panic("assertion failed at window_keys_wbtest.mbt:832: expected true") }
   assert_no_wk_faults(t, "880x800 settings-archiving:ws1/st1")
+}
+
+///|
+test "window_keys_faults: a panel of steps as tall as a small Windows window lets it (添加成员, its English words the longer) keeps its close button under the window's" {
+  let t = wk_mode_tester("settings-add-people", w=600.0, h=760.0, locale="en-US", loc="src/sfapp/window_keys_wbtest.mbt:836@stillfail")
+  t.run_for(ui::move_most_ms)
+  if !(t.query(.Button, label="Close") is Some(_)) { panic("no close button on the panel") }
+  assert_no_wk_faults(t, "600x760 settings-add-people")
 }
 
 ///|

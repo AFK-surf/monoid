@@ -15,6 +15,8 @@ import "station_sys"
 extern "C" fn usleep(us : Int) -> Int
 extern "C" fn host_touch_file(path : Ptr, mtime_ms : Int64) -> Int
 extern "C" fn host_proc_exe_basename(pid : Int, buf : Ptr, cap : Int) -> Int
+extern "C" fn host_forget_env(name : Ptr) -> Int
+extern "C" fn host_say_as_written() -> Int
 extern "C" fn host_cli_fetch(method : Ptr, url : Ptr, headers : Ptr, body : Ptr, body_len : Int64, timeout_ms : Int, follow : Int, proxy : Ptr, ca_pem : Ptr, connect_to : Ptr, wake : Int, most : Int64, len : Ptr, code : Ptr, head : Ptr, head_len : Ptr) -> Ptr
 
 // The largest answer the command takes whole where station_cli names no bound of its own (`max_bytes`: a feed's
@@ -191,6 +193,10 @@ fn cli_http_via_curl(w : World, entry : Result[Option[host_mesh::CloudEntry], St
     let stopped = match stop { Some(tok) => host_runtime::cancelled(tok); None => false }
     let (msg, is_local) = cli_fetch_error_outcome(req.url, err_why, stopped)
     if local_err.length() > 0 { local_err[0] = is_local }
+    if req.say_why && !stopped && err_why != "" {
+      // (never the proxy's address: a vault's holds its password)
+      return Err(match req.proxy { Some(p) if p != "" => station_cli::cli_replace_all(err_why, p, "the proxy"); _ => err_why })
+    }
     return Err(msg)
   }
   let headers : Array[(String, String)] = []
@@ -619,6 +625,10 @@ fn run_station_cli(w : World, args : Array[String], cmd : String, cli_args : Arr
     let _ = host_local_mode()
   }
   let env = collect_full_env()
+  if cmd == "admin" {
+    // It names the proxy of each request itself, an https one's alone: the network's own lookup finds none.
+    for name in ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] { let _ = host_forget_env(name.as_cstr()) }
+  }
   let home = env.get("HOME").unwrap_or("")
   let data = station_ops::data_dir(cli_args, env.get("STILLFAIL_DATA"), home, sep="/")
   let default_app = opt(args, "--app").unwrap_or(resolve_default_app(args))
@@ -646,6 +656,7 @@ fn run_station_cli(w : World, args : Array[String], cmd : String, cli_args : Arr
     host_shim::stop()
     let _ = station_sys::rmdir(shell_dir)
   }
+  if cmd == "admin" { let _ = host_say_as_written() }
   if res.stdout.length() > 0 { io_println(w, strip_trailing_nl(res.stdout)) }
   if res.stderr.length() > 0 { io_eprintln(w, strip_trailing_nl(res.stderr)) }
   res.exit_code

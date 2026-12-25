@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -405,7 +406,26 @@ fn open_chat_stuck_switch(src : sfbase::Source, here : MessageNodeHere, sw : sfb
 /// Picker launched from a single-station chat's `...` menu (`切换到其他 station`):
 /// lists the online non-tasks peer stations of the same workspace that can take a chat and invokes `session.handoff`
 /// with `unlockAuto: true` and `resumeUnanswered: true` (available to all workspace members).
+/// A station that would refuse the chat now is faint, why under it (the core's `light`, read before the pick opens).
 fn open_chat_switch_station_pick(src : sfbase::Source, item : sfbase::ChatItem, from~ : sf::Beside) -> Unit {
+  let scope_ = "chat-switch/" + item.station
+  let params = chat_move_params(item.station, session=item.session)
+  // (this pick says no size)
+  params.set("noSize", codec::Json::True)
+  let sub = sfbase::hold(src, scope_, "stationMove", params)
+  sfbase::press_wait(fn() { sfbase::opens_answered(sub.get()) }, fn() {
+    let read = signals::untracked(fn() { sub.get() })
+    sfbase::let_go(src, scope_)
+    match from {
+      sf::Beside::Node(v) if !v.alive() => return
+      _ => ()
+    }
+    chat_switch_station_pick(src, item, move_targets_of(sfbase::station_move_of(read.value)), from)
+  }, let_go=fn() { sfbase::let_go(src, scope_) })
+  |> ignore
+}
+
+fn chat_switch_station_pick(src : sfbase::Source, item : sfbase::ChatItem, targets : ImmArray[core_bus::TypedMoveTarget], from : sf::Beside) -> Unit {
   let ws = settings::workspace_of(item.station)
   guard ws != "" else { return }
   let (topic, params) = sfbase::station_rows_ask(ws)
@@ -435,7 +455,14 @@ fn open_chat_switch_station_pick(src : sfbase::Source, item : sfbase::ChatItem, 
           }
           names.set(id, name)
           let (emoji, icon) = sfbase::station_mark_in(marks, st_addr)
-          choices.push(sfbase::station_choice(id, name, emoji, icon, address=st_addr))
+          let mut why = ""
+          for x in targets {
+            if x.station == id {
+              why = x.light
+              break
+            }
+          }
+          choices.push(sfbase::station_choice(id, name, emoji, icon, address=st_addr, note=why, disabled=why != ""))
         }
       }
     }

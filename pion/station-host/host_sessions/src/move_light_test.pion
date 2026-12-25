@@ -44,7 +44,7 @@ test "a light move given on to another station says so, and one from before is n
     Ok(base_codec::json_obj(xs))
   }
   match check_remote_zero_file_open_cap(lang, "Station R", open(true, false)) {
-    Err(e) => debug_assert(e.contains("Update station Station R") && e.contains("files: \"with\""), "both ways on are named: " + e)
+    Err(e) => debug_assert(e == move_words(lang, "station.move.why.lightOldThere", [("station", "Station R")]) && e.contains("Station R"), "said in the station's words: " + e)
     Ok(_) => panic("a station from before must not be asked")
   }
   debug_assert(check_remote_zero_file_open_cap(lang, "Station R", open(false, true)).is_err(), "moving off there")
@@ -102,6 +102,17 @@ test "a light move holds, sends and lets go in order, and an answer lost is sett
   debug_assert(run(Err("jobs"), Ok(()), Ok(ok), false) == Err("jobs") && did.join(",") == "check", "refused before it is held")
   debug_assert(run(Ok(()), Err("in a turn"), Ok(ok), false) == Err("in a turn") && did.join(",") == "check,hold", "not held, not sent")
   debug_assert(run(Ok(()), Ok(()), Ok(no), false) == failed("no account there") && did.join(",") == "check,hold,held,send,release", "refused there, let go here")
+  // (what the hand-over refuses by its own words is said in the station's, with one full stop)
+  let raw = "session is currently running a turn"
+  let busy = host_http::Reply::{ status: 409, body: "{\"error\":\"" + raw + "\"}" }
+  match run(Ok(()), Ok(()), Ok(busy), false) {
+    Err(why) => debug_assert(!why.contains(raw) && !why.contains("。。") && !why.contains(".."), "said in words: " + why)
+    Ok(_) => panic("a refused move went")
+  }
+  // (one linked with others names the full move once)
+  let linked = "multi-session or linked native chat cannot use zero-file handoff"
+  let tied = host_http::Reply::{ status: 409, body: "{\"error\":\"" + linked + "\"}" }
+  debug_assert(run(Ok(()), Ok(()), Ok(tied), false) == Err(unmoved_words(lang, linked)), "linked with others")
   debug_assert(run(Ok(()), Ok(()), Err("timed out"), true) == Ok(()), "no answer, and it went")
   debug_assert(run(Ok(()), Ok(()), Err("timed out"), false) == failed("timed out"), "no answer, and it stayed")
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
@@ -366,7 +377,7 @@ test "cancel during prepare retains out_path with retain_in_flight=true and skip
 
 test "a light move refused for want of an account says so in people's words" {
   let lang = w18s_en_words()
-  let said = light_failed_words(lang,NO_ACCOUNT_THERE)
-  debug_assert(!said.contains(NO_ACCOUNT_THERE) && said == move_words(lang,"station.refused.chat.noAccountThere",[]),said)
-  debug_assert(light_failed_words(lang,"timed out") == move_words(lang,"station.move.why.lightFailed",[("why","timed out")]),"any other as before")
+  let said = light_failed(lang, NO_ACCOUNT_THERE)
+  debug_assert(!said.contains(NO_ACCOUNT_THERE) && said == move_words(lang, "station.move.why.lightFailed", [("why", unmoved_words(lang, NO_ACCOUNT_THERE))]), said)
+  debug_assert(light_failed(lang, "timed out") == move_words(lang, "station.move.why.lightFailed", [("why", "timed out")]), "any other as before")
 }

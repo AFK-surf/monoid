@@ -323,13 +323,29 @@ test "model change: active app applies the selected account without pinning or c
       debug_assert(r.status == 200 && text_column(row,"profile") == "acct-2" && int_column(row,"profile_pinned") == 0L,r.body)
     }
     // What the station asked refused it by is said with a code; any other words as they came.
-    for c in [(NO_ACCOUNT_THERE,true),(NO_SUBSCRIPTION_THERE,true),("else",false)] {
+    for c in [
+      (NO_ACCOUNT_THERE,"station.refused.chat.noAccountThere"),
+      (NO_SUBSCRIPTION_THERE,"station.refused.chat.noAccountThere"),
+      ("session is already moving","station.refused.chat.moving"),
+      ("handoff already in progress for this session","station.refused.chat.moving"),
+      ("session is currently running a turn","station.refused.chat.replying"),
+      ("session is already handed over","station.refused.chat.gone"),
+      ("archived sessions cannot be handed off","station.refused.chat.archivedStays"),
+      ("only native client chats can be switched with this action","station.refused.chat.notFromApp"),
+      ("session is pinned to a specific local profile","station.refused.chat.pinnedAccount"),
+      ("chat is pinned to a specific account; switch station directly or unpin the account first","station.refused.chat.pinnedNoAuto"),
+      ("multi-session or linked native chat cannot use zero-file handoff","station.refused.chat.linkedFull"),
+      ("cloud-archived session cannot use zero-file handoff","station.refused.chat.cloudArchived"),
+      ("mesh plane unavailable","station.refused.station.starting"),
+      ("station connect pool is full; retry shortly","station.refused.busy"),
+      ("else",""),
+    ] {
       let (error,code) = c
       let ch : Channel[host_http::Reply] = Channel::new(1)
       // (one asked while a turn ran, made as it ends, is refused in the same words)
       for pending in [HandoffReply::ManualMove(host_http::Pending::waiting(ch)),DeferredModelChange("{}","local")] {
         let r = handoff_unmoved(w,s,eng,db,owner,"chat:c-stay",pending,None,error)
-        debug_assert(r.status == 409 && r.body.contains("\"error\":\"" + error + "\"") && r.body.contains("station.refused.chat.noAccountThere") == code,r.body)
+        debug_assert(r.status == 409 && r.body.contains("\"error\":\"" + error + "\"") && (if code == "" { !r.body.contains("errorCode") } else { r.body.contains("\"" + code + "\"") }),r.body)
       }
     }
     debug_assert(station_sys::write_file_atomic(dir + "/config.json",cfg.to_bytes(),mode=384),"one account")

@@ -433,9 +433,11 @@ fn InputBatch::newest_said(self : InputBatch) -> String {
 }
 
 fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, at : Int64) -> Result[Unit,sql_db::SqlError] {
+  let first = run.opening
   run.opening = false
   match run.pending {
     Some(pending) => {
+      link_took(owner, key, run.turn, pending, first)
       let left = commit_pending_input(db,owner.notices,key,pending,at,turn=run.turn)?
       run.pending = None
       owner.cmft.confirm_deliveries(key, run.turn, pending.deliveries, db=Some(db))
@@ -927,10 +929,22 @@ fn deliver_pending_with(
   on_stopped~ : Option[(String, Int64) -> Unit] = None,
   // (a message of a chat given to the turn under way: its thread and ts, working_status.pion)
   on_steered~ : Option[(String, Int64, String) -> Unit] = None,
+  // (what waited as the station began to serve, given a step at a time: catch_up.pion)
+  step~ : Option[CatchUpStep] = None,
 ) -> Result[Unit, String] {
-  let batches = cap_order_batches(db, owner, deliver_pending_prepare(db, owner, on_legacy_prep)?)
+  let catch_up = owner.failover.catch_up
+  let queue = owner.failover.cap_queue
+  let batches = cap_order_batches(db, owner, deliver_pending_prepare(db, owner, on_legacy_prep)?, keep_places=catch_up.on)
+  match step { Some(st) => st.was_read(owner.mono_ms()); None => () }
   let blocked : Map[String, Bool] = Map::new()
   for work in batches {
+    if let Some(st) = step {
+      let (k, mark) = match work {
+        InputWork(b) => (text_column(b.session, "key"), b.newest() + b.commands.length().to_string())
+        AutoWork(k, _) => (k, "auto")
+      }
+      match catch_up.take(st, k, mark, queue.is_queued(k), owner.mono_ms()) { CatchUpTake::Look => (); CatchUpTake::Pass => continue; CatchUpTake::Stop => break }
+    }
     let batch = match work {
       InputWork(b) => b
       AutoWork(k, intent) => {
@@ -940,7 +954,8 @@ fn deliver_pending_with(
     }
     let row = batch.session
     let key = text_column(row, "key")
-    match only_keys { Some(ks) if !ks.contains(key) && !owner.failover.cap_queue.is_queued(key) => continue; _ => () }
+    match only_keys { Some(ks) if !ks.contains(key) && !queue.is_queued(key) => continue; _ => () }
+    if catch_up.on { cap_place_taken(db, owner, key) }
     // Keep incoming deliveries for the last sync. Commands too must not stop
     // a turn that is finishing here or start a compact turn on the source.
     if station_moving_here(owner,key) { continue }
@@ -1190,7 +1205,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     }
     cached_preturn[0]
   }
-  deliver_pending_with(
+  let give = fn(step : Option[CatchUpStep]) -> Result[Unit, String] { owner.failover.pass_status.within(fn() -> Result[Unit, String] { deliver_pending_with(
     db,
     owner,
     only_keys,
@@ -1284,5 +1299,8 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     on_steered=Some(fn(key : String, thread : Int64, ts : String) -> Unit {
       working_steered(db, owner, key, thread, ts, fn(k : String) -> String { host_upkeep::config_lang(w, owner.data).tr(k, []) })
     }),
-  )
+    step~,
+  ) }) }
+  if only_keys.is_some() { return give(None) }
+  owner.failover.catch_up.within(fn() -> Int64 { owner.mono_ms() }, give)
 }

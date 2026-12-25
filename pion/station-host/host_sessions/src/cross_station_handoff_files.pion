@@ -88,16 +88,7 @@ fn handoff_handle_file_read(
     Some(b) => b
     None => return Err("invalid file name")
   }
-  // Explicitly allow live session in `ws` (`COALESCE(s.ws,?2)=?3` also supports Phase 1 Connect/Hub source stations)
-  // OR handed-over session from `ws` (`handed:<ws>` / `handed_over`), never cross-workspace!
-  let workspace = match db.first(
-    "SELECT s.workspace FROM sessions s WHERE s.key=?1 AND (COALESCE(s.ws,?2)=?3 OR s.ws=?4 OR EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key AND COALESCE(h.ws,?2)=?3)) LIMIT 1",
-    [base_codec::json_str(session), base_codec::json_str(home_ws), base_codec::json_str(ws), base_codec::json_str("handed:" + ws)],
-  ) {
-    Ok(Some(r)) => text_column(r, "workspace").trim()
-    Ok(None) => return Err("session not in workspace")
-    Err(e) => return Err(e.message)
-  }
+  let workspace = handoff_file_room(db, home_ws, ws, session)?
   if workspace == "" {
     return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("found", base_codec::json_bool(false))]), None))
   }
@@ -109,7 +100,7 @@ fn handoff_handle_file_read(
       Some(d) => d
       None => return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("found", base_codec::json_bool(false))]), None))
     }
-    let poster_path = match ensure_session_poster(poster_work(w, stop, flight, 0L), dir + "/" + base, data + "/thumbs") {
+    let poster_path = match session_poster_known(poster_work(w, stop, flight, 0L), dir + "/" + base, data + "/thumbs")? {
       Some(p) => p
       None => return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("found", base_codec::json_bool(false))]), None))
     }
@@ -123,7 +114,7 @@ fn handoff_handle_file_read(
           ("contentType", base_codec::json_str("image/jpeg")),
         ]), Some(b)))
       }
-      _ => return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("found", base_codec::json_bool(false))]), None))
+      _ => return Err("the file could not be read")
     }
   }
   if kind == "thumb" && wanted_image_thumb(base) {
@@ -184,6 +175,25 @@ fn handoff_handle_file_read(
       }
     }
   }
+  handoff_file_part(data, session, workspace, base, kind, request)
+}
+
+/// The room of session `session` whose files a station of `ws` may read here: a live one of `ws` (`COALESCE(s.ws,?2)=?3`
+/// also supports Phase 1 Connect/Hub source stations) or one handed over from `ws` (`handed:<ws>` / `handed_over`), never
+/// another workspace's.
+fn handoff_file_room(db : sql_db::Db, home_ws : String, ws : String, session : String) -> Result[String, String] {
+  match db.first(
+    "SELECT s.workspace FROM sessions s WHERE s.key=?1 AND (COALESCE(s.ws,?2)=?3 OR s.ws=?4 OR EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key AND COALESCE(h.ws,?2)=?3)) LIMIT 1",
+    [base_codec::json_str(session), base_codec::json_str(home_ws), base_codec::json_str(ws), base_codec::json_str("handed:" + ws)],
+  ) {
+    Ok(Some(r)) => Ok(text_column(r, "workspace").trim())
+    Ok(None) => Err("session not in workspace")
+    Err(e) => Err(e.message)
+  }
+}
+
+/// The bytes of file `base` that `request` asks (`offset`, `length`).
+fn handoff_file_part(data : String, session : String, workspace : String, base : String, kind : String, request : base_codec::Json) -> Result[host_mesh::PeerAnswer, String] {
   let raw_off = station_common::json_strict_int64_field(request, "offset").unwrap_or(0L)
   let offset = if raw_off < 0L { 0L } else { raw_off }
   let raw_len = station_common::json_strict_int64_field(request, "length").unwrap_or(HANDOFF_FILE_CHUNK_MAX)
@@ -203,10 +213,31 @@ fn handoff_handle_file_read(
         if kind == "thumb" { fs.push(("preview", base_codec::json_str("0"))) }
         return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj(fs), Some(bytes)))
       }
-      None => ()
+      // (there, but not read: never told as none, which nobody asks again)
+      None => match station_sys::file_open_ro_under_nofollow(actual, base) {
+        Ok(f) => { let _ = f.close(); return Err("the file could not be read") }
+        Err(-3) | Err(-1) => return Err("the file could not be read")
+        Err(_) => ()
+      }
     }
   }
   Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("found", base_codec::json_bool(false))]), None))
+}
+
+/// A part of a file of a chat handed from this very station, read as `session.handoff.file` reads it for another
+/// (a station does not ask itself).
+fn handoff_own_file_part(data : String, home_ws : String, ws : String, request : base_codec::Json, reads~ : Option[IndexStop] = None) -> Result[host_mesh::PeerAnswer, String] {
+  let db = stopped_store_open(data, 500, reads)?
+  let _ = db.set_query_only(true)
+  let session = field(request, "session")
+  let room = handoff_file_room(db, home_ws, ws, session)
+  db.close()
+  if index_stop_said(reads) { return Err(READ_STOPPED) }
+  match (room, sanitize_session_upload_name(field(request, "name"))) {
+    (Ok(w), Some(base)) if w != "" => handoff_file_part(data, session, w, base, "part", request)
+    (Err(e), _) => Err(e)
+    _ => Err("invalid file name")
+  }
 }
 
 /// Collects deduplicated candidate source stations from `<data>/handoffs/in-<hash>.json`:
@@ -230,6 +261,12 @@ fn handoff_file_source_candidates(data : String, key : String, here : String) ->
   add(field(prop(meta, "workspaceAnchor"), "station"))
   if out.length() == 0 { return None }
   Some((ws, out))
+}
+
+/// What the proxy answers where a source did not say whether it has the file (not reached, stopped halfway): a 503, which
+/// a client asks again. Never the 404 of one every source said it has not.
+fn handoff_source_unread() -> (Int, Array[(String, String)], String) {
+  (503, [("content-type", "application/json")], generic_body(503, "the station that keeps this file did not answer; try again shortly"))
 }
 
 /// Target-side attachment proxy core (testable with injected `ask_fn`).
@@ -298,6 +335,7 @@ fn handoff_proxy_file_with(
     }
   }
   let rpc_kind = match kind { Whole => "file"; Part(_, _, _) => "part" }
+  let mut unread = false
   for st in cands {
     let chunks : Array[Bytes] = []
     let mut collected = 0
@@ -322,7 +360,10 @@ fn handoff_proxy_file_with(
       ])
       match ask_fn(st, req) {
         Ok((meta, raw_opt)) => {
-          if !(prop(meta, "found") is Bool(true)) { break }
+          if !(prop(meta, "found") is Bool(true)) {
+            if !(prop(meta, "found") is Bool(false)) { failed_here = true }
+            break
+          }
           found_here = true
           let sz = station_common::json_strict_int64_field(meta, "size").unwrap_or(0L)
           if total_size < 0L {
@@ -353,12 +394,17 @@ fn handoff_proxy_file_with(
         Err(_) => { failed_here = true; break }
       }
     }
-    if found_here && !failed_here {
+    // (found, but fewer bytes than it said: never told as the file)
+    if failed_here || (found_here && collected.to_int64() < target_want) {
+      unread = true
+      continue
+    }
+    if found_here {
       let body = concat_bytes(chunks, collected).to_string()
       return (200, session_file_headers(base, kind, total_size), body)
     }
   }
-  not_found
+  if unread { handoff_source_unread() } else { not_found }
 }
 
 /// Target-side poster proxy core (testable with injected `ask_fn`).
@@ -369,6 +415,7 @@ fn handoff_proxy_poster_with(
   base : String,
   ask_fn : (String, base_codec::Json) -> Result[(base_codec::Json, Option[Bytes]), String],
 ) -> (Int, Array[(String, String)], String) {
+  let mut unread = false
   for st in cands {
     let req = base_codec::json_obj([
       ("method", base_codec::json_str(HANDOFF_FILE_METHOD)),
@@ -382,8 +429,10 @@ fn handoff_proxy_poster_with(
       Ok((meta, Some(raw))) if prop(meta, "found") is Bool(true) && raw.length() > 0 => {
         return (200, [("content-type", "image/jpeg"), ("cache-control", SESSION_FILE_CACHE_CONTROL)], raw.to_string())
       }
-      _ => ()
+      Ok((meta, _)) if prop(meta, "found") is Bool(false) => ()
+      _ => unread = true
     }
   }
+  if unread { return handoff_source_unread() }
   (404, [("content-type", "application/json")], generic_body(404, "no poster"))
 }

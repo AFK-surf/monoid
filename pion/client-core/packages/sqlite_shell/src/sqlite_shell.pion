@@ -235,6 +235,9 @@ fn shell_open_db(path : String, flags : Int) -> Result[sqlite_ffi::Db, sqlite_ff
     Ok(d) => d
     Err(e) => return Err(e)
   }
+  // Enable SQLite's query planner stability guarantee so `clear_bindings` does not reprepare cached statements on
+  // SQLite 3.54+ (matching `web/src/core/wasm-sql.ts`).
+  let _ = db.set_qpsg(true)
   if db.exec("PRAGMA temp_store = MEMORY") is Err(e) {
     let _ = db.close()
     return Err(e)

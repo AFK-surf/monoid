@@ -267,21 +267,21 @@ pub fn plain_lasts(db : sql_db::Db, ws : String, owner : String) -> Option[(Stri
 }
 
 // `PlainStore.setLasts`: kept unless what is kept was said later; why not, or None.
-pub fn plain_set_lasts(db : sql_db::Db, ws : String, owner : String, lasts : Option[base_codec::Json], at : Option[base_codec::Json]) -> Result[Option[String], sql_db::SqlError] {
+pub fn plain_set_lasts(db : sql_db::Db, ws : String, owner : String, lasts : Option[base_codec::Json], at : Option[base_codec::Json], sub~ : String = "") -> Result[Option[String], GrantError] {
   let l = match lasts { Some(Str(s)) if scopes().contains(s) => s; _ => return Ok(Some("lasts is once, hour or chat")) }
   if !safe_integer(at) { return Ok(Some("at is unix seconds")) }
   let at_n = match at { Some(Num(d, _)) => d.to_int64(); _ => 0L }
-  let _ = db.tx(fn(tx : sql_db::Db) -> Result[Int, sql_db::SqlError] {
-    tx.run(
+  let _ = library_write(db, ws, owner, sub, fn(tx : sql_db::Db) -> Result[Unit, GrantError] {
+    match tx.run(
       "INSERT INTO vault_plain_lasts (ws, owner, lasts, at) VALUES (?, ?, ?, ?) ON CONFLICT (ws, owner) DO UPDATE SET lasts = excluded.lasts, at = excluded.at WHERE excluded.at >= vault_plain_lasts.at",
       [base_codec::json_str(ws), base_codec::json_str(owner), base_codec::json_str(l), base_codec::json_int64(at_n)],
-    )
+    ) { Ok(_) => Ok(()); Err(e) => Err(plain_storage(e)) }
   })?
   Ok(None)
 }
 
 // `PlainStore.put`: a new version in place of the one before; a deleted one keeps nothing of what it held.
-pub fn plain_put(db : sql_db::Db, i : base_codec::Json) -> Result[Unit, sql_db::SqlError] {
+pub fn plain_put(tx : sql_db::Db, i : base_codec::Json) -> Result[Unit, sql_db::SqlError] {
   let ws = str_of(base_codec::json_get(i, "ws"))
   let id = str_of(base_codec::json_get(i, "id"))
   let owner = str_of(base_codec::json_get(i, "owner"))
@@ -300,12 +300,10 @@ pub fn plain_put(db : sql_db::Db, i : base_codec::Json) -> Result[Unit, sql_db::
       ("deleted", base_codec::json_bool(true)),
     ])
   } else { i }
-  let _ = db.tx(fn(tx : sql_db::Db) -> Result[Int, sql_db::SqlError] {
-    tx.run(
-      "INSERT INTO vault_plain (ws, id, owner, version, body) VALUES (?, ?, ?, ?, ?) ON CONFLICT (ws, id) DO UPDATE SET version = excluded.version, body = excluded.body",
-      [base_codec::json_str(ws), base_codec::json_str(id), base_codec::json_str(owner), version, base_codec::json_str(base_codec::json_stringify(kept))],
-    )
-  })?
+  let _ = tx.run(
+    "INSERT INTO vault_plain (ws, id, owner, version, body) VALUES (?, ?, ?, ?, ?) ON CONFLICT (ws, id) DO UPDATE SET version = excluded.version, body = excluded.body",
+    [base_codec::json_str(ws), base_codec::json_str(id), base_codec::json_str(owner), version, base_codec::json_str(base_codec::json_stringify(kept))],
+  )?
   Ok(())
 }
 
@@ -325,15 +323,17 @@ fn open_to_workspace(i : base_codec::Json) -> Bool {
 
 let OPEN_REFUSED : String = "only the workspace's owners and admins write, change or delete an item open to the workspace"
 
-fn plain_written(item : base_codec::Json) -> VaultTold {
-  let to = base_codec::json_obj([("workspace",text(field(item,"ws"))),("email",text(field(item,"owner")))])
+fn plain_written(db : sql_db::Db, item : base_codec::Json) -> VaultTold {
+  let to = plain_told_to(Some(db), field(item, "ws"), field(item, "owner"))
   VaultTold::{name:"vault-plain",data:plain_shown(item),to,key:"vault-plain\u{0}"+field(item,"id")}
 }
 
-// The plain library's routes of member `m`; None for another route. `told`: an item kept, to tell its owner's devices.
+// The plain library's routes of member `m`, whose library stands under `owner` (`plain_library_of`, never the email they
+// came with); None for another route. `told`: an item kept, to tell its owner's devices.
 fn plain_route(
   db : sql_db::Db,
   m : Member,
+  owner : String,
   method : String,
   rest : String,
   query : Array[(String, String)],
@@ -341,8 +341,25 @@ fn plain_route(
   locked : Bool,
   told : (VaultTold) -> Unit,
 ) -> Option[(Int, String)] {
-  let owner = jscase::lower(m.email)
   let ws = m.workspace
+  // (one saved under an email this account and another used: given to neither, said why and what to do)
+  let not_theirs = fn(kept : Option[base_codec::Json]) -> (Int, String) {
+    match kept {
+      Some(p) if is_held_name(str_of(base_codec::json_get(p, "owner"))) => match held_for_account(db, ws, m.sub) {
+        (0, _) => ()
+        (_, why) => return plain_said(404, "vault_unknown", why)
+      }
+      _ => ()
+    }
+    plain_said(404, "vault_unknown", "no such item here, or not yours")
+  }
+  let not_written = fn(e : GrantError) -> (Int, String) {
+    match e {
+      Refused(503, why) => plain_said(503, "vault_unavailable", why)
+      Refused(s, why) => plain_said(s, "vault_conflict", why)
+      _ => plain_said(500, "vault_error", "vault storage unavailable")
+    }
+  }
   match (method, rest) {
     ("GET", "/plain") => {
       let items : Array[base_codec::Json] = []
@@ -355,15 +372,17 @@ fn plain_route(
         Some((l, at)) => { out.push(("lasts", base_codec::json_str(l))); out.push(("lastsAt", base_codec::json_int64(at))) }
         None => ()
       }
+      let (held, why) = held_for_account(db, ws, m.sub)
+      if held > 0 { out.push(("held", base_codec::json_obj([("count", base_codec::json_int(held)), ("why", base_codec::json_str(why))]))) }
       Some((200, base_codec::json_stringify(base_codec::json_obj(out))))
     }
     ("PUT", "/plain/lasts") => {
       let o = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
       let (lasts, at) = match o { Obj(_) => (base_codec::json_get(o, "lasts"), base_codec::json_get(o, "at")); _ => (None, None) }
-      match plain_set_lasts(db, ws, owner, lasts, at) {
+      match plain_set_lasts(db, ws, owner, lasts, at, sub=m.sub) {
         Ok(None) => Some((200, "{\"ok\":true}"))
         Ok(Some(why)) => Some(plain_said(400, "vault_invalid", why))
-        Err(_) => Some(plain_said(500, "vault_error", "vault storage unavailable"))
+        Err(e) => Some(not_written(e))
       }
     }
     ("GET", "/plain/item") => {
@@ -372,7 +391,7 @@ fn plain_route(
       match plain_row(db, ws, id) {
         Some(i) if str_of(base_codec::json_get(i, "owner")) == owner && !deleted_said(i) =>
         Some((200, base_codec::json_stringify(base_codec::json_obj([("item", i)]))))
-        _ => Some(plain_said(404, "vault_unknown", "no such item here, or not yours"))
+        kept => Some(not_theirs(kept))
       }
     }
     ("PUT", "/plain") => {
@@ -388,7 +407,7 @@ fn plain_route(
       let id = str_of(base_codec::json_get(next, "id"))
       let prev = plain_row(db, ws, id)
       match prev {
-        Some(p) if str_of(base_codec::json_get(p, "owner")) != owner => return Some(plain_said(404, "vault_unknown", "no such item here, or not yours"))
+        Some(p) if str_of(base_codec::json_get(p, "owner")) != owner => return Some(not_theirs(Some(p)))
         _ => ()
       }
       let follows : Int64 = match prev { None => 0L; Some(p) => match base_codec::json_get(p, "version") { Some(Num(d, _)) => d.to_int64() + 1L; _ => 1L } }
@@ -399,10 +418,13 @@ fn plain_route(
       }
       if m.role != "owner" && m.role != "admin" && (open_to_workspace(next) || (match prev { Some(p) => open_to_workspace(p); None => false })) { return Some(plain_said(403, "vault_not_admin", OPEN_REFUSED)) }
       match plain_ok(prev, next, owner) { Some(why) => return Some(plain_said(400, "vault_invalid", why)); None => () }
-      match plain_put(db, next) { Ok(_) => (); Err(_) => return Some(plain_said(500, "vault_error", "vault storage unavailable")) }
+      match library_write(db, ws, owner, m.sub, fn(tx : sql_db::Db) -> Result[Unit, GrantError] { match plain_put(tx, next) { Ok(_) => Ok(()); Err(e) => Err(plain_storage(e)) } }) {
+        Ok(_) => ()
+        Err(e) => return Some(not_written(e))
+      }
       let kept = match plain_row(db, ws, id) { Some(k) => k; None => return Some(plain_said(500, "vault_error", "vault storage unavailable")) }
       let shown = plain_shown(kept)
-      told(plain_written(kept))
+      told(plain_written(db, kept))
       Some((200, base_codec::json_stringify(base_codec::json_obj([("item", shown)]))))
     }
     _ => None

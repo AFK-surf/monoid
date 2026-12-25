@@ -22,6 +22,8 @@ struct PendingAsk {
   background : Bool
   deadline_ms : Int64
   meter : Option[AskMeter]
+  // Till when it may wait for a rig told of a grant's end (0: it did not yet).
+  rig_until : Int64
 }
 
 struct PeerBus {
@@ -31,6 +33,10 @@ struct PeerBus {
   slot_waiting : Array[PendingAsk]
   // Stations a direct dial just failed to reach, and why, until the slot tick answers what waits for them.
   dial_failed : Map[String,String]
+  // What waits until a rig was told of a grant ended (rig_gate.pion).
+  rig_held : Array[RigHeld]
+  // The number of the last one held.
+  mut rig_asked : Int64
 }
 
 fn PeerBus::new(wait_ms : Int64 = MESH_WAIT_MS) -> PeerBus {
@@ -39,6 +45,8 @@ fn PeerBus::new(wait_ms : Int64 = MESH_WAIT_MS) -> PeerBus {
     pending: [],
     slot_waiting: [],
     dial_failed: Map::new(),
+    rig_held: [],
+    rig_asked: 0L,
   }
 }
 
@@ -87,6 +95,7 @@ fn PeerBus::expire_pending(self : PeerBus, now_ms : Int64) -> Int {
 
 /// Fail and drain all queued pre-attach asks and those waiting for a slot (used on shutdown).
 fn PeerBus::fail_all_pending(self : PeerBus, why : String) -> Unit {
+  self.refuse_rig_held(why)
   for q in self.slot_waiting {
     match q.source {
       Some(f) => {
@@ -118,7 +127,7 @@ fn Plane::attach_transport(self : Plane, handle : Int64, now : Int64, secs : Int
   self.inbox.listening.store(1)
   let queued = self.net.bus.drain_on_attach()
   for q in queued {
-    self.ask(q.wanted, q.peer, q.request, q.body, q.listed, q.answer, now, secs, source=q.source, allow_rig=q.allow_rig, keep_on_no_bytes=q.keep_on_no_bytes, background=q.background, meter=q.meter)
+    self.ask(q.wanted, q.peer, q.request, q.body, q.listed, q.answer, now, secs, source=q.source, allow_rig=q.allow_rig, keep_on_no_bytes=q.keep_on_no_bytes, background=q.background, meter=q.meter, rig_until=q.rig_until)
   }
 }
 

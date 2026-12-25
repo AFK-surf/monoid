@@ -181,6 +181,121 @@ test "B1b stationMove targetsOnly with a chat: what moving it takes beside its t
   ch_must(none.contains("\"name\":\"Elm\"") && none.contains("\"size\":null") && !none.contains("\"error\""), "no size: " + none)
 }
 
+test "B1b stationMove targetsOnly with a chat: a station that would refuse it light says why beside its room, one not read or fit says nothing" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  ch_session(core)
+  let agent = core.agent_session(ch_st("st1"), "s-1").unwrap_or(base_codec::Json::Null)
+  let (runtime, model) = (cj_string(agent, "runtime").unwrap_or(""), cj_string(agent, "model").unwrap_or(""))
+  ch_must(runtime != "" && model != "", "the chat's runtime and model: " + bc_s(agent))
+  let ask = bt_move("", ",\"targetsOnly\":true,\"item\":\"s-1\"")
+  let mut n = 1
+  let held = [false]
+  let said = fn(features : String, profiles : String) -> String {
+    ch_overview(core, "st2", "{\"move\":{\"offered\":true},\"features\":[" + features + "]" + profiles + "}")
+    core.invalidate_overview_cache(ch_st("st2"))
+    n += 1
+    for t in present::cj_arr(ch_topic(core, n, ask), "targets") {
+      if cj_string(t, "name") == Some("Elm") {
+        let light = cj_string(t, "light").unwrap_or("")
+        ch_must(cj_string(t, "why") == Some(if held[0] { light } else { "" }), "a full move, held back only where it brings no account: " + light)
+        return light
+      }
+    }
+    "no Elm"
+  }
+  let one = fn(rt : String, m : String, more : String) -> String {
+    ",\"profiles\":[{\"id\":\"p\",\"runtimes\":[\"" + rt + "\"],\"models\":[\"" + m + "\"]" + more + "}]"
+  }
+  let account = fn(m : String, quota : String) -> String { one(runtime, m, ",\"check\":{\"state\":\"ok\"}" + quota) }
+  let away = if runtime == "codex" { "claude" } else { "codex" }
+  let pion = "\"scheduling\""
+  let spent = ",\"quota\":{\"state\":\"ok\",\"windows\":[{\"usedPercent\":100,\"resetsAt\":99999999999999}]}"
+  let old = said("", account(model, ""))
+  ch_must(old == "版本太旧：更新后可选", "takes no chat: " + old)
+  ch_must(said(pion, account(model, "")) == "", "fits")
+  let used = said(pion, account(model, spent))
+  ch_must(used == "额度已用完：恢复后可选", "used up: " + used)
+  let none = "没有账号能运行这个模型"
+  // (an account of its own runtime takes a model it does not list, unless it keeps to its list)
+  ch_must(said(pion, account("another-model", "")) == "", "not listed, taken all the same")
+  let kept = said(pion, account("another-model", ",\"modelPolicy\":\"allowlist\""))
+  ch_must(kept == none, "kept to its list: " + kept)
+  let other = said(pion, one(away, "another-model", ""))
+  ch_must(other == none, "another runtime's, not listed: " + other)
+  ch_must(said(pion, one(away, "Vendor/" + model + "-20260101", "")) == "", "another runtime's, listed in another spelling")
+  // (its station's home workspace is never among `workspaces`: `serves` says it)
+  ch_must(said(pion, account(model, ",\"workspaces\":[\"elsewhere\"],\"serves\":true")) == "", "serves the home workspace")
+  let apart = said(pion, account(model, ",\"workspaces\":[\"elsewhere\"],\"serves\":false"))
+  ch_must(apart == none, "serves another workspace alone: " + apart)
+  let out = said(pion, one(runtime, model, ",\"check\":{\"state\":\"login\"}"))
+  ch_must(out == none, "signed out: " + out)
+  ch_must(said(pion, "") == "", "its accounts not read: nothing said")
+  // (the account the chat is on goes nowhere, so a full move brings Elm none: held back whatever is ticked)
+  ch_overview(core, "st1", "{\"move\":{\"offered\":true},\"profiles\":[{\"id\":\"p1\",\"runtimes\":[\"claude\"],\"shareable\":false}]}")
+  core.invalidate_overview_cache(ch_st("st1"))
+  held[0] = true
+  ch_must(said(pion, account(model, spent)) == "额度已用完：恢复后可选", "used up, and none comes")
+  ch_must(said("", account(model, spent)) == "额度已用完：恢复后可选", "too old besides: no account is what counts")
+  ch_must(said(pion, one(away, "another-model", "")) == none, "no account, and none comes")
+  held[0] = false
+  ch_must(said("", account(model, "")) == old, "too old alone: a full move goes")
+  // (a station whose accounts Monoid Console manages borrows none, whatever the chat's own could do)
+  ch_overview(core, "st1", "{\"move\":{\"offered\":true},\"profiles\":[{\"id\":\"p1\",\"runtimes\":[\"claude\"]}]}")
+  core.invalidate_overview_cache(ch_st("st1"))
+  ch_must(said(pion, account(model, spent)) == "额度已用完：恢复后可选", "used up: a full move brings one")
+  held[0] = true
+  ch_must(said(pion, account(model, spent) + ",\"profileMode\":\"console_only\"") == "额度已用完：恢复后可选", "managed: none is lent there")
+  held[0] = false
+  // (asked with no size: its station measures nothing)
+  let sizes = st1.count("GET", "/move/size")
+  n += 1
+  let bare = bc_s(ch_topic(core, n, bt_move("", ",\"targetsOnly\":true,\"item\":\"s-1\",\"noSize\":true")))
+  let _ = rt.run_ready()
+  ch_must(bare.contains("\"name\":\"Elm\"") && !bare.contains("\"measuring\":true") && st1.count("GET", "/move/size") == sizes, "no size asked: " + bare)
+}
+
+test "a full move brings the chat's account unless it surely cannot: not lent, there already, or used up itself" {
+  let agent = dk_parse("{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"profile\":\"p1\"}")
+  let there = [dk_parse("{\"id\":\"b1\",\"share\":{\"id\":\"sh-1\"}}")]
+  let lends = fn(more : String) -> Bool { full_move_lends(Some([dk_parse("{\"id\":\"p1\"" + more + "}")]), there, agent, "ws", 1.0) }
+  ch_must(lends("") && lends(",\"shareable\":true,\"share\":{\"id\":\"sh-2\"}"), "lent")
+  ch_must(full_move_lends(None, there, agent, "ws", 1.0) && full_move_lends(Some([]), there, agent, "ws", 1.0), "not read, or not among them: it may")
+  for more in [
+    ",\"shareable\":false", ",\"enabled\":false", ",\"machine\":true", ",\"withheld\":[\"ws\"]", ",\"check\":{\"state\":\"login\"}", ",\"share\":{\"id\":\"sh-1\"}",
+    ",\"quota\":{\"state\":\"ok\",\"windows\":[{\"usedPercent\":100,\"resetsAt\":99999999999999}]}",
+  ] {
+    ch_must(!lends(more), "brings nothing: " + more)
+  }
+}
+
+test "a station is held back from a chat only where it would surely refuse: a model in any spelling the station takes, an Antigravity account by its check alone" {
+  for pair in [
+    ("gemini-4-neon-medium", "gemini-4-neon-high"),
+    ("claude-opus-5-5-20260514", "claude-opus-5-5-high"),
+    ("claude-opus-5-5-20260514", "us.anthropic.claude-opus-5-5-v1:0"),
+    ("claude-opus-5-5@20260514", "claude-opus-5-5-20260601"),
+    ("claude-opus-5.5[1m]", "anthropic/claude-opus-5-5"),
+    ("fusion-opus-4-6-high-sidekick-sonnet-4-6", "fusion-opus-4-6-medium-sidekick-sonnet-4-6"),
+  ] {
+    let (a, b) = pair
+    ch_must(models_may_match(a, b) && models_may_match(b, a), "one model: " + a + " and " + b)
+  }
+  ch_must(!models_may_match("claude-opus-5-5", "gemini-4-neon") && !models_may_match("", "gemini-4-neon"), "two models")
+  let takes = fn(more : String) -> Bool {
+    profile_may_take(dk_parse("{\"id\":\"p\",\"runtimes\":[\"agy\"],\"model\":\"gemini-4-neon\"" + more + "}"), "agy", "claude-opus-5-5")
+  }
+  ch_must(takes(""), "never checked")
+  ch_must(takes(",\"check\":{\"state\":\"ok\",\"models\":[]}"), "its check lists none")
+  ch_must(takes(",\"check\":{\"state\":\"ok\",\"models\":[\"claude-opus-5-5-high\"]}"), "its check lists it")
+  ch_must(!takes(",\"check\":{\"state\":\"ok\",\"models\":[\"gemini-4-neon\"]}"), "its check lists others alone")
+  ch_must(!takes(",\"modelPolicy\":\"allowlist\""), "kept to its own list")
+  let spent = dk_parse("{\"state\":\"ok\",\"windows\":[{\"scope\":\"3p\",\"usedPercent\":100,\"resetsAt\":99999999999999},{\"scope\":\"gemini\",\"usedPercent\":5,\"resetsAt\":99999999999999}]}")
+  ch_must(!profile_quota_exhausted(spent, "google/gemini-4-neon", 1.0), "a provider's name before a Gemini model")
+  ch_must(profile_quota_exhausted(spent, "claude-opus-5-5", 1.0), "the others' group is used up")
+}
+
 test "B1b stationMove: a module's items read a page at a time from the last's more, as many as asked; a stopped one says what it waits for" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()

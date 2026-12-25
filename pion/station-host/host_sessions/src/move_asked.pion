@@ -1,0 +1,93 @@
+import "base_codec"
+import "host_runtime"
+
+// What a move asks another station to do that may take long there, waited for across that station's stop: a step cut
+// short by its stop is told by nobody, and nothing of it is kept, so it is asked again and the next process does it from
+// its start. Only a refusal, an end it tells, or a station gone for ASKED_GONE_MS ends the wait.
+
+// How long a station that took a step up may give no answer before the step is taken as failed: its restart, and more.
+let ASKED_GONE_MS : Int64 = 180000L
+// How long a clone there is waited for (repos.ts CLONE_WAIT_MS), as long as the station cloning gives it.
+let CLONE_WAIT_MS : Int64 = 3600000L
+// A clone tells nothing before its end: asked again after this long, twice as long each time up to CLONE_AGAIN_MOST_MS.
+let CLONE_AGAIN_MS : Int64 = 15000L
+let CLONE_AGAIN_MOST_MS : Int64 = 120000L
+
+// A station that took a step up and does not answer: since when (0: it does).
+struct AskedGone { mut since : Int64 }
+
+fn asked_now() -> Int64 { clock_monotonic_us() / 1000L }
+
+// Whether the ask is made again after `fail`: `taken` once the station took the step up.
+fn AskedGone::again(self : AskedGone, taken : Bool, fail : (String, Bool), gone_ms : Int64) -> Bool {
+  if fail.1 || !taken { return false }
+  if self.since == 0L { self.since = asked_now() }
+  asked_now() - self.since < gone_ms
+}
+
+// Step `told` (told.ts `asked`), asked by `ask` and waited on to its end, which comes on `ch` as `move.told` says it: its
+// result, or what it failed with. Told nothing for `silent_ms`, it is asked again, and its answer is `under` or its end. A
+// station from before told steps answers with its result.
+fn step_waited(ch : Channel[String], stop : host_runtime::CancelToken, told : String, stopping : String, ask : () -> Result[base_codec::Json, (String, Bool)], silent_ms : Int64 = TOLD_SILENT_MS, gone_ms : Int64 = ASKED_GONE_MS) -> Result[base_codec::Json, String] {
+  let gone = AskedGone::{ since: 0L }
+  let mut taken = false
+  let mut asking = true
+  while !host_runtime::cancelled(stop) {
+    if asking {
+      asking = false
+      match ask() {
+        Ok(a) => {
+          let under_way = match base_codec::json_get(a, "under") { Some(Bool(true)) => field(a, "told") == told; _ => false }
+          if !under_way { return Ok(a) }
+          taken = true
+          gone.since = 0L
+        }
+        Err(fail) => if !gone.again(taken, fail, gone_ms) { return Err(fail.0) }
+      }
+    }
+    // (timer: a deadline: a step under way tells it still works, so one told nothing of is asked again)
+    match host_runtime::wait_until(ch, stop, silent_ms) {
+      Got(text) => {
+        let said = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => continue }
+        if base_codec::json_get(said, "ended") is Some(Bool(true)) {
+          return if field(said, "error") != "" { Err(field(said, "error")) } else { Ok(base_codec::json_get(said, "result").unwrap_or(base_codec::json_null())) }
+        }
+      }
+      Late => asking = true
+      _ => break
+    }
+  }
+  Err(stopping)
+}
+
+// The clone `ask` (`move.repo.make`) asks another station for, waited for: there already, or made there as
+// `move.repo.made` says on `ch`. That told nothing (it is long, or its process was replaced and nobody makes it any more),
+// it is asked again: `cloning` while it goes on, begun anew where it does not.
+fn clone_waited(ch : Channel[Result[Unit, String]], stop : host_runtime::CancelToken, stopping : String, late : String, ask : () -> Result[base_codec::Json, (String, Bool)], again_ms : Int64 = CLONE_AGAIN_MS, gone_ms : Int64 = ASKED_GONE_MS, wait_ms : Int64 = CLONE_WAIT_MS) -> Result[Unit, String] {
+  let gone = AskedGone::{ since: 0L }
+  let begun = asked_now()
+  let mut taken = false
+  let mut wait = again_ms
+  while !host_runtime::cancelled(stop) {
+    match ask() {
+      Ok(a) => {
+        if !(base_codec::json_get(a, "cloning") is Some(Bool(true))) { return Ok(()) }
+        taken = true
+        gone.since = 0L
+      }
+      Err(fail) => {
+        if !gone.again(taken, fail, gone_ms) { return Err(fail.0) }
+        wait = again_ms
+      }
+    }
+    // (timer: a retry after a failure told by nobody, with backoff)
+    match host_runtime::wait_until(ch, stop, wait) {
+      Got(end) => return end
+      Late => ()
+      _ => break
+    }
+    if asked_now() - begun >= wait_ms { return Err(late) }
+    wait = if wait * 2L > CLONE_AGAIN_MOST_MS { CLONE_AGAIN_MOST_MS } else { wait * 2L }
+  }
+  Err(stopping)
+}

@@ -35,7 +35,7 @@ fn CloudArchive::drain_delete_queue(self : CloudArchive, db : sql_db::Db,limit :
           if domain=="" {
             domain="id:"+item.target_id
             for t in targets {
-              if t.id==item.target_id && assert_delete_target(item,t).is_ok() { domain=delete_target_scope(t); break }
+              if t.id==item.target_id && station_replica::reads_ws(t,item.ws) && assert_delete_target(item,t).is_ok() { domain=delete_target_scope(t); break }
             }
           }
           group=cloud_delete_group(domain,item.ws,item.origin)
@@ -56,7 +56,7 @@ fn CloudArchive::drain_delete_queue(self : CloudArchive, db : sql_db::Db,limit :
     if !searched && !self.is_stopping() {
       let first = jobs[0]
       for t in targets {
-        if archive_matches(t,first.target_id,first.target_scope) && self.has_unverified_recovery(db,t).unwrap_or(true) {
+        if station_replica::reads_ws(t,first.ws) && archive_matches(t,first.target_id,first.target_scope) && self.has_unverified_recovery(db,t).unwrap_or(true) {
           searched=true
           if let Err(e) = self.recover_receipts(db) { (self.cfg.log_warn)(e) }
           break
@@ -106,7 +106,7 @@ fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[s
   if self.is_stopping() { return Err("Archive cancelled") }
   let targets = self.targets(false)
   for t in targets {
-    if !archive_matches(t,first.target_id,first.target_scope) { continue }
+    if !station_replica::reads_ws(t,first.ws) || !archive_matches(t,first.target_id,first.target_scope) { continue }
     for job in jobs {
       let mut target = t
       if job.target_scope=="" && job.target_id!=t.id {
@@ -165,7 +165,7 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
       if self.has_unverified_recovery(db,t)? { return Err("Archive recovery is incomplete") }
     }
     for pair in cloud_catalog_scopes(db,t)? {
-      if workspace!="" && workspace!=pair.0 { continue }
+      if (workspace!="" && workspace!=pair.0) || !station_replica::reads_ws(t,pair.0) { continue }
       if self.is_stopping() { return if force { Err("Backup cleanup stopped") } else { Ok(()) } }
       if !force && !compact_needed_locally(db, t, pair.0, pair.1, now)? { continue }
       let result = with_catalog_write_lock(t,pair.0,pair.1,fn() { self.is_stopping() },fn() -> Result[Unit,String] {

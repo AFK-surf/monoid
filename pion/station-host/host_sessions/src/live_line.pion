@@ -1,0 +1,108 @@
+import "base_codec"
+import "host_runtime"
+
+// What a chat's runner tells the sessions actor, in order: while live steps of the chat are still to be taken, all it
+// tells stands behind them on the chat's line of the actor's mailbox (host_runtime mailbox_line.pion), one place there
+// however many they are, and pieces of one text that follow each other are put together. With none waiting each step is
+// a request of its own, taken at once as ever.
+//
+// So whoever tells the actor of a chat's running turn does it by `tell_in_order` alone (`RunnerInput::report`): sent
+// straight to the mailbox, a turn's end would be taken before the steps told ahead of it.
+
+// How long the actor takes one chat's live steps before what else waits has its turn.
+let LIVE_LINE_STEP_US : Int64 = 10000L
+// A text put together takes no more pieces from here on: each request stays a short step for the actor.
+let LIVE_TEXT_MOST_BYTES : Int = 65536
+// What a request beside live steps is counted as.
+let LINE_REQUEST_BYTES : Int = 256
+
+// Pieces of one field of one step, that came one after the other with nothing between.
+struct LiveText {
+  id : String
+  field : String
+  said : Mutex[LiveTextSaid]
+}
+
+struct LiveTextSaid {
+  // The first piece's step as it was told: read only as the text is taken, never while the line's lock is held.
+  first : String
+  // What the pieces after it say.
+  pieces : Array[String]
+  mut bytes : Int
+}
+
+fn live_bytes(s : String) -> Int { s.to_bytes().length() }
+
+fn live_text_piece(key : String, payload : String) -> Option[(String, String, String)] {
+  if !payload.contains("\"delta\"") { return None }
+  match base_codec::json_parse(payload) {
+    Ok(j) => match parse_live_delta(key, j, payload) { Some(ParsedLiveDelta::Text(id, field_name, text)) => Some((id, field_name, text)); _ => None }
+    Err(_) => None
+  }
+}
+
+// `piece` (its step's id, field and text) put behind the live step waiting last, a piece of the same text (the line's
+// tag says so); with the bytes it added. Under the lock of all lines, so nothing is parsed here.
+fn live_joined(last : Request, key : String, piece : (String, String, String)) -> Option[(Request, Int)] {
+  let (id, field_name, text) = piece
+  let whole = match last {
+    LiveText(_, t) => t
+    LiveEvent(_, first) => LiveText::{ id: own_str(id), field: own_str(field_name), said: Mutex::new(LiveTextSaid::{ first, pieces: [], bytes: live_bytes(first) }) }
+    _ => return None
+  }
+  let more = live_bytes(text)
+  let put = whole.said.with_lock(fn(said) -> Bool {
+    if said.bytes + more > LIVE_TEXT_MOST_BYTES { return false }
+    // (one that says nothing adds nothing, however many come)
+    if more > 0 { said.pieces.push(own_str(text)) }
+    said.bytes = said.bytes + more
+    true
+  })
+  if !put { return None }
+  Some((Request::LiveText(own_str(key), whole), more))
+}
+
+// `event` of the chat `key`'s turn told behind all its runner told before. False: the actor takes nothing more.
+fn tell_in_order(box : host_runtime::Mailbox[Request], key : String, turn : String, event : Request) -> Bool {
+  let live = match event { LiveEvent(_, payload) => Some(payload); _ => None }
+  let bytes = match live { Some(p) => live_bytes(p); None => LINE_REQUEST_BYTES }
+  // (parsed before the line is looked at: every chat's runner and the actor wait on that lock)
+  let piece = match live { Some(p) => live_text_piece(key, p); None => None }
+  let tag = match piece { Some((id, field_name, _)) => turn + "\u{0}" + id + "\u{0}" + field_name; None => "" }
+  let join = fn(last : Request) -> Option[(Request, Int)] { match piece { Some(p) => live_joined(last, key, p); None => None } }
+  match box.send_on(own_str(key), event, own_str(tag), bytes, live.is_some(), join) {
+    host_runtime::LineSend::Placed => { wake(); true }
+    host_runtime::LineSend::Joined => true
+    host_runtime::LineSend::Stopped => false
+  }
+}
+
+// A live step's session and payload; none for any other request.
+fn live_step_of(req : Request) -> Option[(String, String)] {
+  match req {
+    LiveEvent(session, payload) => Some((session, payload))
+    LiveText(session, t) => Some((session, t.said.with_lock(fn(said) -> String {
+      let text = StringBuilder::new()
+      if let Some((_, _, begun)) = live_text_piece(session, said.first) { text.write_string(begun) }
+      for piece in said.pieces { text.write_string(piece) }
+      encode_pending_live_delta(session, PendingDeltaItem::Text(PendingTextDelta::{ id: t.id, field: t.field, text, bytes: said.bytes }))
+    })))
+    _ => None
+  }
+}
+
+fn is_live_step(req : Request) -> Bool { (req is LiveEvent(_, _)) || (req is LiveText(_, _)) }
+
+// The live step taken and those behind it on its chat's line, for `LIVE_LINE_STEP_US`: what is left has its turn again
+// behind the other requests.
+fn take_live_steps(box : host_runtime::Mailbox[Request], first : Request, take : (String, String) -> Unit, again~ : () -> Unit = wake, now_us~ : () -> Int64 = fn() -> Int64 { clock_monotonic_us() }) -> Unit {
+  let until = now_us() + LIVE_LINE_STEP_US
+  let mut next = Some(first)
+  while true {
+    let (session, payload) = match next { Some(req) => match live_step_of(req) { Some(s) => s; None => break }; None => break }
+    take(session, payload)
+    if now_us() >= until { break }
+    next = box.next_on(session, is_live_step)
+  }
+  if box.waiting() { again() }
+}

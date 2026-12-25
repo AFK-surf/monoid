@@ -97,6 +97,13 @@ pub struct TypedCopyS3Target {
   pub reason : Option[String]
   pub status_line : String
   pub level : String
+  pub others_held : Option[Int64]
+}
+
+#derive(Eq)
+pub struct TypedCopyReturning {
+  pub left : Int64
+  pub short : Option[Int64]
 }
 
 #derive(Eq)
@@ -110,6 +117,8 @@ pub struct TypedCopyBackup {
   pub evict_archived_after_days : Option[Double]
   pub can_compact : Option[Bool]
   pub can_edit_s3 : Option[Bool]
+  pub s3_stopped : Option[String]
+  pub s3_returning : Option[TypedCopyReturning]
   pub s3_version : Option[String]
   pub peers : ImmArray[TypedCopyPeerChoice]
   pub s3 : ImmArray[TypedCopyS3Target]
@@ -289,7 +298,13 @@ fn tsp_copy_s3_of(row : base_codec::Json) -> TypedCopyS3Target {
     reason: bopt_text(rv, "reason"),
     status_line: btext(rv, "statusLine"),
     level: btext(rv, "level"),
+    others_held: tc_opt_i64(rv, "othersHeld"),
   }
+}
+
+fn tsp_copy_returning_of(v : Option[base_codec::Json]) -> Option[TypedCopyReturning] {
+  if !bis_obj(v) { return None }
+  Some(TypedCopyReturning::{ left: tc_i64(v, "left"), short: tc_opt_i64(v, "short") })
 }
 
 fn tsp_copy_backup_of(v : Option[base_codec::Json], prev : Option[TypedCopyBackup], was : Option[base_codec::Json]) -> Option[TypedCopyBackup] {
@@ -304,6 +319,8 @@ fn tsp_copy_backup_of(v : Option[base_codec::Json], prev : Option[TypedCopyBacku
     evict_archived_after_days: tp_opt_f64(v, "evictArchivedAfterDays"),
     can_compact: tc_opt_bool(v, "canCompact"),
     can_edit_s3: tc_opt_bool(v, "canEditS3"),
+    s3_stopped: bopt_text(v, "s3Stopped"),
+    s3_returning: tsp_copy_returning_of(bfield(v, "s3Returning")),
     s3_version: bopt_text(v, "s3Version"),
     peers: kept_list(v, was, "peers", prev, fn(p) { p.peers }, "station", tsp_copy_peer_of),
     s3: kept_list(v, was, "s3", prev, fn(p) { p.s3 }, "id", tsp_copy_s3_of),

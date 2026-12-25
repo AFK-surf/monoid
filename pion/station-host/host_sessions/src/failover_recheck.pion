@@ -50,11 +50,11 @@ fn protect_restricted_quota(db : sql_db::Db, id : String, incoming : Option[base
   incoming
 }
 
-fn quota_keep_standing(stored : Option[base_codec::Json], signed_out : Bool, unanswered : Bool, now : Int64) -> Bool {
+fn quota_keep_standing(stored : Option[base_codec::Json], signed_out : Bool, unanswered : Bool, now : Int64, stands_ms~ : Int64 = QUOTA_STANDS_MS) -> Bool {
   match stored {
     Some(prev) if field(prev, "state") == "ok" && !signed_out && unanswered => {
       let checked_at = match prop(prev, "checkedAt") { Num(n, _) => n.to_int64(); _ => 0L }
-      checked_at > 0L && now - checked_at < QUOTA_STANDS_MS
+      checked_at > 0L && now - checked_at < stands_ms
     }
     _ => false
   }

@@ -21,7 +21,7 @@ async function fixture(t: TestContext, budget?: number) {
   const store = Store.open(":memory:");
   t.after(async () => { store.close(); await rm(root, { recursive: true, force: true }); });
   const bucket = new Bucket();
-  const client = bucket.s3Client(readBackupConfig(targetConfig()).s3[0]!);
+  const client = bucket.s3Client(readBackupConfig(targetConfig(), "ws").s3[0]!);
   let pin: FencePin | null = null;
   const open = () => Catalog.open(client, "ws", ORIGIN, {
     owner: ORIGIN, formerly: false, pin, check() {}, async save(next) { pin = next; },

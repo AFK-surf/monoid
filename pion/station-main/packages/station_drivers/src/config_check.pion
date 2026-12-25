@@ -351,6 +351,12 @@ fn check_backup_cfg(value : base_codec::Json) -> Result[Unit, String] {
           Obj(_) => ()
           _ => return Err(p + " must be an object")
         }
+        // Another kind of target (a Cloud Broker's, or a newer build's) is checked where it is used and left as it is.
+        match base_codec::json_get(t, "kind") {
+          None | Some(Null) => ()
+          Some(Str(s)) if station_common::trim_ascii(s) == "" || station_common::trim_ascii(s) == "s3" => ()
+          _ => continue
+        }
         let id = match base_codec::json_get(t, "id") {
           Some(Str(s)) if cfg_is_s3_id(s) => s
           _ => return Err(p + ".id must match /^[a-z0-9_-]{1,32}$/")

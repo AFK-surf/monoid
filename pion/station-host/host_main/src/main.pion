@@ -514,7 +514,7 @@ fn serve_station(w : World, data : String, dir : String, ver : String, mcp : Int
 fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Launcher, signals : Int, watch : AtomicInt, reader : String, assets : String, app : String, actors : Actors, token : host_runtime::CancelToken, wal_ckpt_start : Channel[Bool], wal_ckpt_stop : host_runtime::CancelToken, mcp_unix : Int = -1, account_lease_unix : Int = -1, fresh_schema : Bool = false) -> Result[Unit, String] {
   control.starting(w, "actors")
   let key = station_cloud::StationKey::from_seed(seed(w,data+"/mesh")?)?
-  let plane = host_mesh::PlaneInbox::new(); if control.fd >= 0 && control.carries && control.heartbeats { plane.set_restart_front_fd(control.fd) }
+  let plane = host_mesh::PlaneInbox::new_unopened(); if control.fd >= 0 && control.carries && control.heartbeats { plane.set_restart_front_fd(control.fd) }
   let db = match sqlite_ffi::Db::open(data + "/stillfail.db", sqlite_ffi::default_rw_flags()) {
     Ok(db) => db
     Err(err) => return Err(err.message)
@@ -546,7 +546,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
   let al_unix_ready : Channel[Bool] = Channel::new(1)
   let failed = AtomicInt::new(0)
   let ready : Channel[Bool] = Channel::new(3)
-  let opened : Result[host_runtime::Mailbox[host_sessions::Request],String] = host_runtime::Mailbox::new(128)
+  let opened : Result[host_runtime::Mailbox[host_sessions::Request],String] = host_runtime::Mailbox::with_lines(128, 512)
   let sessions = match opened { Ok(b) => b; Err(e) => { for b in boxes { b.release(w) }; if let Some(ub) = mcp_unix_box { ub.release(w) }; if let Some(ab) = al_unix_box { ab.release(w) }; let _ = db.close(); return Err(e) } }
   let mcp_lane = host_sessions::McpLane::new()
   // (the store's changes the cloud archive's thread tells, kept for the sessions actor: never lost to its full mailbox)
@@ -915,7 +915,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       // (a conversation let go to its cloud archive or brought back: its changes told as the store's are, store
       // `cloudEvict`, `cloudChatBack`, `cloudTranscriptsBack`: the copies, xshare, the Comma keeper and its devices'
       // rows, its chats `quiet`, never `chat-changed`, whose read of its entries brought it straight back)
-      spawn(owners, fn() -> Unit { tracker.enter("cloud_back"); host_upkeep::run_cloud_back(w, data, station_id, token, on_evicted=fn(rows : String) -> Unit { host_sessions::notify_store_changed(sessions, store_changes, rows) }, threads=Some(tracker)); tracker.leave("cloud_back") })
+      spawn(owners, fn() -> Unit { tracker.enter("cloud_back"); host_upkeep::run_cloud_back(w, data, station_id, token, on_evicted=fn(rows : String) -> Unit { host_sessions::notify_store_changed(sessions, store_changes, rows) }, threads=Some(tracker), overview_changed=fn() -> Unit { copies.overview_changed() }); tracker.leave("cloud_back") })
       // (the managed MCP servers run once this station took over, and follow config.json from then on)
       managed_mcp.config_changed()
       spawn(owners, fn() -> Unit { tracker.enter("backup_config"); watch_backup_config(w, data, token, copies, mcp=Some(managed_mcp), sessions=Some(sessions)); tracker.leave("backup_config") })
@@ -1023,7 +1023,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             if i == 1 { register_local_door(routes,plane,local_token) }
             let door_tok = if i == 0 { agents_token } else { token }
             let drain_dl = if i == 0 { Some(agents_drain_deadlines) } else { None }
-            let result = host_http::serve_routes(w,carry,door_tok,fd,door,box,report,ready,routes,shown=shown,drain_deadlines=drain_dl,on_left=log_agents_left(w,"tcp"),write_carry=write_volatile_run_file)
+            let result = host_http::serve_routes(w,carry,door_tok,fd,door,box,report,ready,routes,shown=shown,drain_deadlines=drain_dl,on_left=log_agents_left(w,"tcp"),write_carry=write_volatile_run_file,on_idle=rest_status_db(db,door))
             match result { Err(e) => { host_upkeep::station_log_error(w, "http", "http door failed", [("error", base_codec::json_str(e))]); failed.store(1); host_runtime::cancel(token) }; Ok(_) => () }
             box.stop()
             if i == 0 { let _ = agents_done.send(true) }
@@ -1121,6 +1121,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     member_authority.close()
     status_roster.close()
     rig_bridge_ch.close()
+    devices.rig_unsent().close()
     share.stop()
     managed_mcp.stop()
     garden_chat.stop()

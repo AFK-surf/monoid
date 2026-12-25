@@ -173,6 +173,7 @@ fn handle_moved_keys(
       }
     }
     detach_warm_for_retry(owner, key)
+    link_left_if_moved(db, owner, key, owner.wall_ms(w))
     remoting.events.invalidate_session_ws(key)
     if station_store::session_is_live_here(db, key) is Ok(false) {
       revoke_moved_session_grants(w, db, owner, remoting, passwords, devices, key)

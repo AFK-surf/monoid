@@ -56,9 +56,12 @@ test "a transcript of the same name and length but its own bytes is kept aside, 
   at_link(data,"{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"home\":\"homes/p1\"}]}",fn(s : String) -> Unit { said.push(s) })
   at_must(station_sys::realpath(data + "/homes/p1/projects") == station_sys::realpath(data + "/transcripts/claude"),"linked")
   at_must(station_sys::read_range(shared + "/fork.jsonl",0L,5L).unwrap_or(Bytes::new(0)).to_string() == "aaaa\n","the shared one as it was")
-  at_must(station_sys::read_range(data + "/homes/p1/projects.unshared/p/fork.jsonl",0L,5L).unwrap_or(Bytes::new(0)).to_string() == "bbbb\n","the fork kept aside")
+  at_must(station_sys::read_range(data + "/homes/p1/projects.kept/p/fork.jsonl",0L,5L).unwrap_or(Bytes::new(0)).to_string() == "bbbb\n","the fork kept aside")
   at_must(station_sys::read_range(shared + "/grew.jsonl",0L,4L).unwrap_or(Bytes::new(0)).to_string() == "a\nb\n","the one that grew in the shared place")
   at_must(said.length() == 1 && said[0].contains("kept aside"),"said: " + said.join(" | "))
+  // (the next start does not compare it again, nor says so again)
+  at_link(data,"{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"home\":\"homes/p1\"}]}",fn(s : String) -> Unit { said.push(s) })
+  at_must(said.length() == 1 && kind_of(data + "/homes/p1/projects.kept") == "dir" && kind_of(data + "/homes/p1/projects.kept-2") == "","kept once")
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
@@ -119,6 +122,51 @@ test "told to stop, the homes no profile names are left whole for the next start
   link_left_homes(data, "{\"profiles\":[]}", fn() -> Bool { false }, quiet)
   at_must(at_linked(data, "left") && station_sys::read_dir(data + "/transcripts/claude/p").unwrap_or([]).length() == 20, "the next start links it")
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "told to stop once a home's directory is moved aside, the next start gathers what was written there meanwhile" (w : World) {
+  station_sys::set_world(w)
+  let data = at_scratch("transcripts-aside")
+  let quiet = fn(s : String) -> Unit { panic(s) }
+  let shared = data + "/transcripts/claude/p"
+  // (each kind of home, stopped at every place it asks at after the move; a turn that began before the link still writes)
+  for named in [true, false] {
+    let config = if named { "{\"profiles\":[{\"id\":\"h\",\"runtime\":\"claude\",\"home\":\"homes/h\"}]}" } else { "{\"profiles\":[]}" }
+    let dir = data + "/homes/h/projects"
+    let mut at = 0
+    let mut stopped = true
+    while stopped {
+      let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+      at_must(station_sys::mkdir_p(dir + "/p") && station_sys::write_file_atomic(dir + "/p/a.jsonl", "{}\n".to_bytes()), "made")
+      let mut asked = 0
+      let stop = fn() -> Bool {
+        if kind_of(dir) == "dir" { return false }
+        asked += 1
+        if asked == 1 { at_must(station_sys::write_file_atomic(dir + ".unshared/p/late.jsonl", "{}\n".to_bytes()), "written meanwhile") }
+        asked > at
+      }
+      if named { LinkedHomes::new().link(data, config, fn(_ : String) -> Unit { () }, stopped=stop) } else { link_left_homes(data, config, stop, fn(_ : String) -> Unit { () }) }
+      stopped = asked > at
+      at_must(at_linked(data, "h"), "linked before the stop")
+      if named { LinkedHomes::new().link(data, config, quiet) } else { link_left_homes(data, config, fn() -> Bool { false }, quiet) }
+      at_must(station_sys::read_dir(shared).unwrap_or([]).length() == 2 && kind_of(dir + ".unshared") == "", "every record, nothing aside, stopped at " + at.to_string())
+      at += 1
+    }
+    at_must(at > 3, "asked at each step")
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "a stop between moving a home's directory aside and its link is made good by the next start" (w : World) {
+  station_sys::set_world(w)
+  let data = at_scratch("transcripts-unlinked")
+  for home in ["named", "left"] {
+    let aside = data + "/homes/" + home + "/projects.unshared/p"
+    at_must(station_sys::mkdir_p(aside) && station_sys::write_file_atomic(aside + "/" + home + ".jsonl", "{}\n".to_bytes()), "moved aside, no link")
+  }
+  at_link(data, "{\"profiles\":[{\"id\":\"n\",\"runtime\":\"claude\",\"home\":\"homes/named\"}]}", fn(s : String) -> Unit { panic(s) })
+  at_must(at_linked(data, "named") && at_linked(data, "left") && station_sys::read_dir(data + "/transcripts/claude/p").unwrap_or([]).length() == 2, "both linked, both records")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
 test "a directory another thread is linking is left to it" (w : World) {
@@ -321,7 +369,8 @@ test "a record that grows as its old directory is taken away is not taken with i
       if stat_of(data + dir).is_some() { at_must((station_jobs::sys_fs().append_file)(data + dir, "late\n"), "written"); break }
     }
   }) {
-    let kept = at_text(data + "/homes/a/projects.unshared/p/s.jsonl")
+    // (kept as its own when it was seen, else still aside for the next start)
+    let kept = at_text(data + "/homes/a/projects.unshared/p/s.jsonl") + at_text(data + "/homes/a/projects.kept/p/s.jsonl")
     if !kept.contains("late") { panic("a line lost, written at " + at.to_string()) }
     if at_linked(data, "a") { aside += 1 }
     at_must(at_text(data + "/transcripts/claude/p/s.jsonl") == "1\n2\n3\n", "the shared one as it was")

@@ -66,6 +66,9 @@ pub fn realpath_err(path : String) -> Result[String, Int] {
 
 pub fn chmod(path : String, mode : Int) -> Bool { fs::set_permissions(require_world(), path, mode).is_ok() }
 pub fn rename(old_path : String, new_path : String) -> Bool { fs::rename(require_world(), old_path, new_path).is_ok() }
+/// Two entries of one filesystem change places in one step: each name has one of the two at every moment. False, with
+/// both as they were: one is missing, or this system or filesystem has no such step (Windows).
+pub fn rename_exchange(a : String, b : String) -> Bool { fs::rename_exchange(require_world(), a, b).is_ok() }
 pub fn read_dir(path : String) -> Option[Array[String]] {
   maybe(fs::read_dir_names_unsorted(require_world(), path))
 }

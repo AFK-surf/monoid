@@ -1,0 +1,110 @@
+/// What came in and the agent has not taken yet, in memory alone: a restart reads it again from what was taken.
+/// `tail` runs on to the room's end, for a message sent has to name the last one; what is held in memory stops at
+/// `HELD_MOST`, and the rest is read again once this is taken.
+
+import "link_agent"
+
+let HELD_MOST : Int = 2097152
+
+pub enum Item {
+  Said(link_agent::Message)
+  /// This many could not be read; the place after them.
+  Lost(Int, link_agent::Cursor)
+}
+
+pub struct Kept {
+  pub items : Array[Item]
+  mut bytes : Int
+  /// The end of the room as far as it was read, and of what `items` has: apart once memory ran out.
+  pub mut tail : link_agent::Cursor
+  pub mut held : link_agent::Cursor
+  pub events : Array[link_agent::RoomEvent]
+  /// How many of each the last reading showed: taken once the agent goes on.
+  mut shown : Int
+  mut shown_events : Int
+  /// Its member's agent was woken for what is unread, or is reading it.
+  pub mut rung : Bool
+}
+
+pub fn Kept::at(c : link_agent::Cursor) -> Kept {
+  Kept::{ items: [], bytes: 0, tail: c, held: c, events: [], shown: 0, shown_events: 0, rung: false }
+}
+
+fn same(a : link_agent::Cursor, b : link_agent::Cursor) -> Bool { a.seq == b.seq }
+
+/// Whether everything up to the room's end is in memory, so the next page may be too.
+pub fn Kept::holding(self : Kept) -> Bool { same(self.tail, self.held) && self.bytes < HELD_MOST }
+
+/// Whether memory ran out and `items` was taken since: read on from `held`.
+pub fn Kept::wants_more(self : Kept) -> Bool { !same(self.tail, self.held) && self.items.length() == 0 }
+
+pub fn Kept::full(self : Kept) -> Bool { self.bytes >= HELD_MOST }
+
+pub fn Kept::was_shown(self : Kept) -> Bool { self.shown > 0 || self.shown_events > 0 }
+
+pub fn Kept::take_in(self : Kept, page : link_agent::Page) -> Unit {
+  for m in page.messages {
+    if m.mine { continue }
+    self.items.push(Item::Said(m))
+    self.bytes += m.text.to_bytes().length() + 256
+  }
+  if page.unreadable > 0 { self.items.push(Item::Lost(page.unreadable, page.cursor)) }
+  self.held = page.cursor
+}
+
+pub fn Kept::unread(self : Kept) -> Bool { self.items.length() > self.shown || !same(self.tail, self.held) }
+
+/// The next reading: as many as fit, each with what `name` calls its writer.
+pub fn Kept::read(self : Kept, name : (String) -> String) -> (Array[(link_agent::RoomEvent, String)], Array[(link_agent::Message, String)], Int, Bool) {
+  let messages : Array[(link_agent::Message, String)] = []
+  let mut lost = 0
+  let mut size = 0
+  let mut n = 0
+  for it in self.items {
+    if size >= READING_MOST { break }
+    match it {
+      Said(m) => {
+        messages.push((m, if m.own_side { "" } else { name(m.user_id) }))
+        let long = m.text.to_bytes().length()
+        size += (if long > MESSAGE_SHOWN_MOST { MESSAGE_SHOWN_MOST } else { long }) + 200
+      }
+      Lost(k, _) => lost += k
+    }
+    n += 1
+  }
+  self.shown = n
+  self.shown_events = self.events.length()
+  let events : Array[(link_agent::RoomEvent, String)] = []
+  for e in self.events { events.push((e, if e.own_side { "" } else { name(e.user_id) })) }
+  (events, messages, lost, n < self.items.length() || !same(self.tail, self.held))
+}
+
+/// The agent went on after a reading: what it showed is taken. The place to read from after a restart, and the last
+/// entry of the room's log told.
+pub fn Kept::taken(self : Kept) -> (Option[link_agent::Cursor], Option[Int64]) {
+  let mut at : Option[link_agent::Cursor] = None
+  for i in 0..<self.shown {
+    match self.items[i] {
+      Said(m) => {
+        self.bytes -= m.text.to_bytes().length() + 256
+        at = Some(link_agent::Cursor::{ seq: m.seq, hash: m.hash })
+      }
+      Lost(_, c) => at = Some(c)
+    }
+  }
+  drop_first(self.items, self.shown)
+  // (none left: the messages of its own after the last shown are behind it too)
+  if self.items.length() == 0 { at = Some(self.held) }
+  let told = if self.shown_events > 0 { Some(self.events[self.shown_events - 1].roster_seq) } else { None }
+  drop_first(self.events, self.shown_events)
+  self.shown = 0
+  self.shown_events = 0
+  (at, told)
+}
+
+fn drop_first[T](xs : Array[T], n : Int) -> Unit {
+  if n <= 0 { return }
+  let left = xs.length() - n
+  for i in 0..<left { xs[i] = xs[i + n] }
+  for _ in 0..<n { let _ = xs.pop() }
+}

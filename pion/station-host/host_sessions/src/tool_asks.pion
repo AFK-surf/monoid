@@ -59,7 +59,7 @@ fn tool_json(raw : String) -> base_codec::Json {
 }
 
 // What the agent is told of `got`. A chat read whose attachments are still to be fetched asks for them on this thread.
-fn ToolAsk::told(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String]) -> Result[String,String] {
+fn ToolAsk::told(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String], reads~ : Option[IndexStop] = None) -> Result[String,String] {
   match self.answer {
     AnswerText => text_from_peer(got?)
     AnswerArchive(station) => match got {
@@ -69,7 +69,7 @@ fn ToolAsk::told(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String]) -> 
     AnswerTags => Ok(base_codec::json_stringify(tag_result(got?.json())))
     AnswerList(args) => remote_chat_list_text(got?,tool_json(args))
     AnswerSkill(named) => skill_told(named, match got { Ok(a) => Ok(a.json()); Err(e) => Err(e) })
-    AnswerRead(cloud,ws,station,chat,args) => read_peer_attachments(self.call,self.plane,tool_json(cloud),ws,station,chat,tool_json(args),got?)
+    AnswerRead(cloud,ws,station,chat,args) => read_peer_attachments(self.call,self.plane,tool_json(cloud),ws,station,chat,tool_json(args),got?,reads~)
     AnswerLeader(mode) => {
       let answer = got?
       remember_peer_leader(self.call,self.station,mode,answer.json())?
@@ -85,10 +85,10 @@ fn ToolAsk::told(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String]) -> 
 }
 
 // The tool's next step, of its answer `got`; `stopping`: nothing more is asked.
-fn ToolAsk::next(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String], stopping~ : Bool = false) -> ToolStep {
+fn ToolAsk::next(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String], stopping~ : Bool = false, reads~ : Option[IndexStop] = None) -> ToolStep {
   match (self.answer, got) {
     (AnswerOpened(opening), Ok(a)) => opening.next(self.call,self.plane,a.json(),stopping)
-    _ => ToolSaid(self.told(got))
+    _ => ToolSaid(self.told(got,reads~))
   }
 }
 

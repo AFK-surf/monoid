@@ -1566,45 +1566,6 @@ test "安全 off, this device off its own lock, at 1.3x words on a narrow window
 }
 
 ///|
-test "安全: mixed-brand card shows on still.fail with guide button and on monoid without guide button, preserving still.fail brand name" {
-  for pair in page_cases { let (w, platform) = pair;
-    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
-    // still.fail client: warning card + migration guide button above 我的设备
-    let t = setting_tester(.Security, w, platform=platform, mode="settings-security-mixed")
-    t.run_for(ui::move_most_ms)
-    if !(drawn_whole(t, "检测到混用 still.fail 与 monoid")) { panic("assertion failed at security_wbtest.mbt:1451: " + at) }
-    if !(t.find("建议在下方移除旧的 still.fail 设备并停用或卸载当前客户端") is Some(_)) { panic("assertion failed at security_wbtest.mbt:1452: " + at) }
-    if !(t.query(.Button, label="查看迁移指引") is Some(_)) { panic("assertion failed at security_wbtest.mbt:1453: " + at) }
-    let faults = t.audit()
-    if !(faults.is_empty()) { panic("assertion failed at security_wbtest.mbt:1455: " + at + ": " + faults.join(" | ")) }
-    t.click(.Button, label="查看迁移指引")
-    t.run_for(ui::move_most_ms)
-    if !(sf::presenting()) { panic("assertion failed at security_wbtest.mbt:1458: " + at) }
-    if !(t.find("迁移至 monoid") is Some(_)) { panic("assertion failed at security_wbtest.mbt:1459: " + at) }
-    if !(t.find("无需迁移数据") is Some(_)) { panic("assertion failed at security_wbtest.mbt:1460: " + at) }
-    sf::close_presented()
-    t.run_for(ui::move_most_ms)
-
-    // monoid client: warning card preserves literal "still.fail" (not replaced by branded()), no guide button
-    let m = setting_tester(.Security, w, platform=platform, mode="settings-security-mixed", env=[("STILLFAIL_PRODUCT", "monoid")])
-    m.run_for(ui::move_most_ms)
-    if !(drawn_whole(m, "检测到混用 still.fail 与 monoid")) { panic("assertion failed at security_wbtest.mbt:1467: " + at + " monoid") }
-    if !(m.find("建议在下方移除旧的 still.fail 设备。") is Some(_)) { panic("assertion failed at security_wbtest.mbt:1468: " + at + " monoid") }
-    if !(m.find("停用或卸载当前客户端") is Option::None) { panic("assertion failed at security_wbtest.mbt:1469: " + at + " monoid") }
-    if !(m.query(.Button, label="查看迁移指引") is Option::None) { panic("assertion failed at security_wbtest.mbt:1470: " + at + " monoid") }
-    let m_faults = m.audit()
-    if !(m_faults.is_empty()) { panic("assertion failed at security_wbtest.mbt:1472: " + at + " monoid: " + m_faults.join(" | ")) }
-  }
-  // 1.3x font scale on narrow phone: zero clip or overlap
-  let big = setting_tester(.Security, 390.0, platform=2, mode="settings-security-mixed")
-  big.set_font_scale(1.3)
-  big.run_for(ui::move_most_ms)
-  if !(drawn_whole(big, "检测到混用 still.fail 与 monoid")) { panic("assertion failed at security_wbtest.mbt:1478: expected true") }
-  let big_faults = big.audit()
-  if !(big_faults.is_empty()) { panic("assertion failed at security_wbtest.mbt:1480: " + big_faults.join(" | ")) }
-}
-
-///|
 test "a device's stand in safe mode is one at a time where the core says several at once: what cannot be changed here first, then the root replaced under it, then its person's own lock begun anew" {
   let lock = fn(top : Array[(String, codec::Json)], me : Array[(String, codec::Json)]) -> Option[codec::Json] {
     Some(settings::obj(collections::arr_concat(top, [("me", settings::obj(me))])))

@@ -39,10 +39,7 @@ struct Rows {
 
 ///|
 fn chat_rows_reset() -> Unit {
-  match row_primed.v {
-    Some(reader) => { row_primed.v = Option::None; reader.cancel() }
-    Option::None => ()
-  }
+  chat_ahead_let_go()
   row_held.v = (0, false)
   row_left.v = ("", false)
   row_left_said.set("")
@@ -113,7 +110,13 @@ fn unprime(src : sfbase::Source, r : sfbase::ChatRef, reader : Option[sfbase::To
 // moved to 00_init_order.pion: row_held
 
 ///|
-// moved to 00_init_order.pion: row_primed
+/// What the last finger on a chat's row reads ahead, or is about to, let go of at once: another row pressed. A chat
+/// opened has it already, and keeps it. (The app put away calls the finger off itself: the row's `up`.)
+fn chat_ahead_let_go() -> Unit {
+  let let_go = chat_ahead_now.v
+  chat_ahead_now.v = fn() { }
+  let_go()
+}
 
 ///|
 /// The chats a chat's agent made (ChatView `opened`) as a menu's items (its info's next menu): each its title (已归档

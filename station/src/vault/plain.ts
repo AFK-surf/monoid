@@ -1,10 +1,12 @@
 // The library not locked ( 不加锁的库): in a workspace without security mode, a person's secrets kept on
 // this station as they are, in plain text, beside the profiles' keys in config.json. Nothing here is encrypted: who
-// may read an item is only who it is (its owner, by the email the cloud's credential says), and the agents of the
+// may read an item is only who it is (its owner, by their account: plain-accounts.ts, `owner` the name its library
+// stands under), and the agents of the
 // station could read the database. What it gives is the same way of using them as the vault's (a request, its card,
 // the owner's decision, the proxy), and that their values stay out of the files agents read. Once security mode is on,
 // nothing is written here but deletions: the owner's app moves each item into their encrypted vault (`vault.migrate`).
 import type { DatabaseSync } from "node:sqlite";
+import { PlainAccounts, type SeenAccounts } from "./plain-accounts.ts";
 import { ABOUT_MOST, type Kind, type Listing, type Mode, type Scope, SCOPES, browserListingOk } from "./crypto.ts";
 
 /// The id a plain library goes by where a vault's would (requests, the core's topics).
@@ -102,6 +104,8 @@ export function plainOk(prev: PlainItem | null, next: PlainItem, owner: string):
 
 export class PlainStore {
   readonly #db: DatabaseSync;
+  /// Whose each library is.
+  readonly accounts: PlainAccounts;
   #itemRead: ReturnType<DatabaseSync["prepare"]> | undefined;
   #lastsRead: ReturnType<DatabaseSync["prepare"]> | undefined;
   readonly #listeners = new Set<(ws: string) => void>();
@@ -111,6 +115,7 @@ export class PlainStore {
   constructor(db: DatabaseSync) {
     this.#db = db;
     db.exec(SCHEMA);
+    this.accounts = new PlainAccounts(db, (ws) => this.#notify(ws));
   }
 
   /// Notifies `f` whenever a plain item or lasts limit in workspace `ws` changes.
@@ -195,9 +200,10 @@ export class PlainStore {
 
 const made = new WeakMap<DatabaseSync, PlainStore>();
 
-/// The plain store of a database: one per database, whoever asks.
-export function plainStore(db: DatabaseSync): PlainStore {
+/// The plain store of a database: one per database, whoever asks. `seen`: the accounts the station saw (`PlainAccounts.seen`).
+export function plainStore(db: DatabaseSync, seen?: SeenAccounts): PlainStore {
   let s = made.get(db);
   if (!s) made.set(db, (s = new PlainStore(db)));
+  if (seen !== undefined) s.accounts.seen = seen;
   return s;
 }

@@ -10,7 +10,9 @@ fn plain_db() -> sql_db::Db {
 fn alice() -> Member { Member::{ sub: "alice", email: "Alice@Example.com", workspace: "w1", role: "member", device: "d", lock_base: None, lock_proof: None } }
 
 fn route(db : sql_db::Db, m : Member, method : String, rest : String, query : Array[(String, String)], raw : String, locked : Bool, told : Array[VaultTold]) -> (Int, String) {
-  match plain_route(db, m, method, rest, query, raw, locked, fn(t : VaultTold) -> Unit { told.push(t) }) {
+  // (the library its account's, as `plain_library_of` leaves it)
+  let library = match plain_library_of(db, "", m.workspace, m.sub, m.email) { Ok(name) => name; Err(_) => panic("no library") }
+  match plain_route(db, m, library, method, rest, query, raw, locked, fn(t : VaultTold) -> Unit { told.push(t) }) {
     Some(a) => a
     None => panic("not a plain route: " + method + " " + rest)
   }
@@ -30,7 +32,7 @@ test "PUT vault/plain keeps an owner's versions in order, shown without fields, 
   // (`{...o, ws, owner}`: the owner lowered, no fields told)
   debug_assert(b1 == "{\"item\":{\"id\":\"i_01HZZZZZZZZZZZZZZZZZZZZZZZ\",\"version\":0,\"kind\":\"token\",\"name\":\"GitHub\",\"notes\":\"\",\"at\":10,\"ws\":\"w1\",\"owner\":\"alice@example.com\"}}", b1)
   debug_assert(told.length() == 1 && told[0].name == "vault-plain" && told[0].key == "vault-plain\u{0}i_01HZZZZZZZZZZZZZZZZZZZZZZZ", "told its owner")
-  debug_assert(base_codec::json_stringify(told[0].to) == "{\"workspace\":\"w1\",\"email\":\"alice@example.com\"}", "to the owner")
+  debug_assert(base_codec::json_stringify(told[0].to) == "{\"workspace\":\"w1\",\"subs\":[\"alice\"]}", "to the owner")
   let (s2, b2) = route(db, alice(), "GET", "/plain/item", [("id", "i_01HZZZZZZZZZZZZZZZZZZZZZZZ")], "", false, told)
   debug_assert(s2 == 200 && b2.contains("\"fields\":{\"value\":\"ghp_x\"}"), b2)
   let bob = Member::{ sub: "bob", email: "bob@example.com", workspace: "w1", role: "member", device: "d", lock_base: None, lock_proof: None }

@@ -110,7 +110,7 @@ test "cloud upkeep reuses cursor anchors and receipt scopes" (w : World) {
   let done = live_ok(cloud.upkeep(db, now))
   debug_assert(reads == 1 && done.sealed == 0 && done.evicted == 0, "50 settled and one stale, reads " + reads.to_string())
   debug_assert(live_ok(cloud.seal_groups(db, ["s1","s2"])) == 0, "fresh legacy and scoped receipts")
-  match cloud.scan_status(db, "s51", targets, now, 15) { CloudScan::Seal => (); _ => panic("wrong scope must seal") }
+  match cloud.scan_status(db, "s51", targets, "ws", now, 15) { CloudScan::Seal => (); _ => panic("wrong scope must seal") }
   db.set_query_observer(None)
   debug_assert(redundant == 0, "redundant reads " + redundant.to_string())
   db.close()

@@ -390,20 +390,38 @@ fn slack_verify(w : World, data : String, asker : Asker, input : base_codec::Jso
 }
 
 // POST /slack/config-tokens: a Slack workspace the station makes apps in, by its configuration token's refresh token.
-fn add_config_token(w : World, data : String, asker : Asker, input : base_codec::Json) -> Result[Answered,Refusal] {
+// The pair Slack gives for it is kept first, as that token is spent; whose it is, asked after, is added to it.
+fn add_config_token(w : World, data : String, asker : Asker, input : base_codec::Json, leaving~ : RenewalStop = STATION_RENEWALS) -> Result[Answered,Refusal] {
   let refresh = jtext(prop(input,"refreshToken")).trim()
   if !refresh.starts_with("xoxe-") { return Err(refusal(400,asker.tr("station.slackApp.badRefreshToken",[]))) }
-  let (access,next,expires,team) = match rotate_config_token(w,refresh) {
-    Ok(t) => t
+  let by = asker.id()
+  let keep = fn(access : String, next : String, expires : Int64, team : String) -> Result[(String,String,String),Refusal] {
+    let made = base_codec::json_obj([("accessToken",base_codec::json_str(access)),("refreshToken",base_codec::json_str(next)),("expiresAt",base_codec::json_num(expires.to_double())),("teamId",base_codec::json_str(team)),("by",base_codec::json_str(by))])
+    edit_config(w,data,fn(cfg : Array[(String,base_codec::Json)]) -> Result[Bool,Refusal] {
+      base_codec::json_obj_set(cfg,"slackConfigTokens",upsert_token(prop(base_codec::json_obj(cfg),"slackConfigTokens"),made))
+      Ok(true)
+    })?
+    Ok((access,next,team))
+  }
+  let (access,next,team) = match rotate_config_token(w,refresh,slack_app_api(w),keep,leaving~) {
+    Ok(kept) => kept?
     Err(e) => return Err(refusal(400,asker.tr("station.slackApp.tokenRefused",[("error",match e { Said(m,c,d) => m + ": " + c + (if d is Null { "" } else { " " + base_codec::json_stringify(d) }); other => slack_error(asker.words,other) })])))
   }
   let owner = owner_of_config_token(w,access)
-  let made : Array[(String,base_codec::Json)] = [("accessToken",base_codec::json_str(access)),("refreshToken",base_codec::json_str(next)),("expiresAt",base_codec::json_num(expires.to_double())),("teamId",base_codec::json_str(team)),("by",base_codec::json_str(asker.id()))]
-  if !(owner is Null) { made.push(("owner",owner)) }
-  edit_config(w,data,fn(cfg : Array[(String,base_codec::Json)]) -> Result[Bool,Refusal] {
-    base_codec::json_obj_set(cfg,"slackConfigTokens",upsert_token(prop(base_codec::json_obj(cfg),"slackConfigTokens"),base_codec::json_obj(made)))
-    Ok(true)
-  })?
+  if !(owner is Null) {
+    edit_config(w,data,fn(cfg : Array[(String,base_codec::Json)]) -> Result[Bool,Refusal] {
+      let mut found = false
+      let list : Array[base_codec::Json] = []
+      let had = match prop(base_codec::json_obj(cfg),"slackConfigTokens") { Arr(ts) => ts; _ => [] }
+      for t in had {
+        let it = field(t,"by") == by && field(t,"teamId") == team && field(t,"refreshToken") == next
+        if it { found = true }
+        list.push(if it { with_key(t,"owner",owner) } else { t })
+      }
+      if found { base_codec::json_obj_set(cfg,"slackConfigTokens",base_codec::json_arr(list)) }
+      Ok(found)
+    })?
+  }
   Ok(route_answer(base_codec::json_obj([("teamId",base_codec::json_str(team))]),"overview",true))
 }
 

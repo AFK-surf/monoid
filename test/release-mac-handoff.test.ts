@@ -27,8 +27,8 @@ test("desktop signs still.fail's and monoid's beta Mac apps on one macos-26 Mac 
   assert.ok(desktop, "desktop job is present");
   assert.ok(monoidDesktopPut, "monoid-desktop-put job is present");
   assert.equal(/^  monoid-desktop:\n/m.test(workflow), false, "no second hosted Mac job queued for monoid's Mac app");
-  assert.equal(workflow.match(/^\s+runs-on: macos-26\n[\s\S]*?release-desktop/gm)?.length ?? 0, 1,
-    "one macos-26 job signs the beta Mac apps");
+  const signers = workflow.split(/^(?=  [\w-]+:\n)/m).filter((job) => /^ {4}runs-on: macos-26$/m.test(job) && job.includes("release-desktop"));
+  assert.deepEqual(signers.map((job) => /[\w-]+/.exec(job)![0]), ["desktop"], "one macos-26 job signs the beta Mac apps");
   assert.equal(/needs\.monoid-desktop\b(?!-)/.test(workflow), false, "nothing waits on a monoid-desktop job");
   // The run's timing is measured after it ends, of every job it ran, monoid-desktop-put's too (pipeline-after.yml).
   assert.equal(/^  timing:\n/m.test(workflow), false, "timing is not a job of the pipeline");

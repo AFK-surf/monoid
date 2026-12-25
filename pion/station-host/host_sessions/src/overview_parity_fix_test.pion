@@ -219,7 +219,7 @@ test "b2(F-13): overview.copies exposes full contract to both admins and non-adm
   let old_st = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   b2_write_json(
     data + "/config.json",
-    "{\"backup\":{\"s3\":[{\"id\":\"r2\",\"name\":\"R2\",\"endpoint\":\"https://r2.example.com\",\"region\":\"auto\",\"bucket\":\"bk-test\",\"accessKeyId\":\"AKIA1234\",\"secretAccessKey\":\"secret\",\"encryptionKey\":\"" + old_st + "\"}]}}",
+    "{\"backup\":{\"s3\":[{\"id\":\"r2\",\"name\":\"R2\",\"endpoint\":\"https://r2.example.com\",\"region\":\"auto\",\"bucket\":\"bk-test\",\"accessKeyId\":\"AKIA1234\",\"secretAccessKey\":\"secret\",\"encryptionKey\":\"" + old_st + "\"}]},\"workspaceBackups\":{\"owners\":{\"r2\":\"w1\"}}}",
   )
   b2_write_json(data + "/replica/formerly.json", "[\"" + old_st + "\"]")
   b2_write_json(

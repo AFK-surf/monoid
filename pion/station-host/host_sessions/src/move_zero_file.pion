@@ -38,7 +38,7 @@ fn check_remote_zero_file_open_cap(
         return Err(move_words(lang, "station.move.offThere", [("station", at_name)]))
       }
       if !(prop(open, "moveFilesWithout") is Bool(true)) {
-        return Err("Update station " + at_name + " to move a chat without its files, or pass files: \"with\" to move them too")
+        return Err(move_words(lang, "station.move.why.lightOldThere", [("station", at_name)]))
       }
       Ok(())
     }
@@ -197,13 +197,6 @@ fn send_zero_file_handoff_to_actor(
   }
 }
 
-/// Why the hand-over did not go, as its station says it: one word another station tells by (never changed) is said in
-/// people's words.
-fn light_failed_words(lang : host_upkeep::Words, why : String) -> String {
-  if why.contains(NO_ACCOUNT_THERE) { return move_words(lang, "station.refused.chat.noAccountThere", []) }
-  move_words(lang, "station.move.why.lightFailed", [("why", why)])
-}
-
 /// The light move of chat `item` itself, preserving an `Unknown` outcome when timeout/stop
 /// occurs after dispatch without a reply and without confirmed source commit.
 fn run_light_move_outcome(
@@ -228,10 +221,10 @@ fn run_light_move_outcome(
   let out = match sent {
     Failed(_) if stopping() && !left() => LightMoveOutcome::Stopped
     Replied(rep) => match light_move_error(rep) {
-      Some(e) => if stopping() && !left() { LightMoveOutcome::Stopped } else { LightMoveOutcome::Failed(light_failed_words(lang, e)) }
+      Some(e) => if stopping() && !left() { LightMoveOutcome::Stopped } else { LightMoveOutcome::Failed(light_failed(lang, e)) }
       None => LightMoveOutcome::Moved
     }
-    Failed(e) => if left() { LightMoveOutcome::Moved } else { LightMoveOutcome::Failed(light_failed_words(lang, e)) }
+    Failed(e) => if left() { LightMoveOutcome::Moved } else { LightMoveOutcome::Failed(light_failed(lang, e)) }
     Unknown(e) => if left() { LightMoveOutcome::Moved } else { LightMoveOutcome::Unknown(e) }
   }
   release()

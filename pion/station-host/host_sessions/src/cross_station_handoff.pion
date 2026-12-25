@@ -451,7 +451,7 @@ fn handoff_is_locally_exhausted(
   if pinned || parse_session_profiles(row).length() > 0 { return false }
   let model = optional(text_column(row, "model"))
   let ws = optional(text_column(row, "ws"))
-  let snap = Some(ProfileStatusSnapshot::load(db))
+  let snap = Some(owner.failover.pass_status.load(db))
   let among = workspace_runtime_candidates(w_opt, db, cfg, owner.data, rt, ws, home, snap~, console_only=is_console_only_mode(owner.borrow.share))
   // (an account that keeps the chat's model out runs it only as the pool's last resort (`fits_model`): it is no account
   // for this chat here, neither its own nor one to fall back on, whatever keeps the others from it (spent, signed

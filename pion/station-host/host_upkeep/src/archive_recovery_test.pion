@@ -6,20 +6,20 @@ import "station_store"
 
 fn removal_settings(rig : CaRig, targets : Array[station_replica::NormalizedS3Target]) -> (Array[station_replica::NormalizedS3Target],String) -> (Int,Int) {
   let cfg = (rig.cloud().cfg.backup)()
-  let fields = [("backup",backup_raw(station_replica::NormalizedBackupConfig::{..cfg,s3:targets}))]
+  let fields = [("backup",station_replica::backup_raw(station_replica::NormalizedBackupConfig::{..cfg,s3:targets}))]
   let mut token = ""
   fn(next,force) {
     let items : Array[base_codec::Json] = []
-    for target in next { items.push(s3_target_raw(target)) }
+    for target in next { items.push(station_replica::s3_target_raw(target)) }
     let body = [("s3",base_codec::json_arr(items))]
     if force!="" { body.push(("forceRemovePending",match base_codec::json_parse(force) { Ok(v) => v; Err(e) => panic(e) })) }
     if token!="" && force=="true" { body.push(("forceRemoveToken",base_codec::json_str(token))) }
-    match change_backup(rig.root,fields,base_codec::json_obj(body),true) {
+    match change_backup(rig.root,fields,base_codec::json_obj(body),"ws","ws") {
       Ok(_) => (200,0)
       Err(ArchiveHeld(_,held)) => (409,held)
       Err(CleanupPending(_,_,t)) => { token=t; (409,0) }
       Err(Conflict(_)) => (409,0)
-      Err(TargetsHomeOnly) => (403,0)
+      Err(HeldOthers(_,held,_)) => (409,held)
       Err(Invalid(_)) => (400,0)
     }
   }
@@ -154,9 +154,9 @@ test "receipt pass migrates an older store and retains work after forced removal
   for name in ["one","two"] { old_enqueue(rig,old_fixture(rig,cat,name,[])) }
   let put = removal_settings(rig,[t,alias])
   debug_assert(put([alias],"")== (200,0),"keep one physical route")
-  let fields = [("backup",backup_raw(station_replica::NormalizedBackupConfig::{..(rig.cloud().cfg.backup)(),s3:[alias]}))]
+  let fields = [("backup",station_replica::backup_raw(station_replica::NormalizedBackupConfig::{..(rig.cloud().cfg.backup)(),s3:[alias]}))]
   let empty = base_codec::json_obj([("s3",base_codec::json_arr([]))])
-  match change_backup(rig.root,fields,empty,true) {
+  match change_backup(rig.root,fields,empty,"ws","ws") {
     Err(CleanupPending(_,p,_)) => debug_assert(p.deletes==2 && p.legacy==1 && p.compaction==0,"counts")
     _ => panic("expected pending cleanup")
   }
@@ -333,25 +333,25 @@ test "receipt pass binds confirmation to both the old and removed targets" (w : 
   let cfg = (rig.cloud().cfg.backup)()
   let a = cfg.s3[0]
   let c = station_replica::NormalizedS3Target::{..a,id:"other",bucket:"other"}
-  let fields = [("backup",backup_raw(cfg))]
+  let fields = [("backup",station_replica::backup_raw(cfg))]
   let pending = fn(t : station_replica::NormalizedS3Target) {
     live_ok(catalog_sql(station_store::cloud_delete_queue_enqueue_one(rig.db,t.id,"ws",CA_ORIGIN,"gone","","","","","",1L,target_scope=delete_target_scope(t))))
   }
   let put = fn(targets : Array[station_replica::NormalizedS3Target],force : Bool,token : Option[base_codec::Json]) -> (Int,Int,String) {
     let items : Array[base_codec::Json] = []
-    for t in targets { items.push(s3_target_raw(t)) }
+    for t in targets { items.push(station_replica::s3_target_raw(t)) }
     let request = [("s3",base_codec::json_arr(items)),("forceRemovePending",base_codec::json_bool(force))]
     if let Some(v) = token { request.push(("forceRemoveToken",v)) }
-    match change_backup(rig.root,fields,base_codec::json_obj(request),true) {
+    match change_backup(rig.root,fields,base_codec::json_obj(request),"ws","ws") {
       Ok(_) => (200,0,"")
       Err(CleanupPending(_,p,t)) => (409,p.deletes,t)
       Err(ArchiveHeld(_,held)) => (409,held,"held")
       Err(Conflict(_)) => (409,0,"")
-      Err(TargetsHomeOnly) => (403,0,"")
+      Err(HeldOthers(_,held,why)) => (409,held,why)
       Err(Invalid(_)) => (400,0,"")
     }
   }
-  let saved = fn() -> Array[(String,String)] { backup_bindings(station_replica::read_backup_config(base_codec::json_obj(fields))) }
+  let saved = fn() -> Array[(String,String)] { backup_bindings(station_replica::read_backup_config(base_codec::json_obj(fields),home="ws")) }
   pending(a)
   let first = put([],false,None)
   let t1 = Some(base_codec::json_str(first.2))
@@ -389,15 +389,15 @@ test "receipt pass refuses a stale confirmation even after cleanup finishes" (w 
   let cfg = (rig.cloud().cfg.backup)()
   let a = cfg.s3[0]
   let c = station_replica::NormalizedS3Target::{..a,id:"other",bucket:"other"}
-  let fields = [("backup",backup_raw(cfg))]
-  let put = fn(body : Array[(String,base_codec::Json)]) -> Result[base_codec::Json,BackupRefusal] { change_backup(rig.root,fields,base_codec::json_obj(body),true) }
+  let fields = [("backup",station_replica::backup_raw(cfg))]
+  let put = fn(body : Array[(String,base_codec::Json)]) -> Result[base_codec::Json,BackupRefusal] { change_backup(rig.root,fields,base_codec::json_obj(body),"ws","ws") }
   live_ok(catalog_sql(station_store::cloud_delete_queue_enqueue_one(rig.db,a.id,"ws",CA_ORIGIN,"gone","","","","","",1L,target_scope=delete_target_scope(a))))
   let clear = ("s3",base_codec::json_arr([]))
   let token = match put([clear]) {
     Err(CleanupPending(_,p,t)) => { debug_assert(p.deletes==1,"A pending"); t }
     _ => panic("missing confirmation")
   }
-  debug_assert(put([("s3",base_codec::json_arr([s3_target_raw(a),s3_target_raw(c)]))]).is_ok(),"another editor adds C")
+  debug_assert(put([("s3",base_codec::json_arr([station_replica::s3_target_raw(a),station_replica::s3_target_raw(c)]))]).is_ok(),"another editor adds C")
   let both = base_codec::json_stringify(base_codec::json_obj(fields))
   let confirm = ("forceRemovePending",base_codec::json_bool(true))
   let stale = ("forceRemoveToken",base_codec::json_str(token))
@@ -419,64 +419,75 @@ test "receipt pass checks the expected S3 version before applying the update" (w
   station_sys::set_world(w)
   let rig = CaRig::new()
   let cfg = (rig.cloud().cfg.backup)()
-  let fields = [("backup",backup_raw(cfg))]
+  let fields = [("backup",station_replica::backup_raw(cfg))]
   let initial = base_codec::json_stringify(base_codec::json_obj(fields))
   let stale = ("expectedS3Version",base_codec::json_str("bf04031818c9d8a9161a8d7d9e3db79c20cbb2ada4abae260f95fd9c5783d725"))
   let clear = ("s3",base_codec::json_arr([]))
-  debug_assert(change_backup(rig.root,fields,base_codec::json_obj([stale,clear]),true) is Err(Conflict("Backup settings changed. Reload and try again.")),"stale deletion")
-  debug_assert(change_backup(rig.root,fields,base_codec::json_obj([stale,("s3",base_codec::json_null())]),true) is Err(Conflict(_)),"before target validation")
+  debug_assert(change_backup(rig.root,fields,base_codec::json_obj([stale,clear]),"ws","ws") is Err(Conflict("Backup settings changed. Reload and try again.")),"stale deletion")
+  debug_assert(change_backup(rig.root,fields,base_codec::json_obj([stale,("s3",base_codec::json_null())]),"ws","ws") is Err(Conflict(_)),"before target validation")
   for value in [base_codec::json_null(),base_codec::json_int(1),base_codec::json_bool(false)] {
     let request = base_codec::json_obj([("expectedS3Version",value),clear])
-    debug_assert(change_backup(rig.root,fields,request,true) is Err(Invalid("Set expectedS3Version to a string.")),"version type")
+    debug_assert(change_backup(rig.root,fields,request,"ws","ws") is Err(Invalid("Set expectedS3Version to a string.")),"version type")
   }
   debug_assert(base_codec::json_stringify(base_codec::json_obj(fields))==initial,"no write")
-  debug_assert(change_backup(rig.root,fields,base_codec::json_obj([clear]),true).is_ok(),"old client without a version")
+  debug_assert(change_backup(rig.root,fields,base_codec::json_obj([clear]),"ws","ws").is_ok(),"old client without a version")
   rig.db.close()
   ca_cleanup(rig.root)
 }
 
-test "a joined workspace saves the switches and never the S3 targets" (w : World) {
+test "a workspace saves its own targets alone, and another's stay as they are" (w : World) {
   station_sys::set_world(w)
   let rig = CaRig::new()
   let cfg = (rig.cloud().cfg.backup)()
   let a = cfg.s3[0]
   let c = station_replica::NormalizedS3Target::{..a,id:"other",bucket:"other"}
-  let two = station_replica::NormalizedBackupConfig::{..cfg,s3:[a,c]}
-  let fields = [("backup",backup_raw(two))]
-  let put = fn(body : Array[(String,base_codec::Json)],home : Bool) -> Result[base_codec::Json,BackupRefusal] { change_backup(rig.root,fields,base_codec::json_obj(body),home) }
+  let fields = [("backup",station_replica::backup_raw(cfg))]
+  let put = fn(body : Array[(String,base_codec::Json)],ws : String) -> Result[base_codec::Json,BackupRefusal] { change_backup(rig.root,fields,base_codec::json_obj(body),ws,"ws") }
   let s3 = fn(targets : Array[station_replica::NormalizedS3Target]) -> (String,base_codec::Json) {
     let rows : Array[base_codec::Json] = []
-    for t in targets { rows.push(s3_target_raw(t)) }
+    for t in targets { rows.push(station_replica::s3_target_raw(t)) }
     ("s3",base_codec::json_arr(rows))
   }
-  let saved = fn() -> station_replica::NormalizedBackupConfig { station_replica::read_backup_config(base_codec::json_obj(fields)) }
-  let version = s3_config_version(saved().s3)
+  let saved = fn(ws : String) -> Array[(String,Bool)] {
+    let out : Array[(String,Bool)] = []
+    for t in station_replica::own_targets(station_replica::read_backup_config(base_codec::json_obj(fields),home="ws").s3,ws) { out.push((t.id,t.legacy)) }
+    out
+  }
   let accept = fn(on : Bool) -> (String,base_codec::Json) { ("acceptOthers",base_codec::json_bool(on)) }
-  if put([accept(false)],false).is_err() || saved().accept_others { panic("a switch alone is saved") }
-  if put([s3([a,c]),accept(true),("uploadMbps",base_codec::json_int(3))],false).is_err() || !saved().accept_others { panic("the targets given back as they are pass") }
-  if s3_config_version(saved().s3) != version { panic("the targets stay as they were") }
+  if put([accept(false)],"joined").is_err() { panic("a switch alone is saved") }
+  if put([s3([c]),accept(true)],"joined").is_err() { panic("it sets one of its own") }
+  if saved("joined") != [("other",false)] || saved("ws") != [(a.id,true)] { panic("each has its own") }
+  // (a station from before reads `backup.s3` alone, and would send every workspace's chats to what is there)
+  if base_codec::json_stringify(fields[0].1).contains("\"other\"") { panic("another workspace's target is kept apart") }
+  if !(put([s3([station_replica::NormalizedS3Target::{..a,name:"Taken"}])],"joined") is Err(Invalid("duplicate s3 target id: r2"))) { panic("nor is another's taken by its id") }
+  if put([s3([])],"joined").is_err() || saved("joined").length() != 0 || saved("ws") != [(a.id,true)] { panic("it takes out its own alone") }
+  // What another workspace let go there keeps the target as it is, whatever its owner changes, and only how many is said.
+  let r = old_fixture(rig,old_catalog(rig),"cold",[])
+  debug_assert(live_ok(catalog_sql(station_store::put_cloud_receipt_if(rig.db,station_store::CloudReceipt::{..r,ws:"joined"},fn(_){true},target_scope=delete_target_scope(a)))),"its archive")
   let before = base_codec::json_stringify(base_codec::json_obj(fields))
-  let d = station_replica::NormalizedS3Target::{..a,id:"third",bucket:"third"}
-  let moved = station_replica::NormalizedS3Target::{..a,bucket:"elsewhere"}
-  for targets in [[a,c,d],[a],[],[moved,c],[c,a]] {
-    match put([s3(targets),accept(false)],false) {
-      Err(TargetsHomeOnly) => ()
-      _ => panic("the targets are the home workspace's")
+  let elsewhere = [
+    station_replica::NormalizedS3Target::{..a,bucket:"elsewhere"},
+    station_replica::NormalizedS3Target::{..a,prefix:"elsewhere"},
+    station_replica::NormalizedS3Target::{..a,encryption_key:rep("ab",32)},
+    station_replica::NormalizedS3Target::{..a,endpoint:"https://elsewhere.example.com"},
+  ]
+  for next in [[],[elsewhere[0]],[elsewhere[1]],[elsewhere[2]],[elsewhere[3]],[c]] {
+    match put([s3(next)],"ws") {
+      Err(HeldOthers(words,1,code)) if code == HELD_OTHERS => if words.contains("joined") || words.contains("cold") { panic(words) }
+      _ => panic("others are read from it yet")
     }
-    if base_codec::json_stringify(base_codec::json_obj(fields)) != before { panic("nothing half saved") }
   }
-  match put([("forceRemovePending",base_codec::json_bool(true))],false) {
-    Err(TargetsHomeOnly) => ()
-    _ => panic("a removal is confirmed by the home workspace")
-  }
-  if put([s3([a,c,d]),accept(false)],true).is_err() || saved().s3.length() != 3 { panic("the home workspace adds one") }
+  // (another secret for it is taken only once it was tried there)
+  if !(put([s3([station_replica::NormalizedS3Target::{..a,secret_access_key:"another"}])],"ws") is Err(Conflict(_))) { panic("an untried secret") }
+  if base_codec::json_stringify(base_codec::json_obj(fields)) != before { panic("nothing half saved") }
+  if put([s3([station_replica::NormalizedS3Target::{..a,name:"Renamed"}])],"ws").is_err() { panic("its name moves nothing") }
   rig.db.close()
   ca_cleanup(rig.root)
 }
 
 fn versioned_targets(targets : Array[station_replica::NormalizedS3Target], version : String, token : String = "") -> base_codec::Json {
   let rows : Array[base_codec::Json] = []
-  for target in targets { rows.push(s3_target_raw(target)) }
+  for target in targets { rows.push(station_replica::s3_target_raw(target)) }
   let request = [("s3",base_codec::json_arr(rows)),("expectedS3Version",base_codec::json_str(version))]
   if token!="" {
     request.push(("forceRemovePending",base_codec::json_bool(true)))
@@ -495,17 +506,17 @@ test "receipt pass keeps a concurrent target across stale edits, additions and r
   let edit = station_replica::NormalizedS3Target::{..a,name:"Edited"}
   let old = s3_config_version(cfg.s3)
   for pending in [false,true] {
-    let fields = [("backup",backup_raw(cfg))]
-    let put = fn(body : base_codec::Json) -> Result[base_codec::Json,BackupRefusal] { change_backup(rig.root,fields,body,true) }
-    let saved = fn() -> station_replica::NormalizedBackupConfig { station_replica::read_backup_config(base_codec::json_obj(fields)) }
+    let fields = [("backup",station_replica::backup_raw(cfg))]
+    let put = fn(body : base_codec::Json) -> Result[base_codec::Json,BackupRefusal] { change_backup(rig.root,fields,body,"ws","ws") }
+    let saved = fn() -> station_replica::NormalizedBackupConfig { station_replica::read_backup_config(base_codec::json_obj(fields),home="ws") }
     if pending {
       live_ok(catalog_sql(station_store::cloud_delete_queue_enqueue_one(rig.db,a.id,"ws",CA_ORIGIN,"gone","","","","","",1L,target_scope=delete_target_scope(a))))
     }
     debug_assert(put(versioned_targets([a,c],old)).is_ok(),"another editor adds C")
-    let both = base_codec::json_stringify(fields[0].1)
+    let both = base_codec::json_stringify(base_codec::json_obj(fields))
     for request in [versioned_targets([edit],old),versioned_targets([a,d],old),versioned_targets([],old)] {
       debug_assert(put(request) is Err(Conflict("Backup settings changed. Reload and try again.")),"reject stale list")
-      debug_assert(base_codec::json_stringify(fields[0].1)==both,"preserve both targets")
+      debug_assert(base_codec::json_stringify(base_codec::json_obj(fields))==both,"preserve both targets")
     }
     debug_assert(put(versioned_targets([edit,c],s3_config_version(saved().s3))).is_ok(),"edit after reload")
     debug_assert(put(versioned_targets([edit,c,d],s3_config_version(saved().s3))).is_ok(),"add after reload")
@@ -519,8 +530,7 @@ test "receipt pass keeps a concurrent target across stale edits, additions and r
     } else {
       debug_assert(put(versioned_targets([c,d],latest)).is_ok(),"remove after reload")
     }
-    let expected = backup_raw(station_replica::NormalizedBackupConfig::{..cfg,s3:[c,d]})
-    debug_assert(base_codec::json_stringify(fields[0].1)==base_codec::json_stringify(expected),"keep the full settings of C and D")
+    debug_assert(s3_config_version(saved().s3)==s3_config_version([c,d]),"keep the full settings of C and D")
   }
   rig.db.close()
   ca_cleanup(rig.root)
@@ -531,8 +541,8 @@ test "receipt pass rejects a stale key and a force retry even when the removal t
   let rig = CaRig::new()
   let cfg = (rig.cloud().cfg.backup)()
   let a = cfg.s3[0]
-  let fields = [("backup",backup_raw(cfg))]
-  let put = fn(body : base_codec::Json) -> Result[base_codec::Json,BackupRefusal] { change_backup(rig.root,fields,body,true) }
+  let fields = [("backup",station_replica::backup_raw(cfg))]
+  let put = fn(body : base_codec::Json) -> Result[base_codec::Json,BackupRefusal] { change_backup(rig.root,fields,body,"ws","ws") }
   let old = s3_config_version(cfg.s3)
   let rotated = station_replica::NormalizedS3Target::{..a,encryption_key:if a.encryption_key==rep("2",64) { rep("1",64) } else { rep("2",64) }}
   debug_assert(put(versioned_targets([rotated],old)).is_ok(),"rotate encryption key")

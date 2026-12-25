@@ -163,3 +163,19 @@ test "a station saying its accounts' states empty is not one that says none of t
   if of("{}") is Some(_) || of("{\"profileStates\":null}") is Some(_) { panic("said none") }
   guard of("{\"profileStates\":{}}") is Some(xs) && xs.length() == 0 else { panic("said empty") }
 }
+
+test "a window of an allowance that does not say what is left is not read as one with none left" {
+  let quota = "{\"state\": \"ok\", \"windows\": [{\"mark\": \"5H\", \"level\": \"ok\"}, {\"mark\": \"D\", \"left\": null}, {\"mark\": \"M\", \"left\": \"12\"}, {\"mark\": \"W\", \"left\": 0, \"level\": \"red\"}]}"
+  let view = typed_station_from_base(tst_parse("{\"overview\": {\"profiles\": [{\"id\": \"p\", \"quota\": " + quota + "}]}}"))
+  match view.overview {
+    Some(ov) if ov.profiles[0].quota is Some(q) => if q.windows.length() != 1 || q.windows[0].mark != "W" || q.windows[0].left != 0L { panic("a station's overview") }
+    _ => panic("no allowance in the overview")
+  }
+  match typed_station_part_from_base("profiles", tst_parse("[{\"id\": \"p\", \"quota\": " + quota + "}]")) {
+    Some(v) => match v.part {
+      TypedStationPart::Profiles(ps) if ps[0].quota is Some(q) => if q.windows.length() != 1 || q.windows[0].mark != "W" || q.windows[0].left != 0L { panic("a station's profiles") }
+      _ => panic("no allowance in the profiles")
+    }
+    None => panic("no profiles")
+  }
+}

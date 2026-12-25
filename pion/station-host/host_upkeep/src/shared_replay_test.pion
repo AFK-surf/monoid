@@ -22,7 +22,7 @@ fn replay_config() -> base_codec::Json {
 }
 
 fn replay_catalog(db : sql_db::Db, client : station_replica::S3Client, ws : String = "w1") -> Result[Catalog,String] {
-  let access = catalog_access(db,client.target,ws,ORIGIN,ORIGIN,[],fn() { station_replica::read_backup_config(replay_config()) })?
+  let access = catalog_access(db,client.target,ws,ORIGIN,ORIGIN,[],fn() { station_replica::read_backup_config(replay_config(), home="w1") })?
   Catalog::open(client,ws,ORIGIN,Some(access))
 }
 

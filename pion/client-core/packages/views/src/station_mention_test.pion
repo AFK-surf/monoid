@@ -11,6 +11,14 @@ test "station mention links resolve to settings on the trusted origin" {
   }
 }
 
+test "a station's backup link opens its backup page" {
+  let origin = "https://still.fail"
+  let target = parse_link_target_syntax(origin + "/w/ws1/s/st2/backup", origin)
+  if j_str(target, "opens") != "backup" || j_str(target, "workspace") != "ws1" || j_str(target, "station") != "st2" {
+    panic("expected the station's backup page: " + base_codec::json_stringify(target))
+  }
+}
+
 test "Markdown station mentions carry the destination only for a trusted origin" {
   let here = "https://own.example.org"
   let raw = "[Maple](" + here + "/w/ws1/s/st1)"

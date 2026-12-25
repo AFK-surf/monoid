@@ -76,6 +76,7 @@ fn redeem_enroll(
       ca_pem: None,
       redirect: "follow",
       max_bytes: None,
+      say_why: false,
     }
     let resp = (ports.http)(req)?
     last_status = resp.status
@@ -351,6 +352,7 @@ pub fn run_enroll_command(
         ca_pem: None,
         redirect: "follow",
         max_bytes: None,
+        say_why: false,
       }
       match (ports.http)(req) {
         Ok(r) => Ok((r.status, r.body_text()))

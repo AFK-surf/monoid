@@ -37,9 +37,9 @@ the same.
     System Settings permission list. Upstream's waiting panel shows only when it is started from a source frame
     (PermissionFlowController.swift, FloatingDropPanel.swift, PermissionFlowPanelView.swift).
   - The 27.3 guide is a title, numbered steps of a line each and a copy of the app's path for an app not in the list, in
-    place of upstream's text and card (PermissionFlowPane.swift, UI/PickerGuideView.swift; its look, Comma's, in
-    UI/GuideLook.swift). Its panel is beside System Settings, level with its top, or on a narrow screen over its sidebar
-    above the dialogs' buttons, never over what the steps have a person press (FloatingDropPanel.swift).
+    place of upstream's text and card (PermissionFlowPane.swift, UI/PickerGuideView.swift; its look, Comma's on
+    frosted glass, in UI/GuideLook.swift). Its panel is beside System Settings, level with its top, or on a narrow screen
+    over its sidebar above the dialogs' buttons, never over what the steps have a person press (FloatingDropPanel.swift).
   - The 27.3 steps follow what System Settings has up (Tracking/GuideProgress.swift, from SettingsWindowTracker.swift's
     list of windows: owner, level and size, which need no grant). The way it works is after egoist/mygo #4168 (a step for
     what is up, a step picked by hand kept) and AccessGuide's `Flow.swift` (the step held between two dialogs), both MIT;

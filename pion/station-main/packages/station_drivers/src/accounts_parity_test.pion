@@ -370,3 +370,11 @@ test "accounts-config parity: check_config refusals, passthrough, pre-providers,
   debug_assert(pair_val(ov_env, "GOOGLE_CLOUD_PROJECT") == Some("other-proj"), "vertex project override")
   debug_assert(pair_val(ov_env, "AGY_ADC_AUTH") == Some("1"), "vertex AGY_ADC_AUTH kept")
 }
+
+test "a backup target of another kind is no error to the config's check" {
+  let ok = fn(raw : String) -> Bool {
+    match base_codec::json_parse(raw) { Ok(j) => check_config(j).is_ok(); Err(e) => panic("bad test json: " + e) }
+  }
+  debug_assert(ok("{\"backup\":{\"s3\":[{\"id\":\"brk1\",\"name\":\"Cloud Broker\",\"kind\":\"broker\",\"bucket\":\"\"}]}}"), "a broker names no bucket")
+  debug_assert(!ok("{\"backup\":{\"s3\":[{\"id\":\"half\",\"name\":\"Half\",\"kind\":\"s3\"}]}}"), "a storage bucket is checked")
+}

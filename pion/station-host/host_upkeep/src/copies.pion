@@ -272,6 +272,7 @@ pub fn CopiesHandle::start(w : World, s : Scope, data : String, plane : host_mes
   }) })
   spawn(s, fn() -> Unit { host_mesh::owner_thread("copies", fn() -> Unit {
     let c = Copies::{data:data,real:real_data(data),plane:plane,handle:h,stop:h.stop,exports:exports,here:"",home:"",known_rosters:false,of:Map::new(),workspaces:[],placed:"",said:"",places_due:true,places_at:-1L,places_tries:0,disk_at:-1L,backup:station_replica::read_backup_config(base_codec::json_null()),told_sessions:[],told_threads:[],removed_sessions:[],removed_threads:[],removal_more:false,removal_bases:Map::new(),peer_deletions:Map::new(),marks:[],want_transcripts:false,transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,exported:false,has_full_transcripts_at:false,sweeping:false,gather_at:-1L,last_pass_at:-1L,last_transcript_pass_at:-1L,transcript_passing:false,transcripts_at:-1L,retry_at:-1L,export_tries:0,heads:Map::new(),keeping:Map::new(),levelling:0,relevel:Map::new(),accepts:Map::new(),old:Map::new(),online:Map::new(),hellos:Map::new(),refused_at:Map::new(),next:0L,hand_at:-1L,hand_tries:0,hand_backoff:Map::new(),hand_backoff_sets:Map::new(),peer_zstd:Map::new(),peer_patch:Map::new(),paths:Map::new(),peer_light:Map::new(),peer_manifest:Map::new(),clock_ms:clock_ms,sent:SentMinutes::new(),not_lan:Map::new(),not_lan_tries:Map::new()}
+    c.load_not_lan(c.now_ms(w))
     c.run(w)
     COPIES_STEPS.say()
   }) })
@@ -318,6 +319,7 @@ struct CopiesOverviewState {
   mut empty : Bool
   mut export_error : Option[String]
   mut export_tries : Int
+  mut last_comparable : Option[String]
 }
 
 struct ProgressStamp {
@@ -345,6 +347,7 @@ fn copies_overview_state_new() -> CopiesOverviewBus {
       empty: false,
       export_error: None,
       export_tries: 0,
+      last_comparable: None,
     }),
     changes: host_runtime::BoundedChan::new(1),
     change_pending: AtomicInt::new(0),
@@ -512,7 +515,7 @@ fn Copies::publish_overview_now(
   for ws in self.workspaces {
     look_targets.push((ws, self.of.get(ws).unwrap_or([]).to_imm()))
   }
-  let woke_look = self.handle.overview_state.state.with_lock(fn(st) {
+  let (woke_look, should_notify) = self.handle.overview_state.state.with_lock(fn(st) {
     let prev = st.empty
     for ws in st.restorable.keys() {
       if !wss.contains(ws) { let _ = st.restorable.remove(ws) }
@@ -529,8 +532,11 @@ fn Copies::publish_overview_now(
     if let Some(b) = empty { st.empty = b }
     if let Some(e) = export_error { st.export_error = e }
     st.export_tries = tries
+    let comp = copies_overview_comparable_key(wss, st.home, st.empty, st.export_error, st.export_tries)
+    let comparable_changed = st.last_comparable != Some(comp)
+    st.last_comparable = Some(comp)
     let became_empty = !prev && st.empty
-    if st.empty && (trigger_look || became_empty) && self.stop.load() == 0 && look_targets.length() > 0 {
+    let woke = if st.empty && (trigger_look || became_empty) && self.stop.load() == 0 && look_targets.length() > 0 {
       for pair in look_targets {
         let (ws, peers) = pair
         st.look_next_gen = st.look_next_gen + 1L
@@ -542,8 +548,9 @@ fn Copies::publish_overview_now(
     } else {
       false
     }
+    (woke, comparable_changed || trigger_look || became_empty)
   })
-  self.handle.overview_state.notify_change()
+  if should_notify { self.handle.overview_state.notify_change() }
   if woke_look { let _ = self.handle.overview_state.look_wake.try_send(true) }
 }
 
@@ -598,7 +605,7 @@ fn retire_overview_for(w : World, data : String, ws : String, home_ws : String) 
   (retiring, base_codec::json_arr(taking))
 }
 
-pub fn CopiesHandle::overview_json(self : CopiesHandle, w : World, data : String, ws : String, manage : Bool, home~ : Bool = false) -> base_codec::Json {
+pub fn CopiesHandle::overview_json(self : CopiesHandle, w : World, data : String, ws : String, manage : Bool) -> base_codec::Json {
   let empty_keepers : ImmArray[CopiesKeeperSnap] = []
   let (to, chats, keepers_snap, empty, export_error, export_tries, restorable_raw, home_ws, heard_formerly) = self.overview_state.state.with_lock(fn(st) {
     let (t, c, ks) = match st.workspaces.get(ws) {
@@ -671,7 +678,7 @@ pub fn CopiesHandle::overview_json(self : CopiesHandle, w : World, data : String
   }
   let formerly : Array[base_codec::Json] = []
   for s in formerly_list { formerly.push(base_codec::json_str(s)) }
-  let backup = backup_status(self.s3_settings(w, data, ws, names=Some(names)), manage, home)
+  let backup = backup_status(self.s3_settings(w, data, ws, names=Some(names)), manage)
   let (retiring, taking) = retire_overview_for(w, data, ws, home_ws)
   base_codec::json_obj([
     ("to", base_codec::json_int64(to)),
@@ -751,6 +758,9 @@ pub fn CopiesHandle::poke(self : CopiesHandle) -> Unit { self.tell("p") }
 pub fn CopiesHandle::advance_clock_ms(self : CopiesHandle, delta_ms : Int64) -> Unit {
   self.tell("k" + delta_ms.to_string())
 }
+
+/// What the overview says of the copies changed: its viewers are told.
+pub fn CopiesHandle::overview_changed(self : CopiesHandle) -> Unit { self.overview_state.notify_change() }
 
 pub fn CopiesHandle::config_changed(self : CopiesHandle) -> Unit {
   self.s3.reconfigure()
@@ -870,7 +880,7 @@ fn Copies::said(self : Copies, w : World, item : String, now : Int64) -> Unit {
   if self.stop.load() == COPIES_DRAINING && kind != "r" && kind != "t" { return }
   let rest = item.slice(1,item.length())
   match kind {
-    "t" => self.told(rest,now)
+    "t" => { self.told(rest,now); if rest.contains("\"sessionRemoved\"") { settle_left_backups(w, self.data) } }
     "x" => {
       let after = base_codec::parse_int64_str(rest).unwrap_or(-1L)
       if after >= 0L {
@@ -895,7 +905,7 @@ fn Copies::said(self : Copies, w : World, item : String, now : Int64) -> Unit {
       self.read_backup(w)
       self.backup_changed(now)
     }
-    "r" => self.removal_notice(rest, now)
+    "r" => { self.removal_notice(rest, now); settle_left_backups(w, self.data) }
     "h" => match base_codec::json_parse(rest) {
       // (this station's taking copies changed: its disk looked at again soon while it is low)
       Ok(j) => if jstr(j,"peer") == "" { if !jtrue(j,"accept") { self.disk_at = now + DISK_LOW_EVERY_MS }; self.hello(w) } else {
@@ -1061,7 +1071,7 @@ fn Copies::backup_changed(self : Copies, now : Int64) -> Unit {
 }
 
 fn Copies::read_backup(self : Copies, w : World) -> Unit {
-  self.backup = copies_step("config", fn() { station_replica::read_backup_config(match read_json(w,self.data + "/config.json") { Ok(j) => j; Err(_) => base_codec::json_null() }) })
+  self.backup = copies_step("config", fn() { backup_config(w, self.data) })
 }
 
 // Whether this station takes copies of others now: it says so, and its disk is not low.
@@ -1269,6 +1279,7 @@ fn Copies::found_not_lan(self : Copies, peer : String, now : Int64) -> Unit {
   let wait = NOT_LAN_FIRST_MS * (1L << shift)
   self.not_lan_tries.set(peer, tries)
   self.not_lan.set(peer, now + (if wait > NOT_LAN_MS { NOT_LAN_MS } else { wait }))
+  self.save_not_lan()
   self.publish_overview_snapshot()
 }
 
@@ -1278,7 +1289,10 @@ fn Copies::lan_went(self : Copies, peer : String) -> Unit {
   let was_not_lan = self.not_lan.contains(peer)
   let _ = self.not_lan_tries.remove(peer)
   let _ = self.not_lan.remove(peer)
-  if was_not_lan { self.publish_overview_snapshot() }
+  if was_not_lan {
+    self.save_not_lan()
+    self.publish_overview_snapshot()
+  }
 }
 
 // What `ask` answered `peer`, a station it did not go to for not being on the local network noted so.
@@ -1301,7 +1315,10 @@ fn Copies::not_lan_over(self : Copies, now : Int64) -> Array[String] {
       if station_common::str_array_contains(self.of.get(ws).unwrap_or([]), s) && !station_common::str_array_contains(spaces, ws) { spaces.push(ws) }
     }
   }
-  if over.length() > 0 { self.publish_overview_snapshot() }
+  if over.length() > 0 {
+    self.save_not_lan()
+    self.publish_overview_snapshot()
+  }
   spaces
 }
 

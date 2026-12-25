@@ -254,6 +254,7 @@ fn configure_db(db : sqlite_ffi::Db, worker : Bool) -> Result[Bool, sqlite_ffi::
     }
     _ => true
   }
+  let _ = db.set_qpsg(true)
   if set_mode { db.exec("PRAGMA auto_vacuum = INCREMENTAL;")? }
   // (0 lets SQLite's own hook go: the worker's is set after it, which another `wal_autocheckpoint` would replace)
   let own = if worker { 0 } else { OWN_CHECKPOINT_FRAMES }
@@ -375,6 +376,7 @@ fn attach_db(path : String, create : Bool, wait_ms : Int) -> Result[Int, shell::
     Ok(db) => db
     Err(e) => return fail(e.message)
   }
+  let _ = db.set_qpsg(true)
   match db.exec("PRAGMA synchronous = NORMAL;") {
     Ok(_) => Ok(keep_conn(db, None, 0L, 0L))
     Err(e) => {

@@ -133,6 +133,8 @@ jobs:
       ui_check: ${{ steps.plan.outputs.ui_check }}
       ui_smoke: ${{ steps.plan.outputs.ui_smoke }}
       ui_suites: ${{ steps.plan.outputs.ui_suites }}
+      # (only a pull request's plan says it: ui_suites as the queue will plan it)
+      ui_realsize: ${{ steps.plan.outputs.ui_realsize }}
       # (only a planned push to main says these; anything but 'true' runs the tests)
       ui_smoke_build_only: ${{ steps.plan.outputs.ui_smoke_build_only }}
       ui_suites_build_only: ${{ steps.plan.outputs.ui_suites_build_only }}
@@ -202,8 +204,8 @@ jobs:
           validate_plan() {
             local out="$1"
             local n10 n9 n8 uniq total
-            # (main's planner may add these three, each once: a repeated one stays and fails the count below)
-            out="$(printf '%s\n' "$out" | awk '/^ui_(smoke|suites)_build_only=(true|false)$/ || (/^client_core_test_queue_sha=[0-9a-f]+$/ && length($0) == 67) { split($0, kv, "="); if (!seen[kv[1]]++) next } { print }')"
+            # (main's planner may add the first three, a pull request's ui_realsize, each once: a repeated one stays and fails the count below)
+            out="$(printf '%s\n' "$out" | awk '/^(ui_(smoke|suites)_build_only|ui_realsize)=(true|false)$/ || (/^client_core_test_queue_sha=[0-9a-f]+$/ && length($0) == 67) { split($0, kv, "="); if (!seen[kv[1]]++) next } { print }')"
             n10="$(printf '%s\n' "$out" | grep -cxE '(ui_check|ui_smoke|ui_suites|host|host_win|client_core_test|rules_sched|client_core_contract|fullstack|web_build)=(true|false)' || true)"
             n9="$(printf '%s\n' "$out" | grep -cxE '(ui_check|ui_smoke|ui_suites|host|host_win|client_core_test|rules_sched|client_core_contract|fullstack)=(true|false)' || true)"
             n8="$(printf '%s\n' "$out" | grep -cxE '(ui_check|ui_smoke|ui_suites|host|host_win|client_core_test|client_core_contract|fullstack)=(true|false)' || true)"
@@ -4266,7 +4268,8 @@ jobs:
 
   pion-app-realsize:
     needs: [plan, pion-ui-cold-cas]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) && (needs.pion-ui-cold-cas.result == 'success' || needs.pion-ui-cold-cas.result == 'skipped') }}
+    # (ui_realsize: a pull request's too, the one job of ui_suites that does not wait for the queue)
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && (needs.plan.outputs.ui_suites == 'true' || needs.plan.outputs.ui_realsize == 'true'))) && (needs.pion-ui-cold-cas.result == 'success' || needs.pion-ui-cold-cas.result == 'skipped') }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
@@ -6480,6 +6483,11 @@ jobs:
             "$RUNNER_TEMP/stillfail_reports_win_test.exe"
             clang -O2 -Wall -Wextra -Werror pion/app/packages/stillfail_host/native/stillfail_host_win_dir_test.c -o "$RUNNER_TEMP/stillfail_host_win_dir_test.exe"
             "$RUNNER_TEMP/stillfail_host_win_dir_test.exe"
+            # which station home each app looks after, its product told by its resource alone (~\.monoid, ~\.stillfail)
+            clang -O2 -Wall -Werror -Wno-unused-function -D_CRT_SECURE_NO_WARNINGS -Ipion/app/native \
+              pion/app/packages/stillfail_host/native/stillfail_station_win_test.c \
+              -lole32 -loleaut32 -lshell32 -ladvapi32 -luser32 -o "$RUNNER_TEMP/stillfail_station_win_test.exe"
+            "$RUNNER_TEMP/stillfail_station_win_test.exe"
           ) > "$RUNNER_TEMP/win_native_tests_2.log" 2>&1 &
           PID_NATIVE_2=$!
           (

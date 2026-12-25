@@ -71,7 +71,7 @@ struct EnrollRunJob {
 }
 
 fn EnrollRunJob::refuse(self : EnrollRunJob, why : String) -> Unit {
-  release_room(self.box, self.rooms, self.session)
+  release_room(self.box, self.rooms, self.session, "enroll_run")
   answer(self.rid, Err(why), self.done)
 }
 
@@ -81,7 +81,7 @@ fn EnrollRunJob::run(self : EnrollRunJob, w : World, pool_stop : host_runtime::C
   } else {
     enroll_run_now(w, self.session, self.ws, self.grant_id, self.command, self.cwd, self.seconds, self.req_stop)
   }
-  release_room(self.box, self.rooms, self.session)
+  release_room(self.box, self.rooms, self.session, "enroll_run")
   answer(self.rid, res, self.done)
 }
 
@@ -1164,7 +1164,7 @@ fn enroll_mcp_tool(
     if enroll_get_grant(run_id, session, ws, now_ms).is_none() {
       return Some(text_result("no active enrollment grant \"" + run_id + "\" for this chat (it may have expired, been revoked, or the station restarted)", true))
     }
-    if !owner.rooms.start(session, false) {
+    if !owner.rooms.start(session, false, what="enroll_run") {
       return Some(text_result("workspace maintenance in progress", true))
     }
     let job = EnrollRunJob::{
@@ -1181,7 +1181,7 @@ fn enroll_mcp_tool(
       done: done,
     }
     if !grants.submit(Job::EnrollRun(job)) {
-      owner.rooms.end(session)
+      owner.rooms.end_shared(session, "enroll_run")
       return Some(text_result("the station is busy with grant commands; ask again shortly", true))
     }
     return None

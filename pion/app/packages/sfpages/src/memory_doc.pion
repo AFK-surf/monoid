@@ -51,7 +51,8 @@ pub fn memory_doc_node(v : view::View, core : settings::Core, here : () -> setti
   let target = fn() { memory_edit_target(read().value, key, skill, at) }
   let writable = fn() { memory_writable(core, here, address) }
   let edit = match collections::ordered_map_get_mapkey(doc_edits, key) {
-    Some(e) if e.editing.untracked() => e
+    // (one left as it is saved too: refused, it is edited again)
+    Some(e) if e.editing.untracked() || e.saving.untracked() => e
     _ => {
       let e = MemoryEdit::new()
       doc_edits.set(key, e)
@@ -61,8 +62,13 @@ pub fn memory_doc_node(v : view::View, core : settings::Core, here : () -> setti
   // (the file being edited, by its path: a page added or gone beside it moves where it is among them)
   let edited = fn() { memory_edit_by_path(read().value, edit.path.get()) }
   edit.watch(v, edited)
+  edit.shown.v += 1
+  v.owns(fn() { edit.shown.v -= 1 }) |> ignore
   let leave = fn(after : () -> Unit) {
-    if edit.dirty() {
+    if edit.saving.untracked() {
+      edit.leave_saving()
+      after()
+    } else if edit.dirty() {
       sf::confirm(sf::t("web-main.memory.edit.discardTitle"), sf::t("web-main.memory.edit.discardWords"), sf::t("web-main.memory.edit.discard"), fn() {
         edit.stop()
         after()
@@ -73,15 +79,15 @@ pub fn memory_doc_node(v : view::View, core : settings::Core, here : () -> setti
     }
   }
   // (back, whoever asks it, the system's and the shell's too, asks first while there are changes not saved)
-  let holding = fn() { edit.editing.get() && edit.changed.get() }
+  let holding = fn() { edit.editing.get() && (edit.changed.get() || edit.saving.get()) }
   sfbase::hold_back(v, holding, fn(go) {
-    guard edit.dirty() else { return false }
+    guard edit.dirty() || (edit.editing.untracked() && edit.saving.untracked()) else { return false }
     leave(go)
     true
   })
   // (and the stack's own back and its edge's swipe while it holds it, the system's: asked here first)
   v.show(holding, fn(b) { b.takes_back(fn() { leave(on_back) }) |> ignore }, loc="src/sfpages/memory_doc.pion@stillfail")
-  let editable = fn() { !edit.editing.get() && read().value is Some(_) && target() is Some(_) && writable() }
+  let editable = fn() { !edit.editing.get() && !edit.saving.get() && read().value is Some(_) && target() is Some(_) && writable() }
   // (the skill as the station says it now: none for the global memory, a skill gone)
   let skill_kv = fn() -> Option[codec::Json] {
     if skill == "" {
@@ -101,7 +107,7 @@ pub fn memory_doc_node(v : view::View, core : settings::Core, here : () -> setti
     }
   }
   let deleting = signals::signal(false)
-  let deletable = fn() { !edit.editing.get() && !deleting.get() && own_skill() && writable() }
+  let deletable = fn() { !edit.editing.get() && !edit.saving.get() && !deleting.get() && own_skill() && writable() }
   let conflicts = MemoryConflicts::new()
   // 删除: asked first, its name and that it goes from every station of the workspace said; then back to the list at
   // once, the core showing it gone there as it is asked (`cc_put_specs.pion`), back again and said why if refused
@@ -182,7 +188,7 @@ pub fn memory_doc_node(v : view::View, core : settings::Core, here : () -> setti
         }, loc="src/sfpages/memory_doc.pion@stillfail")
       } else {
         doc_body_node(p, address, skill, at, fn() { read().value }, conflicts=fn(c, kv) {
-          memory_conflicts_node(c, core, address, skill, kv, fn() { own_skill() && writable() }, conflicts, fn(copy, from, diff) {
+          memory_conflicts_node(c, core, address, skill, kv, fn() { !edit.saving.get() && own_skill() && writable() }, conflicts, fn(copy, from, diff) {
             match signals::untracked(fn() { memory_edit_by_path(read().value, "skills/" + skill + "/SKILL.md") }) {
               Some(t) => edit.start_resolving(t, copy, from, diff)
               Option::None => ()

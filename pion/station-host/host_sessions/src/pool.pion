@@ -195,6 +195,8 @@ enum Job {
   StationSaysOut(ConnectPostJob, Int64, PendingStationSaidTs, Option[String], Int64)
   // A platform user's email asked of the connect's own platform (starter_email.pion).
   StarterEmail(StarterEmailJob)
+  // Whose the chats kept here are on their platforms, looked for in the store (identity_looks.pion).
+  PlatformUsers(PlatformUsersJob)
   ConnectFetch(ConnectFetchJob)
   MoveAsked(MemberMove)
   // A member's share of a chat with other workspaces, or a host they take chats from (xshare_pages.pion).
@@ -606,7 +608,7 @@ fn WaitPool::run_worker(
       Some(RigAdd(job)) => job.run()
       Some(RemoteMetaLookup(job)) => run_remote_meta_lookup_job(w, job, forwards)
       Some(Tool(call)) => tool_asks.take(call,call.step(w,reads=reads))
-      Some(ToolAnswered(ask,got)) => tool_asks.take(ask.call,ask.next(got))
+      Some(ToolAnswered(ask,got)) => tool_asks.take(ask.call,ask.next(got,reads~))
       Some(ToolGathered(gather,got)) => tool_asks.take(gather.call,gather.next(got))
       Some(StationVersion(job)) => job.run(w)
       Some(Grant(job)) => match grants { Some(g) => g.run(w,job,forwards); None => job.refuse("vault unavailable") }
@@ -614,6 +616,7 @@ fn WaitPool::run_worker(
       Some(ConnectPost(job)) => run_connect_post_job(w, job, forwards=Some(forwards))
       Some(StationSaysOut(job, notice_n, pending, expected_ts, slack_ticket_id)) => run_station_says_out(w, job, notice_n, pending, expected_ts=expected_ts, ticket_id=slack_ticket_id, forwards=Some(forwards))
       Some(StarterEmail(job)) => run_starter_email_job(w, job)
+      Some(PlatformUsers(job)) => job.run(w, reads)
       Some(ConnectFetch(job)) => run_connect_fetch_job(w, job)
       Some(MoveAsked(job)) => job.run(leaving)
       Some(XshareAsked(x, page, ask)) => { let (status, body) = x.page(page, stop=leaving); ask.answer(status, "application/json", body) }
@@ -880,6 +883,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     ConnectApi(j) => answer(j.rid, Err("station stopping"), j.done)
     ConnectPost(j) => answer(j.rid, Err("station stopping"), j.done)
     StationSaysOut(job, _, _, _, slack_ticket_id) => if slack_ticket_id > 0L { slack_post_ticket_cancel(slack_post_key_of(job), slack_ticket_id) }
+    PlatformUsers(_) => ()
     StarterEmail(j) => remote_meta_finish_inflight(j.data, j.connect, "userEmail", j.user, j.gen, false, None)
     ConnectFetch(j) => answer(j.rid, Err("station stopping"), j.done)
     MoveAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")

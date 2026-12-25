@@ -116,10 +116,10 @@ test "list_workspace_station_addresses reads no station row where the roster is 
   let stmt = sa_ran(s.ran, from2, "FROM station")
   sa_must(stmt == store::sql_station_overview_addresses_ws(), "the ranged read: " + stmt)
   let plan = sa_plan(db, stmt, [base_codec::json_str("w2/"), base_codec::json_str("w20")])
-  // (`station_kind_addr_confirmed`, of `station_kind_address`'s columns first: the kind and the key's range)
-  sa_must(plan == ["SEARCH station USING COVERING INDEX station_kind_addr_confirmed (kind=? AND address>? AND address<?)"], "plan: " + plan.join(" | "))
+  // (`station_kind_addr_confirmed` on 3.45, or narrower covering `station_kind_address` on 3.51+: the kind and the key's range)
+  sa_must(plan == ["SEARCH station USING COVERING INDEX station_kind_addr_confirmed (kind=? AND address>? AND address<?)"] || plan == ["SEARCH station USING COVERING INDEX station_kind_address (kind=? AND address>? AND address<?)"], "plan: " + plan.join(" | "))
   let plan_all = sa_plan(db, store::sql_station_overview_addresses(), [])
-  sa_must(plan_all == ["SEARCH station USING COVERING INDEX station_kind_addr_confirmed (kind=?)"], "plan of all: " + plan_all.join(" | "))
+  sa_must(plan_all == ["SEARCH station USING COVERING INDEX station_kind_addr_confirmed (kind=?)"] || plan_all == ["SEARCH station USING COVERING INDEX station_kind_address (kind=?)"], "plan of all: " + plan_all.join(" | "))
   db.close()
   s.dispose()
 }
@@ -183,7 +183,7 @@ test "list_workspace_stations_merged projects every JSON type as before and read
       sa_plan(db, stmt, [base_codec::json_str(store::OVERVIEW_FIT_KEY)])
     }
     if ws.length() > 0 {
-      sa_must(plan[0] == "SEARCH s USING INDEX station_kind_addr_confirmed (kind=? AND address>? AND address<?)", ws + ": plan " + plan.join(" | "))
+      sa_must(plan[0] == "SEARCH s USING INDEX station_kind_addr_confirmed (kind=? AND address>? AND address<?)" || plan[0] == "SEARCH s USING INDEX station_kind_address (kind=? AND address>? AND address<?)", ws + ": plan " + plan.join(" | "))
       for d in plan { sa_must(!d.starts_with("SCAN s"), ws + ": plan scans the stations: " + plan.join(" | ")) }
     }
   }

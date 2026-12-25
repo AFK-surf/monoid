@@ -1,5 +1,5 @@
 import type { Store } from "../store/store.ts";
-import type { NormalizedBackupConfig, NormalizedS3Target } from "./backup-config.ts";
+import type { NormalizedBackupConfig, S3Connection } from "./backup-config.ts";
 import { Catalog } from "./catalog.ts";
 import { catalogAccess, exportWatermark } from "./catalog-access.ts";
 import type { S3Client } from "./s3.ts";
@@ -14,7 +14,7 @@ export class StaleExport extends Error {
 
 export type LiveStamp = { watermark: number; ledger: string | null };
 
-export function liveStamp(store: Store, target: NormalizedS3Target, ws: string, owner: string, backup: () => NormalizedBackupConfig): LiveStamp {
+export function liveStamp(store: Store, target: S3Connection, ws: string, owner: string, backup: () => NormalizedBackupConfig): LiveStamp {
   const access = catalogAccess(store, target, ws, owner, owner, [], backup);
   return { watermark: exportWatermark(store, ws), ledger: access.pin?.ledger ?? null };
 }

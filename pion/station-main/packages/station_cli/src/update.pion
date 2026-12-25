@@ -319,6 +319,7 @@ fn fetch_feed_typed(channel : String, base : String, ports : CliPorts, retry : B
       ca_pem: None,
       redirect: "follow",
       max_bytes: Some(MAX_FEED_BYTES + 1L),
+      say_why: false,
     }
     let res = (ports.http)(req)
     let retry_err : Option[FeedFail] = match res {
@@ -489,6 +490,7 @@ fn download_verified(
       ca_pem: None,
       redirect: "follow",
       max_bytes: Some(expected_size + 1L),
+      say_why: false,
     }
     let retry_err : Option[String] = match (ports.http)(req) {
       Ok(resp) => {

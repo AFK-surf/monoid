@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { backfillPendingNulAudit, initializePendingIndex, pendingAuditComplete, PENDING_NUL_FIELDS } from "../src/vault/pending-index.ts";
 import { Secrets } from "../src/vault/secrets.ts";
 import { VaultStore } from "../src/vault/store.ts";
+import { noPlain } from "./vault-no-plain.ts";
 
 const viewer = { sub: "alice", email: "alice@example.test" }, lock = { ws: "w" } as never;
 function fixture(now = 0) {
@@ -15,7 +16,7 @@ function fixture(now = 0) {
   vaults.putVault({ ws: "w", id: "theirs", seq: 0, members: ["bob"] } as never);
   const secrets = new Secrets({ db, data: ".", now: () => now * 1000, home: () => "w", lock: () => lock,
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-    proxy: {} as never, vaults, plain: {} as never });
+    proxy: {} as never, vaults, plain: noPlain });
   const put = (fields: string, status = "pending") => db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w','r','s',?,?)")
     .run(status, `{"ws":"w","id":"r","session":"s",${fields},"item":"r","mode":"env","status":"${status}"}`);
   return { db, secrets, put };
@@ -111,7 +112,7 @@ test("a NUL audit catches writes on both sides of its cursor from another connec
   vaults.putVault({ ws: "w", id: "theirs", seq: 0, members: ["bob"] } as never);
   const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => lock,
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-    proxy: {} as never, vaults, plain: {} as never });
+    proxy: {} as never, vaults, plain: noPlain });
   const body = (id: string, nul: boolean) => `{"ws":"w","id":"${id}","session":"s",${nul ? '"vault\\u0000suffix":"theirs","vault":"mine"' : '"vault":"theirs"'},"at":0,"item":"i","mode":"env","status":"pending"}`;
   try {
     const insert = db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w',?,'s','pending',?)");
@@ -140,7 +141,7 @@ test("an old connection's prepared write updates the NUL marker after the trigge
   vaults.putVault({ ws: "w", id: "theirs", seq: 0, members: ["bob"] } as never);
   const secrets = new Secrets({ db, data: ".", now: () => 0, home: () => "w", lock: () => lock,
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-    proxy: {} as never, vaults, plain: {} as never });
+    proxy: {} as never, vaults, plain: noPlain });
   const old = new DatabaseSync(path);
   try {
     const normal = '{"ws":"w","id":"r","session":"s","vault":"theirs","at":0,"item":"i","mode":"env","status":"pending"}';
@@ -189,7 +190,7 @@ test("NUL audit readiness and candidate reads use the same snapshot", async () =
   vaults.putVault({ ws: "w", id: "theirs", seq: 0, members: ["bob"] } as never);
   const secrets = new Secrets({ db: observed, data: ".", now: () => 0, home: () => "w", lock: () => lock,
     hub: { store: { subscribe() {}, getSession() { return {}; } } } as never,
-    proxy: {} as never, vaults, plain: {} as never });
+    proxy: {} as never, vaults, plain: noPlain });
   try {
     db.prepare("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('w','r','s','pending',?)")
       .run('{"ws":"w","id":"r","session":"s","vault":"mine","at":0,"item":"i","mode":"env","status":"pending"}');
