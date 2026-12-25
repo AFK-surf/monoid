@@ -616,9 +616,24 @@ fn ClientCore::profile_rows_sig_from_stations(
   sb.to_string()
 }
 
+/// What the list made of every station's part is made of, as one text: what `ProfileRowsKept` is held under.
+fn ClientCore::profile_rows_stamp(self : ClientCore, ws : String, infos : Array[present::StationInfo]) -> String {
+  let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && self.can_read_workspace(ws)
+  let addrs : Array[String] = []
+  for s in infos { addrs.push(s.address) }
+  let g = self.profile_rows_db_gen()
+  let rev = self.overview_readings.workspace_profiles_rev_of(self.db.id, ws, addrs)
+  let auth = if ws.length() > 0 { self.auth.workspace_auth_gen(ws) } else { self.auth.aggregate_auth_gen() }
+  [
+    "parts", self.db.id.to_string(), g.0.to_string(), g.1.to_string(), g.2.to_string(), g.3.to_string(), rev.0.to_string(), rev.1.to_string(),
+    auth.to_string(), self.lang, self.cloud_origin, self.profile_rows_sig(ws, infos, scope_ok),
+  ].join("\u{1}")
+}
+
 /// A broad notice can change any station's contribution. Recheck every list, retaining its rows
 /// and per-station parts for comparison within the same authorization.
 fn ClientCore::stale_profile_rows_memos(self : ClientCore) -> Unit {
+  self.profiles_resume.forget_all()
   for cache in [self.profile_rows_memo, self.profiles_overview_rows_memo] {
     for ws in cache.keys() {
       match cache.get(ws) { Some(kept) => kept.db_gen = PR_STALE; None => () }
@@ -630,6 +645,7 @@ fn ClientCore::clear_profile_rows_memos(self : ClientCore) -> Unit {
   self.view_refresh.cancel_all_profile_rows_evictions()
   self.profile_rows_memo.clear()
   self.profiles_overview_rows_memo.clear()
+  self.profiles_resume.forget_all()
   self.profile_parts.clear()
 }
 
@@ -637,6 +653,8 @@ fn ClientCore::clear_profile_rows_memos(self : ClientCore) -> Unit {
 /// was), each kept as it was where its stations' parts came out the same (`ProfileRowsKept`). With `drop_parts`, the
 /// underlying `ProfilePartsMemo` entries for `ws` / `stations` are also dropped (workspace purge / auth boundary).
 fn ClientCore::forget_profile_rows_workspace(self : ClientCore, ws : String, stations : Array[String] = [], drop_parts : Bool = false) -> Unit {
+  self.profiles_resume.forget(ws)
+  self.profiles_resume.forget("")
   for cache in [self.profile_rows_memo, self.profiles_overview_rows_memo] {
     if drop_parts && ws.length() > 0 {
       cache.remove(ws)
@@ -768,15 +786,28 @@ fn ClientCore::profile_rows_cached(
   let profiles_rev = self.overview_readings.workspace_profiles_rev_of(self.db.id, ws, info_addrs)
   // (the authGen it is read under: the workspace's own, the aggregate's where it is of every workspace)
   let auth = if ws.length() > 0 { self.auth.workspace_auth_gen(ws) } else { self.auth.aggregate_auth_gen() }
+  // (edits shown are made of every station's overview, nothing of them held: never a part at a time)
+  if !edits_empty { self.profiles_yield_now = None }
+  let list = pr_list_key(if overview_only { "profilesOverview" } else { "profiles" }, ws)
+  let gives_way = self.profiles_yield_now.is_some()
+  let going = match self.profiles_resume.rows.get(list) {
+    Some(p) if edits_empty && p.stamp == self.profile_rows_stamp(ws, infos) => Some(p)
+    _ => None
+  }
+  self.profiles_resume.rows.remove(list)
   // (as made last, of the same language, origin and authorization: the one its items are kept of)
   let was = match cache.get(ws) {
     Some(kept) if edits_empty && kept.lang == self.lang && kept.origin == self.cloud_origin && kept.scope_ok == scope_ok && kept.auth == auth => Some(kept)
     _ => None
   }
   match was {
-    Some(kept) if kept.db_gen == db_gen && kept.profiles_rev == profiles_rev && kept.sig == self.profile_rows_sig(ws, infos, scope_ok) => return Ok(kept)
+    Some(kept) if kept.db_gen == db_gen && kept.profiles_rev == profiles_rev && kept.sig == self.profile_rows_sig(ws, infos, scope_ok) => {
+      if gives_way { self.profiles_making(self.profile_rows_stamp(ws, infos), true) }
+      return Ok(kept)
+    }
     _ => ()
   }
+  if gives_way { self.profiles_making(self.profile_rows_stamp(ws, infos), going.is_some()) }
   // (the stations' parts the other list of the workspace was made of where it stands as this one would: the same
   // generations, language, origin, authorization and stations, so the page showing both reads them once)
   let other = if physical_equal(cache, self.profile_rows_memo) { self.profiles_overview_rows_memo } else { self.profile_rows_memo }
@@ -784,11 +815,16 @@ fn ClientCore::profile_rows_cached(
     Some(o) if edits_empty && o.db_gen == db_gen && o.profiles_rev == profiles_rev && o.lang == self.lang && o.origin == self.cloud_origin && o.scope_ok == scope_ok && o.auth == auth && o.sig.length() > 0 && o.sig == self.profile_rows_sig(ws, infos, scope_ok) => Some(o.parts)
     _ => None
   }
-  let parts = match shared {
-    Some(ps) => ps
-    None => match self.profile_station_parts_of(ws) {
+  let parts = match (going, shared) {
+    (Some(p), _) => p.parts
+    (_, Some(ps)) => ps
+    _ => match self.profile_station_parts_of(ws) {
       Ok(ps) => ps
-      Err(e) => return Err(e)
+      Err(e) => {
+        // (its stations' rows made so far are held by `profile_parts`, written beside them: nothing more of it here)
+        if self.profiles_yielded { self.profiles_gave_way(self.profile_rows_stamp(ws, infos), false) }
+        return Err(e)
+      }
     }
   }
   // (the stations' parts as they were: the list as it was)
@@ -800,7 +836,26 @@ fn ClientCore::profile_rows_cached(
     }
     _ => ()
   }
-  let (stations, made, built, memo) = self.profile_rows_listed(ws, infos, parts, overview_only=overview_only, skip_station_rows=skip_station_rows, was~)
+  let (held_built, memo) = match (going, was) {
+    (Some(p), _) => (p.built, p.memo)
+    (_, Some(kept)) => (kept.built, kept.memo)
+    _ => (Map::new(), present::WorkspaceProfilesMemo::new())
+  }
+  let built = profile_rows_built(parts, held_built)
+  let stop = fn() -> Bool {
+    if !self.profiles_give_way_after() { return false }
+    // (stamped once the parts are read: what reading them wrote is of its own making)
+    let stamp = self.profile_rows_stamp(ws, infos)
+    pr_partial_room(self.profiles_resume.rows, list)
+    self.profiles_resume.rows.set(list, PrPartial::{ stamp, parts, built, memo })
+    self.profiles_gave_way(stamp, true)
+    true
+  }
+  if going.is_none() && gives_way && stop() { return Err("profiles_yielded") }
+  let (stations, made) = match self.profile_rows_listed(ws, infos, built, memo, overview_only=overview_only, skip_station_rows=skip_station_rows, stop=if gives_way { Some(stop) } else { None }) {
+    Some(x) => x
+    None => return Err("profiles_yielded")
+  }
   let listed = match was {
     Some(kept) => pr_same_items(kept.listed, made)
     None => made
@@ -882,6 +937,8 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
       Some(ev) => return Some(ev)
       None => ()
     }
+    // (it gave way: not to be made the other way, but gone on with)
+    if self.profiles_yielded { return None }
   }
   let infos = match self.page_stations(id, ws_scope) {
     Ok(s) => s
@@ -908,7 +965,16 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
     Some((f, u)) => (f, u)
     None => (0, all_items.length())
   }
+  let mut fresh = 0
   for wi in from..<upto {
+    // (each row shaped is held by the list kept: one gone on with shapes none of them again)
+    if fresh >= PROFILES_SLICE {
+      fresh = 0
+      if self.profiles_give_way_after() {
+        self.profiles_gave_way(self.profile_rows_stamp(ws_scope, infos), true)
+        return None
+      }
+    }
     let item = all_items[wi]
     let row_key = present::cj_string(item, "key").unwrap_or("")
     let profile = present::cj_at(item, "profile")
@@ -924,6 +990,7 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
         _ => {
           let r = present::as_shaped("ProfileRow", item, tolerant=true)
           kept.shaped_rows.set(row_key, ([], r))
+          fresh += 1
           r
         }
       }
@@ -964,62 +1031,16 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
         let with_ws = present::cj_with(item, "profile", next_profile)
         let r = present::as_shaped("ProfileRow", with_ws, tolerant=true)
         kept.shaped_rows.set(row_key, (refill_sig, r))
+        fresh += 1
         r
       }
     }
     if !present::cj_none(shaped_row) { items.push(shaped_row) }
   }
-  let machine_logins : Array[base_codec::Json] = []
-  for s in stations {
-    if !s.online {
-      continue
-    }
-    let logins = present::cj_arr(s.overview, "machineLogins")
-    if logins.length() == 0 {
-      continue
-    }
-    let bindings = match present::cj_get(s.overview, "machineProfileBindings") {
-      Some(base_codec::Json::Arr(xs)) => xs
-      _ => present::cj_arr(s.overview, "profiles")
-    }
-    // (their words of the moment they were first made in this minute while the part their station's rows are made of
-    // is the same: `views.ts` `#offeredOf` through `present.ts` `made`)
-    let offered_raw : Array[base_codec::Json] = []
-    for login in present::logins_offered(logins, bindings) {
-      if present::cj_true(login, "offered") {
-        offered_raw.push(login)
-      }
-    }
-    if offered_raw.length() == 0 {
-      continue
-    }
-    // (logins none of which says a quota say nothing that moves with the clock: made of themselves alone, so no
-    // station's profiled part is read for them; any saying one, of that part, as before)
-    let mut timed = false
-    for login in offered_raw {
-      match present::cj_get(login, "quota") {
-        None | Some(base_codec::Json::Null) => ()
-        Some(_) => timed = true
-      }
-    }
-    let of = if timed {
-      self.overview_profiled_or_null(s.station)
-    } else {
-      self.note_overview_read(s.station)
-      base_codec::json_arr(offered_raw)
-    }
-    let made = self.made_clock_json("offered", s.station, of)
-    let offered : Array[base_codec::Json] = []
-    for login in offered_raw {
-      let shaped = present::as_shaped("MachineLogin", present::present_times(login, made))
-      if !present::cj_none(shaped) { offered.push(shaped) }
-    }
-    if offered.length() > 0 {
-      machine_logins.push(base_codec::json_obj([
-        ("station", base_codec::json_str(s.station)), ("stationName", base_codec::json_str(s.name)),
-        ("logins", base_codec::json_arr(offered)),
-      ]))
-    }
+  let stamp = if self.profiles_yield_now.is_some() { self.profile_rows_stamp(ws_scope, infos) } else { "" }
+  let machine_logins = match self.profiles_logins_said("profiles", ws_scope, stamp, stations.length(), fn(i : Int) -> Option[base_codec::Json] { self.profile_station_logins(stations[i]) }) {
+    Some(xs) => xs
+    None => return None
   }
   let role = present::cj_string(self.workspace_doc_json(ws_scope), "role")
   let manages = role == Some("owner") || role == Some("admin")
@@ -1044,6 +1065,59 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
   fields.push(("manages", base_codec::json_bool(manages)))
   let out = base_codec::json_obj(fields)
   Some(protocol::CoreEvent::Value(id, out, None))
+}
+
+/// The machine's own logins station `s` offers as profiles, as the list says them (`StationMachineLogins`): none where
+/// it is not up or offers none.
+fn ClientCore::profile_station_logins(self : ClientCore, s : present::ProfilesStation) -> Option[base_codec::Json] {
+  if !s.online {
+    return None
+  }
+  let logins = present::cj_arr(s.overview, "machineLogins")
+  if logins.length() == 0 {
+    return None
+  }
+  let bindings = match present::cj_get(s.overview, "machineProfileBindings") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => present::cj_arr(s.overview, "profiles")
+  }
+  // (their words of the moment they were first made in this minute while the part their station's rows are made of
+  // is the same: `views.ts` `#offeredOf` through `present.ts` `made`)
+  let offered_raw : Array[base_codec::Json] = []
+  for login in present::logins_offered(logins, bindings) {
+    if present::cj_true(login, "offered") {
+      offered_raw.push(login)
+    }
+  }
+  if offered_raw.length() == 0 {
+    return None
+  }
+  // (logins none of which says a quota say nothing that moves with the clock: made of themselves alone, so no
+  // station's profiled part is read for them; any saying one, of that part, as before)
+  let mut timed = false
+  for login in offered_raw {
+    match present::cj_get(login, "quota") {
+      None | Some(base_codec::Json::Null) => ()
+      Some(_) => timed = true
+    }
+  }
+  let of = if timed {
+    self.overview_profiled_or_null(s.station)
+  } else {
+    self.note_overview_read(s.station)
+    base_codec::json_arr(offered_raw)
+  }
+  let made = self.made_clock_json("offered", s.station, of)
+  let offered : Array[base_codec::Json] = []
+  for login in offered_raw {
+    let shaped = present::as_shaped("MachineLogin", present::present_times(login, made))
+    if !present::cj_none(shaped) { offered.push(shaped) }
+  }
+  if offered.length() == 0 { return None }
+  Some(base_codec::json_obj([
+    ("station", base_codec::json_str(s.station)), ("stationName", base_codec::json_str(s.name)),
+    ("logins", base_codec::json_arr(offered)),
+  ]))
 }
 
 /// A window of the list asked (`rows`, within 1 and 200, and `cursor`, the place of the last row of the window before:
@@ -1103,7 +1177,7 @@ fn ClientCore::profile_station_parts_of(self : ClientCore, ws : String) -> Resul
     decorate=Some(self.profile_decorator()),
     shown=Some(fn(st : String, p : base_codec::Json) -> base_codec::Json { self.profile_edits_shown(st, p) }),
     keep_rows=self.profile_models.edits.length() == 0 && !self.profile_puts_shown(),
-    memo=Some(self.profile_parts), yield_now=self.profiles_yield_now, yielded=Some(y),
+    memo=Some(self.profile_parts), yield_now=self.profiles_give_way_before(), yielded=Some(y),
   ) {
     sql::SqlResult::Ok(_) if y[0] => { self.profiles_yielded = true; Err("profiles_yielded") }
     sql::SqlResult::Ok(ps) => Ok(self.overlay_profile_station_parts(ps))
@@ -1111,51 +1185,50 @@ fn ClientCore::profile_station_parts_of(self : ClientCore, ws : String) -> Resul
   }
 }
 
+/// Each station's part as the list reads it (`profile_rows_part`), by address, with what it was made of (`kept`,
+/// `profile_station_parts_of`): that of `held` where its part and rows are the very ones it was made of.
+fn profile_rows_built(
+  kept : Array[(String, base_codec::Json, Array[base_codec::Json])],
+  held : Map[String, (base_codec::Json, Array[base_codec::Json], base_codec::Json)],
+) -> Map[String, (base_codec::Json, Array[base_codec::Json], base_codec::Json)] {
+  let built : Map[String, (base_codec::Json, Array[base_codec::Json], base_codec::Json)] = Map::new()
+  for part in kept {
+    let (address, doc, items) = part
+    let made = match held.get(address) {
+      Some((d, xs, made)) if physical_equal(d, doc) && physical_equal(xs, items) => made
+      _ => profile_rows_part(doc, items)
+    }
+    built.set(address, (doc, items, made))
+  }
+  built
+}
+
 /// The workspace's accounts as its list makes them (`views.ts` `#profileRowsView`'s `workspaceProfiles`) of the rows
-/// each station's part keeps (`kept`, `profile_station_parts_of`), and the stations they were made of; with each
-/// station's part as the list read it and what the list made, for the next: of `was`, the list made last under the same
-/// language, origin and authorization, each station's part kept where its part and rows are the very ones it was
-/// made of, and each account's item where all it is made of stands (`present::WorkspaceProfilesMemo`).
+/// each station's part keeps (`built`), and the stations they were made of: each account's item kept of `memo` where
+/// all it is made of stands (`present::WorkspaceProfilesMemo`). None where `stop`, asked after each slice, said so:
+/// what is made so far is `memo`'s.
 fn ClientCore::profile_rows_listed(
   self : ClientCore,
   ws : String,
   infos : Array[present::StationInfo],
-  kept : Array[(String, base_codec::Json, Array[base_codec::Json])],
+  built : Map[String, (base_codec::Json, Array[base_codec::Json], base_codec::Json)],
+  memo : present::WorkspaceProfilesMemo,
   overview_only : Bool = false,
   skip_station_rows : Bool = false,
-  was : Option[ProfileRowsKept] = None,
-) -> (
-  Array[present::ProfilesStation],
-  base_codec::Json,
-  Map[String, (base_codec::Json, Array[base_codec::Json], base_codec::Json)],
-  present::WorkspaceProfilesMemo,
-) {
+  stop : Option[() -> Bool] = None,
+) -> Option[(Array[present::ProfilesStation], base_codec::Json)] {
   let parts : Map[String, base_codec::Json] = Map::new()
-  let built : Map[String, (base_codec::Json, Array[base_codec::Json], base_codec::Json)] = Map::new()
-  for part in kept {
-    let (address, doc, items) = part
-    let held = match was {
-      Some(w) =>
-      match w.built.get(address) {
-        Some((d, xs, made)) if physical_equal(d, doc) && physical_equal(xs, items) => Some(made)
-        _ => None
-      }
-      None => None
+  for address in built.keys() {
+    match built.get(address) {
+      Some((_, _, made)) => parts.set(address, made)
+      None => ()
     }
-    let made = match held {
-      Some(m) => m
-      None => profile_rows_part(doc, items)
-    }
-    built.set(address, (doc, items, made))
-    parts.set(address, made)
   }
   let stations = self.profiles_stations(ws, infos, parts=Some(parts))
-  let memo = match was {
-    Some(w) => w.memo
-    None => present::WorkspaceProfilesMemo::new()
+  match present::workspace_profiles_in_turns(stations, self.lang, self.cloud_origin, overview_only=overview_only, skip_station_rows=skip_station_rows, memo=Some(memo), stop=stop) {
+    Some(listed) => Some((stations, listed))
+    None => None
   }
-  let listed = present::workspace_profiles(stations, self.lang, self.cloud_origin, overview_only=overview_only, skip_station_rows=skip_station_rows, memo=Some(memo))
-  (stations, listed, built, memo)
 }
 
 /// A station's part as the accounts' list reads it (`views.ts` `profileRowsOf`): the rows kept of its profiles, its

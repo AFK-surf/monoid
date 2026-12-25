@@ -766,6 +766,13 @@ fn kept_stations_for_profiles(
   }
   match items_made(db, key, kept, memo, lang, served, decorate, itemized, in_soon~, yield_now~, yielded~) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
   if yielded is Some(y) && y[0] { return sql::SqlResult::Ok([]) }
+  // (every slot's row made, and held as one that stopped among them holds them: the stations' parts of them after)
+  match (yield_now, yielded, memo) {
+    (Some(check), Some(y), Some(_)) if !itemized.is_empty() && !db.is_read_only() && check() => {
+      return match flush_yield(db, in_soon, key, memo, itemized, Map::new(), [], 0, y) { sql::SqlResult::Err(e) => sql::SqlResult::Err(e); _ => sql::SqlResult::Ok([]) }
+    }
+    _ => ()
+  }
   let overviews : Array[store::StationDocRow] = []
   let seen : Map[String, Bool] = Map::new()
   let pending_digests : Array[(String, String, base_codec::Json, Array[base_codec::Json])] = []

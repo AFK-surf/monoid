@@ -495,6 +495,7 @@ fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
 
 fn bump_runtime_session_gen(sess : RuntimeSession) -> Int64 {
   sess.deferred_subs.clear()
+  sess.core.profiles_let_go_all()
   sess.session_gen += 1L
   // (what an earlier session's reads left to tell is let go of with it)
   sess.cloud_told_soon.clear()

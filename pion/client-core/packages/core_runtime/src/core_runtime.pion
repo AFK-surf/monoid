@@ -241,8 +241,11 @@ fn wake_device(sess : RuntimeSession) -> Int64 {
   for s in all_slots(sess) {
     if s.stopped || s.deferred_subs.is_empty() { continue }
     let req = s.deferred_subs.remove(0).1
-    let mut first = true
-    dispatch_to_core(s, req, profiles_yield=Some(fn() { if first { first = false; false } else { wake.spent() } }))
+    // (a step by its topic's name, as the message that asked it first is: `chat.open`'s `queued_by` names it so)
+    let from = pion_core_mono_us()
+    dispatch_to_core(s, req, profiles_yield=Some(fn() { wake.spent() }))
+    let (kind, name) = core_step_of(req)
+    steps.note_part(kind, name, from, pion_core_mono_us())
     return 0L
   }
   if app_waits() { 0L } else { wake_upkeep(sess, next_due) }
@@ -663,6 +666,6 @@ fn runtime_web() -> Bool {
 
 fn has_deferred(sess : RuntimeSession, id : Int64) -> Bool { for sub in sess.deferred_subs { if sub.0 == id { return true } }; false }
 fn drop_deferred(sess : RuntimeSession, id : Int64) -> Bool {
-  for i in 0..<sess.deferred_subs.length() { if sess.deferred_subs[i].0 == id { sess.deferred_subs.remove(i); return true } }
+  for i in 0..<sess.deferred_subs.length() { if sess.deferred_subs[i].0 == id { sess.deferred_subs.remove(i); sess.core.profiles_let_go(id); return true } }
   false
 }
