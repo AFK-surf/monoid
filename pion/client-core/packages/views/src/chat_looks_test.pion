@@ -112,8 +112,16 @@ test "chat looks: no code of the core's is said as why a message did not go" {
     let cut = entry("a", code)
     clt_must(cut.contains("\"state\":\"failed\"") && cut.contains("\"error\"") && !cut.contains(code), "in words: " + cut)
   }
-  let bare = entry("a", "sql_error")
-  clt_must(bare.contains("\"state\":\"failed\"") && !bare.contains("error"), "no words for it: none said: " + bare)
+  for code in ["sql_error", "invalid_params", "http_503", "storage: disk I/O error", "Could not reach station \\\"st1\\\"."] {
+    let bare = entry("a", code)
+    clt_must(bare.contains("\"state\":\"failed\"") && !bare.contains("error"), "no words for it: none said: " + bare)
+  }
+  let kept_out = entry("said", "storage: disk I/O error")
+  clt_must(!kept_out.contains("error"), "the database's own text is not said: " + kept_out)
+  for code in ["no_new_session", "bad_response", "network_error"] {
+    let worded = entry("said", code)
+    clt_must(worded.contains("\"error\"") && !worded.contains(code), "in words: " + worded)
+  }
   let said = entry("said", "disk full")
   clt_must(said.contains("\"error\":\"disk full\""), "the station's own words kept: " + said)
 }

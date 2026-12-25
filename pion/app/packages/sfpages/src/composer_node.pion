@@ -798,11 +798,16 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
     // (the snow that reaches up past the box's edge, drawn under what stands over the box while that is shown whole)
     let snow_behind = if over_anchor is Some(_) {
       Some(sfnoel::SnowBehind::new(fn() {
-        made is Some(_) ||
-        (!field_menu_hides() && (match over_in {
-          Some(way) => way.shown(foot) >= 1.0
-          Option::None => true
-        }))
+        match made {
+          // (a new chat's box is not seen while it is away: nor its snow)
+          Some(m) => !(m.away)()
+          Option::None =>
+          !field_menu_hides() && (match over_in {
+            // (told at the fade's two ends alone, never each frame of it)
+            Some(way) => way.target() >= 1.0 && !way.goes(foot)
+            Option::None => true
+          })
+        }
       }))
     } else {
       Option::None
