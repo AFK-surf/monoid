@@ -158,10 +158,10 @@ pub fn StationEvents::note_answered(self : StationEvents, now_ms : Int64) -> Uni
 
 /// The station admitted this device on a P2P link at `now_ms`, whoever asked for it: it is there, so a stream waiting
 /// `OFFLINE_RETRY_MS` tries now, though the request that dialled is never answered. A shorter wait is left be, and so is
-/// one for a station asleep.
+/// one for a station asleep or one that answered the stream no (`error`, kept as it is said).
 pub fn StationEvents::note_link_admitted(self : StationEvents, now_ms : Int64) -> Unit {
   self.link.admitted_at = Some(now_ms)
-  if self.woke.waiting_offline && !self.woke.hub_sleeping {
+  if self.woke.waiting_offline && !self.woke.hub_sleeping && self.link.state != "error" {
     self.wake_back_wait()
   }
 }

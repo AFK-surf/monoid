@@ -102,6 +102,24 @@ test "station there: one asleep or answering no waits as before" {
     if last < OFFLINE_RETRY_MS { refused.rt.advance(last) }
   }
   there_must(last == OFFLINE_RETRY_MS, "one answering no is asked seldom: " + last.to_string())
+  let n = refused.streams.length()
+  refused.ev.note_link_admitted(refused.rt.now())
+  let _ = refused.rt.run_ready()
+  there_must(refused.streams.length() == n && refused.ev.link.state == "error", "a link up changes nothing of its answer")
+}
+
+test "station there: a link the mesh dialled again by itself ends the wait of OFFLINE_RETRY_MS" {
+  let env = d284_env(true)
+  let up : Array[(effect::Exit[Bool]) -> Unit] = []
+  env.ev.set_mesh_health_watcher(fn(was : Bool, k : (effect::Exit[Bool]) -> Unit) -> Unit {
+    if was { k(effect::Exit::Succeeded(false)) } else { up.push(k) }
+  })
+  d284_drive_offline(env)
+  let n = env.streams.length()
+  let back = up[up.length() - 1]
+  back(effect::Exit::Succeeded(true))
+  let _ = env.rt.run_ready()
+  there_must(env.streams.length() == n + 1, "tried as its link is healthy again")
 }
 
 test "station there: only an admission is told the stream, never a refusal" {
