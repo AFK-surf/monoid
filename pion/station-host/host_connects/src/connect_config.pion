@@ -729,6 +729,20 @@ fn telegram_shown(data : String, cfg : LiveConnectConfig) -> base_codec::Json {
   ])
 }
 
+// Whether a connect has what it connects with, as each kind's `credentials` in the Node station says
+// (`slack`, `feishu`, `comma`, `weixin`, `telegram` and `group` index.ts) and its worker here starts on.
+fn connect_has_credentials(cfg : LiveConnectConfig) -> Bool {
+  match cfg.kind {
+    "slack" => cfg.slack_app_token != "" && cfg.slack_bot_token != ""
+    "feishu" => cfg.feishu_app_id != "" && cfg.feishu_app_secret != ""
+    "comma" => cfg.comma_server != "" && cfg.comma_token != ""
+    "weixin" => cfg.weixin_bot_token != "" && cfg.weixin_bot_id != ""
+    "telegram" => cfg.telegram_bot_token != "" && cfg.telegram_bot_id != ""
+    "group" => group_has_credentials(cfg)
+    _ => false
+  }
+}
+
 pub fn build_connects_overview(
   w : World,
   data : String,
@@ -796,8 +810,12 @@ pub fn build_connects_overview(
   let out : Array[base_codec::Json] = []
   for cfg in read_connects_config(w, data, include_empty_id=true) {
     let raw_item = raw_by_id.get(cfg.id).unwrap_or(base_codec::json_null())
+    // (Node `connects/connections.ts` `state`: a connect without its credentials is `no_tokens` at once, not once
+    // the connects actor has reloaded it)
     let cstate = if !cfg.enabled {
       "disabled"
+    } else if !connect_has_credentials(cfg) {
+      "no_tokens"
     } else {
       state_map.get(cfg.id).unwrap_or("starting")
     }
