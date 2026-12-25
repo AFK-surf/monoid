@@ -1,6 +1,8 @@
 // Session deletion must not wait for an upload. On startup the archive worker
 // wakes both deletion workers if it finds pending work. They also drain the
-// durable queue on deletion, a settings change, or a retry deadline.
+// durable queue on deletion, on whatever else queues one (a seal over an older
+// archive, Live's CAS candidates, a recovered receipt), a settings change, or a
+// retry deadline. The queue is theirs alone: no archive round drains it.
 import "base_codec"
 import "host_runtime"
 import "sql_db"

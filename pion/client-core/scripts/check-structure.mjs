@@ -361,21 +361,21 @@ const R22_UNTYPED_TOPICS = new Set([
   "boardDrafts", "chatFeedback", "chatGpus", "chatJobs", "chatOutline", "chatPeek", "chatRow",
   "chatRows", "chatSubchats", "chatWatch", "composer",
   "connectFlow", "connection", "devices", "doing", "downloads", "draft", "driveBrowse", "drivePlace",
-  "driveTransfers", "filePeek", "filesTabs", "folder", "folders", "fonts", "host", "hub",
+  "driveTransfers", "filePeek", "filesTabs", "folder", "folders", "fonts", "host",
   "hubNet", "imageNear", "job", "jobs", "joinable", "letters", "link", "linkPreview", "live", "lock", "lockDraft",
   "lockLive", "lockPrompts", "loginSessions", "longJobs", "machineLogin", "machineLoginScreen", "machineLogins",
   "memberships", "memory", "messagePeek", "net", "newChat", "notify",
   "overview", "passwords", "pick", "plugin", "plugins", "prefs", "previewLoad", "profile",
   "profileDetail", "profileFlow", "profileModels", "profilePace", "profilePlaces", "profiles",
   "project", "projects", "releases", "resources", "rigs", "screenCard", "screens", "session", "sessions",
-  "settings", "shareIn", "slackApp", "slackTokens", "stationDiag", "stationNet",
+  "settings", "shareIn", "slackApp", "slackTokens",
   "stationRates", "stationResources", "stationSearch", "stationUsage",
   "stationWorkload", "stations", "status", "sttSession", "tags", "terminalCard", "terminals", "thread", "threads",
   "vaultGrants", "vaults", "way", "workspace", "workspaceMarks", "workspaceWays",
   "workspaces",
 ]);
 // How many those are, held exactly: a topic added there fails, and one made typed lowers it.
-const R22_UNTYPED_MOST = 107;
+const R22_UNTYPED_MOST = 104;
 const BUS_OUT_SRC = "packages/core_runtime/src/bus_out.pion";
 const VIEW_PIPE_SRC = "packages/core_bus/src/view_pipe.pion";
 // Rule 23: how many times each production file calls `.table_generation(` by hand, which only falls.

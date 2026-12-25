@@ -1,0 +1,68 @@
+import "base_codec"
+import "host_runtime"
+import "host_sessions"
+
+// A whole-machine stop, as main.pion makes it: `shutdown_started` first, the sessions actor's own `stop` only seconds
+// later, the agents' processes ended by the system in between (host_sessions stop_window.pion).
+fn suite_stop_window(w : World) -> Unit {
+  scope(w, fn(s : Scope) -> Unit {
+    let rig = HubTestRig::start(w, s)
+    let data = rig.data
+    let opens = fn(name : String) -> (String, String, FakeTurn) {
+      let (key, tid) = rig.open_chat(runtime="claude", title=name)
+      rig_assert(rig.send_message(tid, "begin " + name).status == 200, "send " + name)
+      let t = rig.wait_turn()
+      t.set_runtime_id("claude-" + name)
+      t.mark_written()
+      (key, tid, t)
+    }
+    let done = fn(r : HubTestRig, t : FakeTurn) -> Unit {
+      let _ = r.mcp_ok(t.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("checked"))]))
+      t.complete()
+      r.wait_idle(t.key)
+    }
+    let notices = fn(tid : String, code : String) -> Int64 {
+      let db = rig.db()
+      let n = wave3_i64(db, "SELECT COUNT(*) AS n FROM entries WHERE thread=?1 AND author_kind='station' AND notice LIKE ?2", [base_codec::json_str(tid), base_codec::json_str("%\"station.notice." + code + "%")])
+      db.close()
+      n
+    }
+
+    let (crash_key, crash_tid, crash) = opens("crash")
+    let (_, cut_tid, cut) = opens("cut")
+    let (ends_key, _, ends) = opens("ends")
+    let (idle_key, idle_tid, idle) = opens("idle")
+    done(rig, idle)
+    crash.fail_typed(host_sessions::TurnFailKind::Exited, "claude exited (code 137) during the turn")
+    rig.wait_idle(crash_key)
+    rig_assert(notices(crash_tid, "exited\"") == 1L, "a crash before the stop is said")
+
+    host_runtime::cancel(rig.shutdown)
+    host_sessions::wake()
+    cut.fail_typed(host_sessions::TurnFailKind::Exited, "claude exited (code 127) during the turn")
+    rig_assert(rig.send_message(cut_tid, "more for the one cut").status == 200, "send to the one cut")
+    rig_assert(rig.send_message(idle_tid, "new as it stops").status == 200, "send as it stops")
+    done(rig, ends)
+    rig.list_barrier()
+    rig_assert(rig.try_wait_turn(timeout_ms=80L).is_none(), "no turn begins as the station stops")
+    rig_assert(notices(cut_tid, "") == 0L, "the one cut is told no crash")
+    let db = rig.db()
+    rig_assert(wave3_i64(db, "SELECT COUNT(*) AS n FROM turns WHERE session_key=?1 AND outcome='completed'", [base_codec::json_str(ends_key)]) == 1L, "one that ends as the station stops completes")
+    db.close()
+    rig.stop_keep_dir()
+
+    let next = HubTestRig::start_in_dir(w, s, data, initial_wall_ms=1700000010000L, initial_mono_ms=200000L)
+    let (first, second) = (next.wait_turn(), next.wait_turn())
+    let (again, begun) = if first.key == cut.key { (first, second) } else { (second, first) }
+    rig_assert(again.key == cut.key && again.prompt.contains("restarted while you were in the middle of a turn"), "the one cut goes on: " + again.prompt)
+    rig_assert(again.prompt.contains("more for the one cut"), "with what came meanwhile: " + again.prompt)
+    rig_assert(begun.key == idle_key && begun.prompt.contains("new as it stops"), "what came as it stopped is begun: " + begun.prompt)
+    rig_assert(notices(cut_tid, "") == 0L, "nothing said of a crash after")
+    again.mark_written()
+    begun.mark_written()
+    done(next, again)
+    done(next, begun)
+    rig_assert(next.try_wait_turn(timeout_ms=80L).is_none(), "each once")
+    next.close()
+  })
+}

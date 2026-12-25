@@ -290,12 +290,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     if !suppress_host_daemons && station_sys::os_name() == "linux" {
       spawn(outer, fn() -> Unit { host_upkeep::agent_scope_prober(w, data, stop) })
     }
-    if !suppress_host_daemons && jobs.fence_pending {
-      spawn(outer, fn() -> Unit {
-        let _ = fence_probe.resolve(w, stop)
-        if box.send(Request::JobFenceReady) { wake() }
-      })
-    }
+    if !suppress_host_daemons { fence_probe.prewarm(w, outer, box, stop) }
     let startup_stall = test_startup_stall_ms(w)
     if startup_stall > 0L { sleep_ms(w, startup_stall.to_int()) }
     starting.to(SUB_START_TRANSCRIPTS)
@@ -1507,6 +1502,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 _ => ()
               }
               Some(AgentOpened(key)) => owner.failover.spans.opened(key)
+              Some(AgentOpening(key, step)) => owner.failover.spans.sends.opening_step(key, step)
               Some(LetterWent(raw)) => letter_went(db, owner, data, raw, clock_now_ms(w))
               Some(SharesChanged(raw)) => { actor_handle_shares_changed(w, db, data, owner, remoting, admin, raw); hear(hearers_of_raw(db, raw)) }
               Some(ConnectsChanged) => { let _ = connects_reload.send(host_connects::ConnectsCtl::Reload) }
@@ -2598,6 +2594,8 @@ fn actor_handle_ended_with(
   fail_kind~ : TurnFailKind = TurnFailKind::Other, slack_live~ : Option[(String, String, String, String, SlackLiveAction) -> Unit] = None,
 ) -> Bool {
   match owner.active.get(key) { Some(r) if r.turn == turn => (); _ => return false }
+  // (as the station stops, an agent gone with the machine is no crash: left to the settling, stop_window.pion)
+  if kept_for_settling(db, owner, key, turn, error, fail_kind) { return false }
   // (a turn that said it waits and a person's afresh stopped keeps what was left of its wait: `afresh_after_end`)
   let mid_left = mid_turn_wait_left(owner, key, turn, now_mono_ms)
   cancel_mid_turn_wait(owner, key)
@@ -2650,7 +2648,7 @@ fn actor_handle_ended_with(
       Some(err) => {
         let plain_err = auth_reopen_message(err)
         let is_stall_err = plain_err.contains("heard nothing from its model for ") && plain_err.ends_with(": its process was ended")
-        if (fail_kind is TurnFailKind::Auth) || (fail_kind is TurnFailKind::Silent) || is_stall_err || agent_unheard(plain_err) {
+        if (fail_kind is TurnFailKind::Auth) || (fail_kind is TurnFailKind::Silent) || is_stall_err || agent_unheard(plain_err) || (owner.leaving() && stop_cuts(err, fail_kind)) {
           match db.first("SELECT declared FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(turn), base_codec::json_str(key)]) {
             Ok(Some(r)) => text_column(r, "declared") != ""
             _ => false

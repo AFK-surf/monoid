@@ -11,7 +11,7 @@ fn find_probe_serial(p : Plane, conn_id : Int64) -> Int64 {
   p.inbox.peer_rtts.probes.with_lock(fn(probes) {
     let mut found = 0L
     for k in probes.keys() {
-      let (cid, _, _) = probes[k]
+      let (cid, _) = probes[k]
       if cid == conn_id { found = k; break }
     }
     found
@@ -209,77 +209,4 @@ test "parity(replica-pace): pre-connect dial failure preserves RTT of another ac
   }
   match ex31 { Some(e) => { p.remove_active(e); p.end_exchange(e, Ok(PeerAnswer::of(base_codec::json_obj([]), None)), 1060L) }; None => panic("missing ex31") }
   debug_assert(p.inbox.sample_peer_rtts().length() == 0, "RTT cleared once last active connection closes")
-}
-
-test "an open connection's round trip is asked again while a backup reads it, at most once a second, and a path is its own" (w : World) {
-  station_sys::set_world(w)
-  let h = pp_make("rtt-live"); let p = h.plane; let book = p.inbox.peer_rtts
-  let answered = fn(serial : Int64, path : String, ms : String) -> Bool {
-    p.peer_rtt_completed(host_shim::ShellDone::{ id: serial, error: "", json: "{\"paths\":[{\"selected\":true," + path + ",\"rttMs\":" + ms + "}]}", bytes: None })
-  }
-  p.probe_peer_rtt(41L, PP_PEER, 900L)
-  debug_assert(answered(find_probe_serial(p, 41L), "\"ip\":\"192.0.2.1:7\"", "90"), "the round trip said as the connection opened")
-  p.rtt_tick(1000L)
-  debug_assert(find_probe_serial(p, 41L) == 0L, "nobody reads: nothing is asked")
-
-  // Read: asked again, so a raised round trip taken as the connection opened does not stand for its whole life.
-  let first = p.inbox.live_peer_rtts()
-  debug_assert(first.length() == 1 && first[0].1 == 90.0, "the last one said")
-  p.rtt_tick(1000L)
-  let again = find_probe_serial(p, 41L)
-  debug_assert(again != 0L, "asked again once read")
-  // One still unanswered is waited for, and given up at its deadline.
-  let _ = p.inbox.live_peer_rtts()
-  p.rtt_tick(3000L)
-  debug_assert(find_probe_serial(p, 41L) == again, "not asked twice at once")
-  let _ = p.inbox.live_peer_rtts()
-  p.rtt_tick(1000L + RTT_ANSWER_MS)
-  let later = find_probe_serial(p, 41L)
-  debug_assert(later != 0L && later != again, "one never answered is given up")
-  debug_assert(answered(later, "\"ip\":\"192.0.2.1:7\"", "18"), "the round trip now")
-  let now = p.inbox.live_peer_rtts()
-  debug_assert(now.length() == 1 && now[0].0 == first[0].0 && now[0].1 == 18.0, "same path, the round trip now")
-  p.rtt_tick(1000L + RTT_ANSWER_MS + RTT_EVERY_MS - 1L)
-  debug_assert(find_probe_serial(p, 41L) == 0L, "at most a round a second")
-
-  // Another path (a relay's) is another key: its least is no base for this one's.
-  p.rtt_tick(1000L + RTT_ANSWER_MS + RTT_EVERY_MS)
-  debug_assert(answered(find_probe_serial(p, 41L), "\"relay\":\"https://relay.example/\"", "230"), "over a relay now")
-  let relayed = p.inbox.live_peer_rtts()
-  debug_assert(relayed.length() == 1 && relayed[0].0 != first[0].0 && relayed[0].1 == 230.0, "a path is its own key")
-  book.on_conn_close(41L)
-  debug_assert(p.inbox.live_peer_rtts().length() == 0, "closed: forgotten")
-}
-
-test "two connections to one peer keep a path and round trip each, a slow answer holds back its own alone, and one closed leaves nothing" (w : World) {
-  station_sys::set_world(w)
-  let h = pp_make("rtt-two"); let p = h.plane; let book = p.inbox.peer_rtts
-  let answered = fn(serial : Int64, path : String, ms : String) -> Unit {
-    let _ = p.peer_rtt_completed(host_shim::ShellDone::{ id: serial, error: "", json: "{\"paths\":[{\"selected\":true," + path + ",\"rttMs\":" + ms + "}]}", bytes: None })
-  }
-  let direct = PP_PEER + " 192.0.2.1:7"; let relay = PP_PEER + " https://relay.example/"
-  p.probe_peer_rtt(51L, PP_PEER, 1000L)
-  p.probe_peer_rtt(52L, PP_PEER, 1000L)
-  answered(find_probe_serial(p, 51L), "\"ip\":\"192.0.2.1:7\"", "18")
-  answered(find_probe_serial(p, 52L), "\"relay\":\"https://relay.example/\"", "230")
-  let both : Map[String, Double] = Map::new()
-  for s in p.inbox.live_peer_rtts() { both.set(s.0, s.1) }
-  debug_assert(both.length() == 2 && both.get(direct) == Some(18.0) && both.get(relay) == Some(230.0), "each path with its own round trip")
-
-  // 52 never answers: 51 is asked every second all the same.
-  p.rtt_tick(2000L)
-  let slow = find_probe_serial(p, 52L)
-  debug_assert(slow != 0L, "both asked")
-  answered(find_probe_serial(p, 51L), "\"ip\":\"192.0.2.1:7\"", "19")
-  let _ = p.inbox.live_peer_rtts()
-  p.rtt_tick(2500L)
-  debug_assert(find_probe_serial(p, 51L) == 0L, "at most once a second, one unanswered or not")
-  p.rtt_tick(3000L)
-  debug_assert(find_probe_serial(p, 51L) != 0L && find_probe_serial(p, 52L) == slow, "the slow one holds back itself alone")
-
-  // The relayed one closed: its answer comes too late, and its path is said no more.
-  book.on_conn_close(52L)
-  answered(slow, "\"relay\":\"https://relay.example/\"", "240")
-  let left = p.inbox.live_peer_rtts()
-  debug_assert(left.length() == 1 && left[0].0 == direct && left[0].1 == 19.0, "the open one's alone")
 }

@@ -170,7 +170,8 @@ test("marks are found by who made them, never by reading every row", (t) => {
 
 test("every table with a row a viewer moves with their email, or is here with why not", (t) => {
   const { store } = open(t);
-  // (closed_cards and card_choices say who pressed what; kept_sends and kept_writes are gone in minutes)
+  // (closed_cards and card_choices say who pressed what; kept_sends and kept_writes answer what a device sends again, by
+  // a key only it knows)
   const stay = ["card_choices", "closed_cards", "kept_sends", "kept_writes"];
   const source = readFileSync(new URL("../src/store/account-marks.ts", import.meta.url), "utf8");
   const move = [...source.matchAll(/^  \{ name: "(\w+)"/gm)].map((m) => m[1]!);

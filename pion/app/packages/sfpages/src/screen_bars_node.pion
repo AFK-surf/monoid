@@ -82,8 +82,8 @@ fn center_button_node(parent : view::View, pg : ScreenPage, in_bar? : Bool) -> U
   let s = pg.s
   b.reacts(fn() { s.phase_now() == "live" }, fn(live) { if !live { s.net_told.set(Option::None) } })
   b.reacts(fn() {
-    if s.phase_now() != "live" || s.net_told.get() is Some(_) { Option::None } else { screen_net_said(s) }
-  }, fn(told) { if told is Some(codec::Json::Object(_)) { s.net_told.set(told) } })
+    if s.phase_now() != "live" || s.net_told.get() is Some(_) { Option::None } else { sfbase::station_net_of(screen_net_said(s)) }
+  }, fn(told) { if told is Some(_) { s.net_told.set(told) } })
 }
 
 ///|

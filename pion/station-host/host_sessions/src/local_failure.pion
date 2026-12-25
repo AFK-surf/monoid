@@ -9,15 +9,33 @@ let AGY_STATE_WATCH_FAILED : String = "cannot watch Agy state on this machine: i
 // off (turn_finish.pion `finish_with`).
 let TURN_CUT_OFF : String = "cut off by restart"
 
+// What a driver says as the agent's process went, or the line to it (`agent_gone` reads them, stop_window.pion): while
+// it still opened, on its prompt, or at work.
+let AGENT_EXITED : String = "agent exited"
+let AGENT_LINE_LOST : String = "agent disconnected"
+let AGENT_INPUT_CLOSED : String = "agent input closed"
+let ACP_EXITED : String = "ACP agent exited"
+let ACP_LINE_LOST : String = "ACP agent disconnected"
+let CODEX_LINE_LOST : String = "Codex app-server disconnected"
+let CODEX_STOPPED : String = "Codex app-server stopped"
+let RUNNER_NOT_READY : String = "runner closed before ready"
+let RUNNER_CLOSED : String = "runner closed"
+let RUNNER_LINE_LOST : String = "runner connection closed"
+let RUNNER_NOT_ATTACHED : String = "cannot attach to agent runner"
+// (after the agent's name)
+let LOST_AT_WORK : String = " disconnected before the turn ended"
+let LOST_OPENING : String = " disconnected before opening session"
+let LOST_STATE_ASKED : String = " disconnected before get_state reply"
+
 let LOCAL_FAILURES : ImmArray[String] = [
   AGY_STATE_DIR_INVALID,
   AGY_STATE_DIR_FAILED,
   AGY_STATE_WATCH_FAILED,
   AGENT_UNHEARD,
   TURN_CUT_OFF,
-  "agent disconnected before the turn ended",
-  "agent disconnected",
-  "ACP agent disconnected",
+  "agent" + LOST_AT_WORK,
+  AGENT_LINE_LOST,
+  ACP_LINE_LOST,
   "agent stopped",
   "station stopped",
   "runner did not start",

@@ -1289,7 +1289,10 @@ let mark_picture : Double = 96.0
 let mark_picture_icon : Double = 32.0
 
 // origin: station_net_node.mbt:47:5:37:52
-pub let station_net_sample : codec::Json = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("path", codec::Json::String("直连")), ("rtt", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("0 ms")), ("level", codec::Json::String("ok"))]))), ("down", codec::Json::String("0.0 KB/s")), ("up", codec::Json::String("0.0 KB/s"))]; collections::ordered_map_from_array(pairs) }))
+pub let station_net_sample : core_bus::TypedStationNet = core_bus::TypedStationNet::{
+  path: "直连", via: Option::None, rtt: Some(core_bus::TypedNetFigure::{ text: "0 ms", level: "ok" }), down: "0.0 KB/s", up: "0.0 KB/s", total: "",
+  loss: Option::None, hub: Option::None, p2p: Option::None,
+}
 
 // origin: station_net_node.mbt:238:1:32:32
 let net_rate_widest : String = "1000 MB/s"
@@ -15455,5 +15458,11 @@ let key_ask_where : ui::TextStyle = ui::text_style(size=.Title, weight=.Semibold
 /// A station (a `station` value or a `stations` row) and the sign-ins under way on it (a `stationPart`'s `logins`), read
 /// typed: sfbase's readers, which this package cannot import, put here by it.
 pub let station_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedStationView]] = signals::ref_new(fn(_) { Option::None })
+
+/// How this device reaches a station (`stationNet`), read so too.
+pub let station_net_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedStationNet]] = signals::ref_new(fn(_) { Option::None })
+
+/// A workspace's Hub (`hub`), read so too.
+pub let hub_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedHubView]] = signals::ref_new(fn(_) { Option::None })
 
 pub let pending_logins_read : signals::Ref[(Option[codec::Json]) -> Option[ImmArray[core_bus::TypedPendingLogin]]] = signals::ref_new(fn(_) { Option::None })

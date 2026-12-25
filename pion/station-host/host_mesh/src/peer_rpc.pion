@@ -663,7 +663,7 @@ fn Plane::end_exchange(
   if q.pooled {
     self.pool_release_outbound(q, now)
   } else if !self.pool_release_inbound(q, now) && q.connection >= 0L {
-    self.inbox.peer_rtts.on_conn_close(q.connection)
+    self.inbox.peer_rtts.on_conn_close(q.connection, q.peer)
     self.release_accepted_conn(q.connection); let _ = self.issue(mesh_door::direct_conn_close(q.connection, 0, "request complete"))
   }
   match q.answer {
@@ -691,19 +691,22 @@ fn Plane::end_unreached(
   secs : Int64 = 0L,
   dial_failed : Bool = false,
 ) -> Unit {
+  if q.connection < 0L && q.answer.is_some() {
+    self.inbox.peer_rtts.on_dial_failed(q.peer)
+  }
   if !q.stream_over() { self.exchange_drop_stream(q) }
   q.let_go()
   self.on_outbound_freed(q)
   if q.pooled {
     if relay_disabled && q.connection >= 0L {
-      self.inbox.peer_rtts.on_conn_close(q.connection)
+      self.inbox.peer_rtts.on_conn_close(q.connection, q.peer)
       self.pool_evict_conn(q.connection, "its relay turned off", now=now, secs=secs)
       q.connection = -1L
     } else {
       self.pool_release_outbound(q, now)
     }
   } else if !self.pool_release_inbound(q, now) && q.connection >= 0L {
-    self.inbox.peer_rtts.on_conn_close(q.connection)
+    self.inbox.peer_rtts.on_conn_close(q.connection, q.peer)
     self.release_accepted_conn(q.connection); let _ = self.issue(mesh_door::direct_conn_close(q.connection, 0, "request complete"))
   }
   match q.answer {

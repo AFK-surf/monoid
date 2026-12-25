@@ -199,6 +199,10 @@ fn ClientCore::persist_lock_state_for_workspace(
         self.auth.note_tx_auth_epoch_committed(tx_auth_epoch)
       }
       self.lock_writes.cloud_only.set(target_ws, keep_mark)
+      // (a database only read takes the write as done and keeps nothing: the disk still says what it said)
+      if !self.db.is_read_only() {
+        self.lock_writes.note_seen_put(target_ws, seen)
+      }
       Ok(())
     }
     sql::SqlResult::Err(e) => {
@@ -221,8 +225,10 @@ fn ClientCore::load_lock_slot_from_db(self : ClientCore, target_ws : String) -> 
   let slot = empty_lock_slot()
   let mark_corrupt = fn(detail : String) -> Unit {
     slot.lock_corrupt = true
+    self.lock_writes.note_seen_put(target_ws, None)
     self.outbox.tell(CoreEvent::LockRejected(target_ws, "corrupt persisted lock state; refusing TOFU reset (" + detail + ")"))
   }
+  self.lock_writes.note_seen_put(target_ws, None)
   let raw = match store::get_workspace_pref(self.db, target_ws, "lock") {
     sql::SqlResult::Ok(Some(s)) => if s.length() > 0 { s } else { return Ok(slot) }
     sql::SqlResult::Ok(None) => return Ok(slot)
@@ -248,11 +254,13 @@ fn ClientCore::load_lock_slot_from_db(self : ClientCore, target_ws : String) -> 
       match base_codec::json_get(doc, "entries") {
         None => {
           slot.lock_seen = base_codec::json_get(doc, "seen")
+          self.lock_writes.note_seen_put(target_ws, slot.lock_seen)
           return Ok(slot)
         }
         Some(base_codec::Json::Arr(xs)) => {
           if xs.length() == 0 {
             slot.lock_seen = base_codec::json_get(doc, "seen")
+            self.lock_writes.note_seen_put(target_ws, slot.lock_seen)
             return Ok(slot)
           }
           mark_corrupt("head is null with non-empty entries")
@@ -307,6 +315,7 @@ fn ClientCore::load_lock_slot_from_db(self : ClientCore, target_ws : String) -> 
     }
   }
   slot.lock_seen = base_codec::json_get(doc, "seen")
+  self.lock_writes.note_seen_put(target_ws, slot.lock_seen)
   if kept_entries.length() == 0 {
     slot.lock_root = Some(root)
     return Ok(slot)

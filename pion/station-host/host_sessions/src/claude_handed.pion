@@ -510,6 +510,7 @@ fn ready_login_starts(owner : TurnOwner, local : Option[String]) -> Array[String
 // stopped, from its login on; one failing (its login refused, its launch not made) ends as a launch failing ends
 // (`settle`, as runner_copies.pion `handle_runner_ready`'s).
 fn resume_login_starts(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, profile : Option[String], settle : (String, String, Option[String], TurnFailKind) -> Unit) -> Unit {
+  if owner.leaving() { return }
   for key in ready_login_starts(owner, profile) {
     let st = match owner.failover.login_starts.get(key) { Some(start) => start; None => continue }
     let _ = owner.failover.login_starts.remove(key)

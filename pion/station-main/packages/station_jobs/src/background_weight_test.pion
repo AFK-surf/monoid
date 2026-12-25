@@ -12,10 +12,40 @@ fn refuses(program : String, said : String) -> (Array[String]) -> Result[String,
   fn(argv : Array[String]) -> Result[String, String] { if argv.contains("MainPID") { Ok("872\n") } else if argv[0] == program { Err("Failed: " + program + "\nmore") } else { Ok(said) } }
 }
 
-test "background weight: 20, its override a whole number from 0 to 10000" {
-  for c in [("", 20), ("100", 100), (" 1\n", 1), ("10000", 10000), ("0", 0), ("10001", 20), ("-5", 20), ("2.5", 20), ("much", 20)] {
-    if background_cpu_weight(c.0) != c.1 { panic(c.0 + ": " + background_cpu_weight(c.0).to_string()) }
+test "CPU weights: 20 and 500, each override a whole number from 0 to 10000" {
+  if BACKGROUND_CPU_WEIGHT != 20 || STATION_CPU_WEIGHT != 500 { panic("usual") }
+  for c in [("", 7), ("100", 100), (" 1\n", 1), ("10000", 10000), ("0", 0), ("10001", 7), ("-5", 7), ("2.5", 7), ("much", 7)] {
+    if cpu_weight_of(c.0, 7) != c.1 { panic(c.0 + ": " + cpu_weight_of(c.0, 7).to_string()) }
   }
+}
+
+test "station weight: set on the unit it runs as, and in effect only where its cgroup reads it back" {
+  let found = fn(name : String) -> Option[String] { Some("/usr/bin/" + name) }
+  let asked : Array[String] = []
+  // (`fails`: the word of the command that fails; `cgroup`: the unit's; `weighs`: what its cgroup reads)
+  let set = fn(want : String, main : String, fails : String, cgroup : String, weighs : Result[Option[String], String]) -> Result[Int, String] {
+    asked.clear()
+    set_station_weight(want, found, fn(argv : Array[String]) -> Result[String, String] {
+      asked.push(argv.join(" "))
+      if argv.contains(fails) { Err("Failed: " + fails + "\nmore") } else { Ok(if argv.contains("MainPID") { main } else if argv.contains("ControlGroup") { cgroup + "\n" } else { "" }) }
+    }, fn(path : String) -> Result[Option[String], String] {
+      if path == "/sys/fs/cgroup" + TEST_UNIT + "/cpu.weight" { weighs } else { beside(TEST_UNIT, TEST_STAT)(path) }
+    })
+  }
+  if set("", "872\n", "", TEST_UNIT, Ok(Some("500\n"))) != Ok(500) { panic("set") }
+  if asked.join("|") != "/usr/bin/systemctl --user show -p MainPID --value -- stillfail-station.service|/usr/bin/systemctl --user set-property --runtime -- stillfail-station.service CPUWeight=500|/usr/bin/systemctl --user show -p ControlGroup --value -- stillfail-station.service" { panic(asked.join("|")) }
+  if set("300", "872\n", "", TEST_UNIT, Ok(Some("300\n"))) != Ok(300) { panic("300") }
+  // (0: left as it is, nothing run; a test's station beside the real one: asked who it is, nothing set)
+  if set("0", "872\n", "", TEST_UNIT, Ok(Some("500\n"))) != Err("STILLFAIL_STATION_CPU_WEIGHT=0") || asked.length() != 0 { panic("0") }
+  if set("", "9\n", "", TEST_UNIT, Ok(Some("500\n"))) != Err("not the station this user manager runs") || asked.length() != 1 { panic("a test's") }
+  if set("", "872\n", "MainPID", TEST_UNIT, Ok(Some("500\n"))) != Err("not the station this user manager runs") || asked.length() != 1 { panic("no answer") }
+  if set("", "872\n", "set-property", TEST_UNIT, Ok(Some("500\n"))) != Err("Failed: set-property") || asked.length() != 2 { panic("set-property") }
+  if set("", "872\n", "ControlGroup", TEST_UNIT, Ok(Some("500\n"))) != Err("Failed: ControlGroup") { panic("ControlGroup") }
+  if set("", "872\n", "", "/elsewhere", Ok(Some("500\n"))) != Err("stillfail-station.service's cgroup is not the station's") { panic("another cgroup") }
+  if set("", "872\n", "", TEST_UNIT, Ok(Some("100\n"))) != Err("cpu.weight reads 100, not 500") { panic("100") }
+  if set("", "872\n", "", TEST_UNIT, Ok(None)) != Err("cpu.weight reads nothing, not 500") { panic("no controller") }
+  if set("", "872\n", "", TEST_UNIT, Err("cannot read\nmore")) != Err("cannot read") { panic("unread") }
+  if set_station_weight("", fn(_ : String) -> Option[String] { None }, refuses("", ""), beside(TEST_UNIT, TEST_STAT)) != Err("no systemctl") { panic("no systemctl") }
 }
 
 test "background weight: set on the slice above both, and in effect only where a scope below reads it back" {
@@ -27,9 +57,9 @@ test "background weight: set on the slice above both, and in effect only where a
     Ok(if argv.contains("MainPID") { "872\n" } else if argv[0] == "/usr/bin/systemctl" { "" } else { "20\n" })
   }, beside(TEST_UNIT, TEST_STAT), within)
   if set != Ok(20) || asked.length() != 3 { panic("set") }
-  if asked[1].join(" ") != "/usr/bin/systemctl --user set-property --runtime stillfail.slice CPUWeight=20" { panic(asked[1].join(" ")) }
+  if asked[1].join(" ") != "/usr/bin/systemctl --user set-property --runtime -- stillfail.slice CPUWeight=20" { panic(asked[1].join(" ")) }
   if asked[2].join("|") != with_arguments(within, ["/bin/sh", "-c", BACKGROUND_WEIGHT_SCRIPT]).join("|") { panic(asked[2].join(" ")) }
-  if asked[0].join(" ") != "/usr/bin/systemctl --user show -p MainPID --value stillfail-station.service" { panic(asked[0].join(" ")) }
+  if asked[0].join(" ") != "/usr/bin/systemctl --user show -p MainPID --value -- stillfail-station.service" { panic(asked[0].join(" ")) }
   // (0: the slice left as it is, nothing run)
   asked.clear()
   let left = set_background_weight("0", found, fn(argv : Array[String]) -> Result[String, String] {
@@ -63,6 +93,7 @@ test "background weight: only the station its user manager runs sets it" {
     ("9\n", TEST_UNIT, TEST_STAT, false),
     ("0\n", TEST_UNIT, "4242 (x) S 0 1 1 0\n", false),
     ("\n", TEST_UNIT, TEST_STAT, false),
+    ("872\n", TEST_UNIT + "/\r", TEST_STAT, true),
     ("872\n", "", TEST_STAT, false),
     ("872\n", TEST_UNIT, "", false),
   ]

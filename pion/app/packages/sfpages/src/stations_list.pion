@@ -127,10 +127,7 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
     if !shown() || !(sfbase::hub_enabled.v)() {
       return Option::None
     }
-    match settings::hub_of(core, here().workspace).value {
-      h if (match h { Some(codec::Json::Object(_)) => true, _ => false }) => h
-      _ => Option::None
-    }
+    sfbase::hub_view_of(settings::hub_of(core, here().workspace).value)
   }
   let label = fn() { sf::t("android-misc.bar.action.stations") }
   let actions = fn(l : view::View) {
@@ -241,7 +238,7 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
             }, lines=fn(ls) { sf::list_row_line_node(ls, fn(r) { sf::nav_meta_node(r, said) }) }, keep_lines=1, loc="src/sfpages/stations_list.pion@stillfail")
           } else if k == "hb_flat" {
             let title = fn() { sf::t("web-pages.stations.hub.title") }
-            let online = fn() { settings::flag(hub(), "online") }
+            let online = fn() { hub_up(hub()) }
             sf::nav_item_node(line, at, fn() { false }, title, fn(_) { (core.push)(.Hub) }, fn(m) { hub_mark_node(m, sf::nav_mark_side, online) }, fn(t) { sf::nav_title_node(t, title, away=fn() { !online() }) }, end=fn(e) { hub_state_node(e, hub) }, lines=fn(ls) {
               sf::list_row_line_node(ls, fn(r) { hub_line_node(r, hub, side=true) })
             }, keep_lines=1, loc="src/sfpages/stations_list.pion@stillfail")
@@ -540,10 +537,7 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
     if sample || !online() || reconnecting() || !shown() {
       return None
     }
-    match (core.topic)("stationNet", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(settings::text(s(), "station")))]; collections::ordered_map_from_array(pairs) })).get().value {
-      n if (match n { Some(.Object(_)) => true, _ => false }) => n
-      _ => None
-    }
+    station_net_in(core, settings::text(s(), "station"))()
   }
   b.grow(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
   sf::card_piece_node(b, piece, wide_group=true, wide_group_ends_pad=true, fn(card) {
@@ -773,7 +767,7 @@ fn sl_under_name(b : view::View) -> Unit {
 /// an icon and as few words as say it (what is left of the memory or disk, how slow the network is or how much it
 /// loses; the CPU's icon alone, held full, its figure saying nothing a person acts on), grey while all is well, in its
 /// level's ink once it is not.
-fn sl_signals_line_node(r : view::View, meters : () -> Array[codec::Json], net : () -> Option[codec::Json], hide_net? : () -> Bool, quiet? : () -> Bool) -> Unit {
+fn sl_signals_line_node(r : view::View, meters : () -> Array[codec::Json], net : () -> Option[core_bus::TypedStationNet], hide_net? : () -> Bool, quiet? : () -> Bool) -> Unit {
   station_signals_row_node(r, meters, net, row_gap=ui::Space::S2.px(), under_mark_w=ui::Space::S5.px(), cpu_extra_right=0.0, icon_side=sl_signal_icon, col_min_w=fn() { sl_signal_least[1] }, net_min_w=Some(sl_signal_net_least), fits_narrow=false, hide_net?=hide_net, quiet?=quiet)
 }
 
@@ -789,7 +783,7 @@ fn sl_signals_line_node(r : view::View, meters : () -> Array[codec::Json], net :
 /// every figure and icon is grey, levels and all. Otherwise a level's ink is on its figure; its icon takes it only once
 /// red, so a list of stations running low does not read as a wall of warnings. The CPU's icon is drawn only once red,
 /// its place kept so memory still begins under the name.
-fn station_signals_row_node(r : view::View, meters : () -> Array[codec::Json], net : () -> Option[codec::Json], row_gap~ : Double, under_mark_w~ : Double, cpu_extra_right~ : Double, icon_side~ : Double, col_min_w~ : () -> Double, net_min_w~ : Option[Double], fits_narrow~ : Bool, hide_net? : () -> Bool, quiet? : () -> Bool) -> Unit {
+fn station_signals_row_node(r : view::View, meters : () -> Array[codec::Json], net : () -> Option[core_bus::TypedStationNet], row_gap~ : Double, under_mark_w~ : Double, cpu_extra_right~ : Double, icon_side~ : Double, col_min_w~ : () -> Double, net_min_w~ : Option[Double], fits_narrow~ : Bool, hide_net? : () -> Bool, quiet? : () -> Bool) -> Unit {
   let hide_net = match hide_net { Some(v) => v, None => fn() { false } }
   let quiet = match quiet { Some(v) => v, None => fn() { false } }
   r.row(.Is(true), loc="src/sfpages/stations_list.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail").gap(.Is(row_gap), loc="src/sfpages/stations_list.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
@@ -899,23 +893,21 @@ fn station_signals_row_node(r : view::View, meters : () -> Array[codec::Json], n
     // (read out whole, its way too: 香港中继 459 ms; plus P2P when present)
     x.says(.By(fn() {
       match net() {
-        Some(codec::Json::Object(_)) => {
-          let p2p = settings::field(net(), "p2p")
-          let p2p_said = match p2p {
-            Some(codec::Json::Object(_)) =>
-            collections::arr_filter(["P2P", settings::text(p2p, "path"), settings::text(settings::field(p2p, "rtt"), "text")], fn(w) { w != "" }).join(" ")
-            _ => ""
+        Some(n) => {
+          let p2p_said = match n.p2p {
+            Some(p) => collections::arr_filter(["P2P", p.path, settings::figure_text(p.rtt)], fn(w) { w != "" }).join(" ")
+            Option::None => ""
           }
           // (a station the Hub carries read out as its row shows it: its own P2P link, else that the Hub carries it;
           // never the Hub's round trip, the Hub's own row's)
-          if settings::flag(net(), "hub") {
+          if n.hub == Some(true) {
             return Some(view::said(.Image, label=if figure().1 != "hub" {
-              collections::arr_filter(["P2P", settings::text(p2p, "path"), figure().0], fn(w) { w != "" }).join(" ")
+              collections::arr_filter(["P2P", settings::net_p2p_path(n.p2p), figure().0], fn(w) { w != "" }).join(" ")
             } else {
               figure().0
             }))
           }
-          Some(view::said(.Image, label=collections::arr_filter([settings::text(net(), "path"), settings::text(settings::field(net(), "loss"), "text"), settings::text(settings::field(net(), "rtt"), "text"), p2p_said], fn(w) { w != "" }).join(" ")))
+          Some(view::said(.Image, label=collections::arr_filter([n.path, settings::figure_text(n.loss), settings::figure_text(n.rtt), p2p_said], fn(w) { w != "" }).join(" ")))
         }
         _ => Option::None
       }
@@ -925,7 +917,7 @@ fn station_signals_row_node(r : view::View, meters : () -> Array[codec::Json], n
     x.pick(fn() {
       if hide_net() {
         0
-      } else if net() is Some(codec::Json::Object(_)) {
+      } else if net() is Some(_) {
         2
       } else {
         1
@@ -957,27 +949,15 @@ fn station_signals_row_node(r : view::View, meters : () -> Array[codec::Json], n
 /// it is. A station the Hub carries says its own P2P link's (each station's own, `stationNet`'s `p2p`), else `Hub`
 /// (level `hub`, drawn soft: carried by the Hub, no P2P link up), never the Hub's round trip: one link carries every
 /// station of the workspace, told once on the Hub's own row (`hub` topic, `hub_row_node`).
-fn sl_net_figure(net : Option[codec::Json]) -> (String, String) {
-  let one = fn(of : Option[codec::Json]) -> Option[(String, String)] {
-    match settings::field(of, "loss") {
-      Some(codec::Json::Object(_)) => return Some((settings::text(settings::field(of, "loss"), "text"), settings::text(settings::field(of, "loss"), "level")))
-      _ => ()
-    }
-    match settings::field(of, "rtt") {
-      Some(codec::Json::Object(_)) => Some((settings::text(settings::field(of, "rtt"), "text"), settings::text(settings::field(of, "rtt"), "level")))
-      _ => Option::None
-    }
+fn sl_net_figure(net : Option[core_bus::TypedStationNet]) -> (String, String) {
+  let one = fn(loss : Option[core_bus::TypedNetFigure], rtt : Option[core_bus::TypedNetFigure]) {
+    collections::opt_map(if loss is Some(_) { loss } else { rtt }, fn(f) { (f.text, f.level) })
   }
-  if settings::flag(net, "hub") {
-    match one(settings::field(net, "p2p")) {
-      Some(f) => f
-      Option::None => (sf::t("web-pages.stations.hub.via"), "hub")
-    }
+  guard net is Some(n) else { return ("", "ok") }
+  if n.hub == Some(true) {
+    one(settings::net_p2p_loss(n.p2p), settings::net_p2p_rtt(n.p2p)).unwrap_or((sf::t("web-pages.stations.hub.via"), "hub"))
   } else {
-    match one(net) {
-      Some(f) => f
-      Option::None => ("", "ok")
-    }
+    one(n.loss, n.rtt).unwrap_or(("", "ok"))
   }
 }
 
@@ -1029,12 +1009,12 @@ fn sl_issue_figure(m : Option[codec::Json]) -> String {
 ///|
 /// Right-aligned compact network status (`path`, optional packet `loss`, and `rtt`) when `net()` is known,
 /// or a compact skeleton placeholder while `stationNet` is still being sampled for an online station.
-fn sl_net_tail_node(r : view::View, net : () -> Option[codec::Json], waiting? : Bool) -> Unit {
+fn sl_net_tail_node(r : view::View, net : () -> Option[core_bus::TypedStationNet], waiting? : Bool) -> Unit {
   let waiting = match waiting { Some(v) => v, None => false }
 
   r.pick(fn() {
     match net() {
-      Some(codec::Json::Object(_)) => 1
+      Some(_) => 1
       _ => if waiting { 2 } else { 0 }
     }
   }, at_once=true, fn(nb, kind) {
@@ -1044,14 +1024,15 @@ fn sl_net_tail_node(r : view::View, net : () -> Option[codec::Json], waiting? : 
         sf::style_node(nb, fn() { sl_net_tail() }, loc="src/sfpages/stations_list.pion@stillfail")
         // (a station the Hub carries: its one figure alone, `sl_net_figure`; the Hub's way and round trip are the Hub's
         // own row's)
-        let hub = fn() { settings::flag(net(), "hub") }
+        let hub = fn() { net() is Some(n) && n.hub == Some(true) }
         nb.show(fn() { !hub() }, at_once=true, fn(pw) {
-          let long_path = fn() { utf16::len(settings::text(net(), "path")) > 6 }
+          let path = fn() { match net() { Some(n) => n.path; Option::None => "" } }
+          let long_path = fn() { utf16::len(path()) > 6 }
           pw
           .shrink(.By(fn() { if long_path() { 1.0 } else { 0.0 } }), loc="src/sfpages/stations_list.pion@stillfail")
           .min_width(.By(fn() { if long_path() { Some(0.0) } else { Option::None } }), loc="src/sfpages/stations_list.pion@stillfail")
           |> ignore
-          sf::styled_words(pw, fn() { settings::text(net(), "path") }, fn() {
+          sf::styled_words(pw, path, fn() {
             if long_path() { sl_meta_muted_cut } else { sl_meta_muted }
           })
           |> ignore

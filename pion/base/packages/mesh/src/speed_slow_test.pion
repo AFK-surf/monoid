@@ -1,0 +1,282 @@
+// Sustained slow-speed sampling for small transfers and interrupted/cancelled replies (`speed.pion`, `link.pion`).
+
+import "effect"
+import "wire"
+
+fn ss_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("speed_slow_test failed: " + msg)
+  }
+}
+
+fn ss_make_pair(net : SimNet, r1_ms : Int, r2_ms : Int, route_whys : Array[String]) -> (Mesh, Mesh, SimDoor) {
+  let _ = net.relay(sim_r1, r1_ms)
+  let _ = net.relay(sim_r2, r2_ms)
+  let relays = [sim_r1, sim_r2]
+  let (c_store, _) = make_mem_store()
+  let (s_store, _) = make_mem_store()
+  let server = match run_sync(net.rt, fn(k : (effect::Exit[Mesh]) -> Unit) -> Unit {
+    Mesh::make_k(net.shells[1], s_store, Options::new(sim_alpn, relays), k, binding=Binding::{ lookup: false, takes: [sim_alpn], entries: [] })
+  }) {
+    effect::Exit::Succeeded(m) => m
+    _ => panic("speed_slow_test: server not made")
+  }
+  let trace = Trace::{
+    peer_key: "peer",
+    start_fn: fn(name : String, _parent : Option[String]) -> Span {
+      if name != "mesh.route" {
+        return Span::none()
+      }
+      Span::{
+        traceparent_at_send: fn() -> Option[String] { None },
+        set_fn: fn(_k : String, _v : SpanValue) -> Unit {},
+        own_fn: fn(k : String, v : SpanValue) -> Unit {
+          if k == "why" {
+            match v {
+              SpanValue::Str(s) => route_whys.push(s)
+              _ => ()
+            }
+          }
+        },
+        fail_fn: fn() -> Unit {},
+        end_fn: fn() -> Unit {},
+      }
+    },
+  }
+  let client = match run_sync(net.rt, fn(k : (effect::Exit[Mesh]) -> Unit) -> Unit {
+    Mesh::make_k(net.shells[0], c_store, Options::new(sim_alpn, relays), k, trace=trace)
+  }) {
+    effect::Exit::Succeeded(m) => m
+    _ => panic("speed_slow_test: client not made")
+  }
+  let door = SimDoor::new(server)
+  let _ = door.start(net.rt)
+  let _ = net.rt.run_ready()
+  (client, server, door)
+}
+
+fn ss_sample_ways(net : SimNet, client : Mesh, peer : String) -> Unit {
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.remeasure_peer_k(peer, fn(_ex : effect::Exit[Unit]) -> Unit { k(effect::Exit::Succeeded(())) })
+  })
+  net.rt.advance(4000)
+}
+
+fn ss_other_relay(via : String) -> String {
+  if relay_key(via) == relay_key(sim_r1) { sim_r2 } else { sim_r1 }
+}
+
+fn ss_cur_via(client : Mesh, peer : String) -> String {
+  match client.current(peer) {
+    Some(l) => l.via().unwrap_or("")
+    None => ""
+  }
+}
+
+test "speed slow: fast small reply (45 KB in 150ms) does not record speed or switch relay" {
+  let net = SimNet::new()
+  let whys : Array[String] = []
+  let (client, server, _door) = ss_make_pair(net, 20, 40, whys)
+  let peer = server.id
+  let cur = lfx_link(net, client, peer, "fast-small", Some(["direct"]))
+  ss_sample_ways(net, client, peer)
+  let start_via = cur.via().unwrap_or("")
+  ss_must(start_via.length() > 0, "started on a relay")
+  let dummy = Reply::{
+    status: 200,
+    headers: [],
+    link: cur,
+    stream: Stream::{ sh: net.shells[0], id: cur.conn },
+    carry: None,
+    started: false,
+    done: false,
+    gone: false,
+    went: effect::Deferred::new(),
+    on_piece: None,
+    datagrams: false,
+    write_done: [true],
+    end_stream: fn() -> Unit {},
+  }
+  let timed = client.timed(peer, start_via, dummy)
+  match timed.on_piece {
+    Some(cb) => {
+      cb(Some(Bytes::new(15000)))
+      net.rt.advance(150)
+      cb(Some(Bytes::new(30000)))
+      cb(None)
+    }
+    None => panic("speed_slow_test: on_piece missing")
+  }
+  ss_must(client.speed(peer, start_via).is_none(), "fast 45 KB reply must not record speed")
+  ss_must(ss_cur_via(client, peer) == start_via, "relay unchanged")
+  ss_must(!whys.contains("slow"), "no slow switch")
+  lfx_close(net, client, server)
+}
+
+test "speed slow: slow thumbnail (45 KB over 3.5s) records slow speed and switches relay" {
+  let net = SimNet::new()
+  let whys : Array[String] = []
+  let (client, server, _door) = ss_make_pair(net, 20, 40, whys)
+  let peer = server.id
+  let cur = lfx_link(net, client, peer, "slow-thumb", Some(["direct"]))
+  ss_sample_ways(net, client, peer)
+  let start_via = ss_cur_via(client, peer)
+  let other_via = ss_other_relay(start_via)
+  let dummy = Reply::{
+    status: 200,
+    headers: [],
+    link: cur,
+    stream: Stream::{ sh: net.shells[0], id: cur.conn },
+    carry: None,
+    started: false,
+    done: false,
+    gone: false,
+    went: effect::Deferred::new(),
+    on_piece: None,
+    datagrams: false,
+    write_done: [true],
+    end_stream: fn() -> Unit {},
+  }
+  let timed = client.timed(peer, start_via, dummy)
+  match timed.on_piece {
+    Some(cb) => {
+      cb(Some(Bytes::new(17000)))
+      net.rt.advance(3500)
+      cb(Some(Bytes::new(28000)))
+      cb(None)
+    }
+    None => panic("speed_slow_test: on_piece missing")
+  }
+  let recorded = client.speed(peer, start_via)
+  ss_must(match recorded { Some(bps) => bps < bulk_slow_bps; None => false }, "slow 45 KB reply recorded below bulk_slow_bps")
+  let after_via = ss_cur_via(client, peer)
+  ss_must(relay_key(after_via) == relay_key(other_via), "switched to healthy standby: got " + after_via + " expected " + other_via)
+  ss_must(whys.contains("slow"), "route span recorded why=slow")
+  lfx_close(net, client, server)
+}
+
+test "speed slow: cancelled reply after 17 KB over 3.5s records slow speed and switches relay" {
+  let net = SimNet::new()
+  let whys : Array[String] = []
+  let (client, server, _door) = ss_make_pair(net, 20, 40, whys)
+  let peer = server.id
+  let cur = lfx_link(net, client, peer, "cancel-slow", Some(["direct"]))
+  ss_sample_ways(net, client, peer)
+  let start_via = ss_cur_via(client, peer)
+  let other_via = ss_other_relay(start_via)
+  let dummy = Reply::{
+    status: 200,
+    headers: [],
+    link: cur,
+    stream: Stream::{ sh: net.shells[0], id: cur.conn },
+    carry: None,
+    started: false,
+    done: false,
+    gone: false,
+    went: effect::Deferred::new(),
+    on_piece: None,
+    datagrams: false,
+    write_done: [true],
+    end_stream: fn() -> Unit {},
+  }
+  let timed = client.timed(peer, start_via, dummy)
+  match timed.on_piece {
+    Some(cb) => cb(Some(Bytes::new(17408)))
+    None => panic("speed_slow_test: on_piece missing")
+  }
+  net.rt.advance(3500)
+  timed.cancel()
+  // Second cancel is a no-op (idempotent flush).
+  timed.cancel()
+  let recorded = client.speed(peer, start_via)
+  ss_must(match recorded { Some(bps) => bps < bulk_slow_bps; None => false }, "cancelled 17 KB slow reply recorded below bulk_slow_bps")
+  let after_via = ss_cur_via(client, peer)
+  ss_must(relay_key(after_via) == relay_key(other_via), "switched away from slow relay on cancel: got " + after_via + " expected " + other_via)
+  ss_must(whys.contains("slow"), "route span recorded why=slow on cancel")
+  lfx_close(net, client, server)
+}
+
+test "speed slow: fast relay collapsing below bulk_slow_bps within speed_fresh_ms is downgraded and switched" {
+  let net = SimNet::new()
+  let whys : Array[String] = []
+  let (client, server, _door) = ss_make_pair(net, 20, 40, whys)
+  let peer = server.id
+  let cur = lfx_link(net, client, peer, "collapse-slow", Some(["direct"]))
+  ss_sample_ways(net, client, peer)
+  let start_via = ss_cur_via(client, peer)
+  let other_via = ss_other_relay(start_via)
+  // Previously fast (5 MiB/s) within speed_fresh_ms.
+  client.note_speed(peer, start_via, speed_min_bytes, 100)
+  net.rt.advance(60000)
+  let dummy = Reply::{
+    status: 200,
+    headers: [],
+    link: cur,
+    stream: Stream::{ sh: net.shells[0], id: cur.conn },
+    carry: None,
+    started: false,
+    done: false,
+    gone: false,
+    went: effect::Deferred::new(),
+    on_piece: None,
+    datagrams: false,
+    write_done: [true],
+    end_stream: fn() -> Unit {},
+  }
+  let timed = client.timed(peer, start_via, dummy)
+  match timed.on_piece {
+    Some(cb) => {
+      cb(Some(Bytes::new(10000)))
+      net.rt.advance(3500)
+      cb(Some(Bytes::new(20000)))
+    }
+    None => panic("speed_slow_test: on_piece missing")
+  }
+  let recorded = client.speed(peer, start_via)
+  ss_must(match recorded { Some(bps) => bps < bulk_slow_bps; None => false }, "collapsed relay downgraded within speed_fresh_ms")
+  let after_via = ss_cur_via(client, peer)
+  ss_must(relay_key(after_via) == relay_key(other_via), "switched away from collapsed relay: got " + after_via + " expected " + other_via)
+  ss_must(whys.contains("slow"), "route span recorded why=slow on collapse")
+  lfx_close(net, client, server)
+}
+
+test "speed slow: Reply::let_go invokes on_piece(None) exactly once" {
+  let net = SimNet::new()
+  let whys : Array[String] = []
+  let (client, server, _door) = ss_make_pair(net, 20, 40, whys)
+  let peer = server.id
+  let cur = lfx_link(net, client, peer, "once-end", Some(["direct"]))
+  let ends = [0]
+  let dummy = Reply::{
+    status: 200,
+    headers: [],
+    link: cur,
+    stream: Stream::{ sh: net.shells[0], id: cur.conn },
+    carry: None,
+    started: false,
+    done: false,
+    gone: false,
+    went: effect::Deferred::new(),
+    on_piece: Some(fn(chunk : Option[Bytes]) -> Unit {
+      if chunk.is_none() {
+        ends[0] += 1
+      }
+    }),
+    datagrams: false,
+    write_done: [true],
+    end_stream: fn() -> Unit {},
+  }
+  dummy.cancel()
+  ss_must(ends[0] == 1, "let_go must invoke on_piece(None) immediately, got " + ends[0].to_string())
+  dummy.cancel()
+  let took : Array[effect::Exit[Option[Bytes]]] = []
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    dummy.take_k(fn(ex : effect::Exit[Option[Bytes]]) -> Unit {
+      took.push(ex)
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = net.rt.run_ready()
+  ss_must(ends[0] == 1, "on_piece(None) must fire exactly once, got " + ends[0].to_string())
+  lfx_close(net, client, server)
+}

@@ -103,8 +103,7 @@ fn s3_multipart_pace_case(w : World, endpoint : String) -> Result[Unit, String] 
   //    ADJUST_MS (250ms, zero test sleep) backs Pace down via DOWN=0.75 and slows the next
   //    real HTTP PUT measurably while keeping exact Content-Length & non-chunked framing.
   let plane = host_mesh::PlaneInbox::new()
-  plane.peer_rtts.on_conn_open(1L, "peer-k")
-  plane.peer_rtts.said(1L, "peer-k", "", 20.0)
+  plane.record_peer_rtt("peer-k", 20.0)
   let rtt_sampler = fn() -> Array[station_replica::RttSample] {
     let out : Array[station_replica::RttSample] = []
     for pair in plane.sample_peer_rtts() {
@@ -137,7 +136,7 @@ fn s3_multipart_pace_case(w : World, endpoint : String) -> Result[Unit, String] 
   }
   let rate_before = ledbat_pace.rate(station_replica::bytes_per_second(8.0), paced_now_ms(), rtt_sampler())
   // Spike uplink RTT to 250ms (230ms queueing delay > TARGET_MS=60ms) and advance virtual clock past ADJUST_MS (250ms) with zero sleep.
-  plane.peer_rtts.said(1L, "peer-k", "", 250.0)
+  plane.record_peer_rtt("peer-k", 250.0)
   let _ = clock_offset_ms.fetch_add(2050)
   let t_high0 = clock_monotonic_us() / 1000L
   let small_body = Bytes::new(station_replica::pace_slice * 3 + 7)

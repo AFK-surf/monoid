@@ -31,6 +31,8 @@ struct SendSpan {
   mut why : String
   mut since : Int64
   holds : Map[String, Int64]
+  // How long the login's host waited to renew it, of the wait for a login (-1: not said).
+  mut renewed : Int64
   // The turn it was given to (-1: not yet), begun for it or already under way (`steered`).
   mut key : String
   mut turn : String
@@ -39,6 +41,10 @@ struct SendSpan {
   mut started : Int64
   mut launched : Int64
   mut opened : Int64
+  // Its process began to open its session, and had it open: loaded again or a new one (`session`).
+  mut asked : Int64
+  mut ready : Int64
+  mut session : String
   mut written : Int64
 }
 
@@ -69,8 +75,8 @@ fn SendSpans::posting(self : SendSpans, ask : host_mesh::MemberAsk, taken : Int6
 fn SendSpan::of(parent : String, way : String, came : Int64, taken : Int64, began : Int64) -> SendSpan {
   SendSpan::{
     parent, way, came, taken, began, store_ms: -1L, answered: -1L, status: 0, step: "", error: "",
-    thread: 0L, n: 0L, targets: [], why: "other", since: began, holds: Map::new(), key: "", turn: "", runtime: "",
-    steered: false, started: -1L, launched: -1L, opened: -1L, written: -1L,
+    thread: 0L, n: 0L, targets: [], why: "other", since: began, holds: Map::new(), renewed: -1L, key: "", turn: "", runtime: "",
+    steered: false, started: -1L, launched: -1L, opened: -1L, asked: -1L, ready: -1L, session: "", written: -1L,
   }
 }
 
@@ -130,6 +136,13 @@ fn SendSpans::held(self : SendSpans, key : String, why : String) -> Unit {
   }
 }
 
+// The login the messages for session `key` waited for is here, its host having waited `renewed` ms to renew it.
+fn SendSpans::lent(self : SendSpans, key : String, renewed : Option[Int64]) -> Unit {
+  for s in self.waiting {
+    if s.turn == "" && s.why == "login" && s.targets.contains(key) { s.renewed = renewed.unwrap_or(-1L) }
+  }
+}
+
 fn SendSpan::wait_for(self : SendSpan, why : String, now : Int64) -> Unit {
   let ms = now - self.since
   if ms > 0L { self.holds.set(self.why, self.holds.get(self.why).unwrap_or(0L) + ms) }
@@ -164,6 +177,9 @@ fn SendSpans::given(self : SendSpans, key : String, turn : String, runtime : Str
     s.started = now
     s.launched = if opening { now } else { -1L }
     s.opened = -1L
+    s.asked = -1L
+    s.ready = -1L
+    s.session = ""
   }
 }
 
@@ -176,6 +192,20 @@ fn SendSpans::launching(self : SendSpans, key : String, turn : String) -> Unit {
 fn SendSpans::process_opened(self : SendSpans, key : String) -> Unit {
   for s in self.waiting {
     if s.key == key && s.turn != "" && s.launched >= 0L && s.opened < 0L { s.opened = self.now() }
+  }
+}
+
+// The process of `key` goes on to `step` of its opening: "session" as it begins to open its session, "load" or "new" once
+// it is open. One opened again before the prompt went (a conversation that would not load) counts to the last.
+fn SendSpans::opening_step(self : SendSpans, key : String, step : String) -> Unit {
+  for s in self.waiting {
+    if s.key != key || s.turn == "" || s.steered || s.written >= 0L { continue }
+    if step == "session" {
+      if s.asked < 0L { s.asked = self.now() }
+    } else {
+      s.ready = self.now()
+      s.session = step
+    }
   }
 }
 
@@ -263,13 +293,22 @@ fn SendSpans::say(self : SendSpans, s : SendSpan, outcome : String, at : Int64) 
       attrs.push(("stillfail.hold", base_codec::json_str(hold)))
       part("stillfail.hold_ms", 0L, most)
     }
+    // (one that came while the login was asked for already waited for part of the renewal alone)
+    let login = s.holds.get("login").unwrap_or(-1L)
+    part("stillfail.login_ms", 0L, login)
+    if login >= 0L { part("stillfail.renew_ms", 0L, if s.renewed > login { login } else { s.renewed }) }
   }
   if s.started >= 0L {
     attrs.push(("stillfail.runtime", base_codec::json_str(s.runtime)))
     if !s.steered {
       part("stillfail.launch_ms", s.started, s.launched)
       part("stillfail.open_ms", s.launched, s.opened)
-      part("stillfail.ready_ms", if s.opened >= 0L { s.opened } else { s.started }, s.written)
+      let up = if s.opened >= 0L { s.opened } else { s.started }
+      part("stillfail.ready_ms", up, s.written)
+      part("stillfail.init_ms", up, s.asked)
+      part("stillfail.session_ms", s.asked, s.ready)
+      part("stillfail.setup_ms", s.ready, s.written)
+      if s.session != "" { attrs.push(("stillfail.opening", base_codec::json_str(s.session))) }
       if outcome == "began" { part("stillfail.first_ms", s.written, at) }
     } else {
       part("stillfail.ready_ms", s.started, s.written)

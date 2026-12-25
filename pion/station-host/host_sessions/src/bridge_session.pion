@@ -32,6 +32,11 @@ fn bridge_open_failed(spec : station_drivers::DriverLaunchSpec, input : RunnerIn
 
 fn bridge_session_lost(error : String) -> Bool { error.starts_with(BRIDGE_SESSION_LOST) }
 
+// Whether a turn whose conversation would not open begins again in a new one: never once the station's stop began
+// (`leaving`, told right before `shutdown_started`). Its agent may only have gone with the machine, and a new
+// conversation would take the place of the chat's own.
+fn bridge_goes_afresh(error : String, leaving : RenewalStop) -> Bool { bridge_session_lost(error) && !host_runtime::cancelled(leaving.began) }
+
 // Whether the prompt of `p`'s turn was written: its agent may have begun on it, so it is given to no other process.
 fn BridgeProcess::prompted(self : BridgeProcess) -> Bool { self.opened && !self.opening }
 

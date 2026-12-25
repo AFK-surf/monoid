@@ -124,6 +124,8 @@ struct Copies {
   mut here : String
   mut home : String
   mut known_rosters : Bool
+  // The workspaces the backup targets were last settled for.
+  mut settled : String
   // Each workspace's other stations, as the plane said last.
   of : Map[String,Array[String]]
   mut workspaces : Array[String]
@@ -178,7 +180,7 @@ struct Copies {
   accepts : Map[String,Bool]
   old : Map[String,Bool]
   online : Map[String,Bool]
-  hellos : Map[Int64,(String,String)]
+  hellos : Map[Int64,(String,String,Int64)]
   // The last `replica.hello` token asked before each station's last refusal of copies: an answer to one asked by then
   // says nothing newer than that refusal, so it never takes the station for accepting again.
   refused_at : Map[String,Int64]
@@ -273,7 +275,7 @@ pub fn CopiesHandle::start(w : World, loose : Scope, data : String, plane : host
     }
   }) })
   spawn(loose, fn() -> Unit { host_mesh::loose_thread("copies", fn() -> Unit {
-    let c = Copies::{data:data,real:real_data(data),plane:plane,handle:h,stop:h.stop,exports:exports,here:"",home:"",known_rosters:false,of:Map::new(),workspaces:[],placed:"",said:"",places_due:true,places_at:-1L,places_tries:0,disk_at:-1L,backup:station_replica::read_backup_config(base_codec::json_null()),told_sessions:[],told_threads:[],removed_sessions:[],removed_threads:[],removal_more:false,removal_bases:Map::new(),peer_deletions:Map::new(),marks:[],want_transcripts:false,transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,exported:false,has_full_transcripts_at:false,sweeping:false,gather_at:-1L,last_pass_at:-1L,last_transcript_pass_at:-1L,transcript_passing:false,transcripts_at:-1L,retry_at:-1L,export_tries:0,heads:Map::new(),keeping:Map::new(),levelling:0,relevel:Map::new(),accepts:Map::new(),old:Map::new(),online:Map::new(),hellos:Map::new(),refused_at:Map::new(),next:0L,hand_at:-1L,hand_tries:0,hand_backoff:Map::new(),hand_backoff_sets:Map::new(),peer_zstd:Map::new(),peer_patch:Map::new(),paths:Map::new(),peer_light:Map::new(),peer_manifest:Map::new(),clock_ms:clock_ms,sent:SentMinutes::new(),not_lan:Map::new(),not_lan_tries:Map::new(),not_lan_probing:Map::new()}
+    let c = Copies::{data:data,real:real_data(data),plane:plane,handle:h,stop:h.stop,exports:exports,here:"",home:"",known_rosters:false,settled:"",of:Map::new(),workspaces:[],placed:"",said:"",places_due:true,places_at:-1L,places_tries:0,disk_at:-1L,backup:station_replica::read_backup_config(base_codec::json_null()),told_sessions:[],told_threads:[],removed_sessions:[],removed_threads:[],removal_more:false,removal_bases:Map::new(),peer_deletions:Map::new(),marks:[],want_transcripts:false,transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,exported:false,has_full_transcripts_at:false,sweeping:false,gather_at:-1L,last_pass_at:-1L,last_transcript_pass_at:-1L,transcript_passing:false,transcripts_at:-1L,retry_at:-1L,export_tries:0,heads:Map::new(),keeping:Map::new(),levelling:0,relevel:Map::new(),accepts:Map::new(),old:Map::new(),online:Map::new(),hellos:Map::new(),refused_at:Map::new(),next:0L,hand_at:-1L,hand_tries:0,hand_backoff:Map::new(),hand_backoff_sets:Map::new(),peer_zstd:Map::new(),peer_patch:Map::new(),paths:Map::new(),peer_light:Map::new(),peer_manifest:Map::new(),clock_ms:clock_ms,sent:SentMinutes::new(),not_lan:Map::new(),not_lan_tries:Map::new(),not_lan_probing:Map::new()}
     c.load_not_lan(c.now_ms(w))
     c.run(w)
     COPIES_STEPS.say()
@@ -642,14 +644,7 @@ pub fn CopiesHandle::overview_json(self : CopiesHandle, w : World, data : String
     ])
     None => base_codec::json_null()
   }
-  let restored = if self.history.restored != "" {
-    match base_codec::json_parse(self.history.restored) {
-      Ok(Obj(fs)) => base_codec::json_obj(fs)
-      _ => base_codec::json_null()
-    }
-  } else {
-    base_codec::json_null()
-  }
+  let restored = self.history.restored_in(w, ws).unwrap_or(base_codec::json_null())
   let formerly_list = formerly_of(data)
   let taken_formerly : Map[String, Bool] = Map::new()
   for s in formerly_list { taken_formerly.set(s, true) }
@@ -839,7 +834,7 @@ fn Copies::run(self : Copies, w : World) -> Unit {
     for r in answered {
       if r.token == 0L { copies_step("places", fn() { self.rosters_changed(w) }); continue }
       match self.hellos.get(r.token) {
-        Some(asked) => { let _ = self.hellos.remove(r.token); let (ws,peer) = asked; copies_step("hello", fn() { self.hello_answered(w,ws,peer,r) }) }
+        Some(asked) => { let _ = self.hellos.remove(r.token); let (ws,peer,sent_ms) = asked; copies_step("hello", fn() { self.hello_answered(w,ws,peer,sent_ms,r) }) }
         None => ()
       }
     }
@@ -973,8 +968,19 @@ fn name_in(w : World, data : String, ws : String) -> String {
 
 // The plane said the workspaces' stations may have changed: worked out again where they did, or were not yet.
 fn Copies::rosters_changed(self : Copies, w : World) -> Unit {
+  self.settle_joined(w)
   self.rosters()
   if self.said != self.placed || self.places_due { self.places_changed(w) }
+}
+
+// This station joined or left a workspace: whose each backup target is settled at once (module.ts `settle`, `settleLeft`),
+// from cloud.json alone, before anything waits on the plane or the export: a left workspace's keys go with it.
+fn Copies::settle_joined(self : Copies, w : World) -> Unit {
+  let joined = match station_workspaces(self.data) { Some(all) => all.join("\n"); None => return }
+  if joined == self.settled { return }
+  self.settled = joined
+  settle_backup_owners(w, self.data)
+  settle_left_backups(w, self.data)
 }
 
 // Whether an entry inside `<data>/replica/` belongs to `replica-export` itself (excluding unrelated sibling state
@@ -1088,7 +1094,7 @@ fn Copies::hello(self : Copies, w : World) -> Unit {
       if self.stop.load() != 0 { return }
       if peer == self.here { continue }
       self.next += 1L
-      self.hellos.set(self.next,(ws,peer))
+      self.hellos.set(self.next,(ws,peer,clock_monotonic_us()/1000L))
       let _ = self.plane.ask_to(Some(ws),peer,self.hello_request(w,ws),None,host_mesh::Reply::{queue:self.handle.answers,token:self.next,wake:0L})
     }
   }
@@ -1111,11 +1117,13 @@ fn Copies::hello_request(self : Copies, _w : World, ws : String, probe~ : Bool =
 
 // What a station answered to this one being up (copies.ts `#sayHello`): one that takes no copies any more has the next
 // station hold them.
-fn Copies::hello_answered(self : Copies, w : World, ws : String, peer : String, r : host_mesh::PeerReply) -> Unit {
+fn Copies::hello_answered(self : Copies, w : World, ws : String, peer : String, sent_ms : Int64, r : host_mesh::PeerReply) -> Unit {
   match r.result {
     Ok(a) => {
       let _ = self.old.remove(peer)
       self.online.set(peer,true)
+      let elapsed = (clock_monotonic_us() / 1000L) - sent_ms
+      self.handle.s3.record_peer_rtt(peer, (if elapsed > 0L { elapsed } else { 1L }).to_double())
       let accepts = match base_codec::json_get(a.json(),"acceptCopies") { Some(Bool(false)) => false; _ => true }
       let _ = self.handle.overview_state.record_formerly(json_strings(jget(a.json(),"formerly")))
       self.peer_zstd.set(peer, station_common::str_array_contains(json_strings(jget(a.json(),"encodings")), "zstd"))
@@ -1130,6 +1138,7 @@ fn Copies::hello_answered(self : Copies, w : World, ws : String, peer : String, 
     Err(_) if r.refused => self.old.set(peer,true)
     Err(_) => {
       let _ = self.online.remove(peer)
+      self.handle.s3.forget_peer_rtt(peer)
       self.publish_overview_snapshot()
     }
   }

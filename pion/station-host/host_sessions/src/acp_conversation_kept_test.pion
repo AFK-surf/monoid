@@ -73,6 +73,27 @@ test "acp: a load that failed for the sign-in or the network keeps the conversat
   }
 }
 
+test "acp: each step of a session's opening is told in its order, and no step of the agent's before its prompt went" (w : World) {
+  station_sys::set_world(w)
+  let kind = station_drivers::RuntimeKind::Agy
+  for opened in [("", "load"), ("session not found", "new")] {
+    let home = ack_home(kind, "steps-" + opened.1)
+    let input = ack_input(home)
+    let (_, ran) = ack_turn(kind, home, input, opened.0, "")
+    debug_assert(ran.is_ok(), "answered")
+    let told : Array[String] = []
+    for r in rdl_drain_requests(input.sessions) {
+      match r {
+        AgentOpening(key, step) => { debug_assert(key == input.key, key); told.push(step) }
+        LiveEvent(_, payload) if !told.contains("written") => debug_assert(asks_model(payload), "told ahead of the prompt: " + payload)
+        Written(_, _) => told.push("written")
+        _ => ()
+      }
+    }
+    debug_assert(told.join(",") == "session," + opened.1 + ",written", told.join(","))
+  }
+}
+
 test "acp: Antigravity's conversation without its trajectory is given the same words in a new one, once" (w : World) {
   station_sys::set_world(w)
   let kind = station_drivers::RuntimeKind::Agy

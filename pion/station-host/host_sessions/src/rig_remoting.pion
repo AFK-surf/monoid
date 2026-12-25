@@ -657,12 +657,7 @@ pub fn run_rig_remoting(
     }
     remoting.start_rig(Some(spool_gate))
     let _ = ready.send(true)
-    if jobs.fence_pending {
-      spawn(s, fn() -> Unit {
-        let _ = fence_probe.resolve(w, stop)
-        if requests.send(Request::JobFenceReady) { wake() }
-      })
-    }
+    fence_probe.prewarm(w, s, requests, stop)
     spawn(s, fn() -> Unit {
       while true {
         match dev_ev.wait() {

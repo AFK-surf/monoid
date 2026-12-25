@@ -175,7 +175,7 @@ fn fleet_station(s : FleetStation) -> codec::Json {
       ("madeOf", str(s.made_of)),
       ("egressText", str("出口 美国")),
     ])))
-    out.push(("net", obj([("path", str("直连")), ("via", str("direct")), ("rtt", obj([("text", str("24 ms")), ("level", str("ok"))])), ("rttHistory", codec::Json::Array([])), ("down", str("0 B/s")), ("up", str("0 B/s")), ("total", str("")), ("downTotal", str("")), ("upTotal", str(""))])))
+    out.push(("net", obj([("path", str("直连")), ("via", str("direct")), ("rtt", obj([("text", str("24 ms")), ("level", str("ok"))])), ("down", str("0 B/s")), ("up", str("0 B/s")), ("total", str(""))])))
     out.push(("overview", obj([
       ("counts", obj([("sessions", fleet_num(s.sessions)), ("running", fleet_num(s.running)), ("warm", fleet_num(s.running))])),
       ("disk", obj([("freeBytes", codec::Json::Number(s.disk_free_bytes, Option::None)), ("totalBytes", codec::Json::Number(s.disk_total_bytes, Option::None))])),

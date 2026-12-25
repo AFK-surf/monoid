@@ -275,7 +275,7 @@ fn center_node(v : view::View, s : ScreenSess, u : ScreenUi, from : sf::Anchor, 
         net_panel_open(s, u, from, stepped=true)
       }, icon=fn() { "chart" }, note=fn() {
         state() |> ignore
-        let rtt = settings::text(settings::field(screen_net(s), "rtt"), "text")
+        let rtt = settings::figure_text(settings::net_p2p_rtt(screen_net(s)))
         if rtt == "" { seen_for(u) } else { rtt + " · " + seen_for(u) }
       }, end="chevron-right", loc="src/sfpages/screen_center_node.pion@stillfail")
     }, loc="src/sfpages/screen_center_node.pion@stillfail")

@@ -28,7 +28,7 @@ Each module file's head says what its item is and how it moves. Beyond that:
 - `POST /move`, `POST /move/back`: owners and admins, 202, one turn at a time for all (else 409), no card: the press confirms. A chat's item may be named by any of its sessions (`chatOf`): a chat's menu in the app names its own.
 - Keep every session of a moving chat in its workspace’s `overview.move.chats` from acceptance until shown there or staying here, so devices keep it read-only. For a whole move list only active chats.
 - All channels use `move.offered`. Keep `stationMove` for older apps (`features.ts` `GRADUATED_SAID`). With `moveOn` off, hide tool and skill, refuse turns before holds (`refusal`, `move.open`) and reject `handover.begin`. Serve `GET /move`. Turns and all move/handover RPCs wait for the prior process (`station/src/replica/handover.ts` `previous`). After `PREVIOUS_LIMIT_MS` (`station/src/ops/previous.ts`), report `station.move.previousStill`.
-- A device's idempotent message (api/admin.ts `once`) goes with its chat (`handover.show`, `keptSends`, `keepSends`): a retry there is not posted again.
+- A device's idempotent message (api/admin.ts `once`) goes with its chat (`handover.show`, `keptSends`, `keepSends`), the newest as one request takes, however long ago each was sent: a retry there is not posted again.
 
 ## Sizes, room and holds
 

@@ -236,6 +236,8 @@ fn adopt_cut_off_turns_with(
   for key in rest.keys() {
     // (nor one that is over, its end yet to be written: owed_ends.pion)
     if owner.active.contains(key) || e.owed.by.contains(key) { continue }
+    // (stopped again already: left as it is for the next process)
+    if owner.leaving() { break }
     match turn_left_under_way(db, key, handed.get(key)) {
       // (after a crash, once: one cut off as it went on from one cut off is a crash it may bring on itself, left for a
       // person so a crash loop never runs on by itself)
@@ -244,6 +246,7 @@ fn adopt_cut_off_turns_with(
           Ok(Some(r)) => int_column(r, "thread")
           _ => 0L
         }
+        note_cut_off_unread(db, owner, key, turn)
         match end_cut_off_in_db(db, key, turn, at, bind_notice=false) {
           Ok(true) => {
             let _ = e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(false)])
@@ -275,7 +278,7 @@ fn adopt_cut_off_turns_with(
 }
 
 fn auto_resume_prompt_for(db : sql_db::Db, owner : TurnOwner, key : String) -> (String, Option[PendingInput]) {
-  let mut words = cut_off_words(db, key)
+  let mut words = cut_off_words(db, owner, key)
   let mut pending_input : Option[PendingInput] = None
   match pending_batches(db, owner.notices, bots=owner.connect_bots, data=owner.data, people=owner.people, held=owner.failover.held_runners) {
     Ok(batches) => {
@@ -356,6 +359,12 @@ fn auto_resume_turn_with(
     _ => return
   }
   if text_column(srow, "runtime") == "mar" { return }
+  // (as the station stops: the next process goes on with it, stop_window.pion)
+  let leave = fn() -> Unit {
+    borrow_forget(owner, key)
+    match (leave_to_next(db, key, turn, owner.failover.words_out.get(key) == Some(turn)), w_opt) { (Err(err), Some(w)) => io_eprintln(w, err.message); _ => () }
+  }
+  if owner.leaving() { leave(); return }
   // (its place not held, it is not kept: resumed now, its login not at hand failing it as below)
   let keep = match park {
     Some(f) => f
@@ -371,6 +380,7 @@ fn auto_resume_turn_with(
       Ok(ResumeTurnOutcome::Started) => true
       Ok(ResumeTurnOutcome::TerminalNotice) => false
       Err(why) => {
+        if owner.leaving() { leave(); return }
         if is_transient_borrow_not_lent_error(why.1) && borrow_schedule_auto_resume(w_opt, db, owner, key, turn, tid, owner.mono_ms()) { return }
         match w_opt { Some(w) => io_eprintln(w, "handover: auto-resume failed for " + key + " (" + why.1 + "); falling back to manual resume"); None => () }
         false
@@ -431,6 +441,7 @@ fn end_cut_off_in_db(db : sql_db::Db, key : String, turn : String, at : Int64, b
 
 fn end_cut_off(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Unit {
   let at = clock_now_ms(w)
+  note_cut_off_unread(db, owner, key, turn)
   match end_cut_off_in_db(db, key, turn, at, words=Some(host_upkeep::config_lang(w, owner.data))) {
     Ok(true) => end_cut_off_told(w, e, db, owner, key, turn)
     Ok(false) => ()

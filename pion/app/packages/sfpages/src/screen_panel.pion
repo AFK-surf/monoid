@@ -116,23 +116,20 @@ fn screen_net_said(s : ScreenSess) -> Option[codec::Json] {
 /// This device's connection to the screen's station (the `stationNet` view: its way, round trip and packets lost), while
 /// the view is live; None before it is, or before the core has one open. Remote screens always travel over P2P (iroh),
 /// so when a station's primary `stationNet` is Hub and carries a live `p2p` reading, prefer `p2p`.
-fn screen_net(s : ScreenSess) -> Option[codec::Json] {
+fn screen_net(s : ScreenSess) -> Option[core_bus::TypedNetP2p] {
   if s.phase() != "live" {
     return Option::None
   }
   // (read again, as the panel opens: what it said as the picture came, till it says it anew)
   let said = match screen_net_said(s) {
     Option::None => s.net_told.get()
-    now => now
+    now => sfbase::station_net_of(now)
   }
-  match said {
-    v if (match v { Some(codec::Json::Object(_)) => true, _ => false }) =>
-    match settings::field(v, "p2p") {
-      // (a P2P link standing by beside the Hub measures nothing: no line on the view's bar)
-      p if (match p { Some(codec::Json::Object(_)) => true, _ => false }) => if settings::flag(p, "standby") { Option::None } else { p }
-      _ => if settings::flag(v, "hub") { Option::None } else { v }
-    }
-    _ => Option::None
+  guard said is Some(n) else { return Option::None }
+  match n.p2p {
+    // (a P2P link standing by beside the Hub measures nothing: no line on the view's bar)
+    Some(p) => if p.standby == Some(true) { Option::None } else { Some(p) }
+    Option::None => if n.hub == Some(true) { Option::None } else { Some(core_bus::TypedNetP2p::{ standby: Option::None, path: n.path, via: n.via, rtt: n.rtt, loss: n.loss }) }
   }
 }
 
@@ -179,15 +176,12 @@ fn loss_words(pct : Double) -> (String, String) {
 /// What the view's link lost (丢包率) and its level: the most of what the station counts of the view's link (the view's
 /// state's `loss`: the pictures all go its way) and of what this device counts of its own connection (`stationNet`'s,
 /// a station before the view's count); 0% where neither says one, — before either is known.
-fn screen_loss(st : Option[codec::Json], net : Option[codec::Json]) -> (String, String) {
+fn screen_loss(st : Option[codec::Json], net : Option[core_bus::TypedNetP2p]) -> (String, String) {
   let down = match settings::field(st, "loss") {
     Some(codec::Json::Number(n, _)) => Some(n)
     _ => Option::None
   }
-  let up = match settings::field(net, "loss") {
-    f if (match f { Some(codec::Json::Object(_)) => true, _ => false }) => loss_pct_of_words(settings::text(f, "text"))
-    _ => Option::None
-  }
+  let up = collections::opt_bind(settings::net_p2p_loss(net), fn(f) { loss_pct_of_words(f.text) })
   match (down, up) {
     (Some(d), Some(u)) => loss_words(if d > u { d } else { u })
     (Some(d), None) => loss_words(d)
@@ -211,13 +205,13 @@ fn level_rank(level : String) -> Int {
 /// How the view's link goes, as the signal mark and the viewer's bar say it: the worst of its round trip's level and
 /// what it lost (a link of 57 ms that loses a quarter of what goes is not good: 2026-11-17). What it lost
 /// only makes it worse; before the round trip is known, none.
-fn screen_link_level(st : Option[codec::Json], net : Option[codec::Json]) -> String {
-  let mut worst = settings::text(settings::field(net, "rtt"), "level")
+fn screen_link_level(st : Option[codec::Json], net : Option[core_bus::TypedNetP2p]) -> String {
+  let mut worst = settings::figure_level(settings::net_p2p_rtt(net))
   let down = match settings::field(st, "loss") {
     Some(codec::Json::Number(n, _)) => loss_words(n).1
     _ => ""
   }
-  for l in [down, settings::text(settings::field(net, "loss"), "level")] {
+  for l in [down, settings::figure_level(settings::net_p2p_loss(net))] {
     if level_rank(l) > level_rank(worst) {
       worst = l
     }
@@ -459,7 +453,7 @@ fn net_node(v : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
       sf::style_node(head, fn() { net_head_box() }, loc="src/sfpages/screen_panel.pion@stillfail")
       signal_bars_node(head, fn() { screen_link_level(st(), net()) })
       sf::words_node(head, fn() {
-        sf::t("web-pages.screen.stat.rttHead").replace("{rtt}", or_dash(settings::text(settings::field(net(), "rtt"), "text")))
+        sf::t("web-pages.screen.stat.rttHead").replace("{rtt}", or_dash(settings::figure_text(settings::net_p2p_rtt(net()))))
       }, fn() { net_head_words }, loc="src/sfpages/screen_panel.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/screen_panel.pion@stillfail")
@@ -511,7 +505,7 @@ fn net_node(v : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
         Option::None => "—"
       }
     }, plain), ("web-pages.screen.stat.loss", fn() { loss().0 }, fn() { loss().1 })])
-    group([("web-pages.screen.stat.path", fn() { or_dash(settings::text(net(), "path")) }, plain), ("web-pages.screen.stat.system", fn() { or_dash(screen_os(s.src, s.station)) }, plain)])
+    group([("web-pages.screen.stat.path", fn() { or_dash(settings::net_p2p_path(net())) }, plain), ("web-pages.screen.stat.system", fn() { or_dash(screen_os(s.src, s.station)) }, plain)])
     group([("web-pages.screen.stat.picture", fn() {
       let w = settings::number(st(), "width").to_int()
       let h = settings::number(st(), "height").to_int()
@@ -544,7 +538,7 @@ fn net_node(v : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
 ///|
 /// What 复制诊断 copies (the web's: the figures, no screen and no names), with this app's own name in place of the
 /// browser's.
-fn diagnosis(s : ScreenSess, u : ScreenUi, net : Option[codec::Json], os : String) -> codec::Json {
+fn diagnosis(s : ScreenSess, u : ScreenUi, net : Option[core_bus::TypedNetP2p], os : String) -> codec::Json {
   let st = s.state
   let w = settings::number(st, "width").to_int()
   let num_or_null = fn(v : Option[Double]) {
@@ -553,13 +547,13 @@ fn diagnosis(s : ScreenSess, u : ScreenUi, net : Option[codec::Json], os : Strin
       Option::None => codec::Json::Null
     }
   }
-  let said : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("rtt", match settings::opt_text(settings::field(net, "rtt"), "text") {
+  let said : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("rtt", match collections::opt_map(settings::net_p2p_rtt(net), fn(f) { f.text }) {
     Some(t) => codec::Json::String(t)
     Option::None => codec::Json::Null
   }), ("loss", match screen_loss(st, net).0 {
     "—" => codec::Json::Null
     t => codec::Json::String(t)
-  }), ("path", match settings::opt_text(net, "path") {
+  }), ("path", match collections::opt_map(net, fn(n) { n.path }) {
     Some(t) => codec::Json::String(t)
     Option::None => codec::Json::Null
   }), ("system", if os == "" { codec::Json::Null } else { codec::Json::String(os) }), ("fps", num_or_null(u.fps)), ("bps", num_or_null(u.bps)), ("picture", if w > 0 {
