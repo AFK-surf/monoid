@@ -1,5 +1,5 @@
 test "what was said in a chat besides words is read as its text says, and tells a change of any of it" {
-  let file = "{\"name\":\"shot.png\",\"path\":\"/w/a\",\"size\":10.0,\"width\":8.0,\"height\":9.0,\"thumbhash\":\"H\",\"owner\":\"ws/s\",\"upload\":\"u1\",\"duration\":7,\"frames\":6,\"held\":true}"
+  let file = "{\"name\":\"shot.png\",\"path\":\"/w/a\",\"size\":10.0,\"width\":8.0,\"height\":9.0,\"thumbhash\":\"H\",\"owner\":\"ws/s\",\"upload\":\"u1\",\"duration\":7.0,\"frames\":6,\"held\":true}"
   let row = fn(key : String, file : String) -> String {
     "{\"key\":\"" + key + "\",\"seq\":3.0,\"by\":\"Lin\",\"url\":\"https://a.example/" + key + "\",\"site\":\"a.example\",\"title\":\"T-" + key + "\",\"repository\":\"acme/app\",\"number\":12,\"count\":2," +
     "\"state\":\"open\",\"checksFailed\":1,\"createdAgo\":\"1m\",\"updatedAgo\":\"2m\",\"file\":" + file + "}"
@@ -10,7 +10,7 @@ test "what was said in a chat besides words is read as its text says, and tells 
     ("\"whole\":true", "\"whole\":false"), ("\"media\":4", "\"media\":3"), ("\"files\":5", "\"files\":4"), ("\"links\":6", "\"links\":5"), ("\"pulls\":7", "\"pulls\":6"),
     ("\"key\":\"l\"", "\"key\":\"x\""), ("3.0", "4"), ("Lin", "Bo"), ("https", "http"), ("\"a.example\"", "\"b.example\""), ("T-p", "t"), ("acme", "Acme"), ("12", "13"), ("\"count\":2", "\"count\":3"),
     ("open", "merged"), ("\"checksFailed\":1", "\"checksFailed\":0"), ("1m", "3m"), ("2m", "3m"), (file, "null"), ("Today", "Friday"), ("09:41", "09:42"), ("Mei", "Bo"), ("caption", ""),
-    ("shot", "a"), ("/w/a", "/w/b"), ("10.0", "11"), ("8.0", "7"), ("9.0", "7"), ("\"H\"", "\"\""), ("ws/s", "ws/t"), ("u1", ""), ("\"duration\":7", "\"duration\":8"), ("\"frames\":6", "\"frames\":5"), ("\"held\":true", "\"held\":false"),
+    ("shot", "a"), ("/w/a", "/w/b"), ("10.0", "11"), ("8.0", "7"), ("9.0", "7"), ("\"H\"", "\"\""), ("ws/s", "ws/t"), ("u1", ""), ("\"duration\":7.0", "\"duration\":8"), ("\"frames\":6", "\"frames\":5"), ("\"held\":true", "\"held\":false"),
   ], [("\"counts\"", "\"count\""), ("\"mediaDays\"", "\"media\""), ("\"day\":\"Today\",", ""), ("\"updatedAgo\":\"2m\",", "")])
   guard v is TypedView::ChatThings(t) && t.links.items[0].file is None && t.media_days.items[0].groups.items[0].items.items[0].file is Some(f) && f.frames == 6 else { panic("files") }
 }

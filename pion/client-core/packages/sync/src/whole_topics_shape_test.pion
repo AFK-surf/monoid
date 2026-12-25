@@ -131,9 +131,9 @@ test "a chat's things as sent are ChatThingsView: none, one of each kind, number
     big_pr,
   ], "{\"kind\":\"github_pull_request\",\"checks\":{\"failed\":-2.5}}", "", "negative, fractional and huge numbers")
   guard clamped.media_days.items.length() == 1 && clamped.media_days.items[0].groups.items[0].items.items[0].file is Some(cf) &&
-    cf.size == 0.0 && cf.width == 0.0 && cf.height == 9.0 && cf.duration == 7.0 && cf.frames == 2147483647 else { panic("clamped media file") }
+  cf.size == 0.0 && cf.width == 0.0 && cf.height == 9.0 && cf.duration == 7.0 && cf.frames == 2147483647 else { panic("clamped media file") }
   guard clamped.files.items.length() == 1 && clamped.files.items[0].file is Some(bf) &&
-    bf.size == 9007199254740991.0 && bf.width == 4294967295.0 && bf.height == 0.0 && bf.duration == 0.0 && bf.frames == 0 else { panic("clamped file") }
+  bf.size == 9007199254740991.0 && bf.width == 4294967295.0 && bf.height == 0.0 && bf.duration == 0.0 && bf.frames == 0 else { panic("clamped file") }
   guard clamped.pulls.items.length() == 2 && clamped.pulls.items[0].number == 2147483647 && clamped.pulls.items[1].number == 2147483647 &&
-    clamped.pulls.items[0].checks_failed == 0 else { panic("clamped pull") }
+  clamped.pulls.items[0].checks_failed == 0 else { panic("clamped pull") }
 }
