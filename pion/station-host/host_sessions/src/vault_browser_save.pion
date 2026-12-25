@@ -161,6 +161,7 @@ fn save_secret_non_browser(
   let fields : Array[(String, base_codec::Json)] = []
   match args { Obj(fs) => { for kv in fs { fields.push(kv) } }; _ => return Err("invalid save request") }
   base_codec::json_obj_set(fields, if kind == "file" { "content" } else { "value" }, base_codec::json_str(secret))
+  base_codec::json_obj_set(fields, "command", base_codec::json_str(host_vault::command_said(command, kind, secret)))
   if let Some((peer_id, peer_name)) = on {
     base_codec::json_obj_set(fields, "runOn", base_codec::json_obj([("id", base_codec::json_str(peer_id)), ("name", base_codec::json_str(peer_name))]))
   }

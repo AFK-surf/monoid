@@ -51,7 +51,14 @@ test "vault save here: a command's secret is kept unseen, a file's bytes in base
   vsh_must(said([("kind", "file"), ("path", "none.json")]).contains("The file could not be read (exit code 1)"), "no such file")
   vsh_must(said([("command", "head -c 70000 /dev/zero")]).contains("The command printed more than 64 KB"), "too long")
   vsh_must(given.length() == 2, "nothing else asked to be kept")
+  // (a secret written in the command itself: kept, and hidden in the command the request, its card and the audit say)
+  vsh_must(said([("command", "true && printf '%s' 'sk-12345678'")]) == "", "a command holding its secret")
+  vsh_must(field(given[2], "value") == "sk-12345678" && field(given[2], "command") == "true && printf '%s' '[已隐藏]'", "its command: " + field(given[2], "command")) // non-ui: the mark a hidden secret leaves
+  vsh_must(said([("kind", "file"), ("filename", "key.pem"), ("command", "echo 'pem-12345678'")]) == "", "a file's command holding it")
+  vsh_must(field(given[3], "content") == "cGVtLTEyMzQ1Njc4Cg==" && field(given[3], "command") == "echo '[已隐藏]'", "its command: " + field(given[3], "command")) // non-ui: the mark a hidden secret leaves
+  vsh_must(field(given[0], "command") == "printf 'sk-%s\\n' 12345678", "one without it as it came")
   st.db.close()
+  host_native::release_shell()
 }
 
 test "vault save here: a request whose card cannot be posted is withdrawn, its secret and its box gone from memory" (w : World) {
@@ -78,4 +85,5 @@ test "vault save here: a request whose card cannot be posted is withdrawn, its s
   })
   vsh_must(ran.is_ok(), "a vault")
   st.db.close()
+  host_native::release_shell()
 }
