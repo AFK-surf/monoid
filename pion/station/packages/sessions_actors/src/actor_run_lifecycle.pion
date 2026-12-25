@@ -967,7 +967,7 @@ pub fn ActorsGen::take_wait_k(
                 return
               }
               let seconds = num_or(sessions_core::num_of(sessions_core::jget(last, "waitSeconds")), 0.0)
-              if net_retrying(last) {
+              if net_retrying(last) && (a.silent_retries == 0 || a.net_waiting) {
                 self.net_wait_taken(a)
               }
               if !retrying(last) &&
@@ -2338,6 +2338,7 @@ pub fn ActorsGen::snapshot(self : ActorsGen, a : Actor) -> base_codec::Json {
     ("progressRemindedMs", progress_reminded_ms),
     ("nudges", sessions_core::jint(a.nudges)),
     ("netFailures", sessions_core::jint(a.net_failures)),
+    ("silentRetries", sessions_core::jint(a.silent_retries)),
     ("netWaiting", sessions_core::jbool(a.net_waiting)),
     ("openRetries", sessions_core::jint(a.open_retries)),
     ("openRetryMs", if a.open_retry_at > 0.0 { sessions_core::jnum(max0(a.open_retry_at - now)) } else { base_codec::json_null() }),
@@ -2480,6 +2481,7 @@ pub fn ActorsGen::adopt(
   }
   // (its tries at a model not reached, or at a startup that timed out, go on where the process before left them)
   a.net_failures = num_or(sessions_core::num_of(sessions_core::jget(snap, "netFailures")), 0.0).to_int()
+  a.silent_retries = num_or(sessions_core::num_of(sessions_core::jget(snap, "silentRetries")), 0.0).to_int()
   a.open_retries = num_or(sessions_core::num_of(sessions_core::jget(snap, "openRetries")), 0.0).to_int()
   if is_opt_json_true(sessions_core::jget(snap, "netWaiting")) {
     self.net_wait_taken(a)
@@ -2672,6 +2674,7 @@ pub fn ActorsGen::stop_waiting_k(
   let waited = is_some(a.waiting) || refill
   a.waiting = None
   a.net_waiting = false
+  a.silent_retries = 0
   a.refill = None
   a.refill_failures = 0
   a.open_retries = 0
