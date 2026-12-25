@@ -673,12 +673,13 @@ fn Catalog::discard_unpublished(self : Catalog) -> Result[Unit,String] {
 // `publish`: given the step that publishes, all uploaded by then, it runs it with what must follow it at once. What this
 // commit retired is deleted after that, so a deletion that fails or is cut short takes nothing from it.
 fn Catalog::commit(self : Catalog, events : Array[station_replica::S3Tombstone], now : Int64 = -1L, before_publish : Option[() -> Result[Unit,String]] = None,
-  publish : (() -> Result[Unit,String]) -> Result[Unit,String] = fn(step) { step() }) -> Result[Unit,String] {
+  publish : (() -> Result[Unit,String]) -> Result[Unit,String] = fn(step) { step() },
+  archive_releases : Option[ArchiveReleaseCheck] = None) -> Result[Unit,String] {
   let a = match self.access { Some(v) => v; None => return Err(catalog_bad) }
   let state = match self.state { Some(v) => v; None => return Err(catalog_bad) }
   if self.closed { return Err(catalog_bad) }
   (a.check)()?
-  self.flush_bundles(if now >= 0L { now } else if events.length() > 0 { events[0].deleted_at } else { self.client.catalog_time() })?
+  self.flush_bundles(if now >= 0L { now } else if events.length() > 0 { events[0].deleted_at } else { self.client.catalog_time() }, archive_releases=archive_releases)?
   for k in self.allocated.keys() { if !self.live_object(k) { return Err(catalog_bad) } }
   self.closed = true
   self.delete_retired(state,self.previous)?

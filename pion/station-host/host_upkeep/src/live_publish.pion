@@ -29,7 +29,8 @@ fn live_replaces(old : String, next : String, retire : Bool) -> Bool {
 fn LiveView::publish(self : LiveView, heads : Map[String,LiveHead], head : station_replica::Head,
   meta : Map[String,station_replica::FileMeta], retire : Bool,
   logs : Map[String,String] = Map::new(), keep_ledger : Bool = false,
-  settled~ : (() -> Result[Unit,String]) -> Result[Unit,String] = fn(f) { f() }) -> Result[Unit,String] {
+  settled~ : (() -> Result[Unit,String]) -> Result[Unit,String] = fn(f) { f() },
+  archive_releases : Option[ArchiveReleaseCheck] = None) -> Result[Unit,String] {
   let cat = self.cat
   let before = self.refs(heads)
   let prior_objects = live_head_objects(heads)?
@@ -83,15 +84,22 @@ fn LiveView::publish(self : LiveView, heads : Map[String,LiveHead], head : stati
   for old in before.legacy.keys() {
     if old.starts_with(self.base) && !after.legacy.contains(old) { cat.retire_legacy(old)? }
   }
+  let released_hashes : Array[String] = []
   for hash in before.stored.keys() {
-    if after.stored.contains(hash) { continue }
+    if !after.stored.contains(hash) { released_hashes.push(hash) }
+  }
+  for hash in live_by_page(cat,"f:",released_hashes) {
     cat.set("f:"+hash,None)?
     cat.release_cas(hash)?
   }
+  let added_hashes : Array[String] = []
   for hash in after.stored.keys() {
-    if !before.stored.contains(hash) { cat.set("f:"+hash,Some("1"))? }
+    if !before.stored.contains(hash) { added_hashes.push(hash) }
   }
-  s3_step("commit",fn() { cat.commit([],publish=settled) })?
+  for hash in live_by_page(cat,"f:",added_hashes) {
+    cat.set("f:"+hash,Some("1"))?
+  }
+  s3_step("commit",fn() { cat.commit([],publish=settled,archive_releases=archive_releases) })?
   heads.clear()
   for g in kept.keys() { heads.set(g,kept[g]) }
   Ok(())
@@ -419,6 +427,66 @@ enum LegacyOutcome {
 
 let LIVE_MAX_COMMIT_RETRIES : Int = 8
 
+// Unlocked `a:` archive reference precheck for CAS/chunk entries this pass expects to release.
+// Zero extra overhead when stepping on a whole head or when no stored entry is dropped.
+fn live_precheck_releases(
+  level : S3Level, head : station_replica::Head, tf : Map[String,Int64],
+  open_catalog : () -> Result[Catalog,String], plan : LivePlan, stager : LiveStagedPass,
+) -> Result[Option[ArchiveReleaseCheck],String] {
+  if plan.hot && stager.missing > 0 { return Ok(None) }
+  let stepped_on_whole = match plan.current {
+    Some(old) => stager.stepped && !old.head.partial
+    None => false
+  }
+  if stepped_on_whole { return Ok(None) }
+  let expected_meta : Map[String,station_replica::FileMeta] = plan.meta.copy()
+  for hash in stager.meta.keys() {
+    let m = stager.meta[hash]
+    if stager.present.contains(m.stored_sha256) { expected_meta.set(hash,m) }
+  }
+  let expected_chunks : Map[String,Bool] = Map::new()
+  for hash in tf.keys() {
+    if plan.inv.present.contains(hash) || stager.present.contains(hash) || expected_meta.contains(hash) { expected_chunks.set(hash,true) }
+  }
+  let wire_partial = head.partial || plan.partial || stager.stepped
+  let retire_older = plan.retire_planned && !wire_partial && stager.missing == 0
+  let before = plan.view.refs(plan.heads)
+  let kept : Map[String,LiveHead] = Map::new()
+  for g in plan.heads.keys() {
+    if !live_replaces(g,head.gen,retire_older) { kept.set(g,plan.heads[g]) }
+  }
+  kept.set(head.gen,LiveHead::{has_file_meta:true,head:head,meta:expected_meta,key:"",legacy:false,digest:"",logs:Map::new(),chunks:expected_chunks,manifests:Map::new()})
+  let after = plan.view.refs(kept)
+  let candidates : Map[String,Bool] = Map::new()
+  for hash in before.stored.keys() {
+    if !after.stored.contains(hash) { candidates.set("c:"+hash,true) }
+  }
+  if candidates.length() == 0 { return Ok(None) }
+  let stop = fn() -> Bool { host_runtime::cancelled(level.stop) }
+  if stop() { return Err(S3_STOPPED) }
+  match plan.cat.precheck_archive_releases(candidates,stop=stop) {
+    Ok(chk) => Ok(Some(chk))
+    Err(e) if e == S3_STOPPED || stop() => Err(S3_STOPPED)
+    Err(e) if live_is_stale_read_error(e) && catalog_mod_seq(level.client.target,head.workspace,head.origin) != plan.mod_seq => {
+      let fresh = s3_step("fence",fn() {
+        with_catalog_write_lock(level.client.target,head.workspace,head.origin,stop,
+          fn() -> Result[Catalog,String] { s3_step("catalog",open_catalog) },op="live_publish_refresh")
+      })
+      let cat = match fresh {
+        Ok(c) => c
+        Err(re) if re == S3_STOPPED || stop() => return Err(S3_STOPPED)
+        Err(_) => return Ok(None)
+      }
+      match cat.precheck_archive_releases(candidates,stop=stop) {
+        Ok(chk) => Ok(Some(chk))
+        Err(re) if re == S3_STOPPED || stop() => Err(S3_STOPPED)
+        Err(_) => Ok(None)
+      }
+    }
+    Err(_) => Ok(None)
+  }
+}
+
 fn live_publish(
   level : S3Level, data : String, source_head : station_replica::Head,
   open_catalog : () -> Result[Catalog,String],
@@ -511,11 +579,13 @@ fn live_publish(
       Planned(plan) => {
         // Phase 1B (cont.): unlocked file reads, compression, encryption, log checks, and immutable S3 PUTs (+ pacing).
         let stager = live_run_stage(level,data,head,tf,plan,sources,carry,step_ms,step_staged)?
+        // Phase 1B (cont.): unlocked `a:` archive reference precheck for released stored entries.
+        let archive_releases = live_precheck_releases(level,head,tf,open_catalog,plan,stager)?
         // Phase 2: short lock to verify contended deps against fresh catalog (zero bulk LIST/HEAD/verify_small) and commit.
         let outcome = s3_step("fence",fn() { with_catalog_write_lock(level.client.target,ws,head.origin,fn() { host_runtime::cancelled(level.stop) },
           fn() -> Result[LiveCommitOutcome,String] {
             if host_runtime::cancelled(level.stop) { return Err(S3_STOPPED) }
-            s3_step("publish",fn() { live_commit_pass(level,head,originals,light,tf,retire,seen,open_catalog,plan,stager,carry,proven,settled) })
+            s3_step("publish",fn() { live_commit_pass(level,head,originals,light,tf,retire,seen,open_catalog,plan,stager,carry,proven,settled,archive_releases=archive_releases) })
           },op="live_publish_commit") })?
         match outcome {
           Committed(d) => { retries = 0; carry.clear(); Some(d) }

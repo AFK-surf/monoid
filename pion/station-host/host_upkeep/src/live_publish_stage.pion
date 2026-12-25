@@ -602,6 +602,7 @@ fn live_commit_pass(
   open_catalog : () -> Result[Catalog, String],
   plan : LivePlan, stager : LiveStagedPass, carry : LiveCarry, proven : Map[String, Bool],
   settled : (() -> Result[Unit, String]) -> Result[Unit, String],
+  archive_releases : Option[ArchiveReleaseCheck] = None,
 ) -> Result[LiveCommitOutcome, String] {
   let gen = head.gen
   let ws = head.workspace
@@ -778,7 +779,7 @@ fn live_commit_pass(
       }
     }
   }
-  s3_step("head", fn() { view.publish(heads, wire, meta, retire_older, logs=logs, settled=settled) })?
+  s3_step("head", fn() { view.publish(heads, wire, meta, retire_older, logs=logs, settled=settled, archive_releases=archive_releases) })?
   for hash in inv.present.keys() { proven.set(hash, true) }
   if stager.files_left {
     carry.clear()
