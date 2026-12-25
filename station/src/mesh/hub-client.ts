@@ -6,7 +6,7 @@
 // Messages in its mailbox (`inbox.msg`) are taken once each (by `msgId`, a bounded table kept with the cursor) and
 // acknowledged cumulatively only once each one up to that seq was handled: one lost between handling and the ack is
 // given again and dropped as seen.
-import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign as pqSign, verify as pqVerify, type KeyObject } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign as pqSign, type KeyObject } from "node:crypto";
 import { close as closeFd, existsSync, readFileSync } from "node:fs";
 import { stationWakeHandle } from "./wake-handle.ts";
 import { isIP, Socket as NetSocket } from "node:net";
@@ -20,12 +20,9 @@ import { PrivateFile } from "../ops/files.ts";
 import { HubConnectorStreams } from "./hub-connector-streams.ts";
 import { type Mesh, meshDscpOf } from "./native.ts";
 import {
-  HUB_CONNECTORS, HUB_RECORDS, HUB_MLDSA87_PUBLIC_KEY_BYTES, HUB_MLDSA87_SIGNATURE_BYTES, HUB_PROTOCOL, type AskErrCode, type FanoutAnswer, type FromHub, type InboxMsg, type AskIn, type ConnectorCommand, type ConnectorReply, type ConnectorStatus, type KickReason, type Mode,
+  HUB_CONNECTORS, HUB_RECORDS, HUB_MLDSA87_PUBLIC_KEY_BYTES, HUB_PROTOCOL, type AskErrCode, type FanoutAnswer, type FromHub, type InboxMsg, type AskIn, type ConnectorCommand, type ConnectorReply, type ConnectorStatus, type KickReason, type Mode,
   type StateEvent, type StateItem, type StateKind, type ToHub, decodeFromHub, encode, hubHelloSignMessage,
 } from "./hub-protocol.ts";
-
-/// RFC 9881 SPKI DER prefix for FIPS 204 / CNSA 2.0 ML-DSA-87 (`id-ml-dsa-87`, 22 bytes + 2592 raw pubkey bytes).
-const SPKI_MLDSA87_HEADER = Buffer.from("30820a32300b060960864801650304031303820a2100", "hex");
 
 /// Post-quantum ML-DSA-87 station identity key for authenticating `hello` to the Hub.
 export type HubPqKey = {
@@ -82,19 +79,6 @@ export function loadHubPqKey(path: string | null): HubPqKey {
   const pkcs8 = privateKey.export({ format: "der", type: "pkcs8" }).toString("base64url");
   void new PrivateFile(path).write(`${JSON.stringify({ alg: "ml-dsa-87", pkcs8 })}\n`).catch((e) => log.warn("hub", "hub-mldsa87.key was not written", { error: (e as Error).message }));
   return makeHubPqKey(privateKey, publicKey);
-}
-
-/// Verifies a raw base64url ML-DSA-87 signature against a raw base64url ML-DSA-87 public key.
-export function verifyHubPqSignature(publicKeyB64: string, message: string, signatureB64: string): boolean {
-  try {
-    const rawPub = Buffer.from(publicKeyB64, "base64url");
-    const sig = Buffer.from(signatureB64, "base64url");
-    if (rawPub.length !== HUB_MLDSA87_PUBLIC_KEY_BYTES || sig.length !== HUB_MLDSA87_SIGNATURE_BYTES) return false;
-    const pub = createPublicKey({ key: Buffer.concat([SPKI_MLDSA87_HEADER, rawPub]), format: "der", type: "spki" });
-    return pqVerify(null, Buffer.from(message, "utf8"), pub, sig);
-  } catch {
-    return false;
-  }
 }
 
 /// The socket a client speaks on: a WebSocket's text and binary frames (Node's own `WebSocket`, or a test's in-memory one).

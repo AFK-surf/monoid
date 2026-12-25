@@ -2181,6 +2181,8 @@ class WorkflowTableTest(unittest.TestCase):
         for path in (
             "pion/app/TOOLCHAIN", "pion/app/TOOLCHAIN_SEED", "client/delta-apply.ts",
             "station/test/fixtures/vault-vectors.json", "pion/station-host/host_sessions/src/runtime_compat.pion",
+            # (what station/src/ops, which the contract imports, re-exports)
+            "station/test/support/ops/notice-code.ts", "station/test/support/ops/telemetry.ts",
             "pion/station-host/host_mesh/src/ws_records_plane.pion",
             "pion/station-host/host_vault/src/member_routes.pion",
             "pion/station-main/packages/station_vault/src/routes.pion",
@@ -2723,6 +2725,7 @@ class MainPlanTest(unittest.TestCase):
         for p in (
             "station/src/api/x.ts",
             "station/src/ops/foo.ts",
+            "station/test/support/ops/foo.ts",
             "station/src/agents/runtime.ts",
             "station/src/read/runtime-view.ts",
             "station/src/mesh/serve.ts",
@@ -2741,7 +2744,7 @@ class MainPlanTest(unittest.TestCase):
         ):
             self.assertTrue(plan_paths([p], main=True)["client_core_contract"], msg=p)
         self.assertTrue(plan_paths(["bin/stillfail.ps1"], main=True)["ui_check"])
-        for p in ("station/src/ops/foo.ts", "web/public/avatars/x.png"):
+        for p in ("station/src/ops/foo.ts", "station/test/support/ops/foo.ts", "web/public/avatars/x.png"):
             self.assertEqual(plan_paths([p]), {k: (k == "client_core_contract") for k in ALL_KEYS}, msg=p)
 
         # Every exact ignored path, representative ignored prefix path, and scripts/pion-base-words.json maps to {}.

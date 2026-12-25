@@ -9,7 +9,7 @@ import { makeTree } from "../../scripts/delta.ts";
 import { type Build, keyId } from "../../shared/release-signed.ts";
 
 /// This machine as a release names its builds (`darwin-arm64`…); null where it has none.
-const platform = (): string | null =>
+export const platform = (): string | null =>
   ["darwin", "linux", "win32"].includes(process.platform) && ["arm64", "x64"].includes(process.arch) ? `${process.platform}-${process.arch}` : null;
 
 const pair = () => {

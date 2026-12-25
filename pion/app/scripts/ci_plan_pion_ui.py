@@ -163,6 +163,8 @@ CONTRACT_PREFIXES = (
     "cloud/src/",
     "station/src/api/",
     "station/src/ops/",
+    # (what station/src/ops re-exports)
+    "station/test/support/ops/",
     "web/public/avatars/",
     "client/i18n/",
     "shared/",

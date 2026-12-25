@@ -7,15 +7,13 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { ENROLLMENT_TABLES } from "../store/mesh-schema.ts";
 export { ENROLLMENT_TABLES } from "../store/mesh-schema.ts";
+import type { RelayRegistration } from "../../test/support/mesh/relay-records.ts";
+export type { RelayRegistration };
 const KEY = /^[0-9a-f]{64}$/;
 const TTL_MS = 24 * 60 * 60 * 1000;
 const TOKEN_LIMIT = 32;
 const ACTIVE_LIMIT = 32;
 const RECORD_LIMIT = 256;
-export type RelayRegistration = {
-  scope: string; node: string; issuer: string; generation: number;
-  name: string; made_by: string; revoked: number;
-};
 
 function key(value: string): string {
   if (!KEY.test(value)) throw new Error("invalid mesh identity or scope");

@@ -18,8 +18,8 @@ import {
   parseMlDsa87Sig,
 } from "../shared/pq-sig.ts";
 import { entryHash, fold, sigValid, signedBytes as lockSignedBytes, validKeyId } from "../shared/lock.ts";
-import { STILLFAIL } from "../station/src/cloud/provider.ts";
-import { verifyMember } from "../station/src/mesh/credential.ts";
+import { STILLFAIL } from "../station/test/support/cloud/provider.ts";
+import { verifyMemberAt } from "../station/test/support/mesh/credential.ts";
 import { sigOver, sigShapeOk, signedBytes as vaultSignedBytes, signedOk } from "../station/test/support/secret-run/seal.ts";
 import { TAG } from "../station/test/support/vault/crypto.ts";
 // @ts-expect-error -- untyped Pion Wasm rules wrapper
@@ -90,13 +90,13 @@ describe("PQ Identity: ML-DSA-87 Credentials, Lock Chains, and Vault Records", (
       iat: now,
       exp: now + 300,
     });
-    const admitted = verifyMember(token, jwks, "ws_pq", "a".repeat(64), []);
+    const admitted = verifyMemberAt(now, token, jwks, "ws_pq", "a".repeat(64), []);
     assert.equal(admitted.viewer.sub, "u_lin");
     assert.equal(admitted.viewer.role, "owner");
 
     const parts = token.split(".");
     const tamperedSig = (parts[2]!.startsWith("A") ? "B" : "A") + parts[2]!.slice(1);
-    assert.throws(() => verifyMember(`${parts[0]}.${parts[1]}.${tamperedSig}`, jwks, "ws_pq", "a".repeat(64), []));
+    assert.throws(() => verifyMemberAt(now, `${parts[0]}.${parts[1]}.${tamperedSig}`, jwks, "ws_pq", "a".repeat(64), []));
   });
 
   it("folds ML-DSA-87 workspace lock genesis & verifies vault records across Node, Core-TS, and Pion Wasm", () => {

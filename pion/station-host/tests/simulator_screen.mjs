@@ -154,7 +154,7 @@ try {
     assert.ok(shell?.frame.width > shell?.screen.width, "Xcode case perimeter is present");
     assert.ok(shell?.frame.height > shell?.screen.height);
     assert.ok(screen.width > 100 && screen.height > 100);
-    const { panelOf } = await import("../../../station/src/screens/sim-mask.ts");
+    const { panelOf } = await import("../../../station/test/support/screens/sim-mask.ts");
     const { bundlePath } = devices.find(device => device.identifier === model.identifier);
     const masks = join(bundlePath, "Contents/Resources");
     const maskNames = (await readdir(masks)).filter(name => name.endsWith(".pdf") && !name.startsWith("sensor_bar"));
@@ -162,7 +162,7 @@ try {
     assert.ok(panels.length > 0, "Xcode provides a vector framebuffer mask");
     assert.deepEqual(screen.panels, panels);
     const { chromeOf, decode, displaysOf, picturesOf, SIPS, toldOf, turned } =
-      await import("../../../station/src/screens/sim-chrome.ts");
+      await import("../../../station/test/support/screens/sim-chrome.ts");
     const plistJson = async leaf => JSON.parse((await exec("/usr/bin/plutil",
       ["-convert", "json", "-o", "-", join(masks, leaf)])).stdout);
     const [capabilities, profile] = await Promise.all([plistJson("capabilities.plist"), plistJson("profile.plist")]);
