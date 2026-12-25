@@ -332,50 +332,39 @@ pub fn recap_data_of(src : sfbase::Source) -> RecapSummary {
       ("scope", codec::Json::String(ws_id)),
       ("year", codec::Json::Number(2026.0, Option::None)),
     ])
-    let recap = src.topic("usageRecap", recap_args).get().value
-    let view_reading = settings::flag(recap, "reading")
-    let view_partial = settings::flag(recap, "partial")
-    usage_reading = identity_pending || recap is Option::None || view_reading
-    usage_partial = !usage_reading && view_partial
-    if !usage_reading && recap is Some(_) && !settings::flag(recap, "empty") {
-      let y_num = settings::number(recap, "year").to_int()
-      if y_num >= 2000 && y_num <= 2100 {
-        year = y_num
-      }
-      let wd_num = settings::number(recap, "startWeekday").to_int()
-      if wd_num >= 0 && wd_num <= 6 {
-        start_weekday = wd_num
-      }
-      let yd_num = settings::number(recap, "yearDays").to_int()
-      if yd_num == 365 || yd_num == 366 {
-        year_days = yd_num
-      }
-      ends_today = settings::flag(recap, "endsToday")
-      let sd = words::js_space_trim(settings::text(recap, "startDay"))
+    let said = sfbase::usage_recap_of(src.topic("usageRecap", recap_args).get().value)
+    usage_reading = match said { Some(r) => r.reading; Option::None => true }
+    usage_partial = !usage_reading && said is Some(r) && r.partial
+    if !usage_reading && said is Some(recap) && !recap.empty {
+      year = recap.year
+      start_weekday = recap.start_weekday
+      year_days = recap.year_days
+      ends_today = recap.ends_today
+      let sd = words::js_space_trim(recap.start_day)
       if sd != "" {
         first_day_label = sd
       }
 
-      let ct = words::js_space_trim(settings::text(recap, "costText"))
+      let ct = words::js_space_trim(recap.cost_text)
       if ct != "" && ct != "$0" && ct != "0" && (ct.contains("$") || ct.contains("¥")) {
         estimated_cost = recap_clean_label(ct, 24)
       }
-      let kt = words::js_space_trim(settings::text(recap, "callsText"))
+      let kt = words::js_space_trim(recap.calls_text)
       if kt != "" && kt != "0" {
         total_calls_label = recap_clean_label(kt, 32)
       }
-      let tt = words::js_space_trim(settings::text(recap, "tokensText"))
+      let tt = words::js_space_trim(recap.tokens_text)
       if tt != "" && tt != "0" {
         total_tokens_label = recap_clean_label(tt, 32)
       }
-      active_days = settings::number(recap, "activeDays").to_int()
-      streak_days = settings::number(recap, "streakDays").to_int()
-      busiest_date = words::js_space_trim(settings::text(recap, "busiestLabel"))
-      busiest_cost = words::js_space_trim(settings::text(recap, "busiestValue"))
-      earliest_prompt = recap_clean_hhmm(settings::text(recap, "earliestPrompt"))
-      latest_prompt = recap_clean_hhmm(settings::text(recap, "latestPrompt"))
+      active_days = recap.active_days
+      streak_days = recap.streak_days
+      busiest_date = words::js_space_trim(recap.busiest_label)
+      busiest_cost = words::js_space_trim(recap.busiest_value)
+      earliest_prompt = recap_clean_hhmm(recap.earliest_prompt.unwrap_or(""))
+      latest_prompt = recap_clean_hhmm(recap.latest_prompt.unwrap_or(""))
 
-      for item in sfbase::usage_recap_models_of(recap) {
+      for item in recap.models.items {
         if models.length() >= 5 {
           break
         }
@@ -392,7 +381,7 @@ pub fn recap_data_of(src : sfbase::Source) -> RecapSummary {
         }
       }
 
-      for item in sfbase::usage_recap_top_chats_of(recap) {
+      for item in recap.top_chats.items {
         let title = recap_clean_label(item.title, 80)
         if title != "" {
           let tok = words::js_space_trim(item.tokens_text)
@@ -416,11 +405,11 @@ pub fn recap_data_of(src : sfbase::Source) -> RecapSummary {
         }
       }
 
-      for n in sfbase::usage_recap_daily_bars_of(recap) {
-        daily_bars.push(if n > 0.0 { n } else { 0.0 })
+      for n in recap.daily_bars.items {
+        daily_bars.push(n)
       }
-      for n in sfbase::usage_recap_monthly_bars_of(recap) {
-        monthly_bars.push(if n > 0.0 { n } else { 0.0 })
+      for n in recap.monthly_bars.items {
+        monthly_bars.push(n)
       }
     }
   }

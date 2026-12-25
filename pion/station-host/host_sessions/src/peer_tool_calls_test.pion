@@ -72,6 +72,7 @@ test "peer tool calls: a stop answers each at once, never as an error, and a lat
   let late = pt_restarting(pt_ask(h, "station_task", pt_args("run", "k2", more=[("name", "t"), ("command", "true")])), "a late run")
   ds_must(prop(late, "sent") is Bool(false) && field(late, "message").contains("was not sent") && h.faults.methods_seen.length() == sent, "not sent: " + base_codec::json_stringify(late))
   h.close()
+  host_native::release_shell()
 }
 
 test "peer tool calls: the same key asked of the next process takes up the task that is there, run once" (w : World) {
@@ -94,6 +95,7 @@ test "peer tool calls: the same key asked of the next process takes up the task 
   ds_must(field(prop(done, "job"), "state") == "exited", base_codec::json_stringify(done))
   ds_must(ds_read(ran) == Some("ran\n"), "run once: " + ds_read(ran).unwrap_or("never"))
   next.close()
+  host_native::release_shell()
 }
 
 test "peer tool calls: a task whose station was being picked goes nowhere; one placed names its station" (w : World) {
@@ -119,6 +121,7 @@ test "peer tool calls: a task whose station was being picked goes nowhere; one p
   h.drain()
   ds_must(unsent.length() == 1 && !(other.try_recv() is Ok(Some(_))) && pt_seen(h, "task.prepare") == 1, "sent nowhere")
   h.close()
+  host_native::release_shell()
 }
 
 test "peer tool calls: what a closing door says, and which calls go to another station" {

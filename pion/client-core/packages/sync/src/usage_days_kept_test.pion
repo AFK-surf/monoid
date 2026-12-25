@@ -120,10 +120,10 @@ test "daily usage: of two stations, one still owed blocks: totals show both, the
     if prices { params.push(("prices", base_codec::json_bool(true))) }
     protocol::Topic::{ name: "usage", params }
   }
-  let week = core.usage_topic_value(topic(false), false)
+  let week = uv_said(core.usage_topic_value(topic(false), false))
   let week_wait = base_codec::json_stringify(present::cj_at(week, "wait"))
   urs_must(!week_wait.contains("Beta") && !week_wait.contains("Alpha") && base_codec::json_stringify(week).contains("Beta"), "totals do not wait for blocks: " + base_codec::json_stringify(week))
-  let prices = core.usage_topic_value(topic(true), true)
+  let prices = uv_said(core.usage_topic_value(topic(true), true))
   let wait = base_codec::json_stringify(present::cj_at(prices, "wait"))
   urs_must(wait.contains("Beta") && !wait.contains("Alpha"), "prices wait for the station owing blocks alone: " + wait)
   match core.call_usage_csv(1L, base_codec::json_obj([("scope", base_codec::json_str(OPS_WS)), ("days", base_codec::json_int(7))])) {

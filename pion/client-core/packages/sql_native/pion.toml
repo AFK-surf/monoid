@@ -34,11 +34,11 @@ c_sources = ["../../../station/packages/sqlite_ffi/native/station_sqlite.c", "na
 cc_flags = ["-DSTQ_USE_SF_SQLITE3"]
 
 [link.test.linux]
-c_sources = ["native/sql_native_test_sqlite_bridge.c"]
+c_sources = ["native/sql_native_test_sqlite_bridge.c", "../sqlite_shell/native/sqlite_plain_malloc.c"]
 libs = ["pthread", "sqlite3"]
 
 [link.test.macos]
-c_sources = ["native/sql_native_test_sqlite_bridge.c"]
+c_sources = ["native/sql_native_test_sqlite_bridge.c", "../sqlite_shell/native/sqlite_plain_malloc.c"]
 libs = ["pthread", "sqlite3"]
 
 [dev-dependencies]
