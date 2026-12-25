@@ -1236,8 +1236,16 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       match (match thawing { Some(why) => Err(why); None => start_runner(w, s, e, db, owner, row, key, turn, prompt, false, cmft_prepared=cmft_prep, login=looked.get(key), failure~) }) {
         Err(err) => {
           let tid_live = match batch.live_thread { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
-          if thawing.is_none() && handle_open_failure_failover(Some(w), Some(s), e, db, owner, row, key, turn, prompt, err, Some(pending), tid_live, batch.trigger_ts, owner.wall_ms(w), fail_kind=failure[0]) {
-            return pending_failover_started(e, keyarg)
+          if thawing.is_none() {
+            match handle_open_failure_failover_outcome(Some(w), Some(s), e, db, owner, row, key, turn, prompt, err, Some(pending), tid_live, batch.trigger_ts, owner.wall_ms(w), fail_kind=failure[0]) {
+              OpenFailoverOutcome::Launched => return pending_failover_started(e, keyarg)
+              OpenFailoverOutcome::DeferredWithoutPrompt => {
+                let _ = pending_failover_started(e, keyarg)
+                owner.unclaim(key)
+                return Ok(false)
+              }
+              OpenFailoverOutcome::NotHandled => ()
+            }
           }
           if thawing.is_none() && borrow_open_failed(Some(w), e, db, owner, key, turn, Some(pending), err, owner.wall_ms(w), owner.mono_ms()) { return Ok(false) }
           borrow_forget(owner, key)

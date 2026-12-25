@@ -130,7 +130,7 @@ fn resolve_handoff_connect_host(
       let removed = prop(c, "removed") is Bool(true)
       let fp = field(c, "fingerprint")
       if removed || holder == station_mesh::HUB_PEER {
-        match match_hub_connector_row(hub_rows, "", "", cid, kid, fp) {
+        match match_hub_connector_row(hub_rows, ws, want_kind, cid, kid, fp) {
           Some(hrow) => {
             let hub_id = field(hrow, "connectId")
             if hub_id != "" {
@@ -145,7 +145,7 @@ fn resolve_handoff_connect_host(
         }
       } else if holder != "" {
         if holder == here && hub_rows.length() > 0 {
-          match match_hub_connector_row(hub_rows, "", "", cid, kid, fp) {
+          match match_hub_connector_row(hub_rows, ws, want_kind, cid, kid, fp) {
             Some(hrow) => {
               let hub_id = field(hrow, "connectId")
               if hub_id != "" {
@@ -161,7 +161,7 @@ fn resolve_handoff_connect_host(
     None => ()
   }
   // 2. Check live Hub rows even when `connects-directory.json` has no claim yet.
-  match match_hub_connector_row(hub_rows, "", "", cid, kid, "") {
+  match match_hub_connector_row(hub_rows, ws, want_kind, cid, kid, "") {
     Some(hrow) => {
       let hub_id = field(hrow, "connectId")
       if hub_id != "" {
@@ -231,23 +231,38 @@ fn run_cross_station_handoff_job(w : World, job : CrossStationHandoffJob, sched_
   let job = if handoff_should_probe_hub(job.data, job.ws, job.here, job.connect_host, job.known_id, job.known_origin, plane.has_hub_connectors()) {
     let hub_rows = hub_active_connectors_in(plane, job.ws)
     let fallback_surf = if job.threads.length() > 0 { job.threads[0].surface } else { "" }
+    let fail_probe = fn(err : String) -> Unit {
+      let outcome = CrossStationHandoffOutcome::{
+        deferred: false, resolved_runtime: "", choice: None, token: job.token, key: job.key, ws: job.ws, reason: job.reason, ok: false, retain_in_flight: false,
+        to: "", to_name: "", target_session: "", target_link: "", handoff_id: "",
+        error: err, threads: job.threads, triggers: job.triggers,
+        turn: job.turn, error_msg: job.error_msg, fail_kind: job.fail_kind, pending_reply: job.pending_reply,
+        subscription_only: job.subscription_only,
+      }
+      if job.box.send(Request::CrossStationHandoffDone(outcome)) { wake() }
+    }
+    let desc_routable = fn(desc : base_codec::Json) -> Bool {
+      let dk = hub_kind_norm(field(desc, "kind"))
+      (dk == "feishu" || dk == "slack") && field(desc, "mode") != "single-session"
+    }
     match resolve_handoff_connect_host(job.data, job.ws, job.here, job.connect, fallback_surf, hub_rows~) {
       Ok((st, hub_id, _, _, desc)) if st == station_mesh::HUB_PEER && hub_id != "" => {
+        if !desc_routable(desc) {
+          fail_probe("connect " + job.connect + " is not a cross-station routable multi-session connect")
+          return
+        }
         let _ = remote_connect_learn(job.data, job.connect, station_mesh::HUB_PEER, desc, wire_id=hub_id)
         CrossStationHandoffJob::{ ..job, connect_host: station_mesh::HUB_PEER, hub_connect_id: hub_id, described_json: base_codec::json_stringify(desc) }
       }
       Ok((st, hub_id, _, _, desc)) if job.connect_host == "" => {
+        if !desc_routable(desc) {
+          fail_probe("connect " + job.connect + " is not a cross-station routable multi-session connect")
+          return
+        }
         CrossStationHandoffJob::{ ..job, connect_host: st, hub_connect_id: hub_id, described_json: base_codec::json_stringify(desc) }
       }
       Err(err) if job.connect_host == "" => {
-        let outcome = CrossStationHandoffOutcome::{
-          deferred: false, resolved_runtime: "", choice: None, token: job.token, key: job.key, ws: job.ws, reason: job.reason, ok: false, retain_in_flight: false,
-          to: "", to_name: "", target_session: "", target_link: "", handoff_id: "",
-          error: err, threads: job.threads, triggers: job.triggers,
-          turn: job.turn, error_msg: job.error_msg, fail_kind: job.fail_kind, pending_reply: job.pending_reply,
-          subscription_only: job.subscription_only,
-        }
-        if job.box.send(Request::CrossStationHandoffDone(outcome)) { wake() }
+        fail_probe(err)
         return
       }
       _ => job
@@ -847,7 +862,7 @@ fn try_submit_cross_station_handoff(
     )
   }
   let eff_allow_pinned = reason == "manual" && allow_pinned_manual
-  let elig = handoff_check_eligibility(db, owner.data, key, home_ws, allow_pinned_manual=eff_allow_pinned, here=here)?
+  let elig = handoff_check_eligibility(db, owner.data, key, home_ws, allow_pinned_manual=eff_allow_pinned, here=here, has_hub_connectors=plane.has_hub_connectors())?
   let cid = elig.threads[0].connect
   let (connect_host, hub_cid, known_id, known_origin, desc_j) = resolve_handoff_connect_host_for_submit(owner.data, elig.ws, here, cid, elig.threads[0].surface, plane.has_hub_connectors())?
   // P1-6 + Lead-2: read enforced `SchedPolicy` for workspace; fail closed if policy cannot be read.
@@ -1042,9 +1057,42 @@ fn handle_cross_station_handoff_done(
         owner.failover.handoff_failed_at.set(outcome.key, now_ms)
         owner.failover.handoff_skip_preturn.set(outcome.key, "skip")
         if !outcome.retain_in_flight {
-          match deliver_pending(w, s, engine, db, owner, only_keys=Some([outcome.key])) {
-            Err(e) => io_eprintln(w, e)
-            _ => ()
+          let has_pending = match station_store::has_pending_db(db, outcome.key) {
+            Ok(v) => v
+            Err(_) => true
+          }
+          if has_pending {
+            match deliver_pending(w, s, engine, db, owner, only_keys=Some([outcome.key])) {
+              Err(e) => io_eprintln(w, e)
+              _ => ()
+            }
+          } else if outcome.turn != "" && !owner.active.contains(outcome.key) {
+            // Non-pending open failure (`waiting_timers`, `outcome.turn != ""`) has no pending
+            // deliveries for `deliver_pending` to wake; post the failure notice directly so it
+            // does not stall silently. (Hub inbox retries have `outcome.turn == ""` and replay.)
+            match db.first("SELECT runtime, profile, ws, archived_at FROM sessions WHERE key=?1", [base_codec::json_str(outcome.key)]) {
+              Ok(Some(srow)) if sql_db::row_val(srow, "archived_at") is Null && !handoff_ws_is_inactive(text_column(srow, "ws")) => {
+                let _ = owner.failover.handoff_skip_preturn.remove(outcome.key)
+                let mut tid = if outcome.threads.length() > 0 && outcome.threads[0].thread_id > 0L { outcome.threads[0].thread_id } else { 0L }
+                if tid <= 0L {
+                  match db.first("SELECT thread FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(outcome.turn), base_codec::json_str(outcome.key)]) {
+                    Ok(Some(tr)) => tid = int_column(tr, "thread")
+                    _ => ()
+                  }
+                }
+                if tid > 0L {
+                  let user_err = if is_missing_or_disabled_profile_error(outcome.error_msg) {
+                    format_missing_profile_user_error(Some(w), data, outcome.key, text_column(srow, "runtime"), text_column(srow, "profile"), outcome.error_msg)
+                  } else if outcome.error_msg != "" {
+                    outcome.error_msg
+                  } else {
+                    outcome.error
+                  }
+                  let _ = post_retry_failure_notice_checked(w, db, outcome.key, tid, user_err, fail_kind=outcome.fail_kind, language=Some(host_upkeep::config_lang(w, data)))
+                }
+              }
+              _ => ()
+            }
           }
         }
       }

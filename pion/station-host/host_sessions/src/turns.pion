@@ -888,6 +888,9 @@ fn retry_failed_preflight_checked(db : sql_db::Db, owner : TurnOwner, key : Stri
     Ok(None) => return Err(RetryFailedErr::RetryStale(404, "unknown session"))
     Err(err) => return Err(RetryFailedErr::RetryTransient(500, err.message))
   }
+  if handoff_ws_is_inactive(text_column(srow, "ws")) {
+    return Err(RetryFailedErr::RetryStale(404, "unknown session"))
+  }
   if owner.rooms.held(key) || owner.active.get(key).is_some() || has_suspended_turn(owner, key) || owner.cmft.has_settling(key) {
     return Err(RetryFailedErr::RetryBusy(409, "session is busy"))
   }
@@ -1142,6 +1145,7 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
             }
             let pinned_now = !(sql_db::row_val(active_srow, "profile_pinned") is Num(n, _) && n == 0.0)
             let skip_mark = owner.failover.handoff_skip_preturn.get(key).unwrap_or("")
+            if skip_mark == "skip" { let _ = owner.failover.handoff_skip_preturn.remove(key) }
             if !pinned_now && skip_mark != "skip" && handoff_auto_eligible(db, owner, active_srow, key, false, now_ms) {
               match try_submit_cross_station_handoff(Some(w), db, owner, key, "pre_turn_exhausted", "", now_ms, "", err, failure[0], None, subscription_only=true) {
                 Ok(_) => {
