@@ -156,6 +156,8 @@ export class PoolEgressProxy {
   readonly #upstream: ParsedUpstreamProxy | null;
   #active = 0;
   #closed = false;
+  #listening: Promise<void> | null = null;
+  #closing: Promise<void> | null = null;
 
   constructor(options: PoolEgressOptions) {
     this.#o = options;
@@ -181,28 +183,54 @@ export class PoolEgressProxy {
 
   async listen(): Promise<void> {
     if (this.#closed) throw new Error("egress proxy is closed");
-    await rm(this.socketPath, { force: true }).catch(() => {});
-    await new Promise<void>((resolve, reject) => {
-      const onError = (err: Error) => {
-        this.#server.off("listening", onListening);
-        reject(err);
-      };
-      const onListening = () => {
-        this.#server.off("error", onError);
-        resolve();
-      };
-      this.#server.once("error", onError);
-      this.#server.once("listening", onListening);
-      this.#server.listen(this.socketPath); // local-listen: the proxy's AF_UNIX socket in the login's run directory
-    });
-    await chmod(this.socketPath, 0o600);
+    const run = (async () => {
+      await rm(this.socketPath, { force: true }).catch(() => {});
+      if (this.#closed) throw new Error("egress proxy is closed");
+      await new Promise<void>((resolve, reject) => {
+        const onError = (err: Error) => {
+          this.#server.off("listening", onListening);
+          this.#server.off("close", onClose);
+          reject(err);
+        };
+        const onListening = () => {
+          this.#server.off("error", onError);
+          this.#server.off("close", onClose);
+          resolve();
+        };
+        const onClose = () => {
+          this.#server.off("error", onError);
+          this.#server.off("listening", onListening);
+          reject(new Error("egress proxy is closed"));
+        };
+        this.#server.once("error", onError);
+        this.#server.once("listening", onListening);
+        this.#server.once("close", onClose);
+        this.#server.listen(this.socketPath); // local-listen: the proxy's AF_UNIX socket in the login's run directory
+      });
+      if (this.#closed) {
+        await this.#closeServerAndUnlink();
+        throw new Error("egress proxy is closed");
+      }
+      try {
+        await chmod(this.socketPath, 0o600);
+      } catch (err) {
+        await this.#closeServerAndUnlink();
+        throw err;
+      }
+      if (this.#closed) {
+        await this.#closeServerAndUnlink();
+        throw new Error("egress proxy is closed");
+      }
+    })();
+    this.#listening = run;
+    try {
+      await run;
+    } finally {
+      if (this.#listening === run) this.#listening = null;
+    }
   }
 
-  async close(): Promise<void> {
-    if (this.#closed) return;
-    this.#closed = true;
-    for (const sock of [...this.#sockets]) sock.destroy();
-    this.#sockets.clear();
+  async #closeServerAndUnlink(): Promise<void> {
     await new Promise<void>((resolve) => {
       try {
         this.#server.close(() => resolve());
@@ -213,12 +241,39 @@ export class PoolEgressProxy {
     await rm(this.socketPath, { force: true }).catch(() => {});
   }
 
+  close(): Promise<void> {
+    if (this.#closing !== null) return this.#closing;
+    this.#closed = true;
+    const doClose = async () => {
+      for (const sock of [...this.#sockets]) sock.destroy();
+      this.#sockets.clear();
+      const pendingListen = this.#listening;
+      if (pendingListen !== null) await pendingListen.catch(() => {});
+      for (const sock of [...this.#sockets]) sock.destroy();
+      this.#sockets.clear();
+      await this.#closeServerAndUnlink();
+    };
+    this.#closing = doClose();
+    return this.#closing;
+  }
+
   #track(sock: Socket): void {
+    if (sock.listenerCount("error") === 0) {
+      sock.on("error", () => {
+        if (!sock.destroyed) sock.destroy();
+      });
+    }
+    if (this.#closed) {
+      if (!sock.destroyed) sock.destroy();
+      return;
+    }
+    if (this.#sockets.has(sock)) return;
     this.#sockets.add(sock);
     sock.once("close", () => this.#sockets.delete(sock));
   }
 
   #accept(client: Socket): void {
+    client.on("error", () => client.destroy());
     if (this.#closed || this.#active >= this.#maxConns) {
       replyAndClose(client, "503 Service Unavailable");
       return;
@@ -228,7 +283,6 @@ export class PoolEgressProxy {
     client.once("close", () => {
       this.#active = Math.max(0, this.#active - 1);
     });
-    client.on("error", () => client.destroy());
 
     let head: Buffer = Buffer.alloc(0);
     let settled = false;
@@ -318,9 +372,17 @@ export class PoolEgressProxy {
         replyAndClose(client, "403 Forbidden");
         return;
       }
+      if (this.#closed || client.destroyed) return;
       // Zero local DNS: forward CONNECT directly to upstream proxy_url; fail closed with 502 on any error.
-      const tun = await dialUpstreamProxyConnect(this.#upstream, parsed.host, parsed.port, this.#dialTimeoutMs, this.#dial);
-      if (tun === null) {
+      const tun = await dialUpstreamProxyConnect(
+        this.#upstream,
+        parsed.host,
+        parsed.port,
+        this.#dialTimeoutMs,
+        this.#dial,
+        { track: (sock) => this.#track(sock), client },
+      );
+      if (tun === null || tun.socket.destroyed) {
         replyAndClose(client, "502 Bad Gateway");
         return;
       }
@@ -328,7 +390,6 @@ export class PoolEgressProxy {
         tun.socket.destroy();
         return;
       }
-      this.#track(tun.socket);
       client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
       if (tun.trailing.length > 0) client.write(tun.trailing);
       if (rest.length > 0) tun.socket.write(rest);
@@ -353,8 +414,8 @@ export class PoolEgressProxy {
     }
 
     if (this.#closed || client.destroyed) return;
-    const upstream = await this.#dialPinned(pinned, parsed.port);
-    if (upstream === null) {
+    const upstream = await this.#dialPinned(pinned, parsed.port, client);
+    if (upstream === null || upstream.destroyed) {
       replyAndClose(client, "502 Bad Gateway");
       return;
     }
@@ -363,7 +424,6 @@ export class PoolEgressProxy {
       return;
     }
 
-    this.#track(upstream);
     client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
     if (rest.length > 0) upstream.write(rest);
     this.#bridge(client, upstream);
@@ -384,8 +444,8 @@ export class PoolEgressProxy {
       : url.hostname === "[::1]"
         ? ["::1", "127.0.0.1"]
         : ["127.0.0.1", "::1"];
-    const upstream = await this.#dialPinned(targets, Number(url.port));
-    if (upstream === null) {
+    const upstream = await this.#dialPinned(targets, Number(url.port), client);
+    if (upstream === null || upstream.destroyed) {
       replyAndClose(client, "502 Bad Gateway");
       return;
     }
@@ -394,45 +454,56 @@ export class PoolEgressProxy {
       return;
     }
 
-    this.#track(upstream);
     upstream.write(rewriteCallbackHead(method, url, version, lines));
     if (rest.length > 0) upstream.write(rest);
     this.#bridge(client, upstream);
   }
 
-  async #dialPinned(ips: string[], port: number): Promise<Socket | null> {
+  async #dialPinned(ips: string[], port: number, client: Socket): Promise<Socket | null> {
     for (const ip of ips) {
-      if (this.#closed) return null;
+      if (this.#closed || client.destroyed) return null;
       const sock = await new Promise<Socket | null>((resolve) => {
         let settled = false;
-        const s = this.#dial(ip, port);
-        const stopTimer = wall.after(this.#dialTimeoutMs, () => {
+        let s: Socket;
+        try {
+          s = this.#dial(ip, port);
+        } catch {
+          resolve(null);
+          return;
+        }
+        this.#track(s);
+        if (s.destroyed || this.#closed || client.destroyed) {
+          if (!s.destroyed) s.destroy();
+          resolve(null);
+          return;
+        }
+        const cleanup = () => {
+          stopTimer();
+          s.off("connect", onConnect);
+          s.off("error", onFail);
+          s.off("close", onFail);
+          client.off("close", onFail);
+        };
+        const onFail = () => {
           if (settled) return;
           settled = true;
-          s.off("connect", onConnect);
-          s.off("error", onError);
-          s.destroy();
+          cleanup();
+          if (!s.destroyed) s.destroy();
           resolve(null);
-        }); // timer: cap upstream TCP connect per pinned IP
+        };
         const onConnect = () => {
           if (settled) return;
           settled = true;
-          stopTimer();
-          s.off("error", onError);
+          cleanup();
           resolve(s);
         };
-        const onError = () => {
-          if (settled) return;
-          settled = true;
-          stopTimer();
-          s.off("connect", onConnect);
-          s.destroy();
-          resolve(null);
-        };
+        const stopTimer = wall.after(this.#dialTimeoutMs, onFail); // timer: cap upstream TCP connect per pinned IP
         s.once("connect", onConnect);
-        s.once("error", onError);
+        s.once("error", onFail);
+        s.once("close", onFail);
+        client.once("close", onFail);
       });
-      if (sock !== null) return sock;
+      if (sock !== null && !sock.destroyed) return sock;
     }
     return null;
   }
@@ -442,8 +513,20 @@ export class PoolEgressProxy {
       if (!client.destroyed) client.destroy();
       if (!upstream.destroyed) upstream.destroy();
     };
+    if (client.destroyed || upstream.destroyed) {
+      shut();
+      return;
+    }
+    let upstreamEnded = upstream.readableEnded;
+    upstream.once("end", () => {
+      upstreamEnded = true;
+    });
     client.on("error", shut);
     upstream.on("error", shut);
+    client.once("close", shut);
+    upstream.once("close", () => {
+      if (!upstreamEnded) shut();
+    });
     client.pipe(upstream);
     upstream.pipe(client);
     client.resume();
