@@ -224,6 +224,9 @@ test "/git-identities: a member's own for every workspace is theirs alone, the n
   debug_assert(older.status == 200 && older.body.contains("\"gitName\":\"Lin\"") && told.length() == 1,"the older one loses, nothing told: " + older.body)
   debug_assert(ask(Some(member("eve@example.com","viewer")),"PUT",personal("Eve",3)).status == 403,"read-only")
   debug_assert(ask(Some(lin),"PUT","{\"personal\":{\"gitName\":\"Lin\"}}").status == 400,"not whole")
+  let ann = member("ann@example.com","admin")
+  debug_assert(ask(Some(ann),"PUT",personal("Ann",3).replace("{\"personal\"","{\"email\":\"lin@example.com\",\"personal\"")).status == 400,"another's by name")
+  debug_assert(ask(Some(ann),"GET","").body.contains("\"personal\":null"),"nor written as the asker's own")
   debug_assert(ask(Some(member("ann@example.com","admin")),"GET","").body.contains("\"personal\":null"),"nobody else's, a manager's neither")
   match tool(data,db,"mine","{}") {
     Ok(t) => debug_assert(t.contains("\"active\": true") && t.contains("\"personal\"") && t.contains("\"effective\"") && t.contains("lin@users.example.com"),t)

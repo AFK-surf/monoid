@@ -156,6 +156,8 @@ fn git_identities_route(data : String, viewer : Option[host_mesh::Viewer], home 
   let ws = match workspace { Some(w) => w; None => return Some(said(400,"workspace is required")) }
   let parsed = if method == "PUT" { match base_codec::json_parse(body) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) } } else { base_codec::json_null() }
   match base_codec::json_get(parsed,"personal") {
+    // (said for someone by name: refused, never written to whoever asks)
+    Some(_) if base_codec::json_get(parsed,"email") is Some(_) => return Some(said(400,"a personal Git identity is a person's own"))
     Some(raw) => return Some(git_personal_put(data,viewer,viewer_email,ws,raw,told))
     None => ()
   }

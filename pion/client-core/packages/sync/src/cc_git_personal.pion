@@ -9,7 +9,8 @@
 //
 // `fold` is the way over from before, when each workspace had to be filled in: as the person first sets this, a
 // workspace whose own says the same is to follow it. Its own is cleared only once every station of the workspace holds
-// this one: cleared earlier, a station from before would commit under the machine's name.
+// this one: cleared earlier, a station from before would commit under the machine's name. One that says something else
+// by then ends it: the workspace keeps its own.
 
 import "base_codec"
 import "i18n"
@@ -76,6 +77,12 @@ fn git_personal_over(a : GitPersonal, b : GitPersonal) -> Bool {
 
 fn git_personal_same(a : GitPersonal, b : GitPersonal) -> Bool {
   !git_personal_over(a, b) && !git_personal_over(b, a)
+}
+
+/// Whether a workspace whose own is `name` and `email` commits the same with `p` alone: a word of its own left empty is
+/// `p`'s already. One cleared says nothing.
+fn git_personal_says(p : GitPersonal, name : String, email : String) -> Bool {
+  (p.name.length() > 0 || p.email.length() > 0) && (name.length() == 0 || name == p.name) && (email.length() == 0 || email == p.email)
 }
 
 /// What is kept in `ws` for person `sub`; a record that cannot be read is an error, never none: nothing is written
@@ -190,18 +197,18 @@ fn ClientCore::gp_take(self : ClientCore, sub : String, given : GitPersonal, bes
         reached.push(address)
       }
     }
-    let fold = if chosen && first && (given.name.length() > 0 || given.email.length() > 0) {
+    let fold = if chosen && first {
       let own_held = self.gi_held(ws, sub)
       match (own_held.confirmed, own_held.pending) {
-        (Some(own), None) =>
-        if (own.name.length() == 0 || own.name == given.name) && (own.email.length() == 0 || own.email == given.email) { Some((own.name, own.email)) } else { None }
+        (Some(own), None) => if git_personal_says(given, own.name, own.email) { Some((own.name, own.email)) } else { None }
         _ => None
       }
-    } else if given.name.length() == 0 && given.email.length() == 0 {
-      // (nothing left to follow: the workspace keeps its own)
-      None
     } else {
-      prev.fold
+      // (one that no longer says what the workspace's own does would change what it commits as)
+      match prev.fold {
+        Some((n, e)) => if git_personal_says(given, n, e) { prev.fold } else { None }
+        None => None
+      }
     }
     self.gp_write(ws, sub, GitPersonalHeld::{ ..prev, personal: Some(given), owed, fold }, staged=!chosen)?
   }
@@ -369,18 +376,25 @@ fn ClientCore::gp_shown(self : ClientCore, ws : String) -> base_codec::Json {
 }
 
 /// `gitIdentity.setPersonal {workspace, gitName, gitEmail}`: kept at once and carried to every workspace's stations;
-/// both empty clears it.
+/// one not given stays as it is, both empty clears it.
 fn ClientCore::gp_set(self : ClientCore, ws : String, params : base_codec::Json) -> Result[Int, protocol::CoreError] {
   let sub = self.gi_refused(ws, false)?
-  let (name, email) = match views::gi_set_words(params) {
-    Ok(words) => words
-    Err("core-misc.gitIdentity.valueRequired") => ("", "")
-    Err(key) => return Err(invalid_params(i18n::tr(self.lang, key)))
-  }
   let failed = fn(why : String) -> protocol::CoreError { protocol::CoreError::{ code: "sql_error", message: why } }
   let was = match self.gp_now_read(sub) {
     Ok(w) => w
     Err(why) => return Err(failed(why))
+  }
+  let kept = fn(key : String, now : String) -> base_codec::Json {
+    match base_codec::json_get(params, key) { Some(v) => v; None => base_codec::json_str(now) }
+  }
+  let whole = base_codec::json_obj([
+    ("gitName", kept("gitName", match was { Some(w) => w.name; None => "" })),
+    ("gitEmail", kept("gitEmail", match was { Some(w) => w.email; None => "" })),
+  ])
+  let (name, email) = match views::gi_set_words(whole) {
+    Ok(words) => words
+    Err("core-misc.gitIdentity.valueRequired") => ("", "")
+    Err(key) => return Err(invalid_params(i18n::tr(self.lang, key)))
   }
   let same = match was {
     Some(w) => w.name == name && w.email == email
