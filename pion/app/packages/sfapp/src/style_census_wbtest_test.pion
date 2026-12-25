@@ -114,10 +114,12 @@ test "styles: how many values of each kind the app's screens use" {
   // name at a page's head: text 30 to 33.
   // One more once winter's snow is for everyone: the room the pines and the snowman take on the composer's snow
   // (sfnoel's ws_decor_room, 134), the drawing's own measure, no spacing token: space 22 to 23.
+  // One more once the phone's workspace key is as far in from both its ends (11 and 11, of 6 and 16: as wide as before):
+  // space 23 to 24, no new spacing token.
   inspect_eq((counts.to_string()).to_string(), (
     #|text 33
     #|weight 4
-    #|space 23
+    #|space 24
     #|radius 23
     #|color 100
     #|
