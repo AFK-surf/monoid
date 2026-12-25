@@ -286,6 +286,7 @@ test "parity(fb98-borrowed-recovery): not_lent -> mark_borrow_unavailable, host 
   debug_assert(hdoor.tick_lent_health(hdb, 11000L) == 0, "with nothing cached, waits past 10s")
   debug_assert(ssr_take_answer(p1) is None, "still waiting")
   let _ = keep_check_and_quota_at(hdb, "max", None, Some(ssr_parse_json(ssr_ok_quota_json(11000L, 10))), 11000L)
+  let _ = hdoor.tokens.quota_in_flight.remove("max")
   hdoor.settle_lent_health_for(hdb, "max", false, 11000L)
   let a1_json = match ssr_take_answer(p1) { Some(Ok(a)) => base_codec::json_stringify(a.json()); _ => panic("expected a1") }
   debug_assert(a1_json.contains("\"usedPercent\":10"), "first reading returns 10%")
