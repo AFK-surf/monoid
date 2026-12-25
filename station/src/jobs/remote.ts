@@ -442,6 +442,7 @@ export class Remote {
   /// it gives (`outBytes`), sent after them.
   private inBytes = new Map<number, Bytes>();
   private outBytes = new Map<number, Bytes>();
+  private outByCall = new Map<number, number[]>();
   private bytesNext = 0;
   /// Where this process lands a sync's packed pieces for the program (`answer`): its own, as the next Node of a
   /// handover answers beside it.
@@ -537,43 +538,50 @@ export class Remote {
   private async answer(workspace: string, peer: string, request: Json): Promise<Json> {
     const method = text(request, "method");
     const bytes = bytesOf(request);
-    const paused = isRemoteDiskWriteMethod(method) && (await this.diskGate.isPaused());
-    const spec = request?.spec;
-    const small = method === "task.prepare" && spec?.small === true && spec.screen !== true && (spec.dir == null || spec.dir === "");
-    if (paused && (this.diskGate.isEmergency() || bytes !== null || (!small && method !== "task.start"))) {
-      if (bytes !== null) await stopBytes(bytes).catch(() => undefined);
-      throw new Refused(REMOTE_DISK_LOW_REFUSAL);
-    }
-    let canonicalSandbox: string | null = null;
-    const sbName = typeof request?.sandbox === "string" ? request.sandbox : "";
-    if (sbName !== "") {
-      if (!SANDBOX_NAME_RE.test(sbName)) throw new Refused("invalid sandbox name");
-      const ws = workspace || undefined;
-      const localBoxes = this.sandboxes?.(ws) ?? [];
-      const matched = localBoxes.find((d) => d.name.toLowerCase() === sbName.toLowerCase());
-      if (matched !== undefined && !isColab(matched)) {
-        throw new Refused(`sandbox ${sbName} cannot be called from another station`);
-      }
-      if (!REMOTE_SANDBOX_READ_OR_CLEANUP.has(text(request, "method"))) {
-        const accts = this.colabAccounts?.(ws) ?? [];
-        if (matched === undefined || !isColab(matched) || accts.length === 0) {
-          throw new Refused(`Colab sandbox ${sbName} is not available for this workspace on this station`);
-        }
-      }
-      if (matched !== undefined) canonicalSandbox = matched.name;
-    }
-    // (`landed` is only ever this station's own: never a path another station names)
-    const { landed: _, diskLowRefusal: _low, ...asked0 } = request ?? {};
-    let asked: Json = canonicalSandbox !== null ? { ...asked0, sandbox: canonicalSandbox } : asked0;
-    if (paused && method === "task.start") asked = { ...asked, diskLowRefusal: REMOTE_DISK_LOW_REFUSAL };
     let id = 0;
+    let bytesHandedOff = false;
     let landed: string | null = null;
+    let outReq = 0;
     try {
-      if (bytes !== null && request?.method === "sync.put") {
+      const paused = isRemoteDiskWriteMethod(method) && (await this.diskGate.isPaused());
+      const spec = request?.spec;
+      const small = method === "task.prepare" && spec?.small === true && spec.screen !== true && (spec.dir == null || spec.dir === "");
+      if (paused && (this.diskGate.isEmergency() || bytes !== null || (!small && method !== "task.start"))) {
+        throw new Refused(REMOTE_DISK_LOW_REFUSAL);
+      }
+      let canonicalSandbox: string | null = null;
+      const sbName = typeof request?.sandbox === "string" ? request.sandbox : "";
+      if (sbName !== "") {
+        if (!SANDBOX_NAME_RE.test(sbName)) throw new Refused("invalid sandbox name");
+        const ws = workspace || undefined;
+        const localBoxes = this.sandboxes?.(ws) ?? [];
+        const matched = localBoxes.find((d) => d.name.toLowerCase() === sbName.toLowerCase());
+        if (matched !== undefined && !isColab(matched)) {
+          throw new Refused(`sandbox ${sbName} cannot be called from another station`);
+        }
+        if (!REMOTE_SANDBOX_READ_OR_CLEANUP.has(method)) {
+          const accts = this.colabAccounts?.(ws) ?? [];
+          if (matched === undefined || !isColab(matched) || accts.length === 0) {
+            throw new Refused(`Colab sandbox ${sbName} is not available for this workspace on this station`);
+          }
+        }
+        if (matched !== undefined) canonicalSandbox = matched.name;
+      }
+      // (`landed`, `bytes`, `diskLowRefusal`, `outReq` are only ever this station's own: never peer-supplied)
+      const { landed: _, bytes: _bytes, diskLowRefusal: _low, outReq: _outReq, ...asked0 } = request ?? {};
+      let asked: Json = canonicalSandbox !== null ? { ...asked0, sandbox: canonicalSandbox } : asked0;
+      if (paused && method === "task.start") asked = { ...asked, diskLowRefusal: REMOTE_DISK_LOW_REFUSAL };
+      if (method === "file.get") {
+        outReq = ++this.bytesNext;
+        this.outByCall.set(outReq, []);
+        asked = { ...asked, outReq };
+      }
+      if (bytes !== null && method === "sync.put") {
         landed = join(this.landing, `${++this.bytesNext}.zst`);
         await mkdir(this.landing, { recursive: true });
         const file = await open(landed, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW, 0o600);
         try {
+          bytesHandedOff = true;
           await writeBytes(file, bytes, 0, PACKED);
         } finally {
           await file.close();
@@ -582,6 +590,7 @@ export class Remote {
       } else if (bytes !== null) {
         id = ++this.bytesNext;
         this.inBytes.set(id, bytes);
+        bytesHandedOff = true;
         asked = { ...asked, bytes: id };
       }
       const answer = await this.call("handle", [workspace, peer, asked]).catch((error: unknown) => {
@@ -596,9 +605,23 @@ export class Remote {
       }
       return answer;
     } finally {
+      if (bytes !== null && !bytesHandedOff) await stopBytes(bytes).catch(() => undefined);
       const left = id === 0 ? undefined : this.inBytes.get(id);
-      this.inBytes.delete(id);
+      if (id !== 0) this.inBytes.delete(id);
       if (left !== undefined) await stopBytes(left).catch(() => undefined);
+      if (outReq !== 0) {
+        const produced = this.outByCall.get(outReq);
+        this.outByCall.delete(outReq);
+        if (produced !== undefined) {
+          for (const oid of produced) {
+            const leftover = this.outBytes.get(oid);
+            if (leftover !== undefined) {
+              this.outBytes.delete(oid);
+              await stopBytes(leftover).catch(() => undefined);
+            }
+          }
+        }
+      }
       if (landed !== null) await rm(landed, { force: true }).catch(() => undefined);
     }
   }
@@ -818,6 +841,11 @@ export class Remote {
     this.stopped = true;
     this.workspaceReader.close();
     await Effect.runPromise(Scope.close(this.scope, Exit.void));
+    const leftover = [...this.inBytes.values(), ...this.outBytes.values()];
+    this.inBytes.clear();
+    this.outBytes.clear();
+    this.outByCall.clear();
+    await Promise.all(leftover.map((b) => stopBytes(b).catch(() => undefined)));
   }
 
 
@@ -1529,18 +1557,24 @@ export class Remote {
     const incoming = typeof request?.bytes === "number" ? this.inBytes.get(request.bytes) : undefined;
     if (incoming !== undefined) {
       this.inBytes.delete(request.bytes);
-      const size = asU64(field(request, "size"));
-      if (size === null || size > MAX_FILE) throw new Error("file limit exceeded");
-      const file = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o666);
+      let started = false;
       try {
-        if (!(await file.stat()).isFile()) throw new Error("only regular files can be transferred");
-        if ((await writeBytes(file, incoming, 0, size)) !== size) throw new Error("the file did not all come");
-        await file.truncate(size);
-        await file.sync();
+        const size = asU64(field(request, "size"));
+        if (size === null || size > MAX_FILE) throw new Error("file limit exceeded");
+        const file = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o666);
+        try {
+          if (!(await file.stat()).isFile()) throw new Error("only regular files can be transferred");
+          started = true;
+          if ((await writeBytes(file, incoming, 0, size)) !== size) throw new Error("the file did not all come");
+          await file.truncate(size);
+          await file.sync();
+        } finally {
+          await file.close();
+        }
+        return { bytes: size, whole: true };
       } finally {
-        await file.close();
+        if (!started) await stopBytes(incoming).catch(() => undefined);
       }
-      return { bytes: size, whole: true };
     }
     const offset = asU64(field(request, "offset"));
     if (offset === null) throw new Error("offset is required");
@@ -1573,8 +1607,10 @@ export class Remote {
       const offset = asU64(field(request, "offset")) ?? 0;
       if (offset > size) throw new Error("offset past end");
       if (field(request, "whole") === true) {
+        if (this.stopped) throw new Error("remote stopped");
         const id = ++this.bytesNext;
         this.outBytes.set(id, fileBytes(path, offset, size));
+        if (typeof request?.outReq === "number") this.outByCall.get(request.outReq)?.push(id);
         return { size, outBytes: id };
       }
       const buffer = Buffer.alloc(CHUNK);
