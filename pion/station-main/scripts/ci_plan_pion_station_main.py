@@ -21,11 +21,12 @@ Given newline-separated (or `--nul`) changed repo-relative paths on stdin, emits
   portable_targets    JSON array of targets for station-host-portable matrix
 
 Modes:
-  --all       Enable every key (workflow_dispatch or git diff fallback).
-  --pr        Pull-request fast tiering: defer heavy upkeep/e2e/portable/token/engines/rows-parity/c-shims to merge_group unless directly touched.
-  --schedule  Daily idle skip: skip if a full-pass main push/schedule succeeded at HEAD within 5 days.
-  --main      Plan a push to main using merge_group/PR tree_id evidence + main baseline diff + 4h rolling CAS cache freshness.
-  (default)   Scope all keys to the diff (used by merge_group and non-PR branch runs).
+  --all         Enable every key (workflow_dispatch default or git diff fallback).
+  --pr          Pull-request fast tiering: defer heavy upkeep/e2e/portable/token/engines/rows-parity/c-shims to merge_group unless directly touched.
+  --queue-only  Diff-scoped queue-only suites (workflow_dispatch scope=queue-only): exact merge_group \\ pr complement.
+  --schedule    Daily idle skip: skip if a full-pass main push/schedule succeeded at HEAD within 5 days.
+  --main        Plan a push to main using merge_group/PR tree_id evidence + main baseline diff + 4h rolling CAS cache freshness.
+  (default)     Scope all keys to the diff (used by merge_group and non-PR branch runs).
 """
 from __future__ import annotations
 
@@ -591,7 +592,16 @@ UPKEEP_CONTRACTS = (
 LAUNCHER_INPUT = re.compile(r"^(station/test/w10-0-station-pion-guards\.test\.ts|scripts/(check\.sh|mesh-base\.ts|native\.ts|i18n-words\.ts)|pion/app/scripts/check-hygiene\.sh|pion/launcher/[\s\S]+|station/src/(cli|ops/launcher)\.ts|station/src/mesh/|pion/station-main/packages/mesh_(wire|door|accept)/|\.github/workflows/pion-station-main\.yml|\.node-version)$")
 
 
-def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> dict[str, bool]:
+def plan_paths(
+    paths: list[str],
+    force_all: bool = False,
+    pr: bool = False,
+    queue_only: bool = False,
+) -> dict[str, bool]:
+    if force_all and (pr or queue_only):
+        raise ValueError("force_all cannot be combined with pr or queue_only")
+    if pr and queue_only:
+        raise ValueError("pr and queue_only are mutually exclusive")
     if force_all:
         return {k: True for k in ALL_BOOL_KEYS}
 
@@ -838,6 +848,10 @@ def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> d
                 out["host_engines"] = False
             if out["c_shims"]:
                 out["c_shims"] = False
+
+    if queue_only:
+        pr_out = plan_paths(paths, pr=True)
+        return {k: out[k] and not pr_out[k] for k in ALL_BOOL_KEYS}
 
     return out
 
@@ -2364,10 +2378,12 @@ def _emit_result(res: dict[str, bool]) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--all", action="store_true", help="Enable every job including c-sys-shims")
-    ap.add_argument("--pr", action="store_true", help="Pull-request fast tiering (defer heavy e2e/portable/rows-parity/c-shims unless directly touched)")
-    ap.add_argument("--main", action="store_true", help="Plan a push to main using merge_group/PR tree evidence, main baseline, and 4h CAS freshness")
-    ap.add_argument("--schedule", action="store_true", help="Daily idle skip: skip if a full-pass main run succeeded at HEAD within 5 days")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--all", action="store_true", help="Enable every job including c-sys-shims")
+    mode.add_argument("--pr", action="store_true", help="Pull-request fast tiering (defer heavy e2e/portable/rows-parity/c-shims unless directly touched)")
+    mode.add_argument("--queue-only", action="store_true", help="Diff-scoped queue-only suites (skip PR-covered unit/upkeep/harness/launcher-guards jobs)")
+    mode.add_argument("--main", action="store_true", help="Plan a push to main using merge_group/PR tree evidence, main baseline, and 4h CAS freshness")
+    mode.add_argument("--schedule", action="store_true", help="Daily idle skip: skip if a full-pass main run succeeded at HEAD within 5 days")
     ap.add_argument("--nul", action="store_true", help="Read NUL-delimited paths from stdin")
     args = ap.parse_args(argv)
 
@@ -2394,8 +2410,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     paths = [] if args.all else read_paths_from_stream(args.nul)
-    res = plan_paths(paths, force_all=args.all, pr=args.pr)
-    res["launcher_guards"] = args.all or res["test_harness"] or any(LAUNCHER_INPUT.match(p) for p in paths)
+    res = plan_paths(paths, force_all=args.all, pr=args.pr, queue_only=args.queue_only)
+    res["host_linux_bin_cache"] = False
+    res["launcher_guards"] = (
+        False
+        if args.queue_only
+        else (args.all or res["test_harness"] or any(LAUNCHER_INPUT.match(p) for p in paths))
+    )
     _emit_result(res)
     return 0
 
