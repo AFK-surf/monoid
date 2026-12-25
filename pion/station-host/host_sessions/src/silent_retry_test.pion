@@ -1,0 +1,144 @@
+// Tests for silent-stall TurnFailKind::Silent tagging in acp_exchange and independent silent retry in host_sessions.
+
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "sessions_actors"
+import "sql_db"
+import "station_drivers"
+import "station_store"
+import "station_sys"
+
+fn sr_fake_io() -> AgentIo {
+  AgentIo::{
+    write: fn(_ : String) -> Result[Unit, String] { Ok(()) },
+    read: fn() -> Result[AgentOutput, String] { Ok(AgentOutput::Idle) },
+    consumed: fn(_ : Int64) -> Unit { () },
+    pid: 0,
+  }
+}
+
+fn sr_notices(db : sql_db::Db, key : String, code : String) -> Int {
+  match db.first("SELECT COUNT(*) AS n FROM entries e JOIN threads t ON t.id = e.thread WHERE t.home = ?1 AND e.notice LIKE ?2", [base_codec::json_str(key), base_codec::json_str("%\"" + code + "\"%")]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(n, _) => n.to_int(); _ => 0 }
+    _ => 0
+  }
+}
+
+test "acp_exchange tags silent stall as TurnFailKind::Silent without overwriting acp_agy_terminal_error" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("acp-silent-kind")
+  let home = dir + "/home"
+  debug_assert(station_sys::mkdir_p(home), "mkdir home")
+  let spec = acp_live_spec(station_drivers::RuntimeKind::Agy, dir, None)
+  let stop = host_runtime::CancelToken::new()
+  let (input, _, _) = rdl_make_input(home, "k-silent", "t-1", "", "", "", "", false, stop)
+  let now_ms = clock_now_ms(w)
+
+  // 1. Plain 15-minute silence sets fail_kind[0] = TurnFailKind::Silent.
+  let p1 = AcpProcess::new(sr_fake_io(), spec, input, AgyState::unwatched())
+  p1.session = "s-silent-1"
+  p1.warm.silent_since_wall_ms = Some(now_ms - station_drivers::ACP_STALL_MS - 1000L)
+  let fk1 : Array[TurnFailKind] = [TurnFailKind::Other]
+  let res1 = acp_exchange(Some(w), p1, spec, "", input, stop, fail_kind=fk1)
+  match res1 {
+    Err(msg) => debug_assert(msg.contains("heard nothing"), "expected stall message: " + msg)
+    Ok(_) => panic("expected silent stall error")
+  }
+  debug_assert(fk1[0] is TurnFailKind::Silent, "silent stall must set TurnFailKind::Silent")
+
+  // 2. When acp_agy_terminal_error matches on the stall tick, its real fail_kind is preserved.
+  let p2 = AcpProcess::new(sr_fake_io(), spec, input, AgyState::unwatched())
+  p2.session = "s-silent-2"
+  p2.last_said = "⚠ Your usage limit has been reached. Contact your administrator to enable overages."
+  p2.warm.silent_since_wall_ms = Some(now_ms - station_drivers::ACP_STALL_MS - 1000L)
+  let fk2 : Array[TurnFailKind] = [TurnFailKind::Other]
+  let res2 = acp_exchange(Some(w), p2, spec, "", input, stop, fail_kind=fk2)
+  debug_assert(res2.is_err(), "expected terminal error")
+  debug_assert(fk2[0] is TurnFailKind::RateLimit, "terminal error fail_kind must not be overwritten by Silent")
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "silent retry: retries 2 times (30 s, 60 s) without NET_PROBES, leaves on 3rd, preserves count across network error, clears on net_forget and completion" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, engine) = nr_setup("silent")
+  let now : Int64 = 1_800_000_000_000L
+  let mono : Int64 = 50_000L
+  let silent_msg = "Antigravity CLI heard nothing from its model for 15 minutes with no tool running: its process was ended"
+  let lost_msg = "API Error: Can't reach the API server (EAI_AGAIN)"
+
+  let end_kind = fn(key : String, turn : String, error : Option[String], kind : TurnFailKind, at : Int64, mono_at : Int64) -> Bool {
+    r2_seed_turn(db, key, turn, "cc1", "message", at)
+    owner.active.set(key, r2_make_run("cc1", turn, ["cc1"]))
+    actor_handle_ended_with(None, None, engine, db, owner, key, turn, error, dir, at, mono_at, fail_kind=kind)
+  }
+
+  fo_seed_session(db, "s1", "agy", "cc1", 0, "NULL", "gemini-4-neon")
+  fo_seed_session(db, "s2", "agy", "cc1", 0, "NULL", "gemini-4-neon")
+
+  // 1st silent -> 30 s wait, no NET_PROBES, retrying notice posted once.
+  debug_assert(end_kind("s1", "t1", Some(silent_msg), TurnFailKind::Silent, now, mono), "1st silent retries")
+  let w1 = match owner.waiting.get("s1") { Some(t) => t; None => panic("missing 1st wait") }
+  debug_assert(w1.seconds == 30L && w1.due_mono_ms == mono + 30_000L, "1st wait is 30 s")
+  debug_assert(silent_retries_of(owner, "s1") == 1 && net_failures_of(owner, "s1") == 0, "counted in SILENT_RETRIES only")
+  debug_assert(is_silent_only_wait(owner, "s1"), "marked silent-only wait")
+  debug_assert(!net_model_waited_on(owner, "agy"), "does not populate NET_PROBES")
+  debug_assert(sr_notices(db, "s1", "station.notice.networkRetrying") == 1, "retrying notice posted once")
+
+  // net_waits_taken skips pure silent waits (must not populate NET_PROBES).
+  net_waits_taken(db, owner)
+  debug_assert(!net_model_waited_on(owner, "agy") && net_failures_of(owner, "s1") == 0, "net_waits_taken skips silent-only wait")
+
+  // Another session on the same runtime reaching its model does NOT wake s1's pure silent wait.
+  let _ = end_kind("s2", "u1", None, TurnFailKind::Other, now + 5_000L, mono + 5_000L)
+  let w1_after = match owner.waiting.get("s1") { Some(t) => t; None => panic("s1 wait lost") }
+  debug_assert(w1_after.due_mono_ms == mono + 30_000L, "s1 pure silent wait not woken early")
+
+  // 2nd silent -> 60 s wait, notice still 1.
+  let _ = owner.waiting.remove("s1")
+  debug_assert(end_kind("s1", "t2", Some(silent_msg), TurnFailKind::Silent, now + 31_000L, mono + 31_000L), "2nd silent retries")
+  let w2 = match owner.waiting.get("s1") { Some(t) => t; None => panic("missing 2nd wait") }
+  debug_assert(w2.seconds == 60L, "2nd wait is 60 s")
+  debug_assert(silent_retries_of(owner, "s1") == 2 && !net_model_waited_on(owner, "agy"), "2nd silent counted without NET_PROBES")
+  debug_assert(sr_notices(db, "s1", "station.notice.networkRetrying") == 1, "retrying notice still told once")
+
+  // 3rd silent -> exhausted, left for a person with station.notice.network.
+  let _ = owner.waiting.remove("s1")
+  debug_assert(!end_kind("s1", "t3", Some(silent_msg), TurnFailKind::Silent, now + 92_000L, mono + 92_000L), "3rd silent leaves for a person")
+  debug_assert(owner.waiting.get("s1").is_none() && silent_retries_of(owner, "s1") == 0, "cleared on exhaustion")
+  debug_assert(sr_notices(db, "s1", "station.notice.network") == 1, "exhausted silent posts station.notice.network")
+
+  // silent -> network -> silent preserves SILENT_RETRIES (no infinite loop).
+  fo_seed_session(db, "s3", "agy", "cc1", 0, "NULL", "gemini-4-neon")
+  debug_assert(end_kind("s3", "m1", Some(silent_msg), TurnFailKind::Silent, now, mono), "s3 1st silent")
+  debug_assert(silent_retries_of(owner, "s3") == 1, "s3 silent=1")
+  let _ = owner.waiting.remove("s3")
+  debug_assert(end_kind("s3", "m2", Some(lost_msg), TurnFailKind::Network, now + 31_000L, mono + 31_000L), "s3 network retry")
+  debug_assert(silent_retries_of(owner, "s3") == 1 && net_failures_of(owner, "s3") == 1, "network error keeps SILENT_RETRIES")
+  let _ = owner.waiting.remove("s3")
+  debug_assert(end_kind("s3", "m3", Some(silent_msg), TurnFailKind::Silent, now + 62_000L, mono + 62_000L), "s3 2nd silent")
+  debug_assert(silent_retries_of(owner, "s3") == 2, "s3 silent=2")
+  let _ = owner.waiting.remove("s3")
+  debug_assert(!end_kind("s3", "m4", Some(silent_msg), TurnFailKind::Silent, now + 123_000L, mono + 123_000L), "s3 3rd silent leaves for a person")
+  debug_assert(silent_retries_of(owner, "s3") == 0 && net_failures_of(owner, "s3") == 0, "s3 cleared after exhaustion")
+
+  // net_forget clears SILENT_RETRIES.
+  fo_seed_session(db, "s4", "agy", "cc1", 0, "NULL", "gemini-4-neon")
+  debug_assert(end_kind("s4", "n1", Some(silent_msg), TurnFailKind::Silent, now, mono), "s4 1st silent")
+  debug_assert(silent_retries_of(owner, "s4") == 1, "s4 counted")
+  net_forget(owner, "s4")
+  debug_assert(silent_retries_of(owner, "s4") == 0, "net_forget clears SILENT_RETRIES")
+
+  // Completion clears SILENT_RETRIES.
+  fo_seed_session(db, "s5", "agy", "cc1", 0, "NULL", "gemini-4-neon")
+  debug_assert(end_kind("s5", "p1", Some(silent_msg), TurnFailKind::Silent, now, mono), "s5 1st silent")
+  debug_assert(silent_retries_of(owner, "s5") == 1, "s5 counted")
+  let _ = owner.waiting.remove("s5")
+  let _ = end_kind("s5", "p2", None, TurnFailKind::Other, now + 31_000L, mono + 31_000L)
+  debug_assert(silent_retries_of(owner, "s5") == 0, "completion clears SILENT_RETRIES")
+
+  engine.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
