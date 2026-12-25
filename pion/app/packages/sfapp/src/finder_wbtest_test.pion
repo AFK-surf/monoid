@@ -411,13 +411,17 @@ test "⌘K: the pointer going down its rows leaves only the one under it shown c
   }
   let first = chosen()
   if !(first.length() == 1) { panic("assert_eq failed at finder_wbtest.mbt:381: as it opens") }
+  let mut below = first[0] + 8.0
   for k in 0..<4 {
-    let y = first[0] + sf::theme().chat_list.found.row_h * (k.to_double() + 0.5)
+    // (the rows' heights as they are drawn: each its own, by whether it says something under its words)
+    let y = below
     t.move_to(list.x + list.w / 2.0, y)
     t.run_for(ui::move_most_ms)
     let rows = chosen()
     if !(rows.length() == 1) { panic("assert_eq failed at finder_wbtest.mbt:387: the pointer on row \{k}: \{repr_array(collections::arr_map(rows, fn(e) { dmath::format_double_shortest(e) }))}") }
-    if !(rows[0] <= y && y < rows[0] + sf::theme().chat_list.found.row_h) { panic("assertion failed at finder_wbtest.mbt:388: the pointer at \{dmath::format_double_shortest(y)}: \{repr_array(collections::arr_map(rows, fn(e) { dmath::format_double_shortest(e) }))}") }
+    let tall = collections::arr_filter(t.drawn_instances(), fn(a) { a[5] == 0.0 && a[3] > 2.0 && (a[0] - list.x).abs() < 0.5 && (a[2] - list.w).abs() < 0.5 })[0][3]
+    below = rows[0] + tall + 8.0
+    if !(rows[0] <= y && y < rows[0] + tall) { panic("assertion failed at finder_wbtest.mbt:388: the pointer at \{dmath::format_double_shortest(y)}: \{repr_array(collections::arr_map(rows, fn(e) { dmath::format_double_shortest(e) }))}") }
   }
 }
 
@@ -1332,6 +1336,38 @@ test "finder search phone, what is found and who said it at their longest: every
     return
   }
   panic("no phone")
+}
+
+///|
+test "finder search on a wide frame: who, where and when under what is found, its title the whole first line" {
+  for w in [720.0, 1280.0] {
+    let t = finder_tester(w, 0, false, "")
+    t.run_for(ui::move_most_ms)
+    let panel = switcher_panel_rect(t)
+    let list = switcher_lists(t, panel)[0]
+    let said = collections::arr_filter(t.words(), fn(b) { b.1 >= list.x && b.1 + b.3 <= list.x + list.w && b.2 >= list.y && b.2 < list.y + list.h })
+    let mut edge = -1.0
+    for row in [("整理发布清单", "Willow", "2 分钟前"), ("首页的列表改成按天分组", "Willow", "8 分钟前"), ("夜里的构建又失败了", "Maple", "15 分钟前")] {
+      let times = collections::arr_filter(said, fn(b) { b.0 == row.2 })
+      // (its title over the station's name, both at one left edge, the time at the right one on the name's line)
+      let right = collections::arr_filter(times, fn(at) {
+        collections::arr_iter(said).any(fn(name) {
+          name.0 == row.1 && (name.2 - at.2).abs() < 0.5 && name.1 < at.1 && collections::arr_iter(said).any(fn(title) {
+            title.0 == row.0 && (title.1 - name.1).abs() < 0.5 && title.2 < name.2 - 12.0 && title.2 > name.2 - 35.0
+          })
+        })
+      })
+      if right.length() != 1 { panic("\{w}: " + row.0 + ": " + right.length().to_string() + " of " + times.length().to_string()) }
+      let end = right[0].1 + right[0].3
+      if edge < 0.0 { edge = end }
+      if (end - edge).abs() > 0.5 { panic("\{w}: the times' edge \{end}, not \{edge}") }
+    }
+    // as high as the list counts it before it is drawn, or the keys bring a line short of view (finder_line_h)
+    let chosen = collections::arr_filter(t.drawn_instances(), fn(a) { a[5] == 0.0 && a[3] > 2.0 && (a[0] - list.x).abs() < 0.5 && (a[2] - list.w).abs() < 0.5 })
+    if chosen.length() != 1 || (chosen[0][3] - sf::theme().chat_list.found.two_h).abs() > 0.5 { panic("\{w}: a line of two \{chosen[0][3]} high") }
+    let faults = t.squeeze_faults()
+    if !(faults == []) { panic(faults.join("\n")) }
+  }
 }
 
 // The topic and commands can arrive in either order, even between two layouts.
