@@ -81,7 +81,7 @@ pub fn Entry::of_json(n : Int, json : base_codec::Json) -> Entry {
     }
     _ => ()
   }
-  let edits = if kind == "edit" { entry_edits(json) } else { 0 }
+  let edits = if kind == "edit" { chat_target(json).unwrap_or(0) } else { 0 }
   Entry::{ n, kind, author_kind, author, text, notice, files, letter, edits }
 }
 
