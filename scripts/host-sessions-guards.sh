@@ -2,7 +2,7 @@
 # After an `--affected-from` run of the Mac's `host_sessions` tests whose output is SAID: run the 18 tests that read the
 # Mac itself (runtime, symlinks, sockets, PTY, permissions) where that run skipped any test. No snapshot says how the
 # machine stands. (The tests that scan sources live in host_static_guards.) What they say goes to GUARDS, which is not
-# there where they had run already. `pipeline.yml` and `macos-pion-cache.yml` give both to `ci_core_reach.py check`.
+# there where they had run already. `pipeline.yml` gives both to `ci_core_reach.py check`.
 # Usage: host-sessions-guards.sh SAID GUARDS
 set -euo pipefail
 said=$1 guards=$2
