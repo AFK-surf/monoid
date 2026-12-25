@@ -240,8 +240,8 @@ test("a whole station: the plane's models read at once, config.json and cloud.js
     seed.prepare("INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (?, 's1', 'local', ?)").run(lastInsertRowid, at);
   }
   // (the call as the usage counter records it, and what the session's summary says of it: what a station wrote)
-  seed.prepare(`INSERT INTO usage (id, at, session, person, profile, runtime, model, subagent, fast, input, cache_read, cache_write, cache_write_long, output, calls)
-    VALUES ('c-gem-1', ?, 's1', 'p', 'agy', 'agy', 'unpriced-test-model', 0, 0, 1000000, 0, 0, 0, 0, 1)`).run(at);
+  seed.prepare(`INSERT INTO usage (id, at, session, person, profile, runtime, model, subagent, fast, input, cache_read, cache_write, cache_write_long, output, calls, rollup_counted, compact_counted)
+    VALUES ('c-gem-1', ?, 's1', 'p', 'agy', 'agy', 'unpriced-test-model', 0, 0, 1000000, 0, 0, 0, 0, 1, 1, 1)`).run(at);
   seed.exec("INSERT INTO usage_files (path, session, offset, model) VALUES ('/s1', 's1', 1, 'unpriced-test-model')");
   seed.prepare("INSERT INTO session_usage (session, usage) VALUES ('s1', ?)")
     .run('{"modelCalls":1,"inputTokens":1000000,"cachedTokens":0,"outputTokens":0,"cost":0,"unpricedCalls":1,"model":"unpriced-test-model","contextWindow":null}');
